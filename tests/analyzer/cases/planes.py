@@ -3975,12 +3975,16 @@ async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.source_keys(ORG, NS, "drive", ("live", "kept"), ch=ch)
     await store.memory_versions(ORG, NS, "k1", ch=ch)
     await store.key_history(ORG, NS, "k1", ch=ch)
-    await store.copied_keys(ORG, ["k1"], from_namespace=NS, to_namespace="ns2", ch=ch)
+    await store.copied_keys(ORG, {"k1": "k2"}, from_namespace=NS, to_namespace="ns2", ch=ch)
     await store.embedding_rows(ORG, NS, "k1", ch=ch)
     await store.chunk_rows(ORG, NS, "k1", ch=ch)
     await store.proposal_rows(ORG, NS, "k1", ch=ch)
-    await store.copy_rows(ORG, "k1", [_UUID], from_namespace=NS, to_namespace="ns2", ch=ch)
-    await store.copy_edges(ORG, "k1", from_namespace=NS, to_namespace="ns2", scope="", ch=ch)
+    await store.copy_rows(
+        ORG, "k1", [_UUID], from_namespace=NS, to_namespace="ns2", to_key="k2", ch=ch
+    )
+    await store.copy_edges(
+        ORG, "k1", from_namespace=NS, to_namespace="ns2", to_key="k2", scope="", ch=ch
+    )
     await store.copy_reviews(
         ORG,
         _UUID,

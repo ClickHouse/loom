@@ -1,7 +1,8 @@
-"""A narrowing under the Postgres authority: the copy of each of the kept decision's
-documents' parts is the authority's memory head and record head in the mirror, at the
-decision's key under that document's copy and under a memory id of its own, the
-collection keeps none of them, and ClickHouse's copies agree. When a version another source
+"""A narrowing under the Postgres authority: the kept decision's part that keeps its id is
+the authority's memory head and record head in the mirror, at the key under its
+document's copy, under the memory id it had in the collection, the copy of its other
+document's part is a head of its own there, the collection keeps neither, and
+ClickHouse's copies agree. When a version another source
 supports stays, the collection's decision keeps its id with that version as its record
 head, the version only the item supports is the head of a copy in the mirror, and the
 authority's memory and record heads of both are what ClickHouse serves.
@@ -65,24 +66,24 @@ async def test_a_narrowed_decision_is_the_mirrors_in_the_authority(org: str) -> 
     out = await dm.narrow(org)
     assert (out.retired, out.moved, out.left) == ([w.unreviewed], [w.kept], {})
 
-    copies = {under_origin(w.kept, dm.copy_of(i)) for i in w.items}
-    assert await _record_keys(org, dm.STORE) == copies
+    keys = await _record_keys(org, dm.STORE)
+    assert keys == {under_origin(w.kept, dm.copy_of(i)) for i in w.items}
     assert w.kept not in await _record_keys(org, dm.COLLECTION)
 
     def ident(namespace: str, key: str) -> tuple[str, ...]:
         return (org, namespace, EXTRACTOR_AGENT, "-", "-", key)
 
-    wanted = [ident(dm.COLLECTION, w.kept), *(ident(dm.STORE, k) for k in copies)]
+    wanted = [ident(dm.COLLECTION, w.kept), *(ident(dm.STORE, k) for k in keys)]
     heads = await pg_memory.heads_by_keys(wanted, include_tombstoned=True)
-    assert set(heads) == {ident(dm.STORE, k) for k in copies}
-    ids = {str(heads[ident(dm.STORE, k)]["memory_id"]) for k in copies}
-    assert len(ids) == 2 and w.ids[w.kept] not in ids
+    assert set(heads) == {ident(dm.STORE, k) for k in keys}
+    (kept,) = [k for k in keys if str(heads[ident(dm.STORE, k)]["memory_id"]) == w.ids[w.kept]]
+    (copy,) = keys - {kept}
+    assert str(heads[ident(dm.STORE, copy)]["memory_id"]) != w.ids[w.kept]
 
     async def agreed() -> bool | None:
         rows = await lineage.rows(org, dm.STORE)
-        same = {str(r["memory_id"]) for k, r in rows.items() if k in copies} == ids
-        held = set(rows) == copies and same
-        return True if held and w.kept not in await lineage.rows(org, dm.COLLECTION) else None
+        same = set(rows) == keys and rows[kept]["memory_id"] == w.ids[w.kept]
+        return True if same and w.kept not in await lineage.rows(org, dm.COLLECTION) else None
 
     assert await eventually(agreed, max_wait=30, description="ClickHouse to hold the split")
 

@@ -27717,33 +27717,6 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_curator_status.py`, `tests/unit/test_cli_curator.py` and
       `frontend/src/views/admin/Curator.test.tsx` check N's side; the mixed-version gate
       does not check this rule.
-1089. **A narrowed decision is copied into the mirror under its list origin's key, and a
-      decision of the whole collection takes its key whatever a mirror holds** (no
-      migration; no wire field added or removed; no stored row changes shape). When a
-      narrowing leaves no version of a decision in the collection
-      ([narrowing a source](decision-lineage.md#narrowing-a-source)), N copies every part
-      into the mirror under the decision's key with the part's list origin digest
-      (`under_origin`) and a new memory id, then purges the collection's decision; N-1
-      moves the part that holds every version whole, under the collection's key and memory
-      id, and copies the other parts as N does. N reads no mirror when it keys a new
-      decision of the whole collection (`decision_scope_keys.other_stores`); N-1 reads
-      every mirror the collection has had and gives the decision a `~s` key when one
-      holds the plain key. N reads a stratum task's precision item in the mirror only when
-      its key carries a list origin's digest, and then whether its first document is a
-      mirror's or the collection's, so N lists a narrowed copy to a caller the list of
-      the item it governs from admits, and N-1 lists it to no one. While both serve, a
-      decision N-1 moved whole stays in the mirror at the plain key: N reads it as N-1
-      does, except that neither lists it in a stratum task and N counts its review in no
-      report. A new decision of the whole collection
-      at that key is recorded at the plain key by N, beside the mirror's, so a later
-      widening of that key is refused (`decision_moves`) and the mirror keeps it, and at a
-      `~s` key by N-1, which N's extractor revises there through the document whose row it
-      is, and a `decision.record` call on N records at the plain key beside it. N-1 reads
-      N's copies as it reads its own copied parts and finds no plain key in a mirror for
-      them, so a rollback to N-1 leaves every row as it is and needs no step.
-      `tests/unit/test_decision_narrowing.py`, `tests/unit/test_decision_scope.py`,
-      `tests/unit/test_decision_strata_draw.py` and `tests/unit/test_decision_strata_label.py`
-      check N's side; the mixed-version gate does not check this rule.
 
 1089. **A `conflicts.list` row names the class its text is read by, and keeps `memory_id`
       under `fields`** (no migration, no setting; one optional output field,
@@ -27773,6 +27746,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step. `tests/unit/test_conflicts_list.py`,
       `tests/unit/test_high_rows_sql.py`, `tests/unit/test_untrusted_fence.py` and
       `tests/integration/test_memory_conflicts.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1090. **A narrowed decision lands in the mirror under its list origin's key, and a
+      decision of the whole collection takes its key whatever a mirror holds** (no
+      migration; no wire field added or removed; no stored row changes shape). When a
+      narrowing leaves no version of a decision in the collection
+      ([narrowing a source](decision-lineage.md#narrowing-a-source)), N moves the part
+      that holds every version whole with its memory id, as N-1 does, but to the
+      decision's key with that part's list origin digest (`under_origin`), every row the
+      decision's memory id or key names and each link another decision holds to it
+      renamed to that key; N-1 moves it under the collection's key. Both copy the other
+      parts under such a key and a new memory id. N reads no mirror when it keys a new
+      decision of the whole collection (`decision_scope_keys.other_stores`); N-1 reads
+      every mirror the collection has had and gives the decision a `~s` key when one holds
+      the plain key. N reads a stratum task's precision item in the mirror only when its
+      key carries a list origin's digest, and then whether its first document is a
+      mirror's or the collection's, so N lists a decision a narrowing took into the
+      mirror to a caller the list of the item it governs from admits, and N-1 lists it to
+      no one. A decision N-1 moved whole stays in the mirror at the plain key: N reads it
+      as N-1 does, except that neither lists it in a stratum task and N counts its review
+      in no report. N records a new decision of the whole collection that derives that
+      key at the plain key, beside the mirror's, and so does a `decision.record` call on
+      N; N-1 records it at a `~s` key, which N's extractor goes on revising there through
+      the document whose row it is. Those mirror decisions at plain keys, N-1's `~s`
+      decisions and N's plain-key twins all remain once every replica runs N, and while
+      the collection holds a twin every later widening of its key is refused
+      (`decision_moves`), so the mirror keeps its decision. A move one build stopped after
+      its copy, the copy's removal not confirmed, is found again by that build's next run
+      of the decision; a run of the other build moves the decision to its own key and
+      leaves that copy in the mirror beside it, under the same memory id. N-1 reads N's
+      moved decisions and copies as it reads its own copied parts, finds no plain key in a
+      mirror for them, and reads a link N renamed as any link to a decision of the mirror,
+      so a rollback to N-1 leaves every row as it is and needs no step.
+      `tests/unit/test_decision_narrowing.py`, `tests/unit/test_decision_moves.py`,
+      `tests/unit/test_decision_scope.py`, `tests/unit/test_decision_strata_draw.py` and
+      `tests/unit/test_decision_strata_label.py` check N's side; the mixed-version gate
       does not check this rule.
 
 ## What checks them

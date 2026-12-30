@@ -157,7 +157,7 @@ def test_a_new_collection_decision_keeps_its_key_whatever_a_mirror_holds(
     stores["held"].add((MIRROR, key))
     assert _free(key, wide) == key
     assert stores["reads"] == [] and stores["batches"] == []
-    assert asyncio.run(decision_scope_keys.other_stores("acme", wide)) == []
+    assert asyncio.run(decision_scope_keys.other_stores(wide)) == []
 
 
 def test_a_new_per_item_decision_keeps_its_key_unless_the_collection_holds_it(
@@ -196,9 +196,9 @@ def test_no_key_is_read_before_the_gate(stores: dict[str, Any]) -> None:
     stores["ready"] = False
     assert _free(key, item) == key
     assert stores["reads"] == []
-    assert asyncio.run(decision_scope_keys.other_stores("acme", item)) == []
+    assert asyncio.run(decision_scope_keys.other_stores(item)) == []
     stores["ready"] = True
-    assert asyncio.run(decision_scope_keys.other_stores("acme", item)) == [COLLECTION]
+    assert asyncio.run(decision_scope_keys.other_stores(item)) == [COLLECTION]
 
 
 @pytest.mark.parametrize("per_item", [False, True])

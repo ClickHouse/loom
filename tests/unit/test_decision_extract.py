@@ -2858,7 +2858,7 @@ def _revised_by(monkeypatch: pytest.MonkeyPatch, revised_keys: Any) -> list[Any]
     decisions may take a disambiguated key: the scopes `other_stores` was asked for."""
     asked: list[Any] = []
 
-    async def other_stores(org: str, at: Any) -> list[str]:
+    async def other_stores(at: Any) -> list[str]:
         asked.append(at)
         return [_MIRROR]
 
@@ -2907,7 +2907,7 @@ async def test_a_run_in_a_collection_with_no_other_store_reads_no_key(monkeypatc
     _chunks(monkeypatch, (BODY, ("Spilling", "One")), (BODY, ("Spilling", "Two")))
     asked: list[Any] = []
 
-    async def other_stores(org: str, at: Any) -> list[str]:
+    async def other_stores(at: Any) -> list[str]:
         asked.append(at)
         return []
 

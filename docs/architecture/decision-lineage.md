@@ -1662,7 +1662,8 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   would name it to readers its list does not admit.
 - **Collisions.** Every key a mirror holds carries a list origin's digest: a per-item
   decision's (`item_key`), and a narrowed one's, which a narrowing derives from the
-  namespace decision's key (`under_origin`, [narrowing a source](#narrowing-a-source)).
+  namespace decision's key (`under_origin`, [narrowing a source](#narrowing-a-source)),
+  for a part it copies and for a decision it moves whole with its memory id alike.
   So no key of the whole namespace names a decision of the mirror, and a new decision of
   the whole namespace, from the extractor or from `decision.record`, takes the key it
   derives, with no read of a mirror: the key a writer is answered says nothing of what a
@@ -2190,24 +2191,43 @@ reader still reads, so it is split by version rather than moved whole.
   disambiguated key is the part's once it holds anything, so every later run finds the
   copy there, whatever mining did to the mined decision since: withdrew it or dropped its
   edge. A key the mirror holds otherwise leaves the decision as it is, named `refused`.
-- **Nothing stays.** When no version stays, every part is copied, a part holding every
-  version too, and the decision is purged from the collection, under its review lease and
-  read again there unchanged, with still no version to stay, as below. A copy an earlier
-  run made (one whose settle then found no version left to stay) is taken as it is, never
-  made twice. No part keeps the decision's memory id or key: under the key, a mirror
-  would hold a key of the whole collection, which a new decision of the collection could
-  not take ([per-item decisions](#per-item-decisions), Collisions); under the id, the
-  decision's memory versions would go with it, which may hold another part's text, whose
-  redaction in place runs as a mutation a move could copy before it applies. A copy holds
-  only its part's versions and edges, never a proposal, so nothing another document
-  gave the decision reaches the part's readers. The other sources' documents whose live
-  edges went with the decision are asked to be mined again, as for a retired one, once
-  the purge is confirmed, before the rows the change queued for the decision end. One
-  whose purge was not confirmed asks nothing, since a mining beside that purge could
-  write over the row it deletes, and a later run may hold those edges no more (the purge
-  landed since): the run counts each such document (`Narrowed.unasked`, reported
-  as for a retire), and the decision may come back only at its next change. The switch's
-  own run leaves the decision `purging`, named in its `decisions_left`.
+- **Nothing stays.** When no version stays, the part holding every version, the
+  originating item's first, keeps the decision's memory id: the other parts are copied,
+  then the decision moves whole ([path changes](#path-changes)) to the key the part's
+  list origin derives, as a copied part's does (`under_origin`; that key disambiguated by
+  the part's scope while another decision holds it, in the mirror or in the collection,
+  or once an earlier run's move wrote there: `decision_narrowing._keeper_key`), so the
+  mirror holds no key of the whole collection ([per-item decisions](#per-item-decisions),
+  Collisions). Every memory version, a writer's own edit among them, every record,
+  review record and edge, and every row the decision's memory id or key names
+  (`decision_moves.MOVE_TABLES`: a change request, a code link, an event or instruction
+  reference, a belief source, its reinforcement and lexical statistics) goes with it,
+  renamed to that key, and each `restates` or `revises` link another decision holds to it
+  names it there. The move's first step runs under the review lease its copy holds, so
+  nothing mining writes before the copy goes with it: the decision is read again there,
+  unchanged and with still no version to stay, every proposal a document outside the
+  part stated is deleted, and then every edge of such a document is dropped in any state
+  (the other parts', the other sources', and one of the source's documents that supports
+  no version), last, so a delete that fails leaves every edge for the next run. With no
+  such part, or when an earlier run copied that part already (one whose settle then found
+  no version left to stay), every part is copied, that copy reused rather than made
+  twice, and the decision is purged from the collection, under its review lease and read
+  again there unchanged, as below. No part keeps the id then: moving the decision under
+  it would take memory versions that hold another part's text, whose redaction in place
+  runs as a mutation the move could copy before it applies. Nor does a copy take a row
+  the decision's memory id or key names, or a link another decision holds to it: each
+  names the whole decision, never a version, so no part can be told it is about, and a
+  copy would show it to the readers of a part it may not speak of. The purge deletes
+  them, as a retired decision's purge does. Either way, the other sources' documents
+  whose live edges went with the decision are asked to be mined again, as for a retired
+  one, once the move is done or the purge is confirmed, before the rows the change queued
+  for the decision end; a move stopped at its copy asks too, so the decision left in the
+  collection gets those edges back. One whose purge was not confirmed asks nothing, since
+  a mining beside that purge could write over the row it deletes, and a later run may
+  hold those edges no more (the move dropped them, or the purge landed since): the run
+  counts each such document (`Narrowed.unasked`, reported as for a retire), and the
+  decision may come back only at its next change. The switch's own run leaves the
+  decision `purging`, named in its `decisions_left`.
 - **What stays.** Under the decision's review lease, with the decision read again and
   unchanged since its copies were made (its head version, its review records and its
   split), the collection's side is settled (`decision_removal.narrowing_plan`): each
@@ -2230,7 +2250,8 @@ reader still reads, so it is split by version rather than moved whole.
   split rather than reading as an edit. Under that authority a memory version its journal
   holds that ClickHouse, which the versions are read from, does not hold yet leaves the
   decision `busy`, for a later run: it would go unjudged. A decision whose head states
-  such an edit is split only when the version its row serves stays as it is. When that
+  such an edit is split only when it moves whole under its id, its memory versions going
+  with it, or when the version its row serves stays as it is. Otherwise, when that
   version would leave or be stripped, or the decision would be purged, it is left
   `edited`, nothing copied or purged: splitting it would delete what its writer wrote and
   never asked to delete. A decision purged whole is also left `edited` when an earlier

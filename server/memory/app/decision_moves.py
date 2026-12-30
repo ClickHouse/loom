@@ -1,32 +1,36 @@
 """Mined decisions moved between the two stores of their collection when a source's path
 changes (docs/architecture/decision-lineage.md, Path changes).
 
-A per-item source's decisions live in its collection's mirror; a collection-wide source's
-in the collection. When a source switches from per-item to collection-wide (`widen`), its
-unreviewed decisions retire, and the new scope mines them again from the copies the
-switch sends, while a decision a person stood behind moves into the collection with its
-memory id, key and history (`_move_keys`). The dry run of the switch counts both from lineage
+A per-item source's decisions live in its collection's mirror; a collection-wide source's in
+the collection. When a source switches from per-item to collection-wide (`widen`), its
+unreviewed decisions retire, and the new scope mines them again from the copies the switch
+sends, while a decision a person stood behind moves into the collection with its memory id,
+key and history (`_move_keys`). The dry run of the switch counts both from lineage
 (`dry_run`). Only a decision every live or kept edge of which comes from the source's
-documents is counted, retired or moved: one another source also supports stays where it
-is. A switch the other way, a narrowing, splits by version the decisions a person stood
-behind whatever else supports them, and retires too an unreviewed one another source
-supports one of whose versions a document of the source wrote (`narrowing_of`,
-`retire_shared`, `decision_narrowing`); the other source's documents are asked to be
-mined again, so they state such a decision again from their own words (`mine_again`). In
-the mirror a document is its source's by the source's id, which ends its address,
-so the decisions of an earlier source of the same name stay where they are. A decision a
-person stood behind moves only while one of those documents has a copy, in the mirror or
-sent to the collection: one whose items all left before the switch stays in the mirror,
-read by no one, as the switch carries none of them to the collection's readers. While the
-switch still sends the copies, one with a copy in neither store may be one whose copies
-are on their way, and is left `later` for the next assignment.
+documents is counted, retired or moved: one another source also supports stays where it is.
+A switch the other way, a narrowing, splits by version the decisions a person stood behind
+whatever else supports them, and retires too an unreviewed one another source supports one
+of whose versions a document of the source wrote (`narrowing_of`, `retire_shared`,
+`decision_narrowing`), and moves whole, with its memory id and history, one whose one part
+holds every version, under the key that part's list origin derives (`move`), so the mirror
+holds no key of the whole collection; the other source's documents are asked to be mined
+again, so they state such a decision again from their own words (`mine_again`). In the
+mirror a document is its source's by the source's id, which ends its address, so the
+decisions of an earlier source of the same name stay where they are. A decision a person
+stood behind moves only while one of those documents has a copy, in the mirror or sent to
+the collection: one whose items all left before the switch stays in the mirror, read by no
+one, as the switch carries none of them to the collection's readers. While the switch still
+sends the copies, one with a copy in neither store may be one whose copies are on their way,
+and is left `later` for the next assignment.
 
 A move holds the decision's review lease from its first copy to the source's purge, so a
 review, an attestation, a placement, the cascade or mining waits for it; a widening's move
 judges the decision again under it, as a retire does. It writes the target first and
-deletes the source last. It is refused while the target holds another decision at the key
-or the target's blacklist refuses the decision's active record, and left `busy` while
-ClickHouse lacks a version or a record the Postgres authority holds of the key, or the
+deletes the source last, at the decision's key, or a narrowing's at the key it moves to
+(`_at`), every row the purge removes from the source that a move copies (`MOVE_TABLES`)
+written there under that key. It is refused while the target holds another decision at
+that key or the target's blacklist refuses the decision's active record, and left `busy`
+while ClickHouse lacks a version or a record the Postgres authority holds of the key, or the
 target still deletes the history of a copy removed there. It writes the decision's
 records (`records.copy_records`), every memory version as stored through the authority's
 own insert, its search documents and chunks through their writers, its proposals, then
@@ -37,11 +41,11 @@ row of the key in the source namespace; its deletes run only while the source's 
 stands at the newest version the copy read, checked inside the fence that holds the key's
 writes back (`decision_purge.purge_keys`'s `held_at`), so a pin or an outcome, which take
 no review lease, written since the copy leaves the key `busy`. A decision's address names
-the store that holds it, so the purge sends each link another decision holds to the
-decision's source address with its target address (`purge_keys`'s `moved_to`), whichever
-store that decision is in and whenever it moves. A confirmed move leaves a hash-only
-`decision.version` audit row (action `moved`). `MOVE_TABLES` says what becomes of each
-table the purge deletes from.
+the store that holds it and its key, so the purge sends each link another decision holds
+to the decision's source address with its target address (`purge_keys`'s `moved_to` and
+`renamed`), whichever store that decision is in and whenever it moves. A confirmed move
+leaves a hash-only `decision.version` audit row (action `moved`). `MOVE_TABLES` says what
+becomes of each table the purge deletes from.
 
 A move that stops after its copy began and before the source's deletes ran removes what it
 copied under the same leases (`_remove_held_strays`), a link to the copy naming the
@@ -61,7 +65,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
@@ -85,7 +89,7 @@ from server.memory.app.decision_lineage import decision_frozen_reason, memory_ke
 from server.memory.app.decision_review import review_lease
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.provenance import acting_as, writer_actor
-from server.memory.domain.decision_lineage_links import ScopeLink
+from server.memory.domain.decision_lineage_links import NONE_MOVED, ScopeLink
 from server.memory.domain.decision_removal import DocRef
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import (
@@ -97,6 +101,7 @@ from server.memory.domain.lineage import (
     own_edges,
 )
 from server.memory.domain.record_kinds import KINDS
+from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import (
     MemoryRow,
@@ -115,12 +120,15 @@ from server.memory.store.refusals import insert_content_rows
 log = logging.getLogger(__name__)
 
 MoveClass = Literal["copied", "rederived", "dropped"]
+# A move's first step under the decision's review lease: '' to copy, else why not.
+BeforeCopy = Callable[[], Awaitable[str]]
 
 # What a move does with each table the decision purge deletes from, which is how the
 # source side of a move goes (tests/unit/test_decision_move_tables.py pins the keys to
-# `DECISION_PURGE_TABLES`): `copied`, written at the target before the purge; `rederived`,
-# rebuilt at the target by the path that builds them from the copied rows; `dropped`,
-# deleted at the source and built again when they are next needed.
+# `DECISION_PURGE_TABLES`): `copied`, written at the target before the purge, at the key
+# the move writes the decision at (`_at`); `rederived`, rebuilt at the target by the path
+# that builds them from the copied rows; `dropped`, deleted at the source and built again
+# when they are next needed.
 MOVE_TABLES: Final[Mapping[str, tuple[MoveClass, str]]] = {
     "pg:loom.memory_current": (
         "copied",
@@ -252,9 +260,8 @@ MOVE_TABLES: Final[Mapping[str, tuple[MoveClass, str]]] = {
 # The record keys a widening sets: a decision of the whole collection names no list
 # origin and no governing item.
 WIDENED: Final[Mapping[str, str]] = {"scope": "", "origin_item": ""}
-# not a setting: how long a narrowing's purge of a decision whose parts it copied
-# (`purge_moved`) waits for the purge to be confirmed (its mutations are never awaited); a
-# key past it is named as left
+# not a setting: how long one `move` waits for its leases and for its source side's purge
+# to be confirmed (its mutations are never awaited); a key past it is named as left
 PURGE_WAIT_S: Final = 30.0
 # not a setting: how long the assignment that switches a source's access starts new
 # retires, moves and splits of its decisions, a purge's waits included; what it did not
@@ -273,26 +280,37 @@ _PASS: Final = "decision.move"
 @dataclass(frozen=True, slots=True)
 class MoveCounts:
     """What a switch of a source's path does with the decisions mined from its documents:
-    those a person stood behind move with the documents (`_move_keys`), the rest retire."""
+    those a person stood behind move with the documents (`move`), the rest retire."""
 
     move: int = 0
     retire: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class Moved:
+    """One decision's move: `left` is '' once the target holds it whole and the source
+    none of it, else why it stopped: `busy` (a lease, a pending send, a write since the
+    copy, or a removed copy's history still being deleted at the target), `refused`,
+    `gone` (no row at the source and no copy at the target), `stays` (a widening's move
+    found the decision, under its lease, no longer served, no longer the source's alone,
+    no longer one a person stands behind or with none of its documents' copies left),
+    `purging` (a purge, of the source or of a copy left at the target, not yet
+    confirmed), `failed`, or `later` (past the call's budget, or, in a widening, with
+    none of its documents' copies found while the switch still sends them)."""
+
+    memory_key: str
+    left: str = ""
+
+
 @dataclass(slots=True)
 class Widened:
     """What a widening did with a source's decisions: the keys retired, moved, and left
-    with the reason a move stopped for (`_move_keys`): `busy` (a lease, a pending send, a
-    write since the copy, or a removed copy's history still being deleted at the
-    target), `refused`, `purging` (a purge, of the source or of a copy left at the
-    target, not yet confirmed), `failed`, or `later` (past the call's budget, or with
-    none of its documents' copies found while the switch still sends them). A decision
-    found no longer the source's alone, no longer served or, at its move, no longer one a
-    person stands behind (`stays`) is left in the mirror, where the cascade judges it as
-    the source's copies there retire, and so is one a person stands behind none of whose
-    documents has a copy, in the mirror or sent to the collection, once the switch sent
-    them (else it is left `later`); one with no row anywhere (`gone`) leaves nothing to
-    move. None of them is in any list."""
+    with the reason (`Moved.left`'s). A decision found no longer the source's alone, no
+    longer served or, at its move, no longer one a person stands behind (`stays`) is left
+    in the mirror, where the cascade judges it as the source's copies there retire, and
+    so is one a person stands behind none of whose documents has a copy, in the mirror or
+    sent to the collection, once the switch sent them (else it is left `later`); one with
+    no row anywhere (`gone`) leaves nothing to move. None of them is in any list."""
 
     retired: list[str] = field(default_factory=list)
     moved: list[str] = field(default_factory=list)
@@ -708,32 +726,39 @@ async def mine_again(
 
 
 async def _strays(
-    org: str, memory_ids: Mapping[str, str], *, from_store: str, to_store: str
+    org: str,
+    memory_ids: Mapping[str, str],
+    *,
+    from_store: str,
+    to_store: str,
+    renamed: Mapping[str, str],
 ) -> set[str]:
     """The keys of `memory_ids` (key -> the memory id of its head at the source) whose
-    target holds rows a move copied from the source, whole or in part: a row under a
-    memory id the source's versions of the key held, a record whose id the source's
-    records of the key hold, or a live or kept edge under the head's memory id, which is
-    what a removal leaves once its rows are gone and before its edges are written
-    `deleted`. Ids are kept by a copy and drawn afresh by every other write, so no other
-    decision's rows match."""
+    target holds, at the key a move writes it at (`_at`), rows a move copied from the
+    source, whole or in part: a row under a memory id the source's versions of the key
+    held, a record whose id the source's records of the key hold, or a live or kept edge
+    under the head's memory id, which is what a removal leaves once its rows are gone and
+    before its edges are written `deleted`. Ids are kept by a copy and drawn afresh by
+    every other write, so no other decision's rows match."""
     keys = sorted(memory_ids)
     if not keys:
         return set()
+    of_target = {_at(renamed, k): k for k in keys}
     with decision_reads(), own_write_reads():
         edges = await decision_sources.edges_of_decisions(
-            org, [extractor_key(to_store, k) for k in keys]
+            org, [extractor_key(to_store, t) for t in of_target]
         )
     edged = {
-        key[4]
+        of_target[key[4]]
         for key, of_key in edges.items()
         if any(
-            e.state in SUPPORTING_STATES and str(e.memory_id) == memory_ids[key[4]] for e in of_key
+            e.state in SUPPORTING_STATES and str(e.memory_id) == memory_ids[of_target[key[4]]]
+            for e in of_key
         )
     }
-    ids_there = await purge_store.incarnations(org, to_store, keys)
-    records_there = await purge_store.record_ids(org, to_store, keys)
-    held = sorted(set(ids_there) | set(records_there))
+    ids_there = await purge_store.incarnations(org, to_store, sorted(of_target))
+    records_there = await purge_store.record_ids(org, to_store, sorted(of_target))
+    held = sorted(of_target[t] for t in set(ids_there) | set(records_there))
     if not held:
         return edged
     ids = await purge_store.incarnations(org, from_store, held)
@@ -741,8 +766,8 @@ async def _strays(
     return edged | {
         k
         for k in held
-        if ids_there.get(k, set()) & ids.get(k, set())
-        or records_there.get(k, set()) & held_records.get(k, set())
+        if ids_there.get(_at(renamed, k), set()) & ids.get(k, set())
+        or records_there.get(_at(renamed, k), set()) & held_records.get(k, set())
     }
 
 
@@ -753,11 +778,13 @@ async def _remove_held_strays(
     leased: Collection[str],
     from_store: str,
     to_store: str,
+    renamed: Mapping[str, str],
     until: float,
 ) -> set[str]:
     """Purge from the target what a move copied of the decisions `memory_ids` (key -> its
-    memory id) that the source still holds under that id (`_strays`): a move that stopped
-    before the source's deletes ran. The caller holds the review leases `leased` names,
+    memory id) that the source still holds under that id (`_strays`), at the key the move
+    writes each at (`_at`): a move that stopped before the source's deletes ran. The
+    caller holds the review leases `leased` names,
     those of `memory_ids` among them. A target head past the source's version, a write
     made there since the copy, keeps its rows, as does one written while the purge waits
     for its fence (`decision_purge.HeadsMoved`). The purge is called again while a key is
@@ -767,15 +794,25 @@ async def _remove_held_strays(
     try:
         heads = await _heads(org, from_store, memory_ids)
         held = {k: i for k, i in memory_ids.items() if k in heads and str(heads[k].memory_id) == i}
-        strays = await _strays(org, held, from_store=from_store, to_store=to_store)
-        there = await _heads(org, to_store, strays)
-        left = sorted(k for k in strays if k not in there or there[k].version <= heads[k].version)
-        versions = {k: int(there[k].version) for k in left if k in there}
+        strays = await _strays(org, held, from_store=from_store, to_store=to_store, renamed=renamed)
+        at = {k: _at(renamed, k) for k in strays}
+        there = await _heads(org, to_store, at.values())
+        left = {
+            t: k for k, t in at.items() if t not in there or there[t].version <= heads[k].version
+        }
+        versions = {t: int(there[t].version) for t in left if t in there}
         # The decision stays in the source: a link to its copy names it there again.
         confirmed, kept = await _purge(
-            org, to_store, left, until=until, moved_to=from_store, held=versions, leased=leased
+            org,
+            to_store,
+            sorted(left),
+            until=until,
+            moved_to=from_store,
+            renamed={t: k for t, k in left.items() if t != k},
+            held=versions,
+            leased=leased,
         )
-        return set(left) - confirmed - kept
+        return {k for t, k in left.items() if t not in confirmed | kept}
     except Exception as e:  # noqa: BLE001 — a copy left behind is removed by the next widening
         log.warning("decisions of %s: copies in %s not removed: %s", from_store, to_store, e)
         return set(memory_ids)
@@ -797,6 +834,7 @@ async def _remove_strays(
             {k: str(h.memory_id) for k, h in heads.items()},
             from_store=from_store,
             to_store=to_store,
+            renamed=NONE_MOVED,
         )
         ids = {k: str(heads[k].memory_id) for k in found}
         if not ids:
@@ -809,6 +847,7 @@ async def _remove_strays(
                 leased=held.values(),
                 from_store=from_store,
                 to_store=to_store,
+                renamed=NONE_MOVED,
                 until=until,
             )
         return left | missed.keys()
@@ -818,18 +857,18 @@ async def _remove_strays(
 
 
 async def _copy_versions(
-    org: str, head: MemoryRow, *, from_store: str, to_store: str
+    org: str, head: MemoryRow, *, from_store: str, to_store: str, to_key: str
 ) -> tuple[int, set[str]]:
-    """Every memory version of the decision `head` heads that the target lacks, oldest
-    first, one insert each through the authority's own path, each as stored: its memory
-    id, key, version, trace and expiry reason kept. The newest version of the source, and
-    the memory ids its versions held. OverloadedError while the Postgres authority's
-    journal holds a version of the key ClickHouse, which the versions are read from, does
-    not hold yet."""
+    """Every memory version of the decision `head` heads that the target lacks at `to_key`,
+    oldest first, one insert each through the authority's own path, each as stored: its
+    memory id, version, trace and expiry reason kept, a writer's own edit
+    (`memory.update_by_id`) among them. The newest version of the source, and the memory
+    ids its versions held. OverloadedError while the Postgres authority's journal holds a
+    version of the key ClickHouse, which the versions are read from, does not hold yet."""
     memory_key = head.memory_key
     with decision_reads(), own_write_reads():
         versions = await store.memory_versions(org, from_store, memory_key)
-        there = set(await store.memory_versions(org, to_store, memory_key))
+        there = set(await store.memory_versions(org, to_store, to_key))
     rows = await fetch_version_rows(
         org, from_store, [(memory_key, v) for v in versions], sequential=True
     )
@@ -844,6 +883,7 @@ async def _copy_versions(
             copy = build_memory_version_row(
                 row,
                 namespace=to_store,
+                memory_key=to_key,
                 source_trace=row.source_trace,
                 expire_reason=row.expire_reason,
             )
@@ -870,22 +910,47 @@ async def require_delivered(
         raise OverloadedError("a version of the decision is not in ClickHouse yet")
 
 
-async def _copy_search(org: str, memory_key: str, *, from_store: str, to_store: str) -> None:
-    """The key's search documents and a long value's chunks, again in the target through
-    the paths that write their index copies with them."""
+async def _copy_search(
+    org: str, memory_key: str, *, from_store: str, to_store: str, to_key: str
+) -> None:
+    """The key's search documents and a long value's chunks, again in the target at
+    `to_key` through the paths that write their index copies with them; the chunks under
+    the session that key derives (`set_chunk_session_id`). A search document keeps the
+    vector of the key it was embedded at: a decision's key is a digest, read by no
+    reader."""
     with decision_reads(), own_write_reads():
         documents = await store.embedding_rows(org, from_store, memory_key)
         chunks = await store.chunk_rows(org, from_store, memory_key)
     if documents:
-        await insert_embedding_rows([{**r, "namespace": to_store} for r in documents])
+        await insert_embedding_rows(
+            [{**r, "namespace": to_store, "memory_key": to_key} for r in documents]
+        )
     if chunks:
+        old, new = set_chunk_session_id(memory_key), set_chunk_session_id(to_key)
         await insert_content_rows(
-            get_client(), "loom.memory_chunks", [{**r, "namespace": to_store} for r in chunks]
+            get_client(),
+            "loom.memory_chunks",
+            [
+                {
+                    **r,
+                    "namespace": to_store,
+                    "session_id": new,
+                    "parent_memory_key": to_key,
+                    "source_url": new if r.get("source_url") == old else r.get("source_url"),
+                }
+                for r in chunks
+            ],
         )
 
 
 async def _copy_proposals(
-    org: str, memory_key: str, *, from_store: str, to_store: str, set_keys: Mapping[str, Any]
+    org: str,
+    memory_key: str,
+    *,
+    from_store: str,
+    to_store: str,
+    to_key: str,
+    set_keys: Mapping[str, Any],
 ) -> None:
     with decision_reads(), own_write_reads():
         rows = await store.proposal_rows(org, from_store, memory_key)
@@ -894,6 +959,7 @@ async def _copy_proposals(
             {
                 **r,
                 "namespace": to_store,
+                "memory_key": to_key,
                 "record_json": records.stored_record_json(
                     records.restamped_record(r["record_json"], set_keys)
                 ),
@@ -904,19 +970,31 @@ async def _copy_proposals(
 
 
 async def _copy_keyed(
-    org: str, memory_key: str, ids: Collection[str], *, from_store: str, to_store: str, scope: str
+    org: str,
+    memory_key: str,
+    ids: Collection[str],
+    *,
+    from_store: str,
+    to_store: str,
+    to_key: str,
+    scope: str,
 ) -> None:
-    """The keyed copies of the key, the edges last and only once every other one wrote
-    whole (`store.copy_rows`): RuntimeError naming what wrote short, so no edge marks the
-    copy done."""
+    """The keyed copies of the key at `to_key`, the edges last and only once every other
+    one wrote whole (`store.copy_rows`): RuntimeError naming what wrote short, so no edge
+    marks the copy done."""
     with decision_reads(), own_write_reads():
         short = await store.copy_rows(
-            org, memory_key, ids, from_namespace=from_store, to_namespace=to_store
+            org, memory_key, ids, from_namespace=from_store, to_namespace=to_store, to_key=to_key
         )
         if short:
             raise RuntimeError(f"copies written short: {', '.join(short)}")
         if not await store.copy_edges(
-            org, memory_key, from_namespace=from_store, to_namespace=to_store, scope=scope
+            org,
+            memory_key,
+            from_namespace=from_store,
+            to_namespace=to_store,
+            to_key=to_key,
+            scope=scope,
         ):
             raise RuntimeError("edges written short")
 
@@ -946,23 +1024,24 @@ async def _write_target(
     *,
     from_store: str,
     to_store: str,
+    to_key: str,
     set_keys: Mapping[str, Any],
 ) -> _Copied:
-    """Steps one to three of a move of the decision `head` heads, under its review lease,
-    which the caller holds: unless refused, its records, every memory version, its search
-    documents, its proposals, the keyed rows and, last, its edges, with the scope links
-    it holds at the source. Refused when the target's head `there` is another decision,
-    or, where the target holds no head yet, when its blacklist refuses this one; `busy`
-    where the target holds no head yet but a history of the key, a history left by a
-    removed copy whose delete still runs, which the version copy would take for versions
-    it holds."""
+    """Steps one to three of a move of the decision `head` heads to `to_key`, under its
+    review lease, which the caller holds: unless refused, its records, every memory
+    version, its search documents, its proposals, the keyed rows and, last, its edges,
+    with the scope links it holds at the source. Refused when the target's head `there`
+    at `to_key` is another decision, or, where the target holds no head yet, when its
+    blacklist refuses this one; `busy` where the target holds no head yet but a history
+    of the key, a history left by a removed copy whose delete still runs, which the
+    version copy would take for versions it holds."""
     memory_key = head.memory_key
     if there is not None and str(there.memory_id) != str(head.memory_id):
         return _Copied("refused")
     try:
         if there is None:
             with decision_reads(), own_write_reads():
-                if await store.memory_versions(org, to_store, memory_key):
+                if await store.memory_versions(org, to_store, to_key):
                     return _Copied("busy")
             if await _blacklisted(org, memory_key, from_store=from_store, to_store=to_store):
                 return _Copied("refused")
@@ -972,16 +1051,34 @@ async def _write_target(
         return _Copied("busy" if isinstance(e, OverloadedError) else "failed")
     try:
         await records.copy_records(
-            org, memory_key, from_namespace=from_store, to_namespace=to_store, set_keys=set_keys
+            org,
+            memory_key,
+            from_namespace=from_store,
+            to_namespace=to_store,
+            to_key=to_key,
+            set_keys=set_keys,
         )
-        version, ids = await _copy_versions(org, head, from_store=from_store, to_store=to_store)
-        await _copy_search(org, memory_key, from_store=from_store, to_store=to_store)
+        version, ids = await _copy_versions(
+            org, head, from_store=from_store, to_store=to_store, to_key=to_key
+        )
+        await _copy_search(org, memory_key, from_store=from_store, to_store=to_store, to_key=to_key)
         await _copy_proposals(
-            org, memory_key, from_store=from_store, to_store=to_store, set_keys=set_keys
+            org,
+            memory_key,
+            from_store=from_store,
+            to_store=to_store,
+            to_key=to_key,
+            set_keys=set_keys,
         )
         scope = str(set_keys.get("scope") or "")
         await _copy_keyed(
-            org, memory_key, ids, from_store=from_store, to_store=to_store, scope=scope
+            org,
+            memory_key,
+            ids,
+            from_store=from_store,
+            to_store=to_store,
+            to_key=to_key,
+            scope=scope,
         )
     except records.CopyRefused:
         return _Copied("refused")
@@ -1018,14 +1115,16 @@ async def _purge(
     *,
     until: float,
     moved_to: str | None,
+    renamed: Mapping[str, str] = NONE_MOVED,
     held: Mapping[str, int] | None = None,
     leased: Collection[str] = (),
 ) -> tuple[set[str], set[str]]:
     """The decision purge of each of `memory_keys` in `namespace`, a move's source side or
     a copy's removal at its target, called again while some are not yet confirmed (its
     mutations are never awaited), until `until`. `moved_to`: the store that holds each
-    decision once its rows here are gone, where a link another decision holds to it names
-    it again (None for none: the link is dropped). `held`: the head version of each key
+    decision once its rows here are gone, at the key `renamed` names for it (its own for
+    none), where a link another decision holds to it names it again (None for none: the
+    link is dropped). `held`: the head version of each key
     the caller read under the review leases it holds (`leased`, memory ids), at which the
     purge finds its head or deletes nothing of it (`decision_purge.purge_keys`). The keys
     confirmed, and those whose head moved before any of their deletes ran: a write since
@@ -1050,6 +1149,7 @@ async def _purge(
                 held_at=held,
                 leased=leased,
                 moved_to=moved_to,
+                renamed=renamed,
             )
         except decision_purge.HeadsMoved as e:
             if not deleting:
@@ -1067,7 +1167,8 @@ async def _purge(
 
 
 async def _audit_moved(org: str, to_store: str, from_store: str, moved: Mapping[str, str]) -> None:
-    """The hash-only audit row of each confirmed move (key -> its memory id)."""
+    """The hash-only audit row of each confirmed move (the key it was moved to -> its
+    memory id)."""
     for memory_key, memory_id in sorted(moved.items()):
         await decision_current.audit_version(
             org,
@@ -1079,6 +1180,12 @@ async def _audit_moved(org: str, to_store: str, from_store: str, moved: Mapping[
                 "memory_id": memory_id,
             },
         )
+
+
+def _at(renamed: Mapping[str, str], memory_key: str) -> str:
+    """The key a move writes the decision `memory_key` at in its target: its own, unless
+    `renamed` names another (a narrowing's move under the part's list origin)."""
+    return renamed.get(memory_key, memory_key)
 
 
 @contextlib.asynccontextmanager
@@ -1108,18 +1215,21 @@ async def _move_held(
     *,
     from_store: str,
     to_store: str,
+    renamed: Mapping[str, str],
     set_keys: Mapping[str, Any],
     docs: _Docs | None,
     until: float,
+    before_copy: BeforeCopy | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     """Steps one to five of the moves of `heads` (key -> its source head), under their
     review leases, which the caller holds: each read again there, and with `docs`, the
     source's documents, judged again as a widening judges it (`_judge`, `_carried`), then
-    its target written (`_write_target`), its link set sent, then the source purged at
-    the version copied (`_purge`), which names it in the target in each link another
-    decision holds to it. Key -> '' for a move done, else why it stopped; and the keys
-    whose copy began and whose source's deletes never ran, whose copy the caller
-    removes."""
+    `before_copy`, whose answer other than '' stops every move there with nothing copied,
+    its target written at the key it moves to (`_at`, `_write_target`), its link set sent,
+    then the source purged at the version copied (`_purge`), which names it in the target
+    in each link another decision holds to it. Key -> '' for a move done, else why it
+    stopped; and the keys whose copy began and whose source's deletes never ran, whose
+    copy the caller removes."""
     leased = {str(h.memory_id) for h in heads.values()}
     now = await _heads(org, from_store, heads)
     out = {
@@ -1140,16 +1250,20 @@ async def _move_held(
             if k not in judged or not judged[k].frozen
         }
         todo = {k: row for k, row in todo.items() if k not in out}
-    there = await _heads(org, to_store, todo)
+    if todo and before_copy is not None and (why := await before_copy()):
+        return out | dict.fromkeys(todo, why), []
+    at = {k: _at(renamed, k) for k in todo}
+    there = await _heads(org, to_store, at.values())
     got = await bounded_gather(
         MOVES_AT_ONCE,
         (
             _write_target(
                 org,
                 row,
-                there.get(k),
+                there.get(at[k]),
                 from_store=from_store,
                 to_store=to_store,
+                to_key=at[k],
                 set_keys=set_keys,
             )
             for k, row in todo.items()
@@ -1162,7 +1276,7 @@ async def _move_held(
     sent = await bounded_gather(
         MOVES_AT_ONCE,
         (
-            _link(org, to_store, k, memory_id=str(todo[k].memory_id), links=copies[k].links)
+            _link(org, to_store, at[k], memory_id=str(todo[k].memory_id), links=copies[k].links)
             for k in copied
         ),
     )
@@ -1171,40 +1285,62 @@ async def _move_held(
     undo += [k for k in copied if k not in linked]
     versions = {k: copies[k].version for k in linked}
     confirmed, stale = await _purge(
-        org, from_store, linked, until=until, moved_to=to_store, held=versions, leased=leased
+        org,
+        from_store,
+        linked,
+        until=until,
+        moved_to=to_store,
+        renamed=renamed,
+        held=versions,
+        leased=leased,
     )
     out |= {k: "" if k in confirmed else "busy" if k in stale else "purging" for k in linked}
     await _audit_moved(
-        org, to_store, from_store, {k: str(todo[k].memory_id) for k in sorted(confirmed)}
+        org,
+        to_store,
+        from_store,
+        {at[k]: str(todo[k].memory_id) for k in sorted(confirmed)},
     )
     return out, undo + sorted(stale)
 
 
 async def _finish_gone(
-    org: str, memory_keys: Collection[str], *, from_store: str, to_store: str, until: float
+    org: str,
+    memory_keys: Collection[str],
+    *,
+    from_store: str,
+    to_store: str,
+    renamed: Mapping[str, str],
+    until: float,
 ) -> dict[str, str]:
     """The moves of `memory_keys`, keys with no row left at the source: one whose copy
-    landed at the target (the target holds its head and a live or kept edge under a memory
-    id the source's edges of the key name) had its purge sent and not confirmed, and only
-    that purge is finished; any other is `gone`. A copy writes its head before its edges,
-    so edges with no head at the target are what a removal of a copy left unconfirmed:
-    that removal is finished, and the key is `purging` until it is confirmed."""
+    landed at the target (the target holds its head and a live or kept edge, at the key it
+    moves to (`_at`), under a memory id the source's edges of the key name) had its purge
+    sent and not confirmed, and only that purge is finished; any other is `gone`. A copy
+    writes its head before its edges, so edges with no head at the target are what a
+    removal of a copy left unconfirmed: that removal is finished, and the key is
+    `purging` until it is confirmed."""
     if not memory_keys:
         return {}
+    at = {k: _at(renamed, k) for k in memory_keys}
     with decision_reads(), own_write_reads():
-        edged = await store.copied_keys(
-            org, memory_keys, from_namespace=from_store, to_namespace=to_store
-        )
-    landed = await _heads(org, to_store, edged)
+        edged = await store.copied_keys(org, at, from_namespace=from_store, to_namespace=to_store)
+    heads = await _heads(org, to_store, [at[k] for k in edged])
+    landed = {k: heads[at[k]] for k in edged if at[k] in heads}
     out = dict.fromkeys(memory_keys, "gone")
-    if strays := edged - landed.keys():
-        removed, _ = await _purge(org, to_store, strays, until=until, moved_to=None)
-        out |= dict.fromkeys(strays - removed, "purging")
+    if strays := {at[k]: k for k in edged if k not in landed}:
+        removed, _ = await _purge(org, to_store, sorted(strays), until=until, moved_to=None)
+        out |= dict.fromkeys((k for t, k in strays.items() if t not in removed), "purging")
     if landed:
-        confirmed, _ = await _purge(org, from_store, landed, until=until, moved_to=to_store)
+        confirmed, _ = await _purge(
+            org, from_store, sorted(landed), until=until, moved_to=to_store, renamed=renamed
+        )
         out |= {k: "" if k in confirmed else "purging" for k in landed}
         await _audit_moved(
-            org, to_store, from_store, {k: str(landed[k].memory_id) for k in sorted(confirmed)}
+            org,
+            to_store,
+            from_store,
+            {at[k]: str(landed[k].memory_id) for k in sorted(confirmed)},
         )
     return out
 
@@ -1215,27 +1351,25 @@ async def _move_keys(
     *,
     from_store: str,
     to_store: str,
+    renamed: Mapping[str, str],
     set_keys: Mapping[str, Any],
     until: float,
     docs: _Docs | None = None,
+    before_copy: BeforeCopy | None = None,
 ) -> dict[str, str]:
-    """Move each of the extractor's decisions `memory_keys` from `from_store` to
-    `to_store`, two stores of one collection, with its memory id, key, every memory
-    version and every record, the record keys of `set_keys` set (`WIDENED` for a
-    widening), their review leases held together, with one purge of the source for them
-    all, each judged again under its lease with `docs`, the source's documents
-    (`_move_held`). The target is written whole first, then the source purged; a repeat
-    writes the target again, landing on what it holds, and one whose source row is gone
-    only finishes the source's purge (`_finish_gone`). A copy that began and whose
-    source's deletes never ran is removed under the same leases (`_remove_held_strays`),
-    the key keeping why its move stopped. Key -> '' for a move done, else why it stopped
-    (`Widened` names each reason)."""
+    """`move` for each of `memory_keys`, each to the key `renamed` names for it (its own
+    for none), their leases held together, with one purge of the source for them all,
+    each judged again under its lease with `docs`, the source's documents, and
+    `before_copy` run there first (`_move_held`); a copy that began and whose source's
+    deletes never ran is then removed under the same leases (`_remove_held_strays`), the
+    key keeping why its move stopped. Key -> '' for a move done, else why it stopped."""
     heads = await _heads(org, from_store, memory_keys)
     out = await _finish_gone(
         org,
         [k for k in memory_keys if k not in heads],
         from_store=from_store,
         to_store=to_store,
+        renamed=renamed,
         until=until,
     )
     if not heads:
@@ -1249,9 +1383,11 @@ async def _move_keys(
                 {k: heads[k] for k in sorted(heads) if k not in missed},
                 from_store=from_store,
                 to_store=to_store,
+                renamed=renamed,
                 set_keys=set_keys,
                 docs=docs,
                 until=until,
+                before_copy=before_copy,
             )
             out |= moved
             if undo:
@@ -1261,12 +1397,48 @@ async def _move_keys(
                     leased=[i for k, i in ids.items() if k not in missed],
                     from_store=from_store,
                     to_store=to_store,
+                    renamed=renamed,
                     until=until,
                 )
     except Exception as e:  # noqa: BLE001 — a lease lost or a purge that raised: the next widening finishes or removes the copies
         log.warning("decisions of %s not moved: %s", from_store, e)
         out |= {k: "failed" for k in heads if k not in out}
     return out
+
+
+async def move(
+    org: str,
+    memory_key: str,
+    *,
+    from_store: str,
+    to_store: str,
+    to_key: str,
+    set_keys: Mapping[str, Any],
+    before_copy: BeforeCopy | None = None,
+) -> Moved:
+    """Move the extractor's decision `memory_key` from `from_store` to `to_store`, two
+    stores of one collection, at `to_key`, with its memory id, every memory version and
+    every record, the record keys of `set_keys` set: a narrowing's move of a decision
+    whole, under the key its part's list origin derives, so the mirror holds no key of the
+    whole collection. The target is written whole first, then the source purged, under
+    the decision's review lease, and each link another decision holds to it names it at
+    `to_key` (`_purge`); a repeat writes the target again, landing on what it holds, and
+    one whose source row is gone only finishes the source's purge. `before_copy` runs
+    first under that lease, with the decision read again there, so what it takes off the
+    decision cannot come back before the copy: '' goes on, anything else is why the move
+    stopped there."""
+    until = time.monotonic() + PURGE_WAIT_S
+    done = await _move_keys(
+        org,
+        [memory_key],
+        from_store=from_store,
+        to_store=to_store,
+        renamed={memory_key: to_key},
+        set_keys=set_keys,
+        until=until,
+        before_copy=before_copy,
+    )
+    return Moved(memory_key, done[memory_key])
 
 
 async def purge_moved(org: str, namespace: str, heads: Mapping[str, MemoryRow]) -> set[str]:
@@ -1300,7 +1472,7 @@ async def widen(
     """The source `source_name` (id `source_id`) of `collection`, whose per-item copies
     lived in its `mirror`, is now read by the whole collection: its unreviewed decisions
     there retire, those a person stood behind move into the collection while one of
-    their documents has a copy (`move`, `MOVES_A_PURGE` at a time, each judged again
+    their documents has a copy (`_move_keys`, `MOVES_A_PURGE` at a time, each judged again
     under its lease), a move an earlier call left with no row at the mirror is purged
     there, and a copy an earlier move left of a decision that stays in the mirror is
     removed, as the sync worker; a decision whose copy is not yet removed is left
@@ -1341,7 +1513,7 @@ async def widen(
         if gone:
             with decision_reads(), own_write_reads():
                 residue = await store.copied_keys(
-                    org, gone, from_namespace=mirror, to_namespace=collection
+                    org, {k: k for k in gone}, from_namespace=mirror, to_namespace=collection
                 )
         keep = sorted({k for k, why in others.items() if why == "kept"} | residue)
         if not keep:
@@ -1359,6 +1531,7 @@ async def widen(
                 chunk,
                 from_store=mirror,
                 to_store=collection,
+                renamed=NONE_MOVED,
                 set_keys=WIDENED,
                 until=until,
                 docs=docs,
@@ -1376,12 +1549,15 @@ __all__ = [
     "PURGE_WAIT_S",
     "SWITCH_BUDGET_S",
     "WIDENED",
+    "BeforeCopy",
     "Found",
     "MoveClass",
     "MoveCounts",
+    "Moved",
     "Widened",
     "dry_run",
     "mine_again",
+    "move",
     "narrowing_of",
     "narrowing_preview",
     "purge_moved",

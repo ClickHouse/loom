@@ -73,6 +73,7 @@ from server.memory.app import (
 )
 from server.memory.app.decisions import parse_record_json
 from server.memory.app.records import RecordChange, restamp_records
+from server.memory.domain.decision_lineage_links import NONE_MOVED
 from server.memory.domain.decision_people import (
     People,
     field_keys,
@@ -248,6 +249,7 @@ async def purge_keys(
     held_at: Mapping[str, int] | None = None,
     leased: Collection[str] = (),
     moved_to: str | None = None,
+    renamed: Mapping[str, str] = NONE_MOVED,
 ) -> list[MemoryKey]:
     """`purge_decisions` for the keys of `identity`: a key of another identity raises
     ValueError. `lineage` (the extractor's decisions, which alone have lineage edges and
@@ -264,8 +266,9 @@ async def purge_keys(
     link set of a purged decision, or of one holding a link to it, is sent under such a
     lease, never by taking it again. `moved_to`: the namespace that holds each purged
     decision once its rows here are gone, where a link another decision holds to one of
-    them names it again rather than being dropped (`decision_lineage_links.erase_purged`).
-    Answers the keys confirmed."""
+    them names it again rather than being dropped (`decision_lineage_links.erase_purged`),
+    at the key `renamed` names for it there (its own for none: a narrowing's move writes a
+    decision under its list origin). Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     confirmed: list[MemoryKey] = []
@@ -288,7 +291,13 @@ async def purge_keys(
                 )
                 if done and lineage:
                     done = await decision_lineage_links.erase_purged(
-                        org, namespace, done, head_ids, leased=leased, moved_to=moved_to
+                        org,
+                        namespace,
+                        done,
+                        head_ids,
+                        leased=leased,
+                        moved_to=moved_to,
+                        renamed=renamed,
                     )
                     if done:
                         clean = [(namespace, *identity, k) for k in done]

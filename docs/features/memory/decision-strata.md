@@ -72,16 +72,16 @@ for every admin whose label admits its row; while the move holds it in both, it 
 once, as the namespace's. Its item still names the per-item copy it was first said in,
 which no reader is admitted to once its source is collection-wide, so it is listed to no
 one, counted in `hidden_items`, not claimed, and, as a per-item item, counted in no
-figure, the stored report's or any caller's. A narrowing copies a decision of the
-namespace's own documents into the mirror under a new id and an item's key, with its
-edges and review records, and purges it from the namespace
+figure, the stored report's or any caller's. A narrowing takes a decision of the
+namespace's own documents out of the namespace into the mirror under an item's key, with
+its edges and review records: whole, with its id, or a part of it copied under a new id
 ([narrowing a source](../../architecture/decision-lineage.md#narrowing-a-source)). An
-item drawn before then names a decision no store holds: it is listed to no one, counted
-in `hidden_items`, not claimed, and its review counts in no figure. The copy is a
-per-item decision drawn from the mirror, whose item names the namespace's document it was
-first said in: it is listed, and its review is read and counts, in `precision_reviewed`
-and in a report's answer, only for a caller the list of the item it governs from admits,
-never in the stored report.
+item drawn before then names the decision at the key it left, where no store holds it: it
+is listed to no one, counted in `hidden_items`, not claimed, and its review counts in no
+figure. The decision in the mirror is a per-item decision drawn from the mirror, whose
+item names the namespace's document it was first said in: it is listed, and its review is
+read and counts, in `precision_reviewed` and in a report's answer, only for a caller the
+list of the item it governs from admits, never in the stored report.
 
 A precision item is a mined decision, named by the document it was first said in and that
 document's revision. A labelling item is a document pinned at the revision live at the
@@ -291,7 +291,7 @@ decision of the namespace's own items that `precision_reviewed` counts, one whos
 document is gone included. The review of a per-item item's decision, read where the
 decision is stored, in the namespace or in the item's mirror, counts only in a report's
 answer to a caller its item's list admits ([per-item items](#per-item-items)), and so
-does the review of a decision of the namespace's own documents that a narrowing copied
+does the review of a decision of the namespace's own documents that a narrowing took
 into the mirror. A people
 figure counts each kept decision whose mined version stated the field, and counts it as a
 miss when a standing correction (`decision.review`) changed that field on the way to the
@@ -410,7 +410,7 @@ decisions the list of the item each governs from admits the caller to
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)). It
 names in `caller_counted` how many of those items and decisions enter a figure: a
 precision item a review stands on, an item of the namespace's own whose decision a
-narrowing copied into the mirror included, a labelling item with a settled gold decision
+narrowing took into the mirror included, a labelling item with a settled gold decision
 recall counts, and a per-item decision that pairs with one. A labelling item whose settled gold
 is empty, or a decision that pairs with no gold, moves no figure and is not counted.
 While `caller_counted` is above 0, the answer's figures, `by_source` and `below_gate`

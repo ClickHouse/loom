@@ -2521,16 +2521,19 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     docs = m._docs("team-items", "notes", source_id)
     assert await m.dry_run("acme", "team-items", "notes", source_id=source_id) == m.MoveCounts()
     assert await m._judge("acme", docs, ["k"]) == {}
-    assert await m._finish_gone("acme", ["k"], **stores, until=0.0) == {"k": "gone"}
+    assert await m._finish_gone("acme", ["k"], **stores, renamed={}, until=0.0) == {"k": "gone"}
     head: Any = SimpleNamespace(memory_key="k", memory_id="00000000-0000-4000-8000-00000000000a")
     # A decision a person stands behind, its item's copy read in the mirror and where the
     # switch sends it.
     edge: Any = SimpleNamespace(source_uri=f"page-1#{source_id}")
     pinned = {"k": m._Judged(head, [edge], "pinned", [edge])}
     assert await m._carried("acme", docs, pinned, sent_to="team") == ({}, set())
-    assert await m._strays("acme", {"k": str(head.memory_id)}, **stores) == set()
-    assert await m._copy_versions("acme", head, **stores) == (0, {str(head.memory_id)})
-    await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, scope="")
+    assert await m._strays("acme", {"k": str(head.memory_id)}, **stores, renamed={}) == set()
+    assert await m._copy_versions("acme", head, **stores, to_key="k") == (
+        0,
+        {str(head.memory_id)},
+    )
+    await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, to_key="k", scope="")
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
@@ -2545,7 +2548,12 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", query_all)
         patch.setattr(records, "_active_schema", schema)
         copied = await records.copy_records(
-            "acme", "k", from_namespace="team-items", to_namespace="team", set_keys=m.WIDENED
+            "acme",
+            "k",
+            from_namespace="team-items",
+            to_namespace="team",
+            to_key="k",
+            set_keys=m.WIDENED,
         )
     assert copied == 0
     # The target's records and the source's were both read: the copy passed its first read.
@@ -2587,7 +2595,7 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
     n = decision_narrowing
     assert not await n._supported("acme", "team", "notes")
     change = n._Change("acme", "team", "team-items", "notes", "s1", "narrowed:s1:t")
-    plan = SplitPlan((), (Part("page-1", ("r1",), ()),))
+    plan = SplitPlan((), (Part("page-1", ("r1",), ()),), keeper=None)
     read = n._Read("k", _HEAD, [], [], frozenset(), plan)
     # No record states the head's text: it reads as an edit.
     assert await n._edits(change, read) == (True, False)

@@ -76,10 +76,13 @@ def item_key(category: str, scenario: str, list_origin: str) -> str:
 
 
 def under_origin(key: str, list_origin: str) -> str:
-    """`key` with the first 16 hex of `list_origin`'s digest: a per-item decision's key
-    from a namespace key, as a narrowing derives the key of a part it splits off a
-    collection's decision from that decision's key."""
-    return f"{key}~{_digest(list_origin, ITEM_KEY_HEX)}"
+    """The namespace key `key` starts with, with the first 16 hex of `list_origin`'s
+    digest: a per-item decision's key from a namespace key, as a narrowing derives the
+    key of a part it takes off a collection's decision from that decision's key, which
+    may already carry a list origin's digest (a per-item decision a widening moved into
+    the collection) or a scope's (`disambiguated`): the key the item's mining derives, and
+    one `is_item_key` reads."""
+    return f"{key.partition('~')[0]}~{_digest(list_origin, ITEM_KEY_HEX)}"
 
 
 def disambiguated(key: str, scope: Scope) -> str:

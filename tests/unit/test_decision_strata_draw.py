@@ -1069,9 +1069,10 @@ async def test_a_drawer_its_list_refuses_reads_as_one_with_no_candidate_in_the_m
     drawn: dict[str, Any], item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the check of a candidate the mirror stores that the caller's list
-    refuses counts in the draw's statements (`Server-Timing`), or leaves the tag it sets
-    for its own statements on the draw's statements after it: either would tell a list's
-    refusal from a mirror that holds no candidate of that origin."""
+    refuses counts in the draw's statements (`Server-Timing`), or when the draw's
+    statements carry another tag than with no candidate there: either would tell a list's
+    refusal from a mirror that holds no candidate of that origin. The check's own
+    statements carry a tag scoped to it (`tests/unit/test_source_documents.py`)."""
     from server.core.ch import current_query_tag, query_tag
     from server.core.diagnostics import codes_only
 

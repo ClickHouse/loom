@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -130,6 +129,8 @@ class _World:
     pg: bool = False
     journal_only: list[int] = field(default_factory=list)
     records_there: bool = False
+    # What each write of the target names as its key.
+    written: list[tuple[str, str]] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -177,6 +178,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         if w.copy_fails is not None:
             raise w.copy_fails
         w.log.append(("records", memory_key, kw["from_namespace"], kw["to_namespace"]))
+        w.written.append(("records", kw["to_key"]))
         w.log.append(("set_keys", dict(kw["set_keys"])))
         w.records_there = True
         return 2
@@ -202,6 +204,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def insert_versions(rows: list[dict[str, Any]], **_: Any) -> int:
         for r in rows:
             w.log.append(("version", r["namespace"], r["memory_id"], r["version"]))
+            w.written.append(("version", r["memory_key"]))
             w.log.append(("kept", r["source_trace"], r["expire_reason"]))
             w.target_versions.append(r["version"])
         return len(rows)
@@ -214,6 +217,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def insert_documents(rows: list[dict[str, Any]], **_: Any) -> list:
         w.log.append(("documents", rows[0]["namespace"]))
+        w.written.extend(("documents", r["memory_key"]) for r in rows)
         return rows
 
     async def proposals(org: str, namespace: str, memory_key: str, **_: Any) -> list[dict]:
@@ -221,13 +225,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def insert_proposals(rows: list[dict[str, Any]], **_: Any) -> None:
         w.log.extend(("proposal", r["namespace"], r["record_json"]) for r in rows)
+        w.written.extend(("proposal", r["memory_key"]) for r in rows)
 
     async def copy_rows(org: str, memory_key: str, ids: Any, **kw: Any) -> list[str]:
         w.log.append(("rows", sorted(ids), kw["to_namespace"]))
+        w.written.append(("rows", kw["to_key"]))
         return list(w.short)
 
     async def copy_edges(org: str, memory_key: str, **kw: Any) -> bool:
         w.log.append(("edges", kw["to_namespace"], kw["scope"]))
+        w.written.append(("edges", kw["to_key"]))
         w.target_edges = True
         return not w.edges_short
 
@@ -250,12 +257,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             w.links[owner] = merged(w.links.get(owner, []), add)
             return []
 
-    def erase_links(namespace: str, keys: list[str], moved_to: str | None) -> None:
+    def erase_links(
+        namespace: str, keys: list[str], moved_to: str | None, renamed: Any = None
+    ) -> None:
         """The purge's link step (`decision_lineage_links.erase_purged`): the purged
         decisions' sets erased, and each link another decision holds to one of them named
-        where it moved, or dropped."""
+        where it moved, at the key it moved to, or dropped."""
         gone = {decision_address(namespace, k): k for k in keys}
-        to = {a: decision_address(moved_to, k) for a, k in gone.items()} if moved_to else {}
+        at = dict(renamed or {})
+        to = (
+            {a: decision_address(moved_to, at.get(k, k)) for a, k in gone.items()}
+            if moved_to
+            else {}
+        )
         for k in keys:
             w.links.pop((namespace, k), None)
         for owner, held in w.links.items():
@@ -270,7 +284,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
                 return []
             # Confirmed: nothing of the copy is left, its history, edges and links included.
             w.target_versions, w.target_edges, w.records_there = [], False, False
-            erase_links(COLLECTION, [k[4] for k in keys], kw["moved_to"])
+            erase_links(COLLECTION, [k[4] for k in keys], kw["moved_to"], kw.get("renamed"))
             return list(keys)
         w.purges += 1
         w.log.append(("purge", namespaces, kw["cause"], kw.get("held_at")))
@@ -280,7 +294,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             raise decision_purge.HeadsMoved([k[4] for k in keys])
         if w.purges <= w.confirmed_after:
             return []
-        erase_links(MIRROR, [k[4] for k in keys], kw["moved_to"])
+        erase_links(MIRROR, [k[4] for k in keys], kw["moved_to"], kw.get("renamed"))
         return list(keys)
 
     async def ids_of(org: str, namespace: str, keys: list[str], **_: Any) -> dict:
@@ -332,20 +346,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     return w
 
 
-def _move(wait: float = 30.0) -> str:
-    """The move of KEY from the mirror into the collection, as a widening moves it, within
-    `wait` seconds: '' once done, else why it stopped."""
-    done = asyncio.run(
-        decision_moves._move_keys(
+def _move(to_key: str = KEY) -> decision_moves.Moved:
+    return asyncio.run(
+        decision_moves.move(
             ORG,
-            [KEY],
+            KEY,
             from_store=MIRROR,
             to_store=COLLECTION,
+            to_key=to_key,
             set_keys=decision_moves.WIDENED,
-            until=time.monotonic() + wait,
         )
     )
-    return done[KEY]
 
 
 def _names(world: _World) -> list[str]:
@@ -359,7 +370,7 @@ def test_a_move_writes_the_target_whole_before_the_source_goes(world: _World) ->
     under another id or version or without its stored trace, sends the links before the
     target is whole, purges the source before the target holds the decision or at
     another version than the copy read, or leaves no audit row once the move is done."""
-    assert _move() == ""
+    assert _move() == decision_moves.Moved(KEY, "")
     assert _names(world) == [
         "lease",
         "blacklist",
@@ -399,6 +410,46 @@ def test_a_move_writes_the_target_whole_before_the_source_goes(world: _World) ->
     assert ("purge", [MIRROR], "moved", {KEY: 42}) in world.log
 
 
+NEW_KEY = "decision:0123456789abcdef~fedcba9876543210"
+
+
+def test_a_move_under_another_key_lands_there_and_the_links_to_it_follow(
+    world: _World,
+) -> None:
+    """Fails when a move under another key (a narrowing's keeper, at the key its part's
+    list origin derives) writes a record, version, search document, proposal, keyed row,
+    edge or link set of the target at the source's key, or when a link another decision
+    holds to the moved one keeps the source's address, which the purge erases, or is
+    dropped; or when its audit row names another key than the one it moved to."""
+    audits: list[dict[str, Any]] = []
+
+    async def audit_version(org: str, namespace: str, subject: dict[str, Any]) -> None:
+        audits.append(dict(subject))
+
+    world.links = {
+        (MIRROR, KEY): [LINK],
+        (MIRROR, OTHER_KEY): [ScopeLink("restates", decision_address(MIRROR, KEY))],
+    }
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(decision_moves.decision_current, "audit_version", audit_version)
+        assert _move(NEW_KEY) == decision_moves.Moved(KEY, "")
+    kinds = ("records", "version", "documents", "proposal", "rows", "edges")
+    assert set(world.written) == {(kind, NEW_KEY) for kind in kinds}
+    assert world.links == {
+        (COLLECTION, NEW_KEY): [LINK],
+        (MIRROR, OTHER_KEY): [ScopeLink("restates", decision_address(COLLECTION, NEW_KEY))],
+    }
+    assert ("purge", [MIRROR], "moved", {KEY: 42}) in world.log
+    assert audits == [
+        {
+            "memory_key": NEW_KEY,
+            "action": "moved",
+            "from_namespace": MIRROR,
+            "memory_id": ID,
+        }
+    ]
+
+
 def test_a_repeat_after_a_failed_purge_copies_only_what_is_missing(world: _World) -> None:
     """Fails when a purge that raised is taken for one whose deletes never ran, which would
     remove the copy while the source may be gone, or when the move repeated after it
@@ -410,26 +461,29 @@ def test_a_repeat_after_a_failed_purge_copies_only_what_is_missing(world: _World
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(decision_moves.decision_purge, "purge_keys", failing)
-        assert _move() == "failed"
+        assert _move() == decision_moves.Moved(KEY, "failed")
     assert [e[3] for e in world.log if e[0] == "version"] == [41, 42]
     assert "undo" not in _names(world)
     world.log.clear()
-    assert _move() == ""
+    assert _move() == decision_moves.Moved(KEY, "")
     assert "version" not in _names(world)
     assert _names(world)[-4:] == ["links", "purge", "audit", "released"]
 
 
-def test_a_purge_not_confirmed_is_asked_again_then_named(world: _World) -> None:
+def test_a_purge_not_confirmed_is_asked_again_then_named(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when a purge whose mutations still run is not called again, or when one never
     confirmed within the wait is reported as done or audited."""
     world.confirmed_after = 2
-    assert _move() == ""
+    assert _move() == decision_moves.Moved(KEY, "")
     assert world.purges == 3
     world.log.clear()
     world.purges, world.confirmed_after = 0, 99
     world.there = _row(namespace=COLLECTION)
     # Room for the lease, none for a second call after the first wait.
-    assert _move(wait=0.45) == "purging"
+    monkeypatch.setattr(decision_moves, "PURGE_WAIT_S", 0.45)
+    assert _move() == decision_moves.Moved(KEY, "purging")
     assert world.purges == 1
     assert not {"audit", "undo"} & set(_names(world))
 
@@ -448,7 +502,7 @@ def test_a_copy_that_fails_leaves_the_source_whole(
     """Fails when a move whose copy failed sends links or purges anything at the source,
     or removes from the target what another decision holds there."""
     world.copy_fails = raised
-    assert _move() == left
+    assert _move() == decision_moves.Moved(KEY, left)
     assert _names(world) == ["lease", "blacklist", "released"]
 
 
@@ -458,13 +512,13 @@ def test_a_copy_written_short_copies_no_edge_and_is_removed(world: _World) -> No
     source; when edges written short are taken for a whole copy; or when the part copied
     is left in the target or removed outside the lease."""
     world.short = ["loom.decision_reviews"]
-    assert _move() == "failed"
+    assert _move() == decision_moves.Moved(KEY, "failed")
     assert "edges" not in _names(world)
     assert not {"audit", "links", "purge"} & set(_names(world))
     assert world.log[-2:] == [("undo", [KEY]), ("released", ID)]
     world.short, world.edges_short, world.target_edges = [], True, False
     world.log.clear()
-    assert _move() == "failed"
+    assert _move() == decision_moves.Moved(KEY, "failed")
     assert not {"audit", "links", "purge"} & set(_names(world))
     assert world.log[-2:] == [("undo", [KEY]), ("released", ID)]
 
@@ -475,7 +529,7 @@ def test_another_decision_at_the_target_key_is_refused_before_any_write(world: _
     over, or purged as a copy."""
     world.there = _row(namespace=COLLECTION, memory_id=OTHER_ID)
     world.target_edges = True
-    assert _move() == "refused"
+    assert _move() == decision_moves.Moved(KEY, "refused")
     assert _names(world) == ["lease", "released"]
 
 
@@ -483,7 +537,7 @@ def test_a_decision_the_target_blacklist_refuses_is_not_moved(world: _World) -> 
     """Fails when a decision whose active record the target's blacklist refuses is written
     there, or its source purged."""
     world.blacklisted = True
-    assert _move() == "refused"
+    assert _move() == decision_moves.Moved(KEY, "refused")
     assert _names(world) == ["lease", "blacklist", "released"]
 
 
@@ -492,7 +546,7 @@ def test_a_repeat_over_its_own_copy_skips_the_blacklist(world: _World) -> None:
     blacklist entry added since, which would leave the decision in both stores."""
     world.there = _row(namespace=COLLECTION)
     world.blacklisted = True
-    assert _move() == ""
+    assert _move() == decision_moves.Moved(KEY, "")
     assert "blacklist" not in _names(world)
 
 
@@ -502,12 +556,12 @@ def test_a_link_set_not_sent_leaves_the_source_unpurged(world: _World) -> None:
     its copy is left in the target; and when a repeat once the set goes through does not
     move it."""
     world.unsent = {KEY}
-    assert _move() == "busy"
+    assert _move() == decision_moves.Moved(KEY, "busy")
     assert "purge" not in _names(world)
     assert world.log[-2:] == [("undo", [KEY]), ("released", ID)]
     world.unsent = set()
     world.log.clear()
-    assert _move() == ""
+    assert _move() == decision_moves.Moved(KEY, "")
     assert _names(world)[-4:] == ["links", "purge", "audit", "released"]
 
 
@@ -516,7 +570,7 @@ def test_a_write_since_the_copy_keeps_the_source_and_removes_the_copy(world: _Wo
     which take no review lease) is purged, which would lose that write, when the move is
     reported other than `busy`, or when its stale copy stays in the target."""
     world.moved_first = {KEY}
-    assert _move() == "busy"
+    assert _move() == decision_moves.Moved(KEY, "busy")
     assert world.purges == 1
     assert "audit" not in _names(world)
     assert world.log[-2:] == [("undo", [KEY]), ("released", ID)]
@@ -526,7 +580,7 @@ def test_a_head_moved_after_the_deletes_ran_keeps_the_copy(world: _World) -> Non
     """Fails when a head found moved on a purge's later call, once its deletes ran, takes
     the copy away, the one place the decision may now be held."""
     world.confirmed_after, world.moved_later = 9, True
-    assert _move() == "purging"
+    assert _move() == decision_moves.Moved(KEY, "purging")
     assert world.purges == 2
     assert "undo" not in _names(world)
 
@@ -536,7 +590,7 @@ def test_a_removal_not_confirmed_at_first_is_asked_again(world: _World) -> None:
     seldom confirms, as the history's delete is never awaited, so the copy's edges would
     stay live and its link set sent, for a key the target holds no row of."""
     world.unsent, world.undo_confirmed_after = {KEY}, 1
-    assert _move() == "busy"
+    assert _move() == decision_moves.Moved(KEY, "busy")
     assert world.log[-3:] == [("undo", [KEY]), ("undo", [KEY]), ("released", ID)]
     assert not world.target_edges
 
@@ -549,14 +603,17 @@ def test_a_removed_copys_history_still_being_deleted_leaves_the_key_busy(
     target would hold no row of them, and the source's purge would leave the decision
     nowhere."""
     world.target_versions = [40, 41, 42]
-    assert _move() == "busy"
+    assert _move() == decision_moves.Moved(KEY, "busy")
     assert _names(world) == ["lease", "released"]
 
 
-def test_a_move_past_its_budget_takes_no_lease(world: _World) -> None:
+def test_a_move_past_its_budget_takes_no_lease(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when a move waits for another lease once its budget is spent, which a
     widening of many keys a second holder holds would wait for each in turn."""
-    assert _move(wait=-1.0) == "later"
+    monkeypatch.setattr(decision_moves, "PURGE_WAIT_S", -1.0)
+    assert _move() == decision_moves.Moved(KEY, "later")
     assert world.log == []
 
 
@@ -568,6 +625,7 @@ def _move_keys(*keys: str) -> dict[str, str]:
             keys,
             from_store=MIRROR,
             to_store=COLLECTION,
+            renamed={},
             set_keys=decision_moves.WIDENED,
             until=FOREVER,
         )
@@ -645,7 +703,7 @@ def test_a_decision_rewritten_before_its_lease_is_busy(world: _World) -> None:
     """Fails when a move copies a decision whose row was replaced (another memory id)
     between its read and its lease, under a lease that no longer covers it."""
     world.head_later = _row(memory_id=OTHER_ID)
-    assert _move() == "busy"
+    assert _move() == decision_moves.Moved(KEY, "busy")
     assert _names(world) == ["lease", "released"]
 
 
@@ -654,12 +712,42 @@ def test_a_version_only_the_authority_holds_leaves_the_key_busy(world: _World) -
     authority's journal holds one it does not yet, and purges the source with that
     version uncopied; or when the records it copied stay in the target."""
     world.pg, world.journal_only = True, [43]
-    assert _move() == "busy"
+    assert _move() == decision_moves.Moved(KEY, "busy")
     assert not {"version", "purge"} & set(_names(world))
     assert world.log[-2:] == [("undo", [KEY]), ("released", ID)]
     world.journal_only = []
     world.log.clear()
-    assert _move() == ""
+    assert _move() == decision_moves.Moved(KEY, "")
+
+
+@pytest.mark.parametrize("why", ["", "changed"])
+def test_a_moves_first_step_runs_under_the_lease_its_copy_holds(world: _World, why: str) -> None:
+    """Fails when a move's first step runs outside the review lease the copy takes, or
+    after any copy, so what it takes off the decision could come back before the copy;
+    or when a step that answers why not still copies, links or purges anything."""
+
+    async def before_copy() -> str:
+        world.log.append(("before",))
+        return why
+
+    got = asyncio.run(
+        decision_moves.move(
+            ORG,
+            KEY,
+            from_store=MIRROR,
+            to_store=COLLECTION,
+            to_key=KEY,
+            set_keys=decision_moves.WIDENED,
+            before_copy=before_copy,
+        )
+    )
+    assert got == decision_moves.Moved(KEY, why)
+    names = [entry[0] for entry in world.log]
+    if why:
+        assert names == ["lease", "before", "released"]
+    else:
+        assert names[:2] == ["lease", "before"] and "records" in names
+        assert names.index("purge") < names.index("released")
 
 
 def test_a_gone_decision_is_not_moved(world: _World) -> None:
@@ -667,10 +755,10 @@ def test_a_gone_decision_is_not_moved(world: _World) -> None:
     reported as moved, and when one whose copy landed is not purged and audited under the
     id the target holds."""
     world.head = None
-    assert _move() == "gone"
+    assert _move() == decision_moves.Moved(KEY, "gone")
     assert world.log == []
     world.target_edges, world.there = True, _row(namespace=COLLECTION)
-    assert _move() == ""
+    assert _move() == decision_moves.Moved(KEY, "")
     assert _names(world) == ["purge", "audit"]
     assert ("purge", [MIRROR], "moved", None) in world.log
 
@@ -681,10 +769,12 @@ def test_edges_a_removed_copy_left_are_no_landed_copy(world: _World) -> None:
     removal is not finished: the key is `purging` until it is confirmed, then `gone`."""
     world.head, world.target_edges = None, True
     world.undo_confirmed_after = 99
-    assert _move(wait=0.45) == "purging"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(decision_moves, "PURGE_WAIT_S", 0.45)
+        assert _move() == decision_moves.Moved(KEY, "purging")
     world.log.clear()
     world.undo_confirmed_after = 0
-    assert _move() == "gone"
+    assert _move() == decision_moves.Moved(KEY, "gone")
     assert world.log == [("undo", [KEY])]
 
 
@@ -1384,17 +1474,19 @@ class _Counting:
         self.held, self.wrote = held, wrote or {}
         self.inserts: list[tuple[str, dict[str, Any]]] = []
         self.reads: list[dict[str, Any]] = []
+        self.sent: list[dict[str, Any]] = []
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
         return {"n": self.held.get(sql.split(" FROM ")[1].split()[0], 0)}
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self.reads.append(dict(params))
-        return [{"memory_key": KEY}]
+        return [{"memory_key": KEY, "source_key": KEY}]
 
     async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
         table = sql.split()[2]
         self.inserts.append((table, kw))
+        self.sent.append(dict(params))
         return self.wrote.get(table, 0)
 
 
@@ -1411,12 +1503,19 @@ def test_every_copy_filters_its_rows_in_an_inner_query() -> None:
 def test_a_copy_that_writes_fewer_rows_than_the_source_holds_is_named() -> None:
     """Fails when a copy that wrote fewer rows than its count read is not named, a table
     with no row to copy is inserted into, an insert carries a deduplication token, which
-    would drop a retry's blocks, or edges written short read as whole."""
+    would drop a retry's blocks, or edges written short read as whole; or when a copy
+    is not sent the key it writes at."""
     held = {"loom.memory_doc_stats": 1, "loom.decision_reviews": 2}
     client = _Counting(held, {"loom.memory_doc_stats": 3})
     short = asyncio.run(
         move_store.copy_rows(
-            ORG, KEY, [ID], from_namespace=MIRROR, to_namespace=COLLECTION, ch=client
+            ORG,
+            KEY,
+            [ID],
+            from_namespace=MIRROR,
+            to_namespace=COLLECTION,
+            to_key=NEW_KEY,
+            ch=client,
         )
     )
     assert short == ["loom.decision_reviews"]
@@ -1424,31 +1523,48 @@ def test_a_copy_that_writes_fewer_rows_than_the_source_holds_is_named() -> None:
         ("loom.memory_doc_stats", {"dedup": False}),
         ("loom.decision_reviews", {"dedup": False}),
     ]
+    assert {(p["key"], p["to_key"]) for p in client.sent} == {(KEY, NEW_KEY)}
     edges = _Counting({"loom.decision_sources": 2}, {"loom.decision_sources": 1})
     copied = move_store.copy_edges(
-        ORG, KEY, from_namespace=MIRROR, to_namespace=COLLECTION, scope="", ch=edges
+        ORG,
+        KEY,
+        from_namespace=MIRROR,
+        to_namespace=COLLECTION,
+        to_key=NEW_KEY,
+        scope="",
+        ch=edges,
     )
     assert asyncio.run(copied) is False
+    assert [(p["key"], p["to_key"]) for p in edges.sent] == [(KEY, NEW_KEY)]
+
+
+def test_every_copy_writes_the_key_it_is_sent() -> None:
+    """Fails when a copy keeps the source's key, so a move under another key (a
+    narrowing's keeper) would leave its rows at a key the target does not read."""
+    for copy in (*move_store._BY_KEY, *move_store._BY_IDS, move_store._REVIEWS, move_store._EDGES):
+        assert "{to_key:String} AS memory_key" in copy.replace, copy.table
 
 
 def test_a_landed_copy_is_read_by_the_memory_id_of_the_source_edges() -> None:
     """Fails when the read of a landed copy names other than both namespaces, counts an
-    edge neither live nor kept, or asks for no key."""
+    edge neither live nor kept, asks for no key, or reads the target at another key than
+    the one the copy writes, or answers it in place of the source's."""
     client = _Counting({})
     got = asyncio.run(
         move_store.copied_keys(
-            ORG, [KEY], from_namespace=MIRROR, to_namespace=COLLECTION, ch=client
+            ORG, {KEY: NEW_KEY}, from_namespace=MIRROR, to_namespace=COLLECTION, ch=client
         )
     )
     assert got == {KEY}
     (params,) = client.reads
     assert (params["ns"], params["to"], params["keys"]) == (MIRROR, COLLECTION, [KEY])
+    assert params["to_keys"] == [NEW_KEY]
     assert params["states"] == list(SUPPORTING_STATES)
     assert "(memory_key, memory_id) IN (" in move_store._COPIED
     assert (
         asyncio.run(
             move_store.copied_keys(
-                ORG, [], from_namespace=MIRROR, to_namespace=COLLECTION, ch=client
+                ORG, {}, from_namespace=MIRROR, to_namespace=COLLECTION, ch=client
             )
         )
         == set()
@@ -1494,6 +1610,7 @@ class _Records:
     pg: bool = False
     pg_heads: list[str] = field(default_factory=list)
     owed: list[dict[str, Any]] = field(default_factory=list)
+    keys_read: list[str] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -1515,6 +1632,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
 
     async def versions(org: str, namespace: str, schema: str, key: str, wanted: Any) -> tuple:
         assert namespace == COLLECTION
+        state.keys_read.append(key)
         return {r: v for r, v in state.there.items() if r in wanted}, set(state.active_there)
 
     async def stored(org: str, namespace: str, schema: str, key: str, wanted: Any, names: Any):
@@ -1571,13 +1689,14 @@ def held(monkeypatch: pytest.MonkeyPatch) -> _Records:
     return state
 
 
-def _copy_records() -> int:
+def _copy_records(to_key: str = KEY) -> int:
     return asyncio.run(
         records.copy_records(
             ORG,
             KEY,
             from_namespace=MIRROR,
             to_namespace=COLLECTION,
+            to_key=to_key,
             set_keys=decision_moves.WIDENED,
         )
     )
@@ -1605,6 +1724,15 @@ def test_copied_records_keep_their_ids_and_lose_their_list_origin(held: _Records
     assert states[(_RID, "outcome")] == "value"
     assert states[(_RID, "scope")] == "absent"
     assert {f["namespace"] for f in held.fields} == {COLLECTION}
+
+
+def test_records_copied_under_another_key_are_read_and_written_there(held: _Records) -> None:
+    """Fails when a copy under another key (a narrowing's keeper, which moves to the key
+    its list origin derives) reads the target's records at the source's key or writes a
+    copy there."""
+    assert _copy_records(OTHER_KEY) == 2
+    assert held.keys_read == [OTHER_KEY]
+    assert {(r["memory_key"], r["memory_id"]) for r in held.inserted} == {(OTHER_KEY, ID)}
 
 
 def test_a_repeat_copies_only_what_the_target_lacks(held: _Records) -> None:

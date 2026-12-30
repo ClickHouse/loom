@@ -11,10 +11,12 @@ that source's words when a narrowing item gave it (`rederive`), and its copy, wi
 text, goes to the mirror first. Every narrowing item's edge leaves the collection's
 decision for its mirror decision, with the versions it supports.
 
-The part that stays keeps the decision's memory id and key. Each part that leaves is a new
-decision of the mirror, at the decision's key under the part's list origin, so a mirror
-never holds a key of the whole collection; when nothing stays, the collection's decision
-is purged once every part is copied. Pure: no I/O."""
+The part that stays keeps the decision's memory id and key. When nothing stays, the part
+of one list origin keeps its memory id and history (`SplitPlan.keeper`), at the key its
+list origin derives: the originating item's when its part holds every version, else the
+first that does; with none, every part is a new decision.
+Whether a version stays is known only once its re-derivation is judged, so the keeper is
+named whatever stays, and the caller uses it only when nothing does. Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ from server.memory.domain.decision_removal import DocRef
 from server.memory.domain.decision_versions import (
     VersionRead,
     active_version,
+    said_order,
     supports,
 )
 from server.memory.domain.lineage import AUTHOR_STANCES, SUPPORTING_STATES, LineageEdge
@@ -61,6 +64,10 @@ class Part:
 class SplitPlan:
     versions: tuple[VersionSplit, ...]  # one per held version, oldest first
     parts: tuple[Part, ...]  # one per list origin holding a version, in origin order
+    # The origin whose part holds every version, which keeps the decision's memory id and
+    # history, at the key the origin derives, when no version stays: the originating
+    # item's when it does, else the first that does; None when none does.
+    keeper: str | None
 
     def ids(self, *actions: Action) -> tuple[str, ...]:
         return tuple(v.record_id for v in self.versions if v.action in actions)
@@ -112,7 +119,8 @@ def split(
         wide = tuple(sorted({e.address for e in sources if e.address not in items}))
         origins = tuple(sorted({e.source_uri for e in at_items}))
         splits.append(VersionSplit(v.version_id, _action(v, at_items, wide), origins, wide))
-    return SplitPlan(tuple(splits), _parts(splits, standing, items))
+    parts = _parts(splits, standing, items)
+    return SplitPlan(tuple(splits), parts, _keeper(splits, parts, standing, items))
 
 
 def _action(v: VersionRead, at_items: Sequence[LineageEdge], wide: tuple[DocRef, ...]) -> Action:
@@ -137,6 +145,26 @@ def _parts(
         )
         for origin in sorted({o for s in splits for o in s.origins})
     )
+
+
+def _keeper(
+    splits: Sequence[VersionSplit],
+    parts: Sequence[Part],
+    edges: Sequence[LineageEdge],
+    items: Collection[DocRef],
+) -> str | None:
+    """The origin whose part holds every version: the originating item's (the item whose
+    author edge was said first) when it does, else the first part that does; None when
+    none does."""
+    every = {s.record_id for s in splits}
+    whole = [p.origin for p in parts if set(p.record_ids) == every]
+    if not whole:
+        return None
+    authors = sorted(
+        (e for e in edges if e.address in items and e.stance in AUTHOR_STANCES), key=said_order
+    )
+    first = authors[0].source_uri if authors else ""
+    return first if first in whole else whole[0]
 
 
 __all__ = ["Action", "Part", "SplitPlan", "VersionSplit", "split"]

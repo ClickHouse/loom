@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import AsyncIterator, Callable, Collection, Iterator
+from collections.abc import AsyncIterator, Callable, Collection, Iterator, Mapping
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -462,7 +462,9 @@ async def test_a_purge_under_the_callers_leases_deletes_only_the_heads_it_read(
         *,
         leased: Collection[str],
         moved_to: str | None,
+        renamed: Mapping[str, str],
     ) -> list[str]:
+        assert not renamed
         erased.append((leased, moved_to))
         return list(keys)
 
@@ -1098,8 +1100,9 @@ async def test_a_key_whose_lineage_links_are_not_erased_stays_unconfirmed(
         *,
         leased: Collection[str],
         moved_to: str | None,
+        renamed: Mapping[str, str],
     ) -> list[str]:
-        assert not leased and moved_to is None
+        assert not leased and moved_to is None and not renamed
         asked.append((list(keys), dict(ids)))
         return [k for k in keys if k != "decision:b"]
 

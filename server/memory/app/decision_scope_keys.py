@@ -12,7 +12,7 @@ from server.memory.store import ActiveRecord, active_record
 from server.memory.store.records import scoped_record_rows
 
 
-async def other_stores(org: str, scope: Scope) -> list[str]:
+async def other_stores(scope: Scope) -> list[str]:
     """The stores of the collection of `scope` other than its own that may hold a decision
     at a key of `scope`: the collection for a per-item decision, which a widening moves
     there with its key. None for a decision of the whole collection: every key a mirror
@@ -36,7 +36,7 @@ async def recorded_key(org: str, key: str, scope: Scope) -> tuple[str, ActiveRec
     keyed head reads, the disambiguated key in the store and `key` in the collection; none
     for a decision of the whole collection, which takes no disambiguated key, or while a
     live server reads no scoped key."""
-    others = await other_stores(org, scope)
+    others = await other_stores(scope)
     if not others:
         return key, None
     moved = disambiguated(key, scope)

@@ -2797,7 +2797,7 @@ async def _take_revised(org: str, t: Target, kept: list[dx.Candidate], state: _K
     if not keys:
         return
     if state.beside_other_store is None:
-        state.beside_other_store = bool(await other_stores(org, t.scope))
+        state.beside_other_store = bool(await other_stores(t.scope))
     if state.beside_other_store:
         state.taken |= await revised_keys(org, keys, t.scope)
     state.revisions_read |= keys

@@ -3,7 +3,9 @@ the other (`server/memory/app/decision_moves.py`): the read of the decisions a s
 documents hold edges to, the read of the keys whose copy already landed, the reads of what
 a move copies through a writer's own path (versions, embeddings, chunks, proposals), and
 the copies no other writer owns, each an `INSERT ... SELECT` of the source namespace's rows
-with the namespace replaced and every other column kept, the memory id among them; and,
+with the namespace and the key replaced (the key a move writes the decision at, its own but
+for a narrowing's, under its list origin) and every other column kept, the memory id among
+them; and,
 for a narrowing's copy of some versions into a new decision of the mirror, its review
 records under the copy's id and key, the reason and note kept only on a record about the
 copy's own versions, and the read of the key's versions that, with its records, tells a
@@ -65,16 +67,18 @@ FROM loom.memory_versions FINAL
 WHERE {_OWN_KEY}
 ORDER BY version
 LIMIT {{lim:UInt32}}"""
-# The keys of `keys` whose target namespace ({to}) holds a live or kept edge under a memory
-# id the source namespace's edges of the key name: a copy that landed.
+# The keys of `keys` whose target namespace ({to}) holds, at the key of `to_keys` in the
+# same place, a live or kept edge under a memory id the source namespace's edges of the key
+# name: a copy that landed.
 _COPIED: Final = f"""
-SELECT DISTINCT memory_key
+SELECT DISTINCT transform(memory_key, {{to_keys:Array(String)}}, {{keys:Array(String)}}, '')
+  AS source_key
 FROM loom.decision_sources FINAL
 WHERE org = {{org:String}} AND namespace = {{to:String}} AND {EXTRACTOR_ROWS_SQL}
-  AND memory_key IN {{keys:Array(String)}}
+  AND memory_key IN {{to_keys:Array(String)}}
   AND state IN {{states:Array(String)}}
   AND (memory_key, memory_id) IN (
-    SELECT memory_key, memory_id
+    SELECT transform(memory_key, {{keys:Array(String)}}, {{to_keys:Array(String)}}, ''), memory_id
     FROM loom.decision_sources FINAL
     WHERE {_FROM} AND {EXTRACTOR_ROWS_SQL} AND memory_key IN {{keys:Array(String)}})
 LIMIT {{lim:UInt32}}"""
@@ -90,12 +94,13 @@ _PROPOSALS: Final = f"SELECT * FROM loom.decision_proposals FINAL WHERE {_OWN_KE
 @dataclass(frozen=True, slots=True)
 class _Copy:
     """The rows of `table` that `where` names in the source namespace, again in the target
-    ({to}) with `replace` (the namespace, and the scope for the edges), every other column
-    kept: `count` counts them, `insert` copies them, filtering in an inner query."""
+    ({to}) with `replace` (the namespace and the key, {to_key}, and the scope for the
+    edges), every other column kept: `count` counts them, `insert` copies them, filtering
+    in an inner query."""
 
     table: str
     where: str
-    replace: str = "{to:String} AS namespace"
+    replace: str = "{to:String} AS namespace, {to_key:String} AS memory_key"
     final: bool = True
 
     @property
@@ -168,7 +173,7 @@ _REVIEWS_ONTO: Final = _Copy(
 _EDGES: Final = _Copy(
     "loom.decision_sources",
     _OWN_KEY,
-    replace="{to:String} AS namespace, {scope:String} AS scope",
+    replace="{to:String} AS namespace, {to_key:String} AS memory_key, {scope:String} AS scope",
 )
 
 
@@ -257,16 +262,17 @@ async def key_history(
 
 async def copied_keys(
     org: str,
-    memory_keys: Collection[str],
+    memory_keys: Mapping[str, str],
     *,
     from_namespace: str,
     to_namespace: str,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """The extractor's keys of `memory_keys` whose copy into `to_namespace` landed: the
-    target holds a live or kept edge of the key under a memory id the edges of the key in
+    """The extractor's keys of `memory_keys` (key -> the key a move writes it at in
+    `to_namespace`) whose copy into `to_namespace` landed: the target holds a live or kept
+    edge at the key it is written at, under a memory id the edges of the key in
     `from_namespace` name."""
-    keys = sorted(set(memory_keys))
+    keys = sorted(memory_keys)
     if not keys:
         return set()
     rows = await (ch or _default_client()).query_all(
@@ -276,11 +282,12 @@ async def copied_keys(
             "ns": from_namespace,
             "to": to_namespace,
             "keys": keys,
+            "to_keys": [memory_keys[k] for k in keys],
             "states": list(SUPPORTING_STATES),
             "lim": len(keys),
         },
     )
-    return {str(r["memory_key"]) for r in rows}
+    return {str(r["source_key"]) for r in rows}
 
 
 async def embedding_rows(
@@ -324,14 +331,15 @@ async def copy_rows(
     *,
     from_namespace: str,
     to_namespace: str,
+    to_key: str,
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The rows of the key no writer's own path copies, again in `to_namespace`: its review
-    records, lexical statistics, reinforcement row, pending re-derivations and the
-    reference rows of every id in `memory_ids`. The tables whose copy wrote fewer rows
-    than the source holds."""
+    """The rows of the key no writer's own path copies, again in `to_namespace` at
+    `to_key`: its review records, lexical statistics, reinforcement row, pending
+    re-derivations and the reference rows of every id in `memory_ids`. The tables whose
+    copy wrote fewer rows than the source holds."""
     client = ch or _default_client()
-    params = _params(org, from_namespace, memory_key) | {"to": to_namespace}
+    params = _params(org, from_namespace, memory_key) | {"to": to_namespace, "to_key": to_key}
     ids = sorted(set(memory_ids))
     copies = [(c, params) for c in _BY_KEY]
     if ids:
@@ -345,12 +353,17 @@ async def copy_edges(
     *,
     from_namespace: str,
     to_namespace: str,
+    to_key: str,
     scope: str,
     ch: _CHClient | None = None,
 ) -> bool:
-    """Every edge of the extractor's key, in any state, again in `to_namespace` with
-    `scope`: one statement, the move's last copy. Whether it wrote every edge."""
-    params = _params(org, from_namespace, memory_key) | {"to": to_namespace, "scope": scope}
+    """Every edge of the extractor's key, in any state, again in `to_namespace` at `to_key`
+    with `scope`: one statement, the move's last copy. Whether it wrote every edge."""
+    params = _params(org, from_namespace, memory_key) | {
+        "to": to_namespace,
+        "to_key": to_key,
+        "scope": scope,
+    }
     return await _whole(ch or _default_client(), _EDGES, params)
 
 
