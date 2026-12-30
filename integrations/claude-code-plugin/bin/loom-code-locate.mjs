@@ -21,6 +21,11 @@ const CONSUMER = "loom-code-locate";
 const LIMIT = 4096;
 const EXIT = { found: 0, unavailable: 1, usage: 2, refused: 3, unresolved: 4 };
 
+// Git before 2.44 rejects --no-lazy-fetch. Refuse all transports so a
+// missing object in a partial clone always leaves the question unresolved.
+process.env.GIT_NO_LAZY_FETCH = "1";
+process.env.GIT_ALLOW_PROTOCOL = "";
+
 async function question() {
   const chunks = [];
   let bytes = 0;
@@ -52,7 +57,7 @@ function trackedEvidence(root, deadline, answer, reply) {
   const paths = new Set([...units, ...answer.locations].map((row) => row.path));
   const files = gitBefore(
     deadline,
-    ["--no-lazy-fetch", "--no-replace-objects", "--literal-pathspecs", "ls-tree", "-z", answer.commit, "--", ...paths],
+    ["--no-replace-objects", "--literal-pathspecs", "ls-tree", "-z", answer.commit, "--", ...paths],
     root,
     true,
   );
@@ -67,7 +72,7 @@ function trackedEvidence(root, deadline, answer, reply) {
   return units.every((unit) => {
     const timeoutMs = Math.min(1000, deadline - Date.now());
     if (timeoutMs <= 0) return false;
-    const blob = git(["--no-lazy-fetch", "--no-replace-objects", "cat-file", "blob", ids.get(unit.path)], root, {
+    const blob = git(["--no-replace-objects", "cat-file", "blob", ids.get(unit.path)], root, {
       timeoutMs,
       raw: true,
       maxBuffer: 1024 * 1024,
