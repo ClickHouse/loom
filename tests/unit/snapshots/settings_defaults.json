@@ -576,6 +576,8 @@
  "content_compaction_group_page": 10000,
  "content_compaction_part_batch": 64,
  "content_compaction_pass_seconds": 7200,
+ "content_cutover_page_documents": 100,
+ "content_cutover_page_members": 10000,
  "content_embed_backlog_pause_hours": 6.0,
  "content_embed_budget_read_seconds": 60.0,
  "content_embed_drain_batch_chunks": 1000,

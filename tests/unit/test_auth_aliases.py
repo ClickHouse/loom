@@ -242,6 +242,100 @@ async def test_the_verified_spellings_are_the_whole_statement_over_verified_pair
         await al.spellings("acme", "lee@acme.io", ch=past, verified_only=True)
 
 
+@pytest.mark.asyncio
+async def test_the_handles_of_a_name_are_one_ordered_statement_one_past_the_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ClickHouse statement of `account_handles`, whole: the active accounts whose
+    handle is the name in lower case, with or without an address, each handle once, in
+    the handles' order, one handle past the bound, the org and the name bound as
+    parameters. Fails when the answer is not the stored handles sorted, with no more
+    in the store."""
+    stored = [{"owner_email": "lee"}, {"owner_email": "Lee"}]
+    ch = RecordingCH().on("FROM loom.namespaces FINAL", stored)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    assert await al.account_handles("acme", "LEE") == (["Lee", "lee"], False)
+    assert await al.account_handle("acme", "LEE") == "Lee"
+    sent = ch.calls[0]
+    assert " ".join(sent.sql.split()) == (
+        "SELECT DISTINCT owner_email FROM loom.namespaces FINAL"
+        " WHERE org = {org:String} AND ifNull(active, true) = true"
+        " AND lowerUTF8(owner_email) = {low:String}"
+        f" ORDER BY owner_email LIMIT {al.WHOLE_TIE_ROWS + 1}"
+    )
+    assert sent.params == {"org": "acme", "low": "lee"}
+
+
+def _handles_of(monkeypatch: pytest.MonkeyPatch, authority: str, stored: list[str]) -> None:
+    """The directory of `authority` whose active accounts store the handles `stored`, a
+    row for each. ClickHouse answers the ones that are the name in lower case, each once,
+    in the order and to the LIMIT its statement states. The Postgres head answers every
+    row whose handle is the name with its ASCII letters lowered, or is wider than its
+    folding, in the order they are stored."""
+    from server.core import pg
+
+    def clickhouse(sql: str, params: dict[str, Any]) -> list[dict[str, str]]:
+        limit = re.search(r"LIMIT (\d+)", sql)
+        assert limit is not None, sql
+        found = list(dict.fromkeys(h for h in stored if h.lower() == params["low"]))
+        if "ORDER BY owner_email" in sql:
+            found.sort()
+        return [{"owner_email": h} for h in found[: int(limit.group(1))]]
+
+    async def fetch(sql: str, org: str, low: str) -> list[dict[str, str]]:
+        assert "LIMIT" not in sql, sql
+        lowered = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+        return [
+            {"owner_email": h}
+            for h in stored
+            if h.translate(lowered) == low or len(h.encode()) > len(h)
+        ]
+
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg, "fetch", fetch)
+    ch = RecordingCH().on("FROM loom.namespaces FINAL", clickhouse)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_handles_past_their_bound_are_the_first_in_order_and_say_the_store_holds_more(
+    monkeypatch: pytest.MonkeyPatch, authority: str
+) -> None:
+    """Fails when the handles of a name that more stored handles are than
+    `WHOLE_TIE_ROWS` come in the store's order, as more than the bound, or as the whole:
+    either store answers the first of them in sort order and that it holds more, and at
+    the bound each one and that it holds no more. A second namespace of one handle and
+    a handle wider than its folding that is another name take no place of the bound."""
+    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 2)
+    others = ["Lee", "L\u00e9e", "\u00c5sa"]  # a second namespace, two other names
+    _handles_of(monkeypatch, authority, ["lee", "Lee", "LEE", *others])
+    assert await al.account_handles("acme", "lee") == (["LEE", "Lee"], True)
+    assert await al.account_handle("acme", "lee") == "LEE"
+    _handles_of(monkeypatch, authority, ["lee", "Lee", *others])
+    assert await al.account_handles("acme", "LEE") == (["Lee", "lee"], False)
+
+
+@pytest.mark.asyncio
+async def test_the_bound_counts_a_handle_the_fold_then_leaves_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a ClickHouse read of a name's handles that returns one more than
+    `WHOLE_TIE_ROWS` is answered as the whole because the fold in Python left one out:
+    the handle it drops took a place of the statement's LIMIT, so the store may hold more.
+    Each fold follows its own Unicode data: `lowerUTF8` of ClickHouse 26.12 lowers U+A7DC
+    to U+019B and `str.lower` of Python 3.12 keeps it, so the statement returns a handle
+    the fold leaves out. A Python that lowers it keeps the handle, which the bound then
+    cuts as the last in order: the answer is the same."""
+    monkeypatch.setattr(al, "WHOLE_TIE_ROWS", 2)
+    name = "\u019bee"
+    stored = ["\u019bEe", name, "\ua7dcee"]  # in the statement's order
+    assert stored == sorted(stored) and [h.lower() == name for h in stored[:2]] == [True, True]
+    ch = RecordingCH().on("FROM loom.namespaces FINAL", [{"owner_email": h} for h in stored])
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    assert await al.account_handles("acme", name) == (stored[:2], True)
+
+
 def _accounts_at(address: str, count: int) -> list[dict[str, str]]:
     """`count` accounts whose verified email is `address`."""
     return [{"owner_email": f"handle-{i}", "contact_email": address} for i in range(count)]
