@@ -203,6 +203,10 @@ const guidance = "https://code.claude.com/docs/en/memory";
     });
     pasteForm.addEventListener("submit", (event) => {
       event.preventDefault();
+      // A share URL starts a repository read immediately. Pasting a file is the
+      // other check, so that read must not paint over the paste result.
+      current?.abort();
+      current = undefined;
       show(checkPaste(pasteText.value, pasteName.value));
     });
     copyButton.addEventListener("click", async () => {
