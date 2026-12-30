@@ -422,7 +422,7 @@ def test_an_item_with_version_0_and_no_note_is_kept() -> None:
 
 
 def test_the_table_refuses_the_names_the_check_before_the_queue_leaves_out() -> None:
-    """The dumped table's check is the reserved names `is_private_answer` sends to the
+    """The dumped table's check is the reserved names whose items `_shares` files in the
     private store, as a ClickHouse term."""
     from server.core import naming
 
@@ -1508,11 +1508,12 @@ def test_an_answer_made_under_private_work_goes_to_the_private_store(
     assert _receipts(private_written) == [_receipt(MEMORY, "n", "k", 7)]
 
 
-def test_an_answer_with_an_item_of_a_mirror_or_a_code_store_goes_whole_to_the_private_store(
+def test_an_answer_with_an_item_of_a_mirror_goes_whole_to_the_private_store(
     written: list[list[dict[str, Any]]], private_written: list[list[dict[str, Any]]]
 ) -> None:
-    """The ordinary table refuses a reserved name with every row of its insert, and one
-    answer's rows are never split between the stores."""
+    """An answer that carries a mirror's item read the mirror, as a request marked for one
+    did, so its ordinary items go with it: what it served beside them may depend on what
+    the mirror holds."""
 
     def note() -> None:
         rr.note_memory(MIRROR, "k", version=1, sha256=SHA)
@@ -1532,20 +1533,28 @@ def test_an_answer_with_an_item_of_a_mirror_or_a_code_store_goes_whole_to_the_pr
     )
 
 
-def test_an_answer_with_an_item_of_a_derived_shadow_goes_whole_to_the_private_store(
-    written: list[list[dict[str, Any]]], private_written: list[list[dict[str, Any]]]
+@pytest.mark.parametrize("reserved", ["team-a~derived", STORE, "_org"])
+def test_an_item_under_a_reserved_name_leaves_the_answers_ordinary_items_in_the_ordinary_table(
+    written: list[list[dict[str, Any]]],
+    private_written: list[list[dict[str, Any]]],
+    reserved: str,
 ) -> None:
-    """A derived shadow's name is reserved too, so its item takes the answer's ordinary
-    items with it, and the ordinary table never meets the name."""
+    """Each item is filed by the name it is stored under: a derived shadow's, a code
+    store's or the org layer's in the private store, which the ordinary table refuses, and
+    every other in the ordinary table, whatever else the answer carries. Fails when the
+    reserved item takes the ordinary one to the private store: every reader of the
+    ordinary table would then count fewer reads of a row it reads because another
+    reader's answer carried a row it does not."""
 
     def note() -> None:
-        rr.note_memory("team-a~derived", "k", version=1, sha256=SHA)
+        rr.note_memory(reserved, "k", version=1, sha256=SHA)
+        rr.note_document(reserved, "doc://a", revision=2)
         _note_k()
 
     _run(_op(note))
-    assert written == []
+    assert _receipts(written) == [_receipt(MEMORY, "n", "k", 3, SHA)]
     assert sorted(_receipts(private_written)) == sorted(
-        [_receipt(MEMORY, "team-a~derived", "k", 1), _receipt(MEMORY, "n", "k", 3)]
+        [_receipt(MEMORY, reserved, "k", 1), _receipt(DOCUMENT, reserved, "doc://a", 2)]
     )
 
 

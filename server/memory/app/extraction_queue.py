@@ -1584,10 +1584,11 @@ def queued_rule_agent(row: dict[str, Any]) -> str:
 
 async def replay_row(row: dict[str, Any]) -> int:
     """Run one queued request through the inline handler under the enqueuer's
-    principal and read scope; returns memories written. Rows it writes under a run
+    principal and read scope; returns memories written, those committed but not yet
+    published among them (`handler.replay_extraction`). Rows it writes under a run
     that was closed with `demote` or `expire` before the replay began take that mode."""
     from server.identity.domain.read_scope import read_filters_bound
-    from server.memory.app.extract.handler import handle_memory_set_from_messages
+    from server.memory.app.extract.handler import replay_extraction
     from server.memory.domain import provenance as _prov
     from server.memory.domain.trust import subject_of
     from server.tasks.app import run as run_ledger
@@ -1615,9 +1616,7 @@ async def replay_row(row: dict[str, Any]) -> int:
         # Read before the handler runs: a close that lands while it runs has revised
         # the rows written before it, and a read after it would revise them again.
         retain = await run_ledger.closed_retain(*run)
-        out = await handle_memory_set_from_messages(
-            request, rule_agent=queued_rule_agent(row), replayed=True
-        )
+        out = await replay_extraction(request, rule_agent=queued_rule_agent(row), replayed=True)
         if retain:
             # A result with no id inserted no row: it restates one stored before this
             # replay ran, which an earlier attempt of the same request may have written.

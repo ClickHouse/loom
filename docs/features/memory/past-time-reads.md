@@ -761,8 +761,23 @@ rows the caller may not read answers `found: false`, as one that holds nothing. 
 the passages of the namespace and of its derived shadow that the caller's label
 condition admits, and judges each ingestion by the retirements filed under the name it
 is stored under, so a labelled document deleted or replaced by then is not served;
-`knowledge.inspect` dates each revision's retirement the same way. The records
-`knowledge.restore` writes are read under the same names (deleted and restored, below).
+`knowledge.inspect` dates each revision's retirement the same way. A read at a time,
+and one by revision, finds the document's newest ingestion live then, or the newest that
+records the revision asked, before it applies the caller's label condition: when the
+caller may not read that ingestion, the read answers `found: false` and the search leaves
+the document out, never serving an older ingestion in its place. A person's kept
+revision of a shared document, stored in the shadow at its address, is no ingestion of
+the document for another reader: the reads leave it out first, so another reader is
+answered as if it were absent, by time and by revision alike. Three kinds of kept
+revision are not left out, and are judged as any newer ingestion the caller may not read:
+on a shadow loaded whole, one whose set was stored since the replica loaded its sets,
+until the label set watermark moves (`acl_watermark_poll_seconds`) or the copy's TTL
+(`grant_cache_ttl_seconds`) passes; under the Postgres memory authority, one whose set
+lies past the sets a shadow's read keeps; and, on a shadow loaded whole or under the
+Postgres memory authority, one whose set was removed
+([reading labelled rows](../../architecture/labels.md#reading-labelled-rows)). The
+records `knowledge.restore` writes are read under the same names (deleted and restored,
+below).
 An answer carries the `label` of today's row, and `labelled` as its audience label when
 that row or a passage it serves is stored in the shadow; each passage is masked for the
 document stored where its chunk is. A search hit is read where its chunk is stored too:
@@ -879,22 +894,26 @@ record that applied at that world time: among the records that had started by th
 written last decides the key. It is served while it holds: its status is `active` or
 `superseded`, and its `valid_to` is empty or after the time asked. A time equal to
 `valid_to` is outside the record. A `rejected` or tombstoned record that decides a key
-serves nothing, and no older record of the key comes back. A record written with no key is
-its own logical key. Filters and predicates select as they do with no time field.
+serves nothing, and no older record of the key comes back. A requirement, hypothesis or
+experiment record is its writer's own, and the query with no time field returns each
+writer's record of a key, so with `as_of` the record that applied is chosen in each
+writer's records of the key, one for each writer: a record the caller may not read, or
+one that serves nothing, leaves out that writer's record alone. A record written with no
+key is its own logical key. Filters and predicates select as they do with no time field.
 
 Each row is the version row chosen and carries `version`, `recorded_at`, `since`
 (`current`, `changed` or `deleted`) and `superseded_at`, and under `as_of` its
 `valid_basis` (`stated` or `first_write`). The coverage block names the memory kind at
 `exact`, lists `before_retained_history` for a record time before the namespace's first
-record version and `pending` inside the settle window, and under `as_of` counts the rows
-that state no date under `date_not_stated`. An answer that holds a record is never before
-the retained history, so by default the read asks where the record history starts only
-for an empty answer. With `LOOM_PAST_TIME_RETAINED_FROM=true` every read asks and reports
-it as `retained_from` ([coverage](#coverage)). A record an erasure removed is not
-returned at any time: the erasure deletes its version history, a read that runs during
-the erasure drops the records it may reach, and a record whose current row is gone or
-was tombstoned in place is dropped. A redaction of a decision deletes its record, and no
-other record stands in for it.
+record version the caller may read and `pending` inside the settle window, and under
+`as_of` counts the rows that state no date under `date_not_stated`. An answer that holds a
+record is never before the retained history, so by default the read asks where the record
+history starts only for an empty answer. With `LOOM_PAST_TIME_RETAINED_FROM=true` every
+read asks and reports it as `retained_from` ([coverage](#coverage)). A record an erasure
+removed is not returned at any time: the erasure deletes its version history, a read that
+runs during the erasure drops the records it may reach, and a record whose current row is
+gone or was tombstoned in place is dropped. A redaction of a decision deletes its record,
+and no other record stands in for it.
 
 `memory.definitions.list` takes `known_as_of`. It lists the definitions the namespace
 shared at that record time, from the history of shared copies, and grades each against

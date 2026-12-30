@@ -30,7 +30,7 @@ from server.memory.app.extract.handler import (
 )
 from server.memory.app.query import handle_memory_bulk_get
 from server.memory.app.read_receipts import records_receipts, records_write_check
-from server.operations.base import Operation, Role
+from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 
 # ============================================================
 # Operation declarations
@@ -62,6 +62,9 @@ memory_bulk_set = Operation(
     stores_content=True,
     contract=2,
     criticality="batch",
+    # Up to about 255 s when each of `labels.ALONE_MAX` entries written alone waits out its
+    # publication. A resend under the call's key does not name what the call refused.
+    client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,
 )
 
 memory_set_from_messages = Operation(

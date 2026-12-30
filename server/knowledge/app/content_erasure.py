@@ -278,7 +278,7 @@ async def _finish_on(
             names = await folded_spellings(entry.org, user_id)
             await _erase_user_on(shard_id, [entry], user_id, names, erasure, sorted(doc_keys))
         # A done row goes to the shard alone: a restore that loses it, or replays its wait
-        # above it, leaves the wait to the next pass, whose step finds nothing left to end.
+        # above it, leaves the wait to a later pass, whose step finds nothing left to end.
         await shard_holds.insert_waits(
             c,
             [

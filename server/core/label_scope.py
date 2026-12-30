@@ -1120,11 +1120,12 @@ class LabelScope:
     shadow the loader read to the id of every set it loaded, and `kept` to those whose
     entries hold a kept entry, readable by the request or not: a keyed write never removes
     a version of one of them in passing (`server.memory.domain.labels.pair_of`), and a set
-    a shadow's `loaded` lacks is read by its id before a pair is split. `org` and `admit`
-    (what the request holds) let the term of a shadow past `SHADOW_IDS_BOUND_MAX` ids, or
-    of a capped one, apply the same rule in SQL over `loom.label_sets`; without `admit`
-    (the sets are not stored in ClickHouse) a term binds the ids the scope holds, and a
-    capped shadow serves only those. `requested` maps a shadow to the open publication
+    a shadow's `loaded` lacks is read by its id before a pair is split; a past-time read
+    leaves out the rows of those the request does not read (`unkept_and`). `org` and
+    `admit` (what the request holds) let the term of a shadow past `SHADOW_IDS_BOUND_MAX`
+    ids, or of a capped one, apply the same rule in SQL over `loom.label_sets`; without
+    `admit` (the sets are not stored in ClickHouse) a term binds the ids the scope holds,
+    and a capped shadow serves only those. `requested` maps a shadow to the open publication
     requests naming the request that it still passes the check of (`RequestedRow`): under
     `admitted`, a read of the live heads (`REQUESTED_TABLES`) lets in the version each one
     names, and no other row of its set. `shadows_unread` says the label sets, or the grant
@@ -1163,10 +1164,15 @@ class LabelScope:
     them off notes them where a later one takes it. The condition reads none of
     `shadows_unread`, `items_unchecked`, `items_past_bound`, `removals_unverified`,
     `withhold`, `uncounted`, `loaded`, `kept`, `left_out`, `clamped` and `platform_access`,
-    so `cache_key` leaves them out. `kept_person_entries` maps a shadow to the kept person
-    entries its readable sets carry, those read on the reader's own rows alone included,
-    which those sets' ids fix: a read takes the caller's own kept rows only from a shadow
-    whose sets hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
+    so `cache_key` leaves them out. `kept` decides one term beside the condition,
+    `unkept_and`, which only the statements of a read of memory or of a document at a past
+    time add, and nothing caches what those answer (`memory.app.past_time`,
+    `memory.app.changes`, `knowledge.app.past_time`; a list, a search and an ask at a past
+    time take none of their caches), so no cached answer depends on it.
+    `kept_person_entries` maps a shadow to the kept person entries its readable sets carry,
+    those read on the reader's own rows alone included, which those sets' ids fix: a read
+    takes the caller's own kept rows only from a shadow whose sets hold its entry, or a
+    capped one (`memory.store.sql.own_kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -1866,88 +1872,80 @@ def kept_read(scope: LabelScope, target: str) -> frozenset[int] | None:
     return scope.kept.get(shadow, frozenset()).intersection(scope.shadows.get(shadow, ()))
 
 
-def kept_unread(scope: LabelScope, target: str) -> frozenset[int]:
-    """The kept sets of `target`'s shadow (`LabelScope.kept`) that a read of `target` under
-    the request's mode (`request_mode`), on a table that names no writer, does not read, as
-    `namespaces_sql` renders it there: other people's own versions of the target's keys,
-    beside the shared versions this reader reads. A read at a past time leaves their
-    versions out before it groups a key's versions, so they decide nothing for this reader
-    (`memory.store.past_time`). A kept set the loader did not reach (a shadow read short, a
-    set stored since the copy was loaded) is not among them: its version stays among the
-    key's versions and is judged as any hidden version is. Empty when the read names no
-    set of the shadow, since it then reads none of the shadow's rows (`key_sql`). A capped
-    shadow's kept sets are sets the loader read, and the loader puts each one of those the
-    request may read in `shadows` (`auth.namespace_labels._readable_sets`), so a kept set
-    the request reads is never among these; the sets past the cap are never in `kept`
-    (`unkept_and` judges them in SQL where it can)."""
-    shadow = naming.shadow_of(target)
-    kept = scope.kept.get(shadow, frozenset())
-    if not kept:
-        return frozenset()
+def unkept_and(scope: LabelScope, target: str, params: dict[str, Any], *, of: str = "") -> str:
+    """The `AND` term that leaves out the rows of the kept sets of `target`'s shadow
+    (`LabelScope.kept`) that a read of `target` under the request's mode (`request_mode`),
+    on a table that names no writer, does not read, as `namespaces_sql` renders it there:
+    other people's own versions of memory keys, or revisions of documents, whose shared
+    ones it reads. A read at a past time applies it where it reads each row on its own
+    (after `FINAL`, or in a read without it), before it groups a key's versions or finds a
+    document's newest ingestion, so such a version or revision decides nothing for this
+    reader among what it groups (`memory.store.past_time`, `memory.store.past_time_search`,
+    `memory.store.history`, `knowledge.store.past_time`). `of` qualifies the two columns it
+    tests by their table or an alias (`memory_versions.` where the statement's select list
+    names an aggregate after one of them, as an alias shadows its column); its values are
+    set in `params` under names that start with `uk_`.
+
+    '' when the read names no set of the shadow, which it then reads no row of (`key_sql`);
+    a capped shadow whose sets are stored in ClickHouse is read by every request through
+    its term's subquery. Otherwise the term is sent whatever the shadow keeps, so whether
+    the shadow holds another person's kept set changes no statement and no column it reads,
+    only the values it binds and, past one form field of sets, how many parameters bind
+    them:
+
+    - a shadow the loader read whole, and a capped one under the Postgres memory authority,
+      which keeps the sets in Postgres (no `admit`) and reads only the sets the loader
+      read, bind the ids of the loaded kept sets the read does not read, an empty list when
+      there are none, in as many parameters as they take, tested with `has`
+      (`ch_params.one_of_unfolded`). The loader puts each loaded set the request may read
+      in `shadows` (`auth.namespace_labels._readable_sets`), so none of those is bound.
+      ClickHouse folds an `IN` over an empty list out of the plan, and the statement then
+      reads no `label_set_id`, which the bytes it reads would tell; a list read through a
+      subquery would keep the query condition cache from holding the statement's filter,
+      so a change read that touches few keys would read its whole range on every run;
+    - a capped shadow whose sets are stored in ClickHouse (`admit`) binds no list: a
+      subquery of `loom.label_sets` reads the shadow's sets that hold a kept entry and that
+      its term (`_shadow_term`) does not read, removed, carrying items, or holding an entry
+      the request does not hold (`_admitted_sql`), less the checked per-item sets the term
+      binds. It binds no id of another person's set. The subquery keeps the condition cache
+      from holding the filter of every statement the term is in, those that read the shadow
+      by its names alone (`key_sql`) included, so for such a reader a change read reads its
+      whole range on every run; for the same reason it needs no decision settings.
+
+    A kept set the term does not name stays among what the read groups and is judged as any
+    hidden version or revision is, so it still hides what it decides, which serves less,
+    never more: one past a capped shadow's cut under the Postgres memory authority; on a
+    shadow loaded whole, one stored since the copy the scope was built from was loaded,
+    until the org's label-set watermark moves or the copy's TTL passes; and on a shadow
+    loaded whole or a capped one under the Postgres memory authority, a removed kept set,
+    which the loader does not load, where the subquery of a capped shadow under ClickHouse
+    leaves it out."""
     render = _render(scope, Rows.ADMITTED, "", "")
     read = _readable_shadows(scope, [target], render.mode, render.owns)
     if not read:
-        return frozenset()
-    return kept.difference(i for s in read for i in s.ids)
-
-
-# A label set that holds a kept entry (`holds_kept`), over `loom.label_sets` in SQL.
-_HOLDS_KEPT_SQL: Final = (
-    f"arrayExists(e -> startsWith(e, '{PERSON_ENTRY_PREFIX}') AND endsWith(e, '{KEPT_SUFFIX}'),"
-    " input_namespaces)"
-)
-
-
-def unkept_and(scope: LabelScope, target: str, params: dict[str, Any], *, of: str = "") -> str:
-    """The `AND` term that leaves out the rows of the kept sets of `target`'s shadow the
-    request does not read: other people's own versions of keys whose shared versions it
-    reads. A read at a past time applies it before it groups a key's versions, so such a
-    version decides nothing for this reader among the versions it groups
-    (`memory.store.past_time`). '' when the read names no set of the shadow, which it then
-    reads no row of (`key_sql`). Otherwise it is sent whatever the shadow holds, an empty
-    list when it holds no kept set the request does not read, so whether the shadow holds
-    another person's kept set changes no statement and no column it reads, only the values
-    it binds and, past one form field of sets, how many parameters bind them.
-
-    The sets are `kept_unread`'s, bound in as many parameters as they take and tested with
-    `has` (`ch_params.one_of_unfolded`): an `IN` over an empty list folded out of the plan
-    would leave `label_set_id` unread, and a list read through a subquery would keep the
-    query condition cache from holding the statement's filter, so a change read that touches
-    few keys would read its whole range on every run. For a capped shadow judged in SQL
-    (`admit` given: the sets are stored in ClickHouse) a subquery over `loom.label_sets`
-    adds the shadow's sets that hold a kept entry and that the request does not hold
-    (`_admitted_sql`), as `_shadow_term` judges a capped shadow's sets, so a kept set past
-    the loader's cap is left out too. That subquery keeps the query condition cache from
-    holding the filter of every statement the term is in, those that read the shadow by its
-    names alone (`key_sql`) and hold no other subquery included, so for such a reader a
-    change read reads its whole range on every run. Without `admit` (the sets stored in
-    Postgres) a capped shadow binds the loaded kept sets alone: a kept set past the cap is
-    judged as any hidden version is, and still hides the key where it decides, which fails
-    closed. So does a kept set stored since the request's copy of the shadow's sets was
-    loaded, until the org's label-set watermark moves (`auth.namespace_labels`). Its values
-    are set in `params`. `of` qualifies the two columns by their table (`memory_versions.`)
-    where the statement's select list names an aggregate after one of them (`newest_label`),
-    as an alias shadows its column. A statement applies it where it reads each row on its
-    own: after `FINAL`, or in a read without it. The subquery needs no decision settings, as
-    `_shadow_term`'s does not: a set's entries do not change, so a kept set the request does
-    not hold stays one it does not hold."""
-    if not reads_shadows(scope, [target]):
         return ""
-    shadow = naming.shadow_of(target)
-    params["uk_shadow"] = shadow
-    sets, bound = ch_params.one_of_unfolded(
-        f"{of}label_set_id", sorted(kept_unread(scope, target)), "uk_sets", of="UInt64"
-    )
-    params |= bound
-    if shadow in scope.capped and scope.admit is not None:
-        params["uk_org"] = scope.org
+    shadow = read[0]
+    params["uk_shadow"] = shadow.name
+    if shadow.name in scope.capped and scope.admit is not None:
+        checked = scope.per_item.get(shadow.name, frozenset())
+        params["uk_org"], params["uk_p"], params["uk_k"] = (
+            scope.org,
+            PERSON_ENTRY_PREFIX,
+            KEPT_SUFFIX,
+        )
+        params["uk_i"] = [i for i in shadow.ids if i in checked]
         rule = _admitted_sql(scope.admit, params, "uk_a")
         sets = (
-            f"({sets} OR {of}label_set_id IN (SELECT label_set_id"
-            " FROM loom.label_sets FINAL WHERE org = {uk_org:String}"
-            " AND namespace = {uk_shadow:String} AND removed = 0"
-            f" AND {_HOLDS_KEPT_SQL} AND NOT {rule}))"
+            f"{of}label_set_id IN (SELECT label_set_id FROM loom.label_sets FINAL"
+            " WHERE org = {uk_org:String} AND namespace = {uk_shadow:String}"
+            " AND arrayExists(e -> startsWith(e, {uk_p:String}) AND endsWith(e, {uk_k:String}),"
+            f" input_namespaces) AND NOT (removed = 0 AND item_set_id = 0 AND {rule})"
+            " AND label_set_id NOT IN {uk_i:Array(UInt64)})"
         )
+    else:
+        unread = sorted(scope.kept.get(shadow.name, frozenset()).difference(shadow.ids))
+        sets, bound = ch_params.one_of_unfolded(f"{of}label_set_id", unread, "uk_sets", of="UInt64")
+        params |= bound
     return f" AND NOT ({of}namespace = {{uk_shadow:String}} AND {sets})"
 
 
