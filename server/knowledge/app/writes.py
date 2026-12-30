@@ -2445,8 +2445,7 @@ async def _hidden_lineage_ended(left: Sequence[DocumentRow], row: _RowSent) -> A
     it."""
     ended = document_effects.EndedLineage()
     try:
-        if left:
-            ended = await document_effects.end_left_behind(left, actor=writer_actor())
+        ended = await document_effects.end_left_behind(left, actor=writer_actor())
         yield
     except (PublicationPending, documents_repo.OlderNotRetired):
         raise  # the rows are in: what they ended stays ended
@@ -5393,8 +5392,8 @@ async def _store_bulk_under_claim(
             and not _keyed_alike(keyed_for[uri], b.plans[uri])
         ):
             raise HeadMoved(uri)
-    # The heads the entries to store go over, before any draft is stored: a removal no
-    # removal of the namespace passes refuses the call with no draft stored.
+    # The heads the entries to store go over are removed before any draft is stored, so
+    # holds that cannot be read or an unfinished erasure refuse the call with none stored.
     storing = [
         (entry, text)
         for entry, text in writing

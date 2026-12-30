@@ -189,7 +189,12 @@ under that document's claims or when the erasures waiting on its address or on t
 would take can't be read: that document stays, and the call keeps the other documents it
 moved (`detail.moved`). A `knowledge.source.held` purge that meets it at its second read
 is an exception too: its decision and the rewritten head stand, and no version of the
-document is deleted ([held values](../features/knowledge.md#held-values)). A source
+document is deleted ([held values](../features/knowledge.md#held-values)). So is a
+`knowledge.bulk_add` call's batch that meets it while it removes the heads its caller is
+not served one at a time, after the store refused their one removal for a single head: it
+stores no row or draft, and the heads it removed alone before stay removed, as after a
+single write that removed them
+([one current version per key](labels.md#one-current-version-per-key)). A source
 worker's commit is another exception: it also answers the code when a hold placed since
 its read kept a copy it reports gone, and for either cause the copies past retention it
 already removed for good stay removed

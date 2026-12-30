@@ -1844,7 +1844,7 @@ async def test_a_batch_whose_rows_do_not_land_gives_back_the_sources_a_hidden_do
         raise failure
 
     monkeypatch.setattr(label_scope, "_loader", loader)
-    monkeypatch.setattr(writes.legal_holds, "held_set", held_set)
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
     monkeypatch.setattr(documents_repo, "insert_many", fails)
     private: list[bool] = []
     landed_rows = store._landed
@@ -1880,6 +1880,67 @@ async def test_a_batch_whose_rows_do_not_land_gives_back_the_sources_a_hidden_do
     assert (live, observed) == expected
     assert private == [True] * (2 if back else 1)  # the end, then the take-back
     assert commits == ([2, 1] if how == "guarded-then-refused" else [2])
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("how", ["head-moved", "guarded-then-refused"])
+async def test_a_batch_gives_back_the_sources_of_each_hidden_document_but_one_whose_head_moved(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Two entries of a batch are over deleted documents of the target under a removal
+    entry their writer does not hold, whose state ends in one wave. A head moves at the
+    first's address: the commit is refused (`head-moved`), or the first, guarded, is left
+    out and the commit sent again is refused (`guarded-then-refused`). Fails when the
+    first document's derived_from edges come back, another version holding its address,
+    or the second's stay ended, no row having landed."""
+    from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
+    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store.pg_documents import HeadMoved
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _anchoring_reads(monkeypatch)
+    docs = DocumentWrites(monkeypatch, postgres=True)
+    removal = "fin#0:default_label"  # a removal entry of the target the writer does not hold
+    moved, other = (NS, "kb/moved.md"), (NS, "kb/other.md")
+    for _, uri in (moved, other):
+        docs.documents[uri] = _doc(uri, superseded_at=AT, user_id="hid", reach_removed=[removal])
+    store.edges = [_edge("h1", A, moved, user_id="hid"), _edge("h2", B, other, user_id="hid")]
+    commits: list[int] = []
+
+    async def loader(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={NS: (removal,)})
+
+    async def held_set(org: str, namespace: str) -> Any:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(covers=lambda names, uri: False)
+
+    async def fails(rows: Any, **_: Any) -> None:
+        commits.append(len(rows))
+        if len(commits) == 1:
+            raise HeadMoved(moved[1])
+        raise RuntimeError("the commit sent again was refused")
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    monkeypatch.setattr(documents_repo, "insert_many", fails)
+    guarded = 0 if how == "guarded-then-refused" else None  # create-only, over none
+    entries = [
+        {
+            "source_uri": moved[1],
+            "title": "Mine",
+            "content": "# Mine\n",
+            "expected_revision": guarded,
+        },
+        {"source_uri": other[1], "title": "Mine", "content": "# Mine\n"},
+    ]
+    with pytest.raises(HeadMoved if how == "head-moved" else RuntimeError):
+        await writes.handle_knowledge_bulk_add(
+            KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
+        )
+    live = [(e["edge_id"], e["user_id"]) for e in store.edges if e["tombstoned_at"] is None]
+    assert (live, commits) == ([("h2", "hid")], [2] if how == "head-moved" else [2, 1])
 
 
 @pytest.mark.asyncio
