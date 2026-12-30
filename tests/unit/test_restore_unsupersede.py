@@ -18,7 +18,7 @@ from server.memory.store import MemoryRow, key_write_lock
 from tests.unit.claims_fake import fake_key_locks
 from tests.unit.clock_fake import ManualClock
 from tests.unit.conftest import _REPO
-from tests.unit.memory_store import stub_status_before
+from tests.unit.memory_store import stub_key_heads, stub_status_before
 
 pytest_plugins = ["pytester"]
 
@@ -75,6 +75,12 @@ async def _key_locks(
 def earlier_status_reads(monkeypatch: pytest.MonkeyPatch) -> list[MemoryRow]:
     # The key held no other status before its retirement; a test that needs one says so.
     return stub_status_before(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def key_heads(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    # The key holds no version under its other name for a restore to supersede.
+    return stub_key_heads(monkeypatch)
 
 
 # --- memory.restore on a superseded row -------------------------------------

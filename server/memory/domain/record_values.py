@@ -3,11 +3,13 @@ the field's type, and the constraints a value must meet."""
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Final
 
 from fastapi import HTTPException
 
+from server.core.hashing import valid_unicode
 from server.core.listed_names import names_fit, quoted_name, quoted_names
 from server.memory.domain import record_constraints
 from server.memory.domain.record_constraints import quoted_value
@@ -47,22 +49,35 @@ def _coerce_bool(value: Any, field_name: str) -> bool:
 
 
 def _coerce_number(value: Any, field_name: str, *, integer: bool) -> float:
+    """`value` as the float a number or integer field stores. A number no float holds is
+    refused: an integer past a float's range, an infinity or a NaN, sent as a number or as
+    its text. JSON has no token for the last two, so a record that stored one would hold a
+    text ClickHouse reads no field of."""
     if isinstance(value, bool):
         _bad_value(field_name, "expected number, got boolean")
-    if isinstance(value, (int, float)):
-        n = float(value)
-    else:
-        try:
-            n = float(str(value).strip())
-        except (TypeError, ValueError):
-            _bad_value(
-                field_name,
-                f"expected {'integer' if integer else 'number'}, got {quoted_value(value)}",
-            )
-            return 0.0  # unreachable
+    kind = "integer" if integer else "number"
+    try:
+        n = float(value if isinstance(value, (int, float)) else str(value).strip())
+    except OverflowError:  # an integer past a float's range
+        n = math.inf
+    except (TypeError, ValueError):
+        _bad_value(field_name, f"expected {kind}, got {quoted_value(value)}")
+        return 0.0  # unreachable
+    if not math.isfinite(n):
+        _bad_value(field_name, f"expected a finite {kind}, got {quoted_value(value)}")
     if integer and n != int(n):
         _bad_value(field_name, f"expected integer, got {quoted_value(value)}")
     return n
+
+
+def same_value(value: Any, other: Any) -> bool:
+    """Whether two values of a record's JSON are one value: of one type and equal, a NaN
+    equal to a NaN."""
+    if type(value) is not type(other):
+        return False
+    if isinstance(value, float) and math.isnan(value):
+        return math.isnan(other)
+    return bool(value == other)
 
 
 def coerce_record_value(
@@ -79,7 +94,9 @@ def coerce_record_value(
     Non-'value' states (unknown/absent/rejected) carry no concrete value, so
     they store type-neutral zeros — an explicitly-unknown field is never
     recorded as a real 0 / '' / false. Constraints are checked on the coerced surfaces,
-    after type and enum, so the value the check saw is the value the row stores.
+    after type and enum, so the value the check saw is the value the row stores. A text
+    UTF-8 cannot encode (half of a surrogate pair, which JSON can carry) is refused: no
+    field row stores it, and ClickHouse reads no field of a record text that holds it.
     """
     if state != "value":
         return ("", 0.0, False)
@@ -92,6 +109,8 @@ def coerce_record_value(
         _check_constraints(field_name, field_type, constraints, out_n[0], n)
         return out_n
     s = "" if value is None else str(value)
+    if not valid_unicode(s):
+        _bad_value(field_name, f"expected text UTF-8 can encode, got {quoted_value(s)}")
     if enum_values and s not in set(enum_values):
         # The enumeration is a schema's, of any length: listed together as an answer lists
         # names, or counted.

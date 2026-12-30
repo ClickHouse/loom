@@ -6,9 +6,11 @@ tests/integration/test_content_erasure_pg.py runs both steps on Postgres and Cli
 from __future__ import annotations
 
 import contextlib
+import itertools
 import random
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections import Counter
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
 import pytest
@@ -654,6 +656,7 @@ async def test_the_user_step_names_the_running_saga_on_its_waits(
 
 ERASURE = uuid.UUID("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0")
 LAB = Directory(**{**TEAM.__dict__, "namespace": "lab", "ns_id": 21})
+YARD = Directory(**{**TEAM.__dict__, "namespace": "yard", "ns_id": 31})
 
 
 class _Waits:
@@ -666,10 +669,13 @@ class _Waits:
         self.fails: set[int] = set()
         # The shard a namespace's waits are on, where it is not shard 0.
         self.shards: dict[int, int] = {}
-        # What a pass draws below `n`: 0, so each walk starts at the first of its order.
+        # What a pass draws below `n`: 0, so each order is the key order and each round
+        # starts at the first wait.
         self.draw: Callable[[int], int] = lambda n: 0
         # The page reads: the namespace, and the keys each read past and up to.
         self.reads: list[tuple[int, Any, Any]] = []
+        # The documents of the waits the page reads returned, in turn.
+        self.seen: list[bytes] = []
 
     def left(self, ns_id: int) -> list[shard_holds.Waiting]:
         """The namespace's rows still waiting: a done row outranks its wait."""
@@ -699,10 +705,12 @@ def waits(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> _Waits:
         return found
 
     async def waiting(
-        _c: Any, org_id: int, ns_id: int, limit: int, after: Any, upto: Any
+        _c: Any, org_id: int, ns_id: int, limit: int, *, after: Any, upto: Any
     ) -> list[shard_holds.Waiting]:
         w.reads.append((ns_id, after, upto))
-        return [r for r in w.left(ns_id) if after < _key(r) <= upto][:limit]
+        found = [r for r in w.left(ns_id) if after < _key(r) <= upto][:limit]
+        w.seen += [r.doc_key for r in found]
+        return found
 
     async def named(_c: Any, org_id: int, ns_id: int, holds: Any, keys: Any) -> dict[bytes, Any]:
         return {k: (1,) for k in keys if k in w.named}
@@ -839,9 +847,9 @@ def slow(waits: _Waits, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> Manua
     clock = ManualClock()
     read = shard_holds.waiting
 
-    async def waiting(*args: Any) -> list[shard_holds.Waiting]:
+    async def waiting(*args: Any, **bounds: Any) -> list[shard_holds.Waiting]:
         clock.advance(1)
-        return await read(*args)
+        return await read(*args, **bounds)
 
     monkeypatch.setattr(shard_holds, "waiting", waiting)
     monkeypatch.setattr(ce.time, "monotonic", clock.monotonic)
@@ -900,17 +908,63 @@ async def test_a_shard_whose_held_waits_outlast_a_pass_leaves_the_next_to_be_rea
     assert waits.erased == [(21, [b"Z"])]
 
 
-async def test_a_pass_walks_the_shards_and_the_namespaces_round_from_the_one_drawn(
-    waits: _Waits,
+def _drawing(script: Sequence[int]) -> Callable[[int], int]:
+    """A pass's draws: `script` in turn for the draws of an order, each below the count of
+    those left to place, and 0 for a salt."""
+    left = iter(script)
+
+    def draw(n: int) -> int:
+        return next(left) if 1 < n <= len(script) + 1 else 0
+
+    return draw
+
+
+async def test_a_pass_walks_each_shard_and_namespace_once_in_the_order_it_draws(
+    waits: _Waits, fakes: _Fakes
 ) -> None:
-    waits.rows = {11: [_wait(1, b"A")], 21: [_wait(1, b"C")]}
-    waits.draw = lambda n: n - 1  # the last of each
-    await ce.finish_waits(content_holds.Released(), FOREVER)
-    assert waits.done == [(21, b"C"), (11, b"A")]
-    # The same from the last shard, with the lab's wait on shard 1.
-    waits.done, waits.shards = [], {21: 1}
-    await ce.finish_waits(content_holds.Released(), FOREVER)
-    assert waits.done == [(21, b"C"), (11, b"A")]
+    """Fails when a pass goes round from one drawn, which gives three of the six orders of
+    three, or walks a shard or a namespace twice or not at all: its draws, each below the
+    count of those left to place, give every order once, and the key order when each is 0."""
+    fakes.entries = [LAB, TEAM, YARD]
+    fakes.holds = [1] * 36
+    waits.rows = {11: [_wait(1, b"A")], 21: [_wait(1, b"C")], 31: [_wait(1, b"E")]}
+    # The three namespaces of one shard, then the three shards that each hold one of them.
+    for shards in ({}, {21: 1, 31: 2}):
+        waits.shards = shards
+        orders = []
+        for script in itertools.product(range(3), range(2)):
+            waits.draw, waits.done = _drawing(script), []
+            result = content_holds.Released()
+            await ce.finish_waits(result, FOREVER)
+            assert result.failed == []
+            orders.append(tuple(ns_id for ns_id, _ in waits.done))
+        assert orders[0] == (11, 21, 31)
+        assert sorted(orders) == sorted(itertools.permutations((11, 21, 31)))
+    # One hold read for each namespace of each pass, and none over.
+    assert fakes.holds == []
+
+
+async def test_a_namespace_comes_before_one_that_outlasts_the_pass_in_half_the_orders(
+    waits: _Waits, slow: ManualClock, fakes: _Fakes
+) -> None:
+    """Fails when a pass goes round the namespaces from one drawn, which reaches the
+    namespace next after the one whose held waits outlast the pass in one order of five:
+    over every order a pass can draw, each of the four others is reached in half."""
+    held, others = 2, (1, 3, 4, 5)
+    fakes.entries = [
+        Directory(**{**TEAM.__dict__, "namespace": f"n{n}", "ns_id": n}) for n in range(1, 6)
+    ]
+    fakes.holds = [1] * 600
+    waits.rows = {held: [_wait(1, k) for k in _HELD], **{n: [_wait(2, b"Z")] for n in others}}
+    waits.named = set(_HELD)
+    reached: Counter[int] = Counter()
+    for script in itertools.product(range(5), range(4), range(3), range(2)):
+        waits.draw, waits.done = _drawing(script), []
+        # The time of the four others' page reads, two each: the held waits' ten take
+        # what is left of it, so a pass reaches the namespaces its order has before them.
+        await ce.finish_waits(content_holds.Released(), slow.t + 8)
+        reached.update(ns_id for ns_id, _ in waits.done)
+    assert reached == dict.fromkeys(others, 60)
 
 
 async def test_a_namespace_with_more_waits_than_a_page_is_walked_round_from_the_one_drawn(
@@ -958,3 +1012,66 @@ async def test_a_round_cut_at_the_last_wait_leaves_the_first_ones_for_a_later_pa
     # The third wait, then a read past it that finds none, and the pass's time is over.
     assert waits.done == [(11, bytes([2]))] and len(waits.reads) == 2
     assert result.left
+
+
+def _after_the_listing(monkeypatch: pytest.MonkeyPatch, change: Callable[[], None]) -> None:
+    """`change` runs between a shard's listing and its page reads: what another replica's
+    pass does to the waits in that time."""
+    listed = shard_holds.waiting_namespaces
+
+    async def waiting_namespaces(c: Any, salt: int) -> list[shard_holds.WaitingNamespace]:
+        found = await listed(c, salt)
+        change()
+        return found
+
+    monkeypatch.setattr(shard_holds, "waiting_namespaces", waiting_namespaces)
+
+
+async def test_a_namespace_listed_above_a_page_whose_waits_fit_one_by_its_reads_is_read_whole(
+    waits: _Waits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the walk takes the listing's count for what its reads find: three of the
+    five waits listed are done by the first page read, which leaves none waiting past the
+    one drawn, and the two that still wait are read once each, the held one too, and the
+    walk ends."""
+    monkeypatch.setattr(settings, "content_hold_release_page", 2)
+    waits.rows = {11: [_wait(1, bytes([n])) for n in range(5)]}
+    keys = [_key(r) for r in waits.rows[11]]
+    waits.named = {bytes([1])}
+    waits.draw = lambda n: 2 if n > 5 else 0  # the salt, which draws the third wait
+    others = [(11, bytes([n])) for n in (0, 3, 4)]
+    _after_the_listing(monkeypatch, lambda: waits.done.extend(others))
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    start, end = shard_holds.WAIT_START, shard_holds.WAIT_END
+    assert waits.reads == [(11, keys[2], end), (11, start, keys[2]), (11, keys[2], keys[2])]
+    assert waits.seen == [bytes([1]), bytes([2])]
+    assert waits.done == [*others, (11, bytes([2]))]
+    assert (result.waits, result.left) == (1, False)
+
+
+async def test_a_round_whose_drawn_wait_is_done_by_its_reads_ends_at_the_waits_key(
+    waits: _Waits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the round ends at the row drawn and not at its key: the wait the listing
+    drew is done by the first page read, and the round reads every wait left once, the
+    held ones too, and ends."""
+    monkeypatch.setattr(settings, "content_hold_release_page", 2)
+    waits.rows = {11: [_wait(1, bytes([n])) for n in range(5)]}
+    keys = [_key(r) for r in waits.rows[11]]
+    waits.named = {bytes([1]), bytes([4])}
+    waits.draw = lambda n: 2 if n > 5 else 0  # the salt, which draws the third wait
+
+    _after_the_listing(monkeypatch, lambda: waits.done.append((11, bytes([2]))))
+    result = content_holds.Released()
+    await ce.finish_waits(result, FOREVER)
+    start, end = shard_holds.WAIT_START, shard_holds.WAIT_END
+    assert waits.reads == [
+        (11, keys[2], end),
+        (11, keys[4], end),
+        (11, start, keys[2]),
+        (11, keys[1], keys[2]),
+    ]
+    assert waits.seen == [bytes([n]) for n in (3, 4, 0, 1)]
+    assert waits.erased == [(11, [bytes([3])]), (11, [bytes([0])])]
+    assert (result.waits, result.left) == (2, False)
