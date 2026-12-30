@@ -1504,8 +1504,7 @@ async def _op_world(
     await _counting(docs, seam, monkeypatch)
     names = _two_names(docs, monkeypatch)
     _labelled_as(monkeypatch, label)
-    with request_work.http_owner({}):
-        await op("kb/warm-op.md")
+    await op("kb/warm-op.md")
     _emptied(docs, seam, names)
     return docs, seam, names
 
@@ -1670,7 +1669,7 @@ _BY_ID = {False: "read label_sets", True: "postgres statement"}
 def _sets_answered(seam: _Seam, monkeypatch: pytest.MonkeyPatch, *, postgres: bool) -> None:
     """A read of label sets by id (`namespace_labels.sets_by_id`) answers `_SETS`: through
     the seam under ClickHouse, and under Postgres, in place of `_world`'s read that finds
-    none, as one statement there that the seam counts (`request_work.note_pg_statement`)."""
+    none, as one statement there that the seam records (`request_work.note_pg_statement`)."""
 
     def by_id(ids: Any) -> list[dict[str, Any]]:
         wanted = {set_ids.u64(int(i)) for i in ids}
