@@ -139,6 +139,18 @@ class MailScene:
             "max_access_token_s": machines.TOKEN_TTL,
             "platform_admin": False,
             "delegation": "consented",
+            "read_only": False,
+            "grants_only": False,
+            "grants_only_max_role": "",
+            "acting_for": "",
+            "require_audience": False,
+            "companion_writer": "",
+            "declares_derivation": False,
+            "isolates_contexts": False,
+            "public_client": False,
+            "client_id_url": "",
+            "reads_as": [],
+            "audience_groups": [],
             "redirect_uris": ["https://assistant.example.com/back"],
         }
         await machines.save(bot, by="it", active=True)
