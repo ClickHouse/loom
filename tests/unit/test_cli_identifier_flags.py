@@ -43,6 +43,9 @@ EXCEPTIONS = frozenset(
         # rows), named as the `exclude_data_source` item each adds.
         ("loom knowledge source add", "--exclude-data-source"),
         ("loom knowledge source update", "--exclude-data-source"),
+        # Not a document: the mail address, or the @domain, of senders a mail source leaves out.
+        ("loom knowledge source assign", "--sender-exclusion"),
+        ("loom knowledge source update", "--sender-exclusion"),
     }
 )
 

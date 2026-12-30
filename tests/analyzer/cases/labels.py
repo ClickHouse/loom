@@ -7,11 +7,12 @@ renders a removal test on `reach_removed`, and one whose removal summary could n
 versions. A search under `own` rows whose scope reads a shadow set that carries items
 ("own") reads the caller's own rows of it: by the writer on `loom.memory`, and on its
 search documents by the memory row each is of (`label_scope.OWN_ACTOR_KEYS`), as the read
-of a chunk's parent classes by `memory.get` and `memory.ask` and the reads of a search's
-duplicate and successor steps do too. These cases drive the cases that read memory rows
-again under each form, with the loader answering `label_scope.scope` and a leg driven
-alone reading the same scope (`_common.NARROWING`), so the analyzer resolves the label
-columns in every place a statement puts them. A read under a scope an open publication
+of a chunk's parent classes by `memory.get` and `memory.ask`, the reads of a search's
+duplicate and successor steps, and the lookups and reports beside search do too. These
+cases drive the cases that read memory rows again under each form, with the loader
+answering `label_scope.scope` and a leg driven alone reading the same scope
+(`_common.NARROWING`), so the analyzer resolves the label columns in every place a
+statement puts them. A read under a scope an open publication
 request widens renders the requested version's term (`label.requested`), and the counts of
 what an audience withheld for their label read those rows alone (`label.withheld_count`,
 `label.record_audience`). A list's change watermark reads the newest version among a
@@ -60,6 +61,14 @@ _OWN_BASES = (
     "anchor_pool.tag_filters",
     "digest_descent",
     "memory_repo.past_time",
+    # Reads beside search that render the condition on the memory table or its search
+    # documents: the identifier and chunk lookups, the curation outline, the curator's and
+    # `memory.inspect`'s reports and the pull-request decisions' reads.
+    "memory_repo.finders",
+    "handlers.memory_curation",
+    "curator_status",
+    "memory_inspect",
+    "undecided_pr_decisions",
 )
 
 # The cases whose statements read memory rows through a converted read, each at most half
@@ -244,13 +253,16 @@ async def _record_writers(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The writer and key of each active record a record read asks, whose memory row it
     judges the record by, then that row's label columns: read only under a scope that
     leaves rows out, which no handler case drives the record reads under. A read by id
-    alone, and one keyed by the records' schema and keys."""
+    alone, and one keyed by the records' schema and keys. Then where the record history
+    starts, which leaves out the versions of the active records those rows hide."""
     from server.memory.store import record_query
 
     await record_query.hidden_records(ORG, NS, [_RECORD_ID], ch=ch)
     await record_query.hidden_records(
         ORG, NS, [_RECORD_ID], schema_name="vendor", memory_keys=["k1"], ch=ch
     )
+    label = await label_scope.scope(ORG, [NS])
+    await record_query.record_history_start(ORG, NS, label, ch=ch)
 
 
 _RECORD_ID = "00000000-0000-4000-8000-000000000002"

@@ -717,7 +717,7 @@ Admin → Settings.
 The user service reads `loom.env` when it starts. With the service running, run Lite
 once more with `--local-llm ollama` and `--path` set to the `Data:` directory that
 `service status` prints, then the `service restart` subcommand of the command that runs
-Lite (`loom lite`, `clickhouse-loom-lite` or `npx @clickhouse/loom-lite`). With the
+Lite (`loom lite` or `clickhouse-loom-lite`). With the
 service stopped, that command writes the preset and starts Lite in the foreground: stop
 it with Ctrl-C before `service start`.
 

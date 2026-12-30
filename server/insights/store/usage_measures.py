@@ -37,8 +37,8 @@ ORDER BY name
 # The CPU of each tag `<op> <request id>` a statement carries (a source turn's
 # `worker.<name>[.turn] st_<hex>`) over the window, on every replica. A statement keyed to
 # another org is left out; an unkeyed one (auth off, or a worker turn without the Postgres
-# authority's org key) joins by its tag alone. Private work clears its tag, so it carries
-# no id and counts nothing.
+# authority's org key) joins by its tag alone. Private work sends no request id (an empty
+# tag, or the op alone under `ch.op_named`), so the space filter drops it and it counts nothing.
 _REQUEST_CPU_SQL: Final = f"""
     SELECT splitByChar(' ', log_comment)[1] AS operation,
            splitByChar(' ', log_comment)[2] AS request_id,

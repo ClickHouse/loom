@@ -15,12 +15,8 @@ from loom import file_passage_terms as terms
 from loom import file_passages as passages
 from loom.file_candidate_lines import _verified
 from loom.file_selection import (
-    _ONE_LOCATION,
-    _OTHER_INTENT,
-    _OTHER_OWNER,
     PreviewEvidence,
     _locations,
-    _requested_count,
 )
 from loom.file_sources import _digest
 
@@ -31,13 +27,6 @@ if TYPE_CHECKING:
 # This is a reading aid. It preserves the order and membership of the preview.
 _NAME = re.compile(r"[a-zA-Z_$][a-zA-Z0-9_$.]{1,63}")
 _TEST = re.compile(r"(?:test(?:_|[A-Z])|Test[A-Z])")
-_OUTPUT_SCOPE = re.compile(
-    r"\b(?:please|kindly|hide|suppress|redact|conceal|withhold|exclude|omit|"
-    r"output|display|reveal|print|line numbers?|snippets?|symbols?|"
-    r"(?:function|method) names?|(?:just|only) (?:the )?(?:lines?|names?|locations?)|"
-    r"(?:lines?|names?|locations?) only)\b",
-    re.I,
-)
 _LINE_BYTES = 124
 
 
@@ -61,39 +50,16 @@ class _Question(NamedTuple):
 
 
 def _question(query: str, sources: SourceCatalog) -> _Question | None:
-    if (
-        query.count("?") != 2
-        or not query.endswith("?")
-        or _OUTPUT_SCOPE.search(query)
-        or _OTHER_INTENT.search(query)
-        or _OTHER_OWNER.search(query)
-        or _ONE_LOCATION.search(query)
-        or _requested_count(query)
-        or passages._SEARCH_SCOPE.search(query)
-        or passages._limited(query)
+    parts = passages.questions(query, preview_only=True)
+    if not parts or any(
+        not passages._ASK.match(part) or passages._SCOPE.search(part) for part in parts[1:]
     ):
         return None
-    before, after = query[:-1].split("?")
-    context, _, first = before.rpartition(". ")
-    first, second = first.strip(), after.strip()
-    # A negative observation can report a symptom. Leave imperatives
-    # such as "don't" and "do not" intact for the scope check.
-    report = re.sub(r"\b(does|did)n['’]t\b", r"\1", context, flags=re.I)
-    if (
-        not context
-        or re.search(r"[.;!](?=\s|$)", context)
-        or not passages._observed(report)
-        or any(
-            not passages._ASK.match(part)
-            or len(part.split()) < 3
-            or passages._DIRECTIVE.search(part)
-            or passages._SCOPE.search(part)
-            or passages._DIFFERENT_REQUEST.search(part)
-            for part in (first, second)
-        )
-    ):
-        return None
-    observed, left, right = map(_words, (context, first, second))
+    return weigh(parts, sources)
+
+
+def weigh(parts: tuple[str, str, str], sources: SourceCatalog) -> _Question | None:
+    observed, left, right = map(_words, parts)
     if not left - right or not right - left:
         return None
     docs = sources._passage_docs

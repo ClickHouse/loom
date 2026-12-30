@@ -577,7 +577,9 @@ async def free_deferred(
 async def stored(
     org: str, namespace: str, keys: Sequence[Key], *, ch: _CHClient | None = None
 ) -> dict[Key, dict[str, Any]]:
-    """The stored head of each record key, every column a rewrite carries."""
+    """The stored head of each record key, every column a rewrite carries. The address hash
+    is text, as a new record binds it: the driver writes a FixedString column all bytes or
+    all text, so a mix of rewritten and new records in one insert would fail it."""
     if not keys:
         return {}
     with own_write_reads():
@@ -587,7 +589,8 @@ async def stored(
             {"org": org, "ns": namespace, "keys": sorted(set(keys))},
             "keys",
         )
-    return {(_text(r["address_sha256"]), str(r["removal_id"])): r for r in rows}
+    heads = [{**r, "address_sha256": _text(r["address_sha256"])} for r in rows]
+    return {(r["address_sha256"], str(r["removal_id"])): r for r in heads}
 
 
 def _text(value: Any) -> str:

@@ -711,7 +711,13 @@ async def _import(row: dict[str, Any], tmp: Path, rules: Any, named: list[str]) 
     # As the CLI runs it: every read sees the target's latest writes, and the blacklist
     # checks each value whole (no request waits on the run).
     with sequential_reads(), whole_checks():
-        planned = await plan_import(ch, bundle, rules)
+        try:
+            planned = await plan_import(ch, bundle, rules)
+        except TransferRefused:
+            # The destination check can see a new request before this worker does.
+            if erased := await store.erased_since(named, row["created_at"]):
+                return await _erased(erased, row["bundle_id"])
+            raise
         await _hold_for_rollout()  # a rollback since the run began: it plans again after
         # An erasure asked for while it planned, whose step found the import but cannot
         # stop a run under way: the transfer ends before it applies, keeping no map or plan.
@@ -735,10 +741,14 @@ async def _import(row: dict[str, Any], tmp: Path, rules: Any, named: list[str]) 
                 await tenancy.ensure_held(org, None)
             except OrgSuspendedError:  # suspended since `_run` checked: nothing applied yet
                 raise _OrgWaits from None
+        refused = None
         try:
             result["receipt"] = await apply(ch, bundle, p, planned.targets)
         except BundleError as e:
             raise TransferRefused(f"{e}: the import stopped part way; import it again") from None
+        except TransferRefused as e:
+            # Even a refused import may have written rows after the erasure's census.
+            refused = e
         # One asked for while it ran ends the transfer, but what it wrote after the
         # erasure's census stays, as any write after an erasure does: say so.
         if erased := await store.erased_since(named, row["created_at"]):
@@ -748,4 +758,14 @@ async def _import(row: dict[str, Any], tmp: Path, rules: Any, named: list[str]) 
                 row["id"],
                 ", ".join(erased),
             )
+            if refused is not None:
+                failure = await _erased(erased, row["bundle_id"])
+                failure["error"] = (
+                    f"An erasure interrupted the import ({', '.join(erased)}). "
+                    "Check rows already written and request erasure again for any "
+                    "the first request missed"
+                )
+                return failure
+        if refused is not None:
+            raise refused
     return {"status": "done", "result": json.dumps(result, default=str)}

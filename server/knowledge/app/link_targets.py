@@ -171,7 +171,10 @@ async def readable(org: str, targets: Iterable[Address], *, verified: bool = Fal
     """The targets the current caller may know of: it reads their namespace and the
     address is not a document withheld from reads. A refusal that could not be verified counts
     as unreadable, or with `verified` raises a retryable 503 (a confirm, whose 403 would
-    be a final answer)."""
+    be a final answer). A derived shadow's address is refused, as the gate refuses every
+    caller a shadow: the document link reads serve what this keeps with no label check,
+    so a read that judges a labelled row by its label scope asks for its target's address
+    instead (`item_links_read.visible`)."""
     wanted = set(targets)
     reach = await _reach(org, (ns for ns, _ in wanted), verified=verified)
     return await _not_withheld(org, (t for t in wanted if reach[t[0]]))

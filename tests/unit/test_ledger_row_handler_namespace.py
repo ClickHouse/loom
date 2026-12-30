@@ -1160,7 +1160,8 @@ def test_a_call_by_id_that_finds_no_live_row_leaves_no_namespace_noted(
     async def _ready() -> bool:
         return True
 
-    async def _no_head(_row: Any) -> Any:
+    async def _no_head(_row: Any, collection: str) -> Any:
+        assert collection == ""
         return SimpleNamespace(head=await _head())
 
     @contextlib.asynccontextmanager
@@ -1597,7 +1598,7 @@ def _callers_of(finder: tuple[str, str]) -> set[tuple[str, str]]:
 def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     """Fails when a call site in `server/` that decides the namespace of a ledger row is
     added, moved or removed without this list. `request_work.note_row_namespace` is called
-    by the four checks that note the namespace they admitted the caller on, once each.
+    by the five checks that note the namespace they admitted the caller on, once each.
     `files_row` is passed by the checks of the seventeen functions listed, which decide the
     namespace of the row their call acts on (`readable_repository` passes on what its
     caller chose), and by no other check of those files. The transport passes it once,
@@ -1758,11 +1759,12 @@ _FINDS_IT_FOR = {
     ("server/memory/app/publish_requests.py", "_own_kept_row"): {
         ("server/memory/app/publish_requests.py", "handle_publish_request")
     },
-    # Finds the collection a per-item decision read by id is served under, once the caller
-    # reaches it as a viewer: the call is filed there, never under the mirror.
+    # A per-item decision read or review is filed under the collection that granted
+    # access to the item. The mirror itself never grants access.
     ("server/memory/app/decision_mirror.py", "collection_of_id"): {
         ("server/memory/app/handlers.py", "handle_memory_get_by_id"),
         ("server/memory/app/handlers.py", "_memory_get_by_id_at"),
+        ("server/memory/app/decision_review.py", "_reviewed_row"),
     },
 }
 # The other ops marked `row_scoped`: the handler authorizes the namespaces the call names

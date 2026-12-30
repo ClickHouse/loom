@@ -432,7 +432,7 @@ test("answerScope: a code answer's repository is the one the call named, else th
   const url = "http://127.0.0.1:9";
   try {
     execFileSync("git", ["init", "-q"], { cwd: dir });
-    await withEnv({ TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_API_KEY: TOKEN }, () => {
+    await withEnv(hostEnv({ TMPDIR: tmp, LOOM_BASE_URL: url, LOOM_API_KEY: TOKEN }), () => {
       // Outside an indexed checkout, only what the call named.
       assert.deepEqual(answerScope({ query: "x" }, dir), { org: "", namespace: "" });
       assert.deepEqual(answerScope({ namespace: "code-y" }, dir), { org: "", namespace: "code-y" });

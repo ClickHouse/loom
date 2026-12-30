@@ -1,7 +1,12 @@
 export const siteUrl = "https://loom.clickhouse.com/";
 export const repositoryUrl = "https://github.com/ClickHouse/loom";
 export const siteDescription =
-  "ClickHouse Loom is memory for coding agents, linked to your code. An open-source, self-hosted server for shared memory, a code index, document search, decision records, and run history. A lesson that names a function or file is flagged when that code changes.";
+  "ClickHouse Loom is the context plane for coding agents: memory, code and docs linked on one self-hosted ClickHouse server. A lesson that names a function or file follows that code and is flagged when it changes.";
+
+// The docs bundle cannot read server.json: Vite treats a relative URL import as
+// an asset and the prerender then looks for it under dist. The catalog test
+// checks this version against server.json.
+export const softwareVersion = "1.4.1";
 
 export const application = {
   "@type": "SoftwareApplication",
@@ -12,11 +17,14 @@ export const application = {
   url: siteUrl,
   license: "https://www.apache.org/licenses/LICENSE-2.0",
   isAccessibleForFree: true,
+  softwareVersion,
   sameAs: [
     repositoryUrl,
     "https://pypi.org/project/clickhouse-loom/",
     "https://www.npmjs.com/package/@clickhouse/loom",
     "https://glama.ai/mcp/servers/ClickHouse/loom",
+    "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.ClickHouse%2Floom/versions/latest",
+    "https://context7.com/clickhouse/loom",
   ],
   publisher: { "@id": `${siteUrl}#publisher` },
 };

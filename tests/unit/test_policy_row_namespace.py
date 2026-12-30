@@ -357,7 +357,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     )
     monkeypatch.setattr(decision_review, "review_fleet_ready", _ready)
     monkeypatch.setattr(decision_review, "review_lease", _lease)
-    monkeypatch.setattr(decision_review, "_review", reaches("write", reviewed))
+    monkeypatch.setattr(decision_review, "_review", reaches("write", (reviewed, "writer")))
     monkeypatch.setattr(blacklist_app.blacklist_repo, "find_active_pattern", _pattern)
     monkeypatch.setattr(blacklist_app.blacklist_repo, "tombstone_pattern", reaches("write"))
     monkeypatch.setattr(blacklist_app, "_bump_version", reaches("version marker"))
