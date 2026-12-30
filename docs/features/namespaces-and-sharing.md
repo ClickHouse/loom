@@ -2664,12 +2664,13 @@ While a binding's accountable person is inactive the bot reads none of the sourc
 items under that binding's group audience. The kind is listed to an admin of the namespace (`listing_role: admin`); a
 writer or a viewer gets it in `not_listed` with `cause: role`.
 
-Each binding is one entry, with `target_kind` `binding`, the source as `target_key`, the
-bot as `ref`, the group audience as `label`, `state` `accountable_person_inactive`, and
-`waiting_since` when the source's registration was last written. No entry names the
-person. A binding leaves the kind when an admin names a new accountable person for it or
-removes it (`settle_op: knowledge.source.update` with `audience_admission`, after its dry
-run; `settle_role: admin`).
+Each source, bot and group audience with such a binding is one entry, with `target_kind`
+`binding`, the source as `target_key`, the bot as `ref`, the group audience as `label`,
+`state` `accountable_person_inactive`, and `waiting_since` when the source's registration
+was last written. Two such bindings of a bot under one group audience on a source are one
+entry, counted once. No entry names the person. A binding leaves the kind when an admin
+names a new accountable person for it or removes it (`settle_op: knowledge.source.update`
+with `audience_admission`, after its dry run; `settle_role: admin`).
 
 #### Sources due an acknowledgement in the worklist
 

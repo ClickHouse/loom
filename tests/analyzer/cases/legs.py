@@ -1074,7 +1074,7 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     # the versions above, then the column hashes of a copy and the row it copies
     await M.live_keys(ORG, NS, scope=WHOLE_NAMESPACE, limit=10, ch=ch)
     # A chunk page, from the beginning and past one user's copy of a shared position.
-    for cursor in ("", evidence_transfer._encode_cursor("s", 0, "u1", "a" * 64)):
+    for cursor in ("", evidence_transfer._encode_cursor("s", 0, "u1", "a" * 64, 0)):
         await evidence_transfer.handle_memory_export_evidence(
             MemoryExportEvidenceInput(org=ORG, namespace=NS, cursor=cursor)
         )
