@@ -41,11 +41,15 @@ class DocumentStore:
     reaches a read of the documents only when that read is sequentially consistent or
     an own write's (`own_write` of `documents.get_many_by_uris`).
     Source claims are taken in memory (`claims`) and exclude no other writer, as an
-    older build's write takes none."""
+    older build's write takes none. `documents` holds a source by its address alone; a
+    test that needs both names of an address, a target and its derived shadow, holds one
+    of them in `apart`, by name and then address, which its reads, writes and deletes
+    take instead."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, postgres: bool = False) -> None:
         self.postgres = postgres
         self.documents: dict[str, documents_repo.DocumentRow] = {}
+        self.apart: dict[str, dict[str, documents_repo.DocumentRow]] = {}
         # A source's row on the replica that has not received its delete.
         self.behind: dict[str, documents_repo.DocumentRow] = {}
         self.chunks: list[dict[str, Any]] = []
@@ -83,6 +87,7 @@ class DocumentStore:
     ) -> list[documents_repo.DocumentRow]:
         current = own_write or sequential_reads_active()
         rows = self.documents if current else {**self.documents, **self.behind}
+        rows = self.apart.get(namespace, rows)
         found = [rows[u] for u in uris if u in rows]
         return [d for d in found if include_superseded or d.superseded_at is None]
 
@@ -144,11 +149,12 @@ class DocumentStore:
         self.document_inserts += len(rows)
         for row in rows:
             uri = row["source_uri"]
-            held = self.documents.get(uri)
+            stored = self.apart.get(row["namespace"], self.documents)
+            held = stored.get(uri)
             if self.postgres and over.get(uri, 0) != (held.version if held else 0):
                 raise HeadMoved(uri)
             if held is None or held.version < row["version"]:
-                self.documents[uri] = documents_repo.DocumentRow(**row)
+                stored[uri] = documents_repo.DocumentRow(**row)
             elif uri in self.behind:  # the replica this write reached lacks the newer row
                 self.behind[uri] = documents_repo.DocumentRow(**row)
         if self.retirement_fails:
@@ -181,22 +187,26 @@ class DocumentStore:
         self.own_retirements += [(u, int(v)) for u, v in versions]
         self.retired |= set(self.own_retirements)
 
-    def delete(self, uri: str, *, past: int, elsewhere: bool = False) -> None:
+    def delete(self, uri: str, *, past: int, elsewhere: bool = False, namespace: str = "") -> None:
         """A delete of `uri` as it lands under the ClickHouse authority: the chunk
         versions stored at that moment and older than its tombstone are retired, then
         the tombstone, newer than `past`, is the source's row. With `elsewhere` it lands
-        on another replica, and the one a load writes to has not received it."""
-        held = self.documents[uri]
+        on another replica, and the one a load writes to has not received it. A
+        `namespace` held `apart` deletes the document there."""
+        stored = self.apart.get(namespace, self.documents)
+        held = stored[uri]
         if elsewhere:
             self.behind[uri] = held
         version = max(held.version, past) + 1
         self.retired |= {
             (uri, c["doc_version"])
             for c in self.chunks
-            if c["source_uri"] == uri and c["doc_version"] < version
+            if c["source_uri"] == uri
+            and c["doc_version"] < version
+            and (namespace not in self.apart or c.get("namespace") == namespace)
         }
         tombstone = {"version": version, "superseded_at": datetime(2024, 5, 1, 10)}
-        self.documents[uri] = held.model_copy(update=tombstone)
+        stored[uri] = held.model_copy(update=tombstone)
 
     def live(self, uri: str) -> set[int]:
         """The versions of `uri` that hold live chunks."""

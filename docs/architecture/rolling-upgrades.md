@@ -28741,7 +28741,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (no migration, no setting, no wire field; no stored row changes shape;
       `writes._labelled`, `writes._other_name_held`, `writes._claim_rows`,
       `writes._seen_under_claim`, `writes._head_after_removing_unserved`,
-      `writes._write_labelled`). A
+      `writes._refuse_served_held`, `writes._write_labelled`). A
       `knowledge.upsert`, or a `knowledge.bulk_add` entry written alone, that publishes a
       revision under one name of an address, the target or its derived shadow, replaces
       the live document under the other name. N-1 removes that document once the
@@ -28755,10 +28755,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not kept, whatever either name holds. When a hold of the target covers the document
       under the other name, by its address or its source tags, N refuses a write that
       would remove it before it embeds: 422 `row_key_held` for one the caller is not
-      served, and 423 for one it is served, where N-1 publishes the write and leaves the
-      held document beside it. A write that
-      answers without removing anything, `unchanged`, a guarded `conflict` or a draft,
-      answers as on N-1. Under the claim N refuses the write, storing no row, when the
+      served, and 423 for one it is served, worded as a delete of it is, the holds named
+      to a namespace admin, where N-1 publishes the write and leaves the held document
+      beside it. A hold on a served one in the holds N reads under the claim refuses the
+      write 423 there, before the row, removing nothing. A write that answers without
+      removing anything, `unchanged`, a guarded `conflict` or a draft, answers as on N-1,
+      unless the caller is served no live document under the name the write lands in:
+      there N refuses every write over a held document under the other name that the
+      caller is not served 422 `row_key_held`, as over a hidden kept version, where N-1
+      answers it. Under the claim N refuses the write, storing no row, when the
       removal is refused: 422 `row_key_held` for a hold in the holds read under the claim
       or placed since, 503 `HOLDS_UNREADABLE` for holds the store cannot read, and 409 for
       a head moved since the claim's read or one ClickHouse does not hold, a `conflict`

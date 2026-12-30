@@ -87,8 +87,13 @@ address holds, and reads again under the claim once it reaches its commit
 ([one current version per key](labels.md#one-current-version-per-key)). Such a write that
 would remove a held document under the other name of its address, the namespace or its
 derived shadow, is refused before it embeds: 423 when its caller is served that document,
-as a delete of it is, and 422 `row_key_held` when it isn't. One that removes nothing, an
-`unchanged` write, a guarded `conflict` or a draft, isn't refused for it. An ingest job
+as a delete of it is (to a namespace admin it names the holds), and 422 `row_key_held`
+when it isn't. A hold placed since the write first read the holds, found in the holds it
+reads under its claim, refuses it there before it stores anything. One that removes
+nothing, an `unchanged` write, a guarded `conflict` or a draft, isn't refused for it,
+unless its caller is served no live document under the name the write lands in: then a
+held document under the other name that it isn't served refuses every write 422
+`row_key_held`, as a person's kept version there does. An ingest job
 whose publish would drop the tag fails with `error_code` `legal_hold`, worded for any
 reader of the job's status.
 

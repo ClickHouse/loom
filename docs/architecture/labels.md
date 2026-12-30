@@ -4290,7 +4290,10 @@ tombstoned one included.
   version at the address: one answer for every version at the address the caller does not
   read and the write may not land on or remove, so the answer never says which, nor names
   a hold. A hold on a document under the other name that the caller is served refuses a
-  write that would remove it 423, as a delete of it is refused. Every `knowledge.upsert`
+  write that would remove it 423, worded as a delete of it is refused
+  (`legal_holds.assert_not_held`), so to a namespace admin it names the holds
+  (`hold_ids`); its own reads of the holds and the document's head run only over such a
+  document. Every `knowledge.upsert`
   over the wire, and each `knowledge.bulk_add` entry written alone, reads the target's
   holds before it claims the address, once per request and whatever the address holds
   (`writes._target_holds`, beside the address's documents; a bulk call reads them before
@@ -4299,13 +4302,22 @@ tombstoned one included.
   claim (`unchanged`, a guarded `conflict`) and a rebuild read them once. Before the claim
   the write checks a live head under the name it lands in that the caller is not served
   against them, before it is judged against a kept version
-  (`labels.refuse_over_other_side`); a live document under the other name, served or not,
-  once the write is past the steps that answer without removing anything (`unchanged`, a
-  guarded `conflict`, a draft) and before it embeds (`writes._other_name_held`), so a hold
-  there refuses no write that leaves the document as it is; before the claim and again
+  (`labels.refuse_over_other_side`), and when the caller is served no live document under
+  that name, a live document under the other name that it is not served there too: over
+  a hidden kept version every write is refused, one that settles or is held as a draft
+  included, so over such a held document it is refused alike. A live document under the
+  other name beside a head the caller is served, or one it is served, is checked once the
+  write is past the steps that answer without removing anything (`unchanged`, a guarded
+  `conflict`, a draft) and before it embeds (`writes._other_name_held`), so a hold there
+  refuses no write that leaves the document as it is: beside a served head no kept
+  version under the other name refuses a write, so that refusal says nothing a refusal
+  before those steps would not. Before the claim and again
   under it, a held source tag the write drops from a head under the name it lands in that
   the caller is not served, live or deleted; and each removal decides from the holds read
-  under the claim, all of them before any is removed. Under a hold, the retry of a write
+  under the claim, all of them before any is removed, as does a document under the other
+  name that the caller is served, which goes once the row is published: a hold there in
+  the holds read under the claim refuses the write 423 before the row and removes
+  nothing. Under a hold, the retry of a write
   that removed one document and was refused at the second is refused before its claim, so
   the first stays removed while the hold stands. Each check takes the held set and the
   document's own source tags, with no read of either name's heads, so no statement for
@@ -4314,9 +4326,11 @@ tombstoned one included.
   hidden live document, under either name, sends the removal's; under the claim a label
   set that a head at the address carries and that the request's loader did not read is
   read by its id (`labels.with_capped_kept`), uncounted in the request, so it adds only
-  time; and a refusal over a held hidden deleted head, or a held document under the other
-  name, comes from `prepare_text`, after the head, verdict and link reads, where one over
-  a held live head under the name the write lands in comes before them. Holds that cannot
+  time; and a refusal over a held hidden deleted head, or a held hidden document under the
+  other name beside a served head, comes from `prepare_text`, after the head, verdict and
+  link reads, where one over a held live head under the name the write lands in, or with
+  no served head there over a held hidden document under the other name, comes before
+  them. Holds that cannot
   be read refuse every such write 503 `HOLDS_UNREADABLE`, worded as the write's own hold
   check words it, and so does a target with more active holds than the build takes
   (`MAX_ACTIVE_HOLDS`, [legal holds](legal-holds.md#fail-closed)). A head that moved since
@@ -4324,7 +4338,10 @@ tombstoned one included.
   would; a write that sends `expected_revision` answers a `conflict` for such a head under
   the name it lands in, and 409 for one under the other name, where a conflict would name
   a head that did not move. A hidden document an erasure took meanwhile is gone with its
-  marks and edges, and the write lands above its tombstone. A head stored
+  marks and edges, and the write lands above its tombstone. A document removed under the
+  other name keeps what its delete leaves (its `derived_from` edges, live for a restore)
+  under its own name, which the write's row, stored and read under the other name, never
+  reads, so no end runs for it. A head stored
   there since the write read the address is judged under the claim as that read judges a
   head (`labels.over_other_side`), and one it refuses is never removed or written over in
   passing: a person's kept version the caller is not served, a shared version under a kept
