@@ -600,9 +600,12 @@ See [telemetry](./telemetry.md#backlogs-and-process-state) for the rest of the c
 inside one write: the rows one request wrote in the same millisecond come on one page, so
 a page can hold more than `limit` rows. A `memory.copy_rule.run` row's counts of the
 rule's source namespace are answered only to a caller who reads that namespace and holds
-every removal entry of it; `erasure.export` and the audit tail of `namespace.snapshot`
-answer the same way. A `code.repo_group.set` or `code.repo_group.delete` row names only
-the members `code.repos` lists to the caller and counts the others in `hidden_members`
+every removal entry of it, while the org's removals could be read and number no more than
+`LOOM_LABEL_REMOVALS_MAX` ([who reads a run's
+record](../../architecture/copy-rules.md#who-reads-a-runs-record)); `erasure.export` and
+the audit tail of `namespace.snapshot` answer the same way. A `code.repo_group.set` or
+`code.repo_group.delete` row names only the members `code.repos` lists to the caller and
+counts the others in `hidden_members`
 ([repository groups](../../architecture/repository-groups.md#audit)). A
 `code.repo.set_access` row on a trunk names in `applied_to` only the branches it changed
 that `code.repos` lists to the caller and counts the others in `hidden_branches`

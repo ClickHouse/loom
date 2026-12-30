@@ -82,8 +82,9 @@ lists them). A page with more after it ends with the `since=` and `cursor=` that
 the next one: a cursor is refused with any other `since`, and 90 days back from a later
 time is another one. `--rule` prints one rule's records from the page that was read,
 and the count line says how many records the page held. A caller who does not read a
-rule's source, or does not hold every removal entry of it, is printed `source counts
-withheld` in place of the counts over that source.
+rule's source, or who lacks a removal entry of it, is printed `source counts withheld`
+in place of the counts over that source, as is every caller while the org's removals
+cannot be read or number more than `LOOM_LABEL_REMOVALS_MAX`.
 
 With `--json`, every action but `schedule` prints the op's answer and nothing else on
 standard output. A dry run of `save` or `delete` with `--json` sends no request and

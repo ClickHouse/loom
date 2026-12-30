@@ -78,7 +78,8 @@ LEDGER_SOURCE_EVENTS = SOURCE_NAMING_EVENTS | {"skill.fork", "procedure.fork"}
 LEDGER_SOURCE_ORG = "from_org"
 # The fields of a run's subject that record a write into the destination, and who and
 # what made the run: every reader of the destination reads them, but the source's name,
-# which `unnamed_source` blanks for a caller who does not read the source.
+# which `unnamed_source` blanks for a caller who does not read the source and, in a
+# run's subject, for one it does not serve the counts.
 RUN_SUBJECT_KEPT = (
     "rule_id",
     "revision",
@@ -94,9 +95,10 @@ RUN_SUBJECT_KEPT = (
 )
 # The fields that count the source namespace's memories, `failed` among them, a write
 # that left no row in the destination. A run's answer to a requester who does not read
-# the source nulls them (`copy_rules._withheld`), and its audit subject drops them for a
-# caller who does not read the source or does not hold every removal entry of it
-# (`scoped_run_subject`, `failure_reason.caller_audit_subject`).
+# the source nulls them, `failed` aside, which it answers 0 (`copy_rules._withheld`),
+# and its audit subject drops them (`scoped_run_subject`) for a caller who does not read
+# the source or does not hold every removal entry of it
+# (`failure_reason.caller_audit_subject`).
 RUN_SUBJECT_WITHHELD = (
     "matched",
     "would_apply",
