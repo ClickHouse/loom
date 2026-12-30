@@ -1298,9 +1298,10 @@ loom call /v1/admin/revoke_subject --data \
 Loom revokes the subject and every spelling the org's directory pairs with it, its email
 verified or not (a grant admits under verified pairs only): an email reaches the login
 handle of each account naming it (an SSO account's subject is its namespace, `u-…`), and a
-handle reaches its email. For each, every token whose subject it is, every token it made or
-that descends from one of its tokens, and every refresh of its sign-in sessions are refused
-at once by the process that took the request, and by every other process at its next
+handle reaches its email. A stored handle that is the subject in another case is revoked
+too, with or without an email. For each, every token whose subject it is, every token it
+made or that descends from one of its tokens, and every refresh of its sign-in sessions are
+refused at once by the process that took the request, and by every other process at its next
 revocation refresh. Every mint reads revocations from their store (ClickHouse, or Postgres
 under the Postgres authority), so a sign-in, a device approval or an MCP connect for it gets
 no token either. The service accounts and MCP tokens it ends show as revoked in the Tokens
@@ -1313,7 +1314,9 @@ what Loom has then revoked: the subject as written, an email under its lower cas
 stored handle that is the subject in another case and, unless more than 1,000 pairs with a
 verified email name the subject, each spelling of the accounts that hold it as their handle
 or verified email. No other handle or address the directory pairs with it is revoked: revoke
-each of those by its exact spelling.
+each of those by its exact spelling. A subject that more than 1,000 stored handles are in
+another case answers the same 409: `subjects` then lists its spellings and the first 1,000
+of those handles in sort order, and each other handle is revoked by its exact spelling.
 
 `issued_before` (RFC 3339, with its offset) limits the revocation to what was
 issued before that instant, for good: a platform deprovisioning someone sends the
@@ -1466,10 +1469,12 @@ handled for that day, by its issuer and `jti`, so a replay changes nothing.
 usually means the provider's keys URL or audience changed.
 
 An email that more than 1,000 pairs of handle and address name in a listed org answers 503
-with `Retry-After: 3600`, once Loom has revoked in each listed org the email as written,
-under its lower case, each stored handle that is the email in another case and, unless more
-than 1,000 pairs with a verified email name it there, the accounts that hold it as their
-handle or verified email. The event is not remembered, so each delivery repeats that
+with `Retry-After: 3600`, once Loom has revoked in each listed org the email as written and
+in lower case, each stored handle that is the email in another case and, unless more than
+1,000 pairs with a verified email name it there, the accounts that hold it as their handle
+or verified email. An email that more than 1,000 stored handles in a listed org are in
+another case answers the same, once its spellings and the first 1,000 of those handles in
+sort order are revoked there. The event is not remembered, so each delivery repeats that
 revocation. To end the rest, send `/v1/admin/revoke_subject` with `issued_before` at the
 event's time for each other handle or address the directory pairs with the email.
 
