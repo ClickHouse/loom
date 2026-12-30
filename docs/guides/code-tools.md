@@ -289,10 +289,11 @@ in the local catalog. The same file must lead both searches, and each
 operation needs its own evidence in the body. For a question about where
 a limit is applied, the SDK checks for a comparison of the named values
 in a condition. For a returned value, it looks for a return or yield of
-the named field. For Python, the catalog limits above apply. The SDK
-can also follow a local name assigned once to that field in the same
-function body. The assignment and return must fit within two adjacent
-eight-line sections. A request for two files still rules out one result.
+the named field. Checking a Python return requires the catalog limits
+above. The SDK can also follow a local name assigned once to that field
+in the same function body. The assignment and return must fit within
+two adjacent eight-line sections. A request for two files still rules
+out one result.
 
 For a question about one behavior, two test files in a three-file preview
 can help identify the implementation. The SDK checks the opening of a

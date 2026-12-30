@@ -91,9 +91,10 @@ _VALUE = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)[ \t]*(;?)[ \t]*(#.*)?\r?
 _RETURN = re.compile(r"([ \t]*)(?:return|yield)[ \t]+")
 _RETURN_LINE = re.compile(r"(?m)^[ \t]+(?:return|yield)[ \t]+\w")
 _OPERAND = r"[A-Za-z_]\w{0,63}(?:\.[A-Za-z_]\w{0,63}){0,3}"
+# A newline can continue the right operand with a subscript or member.
 _COMPARISON = re.compile(
     rf"(?:\b(?:if|elif|while|and|or)\b|&&|\|\|)[ \t]*\(?[ \t]*"
-    rf"({_OPERAND})[ \t]*[<>]=?[ \t]*({_OPERAND})(?=[ \t]*(?:[):{{]|&&|\|\||\b(?:and|or)\b|$))"
+    rf"({_OPERAND})[ \t]*[<>]=?[ \t]*({_OPERAND})(?=[ \t]*(?:[):{{]|&&|\|\||\b(?:and|or)\b))"
 )
 _MAX_TOKENS = 524_288
 _MAX_FEATURES = 131_072

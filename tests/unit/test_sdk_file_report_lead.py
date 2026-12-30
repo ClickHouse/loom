@@ -110,6 +110,22 @@ def test_logging_both_values_does_not_apply_a_limit(test: str, expected: tuple[s
         assert source.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD) == expected
 
 
+@pytest.mark.parametrize("tail", ["", "\n        .extra", "\n        + margin", "\n        [0]"])
+def test_comparison_must_end_at_the_named_operand(tail: str) -> None:
+    text = reports._LOCAL[reports._OWNER]
+    text = text.replace(
+        "if invoice.overdue and account.credit < limit:",
+        f"if (invoice.overdue and account.credit < limit{tail}):",
+    )
+    files = reports._LOCAL | {reports._OWNER: text}
+    index = linked._catalog(text=files, linked=False)
+    lazy = index.catalog.defer_sources(lambda *_: files, expected_commit=linked._HEAD)
+    assert lazy
+    expected = () if tail else (reports._OWNER,)
+    for source in (index, lazy):
+        assert source.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD) == expected
+
+
 @pytest.mark.parametrize("ext", ["ts", "js"])
 @pytest.mark.parametrize("ending", [";", "", " / 100;", "\n        / 100;", "\n        .type;"])
 def test_an_expression_can_continue_after_the_member_name(ext: str, ending: str) -> None:
