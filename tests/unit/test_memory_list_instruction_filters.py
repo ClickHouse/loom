@@ -23,6 +23,7 @@ from pydantic import ValidationError
 from server.core import label_scope, per_item_scope
 from server.core.errors import PastTimeUnsupportedError
 from server.core.label_scope import LabelScope
+from server.core.request_work import RequestWork, bind
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryListInput
@@ -44,12 +45,14 @@ HIDDEN = "33333333-4444-4555-8666-777777777777"
 MOVED = "44444444-5555-4666-8777-888888888888"
 FOLLOWED = "55555555-6666-4777-8888-999999999999"
 DELETED = "66666666-7777-4888-8999-aaaaaaaaaaaa"
+KEPT = "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
 # The store's reads, before a case's fixture replaces them.
 ANY_MEMORY_IN_STATE = refs_store.any_memory_in_state
 REFS_FOR_MEMORIES = refs_store.refs_for_memories
 SHA = "aaaaaaaa" + "0" * 56
-# The state filter's term that leaves out the version a move left under the other name.
-MOVED_LEFT_OUT = "(tombstoned_at IS NULL OR source_trace != {ref_moved:String})"
+# The state filter's term: a row matches by its name and id the refs in the state name,
+# a ref's own or the other name when the version under the ref's name is one a move left.
+STATE_KEYS = f"(namespace, memory_id) IN ({refs_store.REF_STATE_KEYS_SQL})"
 # The dashboard's fields: `instruction_refs` is never named (an older replica answers a
 # named unknown field with 422).
 PAGE_FIELDS = ["memory_key", "value", "tags"]
@@ -229,6 +232,28 @@ async def test_a_list_that_counts_what_it_leaves_out_reads_the_rows_whatever_the
     assert (out.entries, memory_reads() - before, reads["states"]) == ([], 0, [("present", "kept")])
 
 
+@pytest.mark.parametrize("held", [True, False], ids=["some-ref", "no-ref"])
+async def test_a_list_under_a_state_filter_withholds_its_store_parts(
+    reads: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """The probe reads the refs whatever the request's label scope serves, so a ref of a
+    row the caller does not read decides whether the list reads loom.memory at all: a
+    list under `instruction_state` leaves the statements and the bytes read out of its
+    `Server-Timing`, whatever the probe found, by recency and by score. A list without
+    the filter keeps them. Fails when a state filter's list answers them."""
+    RecordingCH(strict=False).install(monkeypatch, "server.memory.app.query")
+
+    async def probe(org: str, ns: str, states: Any, **kw: Any) -> bool:
+        return held
+
+    monkeypatch.setattr(refs_store, "any_memory_in_state", probe)
+    for asked, sort_by in (("present", "recency"), ("present", "score"), ("", "recency")):
+        bag = RequestWork()
+        with bind(bag), _quiet():
+            await Q._handle_memory_list(_list(instruction_state=asked, sort_by=sort_by), None)
+        assert bag.store_parts_withheld == bool(asked), (asked, sort_by)
+
+
 async def test_an_org_that_never_synced_lists_no_memory_in_a_state_and_reads_no_ref(
     reads: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -387,8 +412,7 @@ async def test_the_store_reads_add_both_id_predicates() -> None:
     statements = ch.statements("FROM loom.memory FINAL")
     assert len(statements) == 2
     for stmt in statements:
-        assert f"memory_id IN ({refs_store.REF_STATE_IDS_SQL})" in stmt.sql
-        assert MOVED_LEFT_OUT in stmt.sql and stmt.params["ref_moved"] == SUPERSEDED_TRACE
+        assert STATE_KEYS in stmt.sql and stmt.params["ref_moved"] == SUPERSEDED_TRACE
         assert "startsWith(toString(memory_id), {id_prefix:String})" in stmt.sql
         assert stmt.params["org"] == ORG
         assert stmt.params["ref_names"] == [NS, SHADOW], "the subquery's scope"
@@ -416,8 +440,7 @@ async def test_the_score_order_applies_both_filters(monkeypatch: pytest.MonkeyPa
     )
     page, total = ch.statements("FROM loom.memory FINAL")
     for stmt in (page, total):
-        assert f"memory_id IN ({refs_store.REF_STATE_IDS_SQL})" in stmt.sql
-        assert MOVED_LEFT_OUT in stmt.sql and stmt.params["ref_moved"] == SUPERSEDED_TRACE
+        assert STATE_KEYS in stmt.sql and stmt.params["ref_moved"] == SUPERSEDED_TRACE
         assert stmt.params["ref_names"] == [NS, SHADOW]
         assert "startsWith(toString(memory_id), {id_prefix:String})" in stmt.sql
         assert stmt.params["ref_states"] == ["declined"]
@@ -536,9 +559,18 @@ def _reads_sets(monkeypatch: pytest.MonkeyPatch, *sets: int) -> None:
 
 
 _REFS_INSERT = (
-    "INSERT INTO loom.memory_instruction_refs (org, repo_id, namespace, memory_id, state, "
-    "content_sha8, version) VALUES "
+    "INSERT INTO loom.memory_instruction_refs (org, repo_id, namespace, memory_id, agent, "
+    "user_id, session_id, memory_key, state, content_sha8, version) VALUES "
 )
+
+
+def _refs_values(*refs: tuple[str, str, str]) -> str:
+    """The rows of present refs at one hash, each (namespace, memory id, key) of a memory
+    the bot wrote, as a sync stores them: under the memory's identity."""
+    return ", ".join(
+        f"('acme', 'r1', '{ns}', '{mid}', 'bot', '-', '-', '{key}', 'present', 'aaaaaaaa', 1)"
+        for ns, mid, key in refs
+    )
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -552,9 +584,12 @@ async def test_a_ref_lists_its_memorys_row_under_either_name_and_a_hidden_rows_a
     shadow's ref, the key synced before its move into the shadow by the namespace's ref,
     and a person's deleted row by its own ref. A row the label scope leaves out (another
     set) adds nothing to the list or its count, and nor does the version a move left
-    under the namespace beside it. Fails when the filter reads the refs of the namespace's
-    own name alone, matches a ref only beside the name it is stored under, or lists the
-    version a move left."""
+    under the namespace beside it. A person's kept version (set 22) beside the shared row
+    of its key, with the same identity and id, holds its ref under the shadow: no move
+    left it there, so the shared row is not listed for it. Fails when the filter reads the
+    refs of the namespace's own name alone, matches a ref only beside the name it is
+    stored under, follows one to the other name that no move left, or lists the version a
+    move left."""
     ch = clickhouse_local.KeptCH(
         tmp_path, clickhouse_local.ddl("memory"), clickhouse_local.ddl("memory_instruction_refs")
     )
@@ -578,19 +613,21 @@ async def test_a_ref_lists_its_memorys_row_under_either_name_and_a_hidden_rows_a
         f"('acme', '{SHADOW}', 'bot', '-', '-', 'k/followed', '{FOLLOWED}', 'semantic', "
         "'\"v\"', 'active', 3, 21, '', NULL), "
         f"('acme', 'team', 'bot', '-', '-', 'k/deleted', '{DELETED}', 'semantic', '\"v\"', "
-        "'active', 2, 0, '', '2026-09-01 00:00:00')"
+        "'active', 2, 0, '', '2026-09-01 00:00:00'), "
+        f"('acme', 'team', 'bot', '-', '-', 'k/kept', '{KEPT}', 'semantic', '\"v\"', "
+        "'active', 1, 0, '', NULL), "
+        f"('acme', '{SHADOW}', 'bot', '-', '-', 'k/kept', '{KEPT}', 'semantic', '\"w\"', "
+        "'active', 2, 22, '', NULL)"
     )
     await ch.execute(
         _REFS_INSERT
-        + ", ".join(
-            f"('acme', 'r1', '{ns}', '{mid}', 'present', 'aaaaaaaa', 1)"
-            for ns, mid in (
-                (SHADOW, LABELLED),
-                (SHADOW, HIDDEN),
-                (SHADOW, MOVED),
-                (NS, FOLLOWED),
-                (NS, DELETED),
-            )
+        + _refs_values(
+            (SHADOW, LABELLED, "k/labelled"),
+            (SHADOW, HIDDEN, "k/hidden"),
+            (SHADOW, MOVED, "k/moved"),
+            (NS, FOLLOWED, "k/followed"),
+            (NS, DELETED, "k/deleted"),
+            (SHADOW, KEPT, "k/kept"),
         )
     )
     ident = Identity(org=ORG, namespace=NS, agent="*", user_id="*", session_id="*")
@@ -629,11 +666,29 @@ async def test_a_moved_keys_live_row_carries_the_ref_stored_under_the_other_name
     listed memory's refs under both names by its id: the live row of a key a labelled
     write moved into the shadow after a sync is listed under `instruction_state` with the
     ref stored under the namespace's name, and the version the move left there, listed
-    beside it, carries none. Fails when the probe or the row's refs read one name alone,
-    or a ref only beside the name it is stored under, or beside the version a move left."""
-    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("memory_instruction_refs"))
+    beside it, carries none. The shared row beside a person's kept version, which holds
+    the same identity and id and its own ref under the shadow, carries none either: no
+    move left the kept version there. Fails when the probe or the row's refs read one name
+    alone, or a ref only beside the name it is stored under, or beside the version a move
+    left, or follow a ref to the other name that no move left."""
+    ch = clickhouse_local.KeptCH(
+        tmp_path, clickhouse_local.ddl("memory"), clickhouse_local.ddl("memory_instruction_refs")
+    )
     await ch.execute(
-        _REFS_INSERT + f"('acme', 'r1', 'team', '{LABELLED}', 'present', 'aaaaaaaa', 1)"
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, status, version, label_set_id, source_trace, "
+        "tombstoned_at) VALUES "
+        f"('acme', 'team', 'bot', '-', '-', 'rules/labelled', '{LABELLED}', 'semantic', "
+        f"'\"v\"', 'active', 2, 0, '{SUPERSEDED_TRACE}', '2026-09-02 00:00:00'), "
+        f"('acme', '{SHADOW}', 'bot', '-', '-', 'rules/labelled', '{LABELLED}', 'semantic', "
+        "'\"v\"', 'active', 3, 21, '', NULL), "
+        f"('acme', 'team', 'bot', '-', '-', 'rules/kept', '{KEPT}', 'semantic', '\"v\"', "
+        "'active', 1, 0, '', NULL), "
+        f"('acme', '{SHADOW}', 'bot', '-', '-', 'rules/kept', '{KEPT}', 'semantic', '\"w\"', "
+        "'active', 2, 22, '', NULL)"
+    )
+    await ch.execute(
+        _REFS_INSERT + _refs_values((NS, LABELLED, "rules/labelled"), (SHADOW, KEPT, "rules/kept"))
     )
     monkeypatch.setattr(refs_store, "_default_client", lambda: ch)
     monkeypatch.setattr(refs_store, "any_memory_in_state", ANY_MEMORY_IN_STATE)
@@ -644,13 +699,49 @@ async def test_a_moved_keys_live_row_carries_the_ref_stored_under_the_other_name
 
     async def list_by_namespace(identity: Any, **kw: Any) -> list[MemoryRow]:
         reads["list"].append(kw)
-        return [_row("rules/labelled", LABELLED, namespace=SHADOW), left]
+        return [_row("rules/labelled", LABELLED, namespace=SHADOW), left, _row("rules/kept", KEPT)]
 
     monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
     out = await Q._handle_memory_list(
         _list(instruction_state="present", include_tombstoned=True), None
     )
-    live, moved = out.entries
-    assert (live.memory_id, moved.memory_id) == (LABELLED, LABELLED)
+    live, moved, shared = out.entries
+    assert (live.memory_id, moved.memory_id, shared.memory_id) == (LABELLED, LABELLED, KEPT)
     assert [(r.state, r.current) for r in live.instruction_refs] == [("present", True)]
-    assert moved.instruction_refs == []
+    assert moved.instruction_refs == shared.instruction_refs == []
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_memorys_refs_follow_its_key_only_from_a_version_a_move_left(
+    tmp_path: Any,
+) -> None:
+    """The refs `memory.get` and `memory.get_by_id` show (`refs_for_memories`): a ref is the
+    memory's under the name it is stored under, and under the other name of its namespace
+    only when the version under its own name is the one a move left (`SUPERSEDED_TRACE`).
+    A person's kept version beside the shared row of its key (same identity, same id,
+    both live) keeps its ref to itself; a key moved into the shadow after its sync carries
+    the namespace's ref on its live row, and the version the move left carries none.
+    Fails when a ref is attached by its id under either name."""
+    ch = clickhouse_local.KeptCH(
+        tmp_path, clickhouse_local.ddl("memory"), clickhouse_local.ddl("memory_instruction_refs")
+    )
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, status, version, label_set_id, source_trace, "
+        "tombstoned_at) VALUES "
+        f"('acme', 'team', 'bot', '-', '-', 'k/kept', '{KEPT}', 'semantic', '\"v\"', "
+        "'active', 1, 0, '', NULL), "
+        f"('acme', '{SHADOW}', 'bot', '-', '-', 'k/kept', '{KEPT}', 'semantic', '\"w\"', "
+        "'active', 2, 22, '', NULL), "
+        f"('acme', 'team', 'bot', '-', '-', 'k/moved', '{MOVED}', 'semantic', '\"v\"', "
+        f"'active', 2, 0, '{SUPERSEDED_TRACE}', '2026-09-01 00:00:00'), "
+        f"('acme', '{SHADOW}', 'bot', '-', '-', 'k/moved', '{MOVED}', 'semantic', '\"v\"', "
+        "'active', 3, 21, '', NULL)"
+    )
+    await ch.execute(_REFS_INSERT + _refs_values((SHADOW, KEPT, "k/kept"), (NS, MOVED, "k/moved")))
+    keys = [(NS, KEPT), (SHADOW, KEPT), (NS, MOVED), (SHADOW, MOVED)]
+    found = await refs_store.refs_for_memories(ORG, keys, ch=ch)
+    assert sorted((key, [r.state for r in refs]) for key, refs in found.items()) == [
+        ((SHADOW, MOVED), ["present"]),
+        ((SHADOW, KEPT), ["present"]),
+    ]

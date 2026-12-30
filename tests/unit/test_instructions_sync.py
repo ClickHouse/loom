@@ -18,10 +18,13 @@ from server.core import label_scope
 from server.core.errors import ValidationError
 from server.core.label_scope import LabelScope
 from server.core.naming import is_shadow, target_of
+from server.core.request_work import RequestWork, bind
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.api.models_instructions import InstructionMarker, InstructionsSyncInput
 from server.memory.api.ops_instructions import memory_instructions_sync
 from server.memory.app import instruction_hide, instructions
 from server.memory.domain.instruction_lines import NIL_ID, id12, marker_for
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store.instructions import Located, LocateTooBroad, MemoryRef, RefRow
 from server.observability import audit, degradations
 from server.operations.base import Role
@@ -85,6 +88,10 @@ class World:
     deleted: set[tuple[str, ...]] = field(default_factory=set)
     removed: dict[tuple[str, ...], tuple[str, ...]] = field(default_factory=dict)
     unheld: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # The versions a write deleted under the other name of their key when it moved it.
+    moved: set[tuple[str, ...]] = field(default_factory=set)
+    # The request's read scope: a token bounded to one user reads that user's rows alone.
+    scope_read: ReadFilters = WHOLE_NAMESPACE
 
     # ---- setup
 
@@ -96,6 +103,7 @@ class World:
         status: str = "active",
         tagged: bool = True,
         label: int = 0,
+        user: str = "u",
     ) -> None:
         """A memory of `ns` tagged for the repository, as a locate and a head read find it;
         with `label`, a labelled memory of a derived shadow stored under that set."""
@@ -103,7 +111,7 @@ class World:
             Located(
                 namespace=ns,
                 agent="a",
-                user_id="u",
+                user_id=user,
                 session_id="-",
                 memory_key=f"k{i}",
                 memory_id=mid(i),
@@ -115,8 +123,8 @@ class World:
                 updated_at=datetime(2026, 12, 1, tzinfo=UTC),
             )
         )
-        self.heads[(ORG, ns, "a", "u", "-", f"k{i}")] = head(mid(i), status=status, tagged=tagged)
-        self.labels[(ORG, ns, "a", "u", "-", f"k{i}")] = label
+        self.heads[(ORG, ns, "a", user, "-", f"k{i}")] = head(mid(i), status=status, tagged=tagged)
+        self.labels[(ORG, ns, "a", user, "-", f"k{i}")] = label
 
     def move(self, i: int, frm: str, to: str, *, label: int = 0) -> None:
         """A write moves memory `i`'s key from `frm` to `to` under `label`, with its id:
@@ -124,6 +132,7 @@ class World:
         a head read find it under `to`."""
         old, new = (ORG, frm, "a", "u", "-", f"k{i}"), (ORG, to, "a", "u", "-", f"k{i}")
         self.deleted.add(old)
+        self.moved.add(old)
         self.versions[old], self.versions[new] = 2, 3
         self.heads[old] = head(mid(i)) | {"tombstoned_at": datetime(2026, 12, 2, tzinfo=UTC)}
         self.heads[new] = head(mid(i))
@@ -144,19 +153,19 @@ class World:
             namespace, ()
         )
 
-    def ref(self, i: int, ns: str = "P", **kw: Any) -> RefRow:
+    def ref(self, i: int, ns: str = "P", *, user: str = "u", **kw: Any) -> RefRow:
         row = RefRow(
             namespace=ns,
             memory_id=mid(i),
             agent="a",
-            user_id="u",
+            user_id=user,
             session_id="-",
             memory_key=f"k{i}",
             **({"content_sha8": H1, "path": "AGENTS.md", "version": 1} | kw),
         )
         self.table.append(row)
         # A ref is of a memory that exists: a key no `memory` call set up is a namespace's.
-        self.labels.setdefault((ORG, ns, "a", "u", "-", f"k{i}"), 0)
+        self.labels.setdefault((ORG, ns, "a", user, "-", f"k{i}"), 0)
         return row
 
     def watermark(self, ns: str, committed_at: int) -> None:
@@ -202,6 +211,7 @@ class World:
             r
             for r in self.located
             if target_of(r.namespace) in namespaces
+            and row_in_read_scope(scope, r.user_id, r.session_id)
             and self.reads(r.namespace, (ORG, r.namespace, r.agent, r.user_id, "-", r.memory_key))
             and r.memory_id[:13] in prefixes
             and repo_tag in r.tags
@@ -213,7 +223,7 @@ class World:
 
     async def label_heads(self, keys: Sequence[tuple[str, ...]], **kw: Any) -> dict[Any, Any]:
         """`label_heads_by_identity_keys` with `include_tombstoned`: a key's namespace,
-        version, label set and removals, and whether it is deleted."""
+        version, label set and removals, whether it is deleted, and by what."""
         assert kw == {"include_tombstoned": True}
         return {
             k: {
@@ -223,6 +233,7 @@ class World:
                 "input_namespaces": [],
                 "reach_removed": list(self.removed.get(k, ())),
                 "tombstoned_at": datetime(2026, 12, 2, tzinfo=UTC) if k in self.deleted else None,
+                "source_trace": SUPERSEDED_TRACE if k in self.moved else "",
             }
             for k in keys
             if k in self.labels
@@ -258,6 +269,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(instructions, "label_heads_by_identity_keys", w.label_heads)
     monkeypatch.setattr(label_scope, "_loader", w.scope)
     monkeypatch.setattr(instructions, "row_reach", w.row_reach)
+    monkeypatch.setattr(instructions, "request_scope", lambda: w.scope_read)
     monkeypatch.setattr(
         "server.identity.app.namespace_membership.taken_up_memory_namespaces", w.taken
     )
@@ -791,10 +803,11 @@ async def test_a_hidden_labelled_memorys_ref_answers_as_no_ref(world: World, cas
     """A ref of the shadow a caller who reads the memory's label set wrote. To a caller
     whose label scope leaves the memory out (it reads no set of the shadow, or another
     one), or for a key with no row under either name, the ref is not there: its marker is
-    located as a random one is and stays unmatched, and its undo is unmatched. A commit
-    without the marker declines the ref, counted nowhere (`_decline_unread`): the call
-    moves the watermark past that commit. Fails when a sync resolves, counts or undoes
-    through it, or leaves it present once its line is gone."""
+    located as a random one is and stays unmatched, and its undo is unmatched. The commit
+    applies to the ref, counted nowhere (`_apply_unread`): a commit with the marker finds
+    it, and one without declines it, since the call moves the watermark past that commit.
+    Fails when a sync resolves, counts or undoes through it, or leaves it present once
+    its line is gone."""
     world.read_sets = {} if case == "no-set" else {SHADOW: (22 if case == "another-set" else 21,)}
     if case != "no-row":
         world.memory(1, SHADOW, label=21)
@@ -805,7 +818,9 @@ async def test_a_hidden_labelled_memorys_ref_answers_as_no_ref(world: World, cas
     out = await sync(commit=C2, committed_at=T2, markers=[marker(1)])
     assert (out.applied, out.present, out.unmatched) == (True, 0, 1)
     assert world.locates == [(["P"], [mid(1)[:13]])]
-    assert world.row(1, SHADOW) == stored
+    assert world.row(1, SHADOW) == replace(
+        stored, loaded_by=BOTH, commit=C2, committed_at=T2, version=NOW_MS
+    )
     out = await sync(commit=C3, committed_at=T3, markers=[])
     assert (out.applied, out.declined) == (True, 0)
     out = await sync(undeclined=[id12(mid(1))])
@@ -814,7 +829,7 @@ async def test_a_hidden_labelled_memorys_ref_answers_as_no_ref(world: World, cas
     assert (row.state, row.content_sha8, row.commit) == ("declined", H1, C3)
     assert [r.memory_id for rows in world.inserts for r in rows if r.memory_id != NIL_ID] == [
         mid(1)
-    ]
+    ] * 2
 
 
 async def test_unwritable_names_a_namespace_whose_shadow_holds_a_memory_the_caller_reads(
@@ -885,9 +900,9 @@ async def test_a_namespace_memory_the_label_scope_leaves_out_answers_as_no_ref(
 ) -> None:
     """A ref of P's own memory whose row carries a removal entry the caller does not hold
     (`LabelScope.unheld`), or whose key has no row under either name: its marker answers as
-    one no ref knows and stays unmatched, a commit without it declines it counted nowhere,
-    and its undo is unmatched. Fails when a sync judges only a shadow's refs, or reads a
-    ref whose memory has no row as one the caller reads."""
+    one no ref knows and stays unmatched, the commit applies to it counted nowhere, and
+    its undo is unmatched. Fails when a sync judges only a shadow's refs, or reads a ref
+    whose memory has no row as one the caller reads."""
     world.memory(1)
     stored = world.ref(1, "P", state="present")
     identity = (ORG, "P", "a", "u", "-", "k1")
@@ -901,7 +916,9 @@ async def test_a_namespace_memory_the_label_scope_leaves_out_answers_as_no_ref(
     out = await sync(commit=C2, committed_at=T2, markers=[marker(1)])
     assert (out.applied, out.present, out.unmatched) == (True, 0, 1)
     assert world.locates == [(["P"], [mid(1)[:13]])]
-    assert world.row(1, "P") == stored
+    assert world.row(1, "P") == replace(
+        stored, loaded_by=BOTH, commit=C2, committed_at=T2, version=NOW_MS
+    )
     out = await sync(commit=C3, committed_at=T3, markers=[])
     assert (out.applied, out.declined) == (True, 0)
     out = await sync(undeclined=[id12(mid(1))])
@@ -983,6 +1000,123 @@ async def test_a_failed_head_read_after_the_writes_names_no_namespace_from_a_ref
     assert world.row(1).state == "present" and world.row(3).state == "declined"
     assert world.locates == [(["P"], [mid(1)[:13]])]
     assert any("unwritable_labels_unread" in note for note in degradations.current())
+
+
+@pytest.mark.parametrize("reads", [True, False], ids=["reads-its-set", "reads-another-set"])
+async def test_a_kept_version_beside_its_shared_row_keeps_its_ref_to_who_reads_it(
+    world: World, reads: bool
+) -> None:
+    """A person's kept version lives in P's shadow under set 21 beside the shared row of
+    its key in P, with the same identity and memory id, both live; a sync by that person
+    wrote its ref under the shadow. The shared row is the memory of no ref, and a caller
+    who does not read set 21 does not read the kept version: to that caller the ref
+    answers as no ref, its marker is located (the shared row is not tagged for the
+    repository) and stays unmatched, and a commit without it declines it counted nowhere.
+    Fails when the kept version's ref is judged by the shared row under the other name,
+    which no move left."""
+    world.read_sets = {SHADOW: (21 if reads else 22,)}
+    world.memory(1, "P", tagged=False)
+    world.memory(1, SHADOW, label=21)
+    world.ref(1, SHADOW, state="present", loaded_by=("codex",))
+    world.watermark("P", T1)
+    out = await sync(commit=C2, committed_at=T2, markers=[marker(1)])
+    assert (out.present, out.unmatched) == ((1, 0) if reads else (0, 1))
+    assert world.locates == ([] if reads else [(["P"], [mid(1)[:13]])])
+    out = await sync(commit=C3, committed_at=T3, markers=[])
+    assert out.declined == (1 if reads else 0)
+    assert (world.row(1, SHADOW).state, world.row(1, SHADOW).commit) == ("declined", C3)
+    assert {r.namespace for r in world.table if r.memory_id == mid(1)} == {SHADOW}
+
+
+@pytest.mark.parametrize("fails", ["head-read", "label-scope"])
+async def test_a_failed_judgement_before_the_writes_fails_the_sync_and_writes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """The sync judges its stored refs (`_hidden_refs`) before it writes: a head read or a
+    label scope load that fails there fails the call, and no ref and no watermark is
+    written. Fails when a failed judgement serves the refs it could not judge, or hides
+    them and writes past them."""
+    world.memory(1)
+    world.ref(1, "P", state="present")
+    world.ref(2, "P", state="present")
+
+    async def broken(*args: Any, **kw: Any) -> Any:
+        raise RuntimeError("ClickHouse unreachable")
+
+    if fails == "head-read":
+        monkeypatch.setattr(instructions, "label_heads_by_identity_keys", broken)
+    else:
+        monkeypatch.setattr(label_scope, "_loader", broken)
+    with pytest.raises(RuntimeError, match="ClickHouse unreachable"):
+        await sync(commit=C1, committed_at=T1, markers=[marker(1)])
+    assert world.inserts == []
+
+
+@pytest.mark.parametrize("change", ["re-added", "rewritten", "moved-file", "kept"])
+async def test_a_commit_applies_to_a_hidden_ref_counted_nowhere(world: World, change: str) -> None:
+    """A ref of a labelled memory the caller does not read, whose marker the commit holds:
+    a line declined before and now back, a rewritten line, a line moved to another loaded
+    file, a kept line. The commit applies to it as to a ref the caller reads (present at
+    the marker's hash, path and loaded_by; kept stays kept at its hash), counted nowhere:
+    the call moves the watermark past the commit, so a reader's sync would not apply it.
+    The marker stays unmatched and is located as one no ref knows, as with no ref at all.
+    Fails when a hidden ref keeps what the reader's last sync left."""
+    world.read_sets = {SHADOW: (22,)}
+    world.memory(1, SHADOW, label=21)
+    state = {"re-added": "declined", "kept": "kept"}.get(change, "present")
+    world.ref(1, SHADOW, state=state, loaded_by=("codex",))
+    world.watermark("P", T1)
+    sha = H2 if change == "rewritten" else H1
+    path = "CLAUDE.md" if change == "moved-file" else "AGENTS.md"
+    out = await sync(commit=C2, committed_at=T2, markers=[marker(1, sha=sha, path=path)])
+    assert (out.applied, out.present, out.kept, out.declined, out.unmatched) == (
+        True,
+        0,
+        0,
+        0,
+        1,
+    )
+    assert world.locates == [(["P"], [mid(1)[:13]])]
+    row = world.row(1, SHADOW)
+    assert (row.state, row.content_sha8, row.path, row.loaded_by, row.commit) == (
+        "kept" if change == "kept" else "present",
+        sha,
+        path,
+        BOTH,
+        C2,
+    )
+
+
+async def test_a_ref_outside_the_requests_read_scope_answers_as_no_ref(world: World) -> None:
+    """A token bounded to user v reads v's rows alone: the ref of u's memory answers as no
+    ref, its marker stays unmatched and a commit without it declines it counted nowhere,
+    while the ref of v's memory resolves and is counted. Fails when a ref is judged by its
+    label alone."""
+    world.scope_read = ReadFilters(scope="own", user_id="v", session_id=None)
+    world.memory(1)
+    world.ref(1, "P", state="present", loaded_by=BOTH)
+    world.memory(2, user="v")
+    world.ref(2, "P", user="v", state="present", loaded_by=("codex",))
+    world.watermark("P", T1)
+    out = await sync(commit=C2, committed_at=T2, markers=[marker(1), marker(2)])
+    assert (out.present, out.unmatched) == (1, 1)
+    out = await sync(commit=C3, committed_at=T3, markers=[])
+    assert out.declined == 1
+    assert world.row(1).state == world.row(2).state == "declined"
+
+
+async def test_a_sync_withholds_its_store_parts_whatever_its_refs(world: World) -> None:
+    """The statements a sync runs depend on refs whose memories the caller does not read
+    (their heads are read, their markers located), so its answer's `Server-Timing` leaves
+    out the statements and the bytes read, with refs and without. Fails when a sync
+    answers them."""
+    for with_ref in (False, True):
+        if with_ref:
+            world.ref(1, SHADOW, state="present")
+        bag = RequestWork()
+        with bind(bag):
+            await sync(commit=C1, committed_at=T1 + with_ref, markers=[marker(1)])
+        assert bag.store_parts_withheld, with_ref
 
 
 # ---- namespaces

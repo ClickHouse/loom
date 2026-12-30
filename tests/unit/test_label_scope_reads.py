@@ -1302,6 +1302,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _CUTOVER,
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
+    "server.memory.store.instructions:_moved_sql": (
+        "the versions a move left at the identities of the instruction-file refs a read "
+        "names (`labels.SUPERSEDED_TRACE`), their name and memory id alone: it tells which "
+        "row under the other name a ref belongs to, a row the read that serves it judges "
+        "under the condition, and serves no row"
+    ),
     "server.memory.store.decision_orphans:_orphaned": _ORPHANED,
     **dict.fromkeys(
         (

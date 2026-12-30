@@ -14,6 +14,7 @@ from server.core import ch_params
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app import instructions
 from server.memory.domain.instruction_lines import NIL_ID
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store import instructions as store
 from server.memory.store.instructions import LocateTooBroad, MemoryRef, RefRow
 from server.observability import degradations
@@ -86,12 +87,17 @@ async def test_refs_for_repo_keeps_the_first_rows_past_its_cap(
 
 
 async def test_refs_for_memories_reads_both_names_of_a_key_and_drops_undone_declines() -> None:
-    """A ref is its memory's under either name of the memory's namespace: a key moves
-    between a namespace and its derived shadow with its id, and its ref stays under the
-    name it was synced in. Another namespace's ref of the id (a restore keeps ids) is not
-    the memory's."""
+    """A ref is its memory's under the name it is stored under, and under the other name
+    of the memory's namespace when the version under its own name is the one a move left
+    (`moved`): a key moves between a namespace and its derived shadow with its id, and its
+    ref stays under the name it was synced in. A ref under the other name whose version no
+    move left is another version's (a person's kept version beside its shared one), and
+    another namespace's ref of the id (a restore keeps ids) is not the memory's. One
+    statement reads both names and judges the move in ClickHouse."""
 
-    def row(repo: str, state: str, sha8: str, namespace: str = "P") -> dict[str, Any]:
+    def row(
+        repo: str, state: str, sha8: str, namespace: str = "P", *, moved: bool = True
+    ) -> dict[str, Any]:
         return {
             "repo_id": repo,
             "namespace": namespace,
@@ -102,6 +108,7 @@ async def test_refs_for_memories_reads_both_names_of_a_key_and_drops_undone_decl
             "last_state": state,
             "last_sha8": sha8,
             "last_declined_sha8": "",
+            "moved": moved,
         }
 
     ch = RecordingCH().on(
@@ -110,16 +117,24 @@ async def test_refs_for_memories_reads_both_names_of_a_key_and_drops_undone_decl
             row("r1", "present", "aaaaaaaa"),
             row("r2", "declined", ""),
             row("r3", "declined", "b"),
-            row("r4", "present", "aaaaaaaa", namespace="P~derived"),
-            row("r5", "present", "aaaaaaaa", namespace="Q"),
+            row("r4", "present", "aaaaaaaa", namespace="P~derived", moved=False),
+            row("r5", "present", "aaaaaaaa", namespace="Q", moved=False),
+            row("r6", "present", "aaaaaaaa", moved=False),
         ],
     )
     refs = await store.refs_for_memories(ORG, [("P~derived", MID)], ch=ch)
     (stmt,) = ch.statements()
-    assert "FINAL" not in stmt.sql and "argMax(state, version)" in stmt.sql
+    assert "argMax(state, version)" in stmt.sql
     assert "namespace IN {nss:Array(String)} AND memory_id IN {ids:Array(UUID)}" in stmt.sql
     assert "GROUP BY repo_id, namespace, memory_id" in stmt.sql
-    assert stmt.params == {"org": ORG, "nss": ["P", "P~derived"], "ids": [MID]}
+    assert "(namespace, memory_id) IN (" in stmt.sql and "AS moved" in stmt.sql
+    assert "source_trace = {ref_moved:String}" in stmt.sql
+    assert stmt.params == {
+        "org": ORG,
+        "nss": ["P", "P~derived"],
+        "ids": [MID],
+        "ref_moved": SUPERSEDED_TRACE,
+    }
     assert list(refs) == [("P~derived", MID)]
     assert [(r.repo_id, r.state) for r in refs[("P~derived", MID)]] == [
         ("r1", "present"),

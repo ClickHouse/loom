@@ -14,10 +14,12 @@ memory's under its namespace's derived shadow (`naming.shadow_of`), and belongs 
 shadow's target: the namespace a call names, writes, applies a commit in and keeps the
 watermark of. It stays under that name when a later write moves the key between the
 namespace and its shadow, which keeps the memory's id, and follows the key: its memory is
-judged where the key lives now (`unserved`). A ref whose memory the request's label scope
-does not serve is not read: its marker answers as one no ref knows and the answer counts
-it nowhere, though a commit without its marker declines it (`_decline_unread`). The
-statements a call runs still depend on such refs: a hidden ref's marker is located.
+judged by its version under the ref's name, or under the other name when the version
+there is the one a move left (`unserved`). A ref whose memory the request does not serve,
+by its label scope or its read scope, is not read: its marker answers as one no ref knows
+and the answer counts it nowhere, though the commit still applies to it
+(`_apply_unread`). The statements a call runs still depend on such refs (their heads are
+read and their markers located), so its answer withholds its store parts.
 
 A marker resolves against the stored refs of every namespace of the repository first; only
 a marker no ref knows is looked up in `loom.memory`, in the namespaces the call writes. A
@@ -38,11 +40,12 @@ from typing import Any
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
 from server.code.domain.index.remote import reference_tag, stored_reference
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch_params import chunks
 from server.core.errors import ValidationError
 from server.core.naming import key_names, target_of
 from server.identity.app.request_scope import request_narrowed, request_scope
+from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_instructions import (
     InstructionMarker,
     InstructionRef,
@@ -51,6 +54,7 @@ from server.memory.api.models_instructions import (
 )
 from server.memory.app import instruction_hide
 from server.memory.domain.instruction_lines import NIL_ID, id12, loaded_path, uuid_prefix
+from server.memory.domain.labels import left_by_a_move
 from server.memory.store import instructions as store
 from server.memory.store.instructions import Located, LocateTooBroad, MemoryRef, RefRow
 from server.memory.store.reads import guidance_heads, label_heads_by_identity_keys
@@ -76,7 +80,7 @@ FUTURE_SLACK_S = 86_400
 _REPO_TAG = re.compile(r"^repo:[0-9a-f]{10}$")
 # The ref columns a sync compares: a row equal in all of them is not written again.
 _COMPARED = ("state", "content_sha8", "path", "declined_sha8", "loaded_by")
-# The count of a write the answer counts nowhere (`_decline_unread`).
+# The count of a write the answer counts nowhere (`_apply_unread`).
 _UNCOUNTED = ""
 
 Key = tuple[str, str]  # (namespace, memory_id)
@@ -213,15 +217,19 @@ async def unserved(
     (`label_heads_by_identity_keys`), one form field of keys at a time: under Postgres a
     call binds them all in one statement.
 
-    With `follows_moves`, for the sync, a key is judged by its heads under both names of
-    its namespace (`naming.key_names`), its live ones, else its newest deleted one, which
-    carries the label of the row it replaced (`label_scope.judged_rows`): a ref stays under
-    the name its key was synced in, and a write moves the key between the namespace and
-    its derived shadow with its id. A key with no head under either name is unserved,
-    since the sync acts on a ref on this judgement alone. Without it, for the plan, a key
-    is judged by its head under the name it is stored under, a scope that reads no label
-    column reads nothing (it holds of every version of a key alike), and a key with no
-    head is left to the plan's read of every head it serves (`_Planner.read_heads`)."""
+    With `follows_moves`, for the sync, a key is judged by its head under the name it is
+    stored under, live or deleted, unless that head is the version a move left
+    (`labels.left_by_a_move`): a ref stays under the name its key was synced in, and a
+    write that moves the key between the namespace and its derived shadow deletes the
+    version there and keeps the id, so the key is then judged by its head under the other
+    name (`naming.key_names`). A live head under the other name that no move left is
+    another version of the key, a person's kept version beside its shared one, and judges
+    nothing. A key with no head to judge is unserved, since the sync acts on a ref on this
+    judgement alone, and so is one whose heads under both names a move left. Both names'
+    heads are read in one statement, whatever the first holds. Without it, for the plan,
+    a key is judged by its head under the name it is stored under, a scope that reads no
+    label column reads nothing (it holds of every version of a key alike), and a key with
+    no head is left to the plan's read of every head it serves (`_Planner.read_heads`)."""
     keys = list(dict.fromkeys(identity_of(org, r) for r in rows))
     if not keys or not (follows_moves or label.reads_labels):
         return set()
@@ -234,28 +242,37 @@ async def unserved(
         heads |= await label_heads_by_identity_keys(part, include_tombstoned=True)
     out: set[IdentityKey] = set()
     for key, identities in names.items():
-        # In `key_names` order: of two heads deleted at one version, the shadow's is judged.
-        found = [heads[k] for k in identities if k in heads]
-        if follows_moves:
-            judged = label_scope.judged_rows(found, deleted_column="tombstoned_at")
-            if not any(label_scope.admits(head, label) for head in judged):
+        judged = heads.get(key)
+        if follows_moves and judged is not None and left_by_a_move(judged):
+            (other,) = (k for k in identities if k != key)
+            judged = heads.get(other)
+            if judged is not None and left_by_a_move(judged):
+                judged = None
+        if judged is None:
+            if follows_moves:
                 out.add(key)
-        elif found and not label_scope.admits(found[0], label):
+        elif not label_scope.admits(judged, label):
             out.add(key)
     return out
 
 
 async def _hidden_refs(org: str, refs: Iterable[RefRow], targets: Collection[str]) -> set[Key]:
     """The keys of `refs` of one of `targets` or its derived shadow, watermark rows left out,
-    whose memory the request's label scope over `targets` does not serve, judged where its
-    key lives now (`unserved` with `follows_moves`). A ref of another namespace is never
-    one."""
+    whose memory the request does not serve: outside its read scope (a token bounded to
+    one user reads that user's rows alone, `row_in_read_scope`), or left out by its label
+    scope over `targets`, judged where its key lives now (`unserved` with
+    `follows_moves`). A ref of another namespace is never one. A read that fails raises."""
     judged = [r for r in refs if r.memory_id != NIL_ID and target_of(r.namespace) in targets]
     if not judged:
         return set()
+    scope = request_scope()
+    outside = {r.key for r in judged if not row_in_read_scope(scope, r.user_id, r.session_id)}
+    inside = [r for r in judged if r.key not in outside]
+    if not inside:
+        return outside
     label = await label_scope.scope(org, sorted(set(targets)))
-    hidden = await unserved(org, judged, label, follows_moves=True)
-    return {r.key for r in judged if identity_of(org, r) in hidden}
+    hidden = await unserved(org, inside, label, follows_moves=True)
+    return outside | {r.key for r in inside if identity_of(org, r) in hidden}
 
 
 class _Refs:
@@ -447,6 +464,8 @@ def _watermark_row(namespace: str, input: InstructionsSyncInput) -> RefRow:
 
 
 async def handle_instructions_sync(input: InstructionsSyncInput) -> InstructionsSyncOutput:
+    # The statements a sync runs depend on refs of memories the caller is not served.
+    request_work.withhold_store_parts()
     tag = normalise_repo(input.repo)
     repo_id = tag.removeprefix("repo:")
     if input.committed_at > int(time.time()) + FUTURE_SLACK_S:
@@ -472,7 +491,7 @@ async def handle_instructions_sync(input: InstructionsSyncInput) -> Instructions
     unread = [stored[key] for key in hidden]
     writes = _Writes(refs.mine | {r.key: r for r in unread})
     _apply_markers(writes, refs, resolved, markers, applies, input)
-    _decline_unread(writes, unread, markers, applies, input)
+    _apply_unread(writes, refs, unread, resolved, markers, applies, input)
     _apply_reviews(writes, resolved, input)
     missed_ids = _apply_undeclines(writes, refs, input.undeclined)
     rows = writes.changed()
@@ -528,20 +547,8 @@ def _apply_markers(
         if hit is not None and target_of(hit.namespace) in applies:
             seen.setdefault(hit.key, m)
     for key, m in seen.items():
-        stored = refs.mine.get(key)
-        stays_kept = stored is not None and stored.state == "kept" and stored.content_sha8 == m.sha8
-        state = "kept" if stays_kept else "present"
-        row = _row(
-            resolved[m.id12],
-            state=state,
-            sha8=m.sha8,
-            path=m.path,
-            carry=stored,
-            input=input,
-            at_commit=True,
-            loaded_by=tuple(sorted(set(m.loaded_by))),
-        )
-        writes.put(row, state)
+        row = _found(resolved[m.id12], m, refs.mine.get(key), input)
+        writes.put(row, row.state)
     for key, ref in refs.mine.items():
         if (
             target_of(ref.namespace) in applies
@@ -563,27 +570,59 @@ def _apply_markers(
         writes.put(_watermark_row(ns, input), "synced")
 
 
-def _decline_unread(
+def _found(
+    hit: RefRow, m: InstructionMarker, stored: RefRow | None, input: InstructionsSyncInput
+) -> RefRow:
+    """The ref of a memory whose marker `m` the commit holds: present at the marker's hash,
+    path and loaded_by, or kept when `stored` is kept at that hash."""
+    stays_kept = stored is not None and stored.state == "kept" and stored.content_sha8 == m.sha8
+    return _row(
+        hit,
+        state="kept" if stays_kept else "present",
+        sha8=m.sha8,
+        path=m.path,
+        carry=stored,
+        input=input,
+        at_commit=True,
+        loaded_by=tuple(sorted(set(m.loaded_by))),
+    )
+
+
+def _apply_unread(
     writes: _Writes,
+    refs: _Refs,
     unread: list[RefRow],
+    resolved: dict[str, RefRow],
     markers: list[InstructionMarker],
     applies: set[str],
     input: InstructionsSyncInput,
 ) -> None:
-    """Decline each present or kept ref whose memory the request's label scope does not
-    serve (`unread`) in a namespace that applies the commit, when the commit no longer holds
-    its marker, and count it nowhere: the call moves the namespace's watermark past the
-    commit, so a reader's sync of it would not apply it, and a ref left present would keep
-    the memory out of every session after its line is gone. The answer is the one a call
-    without the ref gives. A marker such a ref's memory still has stays as the reader's
-    last sync left it."""
+    """Apply the commit, in each namespace that applies it, to the refs whose memory the
+    request does not serve (`unread`), as `_apply_markers` applies it to the others, and
+    count it nowhere: the call moves the namespace's watermark past the commit, so a
+    reader's sync of it would not apply it. A ref whose marker the commit holds is found
+    (`_found`) when it is the one ref of the namespaces of this call with the marker's
+    id and the marker resolved to no other memory; a present or kept ref whose marker the
+    commit no longer holds is declined, or it would keep the memory out of every session
+    after its line is gone. The answer, its marker unmatched, and the statements are the
+    ones a call without the ref gives."""
     in_commit = {m.id12 for m in markers}
+    first: dict[str, InstructionMarker] = {}
+    for m in sorted(markers, key=lambda m: m.path):  # the first path wins
+        first.setdefault(m.id12, m)
+    hidden_ids = Counter(id12(ref.memory_id) for ref in unread)
     for ref in unread:
-        if (
-            target_of(ref.namespace) in applies
-            and ref.state in ("present", "kept")
-            and id12(ref.memory_id) not in in_commit
-        ):
+        p = id12(ref.memory_id)
+        if target_of(ref.namespace) not in applies:
+            continue
+        if p in in_commit:
+            if (
+                hidden_ids[p] == 1
+                and p not in resolved
+                and not any(target_of(r.namespace) in refs.namespaces for r in refs.anywhere(p))
+            ):
+                writes.put(_found(ref, first[p], ref, input), _UNCOUNTED)
+        elif ref.state in ("present", "kept"):
             row = _row(
                 ref,
                 state="declined",
@@ -669,9 +708,9 @@ async def _unwritable(
     their derived shadow, at most `MAX_UNWRITABLE`, in the order tried. A namespace held
     only by a marker counts only while its watermark is older than the commit: a sync of it
     at the commit already applied the markers. A declined, kept or undeclined id always
-    counts. A stored ref holds its namespace only where the request's label scope serves
-    its memory (`_hidden_refs`), and an id whose every ref the scope does not serve is
-    located as one no ref knows; a failed read of their heads serves none of them, noted.
+    counts. A stored ref holds its namespace only where the request serves its memory
+    (`_hidden_refs`), and an id whose every ref it does not serve is located as one no ref
+    knows; a failed read of their heads serves none of them, noted.
     Reads nothing when no stored ref can hold a namespace and every id has one; locates
     only ids no ref knows; writes nothing."""
     if not candidates or not (markers or reviewed or undeclined):
