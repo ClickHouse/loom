@@ -29306,7 +29306,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_redact_kind_records.py` check N's side, and the mixed-version
       gate does not check this rule.
 
-1128. **`memory.delete_version` finds the check a retry owes under either name the key is
+1131. **`memory.delete_version` finds the check a retry owes under either name the key is
       held under, and reads the head its recovery judges under the name the version is
       stored in** (no migration, no setting, no stored form, no wire field;
       `handlers._delete_version_locked`, `handlers.rerun_delete_check`,
