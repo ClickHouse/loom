@@ -370,9 +370,9 @@ limit. For a caller whose labels read label columns, it also groups the version 
 key, as the statement that names the keys does, to find the keys left out for a hidden
 version: it reads the same rows, with more bytes and memory. On clickhouse-local with
 eight threads, over the whole scope of 500,000 keys with four versions each, one key in
-ten hidden, it read 270 MB, held 805 MB and took 0.31 s, where the statement without
-that grouping read 95 MB, held 29 MB and took 0.19 s; the statement that names the keys
-held 781 MB over the same scope. Its cost without labels is measured below.
+ten hidden, it read 270 MB, held 814 MB and took 0.30 s, where the statement without
+that grouping read 95 MB, held 37 MB and took 0.19 s; the statement that names the keys
+held 783 MB over the same scope. Its cost without labels is measured below.
 
 Under the Postgres memory authority that statement reads ClickHouse's copy of the rows.
 A key whose first write is a parked delivery has no row there, so no page lists the key
@@ -507,12 +507,19 @@ The search reads the version history of the addressed namespace and nothing else
    `loom.memory_versions`, with the erasure fence applied in it. A key is left out when
    it was deleted since, when the version held was redacted, when an expiry anonymized
    that version or a later one, when any of its versions is `high`, and when a
-   consolidation wrote it. The newest version and the deletes are those the caller's
-   labels let it read: a version it may not read, a row of the version it reads or a
-   delete after the time asked, changes neither the version a hit shows nor whether the
-   key is found, and the answer is the one a namespace without that version gives. A key whose version
-   that decides the time asked is one the caller may not read is left out, as a read of
-   it answers as for a key that never existed.
+   consolidation wrote it at or before the time asked, or after it in a version the
+   caller may read. The newest version and the deletes are those the caller's labels let
+   it read: a hidden row of the version it reads, a hidden delete of that version or
+   after the time asked, and a hidden consolidation after the time asked change neither
+   the version a hit shows nor whether the key is found, and the answer is the one a
+   namespace without them gives. A hidden version that is `high`, or that an expiry
+   anonymized at or above the version held, still leaves the key out, as does a hidden
+   consolidation at or before the time asked. A key whose version that decides the time
+   asked is one the caller may not read is left out, as a read of it answers as for a
+   key that never existed. About a world time, a key whose newest version starts after
+   that time is searched when the caller may read a live version of it, and when the
+   version that decides is hidden the guards turn the key down, as they do in a
+   namespace without that version.
 2. **Two legs rank the set.** The vector leg orders the stored vectors of the keys
    whose text is unchanged since, by distance to the query: a vector is kept only for a
    key's current text, so a key edited since has none for its old text. The words leg
@@ -544,7 +551,9 @@ The search reads the version history of the addressed namespace and nothing else
    is a parked delivery is not counted. A key left out of the set because a version the
    caller may not read decides the time asked is counted in no gap, even when its row
    today is one the caller reads and the history lacks, where a read of that key answers
-   `pending`.
+   `pending` and a search of a namespace without that version counts the key when it
+   ranks it. The same holds for a key whose readable row today the retention window
+   removed.
 
 Each hit carries, beside the fields of a hit of today's search:
 
@@ -698,9 +707,9 @@ columns, the set also reads those columns of every version, and about a world ti
 their start columns, to pick each key's newest version from the versions the caller
 may read and to test whether one of them decides. On clickhouse-local with eight
 threads, over 500,000 keys with four versions each, one key in ten hidden, it read
-303 MB, held 316 MB and took 174 ms about the record alone, where a caller with nothing
-to leave out read 281 MB, held 280 MB and took 147 ms; about a world time it read
-303 MB, held 355 MB and took 166 ms, against 262 MB, 259 MB and 128 ms. The statement
+303 MB, held 321 MB and took 172 ms about the record alone, where a caller with nothing
+to leave out read 281 MB, held 278 MB and took 143 ms; about a world time it read
+303 MB, held 355 MB and took 162 ms, against 262 MB, 293 MB and 119 ms. The statement
 that reads the rows the history holds no version of runs after the hits are judged and
 reads the rows and the version rows of the request's scope once: 1,650,896 rows, 48.7 MB
 and 40.1 MB of memory in 456 ms on a scope of 150,000 keys with ten versions each, and

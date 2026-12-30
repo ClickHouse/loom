@@ -448,21 +448,26 @@ def test_the_as_of_set_of_a_scope_with_nothing_to_leave_out_tests_no_label(
 ) -> None:
     """Under a label scope that reads no label column every row the set reads is one the
     condition admits, so it tests no version by label, reads no start for a world time
-    and binds no world time; under one that reads label columns it picks the head from
-    the versions the condition admits and tests whether one of them decides, comparing
-    numbers alone. Fails when the set renders the label test whatever the scope: each
-    search reads the label columns, and about a world time the start columns, of every
-    version for nothing; or when the test of the deciding version aggregates a pair,
-    which holds several times the memory over a namespace's range."""
+    and binds no world time, and a consolidation in any version leaves the key out;
+    under one that reads label columns it picks the head from the versions the condition
+    admits, tests whether one of them decides, comparing numbers alone, and counts a
+    consolidation after the bound only where the condition admits it. Fails when the set
+    renders the label test whatever the scope: each search reads the label columns, and
+    about a world time the start columns, of every version for nothing; or when the test
+    of the deciding version aggregates a pair, which held about 1.3 times the memory over
+    a namespace's range (416 MB against 316 MB about the record alone, 460 MB against
+    355 MB about a world time, on 500,000 keys with four versions each)."""
     plain = _as_of(served=served)
     assert "admitted" not in plain.sql and "temporal_anchor" not in plain.sql
     assert "w_s" not in plain.params
+    assert "max(has(tags, 'consolidated')) AS ever_consolidated" in plain.sql
     labelled = _as_of(
         LabelScope(targets=("n",), unheld={"n": ("hr#3:default_label",)}), served=served
     )
     assert "AS admitted" in labelled.sql and "AND admitted" in labelled.sql
     assert ("w_s" in labelled.params) == (served is None)
     assert "maxIf((" not in labelled.sql and "tupleElement(" not in labelled.sql
+    assert "has(tags, 'consolidated') AND (version <= {k:UInt64} OR (" in labelled.sql
 
 
 def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:

@@ -1336,23 +1336,30 @@ The other labelled tables follow the same placement:
   snapshot's older first write, the head at the bound, whose first write the retention
   window has passed but not that of a readable version below it. The read drops the
   restored version before the rule runs and serves the one below, while the statement
-  judges the restored head. The set a search at a past time ranks
-  (`past_time_search.as_of_set`) takes each key's head at the bound, whether its rows
-  differ, its count of rows and its newest delete from the versions the condition admits
-  too, and keeps a key only when the condition admits a version of it that decides then,
-  judged as the naming statement judges it (`past_time._admitted`). A hidden row of the
-  head version, or a hidden delete of that version or after the bound, then changes
-  neither the version a leg ranks, nor whether the key is ranked, nor the places of the
-  other keys, and a key whose deciding version is hidden takes no place among the
-  candidates, as a read by key answers it as one that never existed. Whether any version is `high` or carried `consolidated`,
-  and the newest version an expiry anonymized, are read over every version, as the bounds
-  read them. A key the set leaves out for a hidden deciding version, whose readable head
-  today the history lacks or the retention window removes, counts in no gap of the search,
-  where a namespace without the hidden version ranks the key by its readable version and
-  counts it when it ranks: a search counts a key the head check answers for only among
-  its candidates. Under a scope that reads label columns the set reads them on every
-  version of the scope, and with `as_of` their start columns too, so the rows and bytes
-  it adds to `Server-Timing` grow with hidden versions. Where the namespace's history starts, which a read at a past
+  judges the restored head.
+  The set a search at a past time ranks (`past_time_search.as_of_set`) takes each key's
+  head at the bound, whether its rows differ, its count of rows and its newest delete
+  from the versions the condition admits too, and keeps a key only when the condition
+  admits a version of it that may decide then, judged as the naming statement judges
+  it (`past_time._admitted`). A hidden row of the head version, or a hidden delete of
+  that version or after the bound, then changes neither the version a leg ranks, nor
+  whether the key is ranked, nor the places of the other keys. A key whose deciding
+  version is hidden takes no place among the candidates, as a read by key answers it
+  as one that never existed, except with `as_of` where its head starts after the world
+  time and a version the caller may read is live: the set ranks that key and the
+  guards drop it, as they drop it in a namespace without the hidden version. Whether
+  any version is `high`, and the newest version an expiry anonymized, are read over
+  every version: each only leaves a key out. A version tagged `consolidated` leaves
+  the key out when it is at or before the bound, hidden or not, as the guards judge it
+  (`app.past_time._by_meaning`), or when the condition admits it; a hidden one after
+  the bound changes nothing. A key the set leaves out for a hidden deciding version,
+  whose readable head today the history lacks or the retention window removes, counts
+  in no gap of the search, where a namespace without the hidden version ranks the key
+  by its readable version and counts it when it ranks: a search counts a key the head
+  check answers for only among its candidates, so that count still depends on the
+  hidden version. Under a scope that reads label columns the set reads them on every
+  version of the scope, and with `as_of` their start columns too, so the rows and
+  bytes it adds to `Server-Timing` grow with hidden versions. Where the namespace's history starts, which a read at a past
   time reports as `before_retained_history` and `retained_from`, is read under the whole
   condition on each version (`past_time.oldest_version`, `before_retained_history`), and a
   read that found only versions the condition leaves out at the bound asks it as a read

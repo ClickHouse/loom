@@ -130,25 +130,28 @@ def as_of_set(
 
     Left out whatever the head passes, before any leg ranks a row: a key with a delete
     at or above that head, a head that is redacted or at or below the key's newest
-    anonymizing expiry, a key that is `high` in any version, and a key that carried
-    the tag `consolidated` in any version (a summary may quote rows removed since).
-    The keys of a user under an unfinished erasure are left out as a list leaves them
-    out. As in the list's reduction, a key whose head version holds rows that differ
-    passes the head test untested, and the caller judges it over the versions it reads
-    with `FINAL`.
+    anonymizing expiry, a key that is `high` in any version, and a key that carried the
+    tag `consolidated` (a summary may quote rows removed since). The keys of a user
+    under an unfinished erasure are left out as a list leaves them out. As in the list's
+    reduction, a key whose head version holds rows that differ passes the head test
+    untested, and the caller judges it over the versions it reads with `FINAL`.
 
     The namespace is read by the names of `label`. Under a scope that reads label
     columns the head, its rows, whether they differ and the key's newest delete are
     those of the versions the condition admits (`past_time._READABLE`), as the bounds a
     read by key judges a key by and the statement that names a list's keys take them: a
     hidden row of the head version, or a hidden delete of that version or after the
-    bound, changes neither the version a leg ranks nor whether the key is in the set.
-    What errs on leaving a key out is judged over every version, hidden ones too:
-    whether a version the condition admits decides at the bound (`past_time._admitted`),
-    as a read by key answers a key whose deciding version is hidden as one that never
-    existed, whether any version is `high` or carried `consolidated`, and the newest
-    anonymizing expiry. Each leg reads the head version it ranks under the whole
-    condition."""
+    bound, changes neither the version a leg ranks nor whether the key is in the set. A
+    consolidation leaves the key out when it is at or before the bound, hidden or not,
+    as the guards judge it, or when the reader may read it. What may only leave a key
+    out is judged over every version, hidden ones too: whether a version the condition
+    admits decides at the bound (`past_time._admitted`), as a read by key answers a key
+    whose deciding version is hidden as one that never existed, whether any version is
+    `high`, and the newest anonymizing expiry. About a world time the test admits a key
+    whose head starts after that time where the reader may read a live version of it, so
+    a key whose deciding version below that head is hidden is ranked, and the guards
+    drop it, as in a namespace without that version. Each leg reads the head version it
+    ranks under the whole condition."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
     where = _key_filters(search.query, scope, params)
@@ -191,6 +194,12 @@ def as_of_set(
     # renders the statement with no label test.
     among = _READABLE if label.reads_labels else ""
     counted = f"{_COUNTED}{among}"
+    # The guards judge a consolidation by the versions at or before the bound, hidden
+    # ones too (`app.past_time._by_meaning`); a later one leaves the key out only where
+    # the reader may read it.
+    consolidated = "has(tags, 'consolidated')"
+    if among:
+        consolidated += " AND (version <= {k:UInt64} OR /*label*/)"
     selected = f",\n               {_admitted(world, params)} AS admitted" if among else ""
     kept = " AND admitted" if among else ""
     sql = f"""
@@ -205,7 +214,7 @@ def as_of_set(
                countIf({counted}) AS counted_rows,
                maxIf(version, tombstoned_at IS NOT NULL{among}) AS newest_delete,
                max(sensitivity = 'high') AS ever_high,
-               max(has(tags, 'consolidated')) AS ever_consolidated,
+               max({consolidated}) AS ever_consolidated,
                maxIf(version, startsWith(redaction_reason, {{anonymized:String}}))
                    AS anonymized_through{selected}
             FROM loom.memory_versions
