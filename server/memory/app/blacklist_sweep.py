@@ -11,11 +11,16 @@ a `memory.tombstoned` event per row. It matches every row of the pattern's scope
 namespace's derived shadow and, for an org pattern, every namespace of the org included,
 and answers, announces and records only those the caller's label scope admits: a match
 the caller cannot read is tombstoned unannounced and uncounted, as memory.delete removes
-a version it does not serve, its statements as private work. Neither the answer nor the
-request's figures say whether there were such matches: the sweep holds its request's
-store figures back (the match query reads their bytes), and writes its governance record
-whatever it matched. A token narrowed to one user never reaches a sweep (no blacklist op
-is in NARROW_SAFE_OPS).
+a version it does not serve, its statements as private work that notes no label for the
+request's audit rows. Neither the answer, the request's figures, its ledger row's
+arguments nor its governance record say whether there were such matches: the sweep holds
+its request's store figures back (the match query reads their bytes), and writes its
+record whatever it matched. Two channels still can. The response time, with the ledger
+row's timings, grows with their tombstones: up to `limit` of them and, under Postgres,
+every such parked head, each part of them a protection read, a head read and an insert.
+The CPU of the match query, which sorts and returns them, is the request's, and
+`cost.summary` joins it to the request by its id. A token narrowed to one user never
+reaches a sweep (no blacklist op is in NARROW_SAFE_OPS).
 
 Matching is the SQL twin of `server.memory.app.blacklist_guard.find_match`:
 `positionCaseInsensitiveUTF8(value, pattern) > 0` for a substring pattern (in any case, like
@@ -48,7 +53,7 @@ from datetime import datetime
 from operator import itemgetter
 from typing import Any
 
-from server.core import governance_journal, label_scope, naming, pg, request_work
+from server.core import audit_label, governance_journal, label_scope, naming, pg, request_work
 from server.core.ch import sequential_reads, uncounted_in_request
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -148,12 +153,16 @@ class _Tombstoner:
 
     async def tombstone(self, ids: set[tuple[str, str]], *, announced: bool = True) -> None:
         """Tombstone `ids`, (namespace, memory_id) pairs; unless `announced`, rows the
-        caller may not read: no webhook, drop row, count or failure names them, and their
-        statements run uncounted in the request (`ch.uncounted_in_request`). Those a
-        failure leaves stay live for the next sweep, as a delete leaves a version it does
-        not serve."""
-        with uncounted_in_request(not announced):
-            await self._tombstone(ids, announced=announced)
+        caller may not read: no webhook, drop row, count or failure names them, their
+        statements run uncounted in the request (`ch.uncounted_in_request`), and no audit
+        row of the request takes their labels (`audit_label.unnoted`), so the call's ledger
+        row keeps its arguments as without them. Those a failure leaves stay live for the
+        next sweep, as a delete leaves a version it does not serve."""
+        if announced:
+            await self._tombstone(ids, announced=True)
+            return
+        with uncounted_in_request(), audit_label.unnoted():
+            await self._tombstone(ids, announced=False)
 
     async def _tombstone(self, ids: set[tuple[str, str]], *, announced: bool) -> None:
         from server.memory.app.drops import record_drop

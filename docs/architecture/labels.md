@@ -4200,14 +4200,21 @@ tombstoned one included.
   it may not read, and for an org pattern a mirror's or code store's row) are tombstoned
   unannounced, as a delete removes a version it does not serve. A failure over those is
   logged and answered as if they had not matched. Their tombstones run uncounted in the
-  request (`ch.uncounted_in_request`), and the match query reads their bytes, so every
-  sweep holds its store figures back (`request_work.withhold_store_parts`): neither its
-  `Server-Timing` nor its ledger row carries a statement count, rows or bytes read. Its
-  governance removal record names the pattern alone, and a sweep writes it whatever it
+  request (`ch.uncounted_in_request`), and no audit row of the request takes their labels
+  (`audit_label.unnoted`), so the call's ledger row keeps its arguments and its
+  idempotency row reads as for a sweep without them. The match query reads their bytes, so
+  every sweep holds its store figures back (`request_work.withhold_store_parts`): neither
+  its `Server-Timing` nor its ledger row carries a statement count, rows or bytes read.
+  Its governance removal record names the pattern alone, and a sweep writes it whatever it
   matched, on either authority, so whether a record exists says nothing of such matches
-  either. The response time and the ledger row's timings can still tell, as for
-  `memory.delete_version`. Under the Postgres authority the sweep's parked heads are
-  read under the namespace and its shadow too, with the label columns they are judged by.
+  either. Two channels can still tell. The response time, with the ledger row's timings
+  (`latency_ms` and the stage timings), grows with their tombstones, far more than for
+  `memory.delete_version`: one call tombstones up to 5,000 of them and, under the Postgres
+  authority, every such parked head, each part of 500 a protection read, a head read and
+  an insert. The match query's CPU, which grows with the matches it sorts and returns, is
+  the request's, and `cost.summary` joins it to the request by its id. Under the Postgres
+  authority the sweep's parked heads are read under the namespace and its shadow too, with
+  the label columns they are judged by.
 - **Documents.** A source address is one document across a target and its shadow
   (`source_claims.document_pair`). `knowledge.get` serves the newest document the request
   admits under either name; with `include_superseded` it serves a deleted one only when
