@@ -49,6 +49,8 @@ import {
   takeSsoAsk,
 } from "./lib/boot";
 import { pendingKey, readWaiting, settleWaiting } from "./lib/waitingRequests";
+import { allGrants } from "./lib/grantPages";
+import { mySpellings, namesMe } from "./lib/grantSubject";
 import { allows, isMinRole } from "./lib/canCall";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
@@ -585,13 +587,14 @@ export default function App() {
               // A token's claim, a row the reach added (`reachedNamespaces`) and the
               // creator's grant a client token inherits (`inherited`) are no grant of its own.
               if (!row || row.role === "jwt" || row.inherited) continue;
-              // Only a completed request needs the grant pages. If the lookup fails,
-              // announce an approval without a name and leave a lower role unannounced.
-              const origin = await import("./lib/grantPages")
-                .then((m) => m.grantOrigin({ org: effectiveOrg, namespace: ns }, me))
-                .catch(() => null);
-              if (origin?.self) continue;
-              const granter = origin?.granter ?? "";
+              // The row's granter, which only grants.list names, on any page `allGrants` reads
+              // (up to `GRANTS_READ` grants) and under any of the person's spellings, as the gate
+              // matches them; unread, an approval is announced without it and a grant below the
+              // request says nothing.
+              const grants = await allGrants({ org: effectiveOrg, namespace: ns }).catch(() => null);
+              const spellings = grants ? mySpellings(me, grants.rows) : [];
+              const granter = grants?.rows.find((g) => namesMe(g, spellings))?.granted_by ?? "";
+              if (spellings.includes(granter.toLowerCase())) continue;
               const word = (role: string) => roleWord(row.kind, role);
               if (isMinRole(asked) && allows(asked, row.role)) {
                 toast(

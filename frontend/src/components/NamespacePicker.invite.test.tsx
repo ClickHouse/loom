@@ -99,6 +99,16 @@ describe("NamespacePicker invite", () => {
     const invite = await screen.findByRole("button", { name: "Invite people to this namespace" });
     expect(invite).toHaveAttribute("aria-disabled", "true");
     expect(invite).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
+
+    await user.keyboard("{Escape}");
+    vi.mocked(listMine).mockResolvedValueOnce(fresh);
+    await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
+    await act(() => vi.dynamicImportSettled());
+    expect(await screen.findByRole("button", { name: "Invite people to this namespace" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    expect(listMine).toHaveBeenCalledTimes(2);
   });
 
   it("opens the members dialog on the add field for a namespace you administer", async () => {

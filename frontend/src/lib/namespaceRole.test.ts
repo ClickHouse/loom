@@ -1,6 +1,8 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MyNamespaceEntry, WhoAmI } from "../api";
+import { type MyNamespaceEntry, type WhoAmI, storedToken } from "../api";
+import { recoverMemberships } from "./recoverMemberships";
+import { sharedMine } from "./sharedReads";
 import { canWrite, needsRole, roleOnNamespace, resetNamespaceRoleCache, useNamespaceRoleRead } from "./namespaceRole";
 import { useStore } from "./state";
 import { useWriterReason } from "./callReason";
@@ -11,6 +13,7 @@ const LIMITS = "its own role, and any grant it acts within there, limit it.";
 const listMine = vi.fn<(org: string) => Promise<MyNamespaceEntry[]>>();
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
+  storedToken: vi.fn((): string | null => null),
   listMine: (org: string) => listMine(org),
 }));
 
@@ -302,6 +305,7 @@ describe("useNamespaceRoleRead", () => {
   afterEach(() => {
     resetNamespaceRoleCache();
     listMine.mockReset();
+    vi.mocked(storedToken).mockReturnValue(null);
     useStore.setState({ whoami: null, identity: null, myNamespaces: null });
   });
 
@@ -311,6 +315,48 @@ describe("useNamespaceRoleRead", () => {
       identity: { org: "dev", namespace: "team", agent: "loom-ui" },
       myNamespaces: null,
     });
+
+  it("checks again under a narrower token even before the same person's identity check answers", async () => {
+    signIn();
+    vi.mocked(storedToken).mockReturnValue("first");
+    let answer!: (rows: MyNamespaceEntry[]) => void;
+    listMine.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const old = recoverMemberships("dev");
+    vi.mocked(storedToken).mockReturnValue("second");
+    answer([row("team", "admin")]);
+    await expect(old).rejects.toThrow();
+    listMine.mockResolvedValueOnce([row("team", "viewer")]);
+    expect(await recoverMemberships("dev")).toEqual([row("team", "viewer")]);
+    expect(listMine).toHaveBeenCalledTimes(2);
+  });
+
+  it("forgets even a completed membership read when the token changes", async () => {
+    signIn();
+    vi.mocked(storedToken).mockReturnValue("first");
+    listMine.mockResolvedValueOnce([row("team", "admin")]);
+    await sharedMine("dev");
+    vi.mocked(storedToken).mockReturnValue("second");
+    listMine.mockResolvedValueOnce([row("team", "viewer")]);
+    expect(await recoverMemberships("dev")).toEqual([row("team", "viewer")]);
+  });
+
+  it("does not show a superseded retry in a panel that joined the read", async () => {
+    signIn();
+    let answer!: (rows: MyNamespaceEntry[]) => void;
+    listMine.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const old = recoverMemberships("dev");
+    const { result } = renderHook(() => useNamespaceRoleRead("team"));
+    expect(listMine).toHaveBeenCalledTimes(1);
+    resetNamespaceRoleCache();
+    listMine.mockRejectedValueOnce(new Error("offline"));
+    await expect(sharedMine("dev")).rejects.toThrow("offline");
+    await act(async () => {
+      answer([row("team", "admin")]);
+      await expect(old).rejects.toThrow();
+    });
+    expect(useStore.getState().myNamespaces).toBeNull();
+    expect(result.current).toEqual({ role: null, rows: null, loading: false });
+  });
 
   it("is loading until list_mine answers, then holds the role", async () => {
     let answer: (rows: MyNamespaceEntry[]) => void = () => {};

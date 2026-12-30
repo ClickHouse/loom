@@ -27,15 +27,15 @@ import { readReviewWork, type ReviewWork } from "../api/reviewWork";
 import { readUpstreamProbe, type UpstreamProbe } from "../api/upstreamProbe";
 import { isRecord } from "./guards";
 
-const cache = new Map<string, { at: number; p: Promise<unknown> }>();
+const cache = new Map<string, { at: number; p: Promise<unknown>; current?: () => boolean }>();
 
-export function shared<T>(key: string, ttlMs: number, fetcher: () => Promise<T>): Promise<T> {
+export function shared<T>(key: string, ttlMs: number, fetcher: () => Promise<T>, current?: () => boolean): Promise<T> {
   const hit = cache.get(key);
   const now = Date.now();
   // Cast: one cache holds every caller's type; the key identifies the fetcher that stored it.
-  if (hit && now - hit.at < ttlMs) return hit.p as Promise<T>;
+  if (hit && now - hit.at < ttlMs && (!hit.current || hit.current())) return hit.p as Promise<T>;
   const p = fetcher();
-  cache.set(key, { at: now, p });
+  cache.set(key, { at: now, p, current });
   p.catch(() => {
     if (cache.get(key)?.p === p) cache.delete(key);
   });
@@ -55,12 +55,27 @@ export function forgetShared(key: string): void {
 /** The caller's memberships: the store's copy when present, else one
  *  list_mine per org per 30 s shared by every asker. */
 export function sharedMine(org: string): Promise<MineRows> {
-  return shared(`mine:${org}`, 30_000, () => listMine(org));
+  // A second token for the same person may carry narrower roles. Check both an
+  // answer already held and one that all the page's panels are still waiting for.
+  const sent = storedToken();
+  const current = () => storedToken() === sent && ownsToken(sent);
+  const request: Promise<MineRows> = shared(
+    `mine:${org}`,
+    30_000,
+    async () => {
+      const rows = await listMine(org);
+      if (!currentMine(org, request)) throw new Error("The membership check is out of date.");
+      return rows;
+    },
+    current,
+  );
+  return request;
 }
 
 /** An invalidated request must not refill the page's memberships. */
 export function currentMine(org: string, request: Promise<MineRows>): boolean {
-  return cache.get(`mine:${org}`)?.p === request;
+  const hit = cache.get(`mine:${org}`);
+  return hit?.p === request && !!hit.current?.();
 }
 
 /** The org's repositories (name, branch, classification, standing). */
