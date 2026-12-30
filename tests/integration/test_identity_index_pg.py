@@ -308,7 +308,18 @@ async def test_an_orgs_deleted_post_deletes_its_rows(router_db: Any) -> None:
         "SELECT version FROM loom_router.org_directory WHERE org = 'acme'"
     )
     await orgs.update(FIRST, p, name="acme", version=row["version"], actor="a", state="suspended")
-    await orgs.delete(FIRST, p, name="acme", actor="a", grace_s=0, immediate=True, reason="test")
+    await orgs.delete(
+        FIRST,
+        p,
+        name="acme",
+        actor="a",
+        grace_s=0,
+        immediate=True,
+        reason="test",
+        receipt_sha256=None,
+        due=False,
+        reissue=False,
+    )
     await orgs.deleted(FIRST, p, "acme")
     assert [r["org"] for r in await _rows(router_db)] == ["beta"]
     with pytest.raises(orgs.OrgRefused):  # nothing is written for a deleted org
@@ -441,7 +452,18 @@ async def test_an_orgs_deleted_post_frees_its_domains(router_db: Any) -> None:
     await orgs.update(FIRST, p, name="acme", version=row["version"], actor="a", state="suspended")
     with pytest.raises(orgs.OrgRefused):  # a suspended org keeps its domain
         await identity.domain_claim(FIRST, p, "beta", "acme.com")
-    await orgs.delete(FIRST, p, name="acme", actor="a", grace_s=0, immediate=True, reason="test")
+    await orgs.delete(
+        FIRST,
+        p,
+        name="acme",
+        actor="a",
+        grace_s=0,
+        immediate=True,
+        reason="test",
+        receipt_sha256=None,
+        due=False,
+        reissue=False,
+    )
     await orgs.deleted(FIRST, p, "acme")
     assert await _domains(router_db) == [("beta.com", "beta")]
     await orgs.deleted(FIRST, p, "acme")  # a repeated post changes nothing
