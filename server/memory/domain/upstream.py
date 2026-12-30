@@ -95,7 +95,9 @@ class Version:
     `memory.amend` correction, and `event` an event distilled from a run
     (`memory_stage.is_distilled_event`). `state` and `state_cause` are the version's kind state
     (`record_kinds.state_value`: refuted, set_aside or '') and its cause (`cause_value`),
-    '' unless a read filled them (`upstream_reads.version_states`)."""
+    '' unless a read filled them (`upstream_reads.version_states`). `namespace` is the name
+    the version is stored under, the target or its derived shadow ('' from a read that does
+    not say): a kept version and the shared one beside it can hold one memory id."""
 
     memory_key: str
     memory_id: str
@@ -129,6 +131,7 @@ class Version:
     at: datetime = EPOCH
     state: Pursuit = ""
     state_cause: str = ""
+    namespace: str = ""
 
     @property
     def identity(self) -> tuple[str, str, str, str]:

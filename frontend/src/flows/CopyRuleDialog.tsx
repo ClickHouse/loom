@@ -11,7 +11,7 @@ import { getNamespace, listMine } from "../api";
 import type { TeamPromotion } from "../api/admin";
 import { setCopyRule, type CopyRule, type CopyRuleConditions } from "../api/copyRules";
 import { CopyButton } from "../components/CopyButton";
-import { contributionInstructions, LESSONS, validPromotion } from "../lib/teamRules";
+import { contributionInstructions, LESSONS, PROJECT_LESSONS, validPromotion } from "../lib/teamRules";
 import { toast } from "../components/Toast";
 import { Alert, fieldError } from "../components/ui";
 import { Modal, ModalFooter } from "../components/ui/Modal";
@@ -95,7 +95,8 @@ export function CopyRuleDialog({
     const stop = new AbortController();
     getNamespace({ org: identity.org, namespace: identity.namespace }, { signal: stop.signal })
       .then((ns) => {
-        if (!stop.signal.aborted) setSuggestion(ns?.proposal_policy?.promotion ?? null);
+        const rule = ns?.proposal_policy?.promotion;
+        if (!stop.signal.aborted) setSuggestion(rule && rule.topic !== PROJECT_LESSONS.topic ? rule : null);
       })
       .catch(() => {
         // A member can still prepare a paused rule without the team settings.

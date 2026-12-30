@@ -2003,9 +2003,11 @@ ClickHouse retrieves and ranks; Postgres says what is current
 - **Usage credit.** The row a usage event or a served row lands on, the newest live copy of
   each read key, is picked from the heads (`pg_memory.newest_live_ids`) through
   `memory_current_by_key`: the live head with the newest `updated_at`, the later commit on
-  a tie. A served row is picked inside the reader's scope; the recall, cited-used,
-  contradicted and acted credits are picked namespace-wide. A pick reads every head of the
-  key, so its cost grows with the key's copies. A failed pick raises as any Postgres
+  a tie. A served row is picked inside the reader's scope, and the recall, cited-used and
+  contradicted credits namespace-wide; for a request with a caller, each pick takes only
+  the heads its label condition admits. The usage fold's acted credit is picked
+  namespace-wide with no label condition. A pick reads every head of the key, so its cost
+  grows with the key's copies. A failed pick raises as any Postgres
   read does, and the request's credit is not written. The pick can name a head whose
   delivery is still owed. The usage fold raises the counters in
   `loom.memory_usage_counters` at once, since they need only the live head the pick named.
@@ -3604,9 +3606,10 @@ which then do not wait), and Postgres is not asked again in the call; the job se
 say so under their own name when their jobs were not compared. An owed or parked
 delivery or the outage makes `listed_complete` false; the job lines do not. An outage
 the memory sections' own wait finds first is named `projection: …`. A listed row is
-kept only while `get_many_by_uris` serves it at the version ClickHouse listed, live; a
-document rewritten or deleted in Postgres since leaves the listing, counted in
-`skipped` (`listed.heads: …`).
+kept only while `get_many_by_uris`, read in the namespace that stores the row (the
+target's derived shadow for a labelled document), serves it at the version ClickHouse
+listed, live; a document rewritten or deleted in Postgres since leaves the listing,
+counted in `skipped` (`listed.heads: …`).
 
 The removal of an assigned source and its sync turn ask which of the source's copies
 have a newest commit that still waits on its publication (`pg_documents.owed_heads`,
@@ -3830,6 +3833,14 @@ returns the older one until its retirement lands. Under the ClickHouse authority
 rule compares the versions among the hits, not the published one: chunks left by a write
 that failed before its document row, and whose cleanup also failed, are served in place
 of the published version until the address is written again.
+
+A person's kept document in the target's derived shadow beside the shared one in the
+target is a second document at the same address under either authority, and each keeps
+its own served version. `knowledge.outline` reads the chunks of the document it
+outlines, and the chunks `knowledge.synthesize` reads are those of the document
+`knowledge.get` serves there (`source_claims.served_document`), the one whose row holds
+the higher version among those the caller may read: none when that document has no chunk
+under the server's model. `knowledge.inspect` lists each as a document of its own.
 
 Two searches are outside the rule under the ClickHouse authority. A search ordered by
 date keeps one hit a document itself, the row dated latest, and a later page takes any

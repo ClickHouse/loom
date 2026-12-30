@@ -87,11 +87,11 @@ def nearest_pairs(
     block: int | None = None,
 ) -> dict[tuple[int, int], float]:
     """For each query row of the unit matrix `x` (every row, or `rows`), its `k` nearest
-    rows of other documents (`doc` numbers each row's document) by cosine, kept at or
-    above `floor`: pairs as (smaller, larger) index -> best score. One block of `block`
-    query rows by every row, and its index, is held at a time: by default as many rows as
-    BLOCK_SCORES allows, so a small comparison takes few products (the BLAS threads of
-    each one wait for the slowest)."""
+    rows of other documents (`doc` numbers each row's document; two rows of one number
+    never pair) by cosine, kept at or above `floor`: pairs as (smaller, larger) index ->
+    best score. One block of `block` query rows by every row, and its index, is held at a
+    time: by default as many rows as BLOCK_SCORES allows, so a small comparison takes few
+    products (the BLAS threads of each one wait for the slowest)."""
     n = x.shape[0]
     if n < 2:
         return {}
@@ -191,31 +191,33 @@ IDX_END = 2**32 - 1  # the chunk_idx bound of a page that reads a document to it
 class VectorPage:
     """One read of chunk vectors: consecutive documents whose chunk_idx values fit
     `page_rows`, or one document's chunks in a range of chunk_idx when it alone does not
-    fit."""
+    fit. A document is the one a namespace stores at an address: a person's kept document
+    in the derived shadow and the shared one in the target at one address are two."""
 
+    namespaces: tuple[str, ...]  # the namespace that stores each of `uris`
     uris: tuple[str, ...]
-    versions: tuple[int, ...]  # the newest live doc_version of each of `uris`
-    doc_ords: tuple[int, ...]  # each of `uris`'s ordinal among the documents compared
+    versions: tuple[int, ...]  # the newest live doc_version of each document
+    doc_ords: tuple[int, ...]  # each document's ordinal among the documents compared
     rows: int  # at most this many chunks
     from_idx: int = 0
     to_idx: int = IDX_END
 
 
 def vector_pages(
-    docs: Sequence[tuple[str, int, int]],
+    docs: Sequence[tuple[str, str, int, int]],
     rows_per_page: int,
     *,
-    widths: Callable[[str, int], Sequence[int]],
+    widths: Callable[[str, str, int], Sequence[int]],
     field_bytes: int,
 ) -> list[VectorPage]:
-    """The pages that read `docs`, each a (source_uri, doc_version, idx_end) in order, their
-    ordinal their position. A page spans at most `rows_per_page` chunk_idx values, so it
-    reads at most that many chunks however many hidden chunks the read leaves out: whole
-    documents whose `idx_end`s fit, or one document's range of chunk_idx. A page of whole
-    documents holds at most `field_bytes` in each list it binds: `widths(uri, version)`
-    gives the bytes one document adds to each. The lists are measured as
-    `server.core.ch_params.chunks_multi` measures them (a list's brackets count once),
-    which a unit test holds them to."""
+    """The pages that read `docs`, each a (namespace, source_uri, doc_version, idx_end) in
+    order, their ordinal their position. A page spans at most `rows_per_page` chunk_idx
+    values, so it reads at most that many chunks however many hidden chunks the read leaves
+    out: whole documents whose `idx_end`s fit, or one document's range of chunk_idx. A page
+    of whole documents holds at most `field_bytes` in each list it binds:
+    `widths(namespace, uri, version)` gives the bytes one document adds to each. The lists
+    are measured as `server.core.ch_params.chunks_multi` measures them (a list's brackets
+    count once), which a unit test holds them to."""
     out: list[VectorPage] = []
     held: list[int] = []
     rows = 0
@@ -228,21 +230,30 @@ def vector_pages(
                 VectorPage(
                     tuple(docs[i][0] for i in held),
                     tuple(docs[i][1] for i in held),
+                    tuple(docs[i][2] for i in held),
                     tuple(held),
                     rows,
                 )
             )
         held, rows, sizes = [], 0, []
 
-    for i, (uri, version, idx_end) in enumerate(docs):
+    for i, (namespace, uri, version, idx_end) in enumerate(docs):
         if idx_end > rows_per_page:
             close()
             out += [
-                VectorPage((uri,), (version,), (i,), rows_per_page, start, start + rows_per_page)
+                VectorPage(
+                    (namespace,),
+                    (uri,),
+                    (version,),
+                    (i,),
+                    rows_per_page,
+                    start,
+                    start + rows_per_page,
+                )
                 for start in range(0, idx_end, rows_per_page)
             ]
             continue
-        added = widths(uri, version)
+        added = widths(namespace, uri, version)
         if held and (
             rows + idx_end > rows_per_page
             or any(s + a > field_bytes for s, a in zip(sizes, added, strict=True))

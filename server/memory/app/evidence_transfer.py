@@ -42,6 +42,7 @@ from server.core.errors import AuthInsufficientError, CursorInvalidError
 from server.core.naming import named
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_narrowed
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_evidence_transfer import (
     EvidenceChunk,
     EvidenceDigest,
@@ -161,7 +162,10 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
         # A link follows the items at its ends: one that names a row the caller does not
         # read, or a session digest the export leaves out, is left out.
         ends = await judged_ends(
-            input.org, input.namespace, {str(r[end]) for r in rows for end in _ENDS}
+            input.org,
+            input.namespace,
+            {str(r[end]) for r in rows for end in _ENDS},
+            scope=WHOLE_NAMESPACE,
         )
         ends_read.update(ends.read)
         return [r for r in rows if not any(str(r[end]) in ends.unserved for end in _ENDS)]

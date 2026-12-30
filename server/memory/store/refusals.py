@@ -47,6 +47,7 @@ from server.core.hashing import (
     served_row_value,
     sha256_value,
 )
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient
 from server.core.vectors.index import state as index_state
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
@@ -672,12 +673,15 @@ def _size_legs(in_scope: str) -> str:
 # sorted by id: the org and scope filters go in PREWHERE, so FINAL collapses the org's rows
 # only and the other orgs' rows cost their `org` column. Every version of an id carries
 # the same org and scope, so filtering them before FINAL keeps each id's newest version.
+# `target` is the written namespace's target (`naming.target_of`): an erasure of a
+# namespace erases its derived shadow too, so it holds back a write stored there.
 _CH_OPEN_ERASURES = (
     f"SELECT toInt64({_OPEN_ERASURE}) AS units, scope_type, scope_value "
     "FROM loom.erasure_requests FINAL "
     "PREWHERE org={org:String} AND (scope_type NOT IN ('namespace', 'session', 'speaker') "
-    "OR (scope_type = 'namespace' AND scope_value = {ns:String}) "
-    "OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String})) "
+    "OR (scope_type = 'namespace' AND scope_value = {target:String}) "
+    "OR (scope_type = 'session' "
+    "AND JSONExtractString(scope_value, 'namespace') = {target:String})) "
     "WHERE status IN ('queued', 'in_progress', 'failed') "
     "AND NOT startsWith(failure_reason, 'max_attempts (') "
     f"AND {LIVE_SESSION_ROWS} LIMIT {{erasures:UInt32}}"
@@ -686,12 +690,15 @@ _CH_OPEN_ERASURES = (
 
 # The erasures requested since the captures a write lands were accepted, done or not, but
 # those abandoned (`landing_captures`), of the scopes whose saga erases loom.memory rows:
-# none of a session or a speaker, and of the user scopes the captures' user's only.
+# none of a session or a speaker, and of the user scopes the captures' user's only. A
+# namespace's is read by the captures' target, as `_CH_OPEN_ERASURES` reads it: a capture
+# lands in the namespace it was sent to (`capture_landing`), never in a shadow, so the
+# target is that namespace, and the read keeps one rule with the policy read's.
 _CH_ERASED_SINCE = (
     f"SELECT toInt64({_ERASED_SINCE}) AS units, scope_type, scope_value "
     "FROM loom.erasure_requests FINAL "
     "PREWHERE org={org:String} AND (scope_type NOT IN ('namespace', 'session', 'speaker') "
-    "OR (scope_type = 'namespace' AND scope_value = {ns:String})) "
+    "OR (scope_type = 'namespace' AND scope_value = {target:String})) "
     "WHERE requested_at > {accepted:DateTime64(3)} "
     "AND (scope_type != 'user_id' OR scope_value = {uid:String}) "
     "AND NOT startsWith(failure_reason, 'max_attempts (') LIMIT {erasures:UInt32}"
@@ -699,17 +706,19 @@ _CH_ERASED_SINCE = (
 
 
 def _refuse_erased_since(rows: Sequence[Mapping[str, Any]], namespace: str) -> None:
-    """Refuse for good the captures of `namespace` when the policy read lists
+    """Refuse for good the captures stored under `namespace` when the policy read lists
     (`_ERASED_SINCE`) an erasure requested after they were accepted that may reach them
-    (`scopes.may_cover`); the read lists no user scope but the captures' own user's. A full
-    page refuses too: the erasures past it go unread."""
+    (`scopes.may_cover` of their target, `naming.target_of`); the read lists no user scope
+    but the captures' own user's. A full page refuses too: the erasures past it go
+    unread."""
     listed = [
         (str(r["erasure_type"]), str(r["erasure_value"]))
         for r in rows
         if int(r["units"]) == _ERASED_SINCE
     ]
+    target = target_of(namespace)
     if len(listed) >= _ERASURE_ROWS or any(
-        may_cover(scope, value, namespace) for scope, value in listed
+        may_cover(scope, value, target) for scope, value in listed
     ):
         raise ValidationError(
             "The capture is erased by an erasure requested after it was accepted",
@@ -735,7 +744,7 @@ async def _matches_clickhouse(
     in_scope = _in_scope(_CH_ERASURE_SCOPE if erasure_only else _CH_SCOPE)
     accepted_at = _accepted_at.get()
     sql = _size_legs(in_scope) + "UNION ALL " + _CH_OPEN_ERASURES
-    bound = {**params, "erasures": _ERASURE_ROWS}
+    bound = {**params, "erasures": _ERASURE_ROWS, "target": target_of(key[1])}
     if accepted_at is not None:
         sql += " UNION ALL " + _CH_ERASED_SINCE
         bound["accepted"] = accepted_at - timedelta(seconds=refusals.CAPTURE_SKEW_S)
@@ -931,7 +940,9 @@ async def _matches_postgres(
     are looked up only in the scopes the policy read found holding a row."""
     org, ns, user = key
     longest = _max_units(inspected)
-    rows = await conn.fetch(_PG_POLICY, org, ns, [user], longest, refusals.ANCHOR, _ERASURE_ROWS)
+    rows = await conn.fetch(
+        _PG_POLICY, org, ns, [user], longest, refusals.ANCHOR, _ERASURE_ROWS, target_of(ns)
+    )
     if wait:
         _wait_for_erasures(rows, ns, user, sessions)
     scopes = [(r["held_kind"], r["holder"], r["kind"], r["units"]) for r in rows if r["units"] >= 0]
@@ -1513,6 +1524,8 @@ WHERE a.units IS NOT NULL
 # The policy read of one key (`_matches_postgres`, which a write runs inside the commit's
 # locks): `_PG_SIZES` for its one user, and the unfinished erasures that may reach its
 # namespace, at most $6 of them, each with units `_OPEN_ERASURE` (`_wait_for_erasures`).
+# The ledger leg reads the namespace's target ($7, `naming.target_of`), as
+# `_CH_OPEN_ERASURES` does.
 _PG_POLICY = (
     "SELECT held_kind, holder, kind, units, NULL::text AS erasure_type, "
     "NULL::text AS erasure_value FROM ("
@@ -1522,8 +1535,8 @@ _PG_POLICY = (
     "FROM loom.erasure_ledger WHERE org=$1 AND completed_at IS NULL "
     "AND abandoned_at IS NULL "
     # A CASE: Postgres orders no AND/OR operands, and only a session's value is JSON.
-    "AND CASE scope_type WHEN 'namespace' THEN scope_value = $2 "
-    "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $2 WHEN 'speaker' THEN false "
+    "AND CASE scope_type WHEN 'namespace' THEN scope_value = $7 "
+    "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $7 WHEN 'speaker' THEN false "
     "ELSE true END LIMIT $6)"
 )
 

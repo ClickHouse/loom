@@ -288,7 +288,7 @@ class _PgLedger:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         # Only a session's value is read as JSON, inside its own CASE branch.
-        assert "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $2" in sql
+        assert "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $7" in sql
         return [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
 
 

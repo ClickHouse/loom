@@ -19,6 +19,7 @@ import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -51,10 +52,11 @@ def test_worker_names_are_unique() -> None:
 
 
 @pytest.mark.parametrize("row", _ROWS, ids=[w.name for w in _ROWS])
-def test_a_rows_switches_are_boolean_settings(row: registry._Worker) -> None:
+def test_a_rows_switches_are_typed_settings(row: registry._Worker) -> None:
     for switch in (row.enabled, row.also_requires):
         if switch is not None:
-            assert switch in _FIELDS and _FIELDS[switch].annotation is bool, switch
+            expected = bool | Literal["findings"] if switch == "curator_enabled" else bool
+            assert switch in _FIELDS and _FIELDS[switch].annotation == expected, switch
     # A misspelt method would surface only while the flag is off.
     if row.starts_while is not None:
         assert row.enabled is not None and callable(getattr(Settings, row.starts_while))
@@ -108,7 +110,7 @@ import json, sys
 from server.settings import Settings, settings
 from server.workers import registry
 for name, field in Settings.model_fields.items():
-    if name.endswith("_enabled") and field.annotation is bool:
+    if name == "curator_enabled" or (name.endswith("_enabled") and field.annotation is bool):
         setattr(settings, name, False)
 before = set(sys.modules)
 specs = registry.enabled_workers()
@@ -257,7 +259,7 @@ def _deployment(monkeypatch: pytest.MonkeyPatch, authority: str, cell: str) -> s
     from server.settings import settings
 
     for name, field in _FIELDS.items():
-        if name.endswith("_enabled") and field.annotation is bool:
+        if name == "curator_enabled" or (name.endswith("_enabled") and field.annotation is bool):
             monkeypatch.setattr(settings, name, True)
     monkeypatch.setattr(settings, "storage_authority", authority)
     monkeypatch.setattr(settings, "cell", cell)

@@ -202,6 +202,7 @@ READS: dict[str, frozenset[str]] = {
             "retired_versions",
             "source_jobs",
             "sources_without_document",
+            "stored_names",
         }
     ),
     "knowledge.store.tune": frozenset(
@@ -416,6 +417,13 @@ APPLIES = frozenset(
 EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the revisions of documents `listed` and `one` served, which applied the bound
     "knowledge.app.inspect._Inspect.revisions": (
+        "inner",
+        "knowledge.app.inspect._Inspect.listed",
+        "knowledge.app.inspect._Inspect.one",
+    ),
+    # what each name holds at the addresses `listed` and `one` served, which say whose
+    # history a document's revisions are
+    "knowledge.app.inspect._Inspect.names_at": (
         "inner",
         "knowledge.app.inspect._Inspect.listed",
         "knowledge.app.inspect._Inspect.one",
@@ -636,6 +644,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "inner",
         "knowledge.app.document_reads._ordinary_get_row",
         "knowledge.app.document_reads.handle_knowledge_outline",
+        "knowledge.app.document_reads.served_chunks",
         "knowledge.app.past_time._head",
     ),
     # a recheck reads the rows of the copies past their source's age, each in its mirror,
