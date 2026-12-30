@@ -1474,6 +1474,109 @@ async def test_a_write_over_a_document_its_writer_is_not_served_inherits_none_of
 
 @pytest.mark.asyncio
 @pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize("postgres", [False, True])
+@pytest.mark.parametrize("removed", [True, False])
+async def test_a_bulk_entry_over_a_document_its_writer_is_not_served_inherits_none_of_its_links(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, postgres: bool, removed: bool
+) -> None:
+    """The batch's case of the single write's above: a `knowledge.bulk_add` entry over a
+    document of the target under a removal entry its writer does not hold, which it
+    writes over as none. Fails when that document's edges stay live or its marks open
+    under the new document. The hidden document is live and the batch removes it, its
+    delete's effects not landed (deferred, or under Postgres a tombstone that committed
+    and is still to publish), or it was deleted before, its derived_from edges left live
+    and inert for a restore. Its state ends under the batch's claims before the rows
+    land, as private work and under its own identity, and the entry answers as the
+    batch's entry at an empty address does."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.core.pg_lease import PublicationPending
+    from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _anchoring_reads(monkeypatch)
+    docs = DocumentWrites(monkeypatch, postgres=postgres)
+    removal = "fin#0:default_label"  # a removal entry of the target the writer does not hold
+    page = (NS, "kb/hidden.md")
+    hidden = _doc(page[1], superseded_at=AT, user_id="hid", reach_removed=[removal])
+    if removed:
+        hidden = hidden.model_copy(update={"superseded_at": None})
+    docs.documents[page[1]] = hidden
+    edges = [_edge("h1", A, page, user_id="hid"), _edge("h2", B, page, user_id="hid")]
+    if removed:  # what the removal's effects would have ended or closed
+        rests_on = document_links.link_row(
+            _rests_on_edge("h3"), namespace=NS, source_uri=page[1], user_id="hid"
+        )
+        edges.append(rests_on)
+        store.marks[page] = [_source_mark(edges[0], page=page)]
+    store.edges = list(edges)
+
+    async def loader(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={NS: (removal,)})
+
+    async def held_set(org: str, namespace: str) -> Any:
+        return SimpleNamespace(covers=lambda names, uri: False)
+
+    @asynccontextmanager
+    async def journal_removal(path: str, **_: Any) -> Any:
+        yield []
+
+    async def effects_not_landed(
+        org: str, namespace: str, uris: list[str], latest: list[DocumentRow], **_: Any
+    ) -> dict[str, int]:
+        for doc in latest:
+            gone = {"version": doc.version + 1, "superseded_at": AT}
+            docs.documents[doc.source_uri] = doc.model_copy(update=gone)
+        if postgres:  # committed, its effects run once it publishes
+            raise PublicationPending()
+        return {}  # deferred
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(writes.legal_holds, "held_set", held_set)
+    monkeypatch.setattr(writes.governance_journal, "removal", journal_removal)
+    monkeypatch.setattr(writes, "_delete_stored", effects_not_landed)
+    inserted: list[tuple[str, str, bool, bool]] = []  # (table, document row in, private, op)
+    landed = store._landed
+
+    def recorded(table: str, rows: Any) -> None:
+        if rows:
+            row_in = not docs.documents[page[1]].reach_removed
+            private, op = codes_only(), ch._op_named_var.get()
+            inserted.append((table, "after" if row_in else "before", private, op))
+        landed(table, rows)
+
+    monkeypatch.setattr(store, "_landed", recorded)
+    entries = [
+        {"source_uri": uri, "title": "Mine", "content": "# Mine\n"}
+        for uri in (page[1], "kb/first.md")
+    ]
+    out = await writes.handle_knowledge_bulk_add(
+        KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
+    )
+    live = [
+        e["edge_id"]
+        for e in store.edges
+        if (e["namespace"], e["source_uri"]) == page and e["tombstoned_at"] is None
+    ]
+    source = LinkItem((NS, A), _doc(A, sha="h3"), _doc(A, revision=4, sha="h4"), None, "x", "cli")
+    observed = await link_effects.source_changes(ORG, [source])
+    assert (live, store.source_parts(page), observed) == ([], [], {})
+    ended = [e for e in store.edges if e["edge_id"] in {"h1", "h2", "h3"}]
+    assert {(e["edge_id"], e["user_id"]) for e in ended} == {(e["edge_id"], "hid") for e in edges}
+    # Ended before the rows, as private work under the write's op; the write's own after.
+    before = {(t, private, op) for t, when, private, op in inserted if when == "before"}
+    assert (document_links.TABLE, True, True) in before
+    assert {private for _, when, private, _ in inserted if when == "before"} == {True}
+    assert {private for _, when, private, _ in inserted if when == "after"} == {False}
+    over_hidden, first = out.outcomes or []
+    differ = {"source_uri", "revision"}
+    assert over_hidden.model_dump(exclude=differ) == first.model_dump(exclude=differ)
+    assert docs.documents[page[1]].content == "# Mine\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
 @pytest.mark.parametrize("cut", ["edges", "after-edges"])
 async def test_a_write_that_cannot_end_what_a_hidden_document_left_stores_nothing(
     store: _Store, monkeypatch: pytest.MonkeyPatch, cut: str
@@ -1608,6 +1711,109 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
     expected = ([("h1", "hid")], [("h1", "revised", 4)]) if back else ([], [])
     assert (live, observed) == expected
     assert private == [True] * (2 if back else 1)  # the end, then the take-back
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the write's effects run
+@pytest.mark.parametrize(
+    ("how", "postgres", "back"),
+    [
+        ("not-sent", False, True),
+        ("refused-postgres", True, True),
+        ("sent", False, False),
+        ("commit-unanswered", True, False),
+        ("head-moved", True, False),
+        ("head-moved-elsewhere", True, True),
+        ("guarded-then-refused", True, False),
+        ("publication-pending", True, False),
+        ("older-not-retired", False, False),
+    ],
+)
+async def test_a_batch_whose_rows_do_not_land_gives_back_the_sources_a_hidden_document_left(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, how: str, postgres: bool, back: bool
+) -> None:
+    """The batch's case of the single write's above: a `knowledge.bulk_add` entry over a
+    deleted document of the target under a removal entry its writer does not hold, beside
+    an entry at an empty address. Fails when the batch ends that document's derived_from
+    edges, stores nothing and leaves them ended, or gives them back after rows that may
+    have landed or did, or after a head moved at that address, whose version holds it,
+    the entry guarded and left out of the commit sent again (`guarded-then-refused`) or
+    not. A head moved at the other entry's address refuses the whole commit, this entry's
+    row included, so its sources come back."""
+    from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
+    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store.pg_documents import HeadMoved
+    from tests.unit.ch_fake import write_attempt
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _anchoring_reads(monkeypatch)
+    docs = DocumentWrites(monkeypatch, postgres=postgres)
+    removal = "fin#0:default_label"  # a removal entry of the target the writer does not hold
+    page, first = (NS, HIDDEN[1]), "kb/first.md"
+    hidden = _doc(page[1], superseded_at=AT, user_id="hid", reach_removed=[removal])
+    docs.documents[page[1]] = hidden
+    store.edges = [_edge("h1", A, page, user_id="hid")]
+    store.heads = {(NS, A): TargetHead(4, "h4", "-", False)}
+    failure = {
+        "head-moved-elsewhere": HeadMoved(first),
+        "guarded-then-refused": RuntimeError("the commit sent again was refused"),
+    }.get(how) or _store_failure(how)
+    commits: list[int] = []
+
+    async def loader(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={NS: (removal,)})
+
+    async def held_set(org: str, namespace: str) -> Any:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(covers=lambda names, uri: False)
+
+    async def fails(rows: Any, **_: Any) -> None:
+        commits.append(len(rows))
+        if how == "guarded-then-refused" and len(commits) == 1:
+            raise HeadMoved(page[1])  # the guarded entry is left out, the rest sent again
+        if how == "sent":
+            with write_attempt():
+                raise failure
+        raise failure
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(writes.legal_holds, "held_set", held_set)
+    monkeypatch.setattr(documents_repo, "insert_many", fails)
+    private: list[bool] = []
+    landed_rows = store._landed
+
+    def recorded(table: str, rows: Any) -> None:
+        if rows and table == document_links.TABLE:
+            private.append(codes_only())
+        landed_rows(table, rows)
+
+    monkeypatch.setattr(store, "_landed", recorded)
+    guarded = 0 if how == "guarded-then-refused" else None  # create-only, over none
+    entries = [
+        {
+            "source_uri": page[1],
+            "title": "Mine",
+            "content": "# Mine\n",
+            "expected_revision": guarded,
+        },
+        {"source_uri": first, "title": "Mine", "content": "# Mine\n"},
+    ]
+    with pytest.raises(type(failure)):
+        await writes.handle_knowledge_bulk_add(
+            KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
+        )
+    assert docs.documents[page[1]] == hidden
+    live = [(e["edge_id"], e["user_id"]) for e in store.edges if e["tombstoned_at"] is None]
+    restored = hidden.model_copy(update={"version": hidden.version + 1, "superseded_at": None})
+    restore = LinkItem(page, hidden, restored, None, "human:hid", "cli", inert_edges="revive")
+    wave = LinkWave(ORG, AT)
+    await link_effects.plan_links(wave, [restore], store.marks, links_open=False)
+    observed = [(r["edge_id"], r["state"], r["target_revision_now"]) for r in wave.to_plan().links]
+    expected = ([("h1", "hid")], [("h1", "revised", 4)]) if back else ([], [])
+    assert (live, observed) == expected
+    assert private == [True] * (2 if back else 1)  # the end, then the take-back
+    assert commits == ([2, 1] if how == "guarded-then-refused" else [2])
 
 
 @pytest.mark.asyncio

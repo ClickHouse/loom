@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -26,7 +27,13 @@ import pytest
 
 from server.auth import authz
 from server.core import ch, governance_journal, label_scope, naming, pg
-from server.core.errors import DocumentLockedError, HoldsUnreadableError, LegalHoldError
+from server.core.errors import (
+    DocumentLockedError,
+    ErasureUnfinished,
+    HoldsUnreadableError,
+    LegalHoldError,
+    LoomServerError,
+)
 from server.core.pg_lease import PublicationPending
 from server.core.store import governance_outbox
 from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput, KnowledgeBulkDeleteInput
@@ -120,12 +127,13 @@ def _removing(
     held: frozenset[str] = frozenset(),
     holds_unread: bool = False,
     refused: frozenset[str] = frozenset(),
+    refusal: Callable[[str], Exception] = HeadMoved,
 ) -> Removed:
     """The removal of documents a caller is not served at the stores' seams: the target's
     holds cover each address of `held`, or cannot be read with `holds_unread`; a tombstone
     lands in `store`, or the store refuses a commit that carries one of an address of
-    `refused` (HeadMoved), writing none of it; and its effects, chunk counts and datasets
-    are none."""
+    `refused` with `refusal` of that address, writing none of it; and its effects, chunk
+    counts and datasets are none."""
     r = Removed()
     insert_many = documents_repo.insert_many  # the store's
 
@@ -134,7 +142,7 @@ def _removing(
             r.commits += 1
             r.sequential.append(ch.sequential_reads_active())
             if stays := [t.source_uri for t in gone if t.source_uri in refused]:
-                raise HeadMoved(stays[0])
+                raise refusal(stays[0])
             r.tombstones.extend(gone)
         return await insert_many(rows, **kw)
 
@@ -356,32 +364,61 @@ def test_a_batch_reads_after_its_own_removal_with_sequential_consistency(
     assert store.documents[URI].version > removed.tombstones[0].version
 
 
+# How the store refuses the tombstone of a head the caller is not served, for that head.
+_STAYS: dict[str, Callable[[str], LoomServerError]] = {
+    "moved": HeadMoved,
+    "unpublished": HeadUnpublished,
+    "held since": lambda uri: LegalHoldError("on hold", namespace=NS, held=[uri]),
+}
+
+
+def _bulk_new(*entries: tuple[str, int | None]) -> Any:
+    """knowledge.bulk_add of new text at each (address, expected revision)."""
+    body = [
+        {"source_uri": u, "content": "new text", "title": "T", "expected_revision": expected}
+        for u, expected in entries
+    ]
+    return asyncio.run(
+        kh.handle_knowledge_bulk_add(
+            KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": body})
+        )
+    )
+
+
+@pytest.mark.parametrize("why", list(_STAYS))
 @pytest.mark.parametrize("stays", ["one head", "every head"])
-def test_an_entry_whose_head_stays_is_refused_alone_and_the_others_land(
-    monkeypatch: pytest.MonkeyPatch, stays: str
+def test_an_entry_whose_head_stays_answers_as_a_single_write_and_the_others_land(
+    monkeypatch: pytest.MonkeyPatch, stays: str, why: str
 ) -> None:
-    """The store refuses the tombstone of a head the caller is not served (HeadMoved), and
-    with it the batch's one commit of them. Fails when an entry over a head that stays
-    stores anything or answers other than `row_key_held`, as a single write whose removal
-    is refused stores nothing, or when that head's refusal refuses an entry whose head
-    the store lets go: each head is removed alone after the refused commit, and the
-    entries over those that went land above their tombstones."""
+    """The store refuses the tombstone of a head the caller is not served, and with it
+    the batch's one commit of them: the head moved since the claims' read, ClickHouse does
+    not hold it, or a hold placed since keeps it. Fails when an entry over a head that
+    stays stores anything or answers other than a single write whose removal is refused
+    (its own 409, `head_unpublished` included, or 422 `row_key_held` for a hold), or when
+    that head's refusal refuses an entry whose head the store lets go: each head is
+    removed alone after the refused commit, and the entries over those that went land
+    above their tombstones."""
     store = DocumentWrites(monkeypatch)
     _bulk(URI, OTHER)
     hidden = {URI: _hide(store), OTHER: _hide(store, OTHER)}
     refused = frozenset({URI}) if stays == "one head" else frozenset(hidden)
-    removed = _removing(monkeypatch, store, refused=refused)
+    removed = _removing(monkeypatch, store, refused=refused, refusal=_STAYS[why])
     _lacks_the_removal(monkeypatch)
-    entries = [{"source_uri": u, "content": "new text", "title": "T"} for u in (URI, OTHER)]
-    out = asyncio.run(
-        kh.handle_knowledge_bulk_add(
-            KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
-        )
-    )
+    out = _bulk_new((URI, None), (OTHER, None))
     by_uri = {o.source_uri: o for o in out.outcomes or []}
+    code, reason = {
+        "moved": ("PRECONDITION_FAILED", ""),
+        "unpublished": ("PRECONDITION_FAILED", "head_unpublished"),
+        "held since": ("VALIDATION_FAILED", "row_key_held"),
+    }[why]
     for uri, head in hidden.items():
         if uri in refused:
-            assert by_uri[uri].model_dump() == _held_refusal(uri)
+            alone = _held_refusal(uri) if why == "held since" else None
+            if alone is None:
+                alone = kh._refused_as_alone(uri, _STAYS[why](uri)).model_dump()
+            assert by_uri[uri].model_dump() == alone
+            assert by_uri[uri].refused is not None
+            assert (by_uri[uri].refused.code, by_uri[uri].refused.reason) == (code, reason)
             assert store.documents[uri] == head
         else:
             assert (by_uri[uri].outcome, by_uri[uri].revision) == ("published", head.revision + 1)
@@ -391,6 +428,64 @@ def test_an_entry_whose_head_stays_is_refused_alone_and_the_others_land(
     assert removed.of() == [
         (h.source_uri, h.doc_id, h.revision) for u, h in hidden.items() if u not in refused
     ]
+
+
+def test_a_guarded_entry_whose_head_moved_at_its_removal_answers_the_conflict_of_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A create-only entry is over a head the caller is not served, whose tombstone the
+    store refuses (HeadMoved); the call's other entry, guarded with a stale revision, is
+    at an empty address. Fails when the first stores anything or answers other than the
+    second's conflict: a single write answers a guarded write that a moved head refused
+    with its conflict, naming the head as its caller is served it, none here."""
+    store = DocumentWrites(monkeypatch)
+    _bulk(URI)
+    hidden = _hide(store)
+    removed = _removing(monkeypatch, store, refused=frozenset({URI}))
+    _lacks_the_removal(monkeypatch)
+    out = _bulk_new((URI, 0), (OTHER, 5))
+    over_hidden, at_empty = out.outcomes or []
+    assert over_hidden.model_dump(exclude={"source_uri"}) == at_empty.model_dump(
+        exclude={"source_uri"}
+    )
+    assert (over_hidden.outcome, over_hidden.revision, over_hidden.conflict) == (
+        "conflict",
+        0,
+        True,
+    )
+    assert (store.documents[URI], OTHER in store.documents) == (hidden, False)
+    assert (out.written, removed.commits, removed.tombstones) == ([], 1, [])
+
+
+@pytest.mark.parametrize("why", ["holds unread", "erasure unfinished"])
+def test_a_refusal_no_removal_of_the_namespace_passes_refuses_the_whole_batch(
+    monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """The store refuses the tombstones of heads the caller is not served for the whole
+    namespace: it cannot read the target's holds, or an erasure that may reach the
+    namespace is unfinished. Fails when the call answers other than a single write whose
+    removal meets that refusal (503 `HOLDS_UNREADABLE` worded as the write's own hold
+    check, or the erasure's refusal as raised), stores anything, or removes each head
+    alone after it: no removal there could pass."""
+    store = DocumentWrites(monkeypatch)
+    _bulk(URI, OTHER)
+    _hide(store)
+    _hide(store, OTHER)
+    before = dict(store.documents)
+    cases: dict[str, tuple[type[LoomServerError], Callable[[str], LoomServerError]]] = {
+        "holds unread": (HoldsUnreadableError, lambda uri: HoldsUnreadableError("cut off")),
+        "erasure unfinished": (ErasureUnfinished, lambda uri: ErasureUnfinished("an erasure runs")),
+    }
+    raised, refusal = cases[why]
+    removed = _removing(monkeypatch, store, refused=frozenset({URI, OTHER}), refusal=refusal)
+    _lacks_the_removal(monkeypatch)
+    with pytest.raises(raised) as e:
+        _bulk_new((URI, None), (OTHER, None))
+    if why == "holds unread":
+        assert e.value.status_code == 503 and "couldn't check legal holds" in str(e.value)
+    else:
+        assert str(e.value) == "an erasure runs"
+    assert (store.documents, removed.commits, removed.tombstones) == (before, 1, [])
 
 
 @pytest.mark.parametrize("address", ["over a hidden head", "empty"])
@@ -538,35 +633,43 @@ def test_an_admins_refusal_names_the_holds_of_the_served_documents_alone(
 ) -> None:
     """An entry drops a source tag held by Matter 1 of a head its caller, a namespace
     admin, is served; another is over a head under a removal the caller does not hold,
-    held by Matter 9. Fails when the call's refusal names the document the caller is not
-    served or its hold: its address among the held ones, or Matter 9's id among the hold
-    ids or in the message. That entry is refused alone (`row_key_held`), counted in the
-    refusal's wording as an entry refused at an empty address is: before the call's
-    checks it is left out of them, under the claims it is still among them."""
-    store = DocumentWrites(monkeypatch)
-    _bulk(URI, OTHER)
-    hidden = _hide(store, tags=["source:wiki"])
-    served = store.documents[OTHER] = store.documents[OTHER].model_copy(
-        update={"tags": ["source:other"]}
-    )
-    _lacks_the_removal(monkeypatch)
-    _holds_placed(
-        monkeypatch, store, [_hold(1, "source", "other"), _hold(9, "source", "wiki")], placed
-    )
-    with pytest.raises(LegalHoldError) as e:
-        _bulk(URI, OTHER)
-    extra = e.value.extra
-    assert (extra["held"], extra["held_count"]) == ([OTHER], 1)
-    assert extra["hold_ids"] == [hold_label(1)]
-    assert "Matter 9" not in e.value.message and hold_label(9) not in e.value.message
-    if placed == "before the call":  # the call's checks name its other entry alone
-        assert e.value.message.startswith(f"'{OTHER}' is on legal hold {hold_label(1)} (Matter 1)")
-    else:
-        assert e.value.message == (
-            f"1 of these 2 documents is on legal hold ({hold_label(1)}), so nothing was "
-            "written. Keep their source tags in the write."
+    held by Matter 9. The same call with that address empty is the comparison. Fails when
+    the call's refusal names the document the caller is not served or its hold (its
+    address among the held ones, Matter 9's id among the hold ids or in the message), or
+    when its wording or the reads of its hold checks differ from the comparison's: the
+    refusal counts every entry of the request, whatever another check refused."""
+
+    def run(hidden: bool) -> tuple[LegalHoldError, list[str], DocumentWrites]:
+        store = DocumentWrites(monkeypatch)
+        _bulk(URI, OTHER) if hidden else _bulk(OTHER)
+        if hidden:
+            _hide(store, tags=["source:wiki"])
+        store.documents[OTHER] = store.documents[OTHER].model_copy(
+            update={"tags": ["source:other"]}
         )
-    assert (store.documents[URI], store.documents[OTHER]) == (hidden, served)
+        _lacks_the_removal(monkeypatch)
+        holds = [_hold(1, "source", "other"), _hold(9, "source", "wiki")]
+        reads = _holds_placed(monkeypatch, store, holds, placed)
+        before = dict(store.documents)
+        with pytest.raises(LegalHoldError) as e:
+            _bulk(URI, OTHER)
+        assert store.documents == before
+        return e.value, list(reads), store  # the reads of this call alone
+
+    refused, reads, _ = run(hidden=True)
+    at_empty, reads_at_empty, _ = run(hidden=False)
+    assert (refused.extra["held"], refused.extra["held_count"]) == ([OTHER], 1)
+    assert refused.extra["hold_ids"] == [hold_label(1)]
+    assert "Matter 9" not in refused.message and hold_label(9) not in refused.message
+    assert refused.message == (
+        f"1 of these 2 documents is on legal hold ({hold_label(1)}), so nothing was "
+        "written. Keep their source tags in the write."
+    )
+    assert (refused.message, refused.extra, reads) == (
+        at_empty.message,
+        at_empty.extra,
+        reads_at_empty,
+    )
 
 
 # -- knowledge.bulk_delete ----------------------------------------------------------------
