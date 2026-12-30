@@ -172,7 +172,9 @@ async def _key_head(
     memories carry the extraction's session_id, which a caller auditing a namespace does
     not know. Still inside the read scope and the namespace's label scope. Several
     identities may hold the key: the row a key read with an open axis serves answers
-    (`WILDCARD_KEY_ORDER`).
+    (`WILDCARD_KEY_ORDER`). Not `memory_repo.get_many_by_keys`, which leaves out a `high`
+    row past its retention window that memory.evidence serves until the sweep, as its
+    exact read does.
 
     Under the Postgres authority the head is the authority's, read with the same axes open
     (`pg_memory.heads_for_identity`), as the exact read takes it there: ClickHouse may not
@@ -186,12 +188,9 @@ async def _key_head(
             [input.memory_key],
             scope=scope,
         )
-        head = heads.get(input.memory_key)
-        return None if head is None else {**head, "stored_in": head["namespace"]}
+        return heads.get(input.memory_key)
     params: dict[str, Any] = {"o": input.org, "k": input.memory_key}
-    # On `loom.memory`'s rules, as the authority's read and the exact read take them, so both
-    # authorities serve the same rows: the request's own rows of a set read on those rows
-    # alone, and the version an open publication request lets in for its holder.
+    # On `loom.memory`'s rules, as the authority's read and the exact read take them.
     in_label = await label_scope.where(
         params, org=input.org, targets=[input.namespace], table="loom.memory"
     )
@@ -205,7 +204,7 @@ async def _key_head(
             axes += f" AND {column} = {{{column}:String}}"
             params[column] = value
     hit = await ch.query_all(
-        "SELECT toString(memory_id) AS mid, namespace AS stored_in, value, sensitivity, "
+        "SELECT memory_id, namespace, value, sensitivity, "
         "memory_type, agent, user_id, session_id, source_resource_id, source_class, "
         "input_namespaces, label_set_id, reach_removed FROM loom.memory FINAL "
         f"WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}} "
@@ -217,12 +216,13 @@ async def _key_head(
     )
     if not hit:
         return None
-    # The row's own name, a derived shadow's included: its trust fields are read from its
-    # key there (`apply_page_trust`), as for a row a key read finds.
+    # Under the row's own name, a derived shadow's included: its trust fields are read from
+    # its key there (`apply_page_trust`), as for a row a key read finds. Its org and key
+    # identify it to the audit rows that name it (`audit_label.note`).
     return {
         **hit[0],
-        "memory_id": str(hit[0].get("mid") or ""),
-        "namespace": str(hit[0].get("stored_in") or input.namespace),
+        "memory_id": str(hit[0]["memory_id"]),
+        "org": input.org,
         "memory_key": input.memory_key,
     }
 
@@ -292,8 +292,10 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     if row is None and input.agent != "*" and "*" in (input.session_id, input.user_id):
         hit = await _key_head(ch, input, scope)
         if hit is not None:
+            # Noted for the call's audit rows, as a key read notes the head it serves.
+            audit_label.note(hit)
             memory_id, value, trust_row = hit["memory_id"], hit.get("value"), hit
-            stored_in = str(hit.get("stored_in") or input.namespace)
+            stored_in = str(hit.get("namespace") or input.namespace)
             sensitivity = str(hit.get("sensitivity") or "")
             source_class = str(hit.get("source_class") or "")
     if row is None and not memory_id:

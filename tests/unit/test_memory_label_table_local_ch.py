@@ -1,8 +1,9 @@
 """Reads of `loom.memory` and of its search documents that render the label condition for
 the table they read, on clickhouse-local. A reader whose shadow set is read on its own rows
 alone (`own_only`, or a set that carries items under per-item `own`) is served its own row
-of that set, never another writer's, and none of these reads serves the version an open
-publication request names."""
+of that set, never another writer's. The reads that report on rows serve none of the
+version an open publication request names; `memory.evidence`'s read of a key under an open
+user or session axis serves it to the request's holder, as the op's exact read does."""
 
 from __future__ import annotations
 
@@ -15,8 +16,10 @@ import pytest
 from server.core import ch as core_ch
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope, RequestedRow
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_graph import MemoryLineageInput
-from server.memory.app import dedup
+from server.memory.api.models_lifecycle import MemoryEvidenceInput
+from server.memory.app import dedup, evidence_reads
 from server.memory.store import curator, lookups
 from tests.unit._own_row_readers import LABEL_SET, ORG, OWN_MODES, TARGET, WRITER, own_reader
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, ddl_less_vector_codec
@@ -109,6 +112,45 @@ async def test_the_curators_read_by_key_serves_the_readers_own_row(
     with block:
         rows = await curator.rows_by_key(ORG, TARGET, ["k"], statuses=["active"], limit=10, ch=kept)
     assert [r["id"] for r in rows] == [MINE]
+
+
+def _open_axis(agent: str) -> MemoryEvidenceInput:
+    """memory.evidence of `k` under `agent` and a `*` user and session."""
+    return MemoryEvidenceInput(
+        org=ORG, namespace=TARGET, agent=agent, user_id="*", session_id="*", memory_key="k"
+    )
+
+
+@pytest.mark.parametrize("own", OWN_MODES)
+async def test_the_evidence_open_axis_read_serves_the_readers_own_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    """`memory.evidence`'s read of a key under an open user or session axis
+    (`evidence_reads._key_head`) finds the reader's own row of the set under its agent,
+    and another writer's under theirs never. Fails when it renders the condition for no
+    table, where a set read on the reader's own rows reads as none."""
+    kept = KeptCH(tmp_path, ddl("memory"))
+    await _mine_and_theirs(kept)
+    reader, block = own_reader(own)
+    _install(monkeypatch, reader)
+    with block:
+        mine = await evidence_reads._key_head(kept, _open_axis("a"), WHOLE_NAMESPACE)
+        theirs = await evidence_reads._key_head(kept, _open_axis("b"), WHOLE_NAMESPACE)
+    assert (mine or {}).get("memory_id") == MINE
+    assert theirs is None
+
+
+async def test_the_evidence_open_axis_read_serves_a_requested_version_to_its_holder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The only row of the key is the shadow's version an open publication request names
+    the reader as a holder of: the open-axis read serves it, as the op's exact read
+    (`get_by_key`) does. Fails when it renders the condition for no table."""
+    kept = KeptCH(tmp_path, ddl("memory"))
+    await _write(kept, ASKED, actor="other", agent="a", label_set=REQUESTED_SET)
+    _install(monkeypatch, _requesting())
+    hit = await evidence_reads._key_head(kept, _open_axis("a"), WHOLE_NAMESPACE)
+    assert (hit or {}).get("memory_id") == ASKED
 
 
 @pytest.mark.parametrize("own", OWN_MODES)

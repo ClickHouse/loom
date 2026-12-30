@@ -272,7 +272,6 @@
 07af6d884441	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
 07bc49236d8d	SELECT run_id, toString(memory_id) AS mid, event_type, credited_at, actor, agent, consumer, sum(event_count) AS net, count() AS n FROM loom.memory_usage_events WHERE org = {org:String} AND namespace =
 07c0ca5c88d9	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
-07c3d9f26709	SELECT toString(memory_id) AS mid, namespace AS stored_in, value, sensitivity, memory_type, agent, user_id, session_id, source_resource_id, source_class, input_namespaces, label_set_id, reach_removed
 07c76b9b54de	SELECT namespace, kind, owner_email, description, tags, active, conversation_logging_enabled, capture_generation_io, coverage_sweep, consolidation_enabled, daily_cost_cap_usd, daily_user_cost_cap_usd,
 07d588922a85	SELECT count() AS n FROM loom.memory_extraction_queue WHERE org = {org:String} AND namespace = {ns:String}
 07d7a6c2c698	SELECT owner_uri AS source_uri, count() AS n FROM loom.item_links WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND (cityHash64(namespace, owner_uri) IN {f_o0:Array(UInt64)}) GROUP BY s
@@ -3110,7 +3109,6 @@
 58c65ba40cb1	SELECT symbol_id, min(def_path) AS callee_path FROM ( SELECT symbol_id, argMax(path, version) AS def_path FROM loom.code_symbols WHERE org = {org:String} AND namespace = {ns:String} AND symbol_id IN (
 58cb9bb5dbf3	DELETE FROM loom.entity_summaries WHERE (org = {org:String} AND user_id = {uid:String} AND tombstoned_at <= {cut:DateTime}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS
 58cdc04fc385	SELECT agent, user_id, session_id, embedding_model, summary_text, key_facts, derived_from, valid_at, created_at, version, length(key_facts) AS kf, length(derived_from) AS df, coalesce(valid_at, create
-58d4b58956c6	SELECT toString(memory_id) AS mid, namespace AS stored_in, value, sensitivity, memory_type, agent, user_id, session_id, source_resource_id, source_class, input_namespaces, label_set_id, reach_removed
 58dd1232fa48	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 58de2cb57279	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
 58e12ad6b9c8	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi
@@ -5900,6 +5898,7 @@ a915e3c77abb	SELECT source_uri, count() AS n FROM loom.chunk_vectors WHERE org =
 a91adad90cd4	SELECT toString(memory_id) AS mid, argMax(reach_removed, version) AS reach_removed, argMax(label_set_id, version) AS label_set_id, argMax(actor, version) AS actor FROM loom.memory PREWHERE org = {org:
 a91f09e95fa1	DELETE FROM loom.link_target_checks WHERE org = {org:String} AND namespace = {ns:String} AND owner_uri IN {full:Array(String)} AND NOT (startsWith(owner_uri, {closing_owner:String}) AND startsWith(ass
 a92198f269fa	SELECT day, runs, fails, prs, groups, steps, flips, same_commit_flips, branch_fails, last_true_fail, last_true_fail_head, last_fail_at, first_run_at, fail_hours, fail_hour_prs, fail_prs, fail_pr_fails
+a9259f38b805	SELECT memory_id, namespace, value, sensitivity, memory_type, agent, user_id, session_id, source_resource_id, source_class, input_namespaces, label_set_id, reach_removed FROM loom.memory FINAL WHERE o
 a9285dc45e51	SELECT ? FROM `loom`.`speaker_suppressions` WHERE org = {org:String} AND (notEmpty(slack_id_sha256) OR notEmpty(name_sha256) OR notEmpty(uid_sha256) OR notEmpty(selected) OR notEmpty(added_sha256) OR
 a92e26570137	SELECT org, namespace, reminder_inbox FROM loom.namespaces FINAL WHERE active AND reminder_inbox != ? AND (org, namespace) > ({o:String}, {n:String}) ORDER BY org, namespace LIMIT {lim:UInt32}
 a92fff8d9452	SELECT agent, user_id, session_id, embedding_model, summary_text, key_facts, derived_from, valid_at, created_at, version, length(key_facts) AS kf, length(derived_from) AS df, coalesce(valid_at, create
@@ -7653,6 +7652,7 @@ dbe058164d69	SELECT ? FROM `loom`.`memory_suggestions` WHERE org = {org:String} 
 dbe23e6e40c5	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 dbe5a7420adf	SELECT source_uri, count() AS n FROM loom.chunk_vectors_2 WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)}) GROUP BY source_u
 dbe5bc62b205	SELECT entry_id, toString(erasure_id) AS erasure_id, reference, email_sha256, slack_id_sha256, name_sha256, title_token_sha256, retitled_sha256, selected, kept_titles, retitle_later, state, created_at
+dbf4fc31c49f	SELECT memory_id, namespace, value, sensitivity, memory_type, agent, user_id, session_id, source_resource_id, source_class, input_namespaces, label_set_id, reach_removed FROM loom.memory FINAL WHERE o
 dbf737bf992e	ALTER TABLE loom.knowledge_uploads DELETE WHERE (org = {org:String} AND user_id = {uid:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 dbf878c44757	SELECT count() AS n FROM loom.citation_credits WHERE org = {org:String} AND (has({spellings:Array(String)}, lowerUTF8(user_id)) OR has({spellings:Array(String)}, lowerUTF8(replaceRegexpOne(actor, ?, ?
 dc003d9f3eb2	SELECT toString(failure_id) AS failure_id, org, namespace, agent, projection, source_operation, source_resource_id, memory_keys, error_type, error_message, payload, status, created_at, resolved_at FRO

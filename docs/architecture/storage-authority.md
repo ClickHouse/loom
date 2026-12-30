@@ -3112,10 +3112,11 @@ goes on with the run.
 
 `memory.bulk_get` (and the OKF export, which reads values through it) answers from the
 authority's heads, as `memory.get` does, and so does `erasure.export`'s memory section.
-`memory.evidence` takes the memory whose sources it lists from the authority's head, the one
-a read under a `*` user or session finds included (`pg_memory.heads_for_identity`), and
-follows that memory's id to its links and turns in ClickHouse, so a revision ClickHouse has
-not published lends its links no older version's label; a failed head read fails the call.
+`memory.evidence` takes the memory whose sources it lists from the authority's heads, for a
+read under a concrete agent and a `*` user or session too (`pg_memory.heads_for_identity`),
+and follows that memory's id to its links and turns in ClickHouse, so a revision ClickHouse
+has not published lends its links no older version's label; a failed head read fails the
+call.
 `memory.list`, in either order, starts once ClickHouse holds every memory row the namespace
 committed, at the barrier (503 `PROJECTION_BEHIND` past its wait; a past-time read
 too, since the history it reads holds a write only once flushed), so a write is listed once

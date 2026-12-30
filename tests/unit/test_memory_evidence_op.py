@@ -297,7 +297,12 @@ async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
     class _Apart(_Row):
         namespace = "ns~derived"
 
-    head = {"mid": "mem-1", "stored_in": "ns~derived", "value": _Row.value, "source_class": ""}
+    head = {
+        "memory_id": "mem-1",
+        "namespace": "ns~derived",
+        "value": _Row.value,
+        "source_class": "",
+    }
     link = {"eid": "e1", "support_type": "extracted_from", "char_start": 0, "char_end": 3}
     turn = {"eid": "e1", "role": "user", "observed_at": datetime(2026, 1, 5), "content": "Max!"}
     ch = _FakeCH(links=[link], evidence=[turn], heads=[head])
@@ -332,7 +337,7 @@ async def test_a_read_under_a_wildcard_user_or_session_names_the_class_of_the_ro
     copied class, `imported` for a row that names none. Fails when that path names no
     class: a copied memory's value is then served unfenced."""
     head = {
-        "mid": "mem-w",
+        "memory_id": "mem-w",
         "value": "Rotate the keys yearly.",
         "sensitivity": "",
         "memory_type": "semantic",
@@ -372,8 +377,8 @@ async def test_a_decision_found_under_a_wildcard_axis_takes_its_trust_from_where
     the row by its key (`get_by_key`) does. Fails when the trust read keys it by the target,
     whose key holds another row or none: `[('ns', ...)] == [('ns~derived', ...)]`."""
     head = {
-        "mid": "mem-w",
-        "stored_in": "ns~derived",
+        "memory_id": "mem-w",
+        "namespace": "ns~derived",
         "value": "Ship on Fridays.",
         "sensitivity": "",
         "memory_type": "decision",
@@ -432,8 +437,8 @@ class _Authority:
 # authority holds it, version 2 under label set 9: a capture's revision, with the turn the
 # capture stored apart beside it there and its link from the row's id.
 _STALE_HEAD = {
-    "mid": "mem-k",
-    "stored_in": "ns~derived",
+    "memory_id": "mem-k",
+    "namespace": "ns~derived",
     "value": "The deploy key rotates yearly.",
     "sensitivity": "",
     "memory_type": "semantic",
@@ -478,7 +483,7 @@ def _open_axis_under_the_authority(
 ) -> _FakeCH:
     """A read under the Postgres authority whose exact read misses, as one under a `*`
     user or session does, with ClickHouse holding `_STALE_HEAD` and the link and turn of
-    the revision it does not hold yet."""
+    the revision it does not hold yet. The decision trust read adds nothing."""
     ch = _FakeCH(links=[_APART_LINK], evidence=[_APART_TURN], heads=[_STALE_HEAD])
 
     async def missed(identity: Any, key: str, **kw: Any) -> Any:
@@ -487,7 +492,11 @@ def _open_axis_under_the_authority(
     async def reach(org: str, namespaces: list[str]) -> Reach:
         return everyone(*namespaces)
 
+    async def untrusted(*_: Any, **__: Any) -> None:
+        return None
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(evidence_reads, "apply_page_trust", untrusted)
     monkeypatch.setattr(pg_memory, "heads_for_identity", authority.heads_for_identity)
     monkeypatch.setattr(memory_repo, "get_by_key", missed)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
@@ -565,6 +574,26 @@ async def test_an_open_axis_read_under_the_postgres_authority_serves_the_authori
     (links,) = [c for c in ch.calls if "mid" in c]
     assert (links["ns"], links["mid"]) == (["ns", "ns~derived"], "mem-k")
     assert trusted == [("ns~derived", "s2", "k", 9)]
+
+
+@pytest.mark.asyncio
+async def test_an_open_axis_read_under_the_postgres_authority_keeps_to_the_requests_read_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A token bounded to one user and session reads the authority's head inside that
+    bound. Fails when the read passes the authority another scope, such as the whole
+    namespace, which would find another user's head of the key."""
+    authority = _Authority([_AUTHORITY_HEAD], readable={3, 9})
+    _open_axis_under_the_authority(monkeypatch, authority)
+    bound = ReadFilters(scope="own_session", user_id="u", session_id="s2")
+    monkeypatch.setattr(evidence_reads, "request_scope", lambda: bound)
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(
+            org="o", namespace="ns", agent="a", user_id="u", session_id="*", memory_key="k"
+        )
+    )
+    assert (out.found, out.memory_id) == (True, "mem-k")
+    assert authority.calls == [(("o", "ns", "a", "u", "*"), ["k"], bound)]
 
 
 @pytest.mark.asyncio

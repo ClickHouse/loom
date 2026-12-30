@@ -2721,8 +2721,9 @@ among them, takes the entries of the rows the request noted that its subject nam
 memory and document builders, `memory.set`, `memory.pin` and a version delete note each
 labelled row they write. The reads that serve a request its rows note each labelled row they
 serve, a writer's own shadow row (`own_actor`) among them: the memory store's `get_by_key`,
-`get_by_id`, `heads_by_ids` and `kind_heads`, under either authority, the version a key
-pair serves (`labels.split_key`), the documents `document_pair`, `served_document`,
+`get_by_id`, `heads_by_ids` and `kind_heads`, under either authority, the head
+`memory.evidence` serves under a `*` user or session (`evidence_reads._key_head`), the
+version a key pair serves (`labels.split_key`), the documents `document_pair`, `served_document`,
 `served_documents` and `served_heads` serve, and the chunk read `knowledge.synthesize`
 serves. So an op that acts on a row it read there and writes nothing files an audit row that
 carries the row's entry: `memory.unlock` of a row with no lock, `memory.unpin` of one with
@@ -3664,17 +3665,16 @@ its turns, since no link would reach them, and names `memory_evidence: projectio
 in `degraded` with the reason `no fact stored apart` (`extract.handler._EvidenceWrite`).
 `loom.memory_evidence` has no label column: `memory.evidence` reads the turns of a row's
 links under the namespace the row is stored in and its target. Under the Postgres authority
-it takes the row from the authority's head, the one a read under a concrete agent and a `*`
-user or session finds included (`evidence_reads._key_head`, `pg_memory.heads_for_identity`):
+it takes the row from the authority's heads, for a read under a concrete agent and a `*`
+user or session too (`evidence_reads._key_head`, `pg_memory.heads_for_identity`):
 ClickHouse may not hold a revision committed there yet, and its older version's label would
 let a reader whom the revision's label leaves out follow the row's id to the turns the
 revision's capture stored apart. That open-axis read takes the head on `loom.memory`'s rules
-on either authority, as the exact read does.
-Search's source passages and `memory.ask`'s deep pass read a hit's memory under the name it
-is stored in, under the
-caller's label condition, and its links under that name and, for a shadow, the target,
-whose links they follow by the memory's id alone: a fact revised under a label keeps its
-id in the shadow and the links and turns of its earlier versions in the target. A link
+on either authority, as the exact read does. Search's source passages and `memory.ask`'s
+deep pass read a hit's memory under the name it is stored in, under the caller's label
+condition, and its links under that name and, for a shadow, the target, whose links they
+follow by the memory's id alone: a fact revised under a label keeps its id in the shadow
+and the links and turns of its earlier versions in the target. A link
 joins a turn stored under its own name and, for a link of the shadow, under the target: a
 capture no per-item read attributes that restates a key whose live version is labelled
 stores the fact and its link in the shadow and its turns in the target. A link of the
