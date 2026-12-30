@@ -2258,69 +2258,74 @@ async def shared_scope(org: str, targets: Iterable[str]) -> LabelScope:
 async def citing(
     org: str, namespace: str, cited: Sequence[Mapping[str, Any]]
 ) -> AsyncIterator[LabelScope]:
-    """The request's scope over `namespace` as a write's label reads the rows it cites there,
-    which each read inside the block takes (`label_scope.scope`). `cited` holds the label
-    columns (`namespace`, `label_set_id`, `input_namespaces`, `reach_removed`) of the heads
-    the write cites in the namespace's derived shadow, read under any label. A head the
-    scope's removal part hides (`label_scope.removals_admit`) is left out first. Of the sets
-    that carry items, the scope checks those the other cited heads carry alone, as a read
-    that serves rows checks them under no collection limit (`per_item_scope.checking_rows`):
-    no bound on the shadow's other sets, and no item rows the request's other reads loaded,
+    """The request's scope over `namespace` as a write's label reads the rows it cites
+    there, which each read inside the block takes (`label_scope.scope`). `cited` holds the
+    label columns (`namespace`, `label_set_id`, `input_namespaces`, `reach_removed`) of the
+    heads the write cites in the namespace's derived shadow, read under any label. A head
+    that carries a lapsed removal the writer does not hold (`_carries_unheld`) is left out
+    first, by a scope that reads no cited set by its id and checks no item. Of the sets that
+    carry items, the scope checks those the other cited heads carry alone, as a read that
+    serves rows checks them under no collection limit (`per_item_scope.checking_rows`): no
+    bound on the shadow's other sets, and no item rows the request's other reads loaded,
     decide whether a cited row is read. A cited set the shadow's loaded copy lacks, one
     stored since the copy was cached or past a capped shadow's read, is read by its id
     (`live_sets_by_id`) and judged as a loaded one (`_with_shadows`): one whose entries the
     writer lacks is not read, one of no items whose entries it holds is, and the items of
-    one that carries them are loaded and checked. The scope is built in memos of its own
+    one that carries them are loaded and checked. The scopes are built in memos of their own
     for the scopes, the gate checks and the item loads (`_scopes_in`) and apart from the
-    request (`_apart_from_request`): its statements, which the sets of rows the writer may
-    not read decide, count in nothing the writer is served; it notes nothing as served, no
-    audience cut and no check a repeat of the call must pass, since its checks decide which
-    cited rows the write reads, as a label set's checks do; and it reads copies of the
-    request's memos, so no later read of the request takes an answer it read. The platform
-    grants that admitted its checks are kept in a set it drops
-    (`request_work.platform_access_held`), and the scope the block yields is built again
-    over the sets of the cited heads the first build admits (`label_scope.admits`), the
-    memo's build when those are all of them: it leaves the `namespace.platform_access` rows
-    of its own checks alone and holds no set only a hidden head carries, so a cited head
-    the writer may not read leaves none. The block notes on the request what a read under
-    that scope notes as let in (`_note_admitted`). Raises `LabelStateUnavailable` when the
-    scope may leave out a cited row another read of the writer serves: the label sets, a
-    grant one names, an item's check or load, the removals or the gate check that holds a
-    lapsed removal went unread or unverified (`shadows_unread`, `items_unchecked`,
-    `removals_unverified`, or a check `fail_closed` heard), or a cited set the loaded copy
-    lacks could not be read by its id. Raises `LabelSetsPastBound` when a cited set whose
-    entries the writer holds was left out past a bound, which the same write meets again:
-    the cited sets carry more item rows than one read loads, or more sets that carry items
-    than one shadow's check takes (`items_past_bound`). A cited set the writer lacks refuses
-    nothing, and removals past `label_removals_max` hide their rows from every read, so
-    they refuse nothing either. A refusal can still depend on a cited head the writer may
-    not read: the read by id of its set when the loaded copy lacks it, and, for a set whose
-    entries the writer holds that carries items, the set's item load and check and the
-    bounds they count toward, which decide whether the head is hidden."""
+    request (`_apart_from_request`): their statements, which the sets of rows the writer may
+    not read decide, count in nothing the writer is served; they note nothing as served, no
+    audience cut and no check a repeat of the call must pass, since their checks decide
+    which cited rows the write reads, as a label set's checks do; and they read copies of
+    the request's memos and of those binding its principal binds, so no later read of the
+    request takes an answer they read. The platform grants that admitted its checks are kept
+    in a set it drops (`request_work.platform_access_held`), and the scope the block yields
+    is built again over the sets of the cited heads that build admits (`label_scope.admits`,
+    which judges a head under removals past `label_removals_max` by the namespaces the gate
+    checks of the cited sets admit), the memo's build when those are all of them: it leaves
+    the `namespace.platform_access` rows of its own checks alone and holds no set only a
+    hidden head carries, so a cited head the writer may not read leaves none. The block
+    notes on the request what a read under that scope notes as let in (`_note_admitted`).
+    Raises `LabelStateUnavailable` when the scope may leave out a cited row another read of
+    the writer serves: the label sets, a grant one names, an item's check or load, the
+    removals or the gate check that holds a lapsed removal went unread or unverified
+    (`shadows_unread`, `items_unchecked`, `removals_unverified`, or a check `fail_closed`
+    heard), or a cited set the loaded copy lacks could not be read by its id. Raises
+    `LabelSetsPastBound` when a cited set whose entries the writer holds was left out past a
+    bound, which the same write meets again: the cited sets carry more item rows than one
+    read loads, or more sets that carry items than one shadow's check takes
+    (`items_past_bound`). A cited set the writer lacks refuses nothing, and removals past
+    `label_removals_max` hide their rows from every read, so they refuse nothing either. A
+    refusal can still depend on a cited head the writer may not read: the read by id of its
+    set when the loaded copy lacks it, and, for a set whose entries the writer holds that
+    carries items, the set's item load and check and the bounds they count toward, which
+    decide whether the head is hidden."""
     shadow = naming.shadow_of(namespace) if cited else ""
-    with _scopes_in({}, GateChecks()):
-        with _apart_from_request():
-            if cited:
-                # A scope's removal part is the same whatever sets it checks: a head it hides
-                # is left out before any set is read or checked.
-                with _citing_sets(shadow, frozenset(), ()):
-                    removals = await _cited_scope(org, namespace)
-                cited = [row for row in cited if _removals_admit(removals, namespace, row)]
-            ids = frozenset(i for row in cited if (i := _set_of(row)))
-            unloaded = await _unloaded_sets(org, shadow, ids)
-            with request_work.platform_access_held(), _citing_sets(shadow, ids, unloaded):
-                checked = await _cited_scope(org, namespace)
-            # The sets of the cited heads the scope admits: built again over them, the scope
-            # notes only the grants of their checks, and holds no set a hidden head alone
-            # carries; over the same sets, the build is the memo's.
-            read = frozenset(
-                i for row in cited if (i := _set_of(row)) and label_scope.admits(row, checked)
-            )
-            with _citing_sets(shadow, read, unloaded):
-                scope = await _cited_scope(org, namespace)
+    scopes: dict[_ScopeKey, LabelScope] = {}
+    gates = GateChecks()
+    with _apart_from_request(), _scopes_in(scopes, gates):
+        if cited:
+            # A lapsed removal the writer does not hold hides a head whatever sets a scope
+            # reads: such a head is left out before a cited set is read by its id or checked.
+            with _citing_sets(shadow, frozenset(), ()):
+                removals = await _cited_scope(org, namespace)
+            cited = [row for row in cited if not _carries_unheld(removals, namespace, row)]
+        ids = frozenset(i for row in cited if (i := _set_of(row)))
+        unloaded = await _unloaded_sets(org, shadow, ids)
+        with request_work.platform_access_held(), _citing_sets(shadow, ids, unloaded):
+            checked = await _cited_scope(org, namespace)
+        # The sets of the cited heads the scope admits: built again over them, the scope
+        # notes only the grants of their checks, and holds no set a hidden head alone
+        # carries; over the same sets, the build is the memo's.
+        read = frozenset(
+            i for row in cited if (i := _set_of(row)) and label_scope.admits(row, checked)
+        )
         with _citing_sets(shadow, read, unloaded):
-            _note_admitted(scope)
-            yield scope
+            scope = await _cited_scope(org, namespace)
+    # A read inside the block takes the scope from the memo the block built it in.
+    with _scopes_in(scopes, gates), _citing_sets(shadow, read, unloaded):
+        _note_admitted(scope)
+        yield scope
 
 
 def _set_of(row: Mapping[str, Any]) -> int:
@@ -2328,11 +2333,14 @@ def _set_of(row: Mapping[str, Any]) -> int:
     return set_ids.u64(int(row.get("label_set_id") or 0))
 
 
-def _removals_admit(scope: LabelScope, namespace: str, row: Mapping[str, Any]) -> bool:
-    """Whether `scope`'s removal part keeps a cited head of `namespace`'s shadow
-    (`label_scope.removals_admit`)."""
-    removed = [str(e) for e in row.get("reach_removed") or ()]
-    return label_scope.removals_admit(scope, namespace, removed)
+def _carries_unheld(scope: LabelScope, namespace: str, row: Mapping[str, Any]) -> bool:
+    """Whether a cited head of `namespace`'s shadow carries a removal entry `scope` holds
+    unheld (`LabelScope.unheld`): a lapsed removal the writer does not hold, which hides the
+    head whatever sets a scope reads. Removals past `label_removals_max` hide a head whose
+    entries name a namespace the writer does not hold (`LabelScope.allowed`), which the
+    sets a scope read decide, so `label_scope.admits` judges those under the cited sets."""
+    unheld = scope.unheld.get(namespace, ())
+    return any(str(e) in unheld for e in row.get("reach_removed") or ())
 
 
 @contextmanager
@@ -2341,25 +2349,22 @@ def _apart_from_request() -> Iterator[None]:
     it reads decide: its statements are private work, it notes nothing as served
     (`request_work.uncollected`), no check a repeat of the call must pass
     (`request_work.handler_checks_unnoted`) and no namespace its audience cut
-    (`reach.noted_apart`); and the request's memos, the login handles it reads as
-    (`reader_memo`, `reach.login_handle`) and its caller's reach of each label namespace
-    (`reads_memo`) are read from copies, so no later read of the request takes an answer
-    the block read (`request_work.memos_apart`)."""
-    readers, reads = reader_memo.get(), reads_memo.get()
-    copied = reader_memo.set(None if readers is None else dict(readers))
-    checked = reads_memo.set(None if reads is None else (reads[0], dict(reads[1])))
-    try:
-        with (
-            private_work(),
-            request_work.uncollected(),
-            request_work.handler_checks_unnoted(),
-            request_work.memos_apart(),
-            reach.noted_apart(reads_apart=True),
-        ):
-            yield
-    finally:
-        reads_memo.reset(checked)
-        reader_memo.reset(copied)
+    (`reach.noted_apart`), and it reads and fills memos of its own: the request's memos
+    (`request_work.memos_apart`), those binding its principal binds
+    (`context.request_memos_apart`) and the login handles its reach reads
+    (`reach.login_handle`), so no later read of the request takes an answer the block
+    read."""
+    from server.auth import context
+
+    with (
+        private_work(),
+        request_work.uncollected(),
+        request_work.handler_checks_unnoted(),
+        request_work.memos_apart(),
+        context.request_memos_apart(),
+        reach.noted_apart(reads_apart=True),
+    ):
+        yield
 
 
 async def _unloaded_sets(org: str, shadow: str, ids: frozenset[int]) -> tuple[ShadowSet, ...]:

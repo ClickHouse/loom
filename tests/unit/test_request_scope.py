@@ -1,16 +1,19 @@
 """The loader of the label scope (`namespace_labels.request_scope`): which lapsed entries a
-caller holds, the fail-closed summary, and the per-request memo."""
+caller holds, the fail-closed summary, the per-request memo, and the memos of a block apart
+from the request (`context.request_memos_apart`)."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 import logging
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
-from server.auth import authz, namespace_labels, reach
+from server.auth import authz, context, namespace_labels, reach
 from server.auth.context import current_auth_var, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache, label_scope
@@ -349,6 +352,51 @@ async def test_a_scope_a_spawned_task_computed_serves_the_whole_request(
     assert await namespace_labels.request_scope(ORG, ("t",)) is first
     (beside,) = await asyncio.gather(namespace_labels.request_scope(ORG, ("t",)))
     assert beside is first and calls == ["s"]
+
+
+def _bound_memos() -> list[Any]:
+    """The memos `set_current_auth` binds for a request: each context variable it sets but
+    the principal itself."""
+
+    def named(node: ast.expr) -> Any:
+        if isinstance(node, ast.Attribute):
+            return getattr(named(node.value), node.attr)
+        assert isinstance(node, ast.Name)
+        return getattr(context, node.id)
+
+    found = [
+        named(node.func.value)
+        for node in ast.walk(ast.parse(inspect.getsource(set_current_auth)))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "set"
+    ]
+    return [memo for memo in found if memo is not current_auth_var]
+
+
+def test_a_block_apart_reads_its_own_copy_of_every_memo_a_request_binds() -> None:
+    """Fails when a memo `set_current_auth` binds is the request's inside
+    `context.request_memos_apart`, so an answer read inside would serve a later read of
+    the request, or is not the request's again once the block ends."""
+    auth = AuthInfo(
+        subject="w", org=ORG, namespaces=("t",), roles=(), is_service_account=True, creator="c"
+    )
+    set_current_auth(auth)
+    context.fanout_memo.set({})
+    memos = _bound_memos()
+    assert len(memos) == 8
+
+    def held(value: Any) -> Any:
+        """The part a read fills: the memo itself, or the one bound with the principal."""
+        return value[1] if isinstance(value, tuple) else value
+
+    request = {memo: memo.get() for memo in memos}
+    assert all(value is not None for value in request.values())
+    with context.request_memos_apart():
+        for memo in memos:
+            inside = memo.get()
+            assert inside is not None and held(inside) is not held(request[memo]), memo.name
+    assert all(memo.get() is request[memo] for memo in memos)
 
 
 async def test_a_request_with_no_caller_reads_the_plain_filter(

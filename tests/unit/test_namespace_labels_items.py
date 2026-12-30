@@ -21,21 +21,22 @@ set and a set past the request's item bound admit nothing: the first four leave 
 list's refusal and a retired item neither. The bound counts the item rows a request
 loaded, once a load succeeds, a count's loads within a bound of their own, and a set that
 does not fit refuses itself alone; a memo apart has a bound of its own; a write's citation
-leaves out the cited heads its removals hide, checks the sets the other cited rows carry
-alone, apart from the request's loads, reads by id and judges as loaded ones those the
-shadow's loaded copy lacks, and refuses a scope that may leave one out; a hidden cited
-row, by an item's list or by its removals, leaves no statement, audit row, served set,
-audience cut or answer of the request that a missing one does not, and a read inside the
-block takes its scope with no statement; a shadow lets in at most `SHADOW_IDS_BOUND_MAX`
-sets that carry items, the item sets load in parts that each fit a form field, or as
-bigints from Postgres, and the statement that finds the caller's own sets sends its ids in
-such parts too, and asks once per request and writer of a set, also from scopes built at
-once."""
+leaves out the cited heads a lapsed removal hides, judges those under removals past the
+bound by the cited sets, checks the sets the other cited rows carry alone, apart from the
+request's loads, reads by id and judges as loaded ones those the shadow's loaded copy
+lacks, and refuses a scope that may leave one out; a hidden cited row, by an item's list
+or by its removals, leaves no statement, audit row, served set, audience cut or answer of
+the request that a missing one does not, a delegated token's creator grants included, and
+a read inside the block takes its scope with no statement; a shadow lets in at most
+`SHADOW_IDS_BOUND_MAX` sets that carry items, the item sets load in parts that each fit a
+form field, or as bigints from Postgres, and the statement that finds the caller's own
+sets sends its ids in such parts too, and asks once per request and writer of a set, also
+from scopes built at once."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
@@ -1075,19 +1076,21 @@ async def test_cited_sets_that_cannot_be_read_refuse_for_a_retry(
     assert type(e.value) is LabelStateUnavailable
 
 
-@pytest.mark.parametrize("hidden", ["by an item", "by its removals"])
+@pytest.mark.parametrize("hidden", ["by an item", "unheld", "past the bound"])
 async def test_a_hidden_cited_row_leaves_nothing_a_missing_one_does_not(
     world: Any, loader: None, monkeypatch: pytest.MonkeyPatch, hidden: str
 ) -> None:
     """The writer holds 22's entries and C's list leaves it out, so a row of 22 is hidden
     from it; a row of 21, whose items the writer reads, B on a platform grant, is hidden
-    by its removals. The scope of a citation of a row of 22 loads its item set, checks its
-    items and reads their collections, statements the hidden row causes, and that of a row
-    of 21 leaves it out before any of them. Fails when they count in the request's work,
-    when the platform grant leaves a `namespace.platform_access` row, or when a later read
-    of the request takes the collections the citation read and runs no statement: a
-    citation of a missing row does none of that, and the writer would learn the row
-    exists."""
+    by its removals: a lapsed removal the writer does not hold, or any entry under
+    removals past the bound. The scope of a citation of a row of 22 loads its item set,
+    checks its items and reads their collections, statements the hidden row causes, and so
+    does that of a row of 21 past the bound, whose entries' holders the sets read decide;
+    a row of 21 a lapsed removal hides is left out before any of them. Fails when they
+    count in the request's work, when the platform grant leaves a
+    `namespace.platform_access` row, or when a later read of the request takes the
+    collections the citation read and runs no statement: a citation of a missing row does
+    none of that, and the writer would learn the row exists."""
     world.check.admits = {A, B, D}
     world.check.platform = {B: "col-b"}
     world.check.collections = True
@@ -1099,7 +1102,7 @@ async def test_a_hidden_cited_row_leaves_nothing_a_missing_one_does_not(
         return dict.fromkeys(keys, "col")
 
     monkeypatch.setattr(mirrors_repo, "owners_of", owners_of)
-    row = _head(22) if hidden == "by an item" else _head(21, _hiding(monkeypatch, "past"))
+    row = _head(22) if hidden == "by an item" else _head(21, _hiding(monkeypatch, hidden))
 
     async def left(*heads: dict[str, Any]) -> tuple[Any, ...]:
         bag = request_work.RequestWork()
@@ -1111,8 +1114,8 @@ async def test_a_hidden_cited_row_leaves_nothing_a_missing_one_does_not(
             return counted, noted, bag.ch_statements - counted[0]
 
     assert await left(row) == await left() == ((0, 0, 0), ([], {}), 1)
-    by_item = hidden == "by an item"
-    assert (world.check.asked, len(owners)) == (([[B, C]], 3) if by_item else ([], 2))
+    checked = {"by an item": ([[B, C]], 3), "unheld": ([], 2), "past the bound": ([[A, B]], 3)}
+    assert (world.check.asked, len(owners)) == checked[hidden]
 
 
 @pytest.mark.parametrize("how", ["unheld", "past the bound"])
@@ -1140,6 +1143,28 @@ async def test_a_cited_head_its_removals_hide_notes_no_set_a_missing_one_does_no
 
     assert await admitted(hidden) == await admitted() == {SHADOW: {24}}
     assert await admitted(_head(25)) == {SHADOW: {24, 25}}
+
+
+async def test_a_cited_head_whose_removal_holder_its_unloaded_set_names_is_read(
+    world: Any, loader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Set 25, which the shadow's loaded copy lacks, names `r5`, which the writer reads, and
+    a cited head of 25 carries a removal entry of `r5`. While the removals are past
+    `label_removals_max`, a row is read only where the request holds the namespace of each
+    of its entries (`LabelScope.allowed`), which the gate checks of the sets a scope reads
+    decide. Fails when the head is judged by a scope that did not read 25: that scope holds
+    no `r5`, so the head would read as hidden and the write would be stored without its
+    label."""
+    _hiding(monkeypatch, "past the bound")
+    world.by_id = {25: ShadowSet(25, ("r5#0",))}
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        return name in {"r1", "r5"}
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    removed = Removal("c", "r5", 0, "default_label").entry
+    head = {**_head(25, removed), "input_namespaces": ["r5#0"]}
+    assert 25 in (await _cited(head)).shadows.get(SHADOW, ())
 
 
 async def test_a_hidden_cited_row_spares_no_later_read_of_whom_the_writer_reads_as(
@@ -1176,6 +1201,84 @@ async def test_a_hidden_cited_row_spares_no_later_read_of_whom_the_writer_reads_
 
     assert await later(_head(26)) == await later() == 1
     assert asked == ["ana@example.com"] * 3
+
+
+@pytest.mark.parametrize("memo", ["creator grants", "caller reads", "login handles"])
+async def test_a_hidden_cited_row_spares_no_later_read_the_request_keeps(
+    world: Any, loader: None, monkeypatch: pytest.MonkeyPatch, memo: str
+) -> None:
+    """A request of a delegated token, which `carol` made. A cited head of 26, which the
+    loaded copy lacks and which names `r3`, is hidden from the writer, and so is one of 22,
+    one of whose items C's list refuses it. Its scope's build asks the gate of `r3`, which
+    reads the creator's grant there (`_check_delegated`, `authz.creator_grant`) and whether
+    the caller reads `r3` by its own check (the label step, `_caller_reads`), and checks
+    22's items, whose plan reads whom the reader reads connected accounts as
+    (`reach.login_handle`). The request keeps each answer for its later reads. Fails when
+    it keeps one the build read, so a later read of it runs no statement where it runs one
+    after citing no head."""
+    auth = AuthInfo(
+        subject="sa:w",
+        org=ORG,
+        namespaces=("*",),
+        roles=(),
+        is_service_account=True,
+        creator="carol",
+    )
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
+    world.by_id = {26: ShadowSet(26, ("r3#0",))}
+    world.check.admits = {A, B, D}
+
+    def statement() -> None:
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 10, "elapsed_ns": 1})
+
+    async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
+        statement()
+        return None
+
+    async def claims_reach(auth: Any, org: str, namespace: str) -> bool:
+        statement()
+        return False
+
+    async def canonical_subject(org: str, address: str) -> str:
+        statement()
+        return "w"
+
+    reads: dict[str, Callable[[], Awaitable[Any]]] = {
+        "creator grants": lambda: authz.creator_grant(ORG, "r3", "carol"),
+        "caller reads": lambda: namespace_labels._caller_reads(auth, ORG, "r3"),
+        "login handles": lambda: reach.login_handle(ORG, "sa:w"),
+    }
+    read = reads[memo]
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        if name == "r3":
+            await read()
+            return False
+        return name == "r1"
+
+    async def check(org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
+        await read()
+        checked: ItemsChecked | None = await world.check(org, items)
+        return checked
+
+    monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
+    monkeypatch.setattr(aliases, "canonical_subject", canonical_subject)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(label_scope, "_item_check", check)
+    hidden = _head(22) if memo == "login handles" else _head(26)
+
+    async def later(*heads: dict[str, Any]) -> int:
+        context.set_current_auth(auth)
+        bag = request_work.RequestWork()
+        with request_work.bind(bag), reach.bound(reach.Reach(org=ORG), metered=False):
+            scope = await _cited(*heads)
+            assert not {22, 26} & set(scope.shadows.get(SHADOW, ()))
+            cited = bag.ch_statements
+            await read()
+            return bag.ch_statements - cited
+
+    assert await later(hidden) == await later() == 1
 
 
 async def test_a_hidden_cited_row_leaves_no_audience_cut_a_missing_one_does_not(
