@@ -672,7 +672,9 @@ export interface AuditListRow {
 export interface AuditListOutput {
   rows: AuditListRow[];
   next_cursor?: string | null;
+  document_hmacs?: string[] | null;
   document_sha256s?: string[] | null;
+  document_sha256_of?: Record<string, string> | null;
 }
 
 export interface AuditMirrorPurgesInput {
@@ -688,6 +690,8 @@ export interface AuditMirrorPurgesInput {
   limit?: number;
   cursor?: string | null;
   fields?: string[] | null;
+  /** Only the purges of one document: the address a mirror stores (`<address>#<source id>`), its forms taken with that source's id; a link of a source kind, each… */
+  document?: string | null;
 }
 
 export interface ItemFilter {

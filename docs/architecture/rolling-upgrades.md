@@ -28070,6 +28070,67 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_run_reads_record.py` check N's side; the mixed-version gate does
       not check this rule.
 
+1098. **An audit row names a removed, excluded or retired document by a keyed hash of its
+      address** (no migration; a stored form: audit subject fields, output fields of
+      `audit.list` and `audit.mirror_purges` and the `args` of a `loom.agent_events` row;
+      wire change: `audit.mirror_purges`, new on N by rule 1091, takes `document`). N's
+      `knowledge.document.removed`, `.deferred`, `.purged` and `.rewritten` rows and its
+      `erasure.hold_wait.finished` row hold `address_hmac`, and its
+      `knowledge.source.exclude` row, the `knowledge.delete` row of a listed source
+      retirement outside a mirror and that of a released hold hold `address_hmacs` (and
+      `released_hmacs` on an exclusion, for the entries let back in that the list held): the
+      HMAC of `[org, namespace, sha256]`, where the sha256 is the address's `address_sha256`
+      hex, under a key derived from the root secret and the label `document-audit`
+      (`removal_audit.address_hmac`, [audit rows and pass
+      ids](source-governance.md#audit-rows-and-pass-ids)); an operator who holds the root
+      secret computes it offline over the sha256 hex with that key. A sync's retirement of
+      one document (`source_sync.retire`) names the address in `source_uri` on both builds.
+      N-1 writes the same rows with the address's sha256 in `address_sha256`,
+      `address_sha256s` and `released_sha256s`, the last for every address an exclusion was
+      sent to let back in. N's document check (`audit.list` with `document`) hashes the
+      address it is given both ways on the server, the keyed hash in the namespace, and
+      matches both forms; `audit.mirror_purges` with `document` does the same in each of the
+      namespace's mirrors, each address the value may name taken with the source id a stored
+      address ends in, or else with the id of every source of the namespace of the link's
+      kind (of every source for a value of no source kind's link form), as a mirror stores a
+      native source's copy at `<address>#<source id>` (no link finds a worker source's copy,
+      stored at an address the server builds), and answers only the hashes its page's rows
+      matched on. N's day check (`document_source` with `document_day`) takes the hashes the
+      day's `.removed` and `.deferred` rows hold, in either form, and computes the keyed
+      hash of each sha256 among them with no other read, 100 transcripts at most, so it
+      reads the purge and the released hold's delete N writes of a document whose row N-1
+      wrote. Both checks answer `document_hmacs` beside `document_sha256s`, and
+      `document_sha256_of`, the sha256 of the address each keyed hash names. N's dashboard
+      and `loom audit document` group and word a row by either form and pair a row of one
+      form with a row of the other through `document_sha256_of`, so a day's rows of one
+      transcript make one group and a purge row takes its source from the removal row of its
+      own address, never from that of another address the checked value names. A day's check
+      does not read a row N-1 wrote during the rollout about a document whose `.removed` or
+      `.deferred` row N wrote. N-1 matches only the sha256 fields, so a check that lands on
+      N-1 does not find N's rows. N-1's dashboard and `loom audit document` read only the
+      sha256 fields and ignore `document_hmacs` and `document_sha256_of`: on N's rows a
+      day's check draws no group, a purge row takes no source, and an exclusion row that let
+      the document back in reads as its exclusion. Both builds share the root secret. A
+      rotation of it gives every address another keyed value: an address check matches no
+      keyed row written before it, and a day's check, which reads the values the day's rows
+      hold, misses the rows written after it about a document removed or deferred before it.
+      An absorb from another installation copies the team's rows as stored, keyed under the
+      team's root secret: the team runs the document checks it needs on its own deployment
+      before the absorb, and N's absorb plan says so. N also marks the `add` and `remove` of
+      `knowledge.source.exclude` and the `document` of `audit.list` and of
+      `audit.mirror_purges` `LEDGER_HIDDEN`, as rule 712 marks its fields, so the `args` of
+      N's ledger row of such a call and their digest keep none of them, and those of an
+      `audit.list` call no argument the op does not declare; N-1 keeps them, and a row N-1
+      wrote keeps its digest. A rollback leaves N's rows stored, found by N's check once N
+      serves again. `tests/unit/test_document_audit_hash.py`,
+      `tests/unit/test_audit_document_filter.py`, `tests/unit/test_audit_mirror_purges.py`,
+      `tests/unit/test_source_exclusions.py`,
+      `tests/unit/test_document_verdict_fixtures.py`,
+      `tests/unit/test_sdk_audit_command.py`, `frontend/src/views/admin/auditGroups.test.ts`
+      and `frontend/src/views/admin/CheckDocument.test.tsx` check both forms, and
+      `tests/unit/test_ledger_keyed_args.py` the marks; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

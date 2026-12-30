@@ -1,0 +1,1 @@
+ClickHouse Loom: el plano de contexto para agentes de programación. Memoria, índice de código y documentación enlazados en un solo servidor ClickHouse autoalojado, compartido por Claude Code, Codex y Cursor. Si cambia el código del que habla un recuerdo, ese recuerdo queda marcado.
