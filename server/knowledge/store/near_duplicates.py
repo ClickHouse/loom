@@ -23,6 +23,7 @@ from server.core.repo_base import _default_client
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.near_duplicates import VectorPage
 from server.knowledge.domain.vector_copy import TABLE as COPY_TABLE
+from server.knowledge.store import document_parses
 from server.knowledge.store.lexical import IN_SHADOWS, KEY
 
 # not a setting: the documents one count reads; past it a report is partial
@@ -115,15 +116,21 @@ def _section_chunks(where: str) -> str:
           AND {_SECTIONS_AT}"""
 
 
-def _checked_out(names: str) -> str:
-    """The documents a person or an agent kept out of the content checks, by its own switch
-    or by `loom-check: false` frontmatter, among the namespaces `names` (`key_sql`) names."""
+def _checked_out(names: str, keys: str) -> str:
+    """The (namespace, source_uri) of the documents a person or an agent kept out of the
+    content checks: by its own switch, among the documents the label condition `names`
+    (`namespaces_sql`) keeps, or by `loom-check: false` frontmatter, in a record current for
+    one of them (`document_parses.current_of_live`) among the records of the namespaces
+    `keys` (`key_sql` under the alias `p`) names. Matched by namespace and address, as a
+    target and its shadow can each hold a document at one address, so neither a document
+    the reader does not read nor a version hidden from it keeps another one out."""
     return f"""
-    SELECT source_uri FROM loom.documents FINAL
+    SELECT namespace, source_uri FROM loom.documents FINAL
     WHERE org = {{org:String}} AND {names} AND check_off = 1
     UNION ALL
-    SELECT source_uri FROM loom.document_parses FINAL
-    WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL AND fm_check = 0"""
+    SELECT p.namespace, p.source_uri FROM loom.document_parses AS p FINAL
+    WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL AND p.fm_check = 0
+      AND {document_parses.current_of_live("", names)}"""
 
 
 class SectionCount(TypedDict):
@@ -154,7 +161,8 @@ async def section_counts(
         FROM loom.chunks
         WHERE org = {{org:String}} AND {names} AND embedding_model = {{model:String}}
           AND {_LIVE} AND embedding_dim > 0
-          AND source_uri NOT IN ({_checked_out(label_scope.key_sql(scope, params))})
+          AND (namespace, source_uri)
+              NOT IN ({_checked_out(names, label_scope.key_sql(scope, params, alias="p"))})
         GROUP BY source_uri
         ORDER BY source_uri
         LIMIT {{n:UInt32}}
