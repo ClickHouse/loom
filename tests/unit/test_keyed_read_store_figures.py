@@ -6,18 +6,21 @@ shadow. Those figures reach the caller in the `ch` and `pg` parts of `Server-Tim
 the request's ledger row. So a request whose label scope can leave such a row out holds
 its store figures back (`request_work.withhold_store_parts`), decided by the scope and
 never by what the read found. A read of a key's or an id's heads whatever its caller reads
-(a write's head read, the pair read under both names, a Postgres record write's head)
-holds them back in an org that may hold a labelled row, and an id's org-wide holder lookup
-runs uncounted in the request.
+(a write's head read, its own-writer read, the pair read under both names, a Postgres
+record write's head) holds them back in an org that may hold a labelled row, and an id's
+org-wide holder lookup and the reach checks of the holders it finds run uncounted in the
+request.
 
 A defect these fail on: a read at keys or ids under a scope that reads a label set of the
 shadow, that leaves rows of the namespace out by their removals, or that names a shadow,
-or a write's own-writer read, whose request keeps its store figures, under either memory
-authority; a write's head read that keeps them in an org that may hold a labelled row, or
-holds them back in one that holds none; a read under the plain filter that holds them
-back; a choice that follows whether the read found a row; and a `memory.get_by_id`,
+whose request keeps its store figures, under either memory authority; a write's head read
+or own-writer read that keeps them in an org that may hold a labelled row, or holds them
+back in one that holds none; a read under the plain filter that holds them back; a choice
+that follows whether the read found a row; a `memory.get_by_id`, `memory.update_by_id`,
 `memory.dedup_resolve` or Postgres `memory.record.write` whose figures tell a row its
-caller is not served from no row.
+caller is not served from no row; a check of a namespace an in-process caller named that
+counts in nothing; and a failure inside the uncounted lookup, of a gate check or of the
+publication requests read, that leaves the request unmarked as answered unverified.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.auth import authz, fail_closed, namespace_labels
+from server.auth import authz, context, fail_closed, namespace_labels
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache, label_scope, pg, request_work
 from server.core.diagnostics import private_work
@@ -146,7 +149,7 @@ def org_labels(monkeypatch: pytest.MonkeyPatch) -> Callable[[bool], list[str]]:
             asked.append(org)
             return possible
 
-        monkeypatch.setattr(label_scope, "_labels_possible", check, raising=False)
+        monkeypatch.setattr(label_scope, "_labels_possible", check)
         return asked
 
     return install
@@ -199,7 +202,7 @@ async def test_a_read_under_a_shadows_own_name_holds_its_figures_back() -> None:
 
 @pytest.mark.usefixtures("clickhouse_authority")
 @pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
-async def test_a_writers_own_rows_read_by_id_hold_its_figures_back(
+async def test_a_writers_own_rows_read_by_id_hold_its_figures_back_where_labels_may_be(
     possible: bool,
     scope_of: Callable[[LabelScope], None],
     org_labels: Callable[[bool], list[str]],
@@ -314,7 +317,7 @@ async def test_the_platform_installs_the_orgs_label_check_with_its_loader(
     a loader installed without a check counts every org as one that may hold labelled
     rows."""
     monkeypatch.setattr(label_scope, "_loader", None)
-    monkeypatch.setattr(label_scope, "_labels_possible", None, raising=False)
+    monkeypatch.setattr(label_scope, "_labels_possible", None)
     monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
     assert not await label_scope.may_hold_labelled_rows(ORG)
     namespace_labels.install(lambda _auth: "")
@@ -604,6 +607,30 @@ async def test_the_reach_check_of_a_holder_the_caller_cannot_reach_runs_uncounte
 
 
 @pytest.mark.usefixtures("by_id")
+async def test_a_namespace_an_in_process_caller_names_is_checked_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace an in-process caller of an op by id names comes from no lookup of the
+    id's holders, so its check counts in the request, as the check of a call that names
+    its namespace does; the check of a holder found by the id counts in nothing."""
+
+    async def reach(org: str, namespace: str, *_: Any) -> bool:
+        request_work.note_ch_summary(_summary(1))
+        return namespace == NS
+
+    monkeypatch.setattr(authz, "row_reach", reach)
+    counted = {}
+    for case, check in {
+        "named": lambda: id_namespace.namespace_named(ORG, NS),
+        "found holding the id": lambda: id_namespace.one_reached_holder(ORG, [NS]),
+    }.items():
+        with _request() as work:
+            assert await check() == NS
+        counted[case] = work.ch_statements
+    assert counted == {"named": 1, "found holding the id": 0}
+
+
+@pytest.mark.usefixtures("by_id")
 async def test_an_unverified_check_of_the_org_wide_scope_marks_the_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -642,6 +669,60 @@ class _RowCH(_HeadsCH):
             request_work.note_ch_summary(_summary(1))
             return projection_row(org=ORG, namespace=NS, agent="a", memory_id=MID, version=3)
         return await super().query_one(sql, params, **kw)
+
+
+_GET_BY_ID = memory_repo.get_by_id
+
+
+@pytest.mark.usefixtures("by_id")
+@pytest.mark.parametrize("reached", [True, False], ids=["reached", "not reached"])
+async def test_a_failed_request_read_in_the_holder_lookup_marks_the_request(
+    reached: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MID's head is a per-item row in NS's shadow, so the holder lookup reads it again
+    under NS's scope, uncounted, and that scope reads the open publication requests naming
+    the caller, as a scope of a shadow holding a set that carries items reads them. The
+    read fails. The request is still marked answered unverified by the counted reads after
+    the lookup, which read the requests again: the point read's scope where the caller
+    reaches NS, and the requested-holder check where it does not."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    reads: list[str] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        if targets is None:
+            return LabelScope(targets=None)
+        await namespace_labels.requested_rows(org)
+        return LabelScope(targets=targets, shadows={SHADOW: (7,)}, org=ORG)
+
+    async def unread(org: str, subject: Any) -> list[Any]:
+        reads.append(org)
+        raise ConnectionError("publication requests unreachable")
+
+    async def reach(org: str, namespace: str, *_: Any) -> bool:
+        return reached and namespace == NS
+
+    ch = _RowCH([(SHADOW, 7)])
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(namespace_labels, "open_requests_for", unread)
+    monkeypatch.setattr(memory_repo, "get_by_id", _GET_BY_ID)
+    monkeypatch.setattr(authz, "row_reach", reach)
+    monkeypatch.setattr("server.memory.store.reads._default_client", lambda: ch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    auth = AuthInfo(
+        subject="user:ada",
+        org=ORG,
+        namespaces=(NS,),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+    context.set_current_auth(auth)
+    try:
+        with _request() as work:
+            out = await handlers.handle_memory_get_by_id(MemoryGetByIdInput(org=ORG, memory_id=MID))
+    finally:
+        context.set_current_auth(None)
+    assert work.answered_unverified
+    assert out.found is reached and reads
 
 
 @pytest.mark.usefixtures("clickhouse_authority")

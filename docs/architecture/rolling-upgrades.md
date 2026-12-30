@@ -29004,8 +29004,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
       `out_pg_wait_ms`. N runs the lookup of the namespaces that hold an id
       (`reads.live_heads` with no namespace, `past_time.namespaces_of_id`) and each
-      holder's reach check (`id_namespace._verdicts`) uncounted in the request, so an op
-      addressed by id (`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and
+      holder's reach check (`id_namespace._holders_verdicts`) uncounted in the request, so
+      an op addressed by id (`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and
       `memory.apply_everywhere` among them) reports fewer statements, rows and bytes than
       N-1 does, and `cost.summary` charges those statements to no call. N-1 counts all of
       them, so while both builds serve, the figures N-1 reports for such a request still

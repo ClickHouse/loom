@@ -4729,9 +4729,9 @@ request's work, sends no request id: its `log_comment` is empty, or the first wo
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, a derived shadow's
 document heads read by address, and the lookup of the namespaces that hold an id an op is
 addressed by, with each holder's reach check: `reads.live_heads` with no namespace,
-`id_namespace._verdicts`, and `past_time.namespaces_of_id` for a read at a past time;
-`ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse assigns one), and
-it records no span.
+`id_namespace._holders_verdicts`, and `past_time.namespaces_of_id` for a read at a past
+time; `ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse assigns
+one), and it records no span.
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
 `ops.incidents` evaluates it, and `cost.summary` counts them on no call.
