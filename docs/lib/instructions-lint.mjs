@@ -606,9 +606,9 @@ export async function checkRepository(input, options = {}) {
   }
   const branch = parsed.branch || defaultBranch;
   // /tree/main/docs is a branch plus a directory. A named ref is tried whole
-  // first, so release/1.2 stays one branch when that ref exists. A shorter
-  // prefix is used only when the rest is a path in that tree. Otherwise a
-  // missing release/1.2 would be read as the branch release.
+  // first. The first ref that exists wins: if the rest of the URL is not in
+  // that tree, a shorter branch is not used. GitHub would keep release/1.2
+  // and ignore a shorter release.
   const segments = branch.split("/");
   let tree = null;
   let resolved = branch;
@@ -620,7 +620,9 @@ export async function checkRepository(input, options = {}) {
       if (attempt.body?.truncated) return { ok: false, kind: "truncated", message: TRUNCATED };
       const leftover = segments.slice(length).join("/");
       const entries = Array.isArray(attempt.body?.tree) ? attempt.body.tree : [];
-      if (leftover && !pathInTree(entries, leftover)) continue;
+      if (leftover && !pathInTree(entries, leftover)) {
+        return { ok: false, kind: "missing", message: "That branch was not found on this repository." };
+      }
       tree = attempt;
       resolved = candidate;
       break;

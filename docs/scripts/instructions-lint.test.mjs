@@ -150,6 +150,39 @@ test("a missing slash branch is not replaced by a shorter branch", async () => {
   assert.equal(result.kind, "missing");
 });
 
+test("the longest real branch is kept when the extra path is missing", async () => {
+  const trees = [];
+  const result = await checkRepository("https://github.com/acme/widgets/tree/release/1.2/docs", {
+    fetch: async (url) => {
+      const href = String(url);
+      if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
+      if (href.includes("/git/trees/")) {
+        trees.push(href);
+        if (href.includes("/git/trees/release%2F1.2%2Fdocs")) return jsonResponse(404, { message: "Not Found" });
+        if (href.includes("/git/trees/release%2F1.2?")) {
+          return jsonResponse(200, {
+            truncated: false,
+            tree: [{ path: "CLAUDE.md", type: "blob", mode: "100644" }],
+          });
+        }
+        if (href.includes("/git/trees/release?")) {
+          return jsonResponse(200, {
+            truncated: false,
+            tree: [{ path: "1.2/docs/guide.md", type: "blob", mode: "100644" }],
+          });
+        }
+      }
+      throw new Error(`unexpected fetch ${href}`);
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.kind, "missing");
+  assert.deepEqual(trees, [
+    "https://api.github.com/repos/acme/widgets/git/trees/release%2F1.2%2Fdocs?recursive=1",
+    "https://api.github.com/repos/acme/widgets/git/trees/release%2F1.2?recursive=1",
+  ]);
+});
+
 function jsonResponse(status, body, headers = {}) {
   const lowered = Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]));
   return {
