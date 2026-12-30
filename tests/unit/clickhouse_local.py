@@ -232,12 +232,26 @@ def rows_read(
     """The rows `sql` returns in the database kept under `path`, after the `setup`
     statements and under `settings`, and the rows ClickHouse read to answer it, those it
     read again for lazily read columns included."""
+    rows, read, _ = figures_read(sql, params, path=path, settings=settings, setup=setup)
+    return rows, read
+
+
+def figures_read(
+    sql: str,
+    params: dict[str, Any] | None = None,
+    *,
+    path: Path,
+    settings: dict[str, Any] | None = None,
+    setup: Sequence[str] = (),
+) -> tuple[list[dict[str, Any]], int, int]:
+    """`rows_read`, with the bytes ClickHouse read to answer `sql` after the rows."""
     lines = _output(
         list(setup), sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings
     )
     progress = [line["progress"] for line in lines if "progress" in line]
-    read = int(progress[-1]["read_rows"]) if progress else 0
-    return [line["row"] for line in lines if "row" in line], read
+    last = progress[-1] if progress else {}
+    read, nbytes = int(last.get("read_rows", 0)), int(last.get("read_bytes", 0))
+    return [line["row"] for line in lines if "row" in line], read, nbytes
 
 
 # The bytes of each chunk `KeptCH.raw_stream` hands over: a prime, so a row of any
