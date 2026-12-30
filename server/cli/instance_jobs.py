@@ -31,6 +31,7 @@ from typing import Any
 from server.cli.instance_bundle import (
     Bundle,
     BundleError,
+    ImportBusy,
     TransferRefused,
     pack,
     unpack,
@@ -686,6 +687,38 @@ async def _erased(erased: list[str], bundle_id: str) -> dict[str, Any]:
     return {"status": "failed", "error": error, "map_yaml": "", "result": ""}
 
 
+async def _interrupted(
+    row: dict[str, Any], named: list[str], p: Any, refused: TransferRefused | None
+) -> dict[str, Any] | None:
+    """Drop the map when an erasure reached a running import."""
+    from server.cli.instance_import import receiving_orgs
+    from server.erasure.app import import_guard
+
+    # The destination waits for all writes, including the last audit rows.
+    # An erasure of a different org named by the map has no such guarantee.
+    if erased := await store.erased_since(named, row["created_at"]):
+        if import_guard.shared() and (orgs := receiving_orgs(p)):
+            # Labels are capped and two session deletes can have the same label.
+            other = sorted(set(named) - set(orgs))
+            if not other or not await store.erased_since(other, row["created_at"]):
+                return await _erased(erased, row["bundle_id"])
+        log.warning(
+            "instance import %s ran while erasures in its orgs were requested (%s): "
+            "request them again to erase what it wrote after their census",
+            row["id"],
+            ", ".join(erased),
+        )
+        if refused is not None:
+            failure = await _erased(erased, row["bundle_id"])
+            failure["error"] = (
+                f"An erasure interrupted the import ({', '.join(erased)}). "
+                "Check rows already written and request erasure again for any "
+                "the first request missed"
+            )
+            return failure
+    return None
+
+
 async def _import(row: dict[str, Any], tmp: Path, rules: Any, named: list[str]) -> dict[str, Any]:
     """`rules` and `named`: the row's map and the orgs it names, which `_run` read to
     check them."""
@@ -744,28 +777,14 @@ async def _import(row: dict[str, Any], tmp: Path, rules: Any, named: list[str]) 
         refused = None
         try:
             result["receipt"] = await apply(ch, bundle, p, planned.targets)
+        except ImportBusy:
+            raise _OrgWaits from None
         except BundleError as e:
             raise TransferRefused(f"{e}: the import stopped part way; import it again") from None
         except TransferRefused as e:
-            # Even a refused import may have written rows after the erasure's census.
             refused = e
-        # One asked for while it ran ends the transfer, but what it wrote after the
-        # erasure's census stays, as any write after an erasure does: say so.
-        if erased := await store.erased_since(named, row["created_at"]):
-            log.warning(
-                "instance import %s ran while erasures in its orgs were requested (%s): "
-                "request them again to erase what it wrote after their census",
-                row["id"],
-                ", ".join(erased),
-            )
-            if refused is not None:
-                failure = await _erased(erased, row["bundle_id"])
-                failure["error"] = (
-                    f"An erasure interrupted the import ({', '.join(erased)}). "
-                    "Check rows already written and request erasure again for any "
-                    "the first request missed"
-                )
-                return failure
+        if interrupted := await _interrupted(row, named, p, refused):
+            return interrupted
         if refused is not None:
             raise refused
     return {"status": "done", "result": json.dumps(result, default=str)}
