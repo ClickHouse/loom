@@ -262,7 +262,7 @@ async def texts(
 
 async def purge_keys(
     org: str,
-    namespaces: Collection[str],
+    namespaces: tuple[str, ...],
     keys: Collection[KeyInNamespace],
     *,
     ch: _CHClient | None = None,

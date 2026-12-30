@@ -290,11 +290,11 @@ async def _restore_live(
     answer and re-read were both lost left its search row deleted, which comes back now
     as the undelete would have brought it (the mirror is idempotent). Under Postgres the
     commit of an embedded row's undelete owes its search document, so the delivery worker
-    brings it back instead. Either way the key's older versions under the other name are
-    superseded, as the restore whose answer was lost would have done: a retry cannot tell
-    that restore's row from any other live head."""
+    brings it back instead. It supersedes nothing under the other name: it cannot tell a
+    restore's row whose answer was lost from a live head no restore wrote, such as one a
+    `namespace.rollback` reinstated beside a version under the other name, and a call that
+    stores no row deletes none."""
     memory_id, version = str(row.memory_id), int(row.version)
-    await _supersede_other_name(input, row, version, str(row.status or "active"))
     if not pg.enabled() and await _undelete_left_unmirrored(input, row.namespace, ch=ch):
         existing = await _read_restorable(input)
         # A high or redacted row has no search row to bring back.
@@ -420,15 +420,16 @@ async def _supersede_other_name(
     no key lock, so one under the other name may land after the restore's row: a version
     above `version` is newer than the restore and stays. A kept version stays, as does a
     version only a person may change when the call is not a person's
-    (`protection_gate.left_to`), which a delete leaves too; a kept restored row supersedes
-    none, as it sits beside the shared one, and a restored proposal retires no accepted
-    fact, as a proposal's write retires none. A failure is logged and leaves the restored
-    row: reads resolve the two names by the served version. Idempotent: a retry finds
-    nothing left to supersede."""
+    (`protection_gate.left_to`), which a delete leaves too. A kept restored row supersedes
+    none, as it sits beside the shared one; nor does a row restored `superseded` (a retired
+    row a by-id tombstone removed), which serves nothing, so the key keeps its current
+    version; and a restored proposal retires no accepted fact, as a proposal's write
+    retires none. A failure is logged and leaves the restored row: reads resolve the two
+    names by the served version. Idempotent: a retry finds nothing left to supersede."""
     import server.memory.store as memory_repo
     from server.memory.app import labels
 
-    if label_rules.holds_kept(restored):
+    if label_rules.holds_kept(restored) or status == "superseded":
         return
     try:
         heads = await memory_repo.live_heads_of_key(

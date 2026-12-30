@@ -1273,12 +1273,11 @@ async def redact_version(
     reconcile` running a recorded redaction again, a person erasure) no lock refuses it:
     the redaction was allowed when it was made. With `announce` False (a version the
     caller is not served) no webhook hears of it, as `memory.delete` announces no version
-    it does not serve. With `stated_only` (a person erasure's
-    scrub of a version of a decision it keeps, and its replay) only a typed record that
-    states a redacted version's text is purged: the erasure judged each record of the
-    decision by its own texts, emptied those it scrubbed and keeps the others as written,
-    one stamped in the redacted version's span included. The live head is refused either
-    way."""
+    it does not serve. With `stated_only` (a person erasure's scrub of a version of a
+    decision it keeps, and its replay) only a typed record that states a redacted
+    version's text is purged: the erasure judged each record of the decision by its own
+    texts, emptied those it scrubbed and keeps the others as written, one stamped in the
+    redacted version's span included. The live head is refused either way."""
     import server.memory.store as memory_repo
 
     identity = _key_identity(org, target)
@@ -1405,7 +1404,9 @@ async def _scrub_version(
     shared_keys = await _scrub_shared_copies(org, target, head_now)
     from server.memory.app.definition_review import redact_candidates
 
-    await redact_candidates(org, target, head_now, copies)
+    # Drafts and plans are read under the target, so a text the key still serves under
+    # either name is no removed text: the live head that holds it spares them.
+    await redact_candidates(org, target, _drafts_head(target, head_now, other_head), copies)
     await _scrub_profile_derivatives(org, target, profiles, through=through)
     # Drop the link and kind suggestions bound to the redacted version, which quote or
     # paraphrase its text, unless the live head still serves that text (a pin, a touch or
@@ -1424,7 +1425,7 @@ async def _scrub_version(
     ]
     # A request is filed under the name of the head it was refused on, or the target a
     # caller names, so the key's requests are purged under both of its names.
-    await change_requests.purge_keys(org, naming.key_names(target.namespace), asked_about)
+    await change_requests.purge_keys(org, tuple(naming.key_names(target.namespace)), asked_about)
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
     # (30 days) or a cached code.ask answer, and every row that lists the key is deleted
     # here. A cached answer lists a hit under the key of the memory it quotes where the hit
@@ -1673,6 +1674,21 @@ async def _scrub_shared_copies(
 
 def _live_sha(head: MemoryRow | None) -> str:
     return head.content_sha256 if head is not None else ""
+
+
+def _drafts_head(
+    target: HistoryTarget, head_now: MemoryRow | None, other_head: MemoryRow | None
+) -> MemoryRow | None:
+    """The live head `redact_candidates` judges the drafts of `target`'s text by: the one
+    under the other name when that still serves the redacted text, else `head_now`, the
+    head under the version's own name."""
+    if (
+        other_head is not None
+        and other_head.redacted_at is None
+        and other_head.content_sha256 == target.content_sha256
+    ):
+        return other_head
+    return head_now
 
 
 async def _kept_set_chunks(

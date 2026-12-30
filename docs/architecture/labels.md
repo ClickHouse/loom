@@ -3661,12 +3661,15 @@ tombstoned one included.
   read, is tombstoned as a keyed write supersedes it (**Supersede**). A plain `memory.set`
   takes no key lock, so a version it stores under the other name after the restore's row
   outranks that row and stays. A kept version stays, a kept restored row supersedes none,
-  a restored proposal retires no accepted fact, and a version only a person may change
-  stays when the call is not a person's, as a delete leaves it; a failure to tombstone is
-  logged and leaves the restored row. A restore that finds the key live supersedes the
-  same way below the live head's version, and so does the retry of an Undo whose restore
-  landed: a retry after an answer that was lost cannot tell that restore's row from any
-  other live head. A restored duplicate or conflicted row keeps that status only while an
+  nor does a row restored `superseded` (a retired row a by-id tombstone removed), which
+  serves nothing; a restored proposal retires no accepted fact, and a version only a
+  person may change stays when the call is not a person's, as a delete leaves it; a
+  failure to tombstone is logged and leaves the restored row. The retry of an Undo whose
+  restore landed supersedes the same way below that row's version, since the Undo's
+  record names the row. A restore that finds the key live stores no row and supersedes
+  nothing: it cannot tell a restore's row whose answer was lost from a live head no
+  restore wrote, such as one `namespace.rollback` reinstated beside a version under the
+  other name. A restored duplicate or conflicted row keeps that status only while an
   original or a peer the request reads, under the target or its shadow, still stands
   behind it; one the caller is not served decides nothing.
 - **Redact.** `memory.redact` of a version stored in the shadow checks its caller at

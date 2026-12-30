@@ -331,3 +331,48 @@ async def test_a_target_version_a_removal_hides_is_scrubbed_with_no_announcement
     assert _changed(versions_before[0], after[0]) == _SCRUBBED
     assert (after[0]["value"], after[0]["redaction_reason"]) == ('"[REDACTED]"', "pii|")
     assert await _rows(ch, "loom.memory_embeddings") == search_before
+
+
+@pytest.mark.usefixtures("bag")
+async def test_the_drafts_of_a_text_the_target_still_serves_are_spared(
+    redacting: tuple[KeptCH, list[dict[str, Any]], list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shadow's version 100 is redacted; its text is the target's live head at 300,
+    which a write that was not served version 100 stored, superseding the shadow at 200.
+    Drafts are read under the target, so they are judged by the head that still serves
+    the text. Fails when they are judged by the shadow's head alone (none), which blanks
+    the drafts of a text the key still serves."""
+    from server.memory.app import definition_review
+
+    ch, _, _ = redacting
+    judged: list[Any] = []
+
+    async def drafts(org: str, target: Any, head: Any, copies: Any = ()) -> None:
+        judged.append(head)
+
+    monkeypatch.setattr(definition_review, "redact_candidates", drafts)
+    for row in (
+        _row(LABELLED_ID, SHADOW, 100, SECRET),
+        _row(
+            LABELLED_ID,
+            SHADOW,
+            200,
+            SECRET,
+            tombstoned_at=_SUPERSEDED_AT,
+            source_trace="superseded:label",
+        ),
+        _row(PLAIN_ID, TARGET, 300, SECRET),
+    ):
+        await ch.insert("loom.memory", [row])
+
+    out = await curation.handle_memory_redact(
+        MemoryRedactInput(org=ORG, memory_id=LABELLED_ID, version=100, reason="pii")
+    )
+
+    assert out.redacted is True
+    [head] = judged
+    assert (head.namespace, head.version, head.content_sha256) == (
+        TARGET,
+        300,
+        sha256_value({"note": SECRET}),
+    )

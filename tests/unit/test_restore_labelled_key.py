@@ -466,14 +466,29 @@ def _labelled(version: int, label: int = OTHER_SET, **over: Any) -> dict[str, An
 
 
 async def _restore_over(
-    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, other: dict[str, Any]
+    ch: KeptCH,
+    monkeypatch: pytest.MonkeyPatch,
+    other: dict[str, Any],
+    *,
+    deleted_status: str = "active",
 ) -> tuple[MemoryRestoreOutput, dict[str, Any], list[dict[str, Any]]]:
-    """Restore the key's plain version deleted in the target, with `other` stored under
-    the shadow, once the restored row is checked against the deleted one in full: the
-    answer, the shadow's row before the restore, and the shadow's rows after it."""
+    """Restore the key's plain version deleted in the target at `deleted_status`, with
+    `other` stored under the shadow, once the restored row is checked against the deleted
+    one in full: the answer, the shadow's row before the restore, and the shadow's rows
+    after it."""
     monkeypatch.setattr("server.memory.app.handlers.get_client", lambda: ch)
     await ch.insert(
-        "loom.memory", [_row(MEMORY_ID, KEY, TARGET, version=100, tombstoned_at=_DELETED)]
+        "loom.memory",
+        [
+            _row(
+                MEMORY_ID,
+                KEY,
+                TARGET,
+                version=100,
+                status=deleted_status,
+                tombstoned_at=_DELETED,
+            )
+        ],
     )
     await ch.insert("loom.memory", [other])
     (deleted,) = await _stored(ch, "loom.memory", TARGET)
@@ -612,13 +627,13 @@ async def test_a_failed_read_of_the_keys_heads_leaves_the_restored_row(
 
 
 @pytest.mark.usefixtures("no_blacklisted_values")
-async def test_a_retried_restore_that_landed_supersedes_the_other_name(
+async def test_a_restore_of_a_live_key_leaves_both_names_versions(
     restoring: tuple[KeptCH, list[tuple[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The restore of the target's version landed at 200 and its answer was lost (a 503
-    that said the outcome is unknown) before it read the shadow, where a labelled write
-    stored version 180 while the key was deleted. Fails when the retry, which finds the
-    key live, leaves version 180 live beside the restored one."""
+    """A `namespace.rollback` reinstated a plain version of the key in the target and a
+    newer labelled one in the shadow, which the caller reads. Fails when its
+    `memory.restore`, which stores no row and answers `restored=false`, tombstones the
+    plain version: every reader without the label then loses the key."""
     ch, announced = restoring
     monkeypatch.setattr("server.memory.app.handlers.get_client", lambda: ch)
 
@@ -626,23 +641,95 @@ async def test_a_retried_restore_that_landed_supersedes_the_other_name(
         return False
 
     monkeypatch.setattr(restore, "_an_undos_restore", no_undo)
-    for version, deleted in ((100, None), (150, _DELETED), (200, None)):
-        await ch.insert(
-            "loom.memory", [_row(MEMORY_ID, KEY, TARGET, version=version, tombstoned_at=deleted)]
-        )
-    await ch.insert("loom.memory_embeddings", [_search_row(TARGET, 200)])
-    await ch.insert("loom.memory", [_labelled(180)])
-    target_before = await _stored(ch, "loom.memory", TARGET)
+    await ch.insert("loom.memory", [_row(MEMORY_ID, KEY, TARGET, version=100)])
+    await ch.insert("loom.memory", [_labelled(200, READ_SET)])
+    plain = await _stored(ch, "loom.memory", TARGET)
+    labelled = await _stored(ch, "loom.memory", SHADOW)
+
+    out = await restore.handle_memory_restore(_restore_input())
+
+    assert out == MemoryRestoreOutput(restored=False, memory_id=LABELLED_ID, version=200)
+    assert await _stored(ch, "loom.memory", TARGET) == plain
+    assert await _stored(ch, "loom.memory", SHADOW) == labelled
+    assert announced == []
+
+
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_a_retired_version_restored_retired_leaves_the_other_names_version_live(
+    restoring: tuple[KeptCH, list[tuple[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retired version of the target was swept by id (`tombstoned`); a reader of the
+    label then stored version 200 in the shadow. A caller whose labels hide it restores the
+    key, which comes back `superseded`, serving nothing. Fails when that restore tombstones
+    version 200: the key is then left with no current version."""
+    ch, _ = restoring
+    monkeypatch.setattr("server.memory.app.handlers.get_client", lambda: ch)
+    retired = _DELETED - timedelta(hours=1)
+    await ch.insert(
+        "loom.memory",
+        [
+            _row(
+                MEMORY_ID,
+                KEY,
+                TARGET,
+                version=100,
+                status="superseded",
+                superseded_by=ORIGINAL_ID,
+                invalid_at=retired,
+            )
+        ],
+    )
+    await ch.insert(
+        "loom.memory",
+        [
+            _row(
+                MEMORY_ID,
+                KEY,
+                TARGET,
+                version=150,
+                status="tombstoned",
+                superseded_by=ORIGINAL_ID,
+                invalid_at=retired,
+                tombstoned_at=_DELETED,
+            )
+        ],
+    )
+    (swept,) = await _stored(ch, "loom.memory", TARGET)
+    await ch.insert("loom.memory", [_labelled(200)])
     (live,) = await _stored(ch, "loom.memory", SHADOW)
 
     out = await restore.handle_memory_restore(_restore_input())
 
-    assert out == MemoryRestoreOutput(restored=False, memory_id=MEMORY_ID, version=200)
-    assert await _stored(ch, "loom.memory", TARGET) == target_before
-    (superseded,) = await _stored(ch, "loom.memory", SHADOW)
-    assert _changed(live, superseded) == _SUPERSEDED
-    assert superseded["source_trace"] == "superseded:label"
-    assert announced == []
+    assert (out.restored, out.from_status, out.memory_id) == (True, "tombstoned", MEMORY_ID)
+    (head,) = await _stored(ch, "loom.memory", TARGET)
+    assert _changed(swept, head) == _RESTORED | {"status"}
+    assert (head["status"], head["tombstoned_at"]) == ("superseded", None)
+    assert await _stored(ch, "loom.memory", SHADOW) == [live]
+
+
+@pytest.mark.parametrize(
+    ("status", "superseded"), [("proposed", False), ("active", True)], ids=["proposal", "fact"]
+)
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_a_restored_proposal_leaves_an_accepted_fact_under_the_other_name(
+    restoring: tuple[KeptCH, list[tuple[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    status: str,
+    superseded: bool,
+) -> None:
+    """The deleted version of the target is a proposal, or an accepted fact; the shadow
+    holds an accepted fact of the key. Fails when the restored proposal tombstones that
+    fact, which a proposal's write never retires, or when a restored fact leaves it live
+    beside the restored one."""
+    ch, _ = restoring
+    _, before, (after,) = await _restore_over(
+        ch, monkeypatch, _labelled(200), deleted_status=status
+    )
+    if superseded:
+        assert _changed(before, after) == _SUPERSEDED
+        assert after["source_trace"] == "superseded:label"
+    else:
+        assert after == before
 
 
 @pytest.mark.usefixtures("no_blacklisted_values")

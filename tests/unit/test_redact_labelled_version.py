@@ -371,3 +371,17 @@ async def test_a_hidden_versions_scrub_adds_no_note_to_the_answer(
     assert out.redacted is admitted
     assert announced == [admitted]
     assert degradations.current() == (["memory.webhook: not_announced (down)"] if admitted else [])
+
+
+def test_drafts_are_judged_by_the_other_names_head_while_it_serves_the_text() -> None:
+    """The head under the other name stands in for the version's own name's only when it
+    serves the redacted text and is not itself redacted."""
+    target = HistoryTarget.from_row(_version())
+    own = _locked(SHADOW, READ_SET, content_sha256="h2")
+    same = _locked(TARGET, 0, content_sha256="h1")
+    assert curation._drafts_head(target, own, same) is same
+    assert curation._drafts_head(target, None, same) is same
+    other_text = _locked(TARGET, 0, content_sha256="h3")
+    assert curation._drafts_head(target, own, other_text) is own
+    scrubbed = _locked(TARGET, 0, content_sha256="h1", redacted_at=datetime(2030, 1, 1))
+    assert curation._drafts_head(target, None, scrubbed) is None
