@@ -2981,13 +2981,14 @@ committed (a write can answer at its commit, before ClickHouse has its row). The
 own call does not wait for its own tombstone, which the check sets aside; a retry and the
 background worker do, since they look for it. Other keys' rows are neither waited for nor
 published by the wait, which publishes only the key's own rows whose delivery lease ran
-out. A wait that runs out answers 503 and leaves the check owed. The worker's checks of
-one pass share one wait budget: once it is spent, a check whose key is still unpublished
-fails at once rather than hold the key's lock through a wait of its own. A write below the
-head never becomes the head there, so a row is copied back only when the head is this
-delete's tombstone, and only over that very head: a write since refuses the copy. The
-delete's own call runs its check again and answers 503 only after a second refusal; a
-retry or the worker leaves it owed.
+out. A wait that runs out leaves the check owed: the delete's own call answers 503, and a
+retry answers `found=false` (below). The worker's checks of one pass share one wait
+budget: once it is spent, a check whose key is still unpublished fails at once rather than
+hold the key's lock through a wait of its own. A write below the head never becomes the
+head there, so a row is copied back only when the head is this delete's tombstone, and
+only over that very head: a write since refuses the copy. The delete's own call runs its
+check again and answers 503 only after a second refusal; a retry or the worker leaves it
+owed.
 
 Only when the key did not move on does the delete stand and retire the removed version's
 vectors and chunks: every chunk row its value's passages can hold (`passage_identities`:
@@ -2999,16 +3000,19 @@ own identity and every other row of the key that search serves (live, not expire
 its validity, of a served status, and not `sensitivity: high`) and the delete may read: the
 whole namespace for a token that reads it, or the user or session a bounded token reads. The
 delete puts back the shared chunks any of those rows cuts, then reads them again to retire
-those chunks once more if a delete or a write landed in between. A `memory.delete` whose
-insert lands after that read can still answer `tombstoned` alongside it, as two racing
-`memory.delete` calls can. When the `delete_version_check` worker runs the check, these
-reads count only the rows of the user the delete named: the bound of the token that deleted
-is not kept, and no token is held to one session, as a request names the session it reads. A
-check whose run was not marked done thus retires again a passage the request put back for
-another user's row. Between the tombstone and a write back, the key reads as deleted, and a
-`memory.delete` in that window answers `found=false`. A delete of a decision row, by either
-op, also tombstones the key's decision record unless the record's writer still has a live
-decision row under the key.
+those chunks once more if a delete or a write landed in between. These reads take no label
+scope: a value the caller is not served keeps its chunks, which search serves by the label
+columns each chunk keeps, and every such restore holds the answer's store figures back, so
+its statements tell nothing of that value ([labels](labels.md#one-current-version-per-key)).
+A `memory.delete` whose insert lands after that read can still answer `tombstoned` alongside
+it, as two racing `memory.delete` calls can. When the `delete_version_check` worker runs the
+check, these reads count only the rows of the user the delete named: the bound of the token
+that deleted is not kept, and no token is held to one session, as a request names the
+session it reads. A check whose run was not marked done thus retires again a passage the
+request put back for another user's row. Between the tombstone and a write back, the key
+reads as deleted, and a `memory.delete` in that window answers `found=false`. A delete of a
+decision row, by either op, also tombstones the key's decision record unless the record's
+writer still has a live decision row under the key.
 
 The delete refuses the text it removes: its tombstone's insert records a content refusal
 for the row's user in the namespace ([memory consent](memory-consent.md)). A call with
@@ -3094,20 +3098,25 @@ retry's tombstone of the same version when one committed, or writes one first wh
 came after the removed version, at a new version so the namespace's watermark moves, and
 then runs as after any tombstone: the delete finishes. When the key moved on, it writes
 nothing and answers `version_changed` (a live row) or `found=false` (another remover's
-tombstone, or in a request a head the caller's label scope leaves out). An insert that
-timed out can still commit late: every tombstone aimed at the same version (a late or
-retried insert, or a copy written back) is this same delete, so the check judges the
-newest version other than those, writes a live one back above all of them, and copies
-another remover's tombstone on top unless the newest of them already carries that row in
-the same sense. A retry of the same delete runs the owed check and answers as the delete
-would have (when the tombstone's insert is what failed, the retry finds the row live and
-deletes it again); otherwise the `delete_version_check` worker runs it under the key lock
-(`memory/workers/delete_version_check.py`), by default within about six minutes (a
-60-second grace, then a pass at most 300 seconds later). Until the check runs,
-`memory.get` and the list ops read the key as deleted (as live, when the tombstone's
-insert failed), search can still return the removed value from its vectors and chunks, and
-a write the tombstone hid is not served; it comes back when the check runs. A write that
-lands under such a tombstone, aimed at an older version, writes itself again above it.
+tombstone, or in a request a head the caller's label scope leaves out). An insert that timed
+out can still commit late: every tombstone aimed at the same version (a late or retried
+insert, or a copy written back) is this same delete, so the check judges the newest version
+other than those, writes a live one back above all of them, and copies another remover's
+tombstone on top unless the newest of them already carries that row in the same sense. A
+retry of the same delete runs the owed check and answers as the delete would have (when the
+tombstone's insert is what failed, the retry finds the row live and deletes it again). It
+looks the check up under the namespace and under its derived shadow, since a check is filed
+under the name the removed version is stored in, and runs it only for a caller served that
+version: any other caller is answered `found=false`, as for no check. During a backend
+failure or a publication lag before that is known, a retry answers `found=false` too, for
+every caller, and the worker finishes the check. Otherwise the `delete_version_check` worker
+runs it under the key lock (`memory/workers/delete_version_check.py`), by default within
+about six minutes (a 60-second grace, then a pass at most 300 seconds later). Until the
+check runs, `memory.get` and the list ops read the key as deleted (as live, when the
+tombstone's insert failed), search can still return the removed value from its vectors and
+chunks, and a write the tombstone hid is not served; it comes back when the check runs. A
+write that lands under such a tombstone, aimed at an older version, writes itself again
+above it.
 
 Expiry is the writer's choice. `ttl_seconds`, `valid_to`, a type's or namespace's
 `retention_days`, or `LOOM_MEMORY_SENSITIVE_RETENTION_DAYS` set `expires_at` and
