@@ -424,14 +424,13 @@ class Evidence:
         self, lead: _File, best: _Partner, distinct: tuple[Set[bytes], Set[bytes]]
     ) -> bool:
         if best.edge:
-            if best.gain > 0:
-                return True
-            if self.supports_both(lead, distinct):
-                # A weaker passage can still contain the action at the call site.
+            state = best.edge.kind == "state"
+            if (not state or best.gain <= 0) and self.supports_both(lead, distinct):
+                # Repeated log lines can outscore the code that performs the action.
                 doc = next((d for d in self.docs if d.path == best.file.whole.path), None)
                 asked = (distinct[0] | distinct[1]) - self.observation
                 return doc is None or any(_in_code(doc, word) for word in asked)
-            if best.edge.kind == "state":
+            if state:
                 return True
         # A typed call can name one action without explaining the other.
         for words, first, second in (
@@ -441,10 +440,9 @@ class Evidence:
             if best.edge and best.edge.kind == "typed" and best.edge.terms & words:
                 continue
             a, b = words & first.code_terms, words & second.code_terms
-            if a and b:
-                continue
-            match = a or b
-            if not match or (not best.edge and match <= self.observation):
+            if not a and not b:
+                return False
+            if not best.edge and a.isdisjoint(b) and (a | b) <= self.observation:
                 return False
         return True
 

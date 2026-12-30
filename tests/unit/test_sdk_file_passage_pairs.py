@@ -227,7 +227,10 @@ def test_a_close_competitor_can_prevent_an_unsupported_single() -> None:
 
 
 @pytest.mark.parametrize("caller", [_A, _B])
-def test_a_link_repeating_only_the_report_and_subject_cannot_add_a_file(caller: str) -> None:
+@pytest.mark.parametrize("wins", [False, True])
+def test_a_link_repeating_only_the_report_and_subject_cannot_add_a_file(
+    caller: str, wins: bool
+) -> None:
     retry = sha256(b"retry").digest()
     terms = _TERMS[0] | {retry}, _TERMS[1]
     whole = _rank(10, 6, 1)
@@ -235,12 +238,20 @@ def test_a_link_repeating_only_the_report_and_subject_cannot_add_a_file(caller: 
     left, right = _action_rank(_SAVE, (10, 9, 1)), _action_rank(_SEND, (10, 9, 1))
     left[1] = replace(left[1], code_terms=frozenset({_SHARED, retry}))
     right[1] = replace(right[1], local=1, code_terms=frozenset({_SHARED}))
-    links = _links(_call(caller, _B if caller == _A else _A, _SHARED))
+    if wins:
+        right[1] = replace(right[1], score=11, windows={0: 11})
+        right.sort(key=lambda m: -m.score)
+    call = _call(caller, _B if caller == _A else _A, _SHARED)
+    links = _links(call)
     layout = Layout((2, 2, 3), b"\x01\x01\x02", frozenset())
     other = Document(_B, layout, {_SHARED: (0,), retry: (1,), _SEND: (2,)}, b"", bytes(3))
     evidence = Evidence((other,), terms[0] | terms[1], {retry})
     assert not select(whole, left, right, whole, terms, links, evidence=evidence)
     assert not select(whole, right, left, whole, terms[::-1], links, evidence=evidence)
+    state = _links(replace(call, kind="state"))
+    assert select(whole, left, right, whole, terms, state, evidence=evidence) == (
+        (_A, _B) if wins else ()
+    )
 
     # A weaker passage can mention the action in code instead of a string.
     sender = replace(other, layout=replace(layout, code=b"\x01" * 3))
@@ -287,8 +298,9 @@ def test_a_report_word_alone_cannot_explain_an_action_in_an_unlinked_pair(revers
     left = _action_rank(_SAVE, (10, 7, 0))
     right = _action_rank(_SEND, (2, 10, 0))
     receipt = sha256(b"receipt").digest()
-    terms = _TERMS[0], _TERMS[1] | {receipt}
-    evidence = Evidence((), terms[0] | terms[1], {receipt})
+    buyer = sha256(b"buyer").digest()
+    terms = _TERMS[0], _TERMS[1] | {receipt, buyer}
+    evidence = Evidence((), terms[0] | terms[1], {receipt, buyer})
     left[1] = replace(left[1], local=1, code_terms=frozenset({_SHARED}))
     right[1] = replace(right[1], local=1, code_terms=frozenset({_SHARED}))
 
@@ -305,6 +317,33 @@ def test_a_report_word_alone_cannot_explain_an_action_in_an_unlinked_pair(revers
     left[1] = replace(left[1], code_terms=frozenset({_SAVE}))
     right[1] = replace(right[1], code_terms=frozenset({receipt}))
     assert choose(receipt) == (_A, _B)
+    assert not choose(buyer)
+    assert choose(_SEND) == (_A, _B)
+
+
+def test_unlinked_files_must_share_the_same_report_word_for_an_action() -> None:
+    files = {
+        "lib/store.py": (
+            "def process(pending_order_batch, buyer):\n"
+            "    if pending_order_batch:\n"
+            "        save(pending_order_batch)\n"
+            "        return stalled(buyer)\n"
+        ),
+        "lib/content.py": (
+            "def present(receipt, pending_order_batch):\n"
+            "    if receipt:\n"
+            "        save(pending_order_batch)\n"
+            "        return render(receipt)\n"
+        ),
+        **{f"lib/other{n}.py": f"def routine{n}(): return {n}\n" for n in range(4)},
+    }
+    ask = (
+        "Our pending order batch has a stalled buyer receipt. "
+        "Where does it save the pending order batch? How does it send the buyer receipt?"
+    )
+    _check(files, ask, (), links=())
+    files["lib/store.py"] = files["lib/store.py"].replace("buyer", "receipt")
+    _check(files, ask, ("lib/store.py", "lib/content.py"), links=())
 
 
 @pytest.mark.parametrize("caller", [_A, _B])
@@ -576,6 +615,7 @@ def _batch_files(worker: str, step: str, result: str) -> dict[str, str]:
     [
         ("", ("lib/work.py",)),
         (_LOG_BATCH, ()),
+        (_LOG_BATCH * 2, ()),
         ("        send(pending_order_batch)\n", ("lib/work.py", "lib/front.py")),
     ],
 )
@@ -592,10 +632,13 @@ def test_logging_an_action_cannot_add_a_forwarder_to_the_shortlist(
 
 @pytest.mark.parametrize("worker", ["process", "process_batch", "save_batch"])
 @pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("logs", [1, 2])
 def test_a_call_naming_the_subject_or_the_other_action_cannot_explain_a_log(
-    worker: str, reverse: bool
+    worker: str, reverse: bool, logs: int
 ) -> None:
-    files = _batch_files(worker, _LOG_BATCH, _LOG_BATCH + "        return pending_order_batch\n")
+    files = _batch_files(
+        worker, _LOG_BATCH * logs, _LOG_BATCH + "        return pending_order_batch\n"
+    )
     save = "Where does it save the pending order batch?"
     send = "How does it send the pending order batch?"
     questions = (send, save) if reverse else (save, send)
