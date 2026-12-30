@@ -496,12 +496,12 @@ def _checks_of_the_rows_namespace(op: Operation) -> list[ast.Call]:
     """Each call in the functions that find the namespace of the row `op` acts on that
     notes that namespace: of a lookup (`_FINDS_THE_NAMESPACE`), of a function the lookups
     answer through (`_NOTES_FOR_THE_LOOKUPS`), of `note_row_namespace` itself, or of a
-    check that passes `files_row` as anything but the constant `False`: one handed on
-    from a caller, or computed, may be true. The functions, each read once, are every
-    function `_ASKS_THE_RULES` lists for the op, its handler among them, and the finders
-    `_FINDS_IT_FOR` lists for any of those, or for a finder already among them. A
-    function of `_ONLY_REFUSES_THERE` or of `_READS_THE_ROW_THERE` is left out: a case of
-    its own checks each."""
+    check that passes `files_row` as anything but the constant `False` (a check written
+    `False` files no note): one handed on from a caller, or computed, may be true. The
+    functions, each read once, are every function `_ASKS_THE_RULES` lists for the op, its
+    handler among them, and the finders `_FINDS_IT_FOR` lists for any of those, or for a
+    finder already among them. A function of `_ONLY_REFUSES_THERE` or of
+    `_READS_THE_ROW_THERE` is left out: a case of its own checks each."""
     handler = inspect.unwrap(op.handler)
     where = (inspect.getmodule(handler).__name__.replace(".", "/") + ".py", handler.__name__)  # type: ignore[union-attr]
     read = {function for function, name in _ASKS_THE_RULES.items() if name == op.name}
@@ -600,7 +600,7 @@ def test_every_op_by_id_that_stores_an_answer_notes_the_rows_namespace() -> None
 # handler, and the finder of the collection a per-item decision is reviewed through.
 _PLANTED_IN = {"handle_decision_review": decision_review, "collection_of_id": decision_mirror}
 # The calls planted: the function called, and what the call passes after its arguments. A
-# check counts for the `files_row` it passes: written out, handed on, or computed.
+# check counts for the `files_row` it passes: `True`, one handed on, or one computed.
 _PLANTED_NOTES = [
     *((called, "") for called in (*_FINDS_THE_NAMESPACE, *_NOTES_FOR_THE_LOOKUPS)),
     ("note_row_namespace", ""),
@@ -624,9 +624,9 @@ def test_a_note_that_names_another_role_or_none_is_listed(
     """Fails when `_notes_at_another_role` leaves out a call that notes the row's
     namespace in the handler of `decision.review`, whose own role is viewer, or in a
     finder of it, and names writer or no role: of a lookup, of a function the lookups
-    answer through, of `note_row_namespace` itself, or of a check that passes `files_row`,
-    written out or not. The case above would pass that function. The stand-in takes the
-    place of the function `_PLANTED_IN` names."""
+    answer through, of `note_row_namespace` itself, or of a check that passes `files_row`
+    as `True`, hands one on or computes one. The case above would pass that function. The
+    stand-in takes the place of the function `_PLANTED_IN` names."""
     call = f"{called}({arguments}{passes})"
     planted = tmp_path / "planted.py"
     planted.write_text(f"async def {function}(org, memory_id):\n    return await {call}\n")
@@ -634,6 +634,30 @@ def test_a_note_that_names_another_role_or_none_is_listed(
     review = OPERATIONS_BY_NAME["decision.review"]
     assert review.required_role is Role.VIEWER
     assert call in _notes_at_another_role(review)
+
+
+@pytest.mark.parametrize("arguments", ["org, memory_id, Role.WRITER", "org, memory_id"])
+def test_a_check_written_files_row_false_is_not_listed(
+    arguments: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `_notes_at_another_role` lists a check in the handler of
+    `decision.review` that writes `files_row=False` out, at writer or with no role: such a
+    check files no note of the row's namespace (`authz.row_in_scope`), so no stored answer
+    records that namespace as the row's and the case has no role to hold the check to. The
+    same check written `files_row=True` beside it is listed: the stand-in is read."""
+    unfiled, filed = (f"row_in_scope({arguments}, files_row={flag})" for flag in (False, True))
+    planted = tmp_path / "planted.py"
+    planted.write_text(
+        "async def handle_decision_review(org, memory_id):\n"
+        f"    await {unfiled}\n    return await {filed}\n"
+    )
+    stand_in = runpy.run_path(str(planted))["handle_decision_review"]
+    monkeypatch.setattr(decision_review, "handle_decision_review", stand_in)
+    review = OPERATIONS_BY_NAME["decision.review"]
+    assert review.required_role is Role.VIEWER
+    listed = _notes_at_another_role(review)
+    assert filed in listed
+    assert unfiled not in listed
 
 
 def _awaits(statement: ast.stmt, name: str) -> bool:
