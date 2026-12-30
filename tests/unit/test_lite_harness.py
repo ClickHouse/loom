@@ -213,7 +213,10 @@ def test_lite_markers_skip_only_under_the_harness(
     )
     pytester.syspathinsert(ROOT)
     monkeypatch.delenv("LOOM_IT_LITE", raising=False)
-    pytester.runpytest("-p", "no:randomly", "--strict-markers").assert_outcomes(passed=2)
+    result = pytester.runpytest("-p", "no:randomly", "--strict-markers")
+    # A conftest that fails at import ends the run with no summary line for the outcomes.
+    assert result.ret != pytest.ExitCode.USAGE_ERROR, result.stderr.str()
+    result.assert_outcomes(passed=2)
     monkeypatch.setenv("LOOM_IT_LITE", "1")
     result = pytester.runpytest("-p", "no:randomly", "-rs")
     result.assert_outcomes(passed=1, skipped=1)

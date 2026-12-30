@@ -493,6 +493,12 @@ surfaces (the `loom` prompt, `resources/read` and the `loom_activate` tool) refu
 with `audience_unsupported`: the primer is the caller's own. A bot registered with
 `require_audience` gets each of these surfaces without its profile.
 
+The stored answer of a keyed call is kept for the audience it was answered for. A call
+sent again with its idempotency key replays it while the audience is sent the same and,
+for a person, resolves to the same person and narrows the read as it did; a call that
+differs in one of them answers 409 `IDEMPOTENT_CONFLICT` and writes nothing
+([idempotency](../reference/http-api.md#idempotency)).
+
 | Refusal                         | When                                                                                                                                                       |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 400 `audience_conflict`         | The field and the header name different audiences                                                                                                          |
@@ -647,13 +653,21 @@ hidden value:
   such as a title or a tag masks only whole spellings. Spellings that overlap in a text
   read as one `masked`, as does the part masked on a cut side with a spelling it overlaps,
   and the text is counted under the class of each that does not lie inside another. A
-  person value also matches its handle, an address its key. Each spelling is looked for as
-  stored, with every run of whitespace read as one space, as a heading spells it, and in
-  the form a [citation check](../features/knowledge.md#checking-a-quote) compares text in,
-  as the passage around a quote spells it; a form shorter than three characters is not
-  looked for, and a text that holds a form longer than 1,024 characters reads `masked`
-  whole. When the item's values are more than one read takes, its texts read `masked`
-  whole;
+  spelling that values of two classes share is counted under one of the two; in one item,
+  under the class of the value stored in that spelling rather than of a value it is a form
+  of. A person value also matches its handle, an address its key. Each spelling is looked
+  for as stored, with every run of whitespace read as one space, in that form without the
+  inline markup, the closing `#` run and the heading id a heading is cleaned of, in it
+  also without the opening `#` run or `<hN>` tags of a spelling that is a heading line, in
+  each cleaned form without any `*` or backtick, as a heading spells it, and in the form a
+  [citation check](../features/knowledge.md#checking-a-quote) compares text in, as the
+  passage around a quote spells it; a form shorter than three characters is not looked
+  for, and a text that holds a form longer than 1,024 characters reads `masked` whole. A
+  whole word is read in the text served, a heading's as it is cleaned; the passage around
+  a quote of an item that holds such a spelling is also read in the stored words it was
+  cut from, and reads `masked` whole where it does not read as those words do once masked
+  and compared, where they cannot be placed, and where they run past 16,384 characters.
+  When the item's values are more than one read takes, its texts read `masked` whole;
 - a model nested in the answer that names another item (a link's node, a replacing or
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
@@ -816,7 +830,9 @@ note. The binding's `health` figures are counts and are served.
 A mirrored copy is masked by its namespace's declarations, a derived shadow by its
 target's. Each process keeps an org's declarations as it keeps a grant map, until a
 profile apply that changes them moves the org's `field_classes` watermark, and a mirror's
-owner once read; the classes a grant lists come with the grant map. A read whose
+owner once read; the classes a grant lists come with the grant map. The pattern a mask
+compiles from an item's spellings stays in the process's bounded cache of compiled
+patterns until newer patterns displace it; no op reads that cache. A read whose
 declarations, mirror owners, grants or item values cannot be read answers 503
 `field_classes_unavailable` (retry 5 s) and serves nothing. The answer of a write that is
 stored (a metadata update, a dataset approval, a draft decision, each corrections op but
@@ -857,12 +873,13 @@ key holds the subject, the pinned end user and each party the call runs through
 
 Limits, each served as it stands:
 
-- a value the text words otherwise than the stored value, its form with single spaces and
-  its compared form (the two forms are not looked for in a live row or an entity record),
-  a value shorter than three characters, holding a line break or of the type datetime,
-  duration or boolean (its cell is masked, its spellings in text are not), a person's
-  handle or an address's key shorter than three characters (the whole value is masked in
-  text, the handle or key alone is not), and a live leg's item hit, which names no field;
+- a value the text words otherwise than the stored value, its form with single spaces, its
+  forms as a heading is cleaned and its compared form (none of these forms is looked for
+  in a live row or an entity record), a value shorter than three characters, holding a
+  line break or of the type datetime, duration or boolean (its cell is masked, its
+  spellings in text are not), a person's handle or an address's key shorter than three
+  characters (the whole value is masked in text, the handle or key alone is not), and a
+  live leg's item hit, which names no field;
 - an address, a link, an entity key or a report id (`knowledge.corrections.list`) that
   spells a value;
 - the item a query names a value of: a class hides the value, not that the item

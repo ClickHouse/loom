@@ -813,7 +813,7 @@ async def test_a_record_that_cites_a_memory_or_names_no_agent_keeps_the_requests
     await _fetch(ch, _search(user_id="alice", session_id="s1", agent="a"), *hits)
     sql, params = ch.calls[0]
     asked = (
-        " AND user_id = {rs_user_id:String} AND session_id = {rs_session_id:String}"
+        " AND user_id = {user_id:String} AND session_id = {session_id:String}"
         " AND agent = {agent:String}"
     )
     # A record that cites none names its row by its own key; a citation names no key.
@@ -825,7 +825,7 @@ async def test_a_record_that_cites_a_memory_or_names_no_agent_keeps_the_requests
     assert "memory_id IN {cited:Array(UUID)}" + asked in held
     assert agentless + "Array(Tuple(String, String, String))}" + asked in held
     assert (params["cited"], params["agentless"]) == ([cited], [("alice", "s1", "k")])
-    assert (params["rs_user_id"], params["rs_session_id"], params["agent"]) == ("alice", "s1", "a")
+    assert (params["user_id"], params["session_id"], params["agent"]) == ("alice", "s1", "a")
     assert "rows" not in params
     # A cited memory is its own id, also where another memory was written over it.
     assert links.count("GROUP BY namespace, memory_id, memory_key\n") == 1

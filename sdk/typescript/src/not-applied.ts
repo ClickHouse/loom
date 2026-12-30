@@ -118,7 +118,7 @@ export function notAppliedError(
 /**
  * Throw when the answer shows a field of the op's `appliedFields` the request sent was not
  * applied (`missingFields`); `requestHeaders` are the headers it went out with. `stored` is
- * true for an op that is not read-only.
+ * false for a read or an acknowledged decision preview.
  */
 export function checkApplied(
   op: string,
@@ -131,5 +131,13 @@ export function checkApplied(
   if (!checked) return;
   const missing = missingFields(checked, body, result.data, audienceSent(requestHeaders));
   if (missing.length === 0) return;
-  throw notAppliedError(op, missing.map(bare), !spec.readOnly, { status: result.status, requestId: result.requestId });
+  const preview =
+    op === "decision.review" &&
+    fieldsOf(body).dry_run === true &&
+    fieldsOf(result.data).dry_run === true &&
+    !missing.includes("dry_run");
+  throw notAppliedError(op, missing.map(bare), !spec.readOnly && !preview, {
+    status: result.status,
+    requestId: result.requestId,
+  });
 }

@@ -452,7 +452,6 @@ async def write_memory_chunks(
                 payload={
                     "session_id": session_id,
                     "chunk_count": len(rows),
-                    "source_resource_id": source_resource_id,
                     "chunks": [list(span) for span in spans],
                     "evidence_refs": [list(ref) for ref in evidence_line_refs],
                 },

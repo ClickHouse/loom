@@ -766,6 +766,8 @@ async def test_a_day_candidate_on_a_key_several_rows_hold_has_null_readers(
     assert await space.pinnable() == [("editor", 3, None, None)]
     # The one row of the key that was served on three days, and not the other.
     section = (await space.status("pin"))["pin"]
+    (item,) = section["items"]
+    assert (item["agent"], item["user_id"], item["session_id"]) == ("bot", "ann", "-")
     assert [i["memory_id"] for i in section["items"]] == [served["memory_id"]]
 
 
@@ -940,6 +942,7 @@ async def test_a_report_on_a_shared_memory_is_flagged_until_it_is_resolved(
     listed = await flagged()
     (item,) = listed["items"]
     assert (item["memory_id"], item["memory_key"]) == (fact["memory_id"], key)
+    assert (item["agent"], item["user_id"], item["session_id"]) == ("bot", "-", "-")
     assert (item["code"], item["title"]) == ("problem_reported", "Reported incorrect or outdated")
     assert (item["count"], item["ref"]) == (1, report_id)
     assert item["apply"]["op"] == "memory.update_by_id"
@@ -951,7 +954,7 @@ async def test_a_report_on_a_shared_memory_is_flagged_until_it_is_resolved(
 
     # The same report in a second namespace of the org, and in a second org.
     elsewhere = {"namespace": f"{space.ns}-other"}
-    there = space.token("admin", namespace=elsewhere["namespace"])
+    there = space.token("admin", namespace=elsewhere["namespace"], is_service_account=False)
     await space.call(
         "memory.set", {**space.row(key), **elsewhere, "value": "14 days."}, token=there
     )
