@@ -7893,9 +7893,9 @@ read the channel's members: `ok`, `unread` (the read failed) or `members_over_li
 (more than `knowledge_source_acl_max_entries`), the last two leaving its copies admitting
 nobody; an admin shown the channel by name does not get it. The counts are the
 catalogue's, as its last refresh counted them; a count that cannot be read admits nobody.
-The follow item's patterns and the follow block's channel names go to the admins alone. A
-public source shows every channel to every reader, with `documents` counted over every
-copy.
+The follow item's patterns and the follow block's channel names go to the admins alone,
+and the audit row of an add or an update names that item only by its type. A public source
+shows every channel to every reader, with `documents` counted over every copy.
 
 ### Boards
 

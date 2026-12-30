@@ -37,7 +37,7 @@ import asyncio
 import functools
 import logging
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from typing import Any
 
 from server.core import ch_params, label_scope
@@ -789,13 +789,37 @@ def meaning(check: str) -> str:
     }.get(check, "")
 
 
+def _severity(check: str) -> str:
+    """The severity a check reports at; '' for a rule that is not a check."""
+    if check in _CHECKS:
+        return _CHECKS[check][0]
+    if check in _CODE_UNLINKED:
+        return "info"
+    return {
+        "code_links_stale": _CODE_LINKS_STALE[0],
+        "code_rename_edits": _CODE_RENAME_EDITS[0],
+        "event_stale": _EVENT_STALE[0],
+        "ontology_warnings": _ONTOLOGY_WARNINGS[0],
+        "types_over_offer": _TYPES_OVER_OFFER[0],
+    }.get(check, "")
+
+
+def _judged(skipped: Iterable[str], strict: bool) -> bool:
+    """Whether every rule the verdict rests on ran: the checks whose findings can fail it
+    (errors; warnings too under `strict`) and the wait for the projection."""
+    counted = ("error", "warning") if strict else ("error",)
+    return not any(
+        name == pg_validation.PROJECTION or _severity(name) in counted for name in skipped
+    )
+
+
 _KEYS_TOO_LONG = "keys is too long for one read; send fewer or shorter keys"
 
 
 def _require_one_parameter(keys: list[str]) -> None:
     """Refuse `keys` that one bound parameter cannot carry. Every check but `event_stale`
-    binds the list whole, and a check whose parameter is refused lands in `skipped` while
-    the report still reads `healthy`."""
+    binds the list whole, and a check whose parameter is refused lands in `skipped`: a
+    report whose checks all refused the list judges nothing."""
     # The rendering is never shorter than the characters it renders, so a list whose
     # characters alone pass the bound is refused unrendered: a list as long as a request
     # may be takes seconds to render.
@@ -924,7 +948,11 @@ async def _validate(
     errors = sum(f.count for f in findings if f.severity == "error")
     warnings = sum(f.count for f in findings if f.severity == "warning")
     infos = sum(f.count for f in findings if f.severity == "info")
-    healthy = errors == 0 and (not input.strict or warnings == 0)
+    healthy = (
+        errors == 0
+        and (not input.strict or warnings == 0)
+        and _judged(rules.coverage.rules_skipped, input.strict)
+    )
 
     return NamespaceValidateOutput(
         org=input.org,

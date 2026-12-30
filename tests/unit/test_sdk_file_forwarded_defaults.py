@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import runpy
 from pathlib import Path
 from types import SimpleNamespace
@@ -996,6 +997,8 @@ def test_an_unproven_guard_cannot_select_the_delegate(expression: str) -> None:
         ("strict = True\n    strict = False", "not strict", ()),
         ("strict = False\n    strict = True", "not strict", _PAIR),
         ("strict = order.enabled", "not strict", _PAIR),
+        ("strict = True\n    if order.reversed: strict = not order.active", "strict", _PAIR),
+        ("if order.active: strict = order.active\n    else: strict = True", "strict", ()),
         ("strict = not True", "not strict", ()),
         ("if True: strict = False", "not strict", ()),
         ("strict = []", "not strict", ()),
@@ -1521,9 +1524,10 @@ def test_an_exit_can_read_the_checked_field_through_a_local(
 
 
 @pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
 @pytest.mark.parametrize("field,expected", [("ready", ()), ("active", _PAIR)])
 def test_a_wrapper_can_supply_the_field_that_selects_an_exit(
-    local: bool, field: str, expected: tuple[str, ...]
+    local: bool, reverse: bool, field: str, expected: tuple[str, ...]
 ) -> None:
     source = (
         _SOURCE.replace("verify=False", "verify=False, *, enabled")
@@ -1533,6 +1537,11 @@ def test_a_wrapper_can_supply_the_field_that_selects_an_exit(
     if local:
         source = source.replace(f"enabled=order.{field}", "enabled=condition").replace(
             "return ship_order", f"condition = order.{field}\n    return ship_order"
+        )
+    if reverse:
+        source = source.replace(
+            "if enabled:",
+            "active = enabled\n    if order.reversed: active = not active\n    if active:",
         )
     _check_bindings(source, expected=expected)
 
@@ -1775,10 +1784,46 @@ def test_an_unsupported_default_cannot_prove_an_exit_is_open(
         ("False", "strict or order.active", "enabled", _PAIR),
         ("0", "strict and order.active", "enabled is not False", ()),
         ("1", "strict or order.active", "enabled is not True", ()),
+        ("0", "strict and order.active", "enabled is False", _PAIR),
+        ("1", "strict or order.active", "enabled is True", _PAIR),
         ("False", "order.active if strict else False", "not enabled", ()),
         ("False", "strict if order.active else False", "not enabled", ()),
         ("False", "(strict and order.active) == True", "not enabled", ()),
         ("False", "strict and order.active", "order.extra", _PAIR),
+        ("False", "not order.active", "enabled is not None", ()),
+        ("False", "order.active is None", "None != enabled", ()),
+        ("False", "strict or order.active is not None", "enabled is not None", ()),
+        ("False", "not order.active or strict", "enabled is not None", ()),
+        ("False", "not order.active", "enabled is None", _PAIR),
+        ("False", "not order.active", "enabled is True", _PAIR),
+        ("1", "not order.active", "enabled is strict", _PAIR),
+        ("False", "not order.active", "enabled != 1", _PAIR),
+        ("False", "order.active", "enabled is not None", _PAIR),
+        ("False", "order.active == 1", "enabled is not None", _PAIR),
+        ("False", "not order.active or None", "enabled is not None", _PAIR),
+        ("False", "order.active or strict", "enabled is not None", ()),
+        ("True", "order.active and strict", "enabled is not None", _PAIR),
+        ("0", "order.active or strict", "enabled is not False", ()),
+        ("1", "order.active and strict", "enabled is not True", ()),
+        ("False", "order.active or strict", "enabled != 2", _PAIR),
+        ("True", "order.active and strict", "enabled != 2", _PAIR),
+        ("False", "(order.active and False) or order.reversed", "enabled", _PAIR),
+        ("True", "(order.active or True) and order.reversed", "not enabled", _PAIR),
+        ("False", "(order.active and strict) or order.reversed", "enabled", _PAIR),
+        ("True", "(order.active or strict) and order.reversed", "not enabled", _PAIR),
+        (
+            "False",
+            "order.reversed or (order.active and strict) or None",
+            "enabled is not None",
+            _PAIR,
+        ),
+        ("True", "order.reversed and (order.active or strict) and True", "enabled", _PAIR),
+        ("False", "strict or (order.active and False)", "enabled is not None", _PAIR),
+        ("False", "order.reversed or (order.active and strict)", "enabled", _PAIR),
+        ("False", "order.reversed or (order.active and strict)", "enabled is not None", _PAIR),
+        ("False", "order.reversed or ((not order.active) and strict)", "enabled is not None", ()),
+        ("True", "order.reversed and (order.active or strict)", "not enabled", _PAIR),
+        ("False", "order.active or (order.active and strict)", "enabled is not None", _PAIR),
     ],
 )
 def test_an_assigned_condition_can_block_the_call_despite_a_runtime_operand(
@@ -1793,6 +1838,151 @@ def test_an_assigned_condition_can_block_the_call_despite_a_runtime_operand(
     _check_bindings(source, expected=expected)
 
 
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "expression,test,update,guard,expected",
+    [
+        ("order.active or (order.reversed and False)", "is None", "False", "is not None", ()),
+        ("order.active or (order.reversed and False)", "is None", "not enabled", "is True", _PAIR),
+        ("not order.active or (order.reversed and False)", "is False", "True", "is not False", ()),
+        (
+            "not order.active or (not order.reversed and None)",
+            "is None",
+            "False",
+            "is not None",
+            (),
+        ),
+        ("not order.active or (not order.reversed and None)", "== 0", "True", "!= 0", ()),
+        ("not order.active or (not order.reversed and None)", "is True", "False", "is True", _PAIR),
+    ],
+)
+def test_an_exit_can_depend_on_the_fallback_that_selected_an_update(
+    point: str, expression: str, test: str, update: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"enabled = {expression}\n    if enabled {test}: enabled = {update}\n    "
+        f"if enabled {guard}: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "initial,fallback,selector,expected",
+    [
+        ("not order.other", "optional and None", "optional", ()),
+        ("order.other", "optional and False", "optional is None", ()),
+        ("order.other", "optional and False", "order.other is None", ()),
+        ("not order.other", "optional and None", "alias", ()),
+        ("not order.other", "optional and None", "alias or (not order.active and None)", ()),
+        ("not order.other", "optional and None", "not alias", _PAIR),
+        ("not order.other", "optional and None", "order.extra", _PAIR),
+    ],
+)
+def test_a_branch_can_read_the_input_that_supplies_a_fallback(
+    point: str, initial: str, fallback: str, selector: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"optional = {initial}\n    alias = optional\n    "
+        f"enabled = (not order.active) or ({fallback})\n    "
+        f"if {selector}: enabled = False\n    "
+        "if enabled is not None: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
+@pytest.mark.parametrize("guard,expected", [("enabled is True", ()), ("order.extra", _PAIR)])
+def test_repeated_fallbacks_can_exceed_the_limit_for_conditional_updates(
+    guard: str, expected: tuple[str, ...]
+) -> None:
+    # The first fallback uses 25 combinations. A third field would need 125.
+    setup = (
+        "enabled = order.active or (order.reversed and False)\n    "
+        "if enabled is None: enabled = False\n    "
+        "enabled = enabled or (order.shipped and None)\n    "
+        "if enabled is None: enabled = False\n    "
+        f"if {guard}: raise RuntimeError\n    "
+    )
+    _check_bindings(
+        _SOURCE.replace("return ship_order", setup + "return ship_order"), expected=expected
+    )
+
+
+@pytest.mark.parametrize("wrapper", [False, True])
+@pytest.mark.parametrize(
+    "default,setup,test,expected",
+    [
+        ("False", "enabled = not order.active", "order.active or strict", ()),
+        ("True", "enabled = not order.active", "order.active and strict", ()),
+        ("False", "enabled = not (order.active or strict)", "order.active", ()),
+        ("True", "enabled = not (order.active and strict)", "order.active", ()),
+        ("0", "enabled = not not (order.active or strict)", "not order.active", ()),
+        ("1", "alias = order.active and strict\n    enabled = not alias", "order.active", ()),
+        ("False", "enabled = not order.active", "order.reversed or strict", _PAIR),
+    ],
+)
+def test_a_short_circuit_can_preserve_the_truth_of_an_input(
+    wrapper: bool, default: str, setup: str, test: str, expected: tuple[str, ...]
+) -> None:
+    flag, point = (
+        ("verify=True", "return ship_order") if wrapper else ("verify=False", "if verify:")
+    )
+    source = _SOURCE.replace(flag, f"{flag}, strict={default}").replace(
+        point,
+        f"{setup}\n    if {test}: enabled = True\n    if enabled: raise RuntimeError\n    {point}",
+    )
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize("point", ["if verify:", "return ship_order"])
+@pytest.mark.parametrize(
+    "initial,update,expression,guard,expected",
+    [
+        ("None", "not not order.active", "enabled or False", "is not False", _PAIR),
+        ("None", "not not order.active", "enabled or False", "is not None", ()),
+        ("None", "not not order.active", "enabled or 0", "is not False", ()),
+        ("1", "not order.active", "enabled and True", "is not True", _PAIR),
+        ("1", "not order.active", "enabled and 1", "is not True", ()),
+        ("1", "not order.active", "enabled and None", "is not None", _PAIR),
+        ("None", "not not order.active", "enabled or False and None", "is not None", ()),
+        ("None", "not order.active", "(enabled or False) and 1", "is None", _PAIR),
+    ],
+)
+def test_a_short_circuit_returns_the_selected_operand(
+    point: str, initial: str, update: str, expression: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"enabled = {initial}\n    if order.active: enabled = {update}\n    "
+        f"flag = {expression}\n    if flag {guard}: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
+@pytest.mark.parametrize("point", ["if verify:", "return ship_order"])
+@pytest.mark.parametrize(
+    "initial,test,expected",
+    [
+        ("flag is None", "flag is not None", ()),
+        ("True is not flag", "flag is True", ()),
+        ("flag is False", "False is not flag", ()),
+        ("not flag", "flag is not None", ()),
+        ("flag is not None", "not flag", ()),
+        ("flag is True", "not flag", _PAIR),
+        ("flag is None", "order.reversed is not None", _PAIR),
+        ("flag is True", "flag != True", _PAIR),
+        ("sample(flag) is None", "sample(flag) is not None", _PAIR),
+    ],
+)
+def test_truth_and_identity_can_test_the_same_input(
+    point: str, initial: str, test: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"flag = order.active\n    enabled = {initial}\n    "
+        f"if {test}: enabled = True\n    if enabled: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
 def test_a_wrapper_can_pass_a_short_circuited_value_to_a_direct_exit() -> None:
     source = (
         _SOURCE.replace(
@@ -1803,6 +1993,589 @@ def test_a_wrapper_can_pass_a_short_circuited_value_to_a_direct_exit() -> None:
         .replace("if verify:", "if not active: raise RuntimeError\n    if verify:")
     )
     _check_bindings(source)
+
+
+@pytest.mark.parametrize("guard,expected", [("is not None", ()), ("is False", _PAIR)])
+def test_a_forwarded_alias_keeps_the_boolean_result_of_negation(
+    guard: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace(
+            "return ship_order",
+            "inactive = not order.active\n    flag = inactive\n    return ship_order",
+        )
+        .replace("verify=verify)", "verify=verify, enabled=flag)")
+        .replace("verify=False", "verify=False, *, enabled")
+        .replace("if verify:", f"if enabled {guard}: raise RuntimeError\n    if verify:")
+    )
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize(
+    "argument,branch,guard",
+    [
+        ("not order.active", "if enabled", "enabled is False"),
+        ("not order.active", "if not enabled", "enabled"),
+        ("order.active", "if enabled is None", "enabled is not None"),
+        ("not order.active", "flipped = enabled\n    if flipped", "enabled is False"),
+        ("not order.active", "flipped = not enabled\n    if flipped", "enabled"),
+        ("not order.active", "flipped = enabled is True\n    if flipped", "enabled is False"),
+        ("not order.active", "if order.reversed", "enabled is False"),
+        ("order.active", "if order.reversed", "enabled is not None"),
+    ],
+)
+def test_a_reassigned_parameter_cannot_supply_its_own_input(
+    argument: str, branch: str, guard: str
+) -> None:
+    source = (
+        _SOURCE.replace("return ship_order", f"inactive = {argument}\n    return ship_order")
+        .replace("verify=verify)", "verify=verify, enabled=inactive)")
+        .replace("verify=False", "verify=False, *, enabled")
+        .replace(
+            "if verify:",
+            f"{branch}: enabled = not enabled\n    if {guard}: raise RuntimeError\n    if verify:",
+        )
+    )
+    _check_bindings(source)
+
+
+@pytest.mark.parametrize(
+    "parameter,field,expected",
+    [("flag", "reversed", _PAIR), ("spin", "reversed", _PAIR), ("spin", "active", ())],
+)
+def test_a_forwarded_field_follows_its_binding(
+    parameter: str, field: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace(
+            "return ship_order",
+            "flag = order.active\n    enabled = not flag\n    return ship_order",
+        )
+        .replace("verify=verify)", f"verify=verify, enabled=enabled, {parameter}=order.{field})")
+        .replace("verify=False", f"verify=False, *, enabled, {parameter}")
+        .replace(
+            "if verify:",
+            f"tmp = enabled\n    if {parameter}: tmp = not tmp\n    "
+            "if tmp: raise RuntimeError\n    if verify:",
+        )
+    )
+    _check_bindings(source, expected=expected)
+
+
+def test_two_parameters_can_receive_the_same_boolean() -> None:
+    source = (
+        _SOURCE.replace("return ship_order", "inactive = not order.active\n    return ship_order")
+        .replace("verify=verify)", "verify=verify, enabled=inactive, flipped=inactive)")
+        .replace("verify=False", "verify=False, *, enabled, flipped")
+        .replace(
+            "if verify:",
+            "if flipped: enabled = not enabled\n    if enabled is False: raise RuntimeError\n    if verify:",
+        )
+    )
+    _check_bindings(source)
+
+
+def _branch_assignments(count: int) -> list[str]:
+    # The two booleans are distinct from the integers zero and one.
+    steps = [
+        "if order.reversed: enabled = (not order.active) or 1",
+        "else: enabled = (not order.active) and 0",
+    ]
+    for number in range(2, count - 2):
+        op = "and" if number % 2 else "or"
+        steps.append(f"if order.option_{number}: enabled = (not order.active) {op} {number}")
+    return steps
+
+
+def test_a_fallback_can_pair_eight_branch_results_with_a_field() -> None:
+    steps = _branch_assignments(8)
+    steps.extend(
+        [
+            "enabled = enabled or (order.other and None)",
+            "if enabled is not None: raise RuntimeError",
+            "return ship_order",
+        ]
+    )
+    _check_bindings(_SOURCE.replace("return ship_order", "\n    ".join(steps)), expected=_PAIR)
+
+
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "count,guard,expected",
+    [
+        (4, "enabled is not None", ()),
+        (4, "enabled is not False", _PAIR),
+        (6, "enabled != 3", _PAIR),
+        (8, "enabled != 5", _PAIR),
+        (8, "enabled != 6", ()),
+        (9, "enabled is not None", ()),
+        (9, "enabled != 6", ()),
+        (9, "order.suspended", _PAIR),
+    ],
+)
+def test_a_large_set_of_branch_results_cannot_prove_an_exit_is_open(
+    point: str, count: int, guard: str, expected: tuple[str, ...]
+) -> None:
+    steps = _branch_assignments(count)
+    steps.extend([f"if {guard}: raise RuntimeError", point])
+    _check_bindings(_SOURCE.replace(point, "\n    ".join(steps)), expected=expected)
+
+
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "initial,value,expected",
+    [
+        ("0", "(not order.active) or 0", ()),
+        ("None", "(not order.active) or None", ()),
+        ("False", "first and 1", ()),
+        ("0", "order.active or 0", _PAIR),
+        ("False", "first or 1", _PAIR),
+    ],
+)
+def test_flags_assigned_together_can_keep_different_literal_types(
+    point: str, initial: str, value: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"first = False\n    second = {initial}\n    if order.other:\n        "
+        f"first = not order.active\n        second = {value}\n    "
+        "if first: second = False\n    if not second: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "initial,value,second,guard,expected",
+    [
+        ("False", "not order.active", "not order.active", "not flag", ()),
+        ("False", "not order.active", "order.active", "not flag", _PAIR),
+        ("True", "not order.active", "order.active", "flag", ()),
+        ("True", "not order.active", "not order.active", "flag", _PAIR),
+        ("False", "order.active", "order.active", "not flag", ()),
+        ("False", "order.active", "not order.active", "not flag", _PAIR),
+        ("True", "order.active", "not order.active", "flag", ()),
+        ("True", "order.active", "order.active", "flag", _PAIR),
+    ],
+)
+def test_a_second_assignment_can_remove_the_only_way_to_set_a_flag(
+    point: str, initial: str, value: str, second: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"flag = {initial}\n    if order.other: flag = {value}\n    "
+        f"if {second}: flag = {initial}\n    if {guard}: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "update,guard,expected",
+    [
+        ("if enabled is None: enabled = order.other or True", "enabled is not None", ()),
+        ("if enabled is None: enabled = order.other or 'on'", "enabled is not None", ()),
+        (
+            "if enabled is not None: pass\n    else: enabled = order.other or True",
+            "enabled is not None",
+            (),
+        ),
+        ("if enabled is False: enabled = order.other or True", "enabled is not False", ()),
+        ("if not enabled: enabled = order.other or True", "enabled", ()),
+        ("if enabled: enabled = order.other and False", "not enabled", ()),
+        ("if enabled is None: enabled = order.other or None", "enabled is not None", _PAIR),
+        ("if order.reversed: enabled = order.other or True", "enabled is not None", _PAIR),
+    ],
+)
+def test_a_conditional_replacement_keeps_only_values_that_skipped_the_write(
+    point: str, update: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    setup = f"enabled = order.active\n    {update}\n    if {guard}: raise RuntimeError\n    "
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "second,expected",
+    [
+        ("order.item and (order.other or True)", _PAIR),
+        ("first", ()),
+        ("order.item or (order.other and False)", ()),
+        ("order.item or (order.other and None)", ()),
+    ],
+)
+def test_two_expressions_over_the_same_inputs_can_select_different_receivers(
+    point: str, second: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        "first = order.item or (order.other and False)\n    "
+        f"second = {second}\n    first.active = True\n    "
+        "if second.active: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
+def test_repeated_field_lookups_do_not_rehash_the_receiver_history() -> None:
+    hashes = 0
+
+    def count_hash(arg: ast.arg) -> int:
+        nonlocal hashes
+        if arg.arg == "order":
+            hashes += 1
+        return object.__hash__(arg)
+
+    def check(depth: int) -> int:
+        before = hashes
+        setup = (
+            "item = order.item\n    "
+            + "item = item.foo or (item.bar and False)\n    " * depth
+            + "if item.done: raise RuntimeError\n    "
+        )
+        source = _SOURCE.replace("return ship_order", setup + "return ship_order")
+        _check_bindings(source, expected=_PAIR)
+        return hashes - before
+
+    with patch.object(ast.arg, "__hash__", count_hash):
+        short = check(4)
+        assert check(8) <= 2 * short
+
+
+def test_repeated_lookups_of_the_same_receiver_keep_the_same_identity() -> None:
+    setup = (
+        "first = order.item\n    second = order.item\n    "
+        "first = first.foo or (first.bar and False)\n    "
+        "second = second.foo or (second.bar and False)\n    "
+        "enabled = not first.done\n    if second.done: enabled = True\n    "
+        "if enabled: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace("return ship_order", setup + "return ship_order"))
+
+
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "initial,expected",
+    [
+        ("second = False\n    if order.reversed > 0: second = True", _PAIR),
+        ("second = first", ()),
+    ],
+)
+def test_unresolved_flags_with_the_same_choices_can_be_independent(
+    point: str, initial: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"first = False\n    if order.active > 0: first = True\n    {initial}\n    "
+        "if order.active:\n        first = not order.reversed\n        second = first\n    "
+        "if first: second = not second\n    if not second: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
+def test_two_unresolved_bindings_can_have_different_numbers_of_choices() -> None:
+    setup = (
+        "first = 0\n    second = False\n    "
+        "if order.count > 0:\n        first = not order.ready\n        second = True\n    "
+        "if order.active: pass\n    else:\n        first = order.reversed\n        "
+        "second = order.reversed\n    if second: pass\n    else: first = not order.other\n    "
+    )
+    _check_bindings(
+        _SOURCE.replace("return ship_order", setup + "return ship_order"), expected=_PAIR
+    )
+
+
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "initial,exit_check",
+    [
+        ("first = False\n    if order.count > 0: first = True\n    second = False", ""),
+        (
+            "if order.extra > 0: first = True\n    else: first = False\n    second = True",
+            "if first: raise RuntimeError\n    ",
+        ),
+    ],
+)
+def test_a_shared_assignment_can_follow_different_numbers_of_unresolved_choices(
+    point: str, initial: str, exit_check: str
+) -> None:
+    setup = (
+        f"{initial}\n    if order.active:\n        first = order.reversed\n        "
+        f"second = order.reversed\n    if second: first = not order.other\n    {exit_check}"
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=_PAIR)
+
+
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "left,right,singleton,expected",
+    [
+        ("0", "False", "False", _PAIR),
+        ("1", "True", "True", _PAIR),
+        ("(not order.extra) or 0", "(not order.extra) or False", "False", _PAIR),
+        ("(not order.extra) and 1", "(not order.extra) and True", "True", _PAIR),
+        ("False", "0", "False", ()),
+        ("True", "1", "True", ()),
+        ("(not order.extra) or False", "(not order.extra) or 0", "False", ()),
+        ("False", "False", "False", ()),
+        ("(not order.extra) or False", "(not order.extra) or False", "False", ()),
+    ],
+)
+def test_a_shared_runtime_assignment_preserves_the_type_of_each_other_choice(
+    point: str, left: str, right: str, singleton: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"first = {left}\n    second = {right}\n    "
+        "if order.reversed:\n        first = order.active\n        second = order.active\n    "
+        f"if first is {singleton}: second = not second\n    "
+        f"if second is not {singleton}: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
+@pytest.mark.parametrize("location", ["wrapper", "direct", "forwarded"])
+@pytest.mark.parametrize(
+    "write,update,guard,expected",
+    [
+        ("order.active = True", "False", "not enabled", ()),
+        ("order.active: bool = True", "False", "not enabled", ()),
+        ("order.active = not order.active", "not enabled", "enabled", _PAIR),
+        ("order.active: bool = not order.active", "not enabled", "enabled", _PAIR),
+        ("order.active = enabled", "not enabled", "enabled", _PAIR),
+        ("if order.active: order.active = False", "not enabled", "enabled", _PAIR),
+        ("if order.reversed: order.active = not enabled", "True", "enabled", ()),
+        ("if order.reversed: order.active = True", "not enabled", "not enabled", _PAIR),
+        ("order.active = True if order.active else True", "False", "not enabled", ()),
+        ("order.other = True", "False", "not enabled", _PAIR),
+    ],
+)
+def test_a_field_write_preserves_the_value_captured_before_it(
+    location: str, write: str, update: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    source = _SOURCE
+    setup = f"enabled = not order.active\n    {write}\n    "
+    if location == "forwarded":
+        source = (
+            source.replace("return ship_order", setup + "return ship_order")
+            .replace("verify=verify)", "verify=verify, saved=enabled)")
+            .replace("verify=False", "verify=False, *, saved")
+        )
+        setup = "enabled = saved\n    "
+    point = "return ship_order" if location == "wrapper" else "if verify:"
+    setup += f"if order.active: enabled = {update}\n    if {guard}: raise RuntimeError\n    "
+    _check_bindings(source.replace(point, setup + point), expected=expected)
+
+
+@pytest.mark.parametrize("location", ["wrapper", "direct", "forwarded"])
+@pytest.mark.parametrize(
+    "setup,guard,expected",
+    [
+        ("enabled = order.active\n    if order.reversed: enabled = not enabled", "enabled", _PAIR),
+        ("enabled = order.active\n    if not enabled: enabled = True", "enabled", ()),
+        ("enabled = order.active\n    if order.active: enabled = not enabled", "not enabled", ()),
+        ("enabled = order.active\n    if order.active: enabled = True", "enabled", _PAIR),
+        ("enabled = order.active\n    if order.active: enabled = None", "enabled", _PAIR),
+        (
+            "enabled = order.active is not None\n    "
+            "if order.active is not False: enabled = order.active is not False\n    "
+            "if order.active is True: enabled = enabled and True",
+            "enabled is None",
+            _PAIR,
+        ),
+        (
+            "flag = order.active\n    enabled = not flag\n    flag = order.reversed\n    "
+            "if flag: enabled = not enabled",
+            "enabled",
+            _PAIR,
+        ),
+        (
+            "flag = order.active\n    saved = flag\n    enabled = not saved\n    "
+            "if flag: enabled = not enabled",
+            "enabled",
+            (),
+        ),
+        ("enabled = not order.active\n    if order.ready: enabled = True", "enabled", ()),
+        ("enabled = not order.active\n    if order.labels: enabled = True", "enabled", ()),
+        ("enabled = not order.active\n    if order.ready: other = True", "enabled", _PAIR),
+        ("enabled = not order.active\n    if order.ready: enabled = enabled", "enabled", _PAIR),
+        (
+            "enabled = 999\n    if order.reversed: enabled = order.active\n    else: enabled = 999",
+            "enabled is None",
+            _PAIR,
+        ),
+        (
+            "if order.reversed: enabled = 'in transit'\n    else: enabled = 'in transit'",
+            "not enabled",
+            _PAIR,
+        ),
+        ("enabled = not order.active\n    if enabled: enabled = not enabled", "enabled", _PAIR),
+        ("enabled = not order.active\n    if enabled: enabled = order.other", "enabled", _PAIR),
+        (
+            "enabled = not order.active\n    if enabled: enabled = not order.other",
+            "enabled",
+            _PAIR,
+        ),
+        (
+            "enabled = not order.active\n    if order.active: enabled = not enabled",
+            "enabled",
+            (),
+        ),
+        (
+            "enabled = not order.active\n    if enabled: enabled = not not order.active",
+            "enabled",
+            _PAIR,
+        ),
+        (
+            "if order.reversed:\n        enabled = True\n        other = False\n    "
+            "else:\n        enabled = False\n        other = True\n    "
+            "if other: enabled = not enabled",
+            "enabled is True",
+            (),
+        ),
+        (
+            "if order.reversed:\n        enabled = not order.active\n        other = enabled\n    "
+            "else:\n        enabled = not not order.active\n        other = enabled\n    "
+            "if not other: enabled = True",
+            "enabled",
+            (),
+        ),
+        (
+            "enabled = 0\n    if order.reversed: enabled = not order.active\n    "
+            "if order.shipped: enabled = enabled is None",
+            "enabled",
+            _PAIR,
+        ),
+        (
+            "enabled = None\n    if order.reversed: enabled = not order.active\n    "
+            "if not enabled: enabled = not order.active",
+            "enabled is not None",
+            (),
+        ),
+        (
+            "enabled = None\n    alias = not order.shipped\n    if order.shipped: alias = not alias\n    "
+            "if order.reversed: enabled = alias",
+            "enabled",
+            _PAIR,
+        ),
+        (
+            "enabled = 0\n    if order.reversed: enabled = enabled is not None\n    "
+            "if not enabled: enabled = not order.shipped",
+            "enabled == 0",
+            _PAIR,
+        ),
+        (
+            "if order.reversed:\n        enabled = not order.active\n        other = not enabled\n    "
+            "else:\n        enabled = not not order.active\n        other = not enabled\n    "
+            "if other: enabled = True",
+            "enabled is True",
+            (),
+        ),
+        (
+            "enabled = 0\n    if order.reversed: enabled = not order.active\n    "
+            "if enabled: enabled = enabled is None",
+            "enabled",
+            _PAIR,
+        ),
+        (
+            "enabled = not order.active\n    if order.reversed: enabled = enabled is None",
+            "enabled is None",
+            _PAIR,
+        ),
+        (
+            "enabled = not order.active\n    if enabled: enabled = not enabled\n    "
+            "if order.reversed: enabled = not enabled",
+            "enabled is False",
+            _PAIR,
+        ),
+        (
+            "enabled = not order.active\n    if enabled is None: enabled = False\n    "
+            "if enabled is True: enabled = not enabled",
+            "enabled is False",
+            (),
+        ),
+        (
+            "enabled = not order.active\n    if enabled is None: enabled = False\n    "
+            "alias = enabled\n    if alias: enabled = not enabled",
+            "enabled is False",
+            (),
+        ),
+        (
+            "enabled = not order.active\n    alias = enabled\n    if alias: enabled = not enabled",
+            "enabled",
+            _PAIR,
+        ),
+        (
+            "enabled = not order.active\n    reverse = not order.reversed\n    "
+            "if reverse: enabled = not enabled",
+            "enabled is False",
+            _PAIR,
+        ),
+        (
+            "enabled = not order.active\n    if enabled: enabled = not enabled",
+            "enabled is False",
+            (),
+        ),
+        ("enabled = not order.active\n    if not enabled: enabled = not enabled", "enabled", ()),
+        (
+            "enabled = not order.active\n    if order.reversed: enabled = not enabled",
+            "enabled is False",
+            _PAIR,
+        ),
+        (
+            "enabled = order.active\n    if order.reversed: enabled = not enabled",
+            "enabled is not None",
+            _PAIR,
+        ),
+        (
+            "if order.reversed: enabled = order.active\n    else: enabled = not order.suspended",
+            "enabled is not None",
+            _PAIR,
+        ),
+        (
+            "if order.reversed: enabled = not order.active\n    else: enabled = not order.suspended",
+            "enabled is not None",
+            (),
+        ),
+        (
+            "enabled = True\n    if order.reversed: enabled = not order.active",
+            "enabled is not None",
+            (),
+        ),
+        (
+            "enabled = None\n    if order.reversed: enabled = not order.active",
+            "enabled is None",
+            _PAIR,
+        ),
+        (
+            "enabled = None\n    if order.reversed: enabled = not order.active",
+            "None is not enabled",
+            _PAIR,
+        ),
+        ("enabled = 0\n    if order.reversed: enabled = not order.active", "enabled == 0", _PAIR),
+        (
+            "enabled = 0\n    if order.reversed: enabled = not order.active",
+            "enabled is None",
+            _PAIR,
+        ),
+        (
+            "enabled = 0\n    if order.reversed: enabled = not order.active",
+            "enabled is not None",
+            (),
+        ),
+        ("if order.reversed: enabled = not order.active", "enabled", ()),
+        ("if order.reversed: enabled = order.active", "enabled", ()),
+    ],
+)
+def test_an_exit_needs_a_bound_value_on_both_branches(
+    location: str, setup: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    point = "if verify:" if location == "direct" else "return ship_order"
+    check = f"if {guard}: raise RuntimeError"
+    source = _SOURCE
+    if location == "forwarded":
+        source = (
+            source.replace("verify=verify)", "verify=verify, enabled=enabled)")
+            .replace("verify=False", "verify=False, *, enabled")
+            .replace("if verify:", f"{check}\n    if verify:")
+        )
+    else:
+        setup += f"\n    {check}"
+    _check_bindings(source.replace(point, f"{setup}\n    {point}"), expected=expected)
 
 
 @pytest.mark.parametrize(
@@ -1906,10 +2679,43 @@ def test_a_global_cannot_supply_a_forwarded_parameter_used_for_an_exit(alias: st
     _check_bindings(source + "\nENABLED = False\nclass settings:\n    enabled = False\n")
 
 
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "setup,check,expected",
+    [
+        ("item = (not order.active) and (order.item or True)", "item.valid()", _PAIR),
+        ("item = (not order.active) or (order.item and False)", "item.available", _PAIR),
+        (
+            "key = order.key\n    value = lookup(key)\n    "
+            "candidate = (not order.active) and (value or True)\n    item = candidate",
+            "item.valid()",
+            _PAIR,
+        ),
+        ("item = (not order.active) and (not order.item or True)", "item.valid()", ()),
+    ],
+)
+def test_a_short_circuit_can_select_an_object_from_the_final_operand(
+    point: str, setup: str, check: str, expected: tuple[str, ...]
+) -> None:
+    source = _SOURCE.replace(point, f"{setup}\n    if not {check}: raise RuntimeError\n    {point}")
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize("test", ["item.valid()", "item.active"])
+def test_a_lookup_can_supply_an_object_before_a_literal_fallback(test: str) -> None:
+    source = _SOURCE.replace("verify=True", "reference, verify=True").replace(
+        "return ship_order",
+        f"item = lookup(reference) or None\n    if not {test}: raise RuntimeError\n    return ship_order",
+    )
+    _check_bindings(source, expected=_PAIR)
+
+
 @pytest.mark.parametrize(
     "second,expected",
     [
         ("item = prepare(raw)\n    if not item.valid()", _PAIR),
+        ("item = classify(raw)[0] or DEFAULT_ITEM\n    if item is None", _PAIR),
+        ("item = DEFAULT_ITEM\n    if item is None", ()),
         ("item = raw\n    if not item.valid()", ()),
         ("if not raw.valid()", ()),
         ("item = prepare(OTHER)\n    if not item.valid()", ()),

@@ -3,15 +3,17 @@ undecided memories the capture adopted as well as the rows it wrote. An adopted 
 a row of an earlier session that the capture revised into a user's decision
 (`pipeline._adopt`); it keeps its session, so the read of the capture's keys under its
 session never finds it. The failure names each adopted row by its key and id
-(`adopted`), and the retry links those rows under the capture's agent and user alone,
-after reading the capture's session as for its own rows. A failure an older build
-recorded names no adopted row: the retry links what it names, and gives up one that names
-no row at all, since no later pass can tell which rows its capture adopted. A failure
-stays active, the rows shown linked, while a row it names that `loom.memory` does not show
-is a live head (`_unpublished`): by id, an adopted row or one stored apart, and under the
+(`adopted`), and the retry links those rows under the capture's agent and user alone, and
+links nothing when the capture's session does not read, as for the rows it wrote. A
+failure an older build recorded names no adopted row: the retry links what it names, and
+gives up one that names no row at all, since no later pass can tell which rows its
+capture adopted. A failure stays active, the rows shown linked, while a row it names that
+`loom.memory` does not show is a live head (`_unpublished`): by id, a written row of a
+batch not yet published (`memory_ids`), an adopted row or one stored apart, and under the
 Postgres memory authority, the capture's row of a key under its session. With none of its
-rows live, a failure is done. A row deleted since takes no link, and a restore that brings
-it back once the failure is done brings it back without one."""
+rows live, a failure is done, one that names its rows by key alone too; one of rows stored
+apart that names no id is given up. A row deleted since takes no link, and a restore that
+brings it back once the failure is done brings it back without one."""
 
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ import pytest
 from server.core.ch import sequential_reads_active
 from server.core.datetimes import naive_utc_now
 from server.core.naming import shadow_of
+from server.core.pg_lease import PublicationPending
 from server.memory.api.models_bulk import MemorySetFromMessagesInput
 from server.memory.app import projection_failures as pf
 from server.memory.app.pipeline_state import WorkflowState
@@ -304,19 +307,88 @@ async def test_a_failure_with_no_row_shown_stays_while_the_authority_holds_one_l
     assert asked == [("o", failure.namespace, ADOPTED)]
 
 
+# The authority reads of the capture's written row `k1`: its head by id, then its key
+# under the capture's session.
+_BY_ID = ("o", "n", MINE)
+_BY_KEY = ("o", "n", "a", "u1", "s1", "k1")
+
+
 @needs_clickhouse
-async def test_a_failure_that_names_its_rows_by_key_alone_stays_while_none_is_shown(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [("", ""), ("gone", ""), ("live", "ValueError"), ("fails", "ConnectionError")],
+    ids=["clickhouse_authority", "authority_gone", "authority_live", "authority_fails"],
+)
+async def test_a_failure_that_names_its_rows_by_key_alone_is_done_once_none_is_live(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str, error: str
 ) -> None:
-    """Fails when the repair is done with a failure that names its rows by key alone and
-    finds none of them live: an empty read does not tell that they were deleted. It fails
-    the pass before any authority read, since no answer of one would end it."""
-    asked = _authority(monkeypatch, "gone")
-    ch = _rows(tmp_path, ("a", "s1", "k1", MINE, True))
+    """Fails when the repair keeps retrying, on every pass, a failure that names its rows
+    by key alone once they were deleted: under the ClickHouse memory authority the read
+    of its keys under the capture's session is the store's own, so finding none live
+    means each was deleted. Under the Postgres memory authority it stays while the
+    authority holds the capture's row of a key live under its session, or its read of the
+    keys fails, and is done once it holds none. The user's live row of that key in another
+    session is not the capture's: it takes no link and keeps no failure active."""
+    asked = _authority(monkeypatch, answer) if answer else []
+    ch = _rows(tmp_path, ("a", "s1", "k1", MINE, True), ("a", "s2", "k1", OTHER_SESSION, False))
     retried = await pf._retry(_failure(["k1"], session_id="s1"), ch=ch)
-    assert (retried.resolved, retried.abandoned, retried.error) == (False, False, "ValueError")
+    assert (retried.resolved, retried.abandoned, retried.error) == (not error, False, error)
     assert await ch.query_all(_LINKS) == []
-    assert asked == []
+    assert asked == ([_BY_KEY] if answer else [])
+
+
+@needs_clickhouse
+async def test_a_stored_apart_failure_that_names_no_id_is_given_up(tmp_path: Path) -> None:
+    """Fails when the repair links a row stored apart by its key, or keeps retrying a
+    stored-apart failure that names no memory id: such rows are linked by the ids their
+    failure names alone, since another user's row of the key in the derived shadow is not
+    theirs to link, so no pass can link one."""
+    ch = _rows(tmp_path, ("a", "s1", "k1", MINE, False), ns=shadow_of("n"))
+    failure = dataclasses.replace(
+        _failure(["k1"]), namespace=shadow_of("n"), projection=pf.BELIEF_SOURCES_APART
+    )
+    retried = await pf._retry(failure, ch=ch)
+    assert (retried.resolved, retried.abandoned, retried.reason) == (
+        False,
+        True,
+        pf.NO_ROWS_NAMED,
+    )
+    assert await ch.query_all(_LINKS) == []
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("answer", "error", "reads"),
+    [("", "", []), ("live", "ValueError", [_BY_ID]), ("gone", "", [_BY_ID, _BY_KEY])],
+    ids=["published", "unpublished_live", "unpublished_gone"],
+)
+async def test_a_retry_naming_memory_ids_links_the_adopted_row_beside_them(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: str,
+    error: str,
+    reads: list[tuple[str, ...]],
+) -> None:
+    """Fails when the repair of a failure that names the capture's written row by id (a
+    batch not yet published when the link failed) and the row it adopted links one of
+    them alone, or ends while the written row is live and not yet in ClickHouse. Once
+    ClickHouse shows both, both are linked and the failure is done. While it shows the
+    adopted row alone, that row is linked, and the failure stays as long as the
+    authority holds the written row live; once it holds it deleted, the failure is done,
+    read by id and then by key under the capture's session."""
+    written: list[tuple[str, str, str, str, bool]] = [("a", "s0", "k2", ADOPTED, False)]
+    if not answer:
+        written.append(("a", "s1", "k1", MINE, False))
+    ch = _rows(tmp_path, *written)
+    asked = _authority(monkeypatch, answer, shown=ADOPTED) if answer else []
+    failure = _failure(["k1"], session_id="s1", memory_ids=[MINE], adopted=[["k2", ADOPTED]])
+    retried = await pf._retry(failure, ch=ch)
+    assert (retried.resolved, retried.abandoned, retried.error) == (not error, False, error)
+    linked = [{"memory_key": "k2", "memory_id": ADOPTED, "evidence_id": TURN}]
+    if not answer:
+        linked.insert(0, {"memory_key": "k1", "memory_id": MINE, "evidence_id": TURN})
+    assert await ch.query_all(f"{_LINKS} ORDER BY memory_key") == linked
+    assert asked == reads
 
 
 @needs_clickhouse
@@ -431,13 +503,18 @@ async def test_the_retry_reads_its_rows_with_sequential_consistency(tmp_path: Pa
     assert seen == [True]
 
 
-@pytest.mark.parametrize("written", [["k1"], []], ids=["wrote_and_adopted", "adopted_only"])
+@pytest.mark.parametrize(
+    ("written", "unpublished"),
+    [(["k1"], False), ([], False), (["k1"], True)],
+    ids=["wrote_and_adopted", "adopted_only", "unpublished_and_adopted"],
+)
 async def test_a_failed_link_names_the_memories_the_capture_adopted(
-    monkeypatch: pytest.MonkeyPatch, written: list[str]
+    monkeypatch: pytest.MonkeyPatch, written: list[str], unpublished: bool
 ) -> None:
     """Fails when a pipeline capture's failed evidence link is recorded without the rows
     it adopted: the retry reads the capture's keys under its session, and an adopted row
-    is in another session, so it would stay without its link."""
+    is in another session, so it would stay without its link. A batch not yet published
+    names its written rows by id as well (`memory_ids`), beside the adopted rows."""
     from server.memory.app.extract import handler
     from tests.unit.test_extraction_stored_apart import project
     from tests.unit.test_set_from_messages_fail_closed import _stub_projections
@@ -461,11 +538,14 @@ async def test_a_failed_link_names_the_memories_the_capture_adopted(
         written=[{"memory_key": k, "memory_id": MINE, "version": 1} for k in written]
     )
     state.adopted_links = [("k2", ADOPTED, {"value": "Export from the ledger"})]
+    if unpublished:
+        state.unpublished = PublicationPending()
     await project(request, msgs, state, [TURN], handler._Turns(request))
     [linked] = [f for f in failures if f["projection"] == "memory_belief_sources"]
     assert linked["memory_keys"] == written
     assert linked["payload"] == {
         "evidence_ids": [TURN],
         "session_id": "s1",
+        **({"memory_ids": [MINE]} if unpublished else {}),
         "adopted": [["k2", ADOPTED]],
     }

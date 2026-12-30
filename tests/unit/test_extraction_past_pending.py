@@ -440,7 +440,7 @@ async def test_a_failed_link_waits_only_for_a_row_of_its_captures_user_and_sessi
     ch = SimpleNamespace(query_all=AsyncMock(return_value=[]))
     retry = projection_failures._retry_belief_sources(cast(Any, failure), ch=ch)
     if (user, session) == ("-", "s1"):
-        with pytest.raises(ValueError, match="no live memories found"):
+        with pytest.raises(ValueError, match="not in ClickHouse yet"):
             await retry
     else:
         assert await retry == ""

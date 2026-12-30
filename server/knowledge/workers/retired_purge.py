@@ -265,29 +265,30 @@ async def _purge_namespace(
 ) -> bool:
     """Delete the namespace's versions of this batch that may go: their chunks, their
     postings, then their retirement rows; with `held` (the namespace has an active legal
-    hold) none of a held document. False when the pass's delete statements ran out
-    before the last of them; `result.after` is then the last key whose deletes were
-    sent."""
+    hold) none of a document a hold covers, read by address
+    (`legal_holds.held_documents`) after the read of what may go and before the deletes.
+    False when the pass's delete statements ran out before the last of them;
+    `result.after` is then the last key whose deletes were sent."""
     uris = sorted({k[3] for k in keys})
     purgeable: dict[str, store.Purgeable] = {}
-    try:
-        holds = await legal_holds.held_params_of(org, [namespace]) if held else None
-        for addresses in ch_params.chunks(uris):
-            purgeable |= await store.purgeable_documents(
-                ch,
-                org,
-                namespace,
-                addresses,
-                deleted_before=bounds.deleted_before,
-                written_before=bounds.written_before,
-                holds=holds,
-            )
-    # With `held` the statement reads the holds: unread, the namespace's versions stay.
-    except Exception as e:
-        if not held:
-            raise
-        _held_unread(result, keys, e)
-        return True
+    for addresses in ch_params.chunks(uris):
+        purgeable |= await store.purgeable_documents(
+            ch,
+            org,
+            namespace,
+            addresses,
+            deleted_before=bounds.deleted_before,
+            written_before=bounds.written_before,
+        )
+    if held and purgeable:
+        # Read by address, beside the deletes: unread, the namespace's versions stay.
+        try:
+            covered = await legal_holds.held_documents(org, namespace, sorted(purgeable))
+        except HoldsUnreadable as e:
+            _held_unread(result, keys, e)
+            return True
+        for uri in covered:
+            del purgeable[uri]
     # Before the chunks: the walk reads these addresses again only while chunks are left.
     if purgeable and not await _retire_turn_maps(ch, org, namespace, purgeable, result):
         return False

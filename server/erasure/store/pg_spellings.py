@@ -19,12 +19,10 @@ from __future__ import annotations
 from collections.abc import Container, Iterable, Mapping, Sequence
 from typing import Any
 
-from server.core.ascii_case import ascii_lower
+from server.core.ascii_case import DOTTED_I, ascii_lower
 from server.erasure.domain.scopes import MEMORY_ACTS, PERSON_COLUMNS, WRITER
 from server.memory.domain.trust import principal_subject
 
-# What `İ` lowers to: the one character `str.lower()` turns into two.
-_DOTTED_I = "i\u0307"
 _HEADS, _OWED = "loom.knowledge_heads", "loom.knowledge_deliveries"
 _DOCUMENT = ("user_id", *(f"row->>'{k}'" for k in PERSON_COLUMNS))
 # A memory head's writer.
@@ -71,9 +69,9 @@ def like_pattern(name: str) -> str | None:
     case stand for any one character (`_`), since a character beyond ASCII may lower to
     them. The `i̇` that `İ` lowers to stands for any run (`%`), and every other character
     stands for itself."""
-    if _DOTTED_I not in name and not any(map(_lowered_from_wide, name)):
+    if DOTTED_I not in name and not any(map(_lowered_from_wide, name)):
         return None
-    return "%".join("".join(map(_like_char, part)) for part in name.split(_DOTTED_I))
+    return "%".join("".join(map(_like_char, part)) for part in name.split(DOTTED_I))
 
 
 def _lowered_from_wide(c: str) -> bool:
