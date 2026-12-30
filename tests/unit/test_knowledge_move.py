@@ -465,10 +465,13 @@ async def test_an_erasure_registered_while_it_copied_takes_the_copy_back_before_
 
 
 # Fails when an erasure of the source recorded after the move's last read, whose hold
-# refuses the source's delete, answers the call 503: the copy is taken back and the
-# document answered `erased`, as the move's own reads answer it, and the others move.
+# refuses the source's delete, or one that removed the source meanwhile under the Postgres
+# authority, answers the call otherwise: the copy is taken back, the index where it went
+# is reset once, the document is answered `erased`, as the move's own reads answer it, and
+# the others move.
+@pytest.mark.parametrize("erased", ["held", "removed"])
 async def test_an_erasure_recorded_after_the_last_read_answers_erased_and_takes_the_copy_back(
-    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, erased: str
 ) -> None:
     other = "doc://b.md"
     store["src"][other] = _doc("src", other, title="B")
@@ -477,6 +480,8 @@ async def test_an_erasure_recorded_after_the_last_read_answers_erased_and_takes_
 
     async def held(doc: DocumentRow) -> Any:
         if doc.source_uri == URI:
+            if erased == "removed":
+                raise DocumentErased()
             raise ErasureUnfinished("A document write waits for an unfinished erasure")
         return await delete(doc)
 
@@ -1131,11 +1136,13 @@ async def test_the_copys_insert_retires_the_source_it_moves(
     assert retiring == [("dst", 1)]
 
 
+@pytest.mark.parametrize("erased", ["held", "removed"])
 async def test_a_copy_an_unfinished_erasure_holds_back_is_taken_back_with_its_vectors(
-    real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch, erased: str
 ) -> None:
     """Fails when a copy whose row an unfinished erasure of the destination held back
     (ErasureUnfinished, before the row was sent), one recorded after the move's last read,
+    or whose commit an erasure there refused under the Postgres authority (DocumentErased),
     leaves what it wrote there: its chunks, or the vectors they put in the index, which
     the erasure's step may already have passed. The copy is taken back, the index there is
     asked to drop them once, the source stays, and the document is answered `erased`, as
@@ -1144,6 +1151,8 @@ async def test_a_copy_an_unfinished_erasure_holds_back_is_taken_back_with_its_ve
     resets: list[tuple[str, str]] = []
 
     async def held(row: Any, **_: Any) -> None:
+        if erased == "removed":
+            raise DocumentErased()
         raise ErasureUnfinished("A document write waits", whole_namespace=True)
 
     async def reset(org: str, ns: str) -> None:

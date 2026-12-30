@@ -419,7 +419,8 @@ async def _move(
         reason = "exists"
     except _ERASED:
         # A copy this call wrote is taken back already, with the index where it went reset
-        # (`_copy`, `_delete_and_record`); an earlier move's copy is left to the erasure.
+        # (`_copy`, `_delete_and_record`); an earlier move's copy stays where it went, for an
+        # erasure that reaches it there.
         reason = "erased"
     finally:
         if uri in moved:
@@ -912,8 +913,8 @@ async def _delete_and_record(
         deleted = await _delete_source(doc)
     # Refused under the Postgres authority, or by a legal hold placed, the holds unread or
     # an unfinished erasure of the source's namespace, since the call's check (the store
-    # refuses its tombstone): not deleted, and its copy is taken back. The call's other
-    # documents still move (`_raise_first`).
+    # refuses its tombstone): not deleted, and the move takes back a copy it wrote. The
+    # call's other documents still move (`_raise_first`).
     except writes.STORE_REFUSALS as e:
         if copy is not None:
             await _remove_copy(copy)
