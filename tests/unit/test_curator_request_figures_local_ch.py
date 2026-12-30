@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from server.core import diagnostics, label_scope, naming
+from server.core import ch, diagnostics, label_scope, naming, request_work
 from server.core.label_scope import LabelScope
 from server.memory.app import curator_status
 from server.memory.domain import curator as codes
@@ -57,14 +57,16 @@ _COLUMNS = (
 
 class _Sent(KeptCH):
     """A KeptCH that keeps each read it answers, with its parameters and whether it ran
-    as private work."""
+    as private work, and the settings `server.core.ch` would send with it."""
 
     def __init__(self, path: Path, *setup: str) -> None:
         super().__init__(path, *setup)
         self.sent: list[tuple[str, str, bool]] = []
+        self.settings: list[dict[str, Any]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
         self.sent.append((sql, repr(sorted((params or {}).items())), diagnostics.codes_only()))
+        self.settings.append(ch.statement_settings(sql, kw.get("settings")))
         return await super().query_all(sql, params, **kw)
 
 
@@ -277,3 +279,27 @@ async def test_a_proposal_decided_after_the_request_keeps_its_figures_for_a_full
     every, _ = await _request(tmp_path, monkeypatch, EVERY, metadata, decided=decided)
     filer, _ = await _request(tmp_path, monkeypatch, FILER, metadata, decided=decided)
     assert every == filer == _SERVED
+
+
+async def test_the_check_names_the_status_in_the_query_log_and_no_request_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check's statement, with the settings `server.core.ch` sends, carries
+    the request id in its `log_comment` or its `query_id`: the compute meter joins either
+    to the request's ledger row, which would then count a read that follows rows the
+    caller cannot read. Fails too when its `log_comment` does not name `curator.status`,
+    by which an operator finds it in `system.query_log`."""
+    _viewer(monkeypatch, LEFT_OUT)
+    sent = await _world(tmp_path, monkeypatch, _closed([PLAIN, LABELLED]), held=True, decided="")
+    request_work.begin()
+    try:
+        with ch.query_tag("curator.status req-123"):
+            said = await curator_status.newest_request(ORG, NS)
+            # The request's own statements carry its id, in both.
+            assert ch.query_settings()["log_comment"] == "curator.status req-123"
+            assert ch.statement_settings("SELECT 1")["query_id"].startswith("req-123:")
+    finally:
+        request_work._current.set(None)
+    assert said is not None and said.unavailable == codes.UNREADABLE
+    assert [s["log_comment"] for s in sent.settings] == ["curator.status"]
+    assert not any("req-123" in str(s.get("query_id") or "") for s in sent.settings)

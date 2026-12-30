@@ -399,11 +399,17 @@ async def _figures_readable(org: str, ns: str, facts: codes.RequestFacts) -> boo
     every proposal it asked about, so its figures count no row the caller cannot read. One
     statement for a row that names its proposals, whatever the caller reads, and none for
     one that does not: a proposal the caller's labels hide reads as one no row holds
-    (`store.readable_ids`)."""
-    ids = {memory_id for memory_id, _ in facts.ids}
+    (`store.readable_ids`). A check that fails withholds the figures and says so in
+    `degraded`, whatever rows are held."""
+    ids = sorted({memory_id for memory_id, _ in facts.ids})
     if not ids or len(ids) != facts.asked or not all(map(codes.is_memory_id, ids)):
         return False
-    return await store.readable_ids(org, ns, sorted(ids)) == len(ids)
+    try:
+        readable = await store.readable_ids(org, ns, ids)
+    except Exception as e:  # noqa: BLE001 — an unread check withholds the figures, never fails the status
+        degradations.partial("curator.status", "request_figures_unread", e)
+        return False
+    return readable == len(ids)
 
 
 @dataclass(frozen=True, slots=True)

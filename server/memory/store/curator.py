@@ -1023,8 +1023,9 @@ async def chosen_rows(
 # How many of the ids a request for opinions names hold a row the request's label
 # condition admits: an id's newest version under a name the condition reads, a decided or
 # deleted one included. An id no such row holds counts none, so a proposal the caller's
-# labels hide counts as one no row holds. By memory id through its skip index, as
-# `_CHOSEN_ROWS_SQL` reads them, for at most 20 ids.
+# labels hide counts as one no row holds. By memory id through its skip index under FINAL
+# (`_BY_ID_FINAL`), for at most 20 ids, which the bloom filter passes in about a quarter
+# of the rows of the namespace and its shadow.
 _READABLE_IDS_SQL = (
     """
     SELECT uniqExact(memory_id) AS readable
@@ -1039,16 +1040,14 @@ _READABLE_IDS_SQL = (
 async def readable_ids(
     org: str, namespace: str, ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """How many of `ids`, each a UUID, name a row of the namespace the request's label
-    condition admits (`_READABLE_IDS_SQL`). The statement runs as private work under the
-    op's name (`private_work`, `op_named`): what it reads follows rows the caller may not
-    read, so no part of `Server-Timing` or of the request's ledger row counts it. It is a
-    decision statement (`decision_reads`): its count decides whether the figures are
-    served, so no cached condition may answer it. The condition is rendered before, as the
-    request's own read of its scope."""
-    if not ids:
-        return 0
-    params: dict[str, Any] = {"org": org, "ids": sorted(set(ids))}
+    """How many of `ids`, at least one, distinct, each a UUID, name a row of the namespace
+    the request's label condition admits (`_READABLE_IDS_SQL`). The statement runs as
+    private work under the op's name (`private_work`, `op_named`): what it reads follows
+    rows the caller may not read, so no part of `Server-Timing` or of the request's ledger
+    row counts it. It is a decision statement (`decision_reads`): its count decides whether
+    the figures are served, so no cached condition may answer it. The condition is
+    rendered before, as the request's own read of its scope."""
+    params: dict[str, Any] = {"org": org, "ids": list(ids)}
     sql = await label_scope.filled(
         _READABLE_IDS_SQL,
         params,

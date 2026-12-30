@@ -482,7 +482,7 @@ def _store(
     oldest: datetime | None = None,
     targets: list[ReportedTarget] | Exception | None = None,
     kept: list[Any] | Exception | None = None,
-    hidden: frozenset[str] = frozenset(),
+    hidden: frozenset[str] | Exception = frozenset(),
 ) -> list[str]:
     """Answer the handler's reads from lists: `open_reports` as the namespace's open
     reports that are missing knowledge, incorrect and outdated, and `open_removals` as its
@@ -786,6 +786,8 @@ def _store(
 
     async def readable_ids(org: str, ns: str, ids: list[str], **_: Any) -> int:
         assert (org, ns) == (ORG, NS) and ids == sorted(set(ids))
+        if isinstance(hidden, Exception):
+            raise hidden
         return len(set(ids) - hidden)
 
     for name, fn in (
@@ -5143,6 +5145,35 @@ async def test_a_request_on_a_proposal_the_caller_does_not_read_serves_no_figure
     # Read alike, the figures are served to a caller who reads the three.
     said = await _served_request(monkeypatch, row, mode="assist")
     assert (said.asked, said.answered, said.calls, said.unavailable) == (3, 3, 3, "")
+
+
+async def test_a_failed_figures_check_withholds_the_figures_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a check of the proposals a request names that raises fails the status,
+    or serves the figures it could not check: the answer still holds the request's id
+    and state, each figure 0 with `unavailable` `unreadable`, and `degraded` names the
+    unread check."""
+    row = _request(900, "completed", json.dumps(_closed("done", 3, model="unavailable")))
+    degradations.begin()
+    said = await _served_request(
+        monkeypatch, row, mode="assist", hidden=ConnectionError("no answer")
+    )
+    assert said.model_dump() == {
+        "request_id": request_run_id(NOW - 900),
+        "state": "done",
+        "filed_at": "2027-01-15T07:45:00.000Z",
+        "asked": 0,
+        "answered": 0,
+        "calls": 0,
+        "usd": 0.0,
+        "model": "",
+        "model_title": "",
+        "unavailable": "unreadable",
+    }
+    assert [note.split(" (")[0] for note in degradations.current()] == [
+        "curator.status: request_figures_unread"
+    ]
 
 
 async def test_the_last_pass_of_the_status_skips_a_request(

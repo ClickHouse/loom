@@ -114,17 +114,17 @@ describe("The state of a request for opinions", () => {
     // Fails when withheld figures read as counts: their zeros would read as a request that
     // asked about nothing. The server withholds them from a viewer whose labels leave out
     // a proposal the request names.
-    const held = { asked: 0, answered: 0, calls: 0, usd: 0, unavailable: "unreadable" };
+    const withheldFigures = { asked: 0, answered: 0, calls: 0, usd: 0, unavailable: "unreadable" };
     const withheld = "Its counts are not shown to you: they may count proposals you can't read.";
-    const { line, redraw } = show(request({ ...held, state: "running" }));
+    const { line, redraw } = show(request({ ...withheldFigures, state: "running" }));
     expect(line().textContent).toBe("The model is reading the proposals the request names.");
-    redraw(request({ ...held, state: "done" }));
+    redraw(request({ ...withheldFigures, state: "done" }));
     expect(line().textContent).toBe(`The request is done. ${withheld}`);
-    redraw(request({ ...held, state: "mode_changed" }));
+    redraw(request({ ...withheldFigures, state: "mode_changed" }));
     expect(line().textContent).toBe(
       `The namespace left assist mode before the request finished. Opinions are asked for in assist mode. ${withheld}`,
     );
-    redraw(request({ ...held, state: "queued" }));
+    redraw(request({ ...withheldFigures, state: "queued" }));
     expect(line()).toHaveTextContent("The curator starts at its next check, within 5 minutes.");
   });
 
