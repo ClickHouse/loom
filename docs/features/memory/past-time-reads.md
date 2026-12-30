@@ -761,12 +761,21 @@ rows the caller may not read answers `found: false`, as one that holds nothing. 
 the passages of the namespace and of its derived shadow that the caller's label
 condition admits, and judges each ingestion by the retirements filed under the name it
 is stored under, so a labelled document deleted or replaced by then is not served;
-`knowledge.inspect` dates each revision's retirement the same way. A person's kept
-revision of a shared document, stored in the shadow at its address, is read by that
-person alone and decides nothing for another reader: a document whose kept revision is
-newer than the shared one live then answers every other reader as if the kept revision
-were absent. The records `knowledge.restore` writes are read under the same names
-(deleted and restored, below).
+`knowledge.inspect` dates each revision's retirement the same way. A read at a time,
+and one by revision, finds the document's newest ingestion live then, or the newest that
+records the revision asked, before it applies the caller's label condition: when the
+caller may not read that ingestion, the read answers `found: false` and the search leaves
+the document out, never serving an older ingestion in its place. A person's kept
+revision of a shared document, stored in the shadow at its address, is no ingestion of
+the document for another reader: the reads leave it out first, so another reader is
+answered as if it were absent, by time and by revision alike. Two kept revisions are
+not left out, and are judged as any newer ingestion the caller may not read: one whose
+label set was stored since the replica last read the shadow's sets whole, until the label
+set watermark moves (`acl_watermark_poll_seconds`), and, under the Postgres memory
+authority, one whose set lies past the sets a shadow's read keeps
+([reading labelled rows](../../architecture/labels.md#reading-labelled-rows)). The
+records `knowledge.restore` writes are read under the same names (deleted and restored,
+below).
 An answer carries the `label` of today's row, and `labelled` as its audience label when
 that row or a passage it serves is stored in the shadow; each passage is masked for the
 document stored where its chunk is. A search hit is read where its chunk is stored too:

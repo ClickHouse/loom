@@ -27995,14 +27995,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       does not check this rule.
 
 1097. **A document read at a past time leaves out another person's kept revision** (no
-      migration, no setting, no wire field; `label_scope.kept_unread`). A person's kept
+      migration, no setting, no wire field; `label_scope.unkept_and`). A person's kept
       revision of a shared document lies in the namespace's derived shadow at the
       document's address, live beside the shared one. `knowledge.get` with `known_as_of`
       or `revision`, and the ingestions `knowledge.search` with `known_as_of` judges its
-      hits by, find a document's newest ingestion before they apply the caller's label
-      condition. N leaves out the chunks of the shadow's kept sets the caller does not
-      read first. N-1 counts them, so for a reader of another label set of the shadow a
-      kept revision newer than the shared one live then hides the document: N-1 answers
+      hits by, find a document's newest ingestion live then, or the newest that records
+      the revision asked, before they apply the caller's label condition. N leaves out
+      the chunks of the shadow's kept sets the caller does not read first. N-1 counts
+      them, so for a reader of another label set of the shadow a kept revision newer than
+      the shared one live then, or than the shared one that records the revision asked (a
+      kept revision is numbered from its own head, so it can record the same number),
+      hides the document: N-1 answers
       `found: false` and drops the search hit where N serves the shared passages. The
       holder of the kept set, and a reader of no set of the shadow, are answered alike on
       both builds. The reads write nothing, so a rollback needs no step, and no operator

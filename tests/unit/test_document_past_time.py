@@ -33,6 +33,7 @@ from server.core.ch_params import FIELD_BYTES
 from server.core.datetimes import utc_now
 from server.core.label_scope import LabelScope
 from server.core.past_time import KIND_LEVELS, record_bound_ns, settle_seconds
+from server.core.per_item_scope import Rows
 from server.knowledge.api.models_knowledge import (
     KnowledgeDeleteInput,
     KnowledgeGetInput,
@@ -48,7 +49,7 @@ from server.knowledge.store import datasets as datasets_store
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import past_time as past_store
 from server.knowledge.store.documents import DocumentRow
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, RecordedCH, ddl
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.withheld_copies import withhold
 
@@ -2085,8 +2086,10 @@ async def test_passages_as_served_date_a_shadow_ingestions_retirement(
 # A person's kept set in the namespace's derived shadow. A kept revision of the shared
 # document lies there at the document's address, live beside the shared one: a kept write
 # retires nothing. The reader reads the shadow's labelled set `_READ_SET` and not the kept
-# set; its holder reads both. Each has loaded every set of the shadow.
-_KEPT_SET = 9
+# set; its holder reads both. Each has loaded every set of the shadow, or, past
+# `SETS_READ_MAX`, only `_READ_SET` (`capped`), the rest judged in SQL by what the reader
+# holds (`admit`): `r1#0`, and the person entry of `r` or of `p`, the kept set's holder.
+_KEPT_SET, _KEPT_ENTRY = 9, "user:p#kept"
 _KEPT_READER = LabelScope(
     targets=(NS,),
     shadows={_SHADOW: (_READ_SET,)},
@@ -2094,7 +2097,23 @@ _KEPT_READER = LabelScope(
     kept={_SHADOW: frozenset({_KEPT_SET})},
 )
 _KEPT_HOLDER = replace(_KEPT_READER, shadows={_SHADOW: (_READ_SET, _KEPT_SET)})
-# The statements the `now` fixture stands stubs in for, which these cases run for real.
+_CAPPED_READER = LabelScope(
+    targets=(NS,),
+    shadows={_SHADOW: (_READ_SET,)},
+    capped=frozenset({_SHADOW}),
+    org=ORG,
+    admit=label_scope.AdmitContext(allowed=frozenset({"r1#0"}), reader="r"),
+    loaded={_SHADOW: frozenset({_READ_SET})},
+)
+_CAPPED_HOLDER = replace(
+    _CAPPED_READER, admit=label_scope.AdmitContext(allowed=frozenset({"r1#0"}), reader="p")
+)
+_LOADED_WHOLE, _CAPPED = "loaded whole", "capped"
+_KEPT_SCOPES = {
+    _LOADED_WHOLE: (_KEPT_READER, _KEPT_HOLDER),
+    _CAPPED: (_CAPPED_READER, _CAPPED_HOLDER),
+}
+# The reads the `now` fixture stubs, which these cases run for real.
 _REAL_READS = {
     "restores_after": past_store.restores_after,
     "retirements": past_store.retirements,
@@ -2103,37 +2122,55 @@ _REAL_READS = {
 }
 
 
-class _Sent(LocalCH):
-    """A `LocalCH` that keeps each statement and its parameters, and refuses a parameter
+class _Sent(RecordedCH):
+    """A `RecordedCH` that also records `query_one`'s statements, and refuses a parameter
     longer than one form field carries (`FIELD_BYTES`), as ClickHouse refuses one past its
     `http_max_field_value_size`."""
-
-    def __init__(self, *setup: str) -> None:
-        super().__init__(*setup)
-        self.sent: list[tuple[str, dict[str, Any]]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
         for name, value in (params or {}).items():
             assert len(format_bind_value(value).encode()) <= FIELD_BYTES, name
-        self.sent.append((" ".join(sql.split()), dict(params or {})))
         return await super().query_all(sql, params, **kw)
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
         rows = await self.query_all(sql, params, **kw)
         return rows[0] if rows else None
 
+    @property
+    def sent(self) -> list[tuple[str, dict[str, Any]]]:
+        """Each statement sent, and its parameters."""
+        return [(sql, params) for sql, params, _rows in self.answers]
 
-def _kept_world(asked: past_time._Asked, *, kept: bool, label_set_id: int = _KEPT_SET) -> _Sent:
+
+def _label_set(label_set_id: int, *entries: str, item_set_id: int = 0) -> str:
+    """The row of one label set of the derived shadow, holding `entries`."""
+    return (
+        "INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces, "
+        f"item_set_id) VALUES ('{ORG}', '{_SHADOW}', {label_set_id}, {list(entries)}, "
+        f"{item_set_id})"
+    )
+
+
+def _kept_world(
+    asked: past_time._Asked,
+    *,
+    kept: bool,
+    label_set_id: int = _KEPT_SET,
+    entries: tuple[str, ...] = (_KEPT_ENTRY,),
+    item_set_id: int = 0,
+) -> _Sent:
     """The shared document at `URI` under the namespace: its first revision, live at the
     time asked and retired an hour after it by the second, written since; with `kept`, a
-    revision in the derived shadow under `label_set_id`, newer than the first and live
-    then, which records revision 1 too: a write numbers its revision from the head under
-    the name it is stored in."""
+    revision in the derived shadow under `label_set_id`, holding `entries` and the item
+    set `item_set_id`, newer than the first and live then, which records revision 1 too: a
+    write numbers its revision from the head under the name it is stored in. The shadow
+    holds `_READ_SET` either way."""
     k, at = asked.k, asked.k_s
     rows = [
         _chunk(URI, k - 10, TODAYS, content="shared then", revision=1, written=at),
         _retired(URI, k - 10, TODAYS, at + timedelta(hours=1)),
         _chunk(URI, k + 100, TODAYS, content="shared now", revision=2, written=at),
+        _label_set(_READ_SET, "r1#0"),
     ]
     if kept:
         rows.append(
@@ -2148,37 +2185,61 @@ def _kept_world(asked: past_time._Asked, *, kept: bool, label_set_id: int = _KEP
                 written=at,
             )
         )
+        rows.append(_label_set(label_set_id, *entries, item_set_id=item_set_id))
     return _Sent(
         "SET enable_quantized_codec = 1",
         ddl("chunks"),
         ddl("chunk_supersessions"),
         ddl("audit_log"),
+        ddl("label_sets"),
         *rows,
     )
 
 
+async def _read_then(
+    tables: _Sent, asked: past_time._Asked, *, newest_only: bool = False
+) -> tuple[list[str], list[str], list[int]]:
+    """What the store's reads serve of `URI` at the time asked, by revision 1, and of its
+    ingestions then: the passages' texts and the ingestions' stamps."""
+    at = await past_store.passages_at(
+        ORG, NS, TODAYS, URI, asked.k, asked.k_s, newest_only=newest_only, ch=tables
+    )
+    by_revision = await past_store.passages_of_revision(ORG, NS, TODAYS, URI, 1, ch=tables)
+    ingestions = await past_store.ingestions_at(
+        ORG, NS, TODAYS, [URI], asked.k, asked.k_s, ch=tables
+    )
+    return (
+        [r["content"] for r in at],
+        [r["content"] for r in by_revision],
+        sorted(int(r["doc_version"]) for r in ingestions),
+    )
+
+
 @needs_clickhouse
+@pytest.mark.parametrize("shadow", [_LOADED_WHOLE, _CAPPED])
 @pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
 async def test_another_persons_kept_revision_decides_no_document_read_at_a_past_time(
-    now: datetime, monkeypatch: pytest.MonkeyPatch, authority: str
+    now: datetime, monkeypatch: pytest.MonkeyPatch, authority: str, shadow: str
 ) -> None:
     """The statements on the real tables. A person's kept revision of the shared document
     at `URI`, newer than the shared revision live at the time asked, is live then beside
     it. A reader of the derived shadow's labelled set who does not read the kept set reads
     the document then (`known_as_of`), by revision 1, which both record, and searches,
-    its legs finding the shared revision's passage. Fails when an answer, or a statement
-    the reads send, differs from those of a namespace that never held the kept revision:
-    the kept revision, which the reader cannot read, taken as the document's newest, so
-    the read finds nothing and the search drops the hit. Fails too when the holder of the
-    kept set is not served the kept revision."""
+    its legs finding the shared revision's passage, with the shadow's sets loaded whole or
+    capped before the kept set. Fails when an answer, or a statement the reads send or its
+    parameters, differs from those of a namespace that never held the kept revision: the
+    kept revision, which the reader cannot read, taken as the document's newest, so the
+    read finds nothing and the search drops the hit. Fails too when the holder of the kept
+    set is not served the kept revision."""
     from server.knowledge.app import hit_documents
 
+    reader, holder = _KEPT_SCOPES[shadow]
     asked = past_time._Asked.at(now - timedelta(days=1))
     k = asked.k
     shared = {"source_uri": URI, "version": k + 100, "superseded_at": None, "namespace": NS}
     shared |= {"revision": 2, "label_set_id": 0, "input_namespaces": [], "reach_removed": []}
     kept_head = shared | {"version": k - 5, "namespace": _SHADOW, "revision": 1}
-    kept_head |= {"label_set_id": _KEPT_SET, "input_namespaces": ["user:p#kept"]}
+    kept_head |= {"label_set_id": _KEPT_SET, "input_namespaces": [_KEPT_ENTRY]}
 
     async def served(
         scope: LabelScope, *, kept: bool, hits: list[ChunkHit]
@@ -2223,8 +2284,8 @@ async def test_another_persons_kept_revision_decides_no_document_read_at_a_past_
         )
 
     shared_hit = ChunkHit(NS, URI, 0, "shared then", [], 0.2, doc_version=k - 10)
-    with_kept, sent_with = await served(_KEPT_READER, kept=True, hits=[shared_hit])
-    without, sent_without = await served(_KEPT_READER, kept=False, hits=[shared_hit])
+    with_kept, sent_with = await served(reader, kept=True, hits=[shared_hit])
+    without, sent_without = await served(reader, kept=False, hits=[shared_hit])
     assert texts(with_kept) == (["shared then"], ["shared then"], [k - 10])
     assert [a.model_dump() for a in with_kept] == [a.model_dump() for a in without]
     assert sent_with == sent_without
@@ -2241,35 +2302,95 @@ async def test_another_persons_kept_revision_decides_no_document_read_at_a_past_
         label_set_id=_KEPT_SET,
         reach_removed=(),
     )
-    holder, _sent = await served(_KEPT_HOLDER, kept=True, hits=[kept_hit, shared_hit])
+    held, _sent = await served(holder, kept=True, hits=[kept_hit, shared_hit])
     if authority == "clickhouse":
-        assert texts(holder) == (["shared then", "kept then"], ["kept then"], [k - 10, k - 5])
+        assert texts(held) == (["shared then", "kept then"], ["kept then"], [k - 10, k - 5])
     else:
-        assert texts(holder) == (["kept then"], ["kept then"], [k - 5])
+        assert texts(held) == (["kept then"], ["kept then"], [k - 5])
 
 
 @needs_clickhouse
+@pytest.mark.parametrize("shadow", [_LOADED_WHOLE, _CAPPED])
 @pytest.mark.parametrize("newest_only", [False, True], ids=["clickhouse", "postgres"])
 async def test_a_newer_revision_the_reader_cannot_read_that_is_not_kept_still_hides_it(
-    monkeypatch: pytest.MonkeyPatch, newest_only: bool
+    monkeypatch: pytest.MonkeyPatch, newest_only: bool, shadow: str
 ) -> None:
-    """The statements on the real tables, for the reader of `_KEPT_READER`: the newer
+    """The statements on the real tables, for the reader of `_KEPT_SCOPES`: the newer
     revision in the derived shadow is of a labelled set it does not read that holds no
     kept entry (`_UNHELD_SET`), a revision every reader of that set reads as the
     document's. Fails when the document read at the time asked, by revision, or the
     search's ingestions serve the older shared revision in its place, as they do for
     another person's kept revision."""
     asked = past_time._Asked.at(utc_now() - timedelta(days=1))
-    tables = _kept_world(asked, kept=True, label_set_id=_UNHELD_SET)
-    _scoped(monkeypatch, _KEPT_READER)
-    at = await past_store.passages_at(
-        ORG, NS, TODAYS, URI, asked.k, asked.k_s, newest_only=newest_only, ch=tables
+    tables = _kept_world(asked, kept=True, label_set_id=_UNHELD_SET, entries=("r2#0",))
+    _scoped(monkeypatch, _KEPT_SCOPES[shadow][0])
+    assert await _read_then(tables, asked, newest_only=newest_only) == ([], [], [])
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("shadow", [_LOADED_WHOLE, _CAPPED])
+async def test_under_per_item_none_a_kept_set_that_carries_items_is_left_out_for_its_holder(
+    monkeypatch: pytest.MonkeyPatch, shadow: str
+) -> None:
+    """The statements on the real tables. The holder's kept set carries items it was
+    checked for (`per_item`), so a read under `none` leaves the kept revision out as it
+    leaves out every per-item row, and a read under `admitted` serves it. Fails when the
+    kept revision, unread under `none`, hides the shared one from its own holder, or when
+    the holder is not served it under `admitted`."""
+    holder = replace(
+        _KEPT_SCOPES[shadow][1],
+        shadows={_SHADOW: (_READ_SET, _KEPT_SET)},
+        per_item={_SHADOW: frozenset({_KEPT_SET})},
     )
-    by_revision = await past_store.passages_of_revision(ORG, NS, TODAYS, URI, 1, ch=tables)
-    ingestions = await past_store.ingestions_at(
-        ORG, NS, TODAYS, [URI], asked.k, asked.k_s, ch=tables
+    asked = past_time._Asked.at(utc_now() - timedelta(days=1))
+    tables = _kept_world(asked, kept=True, item_set_id=11)
+    _scoped(monkeypatch, holder)
+    with label_scope.per_item_ceiling(Rows.NONE):
+        assert await _read_then(tables, asked) == (["shared then"], ["shared then"], [asked.k - 10])
+    assert await _read_then(tables, asked) == (
+        ["shared then", "kept then"],
+        ["kept then"],
+        [asked.k - 10, asked.k - 5],
     )
-    assert (at, by_revision, ingestions) == ([], [], [])
+
+
+@needs_clickhouse
+async def test_a_capped_shadow_under_the_postgres_label_set_store_leaves_out_its_loaded_kept_sets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The statements on the real tables. Under the Postgres label-set store (no `admit`)
+    a capped shadow's term binds the sets the loader read, so the kept set it read before
+    the cap is bound too. Fails when that set's revision hides the shared one."""
+    reader = replace(
+        _CAPPED_READER,
+        admit=None,
+        loaded={_SHADOW: frozenset({_READ_SET, _KEPT_SET})},
+        kept={_SHADOW: frozenset({_KEPT_SET})},
+    )
+    asked = past_time._Asked.at(utc_now() - timedelta(days=1))
+    _scoped(monkeypatch, reader)
+    served = await _read_then(_kept_world(asked, kept=True), asked)
+    assert served == (["shared then"], ["shared then"], [asked.k - 10])
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "reader",
+    [replace(_KEPT_READER, kept={}), replace(_CAPPED_READER, admit=None)],
+    ids=["stored since the copy was loaded", "past the cap under the Postgres label-set store"],
+)
+async def test_a_kept_set_no_term_names_still_hides_the_document(
+    monkeypatch: pytest.MonkeyPatch, reader: LabelScope
+) -> None:
+    """The statements on the real tables. A kept set the loader did not read, on a shadow
+    whose term binds the ids it read, is a set the reader does not read and the term
+    leaves in, so its revision hides the document as any hidden newer revision does: the
+    read serves less, never more. Fails when the kept revision is served, or when the
+    shared revision is served in its place, which would take a set the scope does not
+    hold for another person's kept one."""
+    asked = past_time._Asked.at(utc_now() - timedelta(days=1))
+    _scoped(monkeypatch, reader)
+    assert await _read_then(_kept_world(asked, kept=True), asked) == ([], [], [])
 
 
 @needs_clickhouse
@@ -2278,32 +2399,33 @@ async def test_the_kept_sets_a_reader_does_not_read_are_bound_in_parameters_that
 ) -> None:
     """The statements on the real tables. A shadow can hold as many kept sets as the
     loader reads, and 6,000 ids take more than one form field. Fails when a parameter is
-    longer than one field carries, when the reader is not served the shared revision, or
-    when a request that reads every kept set of the shadow, or no set of it, sends a
-    statement other than the one a shadow without kept sets takes."""
+    longer than one field carries, when the reader is not served the shared revision, when
+    a reader of a set of the shadow sends a statement whose text depends on whether the
+    shadow keeps a set, or when a request that reads every kept set sends other statements
+    or parameters than a shadow without kept sets takes, or one that reads no set of the
+    shadow adds a term."""
     asked = past_time._Asked.at(utc_now() - timedelta(days=1))
     tables = _kept_world(asked, kept=True)
     many = frozenset({_KEPT_SET, *range(10**18, 10**18 + 6_000)})
     reader = replace(_KEPT_READER, kept={_SHADOW: many})
 
-    async def reads(scope: LabelScope) -> tuple[list[Any], list[tuple[str, dict[str, Any]]]]:
+    async def reads(scope: LabelScope) -> tuple[Any, list[tuple[str, dict[str, Any]]]]:
         _scoped(monkeypatch, scope)
-        tables.sent.clear()
-        answers = [
-            await past_store.passages_at(ORG, NS, TODAYS, URI, asked.k, asked.k_s, ch=tables),
-            await past_store.passages_of_revision(ORG, NS, TODAYS, URI, 1, ch=tables),
-            await past_store.ingestions_at(ORG, NS, TODAYS, [URI], asked.k, asked.k_s, ch=tables),
-        ]
-        return [[str(r.get("content", r["doc_version"])) for r in a] for a in answers], list(
-            tables.sent
-        )
+        tables.answers.clear()
+        return await _read_then(tables, asked), tables.sent
 
     served, sent = await reads(reader)
-    assert served == [["shared then"], ["shared then"], [str(asked.k - 10)]]
+    assert served == (["shared then"], ["shared then"], [asked.k - 10])
     assert all("uk_sets_1" in params for _sql, params in sent)
-    # Reading every kept set, or no set of the shadow, adds no term.
-    for scope in (_KEPT_HOLDER, replace(reader, shadows={})):
-        assert (await reads(scope))[1] == (await reads(replace(scope, kept={})))[1]
+    _served, one = await reads(_KEPT_READER)
+    _served, none = await reads(replace(_KEPT_READER, kept={}))
+    assert [sql for sql, _params in one] == [sql for sql, _params in none]
+    assert all("uk_sets" in params for _sql, params in none)
+    # Reading every kept set binds an empty list, as a shadow without kept sets does;
+    # reading no set of the shadow adds no term.
+    assert (await reads(_KEPT_HOLDER))[1] == (await reads(replace(_KEPT_HOLDER, kept={})))[1]
+    unread = (await reads(replace(reader, shadows={})))[1]
+    assert not any("uk_shadow" in params for _sql, params in unread)
 
 
 # ------------------------------------------- a search and what ranked its lexical leg

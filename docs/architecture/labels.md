@@ -1161,16 +1161,21 @@ The other labelled tables follow the same placement:
   with none, never with an older ingestion (`knowledge.store.past_time`). Another person's
   kept revision is no ingestion of the document for a reader who does not read its set:
   the reads leave out the chunks of the shadow's kept sets the request does not read
-  (`label_scope.kept_unread`) before they find the newest, so such a reader gets the
-  answer a namespace that never held the kept revision gives, by the same statements. The
-  statements depend on the kept sets the scope holds, not on whether a document has a kept
-  revision. Its holder reads it as any ingestion live then. Every other hidden ingestion
-  stays and hides the document where it is the newest. A kept set the loader did not reach
-  (a shadow read short, a set stored since the copy was loaded) is not left out, and its
-  revision is judged as any hidden one is. A request that reads every kept set of the
-  shadow, reads no set of it, or whose shadow holds none sends the statements it sent
-  without the term; the sets are bound in as many parameters as they take
-  (`ch_params.none_of`).
+  before they find the newest (`label_scope.unkept_and`), so such a reader gets the answer
+  a namespace that never held the kept revision gives. Its holder reads it as any
+  ingestion live then, and every other hidden ingestion stays and hides the document where
+  it is the newest. The term is sent whenever the read names a set of the shadow, so the
+  statement never depends on whether anyone keeps a revision. On a shadow loaded whole,
+  and on a capped one under the Postgres memory authority, it binds the ids of the loaded
+  kept sets the request does not read, an empty list when there are none, in as many
+  parameters as they take (`ch_params.one_of`); on a capped shadow under ClickHouse's
+  label-set store it reads, in a subquery of `label_sets`, the shadow's sets that hold a
+  kept entry and that the shadow's term does not read, and binds no other person's set.
+  A kept set the term does not name is not left out, and its revision hides what is
+  older: one stored since the scope's copy of the shadow's sets was loaded, on a shadow
+  loaded whole, until the label set watermark moves or the copy's TTL passes; and, under
+  the Postgres memory authority, one past a capped shadow's cut. Either serves less, never
+  more. `kept` is no part of `cache_key`: nothing caches the answers of these reads.
 - A Postgres document head (`knowledge_heads`) serves text only through a keyed read that
   applies `admits` to the head it fetched (`section_slice`) or that pairs it with the
   `documents` rows the caller then filters. The head lists, revisions, hashes and serving
@@ -4009,7 +4014,8 @@ function under `server/` that calls `pair_of` without either.
   version and the shared one both match a query can get a hit for each: picking one would
   take a keyed read of every hit's versions on each search. A document read at a past
   time, by time or by revision, and the ingestions a search at a past time judges its
-  hits by, find a document's newest ingestion without another person's kept revision
+  hits by, find a document's newest ingestion without another person's kept revision,
+  save one whose set the scope's copy of the sets lacks where no subquery reads them
   ([reading labelled rows](#reading-labelled-rows)).
 - **Write.** `Pair.others` never returns a kept-side version. A kept write tombstones
   nothing; a write served the shared version supersedes the other shared versions as
