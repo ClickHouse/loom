@@ -218,6 +218,26 @@ describe("RepairsPanel", () => {
     expect(first[1]).toBe(new Date("2000-01-02T03:04").toISOString());
   });
 
+  it("a preview that changes nothing the caller reads still asks, and rolls back when confirmed", async () => {
+    // The memories the caller cannot read are not counted: the rollback still returns them.
+    vi.mocked(api.rollbackNamespace)
+      .mockResolvedValueOnce({ reinstate: 0, remove: 0, truncated: false })
+      .mockResolvedValueOnce({ reinstate: 0, remove: 0, truncated: false });
+    render(<RepairsPanel />);
+    await userEvent.type(screen.getByLabelText("As of"), "2000-01-02T03:04");
+    await userEvent.click(screen.getByRole("button", { name: "Roll back" }));
+    await waitFor(() => expect(api.rollbackNamespace).toHaveBeenCalledTimes(2));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: "Every memory you can read already stands as it did then.",
+        confirmLabel: "Roll back",
+      }),
+    );
+    expect(vi.mocked(api.rollbackNamespace).mock.calls.map((c) => c[2])).toEqual([true, false]);
+    expect(toast).toHaveBeenCalledWith("Rolled back: 0 reinstated, 0 removed", "ok");
+    expect(screen.getByRole("button", { name: "Roll back" })).toBeEnabled();
+  });
+
   it("a rollback's confirm says how many memories rest on the rows it changes", async () => {
     // The preview samples 2 of the 4 rows it changes, so the count is a lower bound.
     vi.mocked(api.rollbackNamespace).mockResolvedValueOnce({

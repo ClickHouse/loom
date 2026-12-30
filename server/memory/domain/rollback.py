@@ -59,7 +59,9 @@ class RollbackPlan:
     # Keys whose versions exist at T but that have no head row now: the row
     # was hard-deleted (erasure) — a rollback must not resurrect it.
     skipped_no_head: int = 0
-    # Keys created after T that are already tombstoned: nothing to do.
+    # Keys created after T that are already tombstoned: nothing to do. Of a derived
+    # shadow, also a key whose head the caller reads is a delete over a version then it
+    # does not read, which is written apart (`apart`).
     skipped_already_gone: int = 0
     # Keys whose head only a person may change.
     skipped_protected: int = 0
@@ -86,7 +88,8 @@ def plan_rollback(rows: list[dict[str, Any]]) -> RollbackPlan:
       protected        how many keys that differ are, on every row
       seen_now, seen_at  of a derived shadow, whether the caller reads the head and
                        the version then; a key with both rows of which it reads one is
-                       one it sees come into its reads or go out of them (`seen`)
+                       one it sees come into its reads or go out of them (`seen`), or,
+                       its head a delete, one gone already
     Rows where the two versions agree are already filtered by the query but
     are tolerated here.
     """
@@ -118,13 +121,15 @@ def plan_rollback(rows: list[dict[str, Any]]) -> RollbackPlan:
         move = RollbackAction(*ident, "reinstate", v_now, v_at)
         if "seen_now" in r and bool(r["seen_now"]) != bool(r.get("seen_at")):
             # One of its rows is read: the key comes back into the caller's reads, or
-            # leaves them. Neither shown move names the version the caller does not read.
+            # leaves them. Neither shown move names the version the caller does not read,
+            # and a delete over that version is a key gone already, as with no version.
             plan.apart.append(move)
-            plan.seen.append(
-                RollbackAction(*ident, "reinstate", 0, v_at)
-                if r.get("seen_at")
-                else RollbackAction(*ident, "remove", v_now, 0)
-            )
+            if r.get("seen_at"):
+                plan.seen.append(RollbackAction(*ident, "reinstate", 0, v_at))
+            elif tomb_now:
+                plan.skipped_already_gone += 1
+            else:
+                plan.seen.append(RollbackAction(*ident, "remove", v_now, 0))
             continue
         plan.reinstate.append(move)
     return plan

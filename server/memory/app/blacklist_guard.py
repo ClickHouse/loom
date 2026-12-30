@@ -97,6 +97,13 @@ def begin_request_budget() -> None:
     _request_work.set([0])
 
 
+def per_value_budget() -> None:
+    """Check each value from here on in this context against the work budget alone, as a
+    worker does: for a task a request started that runs after the request answered, which
+    keeps the request's context and would otherwise spend its budget."""
+    _request_work.set(None)
+
+
 def regex_work_spent() -> int:
     """This request's regex work so far (0 outside a request)."""
     box = _request_work.get()

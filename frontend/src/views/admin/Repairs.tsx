@@ -136,7 +136,6 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       const at = new Date(asOf).toISOString();
       setHeld(null);
       const preview = await rollbackNamespace(identity, at, true);
-      if (preview.reinstate + preview.remove === 0) return toast("Every memory already stands as it did then.", "info");
       // The apply would be refused whole: the panel says which memories, and asks nothing.
       const total = preview.held_total ?? 0;
       if (total > 0) return setHeld({ entries: preview.held ?? [], total });
@@ -145,11 +144,16 @@ export function RepairsPanel({ unavailable = null }: { unavailable?: string | nu
       const keys = (preview.sample ?? []).map((m) => m.memory_key);
       const resting = keys.length > 0 ? await countRestingOn(identity, keys) : null;
       const changed = preview.reinstate + preview.remove;
+      // The preview counts only the memories the caller can read; the rollback also returns
+      // the others, so a preview of none still asks, in words that say nothing of them.
       const ok = await confirmAction({
         title: `Roll ${identity.namespace} back to ${asOf.replace("T", " ")}?`,
-        message: `${preview.reinstate} memories go back to their version then and ${preview.remove} created since are deleted${more}.${
-          resting ? ` ${rollbackAdds(resting.n, resting.atLeast || changed > keys.length)}` : ""
-        }`,
+        message:
+          changed === 0
+            ? "Every memory you can read already stands as it did then."
+            : `${preview.reinstate} memories go back to their version then and ${preview.remove} created since are deleted${more}.${
+                resting ? ` ${rollbackAdds(resting.n, resting.atLeast || changed > keys.length)}` : ""
+              }`,
         confirmLabel: "Roll back",
         danger: true,
       });

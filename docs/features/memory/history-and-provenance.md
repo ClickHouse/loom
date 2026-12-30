@@ -674,6 +674,11 @@ and, to find one caller's removals, on `actor`.
 | `blacklist.add` with `sweep`                                                         | `blacklist.add`         | the pattern's length, and no key                                                                     |
 | Another op that deletes (`memory.move`, `memory.dedup_resolve`, `conflicts.resolve`) | the op name             | the naming fields of its input                                                                       |
 
+A `namespace.rollback` that writes keys with a row its caller does not read leaves a
+second row for them once it has answered, with `apart: true`, which only a reader of every
+row it wrote and wrote over is served
+([rolling a namespace back](#rolling-a-namespace-back-namespacerollback)).
+
 A request to forget writes one row for each key it removed. `memory.set_from_messages`
 has no audit row of its own and the row of its bulk write names the keys it wrote, so
 only these rows say who removed a key. The row's `actor` is the subject that the row of
@@ -1317,19 +1322,27 @@ version it was written over, and the rollback's audit row names who rolled back
   and not that version, with `version_from` or `version_to` 0 in `sample` in place of the
   version it does not read. The key is still written by the shadow's history, so the
   caller then reads what the dry run said.
-- A key of which the caller reads no row, or whose row it reads is a delete, changes
+- A key whose live row the caller reads is a delete over a version at `as_of` it does
+  not read is gone already, as a key created after `as_of` and deleted since is: it counts
+  under `skipped_already_gone` and takes no place in `max_keys`.
+- A key of which the caller reads no row, or only a deleted version at `as_of`, changes
   nothing it reads. Such a key is in no count and not in `sample`, `held` or `held_total`,
   takes no place in `max_keys`, sets no `truncated`, and no version of it decides whether
-  `as_of` predates the history. The audit row counts the keys the caller sees change, so a
-  rollback whose only changes are such keys is audited as one that changes nothing.
-- With `dry_run=false`, the keys with a row the caller does not read are written once the
-  call has answered, apart from it: first those of which it reads one row, then up to
-  `max_keys` of the others a call, in key order. Send the same rollback again to reach
-  those past it. A key that a required suite holds, that a blacklist pattern or a deletion
-  refuses, whose live row only a person may change, or whose write fails is left as it
-  is, and the call answers and audits the same: a key of which the caller reads one row is
-  counted as planned. A key whose rows the caller stops reading between the plan and the
-  answer is counted and not named, in `sample`, `held` or a refusal.
+  `as_of` predates the history. The call's audit row counts the keys the caller sees
+  change, so a rollback whose only changes are such keys writes no audit row of the call.
+- With `dry_run=false`, every key with a row the caller does not read, those of which it
+  reads one row among them, is written once the call has answered, apart from it: 5,000
+  keys at a time in key order until none is left, as their live rows stood when the call
+  was made. A key written after that is left as it is. A key that a
+  required suite holds, that a blacklist pattern or a deletion refuses, or whose live row
+  only a person may change is left as it is, and so is a batch whose write fails; the
+  call answers and audits the same, and a key of which the caller reads one row is
+  counted as planned. These writes leave an audit row of their own, with `apart: true`,
+  that carries the label of every row written and written over, so only a reader who
+  reads all of them is served it. A server that shuts down while they run stops them
+  after a few seconds and logs the namespace and the instant: send the same rollback
+  again to write the keys left. A key whose rows the caller stops reading between the
+  plan and the answer is counted and not named, in `sample`, `held` or a refusal.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.

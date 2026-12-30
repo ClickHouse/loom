@@ -16,6 +16,15 @@ from server.core.hashing import hash_text
 from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.memory.domain.delete_marks import (
+    AMEND_TRACE,
+    CASCADE_TRACE,
+    DELETE_VERSION_TRACE,
+    MOVE_MARK,
+    SET_ASIDE_TRACE,
+    WITHDRAW_VERSION_TRACE,
+)
+from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 from server.memory.domain.protection import protected_sql
 from server.memory.store import pg_memory
 from server.memory.store.past_time import fenced_and
@@ -603,34 +612,84 @@ _VERSION_LABEL = (
 )
 # Whether the caller reads each side of a change row (a side with no row reads as
 # version 0), and the keys that are the caller's (`LabelTerms`): every row admitted, or
-# the admitted one live while the other is not admitted.
+# one of the two admitted, the version then live or the head (a delete over a version the
+# caller does not read is a key gone already, as it is with no version then).
 _SEEN = (
     ", toUInt8(version_now != 0 AND {head}) AS seen_now,"
     " toUInt8(version_at != 0 AND {version}) AS seen_at"
 )
 _SEEN_KEY = (
     "((seen_now OR version_now = 0) AND (seen_at OR version_at = 0)"
-    " OR version_now != 0 AND version_at != 0 AND (seen_now AND NOT tombstoned_now AND NOT seen_at"
+    " OR version_now != 0 AND version_at != 0 AND (seen_now AND NOT seen_at"
     " OR seen_at AND NOT tombstoned_then AND NOT seen_now))"
 )
-# The columns a reinstated version carries as the version it reinstates held them: those
-# `_SAME_STATE_COLS` compares but `updated_at`, which the reinstatement stamps, and those
-# the row builder sets again on a carried version (`rows.build_memory_version_row`).
-_REINSTATED_COLS = tuple(
-    c
-    for c in _SAME_STATE_COLS
-    if c
-    not in (
-        "updated_at",
-        "source_trace",
-        "expire_reason",
-        "pinned_by",
-        "verified_via",
-        "requires_review",
-        "capture_demote_days",
+# The keys with a row the caller does not read (`LabelTerms.others`), which the rollback
+# writes apart: a key of which it reads one row is one of these too.
+_UNSEEN_ROW = "(version_now != 0 AND NOT seen_now OR version_at != 0 AND NOT seen_at)"
+# A key of which the caller reads one row, which comes after the keys it reads whole.
+_ONE_ROW_SEEN = "toUInt8(version_now != 0 AND version_at != 0 AND seen_now != seen_at)"
+# A key no plan writes: no head, or a delete over no version then. For the caller, a delete
+# over a version it does not read too.
+_SETTLED = "toUInt8(version_now = 0 OR version_at = 0 AND tombstoned_now)"
+_SETTLED_SEEN = "toUInt8(version_now = 0 OR tombstoned_now AND NOT seen_at)"
+
+
+def _unprefixed(expr: str, prefix: str) -> str:
+    """`expr` without the leading `prefix` (a bound parameter's name)."""
+    return (
+        f"if(startsWith({expr}, {{{prefix}:String}}),"
+        f" substring({expr}, length({{{prefix}:String}}) + 1), {expr})"
     )
+
+
+# memory.set_aside's prefix goes on a reinstated decision whose set-aside state differs
+# from the head it is written over (`namespace_rollback._reinstate_row`), so it is left out
+# of both sides: the state itself is in the tags.
+_HEAD_TRACE = _unprefixed("source_trace", "rb_aside")
+# A version's `source_trace` as a reinstatement writes it (`delete_marks.carried_trace`),
+# set-aside prefix aside: a tombstone keeps its own; another version drops a removal's or
+# the cascade's trace, memory.amend's and memory.set_aside's prefixes and a move marker.
+_TRACE_BODY = _unprefixed(_unprefixed("source_trace", "rb_amend"), "rb_aside")
+_CARRIED_TRACE = (
+    f"multiIf(tombstoned_at IS NOT NULL, {_HEAD_TRACE},"
+    " arrayExists(p -> startsWith(source_trace, p), {rb_dropped:Array(String)}), '',"
+    f" splitByString({{rb_moved:String}}, {_TRACE_BODY})[1])"
 )
-_REINSTATED_STATE = f"cityHash64(tuple({', '.join(_REINSTATED_COLS)}))"
+_TRACE_MARKS: Final = {
+    "rb_aside": SET_ASIDE_TRACE,
+    "rb_amend": AMEND_TRACE,
+    "rb_dropped": [DELETE_VERSION_TRACE, WITHDRAW_VERSION_TRACE, CASCADE_TRACE],
+    "rb_moved": MOVE_MARK,
+    "rb_swept": SWEEP_REASON_PREFIX,
+}
+# Each column of a version as a reinstatement writes it, where that is not the column as
+# stored (`rows.build_memory_version_row`): a sweep's marker stays only on its tombstone,
+# a hold's and an attestation's marks go with them, a proposal is reviewed, and the
+# capture schedule ends on a deleted, pinned or attested row.
+_WRITTEN: Final = {
+    "expire_reason": (
+        "if(tombstoned_at IS NULL AND startsWith(expire_reason, {rb_swept:String}),"
+        " '', expire_reason)"
+    ),
+    "source_trace": _CARRIED_TRACE,
+    "requires_review": "toUInt8(requires_review OR status = 'proposed')",
+    "pinned_by": "if(pinned, pinned_by, '')",
+    "verified_via": "if(verified_by != '', verified_via, '')",
+    "capture_demote_days": (
+        "if(tombstoned_at IS NOT NULL OR pinned OR verified_by != '', NULL, capture_demote_days)"
+    ),
+}
+# The columns a head is compared on with its version as of the instant: those
+# `_SAME_STATE_COLS` compares but `updated_at`, which the reinstatement stamps.
+_REINSTATED_COLS = tuple(c for c in _SAME_STATE_COLS if c != "updated_at")
+# A head's state as stored, and a version's as a reinstatement of it writes it, so a head a
+# rollback wrote holds its version's state.
+_HEAD_STATE = "cityHash64(tuple({}))".format(
+    ", ".join(_HEAD_TRACE if c == "source_trace" else c for c in _REINSTATED_COLS)
+)
+_REINSTATED_STATE = "cityHash64(tuple({}))".format(
+    ", ".join(_WRITTEN.get(c, c) for c in _REINSTATED_COLS)
+)
 
 
 async def rollback_change_rows(
@@ -644,6 +703,7 @@ async def rollback_change_rows(
     now_s: int = 0,
     keep_protected: bool = False,
     terms: LabelTerms | None = None,
+    after: tuple[str, str, str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Keys whose head now differs from their head as of `version_at`.
@@ -653,8 +713,8 @@ async def rollback_change_rows(
     reads as version 0 (join_use_nulls=0). Returns up to `limit + 1` rows so
     the caller can tell truncation from an exact fit. A key whose head already
     holds what its version then held is left out: both are deletes, or the head
-    carries every column of that version a reinstatement carries
-    (`_REINSTATED_COLS`), so a rollback sent again goes on past the keys an
+    holds every column of that version as a reinstatement writes it
+    (`_REINSTATED_STATE`), so a rollback sent again goes on past the keys an
     earlier one returned. The rows no plan writes, a key with no head or one
     born after `version_at` and deleted since (`settled`), come after the
     others, so no page is full of them. `retention_days` is the retention
@@ -670,22 +730,52 @@ async def rollback_change_rows(
     (`protected`). With `terms`, only the keys the caller sees change are read
     (`LabelTerms`), each with whether it reads the head (`seen_now`) and the
     version then (`seen_at`), so the bound and the count of protected keys are of
-    those keys alone, and a head it does not read is never marked protected; with
-    `terms.unread`, only the other keys."""
+    those keys alone, and a head it does not read is never marked protected; a key
+    of which it reads one row comes after those it reads whole, and one whose head
+    it reads is a delete over a version it does not read is settled. With
+    `terms.unread`, the keys with a row the caller does not read.
+
+    `after`, a key (agent, user_id, session_id, memory_key): only the keys past it,
+    in the table's key order, protected and settled keys among the rest, so a pass
+    that pages with the last key it read goes past the keys it leaves."""
     ch = ch or _default_client()
     key_filter = " AND memory_key IN {keys:Array(String)}" if memory_keys else ""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "v": version_at, "lim": limit + 1}
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "v": version_at,
+        "lim": limit + 1,
+        **_TRACE_MARKS,
+    }
     if memory_keys:
         params["keys"] = list(memory_keys)
-    head_label = version_label = seen = reach = ""
-    shown = ""
+    if after is not None:
+        # Spelled out column by column, which the primary key's index reads (a tuple
+        # comparison it does not), so a page skips the parts before its cursor.
+        key_filter += (
+            " AND (agent > {aa:String} OR agent = {aa:String} AND (user_id > {au:String}"
+            " OR user_id = {au:String} AND (session_id > {as_:String}"
+            " OR session_id = {as_:String} AND memory_key > {ak:String})))"
+        )
+        params |= dict(zip(("aa", "au", "as_", "ak"), after, strict=True))
+    head_label = version_label = seen = reach = shown = ""
+    settled, order = (
+        _SETTLED,
+        "greatest(protected_now, settled), memory_key, agent, user_id, session_id",
+    )
     if terms is not None:
         head_label, version_label = _HEAD_LABEL, _VERSION_LABEL
         seen = _SEEN.format(head=terms.head, version=terms.version)
-        reach = f" AND {'NOT ' if terms.unread else ''}{_SEEN_KEY}"
+        reach = f" AND {_UNSEEN_ROW if terms.unread else _SEEN_KEY}"
         if not terms.unread:
-            shown = " AND seen_now"
+            shown, settled = " AND seen_now", _SETTLED_SEEN
+            order = (
+                f"greatest(protected_now, settled), {_ONE_ROW_SEEN},"
+                " memory_key, agent, user_id, session_id"
+            )
         params |= terms.params
+    if after is not None:
+        order = "agent, user_id, session_id, memory_key"
     kept = retained = ""
     if retention_days:
         # The history may hold a later life of the head's key and not the head's own
@@ -702,13 +792,13 @@ async def rollback_change_rows(
         SELECT agent, user_id, session_id, memory_key,
                version_now, tombstoned_now, version_at, tombstoned_then,
                toUInt8(protected_head{shown}) AS protected_now, {protected} AS protected,
-               toUInt8(version_now = 0 OR version_at = 0 AND tombstoned_now) AS settled{seen}
+               {settled} AS settled{seen}
         FROM (
             SELECT agent, user_id, session_id, memory_key,
                    version AS version_now,
                    toUInt8(tombstoned_at IS NOT NULL) AS tombstoned_now,
                    toUInt8({protected_head}) AS protected_head,
-                   {_REINSTATED_STATE} AS state_now,
+                   {_HEAD_STATE} AS state_now,
                    created_at{head_label}
             FROM loom.memory FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}{key_filter}
@@ -730,7 +820,7 @@ async def rollback_change_rows(
         WHERE version_now != version_at{kept}
           AND NOT (version_now != 0 AND version_at != 0
                    AND (state_now = state_then OR tombstoned_now AND tombstoned_then)){reach}
-        ORDER BY greatest(protected_now, settled), memory_key, agent, user_id, session_id
+        ORDER BY {order}
         LIMIT {{lim:UInt32}}
         SETTINGS join_use_nulls = 0
         """,

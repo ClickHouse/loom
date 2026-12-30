@@ -28075,22 +28075,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       plans no key whose head already holds its version then** (no migration, no setting,
       no wire field; no stored row changes shape). On N the plan of the shadow holds the
       keys whose head and version as of the instant the caller's label scope admits, and
-      those of which it admits one live row, counted as coming into its reads or going out
-      of them; `reinstate`, `remove`, the `skipped_*` counts, `sample`, `truncated`,
-      `held_total`, the `as_of` refusals and the audit row leave out a key at which the
-      caller sees nothing change, and such a key takes no place in `max_keys`. N writes
-      the keys with a row the caller does not read in a task after the answer, within a
-      bound of `max_keys` of their own, and leaves one that a required suite holds, a
-      blacklist pattern or a deletion refuses, or the protection keeps. N leaves out of
-      the plan a key whose head holds what its version then held, so a rollback sent again
-      goes on past the keys an earlier one returned, where N-1 plans them again. N-1
-      counts every key of the shadow, refuses the whole rollback 409 `CHECKS_REQUIRED` or
-      422 for one of them, and writes them in the caller's batches. While both builds
-      serve, the same rollback can answer other counts and refusals by the replica that
-      served it. Both builds write each key by the shadow's own history, so the rows
-      written are alike, and N-1 reads what N wrote. No operator step is needed and a
-      rollback needs none. `tests/unit/test_rollback_readable_totals.py` checks N's side;
-      the mixed-version gate does not check this rule.
+      those of which it admits one row, counted as coming into its reads or going out of
+      them, or as gone already for a delete over a version it does not read;
+      `reinstate`, `remove`, the `skipped_*` counts, `sample`, `truncated`, `held_total`,
+      the `as_of` refusals and the audit row the caller is served leave out a key at
+      which the caller sees nothing change, and such a key takes no place in `max_keys`.
+      N writes the keys with a row the caller does not read in a task after the answer,
+      a page at a time to the last key, as their heads stood when the call was made, and
+      leaves one that a required suite holds, a blacklist pattern or a deletion refuses,
+      or the protection keeps; the task audits what it wrote on a `namespace.rollback` row
+      of its own (`apart: true`) that carries the label of every row it wrote and wrote
+      over, so only a reader who reads all of them is served it. N leaves out of the plan
+      a key whose head holds what its version then held, compared as a reinstatement
+      writes each column, so a rollback sent again goes on past the keys an earlier one
+      returned, where N-1 plans them again. N-1 counts every key of the shadow, refuses the
+      whole rollback 409 `CHECKS_REQUIRED` or 422 for one of them, and writes them in the
+      caller's batches. While both builds serve, the same rollback can answer other counts
+      and refusals by the replica that served it. Both builds write each key by the
+      shadow's own history, so the rows written are alike, and N-1 reads what N wrote, its
+      audit rows too. No operator step is needed and a rollback needs none.
+      `tests/unit/test_rollback_readable_totals.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

@@ -111,6 +111,13 @@ async def _shutdown_drains(lease: Any, supervisor: Any, emitter: Any) -> None:
     started = time.monotonic()
     try:
         await _leader.shutdown(lease, supervisor)
+        # A rollback's pass over the keys its caller does not read writes and audits while
+        # the publication lanes, the audit drain and the clients are open, and is stopped
+        # past its wait: the next rollback to the same instant writes what it left.
+        from server.memory.app import namespace_rollback
+
+        # not a setting: one shutdown step
+        await namespace_rollback.drain_passes(timeout_s=5.0)
         # The service-side writes still in flight land while what they use is
         # open: a write's after-write tasks use the shared HTTP pool and emit
         # through the event emitter.
