@@ -1685,8 +1685,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     it. A row a caller opened under such an id before the fleet reached the migration
     stays in the ledger: its `version` is the nanosecond clock, below the floor every
     read of pass rows applies, so no tick and no later reader takes it for a pass. The
-    switch `LOOM_CURATOR_ENABLED` is read at start, so a replica runs the worker only
-    once it runs N with the switch set. A rollback leaves the pass rows, which N-1
+    switch `LOOM_CURATOR_ENABLED` is read at start. With no override, replicas that
+    default to `findings` run model-free passes. Leave the switch unset for this
+    default during a rolling upgrade, since a build with a boolean switch accepts
+    only `true` or `false`. A rollback leaves the pass rows, which N-1
     serves as it serves any run; they hold counts and codes and follow the ledger's
     retention. The pass stores its finding counts in `loom.namespace_finding_counts`
     only once every live process is at the migration that adds the table, read the
@@ -1878,6 +1880,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     such as `served_to`, makes a rule unreadable on this build, never wider: `list`
     serves it with `readable: false` and `run` answers 422 before it reads a memory
     ([copy rules](copy-rules.md#rolling-upgrades)).
+    Before every live process reaches `531_project_lesson_routing_gate.sql`, a
+    statement-free migration, `memory.copy_rule.list` withholds `project_rule_id`
+    and this build refuses to enable a rule requiring a `project-team:` tag.
+    Earlier workers can copy a lesson to a second team under a broader rule.
+    Wait for the rollout to finish before writing project lessons. Before reverting
+    to a build without routing checks, stop scheduled and manual copy runs from
+    sources with project lessons. Keep those runs stopped until every worker and
+    server checks the destination again. Pausing only the project rule leaves
+    other rules able to copy the same lessons.
     `tests/unit/test_copy_rule_ops.py` checks N's side, and the mixed-version gate does
     not check this rule.
 

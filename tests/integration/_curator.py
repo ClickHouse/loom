@@ -54,7 +54,7 @@ class _Org:
         await self.call("namespace.register", namespace=name, owner_email=OWNER, curator_mode=mode)
         return name
 
-    async def switch_on(self) -> bool:
+    async def switch_on(self, *, assist: bool = False) -> bool:
         """Whether the server under test runs with the deployment's curator switch."""
         r = await self.client.post(
             "/v1/admin/settings.list",
@@ -63,7 +63,7 @@ class _Org:
         )
         assert r.status_code == 200, r.text[:400]
         (row,) = [s for s in r.json()["settings"] if s["name"] == "curator_enabled"]
-        return bool(row["value"])
+        return row["value"] is True if assist else bool(row["value"])
 
     async def status(self, namespace: str) -> dict[str, Any]:
         """What the server under test answers for the namespace, with the queue's
@@ -97,6 +97,9 @@ class _Model:
 
 def _asks(monkeypatch: pytest.MonkeyPatch, model: _Model) -> None:
     """The tick asks `model`, as a deployment with a provider asks its own."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "curator_enabled", True)
     monkeypatch.setattr(curator_gates, "no_model_error", lambda: "")
     monkeypatch.setattr(curator_opinions.llm_client, "get_llm_client", lambda: model)
 

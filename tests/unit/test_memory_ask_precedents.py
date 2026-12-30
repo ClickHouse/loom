@@ -263,6 +263,98 @@ def test_a_pair_one_of_whose_rows_is_held_is_absent_whatever_the_other_holds(
     assert held.hashes == {("ns", "m2"): H2}
 
 
+# The shadow of the target `n`, and the requested version of `_SHADOW_ROWS`' set 9 row.
+_SHADOW = "n~derived"
+_ASKED, _H3 = str(uuid.UUID(int=3)), "c" * 64
+
+
+def _memory_row(
+    key: str, namespace: str, sha: str, actor: str, label: int = 0, *, n: int
+) -> dict[str, Any]:
+    return {
+        "org": "o", "namespace": namespace, "agent": "a", "user_id": "-",
+        "session_id": "-", "memory_key": key, "memory_id": str(uuid.UUID(int=n)),
+        "version": 1, "actor": actor, "content_sha256": sha, "label_set_id": label,
+        "input_namespaces": ["r1#0"] if label else [],
+    }  # fmt: skip
+
+
+# A window over the target's row and three shadow rows: the caller `sa:x`'s and another
+# writer's of set 7, and another writer's of set 9.
+_SHADOW_ROWS = [
+    _memory_row("k0", "n", H1, "sa:y", n=4),
+    _memory_row("mine", _SHADOW, H2, "sa:x", 7, n=1),
+    _memory_row("theirs", _SHADOW, H1, "sa:y", 7, n=2),
+    _memory_row("asked", _SHADOW, _H3, "sa:y", 9, n=3),
+]
+_SHADOW_IDENTS = [("n", "k0"), (_SHADOW, "mine"), (_SHADOW, "theirs"), (_SHADOW, "asked")]
+
+
+def _evidence_under(monkeypatch: pytest.MonkeyPatch, scope: Any) -> Evidence:
+    """`evidence_for` of `_SHADOW_IDENTS` on clickhouse-local over `_SHADOW_ROWS`, under the
+    label scope `scope`."""
+    from server.core import label_scope
+    from tests.unit.item_link_rows import insert_sql
+
+    async def loaded(org: str, targets: Any) -> Any:
+        return scope
+
+    monkeypatch.setattr(label_scope, "scope", loaded)
+    ddl = clickhouse_local.ddl("memory")
+    ch = clickhouse_local.LocalCH(ddl, insert_sql("loom.memory", _SHADOW_ROWS))
+    return asyncio.run(repo.evidence_for("o", _SHADOW_IDENTS, ch=ch))  # type: ignore[arg-type]
+
+
+@needs_clickhouse
+def test_evidence_for_hashes_the_callers_own_row_of_a_per_item_set_under_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request whose per-item rows are its own (`Rows.OWN`) reads set 7, which carries
+    items, on the caller's own rows. A window holding the caller's row of it is one the
+    precedent's scopes read (`outside_scopes`), so its evidence is read: the caller's own
+    row is hashed and another writer's row of set 7 is absent. Fails when the read names
+    no table, where `own` reads as `none` and the caller's own row is absent too, so the
+    answer is never stored."""
+    from server.core import per_item_scope
+    from server.core.label_scope import LabelScope
+    from server.core.per_item_scope import Items, PerItemScope, Rows
+
+    sets = {_SHADOW: frozenset({7})}
+    scope = LabelScope(
+        targets=("n",), shadows={_SHADOW: (7,)}, per_item=sets, own_actor="sa:x", loaded=sets
+    )
+    hit = SimpleNamespace(
+        memory_key="mine", namespace="n", _row_namespace=_SHADOW, _row_label=(7, (), ())
+    )
+    assert pure.outside_scopes([hit], {"n": scope}, "n") == ""
+    with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.OWN, own_actor="sa:x")):
+        ev = _evidence_under(monkeypatch, scope)
+    assert ev.hashes == {("n", "k0"): H1, (_SHADOW, "mine"): H2}
+
+
+@needs_clickhouse
+def test_evidence_for_hashes_the_callers_own_row_of_a_set_read_on_its_own_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under a scope that reads set 7 on the caller's own rows alone
+    (`LabelScope.own_only`) and is named by an open publication request for the row of
+    set 9: the caller's own row is hashed, another writer's row of set 7 is absent, and so
+    is the requested version, which no search serves. Fails when the read names no table,
+    which leaves the caller's own row out, or when it reads requested versions."""
+    from server.core.label_scope import LabelScope, RequestedRow
+
+    scope = LabelScope(
+        targets=("n",),
+        org="o",
+        own_only={_SHADOW: frozenset({7})},
+        own_actor="sa:x",
+        loaded={_SHADOW: frozenset({7, 9})},
+        requested={_SHADOW: (RequestedRow(_ASKED, 9, _H3, "n"),)},
+    )
+    ev = _evidence_under(monkeypatch, scope)
+    assert ev.hashes == {("n", "k0"): H1, (_SHADOW, "mine"): H2}
+
+
 def test_lookup_store_and_touch_round_trip_through_the_row_shape() -> None:
     ch = _StubCH()
     asyncio.run(
