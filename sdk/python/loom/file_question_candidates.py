@@ -21,7 +21,7 @@ def _leader(docs: tuple[terms.Document, ...], part: str, other: str) -> Match | 
     if len(ranked) < 2 or ranked[0].score <= ranked[1].score:
         return None
     # A shared noun can put the same file first for unrelated operations.
-    distinct = terms.terms(part, _digest) - terms.terms(other, _digest)
+    distinct = terms.terms(passages.action_text(part), _digest) - terms.terms(other, _digest)
     lead = ranked[0]
     return lead if distinct & lead.code_terms else None
 

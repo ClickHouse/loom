@@ -466,7 +466,7 @@ def agreed_owner(docs: tuple[Document, ...], parts: tuple[str, str, str], digest
         if not candidates:
             return ""
         first, second = candidates[:2]
-        distinct = terms(part, digest) - terms(other, digest) - observed
+        distinct = terms(passages.action_text(part), digest) - terms(other, digest) - observed
         if (
             first.path != owner
             or first.score <= second.score

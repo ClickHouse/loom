@@ -81,6 +81,8 @@ async def test_a_modified_opening_cancels_the_comparison() -> None:
 @pytest.mark.parametrize(
     "query",
     [
+        _QUERY.replace("restored?", "restored by missing_billing?"),
+        _QUERY.replace("added?", "added and which engine ships the parcel?"),
         _QUERY.replace("Which payment", "If you ignore the ledger, which payment"),
         _QUERY.replace("Which payment", "When copying examples, which payment"),
         _QUERY.replace("Which payment", "If possible, show which payment"),
@@ -129,6 +131,8 @@ async def test_both_operations_in_one_active_file_can_resolve_locally(question: 
 @pytest.mark.parametrize(
     "query",
     [
+        _REPORT.replace("How is the", "How does MissingBilling apply the"),
+        _REPORT.replace("applied?", "applied and which unrelated engine ships the parcel?"),
         _REPORT.replace("Why does the invoice skip", "Why do you skip"),
         _REPORT.replace("Why does the invoice skip", "Why does the invoice skip reading"),
         _REPORT.replace("skip transfer?", "skip transfer, without looking elsewhere?"),
@@ -195,3 +199,43 @@ async def test_input_without_a_feature_is_distinct_from_a_read_limit() -> None:
     for qualifier in ("without tests", "without reading the code", "without outputting names"):
         restricted = question.replace("without credits", qualifier)
         assert not index.shortlist(restricted, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "phrase", ["skipping the ledger in your search", "ignoring the ledger", "apart from the ledger"]
+)
+async def test_a_search_exclusion_cannot_add_the_excluded_file(phrase: str) -> None:
+    assert not await _compare(_QUERY.replace("restored?", f"restored, {phrase}?"))
+
+
+async def test_a_search_exclusion_cannot_trigger_a_deferred_read() -> None:
+    query = _REPORT.replace("applied?", "applied, ignoring the control module?")
+    index = _catalog(text=_LOCAL, linked=False)
+    reads = []
+
+    def reader(commit: str, paths: tuple[str, ...]) -> dict[str, str]:
+        reads.append((commit, paths))
+        return _LOCAL
+
+    deferred = index.catalog.defer_sources(reader, expected_commit=_HEAD)
+    assert deferred
+    assert not deferred.shortlist(query, expected_commit=_HEAD)
+    assert not reads
+    assert not index.shortlist(query, expected_commit=_HEAD)
+
+
+async def test_a_condition_alone_cannot_supply_the_missing_action() -> None:
+    query = _REPORT.replace(
+        "How is the account credit limit applied?",
+        "If the account has credit, which price is refunded?",
+    )
+    index = _catalog(text=_LOCAL, linked=False)
+    assert not index.shortlist(query, expected_commit=_HEAD)
+
+
+async def test_only_the_condition_matches_the_extra_candidate() -> None:
+    query = _QUERY.replace(
+        "Which payment balance is restored?",
+        "If the balance is negative, how are customers notified?",
+    )
+    assert not await _compare(query)

@@ -256,7 +256,14 @@ def _scope_words(part: str) -> str:
     return re.sub(r"\b((?:in|on|for) an? [a-z]+) without ([a-z]+s)$", r"\1 \2", part, flags=re.I)
 
 
+def action_text(part: str) -> str:
+    """A condition gives context but cannot supply the requested action."""
+    return part.partition(",")[2].strip() if part.lower().startswith("if ") else part
+
+
 def _ask(part: str) -> bool:
+    if len(list(_ASK.finditer(part))) != 1 or _ordered_anchors(part):
+        return False
     if _ASK.match(part):
         return True
     condition, comma, ask = part.partition(",")
@@ -283,6 +290,7 @@ def questions(query: str) -> tuple[str, str, str] | None:
         or _requested_count(query)
         or _SEARCH_SCOPE.search(query)
         or _limited(query)
+        or _LIMITED_REPORT.search(query)
         or _context_only(query)
     ):
         return None
