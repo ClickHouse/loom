@@ -1106,11 +1106,11 @@ async def test_a_quiet_users_census_counts_as_the_sagas_verify_does(
 def test_a_namespace_lists_census_holds_the_namespace_only_tables() -> None:
     """A row left in one is residue of a list as it is of one namespace, and a rung's scan
     reads the table for it."""
-    assert "loom.search_trace_log" in child._census("namespace_list")
+    assert "loom.knowledge_gaps" in child._census("namespace_list")
     assert child._census("namespace_list") == child._census("namespace")
     erased = {"org": A, "scope_type": "namespace_list", "value": '["ns-3", "ns-4"]'}
     scan = child.Scan({"orgs": [A], "erasures": [erased], "rung": True})
-    assert scan.scoped("loom.search_trace_log") == [erased]
+    assert scan.scoped("loom.knowledge_gaps") == [erased]
 
 
 class _Rows:
