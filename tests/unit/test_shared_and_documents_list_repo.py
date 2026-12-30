@@ -289,6 +289,7 @@ async def test_the_live_shared_keys_read_binds_a_judgments_5000_keys_a_slice_at_
     assert found == {k for k in keys if k.endswith("0")}
 
 
+@pytest.mark.asyncio
 async def test_tombstone_shared_embedding_deletes_older_cached_versions() -> None:
     """Shared retirement deletes older cache versions without publishing another copy."""
 

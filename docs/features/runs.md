@@ -1208,10 +1208,11 @@ its report's keys and the memory items its receipts name by the same rule, and t
 documents and skills its receipts name by the rule a read of each takes
 ([what is not listed](#what-is-not-listed)). `run.list` judges every key of a
 page in one read, made when `fields` asks for one of those lists or for `used_versions`, or
-names no field, as the SDKs' default does: one statement for the keys, a read of the derived
-shadow's live label sets, and a scan of the shadow's stored memory rows for one of a set no
-longer stored, whose work grows with the labelled rows the shadow holds, within what is left
-of the op's latency budget (at least 100 ms). A per-item decision's key adds a read of
+names no field, as the SDKs' default does: one statement for the keys, a read of which keys
+hold a live shared copy (one statement a slice of the keys), a read of the derived shadow's
+live label sets, and a scan of the shadow's stored memory rows for one of a set no longer
+stored, whose work grows with the labelled rows the shadow holds, within what is left of
+the op's latency budget (at least 100 ms). A per-item decision's key adds a read of
 whether the namespace holds its live row. Under the Postgres memory authority the request
 first waits for ClickHouse once, as `run.get` does, for its lists and its `memory_activity`
 filter alike. When the read does not end in time, ClickHouse lags past the wait, the wait
