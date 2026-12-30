@@ -114,12 +114,12 @@ _USAGE_LEDGER = (
     "picks under its own condition (`usage._newest_admitted_ids`, "
     "`pg_memory._newest_admitted_heads`). It returns ids, never row content"
 )
-_SERVED_HEADS = (
-    "reads the current head of keys a serving read admitted, to check the revision that read "
-    "served, add its trust and review fields, or date it for a search window; the head may be "
-    "a version written since under a label set the request does not read: `memory.related` "
-    "reads it under the request's scope (`guidance_heads_in`, `guidance_heads(label=...)`), "
-    "and `memory.timeline` and search read it unscoped"
+_PARKED_HEADS = (
+    "reads every head of a parked search page's rows, whatever the reader may read, for the "
+    "page's label test, which judges each head under the reading caller's condition "
+    "(`label_scope.admits`, `guidance._label_denied`) and serves no row whose head it leaves "
+    "out; a read that adds a served row's trust, review or date fields from its head reads "
+    "under the condition (`reads.guidance_heads`, `reads.row_dates`)"
 )
 _PG_REPORT = (
     "a Postgres report head holds no label column, so there is nothing to test; the "
@@ -518,6 +518,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
             "server.memory.store.past_time:fenced_and",
             "server.memory.store.reads:_content_where",
+            "server.memory.store.reads:_head_columns",
             "server.memory.store.reads:_live_heads_sql",
             "server.memory.store.reads:_locate_then_preview",
             "server.memory.store.reads:_rows_sql",
@@ -1045,7 +1046,16 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _UPKEEP,
     ),
-    "server.memory.store.reads:_head_columns": _SERVED_HEADS,
+    "server.memory.store.reads:judged_heads": _PARKED_HEADS,
+    "server.memory.store.reads:procedure_fields": (
+        "reads the procedure fields of rows its caller already read, each only at the version "
+        "that read found: a row `memory.for_file` serves, a head `guidance_heads` read under "
+        "the request's condition, or on a parked search page a head `judged_heads` read "
+        "whatever the request may read, whose row, with its fields, the page's label test "
+        "withholds when the reading caller's condition leaves that head out "
+        "(`guidance._label_denied`); a head that moved on since, to a version the request may "
+        "not read too, gives none"
+    ),
     "server.memory.app.profile:_section_sets": (
         "the label set ids the profile rows of a render's shadow carry, which limit the item "
         "check its label scope loads under (`per_item_scope.checking_rows`) to those sets: it "
@@ -1130,7 +1140,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.knowledge.store.item_derive:pending_unsourced": _UPKEEP,
-    "server.memory.store.pg_memory:guidance_heads": _SERVED_HEADS,
+    "server.memory.store.pg_memory:guidance_heads": _PARKED_HEADS,
     "server.memory.store.pg_memory:head_versions_at_keys": _JUDGED_HEADS,
     "server.memory.store.pg_records:kind_heads": _WRITER_TESTED,
     "server.memory.store.pg_records:write": (
