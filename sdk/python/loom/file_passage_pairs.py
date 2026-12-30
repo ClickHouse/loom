@@ -431,14 +431,15 @@ class Evidence:
                 doc = next((d for d in self.docs if d.path == best.file.whole.path), None)
                 asked = (distinct[0] | distinct[1]) - self.observation
                 return doc is None or any(_in_code(doc, word) for word in asked)
-            if best.specific:
+            if best.edge.kind == "state":
                 return True
-        # A generic call needs a code match for each action. Without a link,
-        # both files must corroborate an action seen only in the observation.
+        # A typed call can name one action without explaining the other.
         for words, first, second in (
             (distinct[0], lead.left, best.file.left),
             (distinct[1], lead.right, best.file.right),
         ):
+            if best.edge and best.edge.kind == "typed" and best.edge.terms & words:
+                continue
             a, b = words & first.code_terms, words & second.code_terms
             if a and b:
                 continue

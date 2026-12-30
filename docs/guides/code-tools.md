@@ -707,8 +707,10 @@ separately against the same checkout. For example, “An expired coupon
 still earns a credit. Where does checkout validate the coupon expiration,
 and where does the wallet apply the credit to the balance?” A nearby call
 or a write and read of the same field can support a second location.
-If the linked file scores no higher on either question, a generic call
-needs a distinct code term for each action in the matching passages.
+When a call links the files and the second file scores no higher on
+either question, each action needs a distinct code term in the matching
+passages. A call tied to its declaration can supply that term for the
+action it names.
 When one file already supports both actions, the linked file must
 contribute more than the observation or the shared subject. Without a
 link, an action needs a code term beyond the observation unless both

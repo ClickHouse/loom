@@ -264,15 +264,19 @@ def test_a_generic_link_needs_code_evidence_for_each_action(reverse: bool) -> No
     left[:2] = [replace(m, local=1, code_terms=shared) for m in left[:2]]
     evidence = Evidence((), _TERMS[0] | _TERMS[1])
 
-    def choose(symbol: bytes) -> tuple[str, ...]:
-        links = _links(_call(_A, _B, symbol))
+    def choose(link: Link) -> tuple[str, ...]:
+        links = _links(link)
         if reverse:
             return select(whole, right, left, whole, _TERMS[::-1], links, evidence=evidence)
         return select(whole, left, right, whole, _TERMS, links, evidence=evidence)
 
-    generic = sha256(b"process").digest()
+    generic = _call(_A, _B, sha256(b"process").digest())
     assert not choose(generic)
-    assert choose(_SAVE) == (_A, _B)
+    assert choose(replace(generic, kind="state")) == (_A, _B)
+    assert choose(_call(_A, _B, _SAVE)) == (_A, _B)
+    assert not choose(replace(_call(_A, _B, _SAVE), kind="named"))
+    assert not choose(_call(_A, _B, _SHARED))
+    assert not choose(_call(_A, _B, _SEND))
     left[1] = replace(left[1], code_terms=frozenset({_SAVE}))
     assert choose(generic) == (_A, _B)
 
@@ -545,38 +549,57 @@ def test_a_repeated_subject_at_the_call_does_not_explain_either_action() -> None
     assert sources.shortlist(ask, expected_commit=_REV) == ("lib/send.py",)
 
 
+_LOG_BATCH = '        log("send pending order batch")\n'
+
+
+def _batch_files(worker: str, step: str, result: str) -> dict[str, str]:
+    return {
+        "lib/front.py": (
+            f"from .work import {worker}\n\n"
+            "def retry(pending_order_batch):\n"
+            "    if pending_order_batch:\n"
+            f"{step}"
+            f"        return {worker}(pending_order_batch)\n"
+        ),
+        "lib/work.py": (
+            f"def {worker}(pending_order_batch):\n"
+            "    if pending_order_batch:\n"
+            "        save(pending_order_batch)\n"
+            f"{result}"
+        ),
+        **{f"lib/other{n}.py": f"def routine{n}(): return {n}\n" for n in range(3)},
+    }
+
+
 @pytest.mark.parametrize(
     ("step", "expected"),
     [
         ("", ("lib/work.py",)),
-        ('        log("send pending order batch")\n', ()),
+        (_LOG_BATCH, ()),
         ("        send(pending_order_batch)\n", ("lib/work.py", "lib/front.py")),
     ],
 )
 def test_logging_an_action_cannot_add_a_forwarder_to_the_shortlist(
     step: str, expected: tuple[str, ...]
 ) -> None:
-    files = {
-        "lib/front.py": (
-            "from .work import process\n\n"
-            "def retry(pending_order_batch):\n"
-            "    if pending_order_batch:\n"
-            f"{step}"
-            "        return process(pending_order_batch)\n"
-        ),
-        "lib/work.py": (
-            "def process(pending_order_batch):\n"
-            "    if pending_order_batch:\n"
-            "        save(pending_order_batch)\n"
-            "        return send(pending_order_batch)\n"
-        ),
-        **{f"lib/other{n}.py": f"def routine{n}(): return {n}\n" for n in range(3)},
-    }
+    files = _batch_files("process", step, "        return send(pending_order_batch)\n")
     ask = (
         "Our pending order batch arrives twice. "
         "Where does it save the pending order batch? How does it send the pending order batch?"
     )
     _check(files, ask, expected)
+
+
+@pytest.mark.parametrize("worker", ["process", "process_batch", "save_batch"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_call_naming_the_subject_or_the_other_action_cannot_explain_a_log(
+    worker: str, reverse: bool
+) -> None:
+    files = _batch_files(worker, _LOG_BATCH, _LOG_BATCH + "        return pending_order_batch\n")
+    save = "Where does it save the pending order batch?"
+    send = "How does it send the pending order batch?"
+    questions = (send, save) if reverse else (save, send)
+    _check(files, "Our pending order batch arrives twice. " + " ".join(questions), ())
 
 
 def test_one_term_per_question_cannot_settle_a_choice_against_an_incoming_call() -> None:
