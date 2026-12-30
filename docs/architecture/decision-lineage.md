@@ -2181,14 +2181,18 @@ what an earlier one left.
   recognised by its edges, copied after every row in one statement, and its records,
   copied last: a namespace that holds a live or kept edge of the key under a memory id the
   mirror's edges of the key name, its head under one of those ids, and records holds the
-  whole copy, so the key is only purged from the mirror again; so does one with no record
-  whose edges name none (`record_ids`), a decision with none, whose move copies none.
-  One with that head and edges that name records it does not hold is a move stopped
-  before its records whose source went since by another hand (its own purge runs only
-  once the records landed): it is removed at the head's version, and the key is
-  `purging` until that is confirmed. An edge an earlier build wrote names no record, so
-  a copy of such edges stopped before its records is kept, by choice: a copy is deleted
-  only where its own edges show what it lacks.
+  whole copy, so the key is only purged from the mirror again; so does one with no
+  record when the mirror's key holds no record in any version and none of the copy's
+  edges, in any state, names one (`record_ids`), as for a decision with none, whose move
+  copies none. One with that head and edges and no record while the mirror's key still
+  holds records, or one of its edges names one, is a move stopped before its records
+  whose source went since by another hand (its own purge runs only once the records
+  landed): it is removed at the head's version, and the key is `purging` until that is
+  confirmed. An edge names records only once a placement pins it, so a decision mined
+  from its documents and never placed, a one-version decision in every build among them,
+  has edges that name none: its copy stopped before its records, whose source's records
+  a purge took with its rows, reads as one of a decision with none and is kept, by
+  choice, since a copy is deleted only where the stores show what it lacks.
 - **What each table becomes.** `decision_moves.MOVE_TABLES` classes every table the
   decision purge deletes from as `copied`, `rederived` (the vector and chunk index copies,
   written with the copied rows) or `dropped` (caches, conflict rows, the Postgres follower

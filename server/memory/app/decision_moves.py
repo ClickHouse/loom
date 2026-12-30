@@ -98,6 +98,7 @@ from server.memory.domain.lineage import (
     EXTRACTOR_WRITER,
     SUPPORTING_STATES,
     LineageEdge,
+    MemoryKey,
     extractor_key,
     own_edges,
 )
@@ -1432,20 +1433,24 @@ async def _finish_gone(
     """The moves of `memory_keys`, keys with no row left at the source: one whose copy
     landed at the target (the target holds a live or kept edge at the key it moves to
     (`_at`) under a memory id the source's edges of the key name, its head under one of
-    those ids, and records, which a move writes last, unless none of those edges names a
-    record (`record_ids`), as a decision with none, whose move copies none) had its purge
+    those ids, and records, which a move writes last, unless the source's key holds no
+    record in any version and none of the copy's edges, in any state, names one
+    (`record_ids`), as for a decision with none, whose move copies none) had its purge
     sent and not confirmed, and only that purge is finished; any other is `gone`, a head
     there under another id included, which is no copy of the move's and keeps its key:
     the decision's edges there alone are written `deleted` (`_edges_deleted`), as a
     removal finds them where another write took the key, and the key is `purging` until
     they are. A copy writes its head before its edges, and both before its records, so
-    edges with no head at the target, or a head and edges that name records the target
-    does not hold, are what a move stopped before its records or a removal of a copy left
-    unconfirmed, whose source is gone since: that copy is removed, at the head's version
-    where it has one, and the key is `purging` until the removal is confirmed. An edge an
-    earlier build wrote names no record, so a copy of such edges stopped before its
-    records is kept and its move finished, by choice: a copy is deleted only where its
-    own edges show what it lacks."""
+    edges with no head at the target, or a head and edges with no record while the
+    source's key still holds records or one of the copy's edges names one, are what a
+    move stopped before its records or a removal of a copy left unconfirmed, whose source
+    is gone since: that copy is removed, at the head's version where it has one, and the
+    key is `purging` until the removal is confirmed. An edge names records only once a
+    placement pins it, so a decision mined from its documents and never placed, a
+    one-version decision in every build among them, has edges that name none: its copy
+    stopped before its records, whose source's records a purge took with its rows, reads
+    as one of a decision with none and is kept, its move finished, by choice, since a
+    copy is deleted only where the stores show what it lacks."""
     if not memory_keys:
         return {}
     at = {k: _at(renamed, k) for k in memory_keys}
@@ -1458,16 +1463,19 @@ async def _finish_gone(
         if at[k] in heads and str(heads[at[k]].memory_id) in ids
     }
     recorded: dict[str, set[str]] = {}
+    sourced: dict[str, set[str]] = {}
+    unrecorded: set[str] = set()
     if copied:
         with decision_reads(), own_write_reads():
             recorded = await purge_store.record_ids(org, to_store, [at[k] for k in copied])
-    unrecorded = {k for k in copied if at[k] not in recorded}
+            if unrecorded := {k for k in copied if at[k] not in recorded}:
+                sourced = await purge_store.record_ids(org, from_store, sorted(unrecorded))
     taken = {k for k in edged if at[k] in heads and k not in copied}
-    there: dict[Any, list[LineageEdge]] = {}
-    if taken or unrecorded:
+    there: dict[MemoryKey, list[LineageEdge]] = {}
+    if edges_of := taken | (unrecorded - sourced.keys()):
         with decision_reads(), own_write_reads():
             there = await decision_sources.edges_of_decisions(
-                org, [extractor_key(to_store, at[k]) for k in sorted(taken | unrecorded)]
+                org, [extractor_key(to_store, at[k]) for k in sorted(edges_of)]
             )
 
     def edges_at(k: str) -> list[LineageEdge]:
@@ -1475,8 +1483,9 @@ async def _finish_gone(
             e for e in there.get(extractor_key(to_store, at[k]), []) if str(e.memory_id) in edged[k]
         ]
 
-    # A copy's edges name the records they support, which the move writes after them.
-    cut = {k for k in unrecorded if any(e.record_ids for e in edges_at(k))}
+    # Records the source still holds, or an edge a placement pinned to a record, which the
+    # move copies before the records, show a copy stopped before its records.
+    cut = {k for k in unrecorded if k in sourced or any(e.record_ids for e in edges_at(k))}
     landed = {k: head for k, head in copied.items() if k not in cut}
     out = dict.fromkeys(memory_keys, "gone")
     if taken:

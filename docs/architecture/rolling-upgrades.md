@@ -28630,30 +28630,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reads N's moved decisions and copies as it reads its own copied parts, finds no
       plain key in a mirror for them, and reads a link N renamed as any link to a decision
       of the mirror. A rollback to N-1 changes no stored row, and the gate closes again
-      while an N-1 process is live. A rollback stops every N process, a narrowing moving a
-      decision whole among them, and no N run goes on with that move; N-1's run of the
+      while an N-1 process is live. A rollback stops every N process, a narrowing moving
+      a decision whole among them, and no N run goes on with that move; N-1's run of the
       owed split comes back to the decision, as it does to one whose move N stopped
       earlier. After the gate such a move is at `K~<16hex>` for a plain key `K`, the key
-      N-1 copies that part to, and N-1 takes records there that state the part's versions
-      at their times for its own copy of the part, which it finishes before it purges the
-      collection's decision. So N writes a move's records last, after every memory
-      version, search document, proposal, keyed row and edge
-      (`decision_moves._write_target`): a move stopped before them holds no record there,
-      N-1 moves the decision whole under its own key, and N's rows at `K~<16hex>` stay
-      as a second decision under the same memory id, with no record; no row is lost. A
-      move stopped once its records are written has copied every row: N-1 takes it for a
-      whole copy and purges the collection's decision as its own split does, which drops
-      each link another decision holds to it, where N's purge would name the moved
-      decision, and, while N has not sent the moved decision's link set (it goes after
-      the records, which it reads), the decision's own `restates` and `revises` links,
-      which live only as its links; that window runs from the records' write until the
-      collection's purge is confirmed. Writing the records any earlier would let N-1
-      finish a partial copy and purge the rows the move had not carried (memory
+      N-1 copies that part to, and N-1 takes records there that state the part's
+      versions at their times for its own copy of the part, which it finishes before it
+      purges the collection's decision. So N writes a move's records last, after every
+      memory version, search document, proposal, keyed row and edge
+      (`decision_moves._write_target`): a move stopped before them holds no record
+      there, N-1 moves the decision whole under its own key, and N's rows at `K~<16hex>`
+      stay as a second decision under the same memory id, with no record; no row is
+      lost. A move stopped once its records are written has copied every row: N-1 takes
+      it for a whole copy and purges the collection's decision as its own split does,
+      which drops each link another decision holds to it, where N's purge would name the
+      moved decision, and, while N has not sent the moved decision's link set (it goes
+      after the records, which it reads), the decision's own `restates` and `revises`
+      links, which live only as its links; that window runs from the records' write
+      until the collection's purge is confirmed. Writing the records any earlier would
+      let N-1 finish a partial copy and purge the rows the move had not carried (memory
       versions, proposals, and the rows the decision's memory id or key names), and
-      writing them after the purge would lose them if it stopped there. No step is
-      needed before the rollback. A split N began after the gate of a `~s` or widened
-      key is copied again by an N-1 run at N-1's form, which leaves N's copy as a second
-      decision of the part.
+      writing them after the purge would lose them if it stopped there. A widening's
+      move writes its records last too, and N-1's widening counts a head and a live or
+      kept edge at the target as a landed copy whatever its records: where N stopped a
+      widening's copy before its records and the source's row went since, an N-1 run
+      finishes that move, keeps the copy with no record, and purges what the source
+      still holds, its records among them. No step is needed before the rollback. A
+      split N began after the gate of a `~s` or widened key is copied again by an N-1
+      run at N-1's form, which leaves N's copy as a second decision of the part.
       `tests/unit/test_decision_narrowing.py`, `tests/unit/test_decision_moves.py`,
       `tests/unit/test_decision_gates.py`, `tests/unit/test_decision_scope.py`,
       `tests/unit/test_decision_extract.py`, `tests/unit/test_decision_strata_draw.py`,
