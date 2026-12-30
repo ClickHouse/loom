@@ -100,8 +100,8 @@ async def handle_namespace_taxonomy(
 
 def taxonomy_state_key(input: NamespaceTaxonomyInput, versions: _Versions) -> str:
     """The `code_index_state` key of the taxonomy answer for one shape of request at the
-    namespace's memory, map and decision versions. `v4`: an answer an earlier build
-    published counted the people tags of `high` decisions, so this build never reads one."""
+    namespace's memory, map and decision versions. `v4`: the answer counts a `high` row
+    under no people tag."""
     v, mv, dv = versions
     return (
         f"taxonomy.v4@{int(v)}:{int(mv)}:{int(dv)}:{int(input.top_n_tags)}"

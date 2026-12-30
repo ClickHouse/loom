@@ -187,7 +187,9 @@ async def handle_memory_list(
     its commit, and the caller's own write is listed. With a time field the list is read
     from the version history (`past_time_list`), which waits there as every read of
     another time does (`past_time.read_scope`). A decision filter lists decisions only
-    (`decision_filters.decisions_only`), and is refused at another time."""
+    (`decision_filters.decisions_only`), and is refused at another time. A list that names
+    a person, by a person filter or by a tag filter that names a people tag, withholds its
+    store parts (`request_work.withhold_store_parts`), today and at another time."""
     from server.core.ch import own_write_reads
     from server.memory.app import kept_count, past_time_list
     from server.memory.app.search import pg_validation
@@ -197,6 +199,12 @@ async def handle_memory_list(
     narrowed = decision_filters.decisions_only(input, input.memory_type)
     if narrowed is not None:
         input = input.model_copy(update={"memory_type": "decision"})
+    if decision_filters.names_person(input) or not keeps_high(
+        list_tag_filter(input.tags, every=input.tags_every)
+    ):
+        # The tag index finds a `high` row the statements then refuse, today and at another
+        # time, so the bytes read would tell it from no row.
+        request_work.withhold_store_parts()
     at = past_time_list.asked(input)
     if at is not None:
         out = await past_time_list.list_at(input, *at)
@@ -557,10 +565,6 @@ async def _handle_memory_list(
         always=read_projection.LIST_ENTRY_ALWAYS,
     )
     tag_filter = list_tag_filter(input.tags, every=input.tags_every)
-    if (decision_filter is not None and decision_filter.tag_groups) or not keeps_high(tag_filter):
-        # The tag index finds a `high` row the statements then refuse, so the bytes read
-        # would tell it from no row.
-        request_work.withhold_store_parts()
 
     identity = memory_repo.Identity(
         org=input.org,

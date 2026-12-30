@@ -739,13 +739,19 @@ The people tags of such a decision (`decision:owner:<key>`, `decision:maker:<key
 decision maker by their person keys, follow the same rule. `memory.list`, in either order and at another time, and
 `memory.proposals` serve a `high` row's `tags` without them, and `memory.history` does on a version it returns without
 its text, of a key with a `high` version. These filters keep no `high` decision: `owner` and `decision_maker` on
-`memory.list`, on its counts and on `decision.precedents`; a `tags` filter of `memory.list` or `memory.proposals` that
-names a people tag, whatever else it names; and the `tags_any` and `tags_all` of a `memory.apply` filter or of a copy
-rule's conditions that name one. `memory.apply` acts on such a decision by its key (`target.keys`), and a copy rule
-copies no `high` memory. `memory.inspect`'s `top_tags`, `namespace.taxonomy`'s tags and an `insights.query` report that
-reads the `tags` of `memory` count a `high` row under no people tag, and the worklist kind `decision_owner_inactive`
-counts and names no `high` decision. The reads that serve the value serve the `tags` whole, and the review queue lists a
-`high` decision under every kind it waits for.
+`memory.list`, on its counts and on `decision.precedents`; a `tags` filter of `memory.list`, today or at another time,
+or of `memory.proposals` that names a people tag, whatever else it names; and the `tags_any` and `tags_all` of a
+`memory.apply` filter or of a copy rule's conditions that name one. `memory.apply` acts on such a decision by its key
+(`target.keys`), and a copy rule copies no `high` memory. `memory.inspect`'s `top_tags`, `namespace.taxonomy`'s tags and
+an `insights.query` report that reads the `tags` of `memory` count a `high` row under no people tag, and the worklist
+kind `decision_owner_inactive` counts and names no `high` decision. The SQL views `sql_v1_memories` and
+`sql_v1_memory_history` show a `high` row's `tags` without them ([SQL surface](../reference/sql-surface.md)), and a
+memory webhook whose `require_tag` is a people tag is sent no event of a `high` decision ([writing](memory/writing.md)).
+A read that names a person in one of these filters leaves the statement count and the bytes read out of its
+`Server-Timing`. So does a `memory.for_file` whose `tags` name a people tag, and under hard tags that name one a
+`memory.ask` or `memory.brief` that follows an entity by key and a `memory.search` that reads an `anchor_first` or
+`recent_first` tier. The reads that serve the value serve the `tags` whole, and the review queue lists a `high` decision
+under every kind it waits for.
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
   (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's

@@ -5,8 +5,9 @@ to the reads that serve its value, or that the tags are not a memory row's.
 A read that serves a `high` row without its value serves none of its people tags
 (`decision_schema.without_people_tags`). A new output model with a `tags` field fails
 here until it is placed: pass a `high` row's tags through the helper where the model is
-built, or say why no `high` row's people tag reaches the field. `insights.query` serves
-rows of no typed model, so the tables its reports read are placed by their `tags` column."""
+built, or say why no `high` row's people tag reaches the field. `insights.query` and the
+SQL surface serve rows of no typed model, so the tables a report reads and the views a
+SQL user reads are placed by their `tags` column."""
 
 from __future__ import annotations
 
@@ -14,8 +15,9 @@ import typing
 
 from pydantic import BaseModel
 
-from server.insights.domain import analysis
+from server.insights.domain import analysis, sql_surface
 from server.operations.registry import ALL_OPERATIONS
+from tests.unit import schema_ddl
 
 _STRIPPED = "a `high` row's tags pass `without_people_tags` where the model is built"
 _COUNTED = "counted over `TAGS_WITHOUT_VALUE_SQL`, a `high` row's tags without its people tags"
@@ -70,6 +72,14 @@ REPORT_TAGS: dict[str, str] = {
     "memory": "read as `TAGS_WITHOUT_VALUE_SQL` wherever a report names the column",
     "documents": "a document's tags: no memory row",
 }
+# View of the SQL surface with a `tags` column -> how it selects a memory row's tags.
+VIEW_TAGS: dict[str, str] = {
+    "sql_v1_memories": "selected as `TAGS_WITHOUT_VALUE_SQL`; the view serves no `high` value",
+    "sql_v1_memory_history": (
+        "selected as `TAGS_WITHOUT_VALUE_SQL` under the view's own test of a key with a "
+        "`high` version, whose every version it serves without its value"
+    ),
+}
 
 
 def _tag_fields(annotation: object, seen: frozenset[type]) -> set[str]:
@@ -100,3 +110,8 @@ def test_every_output_field_that_serves_tags_is_placed() -> None:
 def test_every_report_table_with_tags_is_placed() -> None:
     with_tags = {t.name for t in analysis.TABLES if any(c.name == "tags" for c in t.columns)}
     assert with_tags == set(REPORT_TAGS), "a report table of tags with no place in this census"
+
+
+def test_every_sql_surface_view_with_tags_is_placed() -> None:
+    with_tags = {v for v in sql_surface.VIEWS if "tags" in schema_ddl.columns(v)}
+    assert with_tags == set(VIEW_TAGS), "a SQL surface view of tags with no place in this census"

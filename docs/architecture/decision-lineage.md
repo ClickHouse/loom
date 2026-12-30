@@ -328,10 +328,16 @@ filters (`server/memory/domain/decision_filters.py`):
   not `high` (`people_origin_sql`), since a list serves a `high` row without its value and so without its people tags
   (`decision_schema.without_people_tags`). A `tags` filter that names a people tag keeps no `high` row for the same
   reason (`people_tag_where`), whether it asks for any one of its tags or for every one, and neither do the tag
-  conditions of a `memory.apply` filter or of a copy rule that name one (`names_people`). The statements of a
-  `memory.list`, a `memory.proposals`, a `memory.apply` or a copy rule's evaluation that names a person this way refuse
-  a `high` row the tag index found, so the answer leaves the statements counted and the bytes read out of its
-  `Server-Timing` (`request_work.withhold_store_parts`), whatever they found.
+  conditions of a `memory.apply` filter or of a copy rule that name one (`names_people`, which judges a tag once its
+  combining marks are dropped, so a tag the store's case mapping may fold onto a people tag is judged as one). Under
+  such a filter a list at another time names no key that is `high` in any version (`scope_reduction`), so its page
+  judges and counts none. The statements of a `memory.list`, today or at another time, a `memory.proposals`, a
+  `memory.apply` or a copy rule's evaluation that names a person this way refuse a `high` row the tag index found, so
+  the answer leaves the statements counted and the bytes read out of its `Server-Timing`
+  (`request_work.withhold_store_parts`), whatever they found. So does a read that serves no `high` row under a caller's
+  tags, when those tags name a people tag: `memory.for_file` under its `tags`, and under the request's hard tags the
+  read by key that `memory.ask` and `memory.brief` follow an entity with and the `anchor_first` and `recent_first` tiers
+  of `memory.search`.
 - **`origin`** keeps decisions whose `live` or `kept` lineage edges hold that origin: a semi-join of the row's
   namespace, identity and key on `loom.decision_sources`, the extractor's rows of the namespaces the read reads. An
   edge that names a proposal as its version is no source of the decision, as for the edge that speaks (above), so the

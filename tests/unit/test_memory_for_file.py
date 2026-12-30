@@ -87,6 +87,34 @@ def _row(key: str, value: str, **over: Any) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("tags", "withheld"),
+    [
+        (["project:ch", "decision:owner:ka"], True),
+        (["Decision:Maker:kb"], True),
+        (["project:ch", "decision", "decision:outcome-known"], False),
+        ([], False),
+    ],
+)
+async def test_a_read_whose_tags_name_a_person_withholds_its_store_parts(
+    monkeypatch: pytest.MonkeyPatch, tags: list[str], withheld: bool
+) -> None:
+    """The read's statement refuses a `high` row its tag filter found, so a read whose
+    `tags` name a people tag leaves the statements counted and the bytes read out of
+    `Server-Timing`, whatever it found. Fails when such a read answers them, or when a
+    read whose tags name no person withholds them."""
+    from server.core.request_work import RequestWork, bind
+
+    monkeypatch.setattr(mff, "get_client", lambda: _CH([]))
+    bag = RequestWork()
+    with bind(bag):
+        await mff.handle_memory_for_file(
+            MemoryForFileInput(org="o", namespace="ns", path="src/a.cpp", tags=tags)
+        )
+    assert bag.store_parts_withheld is withheld
+
+
+@pytest.mark.asyncio
 async def test_the_path_is_bound_and_a_stored_reference_is_compared_with_the_whole_of_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -2543,6 +2543,9 @@ skips that event. The event omits the tags. Removing the tag does not cancel an 
 delivery. An automated revision can trigger an event too. For example, a tagged
 claim that a conflict decision supersedes sends a revision. A tag never overrides
 restrictions on the sources of a write.
+A `require_tag` that is a people tag of a decision (`decision:owner:<key>`,
+`decision:maker:<key>`) sends nothing for a version whose sensitivity is `high`: such a
+decision is served without its people tags, so no event selects it by one.
 
 Before using the memory, the receiver must read it with its own access, verify that the
 version still matches the event and check the tag again. Skip an unavailable or changed

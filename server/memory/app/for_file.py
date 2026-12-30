@@ -21,7 +21,7 @@ from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.read_envelope import current_budget
 from server.core.repo_base import query_all_sliced
-from server.core.request_work import note_document_section
+from server.core.request_work import note_document_section, withhold_store_parts
 from server.identity.app.request_scope import request_scope
 from server.knowledge.app import covering
 from server.memory.api.models_for_file import (
@@ -73,6 +73,7 @@ from server.memory.domain.context_layout import (
     dispute_of,
     listed_disputes,
 )
+from server.memory.domain.decision_filters import names_people
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
@@ -2085,6 +2086,10 @@ def _joined(memory: str, documents: str, *, one_note: bool) -> str:
 
 
 async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutput:
+    if names_people(input.tags or ()):
+        # The tag index finds a `high` row the statement then refuses
+        # (`FILE_LISTING_VISIBLE`), so the bytes read would tell it from no row.
+        withhold_store_parts()
     # The contradicted-memory map loads beside the row reads (`user_contradicted`).
     contradicted = user_contradicted.launch_contradicted(input)
     path = repo_relative(input.path)

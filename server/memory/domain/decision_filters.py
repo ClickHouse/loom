@@ -19,6 +19,7 @@ The origin and the window name no person and judge a `high` row as any other."""
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -204,9 +205,19 @@ def not_high_sql(alias: str = "") -> str:
     return f"{alias}.sensitivity != 'high'" if alias else "sensitivity != 'high'"
 
 
+def _without_marks(tag: str) -> str:
+    """`tag` in its compatibility decomposition, less its combining marks."""
+    decomposed = unicodedata.normalize("NFKD", tag)
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
 def names_people(tags: Iterable[str]) -> bool:
-    """Whether one of `tags` is a people tag (`decision_schema.is_people_tag`)."""
-    return any(is_people_tag(t) for t in tags)
+    """Whether one of `tags` names a people tag. The gate errs to the wide side: a tag
+    that reaches a people prefix once its combining marks are dropped is judged as one
+    (`decision_schema.is_people_tag` of `_without_marks`), whatever case mapping the store
+    folds an asked tag with. A statement lowers the asked tags in ClickHouse, whose
+    mapping of a letter may be an ASCII letter where Python's is that letter and a mark."""
+    return any(is_people_tag(_without_marks(t)) for t in tags)
 
 
 def keeps_high(tag_filter: TagFilter | None) -> bool:
@@ -217,12 +228,12 @@ def keeps_high(tag_filter: TagFilter | None) -> bool:
     return tag_filter is None or not names_people((*tag_filter.tags, *tag_filter.exclude))
 
 
-def people_tag_where(tag_filter: TagFilter | None, *, alias: str = "") -> list[str]:
-    """The predicates a statement over memory rows adds beside `tag_where(tag_filter)`
-    (`alias.` on the column; "" for none): no `high` row under a filter that names a
-    people tag (`keeps_high`), and none for any other filter or for no filter. The table
-    holds `sensitivity`, as `loom.memory` does."""
-    return [] if keeps_high(tag_filter) else [not_high_sql(alias)]
+def people_tag_where(tag_filter: TagFilter | None) -> list[str]:
+    """The predicates a statement over memory rows adds beside `tag_where(tag_filter)`, on
+    the bare column: no `high` row under a filter that names a people tag (`keeps_high`),
+    and none for any other filter or for no filter. The table holds `sensitivity`, as
+    `loom.memory` does."""
+    return [] if keeps_high(tag_filter) else [not_high_sql()]
 
 
 __all__ = [

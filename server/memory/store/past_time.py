@@ -47,6 +47,7 @@ from server.erasure.domain.ledger_sql import (
     unfinished_reaching_params,
 )
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
+from server.memory.domain.decision_filters import keeps_high
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT
@@ -611,6 +612,11 @@ _COUNTED = (
     " OR toUInt64(toUnixTimestamp(assumeNotNull(invalid_at))) * 1000000000 <= {k:UInt64})"
 )
 
+# Whether a key is `high` in any version a reduction reads, and the term that keeps no
+# such key: the one text of the list's reduction and of the search's set.
+_EVER_HIGH = "max(sensitivity = 'high') AS ever_high"
+_NEVER_HIGH = "NOT ever_high"
+
 # The keys after a position, in the mirror's sort order. Written out column by column:
 # a tuple comparison does not narrow the primary-key range, and this form does.
 _AFTER = """
@@ -742,6 +748,12 @@ def scope_reduction(
     later than the settle window after its first stamp. The keys of a user under an
     erasure unfinished since `since_s`, less `margin_s`, are left out (`_UNFENCED`).
 
+    Under a head tag filter that names a people tag a key that is `high` in any version
+    is left out whatever its head passes, as the list judges it
+    (`decision_filters.keeps_high`), so a page reads, judges and counts no such key. That
+    statement reads the partitions written after the bound too: a key deleted and written
+    again holds its later versions there, and one of them may be `high`.
+
     The mirror is read without `FINAL`, which costs the statement an eighth to a half
     more time by the scope's size. Two rows may share a key and a version with different
     state, so a key whose head version holds rows that differ in a column the statement
@@ -787,16 +799,23 @@ def scope_reduction(
         f"{_head_of(c, state)} AS {name}" for name, c in (heads | tested).items()
     )
     passes = " AND ".join(having[1:])
+    ever_high, never_high, written_by = "", "", _BEGUN_BY_UNTIL
+    if head is not None and not keeps_high(head.tag_filter):
+        # Outside the head test, which a key whose head rows differ passes untested, and
+        # over every version of the key, those of a life begun after the bound too.
+        ever_high = f",\n               {_EVER_HIGH}"
+        never_high = f" AND {_NEVER_HIGH}"
+        written_by = ""
+        del params["k_settle"]
     sql = f"""
         SELECT {_KEY_COLS},
                {columns},
                {_head_of(state, state)} != {_head_of(state, f"bitNot({state})")} AS head_differs,
-               countIf({_COUNTED}) AS counted_rows
+               countIf({_COUNTED}) AS counted_rows{ever_high}
         FROM loom.memory_versions
-        WHERE org = {{org:String}} AND /*key*/{where}
-          AND created_at <= toDateTime({{k_settle:UInt32}}, 'UTC')
+        WHERE org = {{org:String}} AND /*key*/{where}{written_by}
         GROUP BY {_KEY_COLS}
-        HAVING counted_rows > 0 AND (head_differs OR ({passes}))
+        HAVING counted_rows > 0{never_high} AND (head_differs OR ({passes}))
         ORDER BY {_KEY_COLS}
         LIMIT {{page:UInt32}}
         """
@@ -1202,9 +1221,8 @@ class ChangedPage:
 _AT_SINCE = _COUNTED.replace("{k:UInt64}", "{since:UInt64}")
 _AT_UNTIL = _COUNTED.replace("{k:UInt64}", "{until:UInt64}")
 _IN_WINDOW = f"{_AT_UNTIL} AND NOT ({_AT_SINCE})"
-# The lives of a key begun by the later bound of a change read, which hold every version
-# that counts at it: the partitions written by then (`created_at`, as in
-# `scope_reduction`).
+# The lives of a key begun by a read's bound (the later bound of a change read), which
+# hold every version that counts at it: the partitions written by then (`created_at`).
 _BEGUN_BY_UNTIL = "\n          AND created_at <= toDateTime({k_settle:UInt32}, 'UTC')"
 # Whether the request may read a version, tested on its own label columns inside the
 # aggregate (`label_scope.fill`), so each bound's version is judged once it is resolved.
