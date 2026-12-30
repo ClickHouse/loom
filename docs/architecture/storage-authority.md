@@ -3835,7 +3835,8 @@ its own served version. `knowledge.outline` reads the chunks of the document it
 outlines, and the chunks `knowledge.synthesize` reads are those of the document
 `knowledge.get` serves there (`source_claims.served_document`), the one whose row holds
 the higher version among those the caller may read: none when that document has no chunk
-under the server's model. `knowledge.inspect` lists each as a document of its own.
+under the server's model. `knowledge.inspect` lists each as a document of its own, and
+words a history's notes from the head of the name that stores it.
 
 Two searches are outside the rule under the ClickHouse authority. A search ordered by
 date keeps one hit a document itself, the row dated latest, and a later page takes any

@@ -3292,6 +3292,21 @@ async def _knowledge_inspect_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.extraction_by_format(ORG, NS, ch=ch)
 
 
+async def _knowledge_inspect_history_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A report of one document: its mark history, and under the derived shadow the oldest
+    ingestion the caller reads, which bounds the shadow's episodes."""
+    from server.core import naming
+    from server.knowledge.store import document_marks
+    from server.knowledge.store import past_time as past_store
+
+    await document_marks.history_reads(ORG, NS, "docs/a.md", limit=201, ch=ch)
+    await past_store.first_ingestions(ORG, NS, "docs/a.md", ch=ch)
+    since = _dt.datetime(2026, 1, 1)
+    await document_marks.history_reads(
+        ORG, naming.shadow_of(NS), "docs/a.md", limit=201, ended_since=since, ch=ch
+    )
+
+
 async def _tune_document_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The document reads behind `namespace.tune`'s chunking draft."""
     from server.knowledge.app.tune import MAX_DOCUMENT_CHARS, MAX_SAMPLE_CHARS
@@ -5996,6 +6011,14 @@ def cases() -> list[Case]:
             {"scope": ("namespace", "own_user"), "cancels": (None, [_CANCELLED_ID])},
             # Each read answers one row with every column the reads return.
             rows=lambda sql, params: [{"n": 0, "source_uri": "docs/a.md"}],
+        )
+    )
+    out.append(
+        Case(
+            "knowledge_inspect_history",
+            "server.knowledge.store.document_marks",
+            _knowledge_inspect_history_reads,
+            {},
         )
     )
     out.append(

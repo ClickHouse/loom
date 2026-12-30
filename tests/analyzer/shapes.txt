@@ -1405,6 +1405,7 @@
 2aa95353a7ca	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 2aaf6bf3bbb2	SELECT uniqExact(namespace, source_uri, doc_version) AS n FROM loom.chunks WHERE org = {org:String} AND (namespace = {lr_t0:String}) AND (namespace, embedding_model, source_uri, doc_version) IN (SELEC
 2abb7130a164	SELECT namespace, agent, user_id, session_id, memory_key, any(tags) AS tags FROM loom.memory_embeddings FINAL WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND memory_key IN {keys:Array(St
+2abf464a62b5	SELECT * FROM loom.document_marks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} ORDER BY opened_at DESC, mark_id LIMIT {limit:UInt32}
 2ac2ff622b95	SELECT op, returned_ids, returned_paths, abstain, route, args_json FROM loom.code_search_trace WHERE org = {org:String} AND namespace = {ns:String} AND trace_run_id = {rid:String} AND ts > now() - INT
 2ac4a721f59f	SELECT (SELECT count() FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND tombstoned_at IS NULL AND embedding_dim = {dim:UInt16}
 2ac704bcfa82	SELECT namespace, max(last_write) AS last_write FROM loom.namespace_write_marks WHERE (org = {org:String} AND namespace IN {nss:Array(String)}) OR (org = ? AND namespace = ?) GROUP BY namespace
@@ -2544,6 +2545,7 @@
 4c0a0c4d2640	SELECT namespace, parent FROM loom.collections FINAL WHERE org = {org:String} AND NOT deleted
 4c0ae4c5f102	SELECT count() AS n FROM loom.llm_response_cache WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 4c1aff8f7f24	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
+4c25f3659498	SELECT * FROM loom.document_marks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} AND (ifNull(closed_at, changed_at) >= {since:DateTime64(?)} OR mark_id IN (SE
 4c31575f4de5	SELECT namespace, count() AS n FROM ( SELECT namespace FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace IN {wh_ns:Array(String)} AND embedding_model = {model:String} AND tombstoned_a
 4c3dea1a0317	SELECT count() AS n FROM loom.memory_embeddings WHERE org = {org:String} AND scope = ? AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}
 4c3f4eec49d0	SELECT count() AS n FROM loom.memory_embeddings WHERE org = {org:String} AND namespace = {ns:String} AND agent = {a:String} AND user_id = {u:String} AND session_id = {s:String} AND memory_key = {k:Str
@@ -8010,6 +8012,7 @@ ef370461b7c4	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.
 ef374b201d7a	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped, d_subject, d_object, total, latest, rn, bound, more)) FROM ( SELE
 ef38839b3106	SELECT count() AS n FROM loom.memory_record_fields WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 ef42b2657e94	SELECT count() AS n FROM loom.code_symbol_stats WHERE org = {org:String} AND namespace = {ns:String}
+ef45895d058f	SELECT namespace, min(doc_version) AS oldest FROM loom.chunks WHERE org = {org:String} AND (namespace = {ls_t0:String}) AND source_uri = {uri:String} GROUP BY namespace
 ef50ef5156d4	SELECT c.namespace AS namespace, c.agent AS agent, c.user_id AS user_id, c.session_id AS session_id, c.chunk_index AS chunk_index, c.parent_memory_key AS parent_memory_key, cosineDistance(c.embedding,
 ef5fbccdae0d	SELECT toString(memory_id) AS id, sum(event_count) AS used FROM loom.memory_usage_events WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)} AND ts >= now() - toInt
 ef64c47d9eba	SELECT reminder_inbox FROM loom.namespaces FINAL WHERE org = {org:String} AND namespace = {ns:String} LIMIT ?

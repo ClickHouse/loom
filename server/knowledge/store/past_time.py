@@ -469,3 +469,24 @@ async def document_ingestions(
         """,
         params=params,
     )
+
+
+async def first_ingestions(
+    org: str, namespace: str, source_uri: str, *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """The stamp of the oldest ingestion stored at `source_uri` that holds a chunk
+    `namespace`'s label condition admits, by the name it is stored under: the namespace,
+    and each derived shadow of it the condition reads that holds one. A mark row holds no
+    label column, so a report's history of a document under the shadow reads the episodes
+    that ended at or after it alone (`marks_read.marks_for`): one that ended before was of
+    a document the shadow held at the address earlier, or of a version of a label the
+    caller does not hold. One grouped read of the address's chunks."""
+    params: dict[str, Any] = {"org": org, "uri": source_uri}
+    admitted = await label_scope.where(params, org=org, targets=[namespace])
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, min(doc_version) AS oldest FROM loom.chunks"
+        f" WHERE org = {{org:String}} AND {admitted} AND source_uri = {{uri:String}}"
+        " GROUP BY namespace",
+        params=params,
+    )
+    return {str(r["namespace"]): int(r["oldest"]) for r in rows}

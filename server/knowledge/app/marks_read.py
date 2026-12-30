@@ -233,6 +233,7 @@ async def marks_for(
     replaces: bool = False,
     replaced_by: bool = False,
     rests_on: bool = False,
+    history_since: Mapping[Key, datetime | None] | None = None,
 ) -> PageMarks:
     """The open marks, parse records, tracking sections, readability and check states of
     `docs`, in two dependent rounds of concurrent statements, and beside them what the
@@ -241,12 +242,15 @@ async def marks_for(
     outline or a history, whose answer names no tracking section) round two reads only for
     the repositories the code marks name and `repos`. With `history`, each document's
     marks are its episodes, open and closed, newest first, at most HISTORY_MAX + 1
-    (`with_history`), and its ended edges are read too; with `replaces`, the documents
-    each replaces are read too; with `replaced_by` (a get, a search page, a history's
-    `replaced` closes), the documents that replace them. Round two also reads what the
-    reader may know of the decisions the decision marks name; with `rests_on` (a get of
-    one document), round one reads the document's Rests on entries with its parse record,
-    its rests_on edges come with its other edges, and its decision read waits for them."""
+    (`with_history`), and its ended edges are read too; a document `history_since` bounds
+    takes only the episodes that ended at or after its bound and those open now
+    (`document_marks.history_reads`), and one bound to None its open marks alone. With
+    `replaces`, the documents each replaces are read too; with `replaced_by` (a get, a
+    search page, a history's `replaced` closes), the documents that replace them. Round
+    two also reads what the reader may know of the decisions the decision marks name;
+    with `rests_on` (a get of one document), round one reads the document's Rests on
+    entries with its parse record, its rests_on edges come with its other edges, and its
+    decision read waits for them."""
     keys = sorted(set(docs))
     known = configured_repositories(org)
     names = display_names(known)
@@ -267,7 +271,16 @@ async def marks_for(
     sources = asyncio.create_task(_serve_links(org, links))
     try:
         page = await _rounds(
-            org, keys, names, owners, repos, links, tracking=tracking, history=history, got=got
+            org,
+            keys,
+            names,
+            owners,
+            repos,
+            links,
+            tracking=tracking,
+            history=history,
+            got=got,
+            since=history_since or {},
         )
         return replace(page, links=await sources)
     finally:  # nothing read beside the rounds outlives them
@@ -291,13 +304,11 @@ async def _rounds(
     tracking: bool,
     history: bool,
     got: Key | None,
+    since: Mapping[Key, datetime | None],
 ) -> PageMarks:
     """`marks_for` without the sources: its two rounds. Only a get's (`got`) decision read
     waits for the edges (`links`)."""
-    reads = [
-        document_marks.history_reads(org, ns, uri, limit=HISTORY_MAX + 1)
-        for ns, uri in (keys if history else ())
-    ]
+    reads = [_episodes(org, k, since) for k in (keys if history else ())]
     rows_m, rows_p, episodes = await asyncio.gather(
         document_marks.open_reads(org, keys),
         document_parses.section_index(org, keys, links=got is not None),
@@ -397,6 +408,17 @@ async def _hints(org: str, got: Key | None, listed: RestsOnEntries | None) -> Hi
     if got is None or listed is None:
         return None
     return await decision_mark_reads.namespace_hints(org, listed.warnings, doc_namespace=got[0])
+
+
+async def _episodes(org: str, key: Key, since: Mapping[Key, datetime | None]) -> Sequence[OpenRead]:
+    """A history's episodes of the document at `key`, bounded as `since` says (`marks_for`):
+    none read for one bound to None, whose open marks alone stand."""
+    if key not in since:
+        return await document_marks.history_reads(org, *key, limit=HISTORY_MAX + 1)
+    bound = since[key]
+    if bound is None:
+        return ()
+    return await document_marks.history_reads(org, *key, limit=HISTORY_MAX + 1, ended_since=bound)
 
 
 def with_history(open_reads: Sequence[OpenRead], episodes: Sequence[OpenRead]) -> list[OpenRead]:

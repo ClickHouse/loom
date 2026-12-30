@@ -2209,6 +2209,23 @@ holding a text by address: the target's and its shadow's at one address count on
 take one place a section key. A place carries the namespace of the record that holds it,
 the target's when both do, and the report names it from that record.
 
+`knowledge.inspect` reads each listed document's anchors, open marks and links, and the
+mark history of the one document a report names and the row that words its notes, under
+the name that stores the row the report serves (`InspectDocument._stored_in`): a
+person's kept document and the shared one at its address each show their own, and a
+caller whose labels do not admit the shadow's row is served the target's and reads the
+target's sections alone, with the statements of an address the shadow holds nothing at.
+A history takes the episodes of each name whose ingestions are in the document's history
+(`serving.in_history_of`), as its revisions do. A mark row holds no label column, and the
+shadow can keep at one address the episodes of a document deleted since under a set the
+caller does not hold, or of a version of such a set: the history reads the shadow's
+episodes that ended at or after the oldest ingestion stored there that holds a chunk the
+label condition admits (`past_time.first_ingestions`), and those open now, which are the
+served document's since a delete closes every open mark (`document_marks.history_reads`).
+That read runs only for a history that reads a shadow name, which only the served row and
+the names the condition admits put in it. The notes are worded from the row stored under
+that name when the condition admits it, by the target's review rules.
+
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a
 reference such as `memory:<target>/<key>`, a name in text the server composed, a key of a

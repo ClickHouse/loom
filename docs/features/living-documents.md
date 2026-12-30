@@ -500,6 +500,13 @@ author. Each part carries its own `closed`. `interrupted` marks an episode a wri
 off before it recorded the mark's state; a later state of the section holds. Code
 details are redacted as on every read.
 
+A labelled document's marks are kept with it in the namespace's derived shadow, so a
+person's kept version and the shared one each have their own history, and a document a
+write moved between the two keeps the episodes it left under the other name. Under the
+shadow the history lists the episodes that ended at or after the oldest version of the
+document there you can read, and those open now: an earlier one was of a document or a
+version you cannot read.
+
 `knowledge.outline` serves each section's open mark on its entry (`mark`), and the marks
 of the document level and of sections no entry lists in `document_marks`.
 
