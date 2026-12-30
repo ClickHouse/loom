@@ -330,7 +330,7 @@ class GraphNode(_Sparse):
     # The node's links counted, every one the reader may read; left out of a page that
     # continues past the node's first 20,001 links, which counts from its position.
     degree: int | None = Field(default=None, ge=0)
-    # True: the count stopped before the node's links ended.
+    # True: the node has at least `degree` links; the count stops at that bound.
     degree_bounded: bool | None = None
     # True: not every link of the node was served.
     truncated: bool | None = None

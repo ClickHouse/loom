@@ -21,7 +21,9 @@ from contextlib import suppress
 from typing import Any, Literal
 
 from server.core import label_scope, pg
+from server.core.ch import op_named
 from server.core.ch_params import fitting
+from server.core.diagnostics import private_work
 from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -57,6 +59,7 @@ from server.memory.domain.memory_types import is_definition
 from server.memory.domain.promotion_source import parse_promotion_source
 from server.memory.domain.provenance import copied_of
 from server.memory.store import pg_memory, protection_gate
+from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
 
@@ -70,7 +73,11 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
 
     ch = get_client()
     params: dict[str, Any] = {"org": input.org, "k": input.memory_key}
-    in_label = await label_scope.where(params, org=input.org, targets=[input.namespace])
+    in_label = await label_scope.where(
+        params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
+    )
+    # As a key read with an open axis picks it; the name and identity make it total (target
+    # and shadow can share an identity).
     row = await ch.query_one(
         f"""
         SELECT tags, created_at, user_id, agent, actor, source_trace, source_resource_id,
@@ -80,6 +87,8 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
           AND {in_label}
           AND memory_key = {{k:String}}
           AND tombstoned_at IS NULL
+          AND (expires_at IS NULL OR expires_at > now())
+        ORDER BY {WILDCARD_KEY_ORDER}, namespace, agent, user_id, session_id
         LIMIT 1
         """,
         params=params,
@@ -644,6 +653,11 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
     )
 
 
+def _label_columns(row: object) -> dict[str, Any]:
+    """`row`'s label set and removals, the columns a search document copies from its row."""
+    return label_scope.carried(row, label_scope.DEPENDENT_COLUMNS)
+
+
 async def handle_memory_dedup_collapse(
     input: MemoryDedupCollapseInput,
 ) -> MemoryDedupCollapseOutput:
@@ -677,17 +691,28 @@ async def handle_memory_dedup_collapse(
     )
     canonical_key = {r.canonical_id: r.memory_key for r in canon_rows}
     live = [p for p in pairs if p.duplicate_of in canonical_key]
-    identities = {(p.agent, p.user_id, p.session_id, p.memory_key) for p in live}
-    mirror = await memory_repo.embedding_mirror_for_keys(
-        input.org, input.namespace, [p.memory_key for p in live]
-    )
-    stale = [
-        r
-        for r in mirror
-        if (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
-        in identities
-        and str(r.get("status") or "") != "duplicate"
-    ]
+    # A row's mirror rows are stored under its own name, and a kept version in the derived
+    # shadow shares the identity of the target's row: each pair's are read under its name.
+    # A document copies the label columns of the version it was built from, and labels
+    # decide who reads it: one of another version (another model's, of an earlier text) can
+    # carry a set the request does not read, so only those that carry the label columns of
+    # the row read are restamped. A relabel in place whose vector re-emit failed
+    # (`labels.relabel_in_place`) leaves the row's documents under the old label, and they
+    # are left too; `loom reconcile-status --apply` on the row's name mirrors its status
+    # onto them. The reads take every live document at the keys, those of a hidden version
+    # included, so they run as private work: what they read counts in no `Server-Timing`.
+    stale: list[dict[str, Any]] = []
+    for ns in sorted({p.namespace for p in live}):
+        here = [p for p in live if p.namespace == ns]
+        read = {(p.agent, p.user_id, p.session_id, p.memory_key): _label_columns(p) for p in here}
+        with private_work(logs_after=True), op_named():
+            mirror = await memory_repo.embedding_mirror_for_keys(
+                input.org, ns, [p.memory_key for p in here]
+            )
+        for r in mirror:
+            ident = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
+            if read.get(ident) == _label_columns(r) and str(r.get("status") or "") != "duplicate":
+                stale.append(r)
     restamped = 0
     if not input.dry_run and stale:
         restamped = await memory_repo.restamp_embedding_rows(

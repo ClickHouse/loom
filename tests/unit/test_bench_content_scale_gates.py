@@ -1513,7 +1513,7 @@ def test_gates_another_harness_reports_point_to_one_that_exists() -> None:
 def test_needs_are_held_by_importable_modules_only() -> None:
     assert gates.SHARD_SEARCH.held()
     assert gates.TRAINING.held()
-    assert not gates.BACKUPS.held()
+    assert gates.BACKUPS.held()
     assert not gates.Need("x", "server.no_such_package.module").held()
 
 

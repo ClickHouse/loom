@@ -1,9 +1,11 @@
 """One 200,000-character document read by character ranges against a running server, on
 every surface that reads it: `loom docs cat --chars 0: --reply-chars N --json`, the Python
 SDK's `knowledge.get_pages(chars=(0, None), reply_chars=N)` and the MCP fetch tool, each
-following the answers' `cut.next` to the end. Given the same `reply_chars` the three serve
-the same ranges, each joins to the stored text byte for byte, and each last page says the
-read is complete; with no `reply_chars` an MCP read pages under the transport's ceiling."""
+following the answers' `cut.next` to the end. Given the same `reply_chars` the CLI and the
+SDK serve the same ranges and an MCP page, planned without the empty values MCP leaves
+out, holds at least as much; each joins to the stored text byte for byte, and each last
+page says the read is complete; with no `reply_chars` an MCP read pages under the transport's
+ceiling."""
 
 from __future__ import annotations
 
@@ -138,10 +140,13 @@ def _mcp_pages(t: Tenant, arguments: dict[str, Any]) -> list[tuple[str, dict[str
     return pages
 
 
-async def test_the_cli_the_sdk_and_mcp_serve_the_same_ranges(tenant: Tenant) -> None:
-    """Fails when one surface pages at other ranges than the others at the same
-    `reply_chars`, when a surface's pages do not join to the stored text, or when its
-    last page does not say the read is complete."""
+async def test_the_cli_and_the_sdk_serve_the_same_ranges_and_mcp_fills_its_own(
+    tenant: Tenant,
+) -> None:
+    """Fails when the CLI pages at other ranges than the SDK at the same `reply_chars`,
+    when an MCP reply outgrows them or its page holds less than theirs, when a surface's
+    pages do not join to the stored text, or when its last page does not say the read is
+    complete."""
     stored = _stored(tenant)
     arguments = {
         "source_uri": tenant.uri,
@@ -149,11 +154,14 @@ async def test_the_cli_the_sdk_and_mcp_serve_the_same_ranges(tenant: Tenant) -> 
         "chars": {"start": 0, "end": None},
         "reply_chars": REPLY_CHARS,
     }
-    mcp = [answer for _, answer in _mcp_pages(tenant, arguments)]
+    replies = _mcp_pages(tenant, arguments)
+    mcp = [answer for _, answer in replies]
     sdk = await _sdk_pages(tenant)
     cli = _cli_pages(tenant)
     assert len(sdk) > 10
-    assert _ranges(cli) == _ranges(sdk) == _ranges(mcp)
+    assert _ranges(cli) == _ranges(sdk)
+    assert all(len(text) <= REPLY_CHARS for text, _ in replies)
+    assert len(mcp) <= len(sdk) and len(mcp[0]["content"]) >= len(sdk[0]["content"])
     for pages in (cli, sdk, mcp):
         assert "".join(p["content"] for p in pages) == stored
         assert pages[-1]["complete"] is True

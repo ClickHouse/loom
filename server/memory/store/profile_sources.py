@@ -230,7 +230,9 @@ async def profile_row(
         "label": label,
         "actor": WORKER_ACTOR,
     }
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     row: dict[str, Any] | None = await ch.query_one(
         f"""
         SELECT toString(memory_id) AS memory_id, version, value, tags, valid_at,

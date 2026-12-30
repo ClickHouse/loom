@@ -25,6 +25,7 @@ from server.core import governance_journal, instances, sealed_keys
 from server.core.caller_regex import compile_caller_regex
 from server.core.errors import OverloadedError, SecretRefusedError
 from server.core.hashing import as_valid_unicode
+from server.core.naming import target_of
 from server.core.sealed_keys import SealedKey
 from server.core.secrets_at_rest import seal
 from server.core.ttl_cache import MISS, TtlCache
@@ -179,15 +180,17 @@ async def owner_policy(org: str, namespace: str, tags: Sequence[str]) -> ScreenP
     source for `_owner_policies`' 30 s, so a run over many documents reads it once. `refuse`
     masks instead: a rewrite moves or cuts text the deployment already stores, and an
     erasure that stored nothing would leave the words it removes. Controls that cannot be
-    read leave the default, which lets no value through that an allow pattern would have."""
+    read leave the default, which lets no value through that an allow pattern would have.
+    A document stored in a derived shadow screens under its target's source: no source
+    is registered under a shadow's name."""
     # Imported here: the source controls build on the source ops, which screen.
     from server.knowledge.app import source_controls
 
-    name = source_name_of(tags)
-    key = (org, namespace, name)
+    name, target = source_name_of(tags), target_of(namespace)
+    key = (org, target, name)
     pol = _owner_policies.get(key, MISS)
     if pol is MISS:
-        src = await sources_store.get_source(org, namespace, name) if name else None
+        src = await sources_store.get_source(org, target, name) if name else None
         controls = None
         if src is not None:
             with contextlib.suppress(ControlsUnreadable):

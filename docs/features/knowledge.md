@@ -10361,8 +10361,8 @@ The walk keeps each read bounded:
 - **Per-node limit.** When `limit` leaves links of a node over, the node carries
   `truncated` and a `cut` with reason `limit`, the links not yet served in `remaining`
   and the `next` call that serves the rest of that node's links. The document's links
-  past its first 20,001 are read the same way. A node marked `degree_bounded` stopped
-  counting before its links ended, and its cut has no `remaining`.
+  past its first 20,001 are read the same way. A node marked `degree_bounded` has at
+  least `degree` links, and its cut has no `remaining`.
 - **Node cap.** One answer lists at most `knowledge_links_traverse_max_nodes` nodes
   (2,500), the documents read included, and one node reached at least past them, so a
   read of more documents than the cap still walks on. Past it the graph carries `cut`
@@ -12225,9 +12225,15 @@ default 20) bounds the listed documents and every finding's samples.
   model, distinct versions, characters per chunk) and its decisions. A person's kept
   document in the namespace's derived shadow beside the shared one at its address is
   listed as a document of its own, with its own chunks, retired versions, `revisions` and
-  change notes. A document a write moved between the namespace and its shadow keeps the
-  retired versions and revisions it left under the other name. A kept document neither
-  takes the history of a deleted shared one nor lends its own to the shared one.
+  change notes, the anchors, open marks and edges (`derived_from`, `derived_into`) stored
+  under its name ([labels](../architecture/labels.md#reading-a-shadow)), and on a report
+  of that one document a `stale_history`, which for a document stored in the shadow holds
+  its open marks alone. A document a write moved between the namespace and its
+  shadow keeps the retired versions and revisions it left under the other name, and a
+  document moved into the shadow the mark episodes it left in the namespace. A kept
+  document neither takes the history of a deleted shared one nor lends its own to the
+  shared one. A caller whose labels do not admit the kept document is served the shared
+  one, with the shared one's sections alone.
   `listed_complete` says whether the list holds every live document (under the Postgres authority, also
   that every commit was published and the listed rows were checked). Under the Postgres
   authority the document sections read ClickHouse, which can trail what Postgres

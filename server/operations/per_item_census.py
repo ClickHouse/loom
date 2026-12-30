@@ -120,6 +120,10 @@ CALLER_COMMANDS: Final[Mapping[str, str]] = {
     for plugin in ("claude-code-plugin", "codex-plugin")
     for name, shows in (
         ("loom-brief", "the person's session briefs, which it lists, loads and saves"),
+        (
+            "loom-code-locate",
+            "the code locations that answer the person's one question, printed to its caller",
+        ),
         ("loom-memories-waiting", "the memories held for the person's review, and their decisions"),
         ("loom-runs", "the person's active runs and the questions that wait for them"),
     )

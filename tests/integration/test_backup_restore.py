@@ -34,6 +34,7 @@ async def test_backup_writes_manifest_and_jsonl(
     tmp_path: Path,
     control_plane_url: str,
     ch_client,
+    mint_test_token,
 ) -> None:
     """Backup produces a manifest.json + per-table NDJSON files for an org."""
     from loom import Agent
@@ -41,7 +42,10 @@ async def test_backup_writes_manifest_and_jsonl(
     org = f"bkp-{uuid.uuid4().hex[:6]}"
     ns = f"bn-{uuid.uuid4().hex[:6]}"
 
-    async with Agent(org=org, namespace=ns, agent="w", base_url=control_plane_url) as a:
+    tok = mint_test_token(org=org)
+    async with Agent(
+        org=org, namespace=ns, agent="w", base_url=control_plane_url, api_key=tok
+    ) as a:
         await a.memory.set("k1", {"v": 1}, memory_type="semantic")
         await a.memory.set("k2", {"v": 2}, memory_type="semantic")
 
@@ -68,6 +72,7 @@ async def test_round_trip_preserves_rows(
     tmp_path: Path,
     control_plane_url: str,
     ch_client,
+    mint_test_token,
 ) -> None:
     """Back up, truncate one org's rows, restore — count returns."""
     from loom import Agent
@@ -75,7 +80,10 @@ async def test_round_trip_preserves_rows(
     org = f"bkp-rt-{uuid.uuid4().hex[:6]}"
     ns = f"rt-{uuid.uuid4().hex[:6]}"
 
-    async with Agent(org=org, namespace=ns, agent="w", base_url=control_plane_url) as a:
+    tok = mint_test_token(org=org)
+    async with Agent(
+        org=org, namespace=ns, agent="w", base_url=control_plane_url, api_key=tok
+    ) as a:
         for i in range(3):
             await a.memory.set(f"k{i}", {"v": i}, memory_type="semantic")
 
