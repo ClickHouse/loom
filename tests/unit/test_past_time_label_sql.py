@@ -110,7 +110,8 @@ async def test_a_read_at_a_bound_holds_the_hidden_version_for_its_caller_to_judg
     assert [r.version for r in rows] == [V2, V1]
     assert rows[0].reach_removed == [ENTRY] and not label_scope.admits(rows[0], HIDING)
     ladder, cut = await past_time.ladder(ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch)
-    assert [v for _, v, _ in ladder[KEY]] == [V3, V2, V1] and cut == {}
+    assert [(v.version, v.readable) for v in ladder[KEY]] == [(V3, True), (V2, False), (V1, True)]
+    assert cut == {}
 
 
 async def test_a_wildcard_read_widens_to_an_identity_it_may_read(

@@ -591,6 +591,39 @@ def test_a_version_is_superseded_where_a_read_by_key_takes_another_name_over(
         assert answer.superseded_at == version_time(_V3), hours_ago
 
 
+def test_a_version_under_todays_name_is_superseded_where_another_name_took_over() -> None:
+    """A rollback leaves the namespace's version (`_V1`) and the shadow's later one (`_V2`)
+    live, and a later write lands the namespace's `_V3`, which a read by key serves today.
+    A read between the first two serves the namespace's version, superseded when the
+    shadow's was written: a read by key between that and `_V3` served the shadow's. Fails
+    when a version under today's name is dated by that name alone, superseded at `_V3`."""
+    rows = [
+        _row(_V1, value="X", content_sha256="x"),
+        _shadowed(_V2, value="Y", content_sha256="y"),
+        _row(_V3, value="Z", content_sha256="z"),
+    ]
+    bounds = {
+        "ns": _bounds(_V3, next_above=_V3, newest_sha256="z", first_write=_AT5),
+        _SHADOW: _bounds(
+            _V2,
+            next_above=_V2,
+            next_found_above=_V2,
+            next_served_above=_V2,
+            newest_sha256="y",
+            first_write=_AT3,
+        ),
+    }
+    heads = {"ns": _head(_V3), _SHADOW: _head(_V2)}
+    answer = _two_names(rows, bounds, heads, 4)
+    assert answer.row is not None and (answer.row.namespace, answer.row.version) == ("ns", _V1)
+    assert (answer.since, answer.superseded_at) == ("changed", version_time(_V2))
+    between = _two_names(rows, bounds, heads, 2.5)
+    assert between.row is not None and (between.row.namespace, between.row.version) == (
+        _SHADOW,
+        _V2,
+    )
+
+
 def _high_expired_in_the_shadow() -> tuple[list[MemoryRow], dict[str, KeyBounds], dict[str, Head]]:
     """A `high` key: the namespace's live head (`_V1`), and the shadow's newer head (`_V3`),
     past its own expiry and not yet swept."""
@@ -654,6 +687,23 @@ async def test_a_high_key_past_the_expiry_of_the_head_it_is_judged_by_answers_no
     guard, _ = await _guard_by_name(monkeypatch, listed, bounds, heads)
     assert guard.hides(listed[0])
     assert KEY not in await past_time.served_lives("o", "ns", [KEY], 0)
+
+
+def test_a_key_whose_served_head_its_name_drops_is_held_under_no_name() -> None:
+    """No head of the key is live: the namespace's is its writer's delete, which the head
+    check serves, and the shadow's is `high` and past its own expiry, which it drops. A
+    read by key judges the key by the shadow's head, the one it picks, so the key answers
+    as one that never existed, and `held_by_name` drops it before any version is read for
+    it. Fails when a key is held while any name's head passes the check."""
+    expired = NOW - timedelta(minutes=30)
+    bounds = {
+        "ns": _bounds(_MOVED, last_delete=_MOVED, high=True, first_write=_AT5),
+        _SHADOW: _bounds(_V3, high=True, first_write=_AT2),
+    }
+    heads = {"ns": _head(_MOVED, tombstoned_at=NOW), _SHADOW: _head(_V3, expires_at=expired)}
+    assert past_time.head_verdict(heads["ns"], bounds["ns"], None, NOW) == "serve"
+    assert not past_time.held_by_name(heads, bounds, None, NOW)
+    assert past_time.held_by_name({"ns": heads["ns"]}, bounds, None, NOW)
 
 
 # ------------------------------------------------------------------ what memory.history lists
@@ -3908,6 +3958,9 @@ async def test_a_cut_ladder_names_the_lowest_version_it_lists(
             "memory_key": key,
             "version": stamp,
             "sha256": "",
+            "readable": 1,
+            "deleted": 0,
+            "status": "active",
         }
 
     monkeypatch.setattr(store, "LADDER_VERSIONS", 2)
@@ -3924,14 +3977,14 @@ async def test_a_cut_ladder_names_the_lowest_version_it_lists(
         version("a", "other", 4),
     ]
     held, cut = await store.ladder("o", "ns", ["k", "other"], scope=WHOLE_NAMESPACE, ch=_Rows(rows))
-    assert [(key[0], stamp) for key, stamp, _ in held["k"]] == [
-        ("a", 10),
-        ("a", 9),
-        ("a", 8),
-        ("b", 7),
-        ("b", 5),
+    assert [(v.key_id[0], v.namespace, v.version) for v in held["k"]] == [
+        ("a", "ns~derived", 10),
+        ("a", "ns", 9),
+        ("a", "ns", 8),
+        ("b", "ns", 7),
+        ("b", "ns", 5),
     ]
-    assert [stamp for _, stamp, _ in held["other"]] == [4]
+    assert [v.version for v in held["other"]] == [4]
     assert cut == {"k": 8}
 
     copies = [
@@ -3992,8 +4045,8 @@ async def test_todays_rows_under_the_postgres_authority_keep_the_callers_scope(
     own_user = ReadFilters(scope="own_user", user_id="u-1", session_id=None)
     rows = await store.rows_today("o", "ns", [mine, theirs], scope=own_user, ch=ch)
 
-    assert list(rows) == [mine]
-    row = rows[mine]
+    assert list(rows) == [mine] and list(rows[mine]) == ["ns"]
+    row = rows[mine]["ns"]
     assert (row.agent, row.user_id, row.session_id, row.memory_key) == mine
     assert row.value == "my text"
     assert asked == [[("o", "ns", *mine), ("o", "ns", *theirs)]]

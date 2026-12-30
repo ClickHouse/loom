@@ -249,20 +249,20 @@ async def ladder_versions(
     `label` admits below it, or was read to its limit: the rule runs an identity's
     versions under both names as one history (`upstream.event_times`), so a hidden
     version never lets a version below it stand for a time its name's run is not known.
-    A hidden version with no readable one below it cuts nothing: before the next readable
-    version above it, its name held no head `label` admits, so a row the request cannot
-    read, such as another writer's own row in the shadow, changes no list. The limit
-    counts the versions `label` leaves out too, as a cap on a read by the names alone
-    does: in the rare list where they fill it below a hidden version, the identity is cut
-    there, where without them it would read whole. Each version
-    is judged with its writer and table named, so the reader's own rows of a set read on
-    those rows alone are listed, as the live read serves them. A version left out under a
-    label state the scope read short (`summary_unread`, `shadows_unread`, `capped`,
-    `items_unchecked`, `items_past_bound`) is judged as any other the scope leaves out, as
-    every read of it serves fewer rows: whether it exists changes no answer a hidden head
-    gives. The state statement is sent for the kind versions each name's list holds, so a
-    version a list never reaches sends none. A scope with nothing to leave out selects and
-    judges no label column."""
+    A hidden version with no readable one below it cuts nothing: before the next
+    readable version above it, its name held no head `label` admits, so a row the
+    request cannot read, such as another writer's own row in the shadow, changes no
+    list. The limit counts the versions `label` leaves out too, as a cap on a read by
+    the names alone does: in the rare list where they fill it below a hidden version,
+    the identity is cut there, where without them it would read whole. Each version is
+    judged with its writer and table named, so the reader's own rows of a set read on
+    those rows alone are listed, as the live read serves them. A version left out under
+    a label state the scope read short (`summary_unread`, `shadows_unread`, `capped`,
+    `items_unchecked`, `items_past_bound`) is judged as any other the scope leaves out,
+    as every read of it serves fewer rows: whether it exists changes no answer a hidden
+    head gives. The state statement is sent for the kind versions each name's list
+    holds, so a version a list never reaches sends none. A scope with nothing to leave
+    out selects and judges no label column."""
     read = await _ladder(
         org, namespace, keys, scope=scope, label=label, states=states, ch=ch, by_name=False
     )
@@ -556,12 +556,16 @@ _STATE_HOLDERS = """(agent, user_id, session_id, memory_key) IN (
                     AND memory_type = 'decision' AND hasAny(tags, {aside:Array(String)})/*scope*/
               )/*scope*/"""
 
-# Each version read twice, once under its own name and once under '' for both names, and
-# the window that compares each with the one before it in the same row and leg.
-_LEGS = """
+
+def _legs(by: str = "") -> str:
+    """Each version read twice, once under its own name and once under '' for both names,
+    and the window that compares each with the one before it in the same row and leg, and
+    in the same value of the columns `by` names, when it names any."""
+    return f"""
             ARRAY JOIN [toString(namespace), ''] AS leg
-            WINDOW w AS (PARTITION BY leg, memory_key, memory_id ORDER BY version
+            WINDOW w AS (PARTITION BY leg, {by}memory_key, memory_id ORDER BY version
                          ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)"""
+
 
 # The keys whose rows changed state (hash, status, deleted, or when the row stops being
 # served) after the key's `since`, or whose expiry or stated end passed since then; each
@@ -570,59 +574,66 @@ _LEGS = """
 # new expiry or stated end is a new state: a row re-set after its expiry passed is served
 # again under the same id and hash. A tuple holding a NULL compares as NULL, so the two
 # times are read as 0 when unset. `{keys}` and `{sinces}` are parallel arrays.
-# Each row's versions are compared twice (`_LEGS`): under each name alone, as a reader of
+# Each row's versions are compared twice (`_legs`): under each name alone, as a reader of
 # one name reads them, and under both names together, as the rule runs a reader's history
 # of both. A kept version and the shared one beside it hold one memory id, so a shared
 # version that matches the kept one before it changed against its own, and one that
 # matches its own changed against the kept one between. Each name's list is limited apart,
 # the versions the request may not read counted, as the ladder limits it. The versions the
 # request may read, each judged by its own label columns and writer (`/*label*/`), are
-# compared with each other alone. A version it may not read, such as another writer's own
-# row in the shadow, is a change where its name's list of the identity holds a readable
-# version below it: the ladder then ends that list above it, or cuts the identity, so a
-# dependent of the readable version may read otherwise. An identity that holds only
-# versions the request may not read lists no key, and the worklist runs no batch for it.
+# compared with each other alone (`changed`). The ladder depends on a version the request
+# may not read only through the newest such version of a list, so a version is a change
+# where it is readable and the version directly below it in its name's list of the
+# identity is not, or the other way round (`flipped`), at the time it was written: the
+# list then ends at it, or no longer does. A later version the request may not read above
+# one it may not read, or a redaction or a delete stamped on such a version in place,
+# changes nothing, and an identity that holds only versions the request may not read lists
+# no key, so the worklist runs no batch for it.
 _CLAIM_CHANGES_SQL = (
     """
-        SELECT memory_key, max(ev) AS newest
+        SELECT memory_key, max(if(changed, ev, written)) AS newest
         FROM (
-            SELECT memory_key, ev, since, expires_at, valid_to, on_expire, readable,
-                   readable_below, state, lagInFrame(state) OVER w AS before,
-                   row_number() OVER w AS n
+            SELECT memory_key, ev, written,
+                   readable AND ((ev > since AND (n = 1 OR state != before))
+                                 OR (on_expire != 'demote' AND expires_at > since
+                                     AND expires_at <= now())
+                                 OR (valid_to > since AND valid_to <= now())) AS changed,
+                   readable != readable_before AND written > since AS flipped
             FROM (
-                SELECT namespace, memory_key, memory_id, version, expires_at, valid_to,
-                       on_expire,
-                       transform(memory_key, {keys:Array(String)}, {sinces:Array(DateTime)},
-                                 toDateTime(0)) AS since,
-                       greatest(fromUnixTimestamp64Nano(toInt64(version)),
-                                ifNull(invalid_at, toDateTime(0)),
-                                ifNull(tombstoned_at, toDateTime(0)),
-                                ifNull(redacted_at, toDateTime(0))) AS ev,
-                       tuple(toStringCutToZero(content_sha256), toString(status),
-                             isNull(tombstoned_at), ifNull(expires_at, toDateTime(0)),
-                             ifNull(valid_to, toDateTime(0)), on_expire) AS state,
-                       (/*label*/) AS readable,
-                       max(readable) OVER (
-                           PARTITION BY namespace, agent, user_id, session_id, memory_key
-                           ORDER BY version
-                           ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS readable_below
-                FROM loom.memory_versions FINAL
-                PREWHERE org = {org:String} AND /*key*/
-                  AND """
+                SELECT memory_key, ev, written, since, expires_at, valid_to, on_expire,
+                       readable, readable_before, state,
+                       lagInFrame(state) OVER w AS before, row_number() OVER w AS n
+                FROM (
+                    SELECT namespace, memory_key, memory_id, version, expires_at, valid_to,
+                           on_expire,
+                           transform(memory_key, {keys:Array(String)},
+                                     {sinces:Array(DateTime)}, toDateTime(0)) AS since,
+                           fromUnixTimestamp64Nano(toInt64(version)) AS written,
+                           greatest(written, ifNull(invalid_at, toDateTime(0)),
+                                    ifNull(tombstoned_at, toDateTime(0)),
+                                    ifNull(redacted_at, toDateTime(0))) AS ev,
+                           tuple(toStringCutToZero(content_sha256), toString(status),
+                                 isNull(tombstoned_at), ifNull(expires_at, toDateTime(0)),
+                                 ifNull(valid_to, toDateTime(0)), on_expire) AS state,
+                           (/*label*/) AS readable,
+                           lagInFrame(readable) OVER (
+                               PARTITION BY namespace, agent, user_id, session_id, memory_key
+                               ORDER BY version
+                               ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS readable_before
+                    FROM loom.memory_versions FINAL
+                    PREWHERE org = {org:String} AND /*key*/
+                      AND """
     + _HOLDERS
     + """
-                ORDER BY memory_key, version DESC
-                LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
-            )
-            """
-    + _LEGS.replace("PARTITION BY leg,", "PARTITION BY leg, readable,")
+                    ORDER BY memory_key, version DESC
+                    LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
+                )
+                """
+    + _legs("readable, ")
     + """
+            )
         )
-        WHERE (readable AND ((ev > since AND (n = 1 OR state != before))
-                             OR (on_expire != 'demote' AND expires_at > since
-                                 AND expires_at <= now())
-                             OR (valid_to > since AND valid_to <= now())))
-           OR (NOT readable AND readable_below AND ev > since)
+        WHERE changed OR flipped
         GROUP BY memory_key"""
 )
 
@@ -635,7 +646,7 @@ _CLAIM_CHANGES_SQL = (
 # holds no `set-aside:` tag for `_STATE_HOLDERS` to find, so the `reinstated` notes of
 # rows resting on it show on reads only. `{declared}` (epoch microseconds, 0 for none) is
 # parallel to `{keys}`. Each row's runs are read under each name alone and under both names
-# together (`_LEGS`), over the versions the request may read alone.
+# together (`_legs`), over the versions the request may read alone.
 _STATE_CHANGES_SQL = (
     """
         SELECT memory_key, if(head_state != '', run_start, ended) AS newest
@@ -669,7 +680,7 @@ _STATE_CHANGES_SQL = (
                     LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
                 )
                 """
-    + _LEGS
+    + _legs()
     + """
             )
             GROUP BY leg, memory_key, memory_id
@@ -735,13 +746,15 @@ async def changed_upstreams(
     dependent stood behind is listed, unless `limit` cuts it, or it is a decision restored
     since it was set aside: it holds no `set-aside:` tag for `_STATE_HOLDERS` to find, so
     the `reinstated` notes of rows resting on it show on reads only. A row's versions are
-    compared under each name alone and under both names together (`_LEGS`), so a version
+    compared under each name alone and under both names together (`_legs`), so a version
     under one name, such as a kept version a reader may not read, never hides a change
     the other name's versions hold; a change only one comparison shows lists the key all
     the same, and the ladder then judges it. Only the versions the request may read are
-    compared with each other; one it may not read is a change where a readable version of
-    its name's list lies below it (`_CLAIM_CHANGES_SQL`), so an identity that holds only
-    rows it may not read lists no key and adds no batch to the worklist."""
+    compared with each other; one it may not read is a change where the version directly
+    below it in its name's list is readable, and one it may read where the version below
+    is not (`_CLAIM_CHANGES_SQL`), as the ladder ends a list at its newest hidden version:
+    an identity that holds only rows it may not read lists no key and adds no batch to the
+    worklist, and another writer's write over its own hidden row lists none."""
     params: dict[str, Any] = {"org": org, "per": LADDER_VERSIONS + 1, "limit": int(limit)}
     columns: tuple[str, ...] = ("keys", "sinces")
     rows_in: list[tuple[Any, ...]] = sorted(since.items())

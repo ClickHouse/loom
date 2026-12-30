@@ -54,7 +54,7 @@ from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.memory_types import DEFINITION
-from server.memory.domain.past_time import CHANGE_LIVE_STATUSES
+from server.memory.domain.past_time import CHANGE_LIVE_STATUSES, LadderVersion
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import pg_memory
@@ -273,7 +273,7 @@ class Head:
     @property
     def served(self) -> bool:
         """Whether a read by key serves the head before another name's
-        (`reads.SERVED_ROWS`): live, of a served status."""
+        (`reads.SERVED_ROWS`): not deleted, and of a served status."""
         return self.tombstoned_at is None and self.status in SERVED_STATUSES
 
 
@@ -425,12 +425,14 @@ LADDER_VERSIONS = 512
 # reads it. Both read the namespace by its names alone: the ladder only names versions,
 # and each one a receipt matches is read again and judged by its own label columns
 # (`app.past_time.read_versions`), so a hidden version is never stood in for by the one
-# below it. Each version's writer and, while the condition reads them
-# (`/*label_columns*/`), its label columns tell whether the request may read a list's
-# newest version, as only such a list's cut counts (`ladder`).
+# below it. Each version is judged under the whole condition with its writer
+# (`/*label*/`), in SQL, which reads a set judged by its entries from `loom.label_sets`:
+# only a list whose newest version the request may read counts its cut (`ladder`), and
+# only a version it may read dates a version under another name as superseded.
 _LADDER_SQL = """
-        SELECT namespace, agent, user_id, session_id, memory_key, version, actor,
-               toStringCutToZero(content_sha256) AS sha256/*label_columns*/
+        SELECT namespace, agent, user_id, session_id, memory_key, version,
+               toStringCutToZero(content_sha256) AS sha256, (/*label*/) AS readable,
+               isNotNull(tombstoned_at) AS deleted, toString(status) AS status
         FROM loom.memory_versions FINAL
         PREWHERE org = {org:String} AND /*key*/
           AND (agent, user_id, session_id, memory_key) IN (
@@ -443,7 +445,7 @@ _LADDER_SQL = """
         LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
         """
 
-# Today's row of each key, a live one, whole: a primary-key range a key.
+# Today's row of each key under each name, a live one, whole: a primary-key range a key.
 _TODAY_SQL = (
     _MEMORY_FINAL_PROJECTION
     + """
@@ -462,18 +464,17 @@ async def ladder(
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
-) -> tuple[dict[str, list[tuple[KeyId, int, str]]], dict[str, int]]:
-    """The versions the history holds of each of `memory_keys`, newest first, each as
-    its identity, its version stamp and its stored content hash, with no text; and, for
-    each key an identity holds more than `LADDER_VERSIONS` versions of under one name
-    whose newest version the request may read, the lowest version that name's list names
-    (the highest such, when several lists of the key are cut): a version below it may be
-    held and not listed. Each name's list is limited apart, so another name's versions
-    never crowd a name's out. A list whose newest version the request may not read cuts
-    nothing: a read by key leaves that name's head out, so the versions below it serve
-    under no name the caller reads. A key the history holds no version of is absent. A
-    version the request may not read is listed too: the caller reads the versions it
-    serves under the label condition."""
+) -> tuple[dict[str, list[LadderVersion]], dict[str, int]]:
+    """The versions the history holds of each of `memory_keys`, newest first, with no
+    text; and, for each key an identity holds more than `LADDER_VERSIONS` versions of
+    under one name whose newest version the request may read, the lowest version that
+    name's list names (the highest such, when several lists of the key are cut): a
+    version below it may be held and not listed. Each name's list is limited apart, so
+    another name's versions never crowd a name's out. A list whose newest version the
+    request may not read cuts nothing: a read by key leaves that name's head out, so the
+    versions below it serve under no name the caller reads. A key the history holds no
+    version of is absent. A version the request may not read is listed too, marked so:
+    the caller reads the versions it serves under the label condition."""
     if not memory_keys:
         return {}, {}
     ch = ch or _default_client()
@@ -485,7 +486,7 @@ async def ladder(
     label = await label_scope.scope(org, [namespace])
     sql = _LADDER_SQL.replace(_SCOPE, scope_and(scope, params))
     sql = label_scope.fill(sql, label, params, table="loom.memory_versions")
-    out: dict[str, list[tuple[KeyId, int, str]]] = {}
+    out: dict[str, list[LadderVersion]] = {}
     listed: dict[tuple[str, KeyId], list[int]] = {}
     # The lists whose newest version the request may read, the first row of each read.
     readable: set[tuple[str, KeyId]] = set()
@@ -494,16 +495,24 @@ async def ladder(
         key_id = _key_id(r)
         held = (str(r["namespace"]), key_id)
         versions = listed.setdefault(held, [])
-        if not versions and (
-            not label.reads_labels or label_scope.admits(r, label, table="loom.memory_versions")
-        ):
+        if not versions and r["readable"]:
             readable.add(held)
         if len(versions) >= LADDER_VERSIONS:
             if held in readable:
                 cut[key_id[3]] = max(cut.get(key_id[3], 0), versions[-1])
             continue
         versions.append(int(r["version"]))
-        out.setdefault(key_id[3], []).append((key_id, versions[-1], str(r["sha256"])))
+        out.setdefault(key_id[3], []).append(
+            LadderVersion(
+                key_id,
+                versions[-1],
+                str(r["sha256"]),
+                held[0],
+                bool(r["readable"]),
+                bool(r["deleted"]),
+                str(r["status"]),
+            )
+        )
     return out, cut
 
 
@@ -514,26 +523,36 @@ async def rows_today(
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
-) -> dict[KeyId, MemoryRow]:
-    """Today's row of each of `ids` inside `scope`, whole and with its text; a key that
-    is deleted or holds no row is absent. Under the Postgres authority the rows are the
-    authority's heads."""
+) -> dict[KeyId, ByName[MemoryRow]]:
+    """Today's row of each of `ids` under each name inside `scope` that the request may
+    read, the namespace's and each readable shadow's, whole and with its text: an
+    identity can hold a row under both, and a caller picks the one a read by key serves
+    (`app.past_time.rows_today`). A key that is deleted or holds no row is absent. Under
+    the Postgres authority the rows are the authority's heads."""
     if not ids:
         return {}
+    out: dict[KeyId, ByName[MemoryRow]] = {}
     if pg.enabled():
         label = await label_scope.scope(org, [namespace])
-        found = await pg_memory.heads_by_keys([(org, namespace, *i) for i in ids])
+        names = [namespace, *label_scope.reads_shadows(label, [namespace], table="loom.memory")]
+        found = await pg_memory.heads_by_keys([(org, name, *i) for name in names for i in ids])
         rows = [_hydrate(raw) for raw in found.values()]
-        return {
-            (r.agent, r.user_id, r.session_id, r.memory_key): r
+        rows = [
+            r
             for r in rows
             if row_in_read_scope(scope, r.user_id, r.session_id)
             and label_scope.admits(r, label, table="loom.memory")
-        }
-    ch = ch or _default_client()
-    params = _base(org, ids)
-    sql = await heads_filled(_TODAY_SQL, scope, params, org=org, namespace=namespace)
-    return {_key_id(r): _hydrate(r) for r in await query_all_sliced(ch, sql, params, "ids")}
+        ]
+    else:
+        ch = ch or _default_client()
+        params = _base(org, ids)
+        sql = await heads_filled(_TODAY_SQL, scope, params, org=org, namespace=namespace)
+        rows = [_hydrate(r) for r in await query_all_sliced(ch, sql, params, "ids")]
+    for row in rows:
+        out.setdefault((row.agent, row.user_id, row.session_id, row.memory_key), {})[
+            row.namespace
+        ] = row
+    return out
 
 
 def _key_bounds(r: Any) -> KeyBounds:
@@ -1455,14 +1474,12 @@ def _changes(
     is judged by each head's own expiry and first write, and by the first write of the
     version that counts at `until_ns`, which the aggregate reads. The heads are read for
     the keys the window touches alone: those the narrow pass names. The name of the head
-    a read by key serves (`app.past_time.served_head`: a live head first, neither deleted
-    nor past its own expiry, then a served one, then the newest) decides for the whole
-    key: where its head fails the check, the key is not returned, as a read by key
+    a read by key serves (`app.past_time.served_head`: a live head first, neither
+    deleted nor past its own expiry, then a served one, then the newest) decides for the
+    whole key: where its head fails the check, the key is not returned, as a read by key
     answers with that name's `pending`, `not_retained` or drop. So a page and the counts
-    hold the same keys, which are those a read by key serves. The
-    heads are ClickHouse's under either authority; the Postgres authority's can be ahead
-    of them.
-
+    hold the same keys, which are those a read by key serves. The heads are ClickHouse's
+    under either authority; the Postgres authority's can be ahead of them.
     The heads are read under the range the history is (`_change_range`). The `IN` sets
     of touched keys go to the index up to `sql.INDEX_SET_CAP` keys: a few prune the reads
     to their granules, and many take longer to look up than to read unpruned. Measured

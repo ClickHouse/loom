@@ -48,7 +48,7 @@ A read of the past writes nothing: no touch, no recall count, no usage event.
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from itertools import islice
@@ -83,7 +83,14 @@ from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.memory.app import per_item_marks
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.lineage import EXTRACTOR_AGENT
-from server.memory.domain.past_time import CHANGE_KINDS, Decision, Verdict, decide
+from server.memory.domain.past_time import (
+    CHANGE_KINDS,
+    Decision,
+    LadderVersion,
+    Verdict,
+    decide,
+    takes_over,
+)
 from server.memory.domain.temporal_sql import LIVE_STATUSES, SERVED_STATUSES
 from server.memory.store import past_time as store
 from server.memory.store import refusals as refusal_store
@@ -447,14 +454,15 @@ def judge_names(
     is the one a read by key serves (`_picked`). A key is one row across its names:
     `bounds` carry the facts of the key's whole history across the names whose head the
     request may read (`key_wide`, which `bounds_and_heads` applies), `high` and the
-    expiry's anonymize, and the answer's `since` and `superseded_at` are dated against the
-    head a read by key serves today (`served_head`, `_dated`). Where the head check does
-    not serve that head's name, its answer stands for the key: `pending` or
-    `not_retained`, as the version that name held at the bound is not known, or one that
-    never existed, as for a key held under one name whose head the check drops. A version
-    the request may not read hides the key under its own name alone, and a name whose
-    head it may not read contributes nothing. The erasure fence judges the key over its
-    versions under every name."""
+    expiry's anonymize, and the answer's `since` is dated against the head a read by key
+    serves today (`served_head`), and its `superseded_at` against every name whose head
+    the check serves (`_dated`). Where the head check does not serve the name of the
+    head served today, its answer stands for the key: `pending` or `not_retained`, as
+    the version that name held at the bound is not known, or one that never existed, as
+    for a key held under one name whose head the check drops. A version the request may
+    not read hides the key under its own name alone, and a name whose head it may not
+    read contributes nothing. The erasure fence judges the key over its versions under
+    every name."""
     if fence.drops(rows, key):
         return _never(instants)
     names = sorted({*bounds, *heads, *(r.namespace for r in rows)})
@@ -475,9 +483,10 @@ def judge_names(
         for name in names
     }
     today = served_head(heads, now)
-    if today is not None and head_verdict(today[1], bounds.get(today[0]), window, now) != "serve":
+    serving = serving_names(heads, bounds, window, now)
+    if today is not None and today[0] not in serving:
         return answers[today[0]]
-    return _dated(_picked(answers, instants), rows, bounds, today, label)
+    return _dated(_picked(answers, instants), rows, bounds, today, serving, label)
 
 
 def _picked(answers: Mapping[str, KeyAnswer], instants: Instants) -> KeyAnswer:
@@ -498,12 +507,12 @@ def _picked(answers: Mapping[str, KeyAnswer], instants: Instants) -> KeyAnswer:
 
 def _takes_over(row: MemoryRow, by: MemoryRow, label: LabelScope) -> bool:
     """Whether a read by key would serve `by`, a version of another name, over `row`
-    (`_picked`): the request may read it, it is not a delete, and it is of a served
-    status where `row` is."""
-    return (
-        by.tombstoned_at is None
-        and label_scope.admits(by, label, table="loom.memory_versions")
-        and (by.status in SERVED_STATUSES or row.status not in SERVED_STATUSES)
+    (`takes_over`), the request's reading of it judged under `label`."""
+    return takes_over(
+        row.status,
+        by_status=by.status,
+        readable=label_scope.admits(by, label, table="loom.memory_versions"),
+        deleted=by.tombstoned_at is not None,
     )
 
 
@@ -512,40 +521,46 @@ def _dated(
     rows: Sequence[MemoryRow],
     bounds: Mapping[str, KeyBounds],
     today: tuple[str, Head] | None,
+    serving: Collection[str],
     label: LabelScope,
 ) -> KeyAnswer:
     """`answer` with its `since` and `superseded_at` dated across the key's names, as a
-    read today serves the key: against `today`, the head a read by key serves
-    (`served_head`), and its name's bounds and versions. Under the served version's own
-    name they stand as `judge` dated them. Under another name the version is `deleted`
+    read by key serves the key. `since` is dated against `today`, the head a read by key
+    serves today (`served_head`), and its name's bounds: under the served version's own
+    name it stands as `judge` dated it, and under another name the version is `deleted`
     when today's head is deleted, `current` when today's head has its content and status
-    and `changed` otherwise, and is superseded at the first version above it under
-    either name that ends it: under its own name any version, and under today's name the
-    first a read by key takes over it (`_takes_over`), such as the version a rewrite
-    moved the key there with. A version there the request may not read, a delete, or
-    one of an unserved status above a served one does not end it."""
+    and `changed` otherwise. The version is superseded at the first version above it that
+    ends it: under its own name any version (`judge`), and under each other name whose
+    head the check serves (`serving`) the first a read by key takes over it
+    (`_takes_over`), such as the version a rewrite moved the key there with, or one a
+    rollback left live there. A version there the request may not read, a delete, or one
+    of an unserved status above a served one does not end it, nor does any version of a
+    name the check does not serve, which a read by key leaves out."""
     row = answer.row
-    if row is None or answer.since is None or today is None or today[0] == row.namespace:
+    if row is None or answer.since is None:
         return answer
-    name, head = today
-    held = bounds.get(name)
-    if held is None:
-        return answer
-    since: Since
-    if head.tombstoned_at is not None:
-        since = "deleted"
-    else:
+    since = answer.since
+    held = None if today is None or today[0] == row.namespace else bounds.get(today[0])
+    if today is not None and held is not None:
         same = held.newest_sha256 == str(row.content_sha256) and held.newest_status == row.status
-        since = "current" if same else "changed"
-    above = [
-        r.version
-        for r in rows
-        if r.namespace == name and r.version > row.version and _takes_over(row, r, label)
-    ]
+        since = (
+            "deleted" if today[1].tombstoned_at is not None else "current" if same else "changed"
+        )
     served = row.status in SERVED_STATUSES
-    nxt = min(above, default=held.next_served_above if served else held.next_found_above)
-    there = None if nxt is None else version_time(nxt)
-    ends = [at for at in (answer.superseded_at, there) if at is not None]
+    ends = [] if answer.superseded_at is None else [answer.superseded_at]
+    for name in sorted(set(serving) - {row.namespace}):
+        of_name = bounds.get(name)
+        above = [
+            r.version
+            for r in rows
+            if r.namespace == name and r.version > row.version and _takes_over(row, r, label)
+        ]
+        later = None
+        if of_name is not None:
+            later = of_name.next_served_above if served else of_name.next_found_above
+        nxt = min(above, default=later)
+        if nxt is not None:
+            ends.append(version_time(nxt))
     return replace(answer, since=since, superseded_at=min(ends, default=None))
 
 
@@ -595,20 +610,37 @@ def held_by_name(
     window: Window | None,
     now: datetime,
 ) -> bool:
-    """Whether the head check keeps a key under some name (`head_verdict`): a key it drops
-    under every name answers as one that never existed whatever its versions hold."""
-    return any(
-        head_verdict(head, bounds.get(name), window, now) != "drop" for name, head in heads.items()
+    """Whether the head check keeps the key, as `judge_names` gates it: the head a read by
+    key serves today (`served_head`) is one whose name the check does not drop
+    (`head_verdict`). A key it drops answers as one that never existed whatever its
+    versions hold, so its versions need not be read."""
+    today = served_head(heads, now)
+    return today is not None and head_verdict(today[1], bounds.get(today[0]), window, now) != "drop"
+
+
+def serving_names(
+    heads: Mapping[str, Head],
+    bounds: Mapping[str, KeyBounds],
+    window: Window | None,
+    now: datetime,
+) -> frozenset[str]:
+    """The names a read by key serves a version of the key under: those whose head the
+    request may read (the names of `heads`) and the head check serves (`head_verdict`).
+    Only a version of one of them takes over a version of another name."""
+    return frozenset(
+        name
+        for name, head in heads.items()
+        if head_verdict(head, bounds.get(name), window, now) == "serve"
     )
 
 
 def served_head(heads: Mapping[str, Head], now: datetime) -> tuple[str, Head] | None:
     """Of a key's heads under each name, the one a read by key serves at `now`, with its
-    name, as the live read picks one: of the heads it serves, neither deleted nor past
-    their own expiry (`reads.get_by_key`), a head of a served status before another
-    (`Head.served`), then the newest, then the latest written (`WILDCARD_KEY_ORDER`).
-    Where it serves none, the one it picks with deleted and expired heads read, in the
-    same order. None for a key with no head."""
+    name, as the live read picks one (`memory.get`, which reads with
+    `include_expired=False`): of the heads neither deleted nor past their own expiry, a
+    head of a served status before another (`Head.served`), then the newest, then the
+    latest written (`WILDCARD_KEY_ORDER`). Where none is, the one it would pick with
+    deleted and expired heads read, in the same order. None for a key with no head."""
     live = {
         name: head
         for name, head in heads.items()
@@ -1414,20 +1446,33 @@ class VersionsRead:
 
 
 async def rows_today(org: str, namespace: str, ids: Sequence[KeyId]) -> dict[KeyId, MemoryRow]:
-    """Today's live row of each of `ids` inside the caller's read scope, whole
-    (`store.rows_today`): one statement, a primary-key range a key."""
-    return await store.rows_today(org, namespace, ids, scope=request_scope())
+    """Today's row of each of `ids` inside the caller's read scope, whole: of its rows
+    under each name (`store.rows_today`, one statement, a primary-key range a key), the
+    one a read by key serves today (`served_head`)."""
+    now = utc_now()
+    out: dict[KeyId, MemoryRow] = {}
+    for key, by_name in (
+        await store.rows_today(org, namespace, ids, scope=request_scope())
+    ).items():
+        heads = {
+            name: Head(row.version, row.tombstoned_at, row.expires_at, row.created_at, row.status)
+            for name, row in by_name.items()
+        }
+        today = served_head(heads, now)
+        if today is not None:
+            out[key] = by_name[today[0]]
+    return out
 
 
 async def version_ladder(
     org: str, namespace: str, memory_keys: Sequence[str]
-) -> tuple[dict[str, list[tuple[KeyId, int, str]]], dict[str, int]]:
+) -> tuple[dict[str, list[LadderVersion]], dict[str, int]]:
     """The versions the history holds of each key inside the caller's scope, newest
-    first, as identity, version stamp and content hash, with no text
-    (`store.ladder`), and the lowest version listed of each key whose list is cut.
-    Under the Postgres authority the read first waits at the barrier a read by key
-    waits at, or answers 503 PROJECTION_BEHIND; `read_versions` in the same request
-    then passes `admitted=True`."""
+    first, each with its identity, version stamp, content hash, name, status, whether
+    the caller may read it and whether it is a delete, with no text (`store.ladder`),
+    and the lowest version listed of each key whose list is cut. Under the Postgres
+    authority the read first waits at the barrier a read by key waits at, or answers 503
+    PROJECTION_BEHIND; `read_versions` in the same request then passes `admitted=True`."""
     await _admit(org, namespace)
     with sequential_reads():
         return await store.ladder(org, namespace, memory_keys, scope=request_scope())
