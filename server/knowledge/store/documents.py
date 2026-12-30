@@ -1238,20 +1238,20 @@ async def live_versions_on_replicas(
     ch: _CHClient | None = None,
 ) -> list[dict[str, int]] | None:
     """`live_versions` as each replica of `cluster` holds them, one dict per replica, in
-    one statement (`replica_versions.held`): on a self-hosted ReplicatedMergeTree a
-    replica may not hold yet a row another acknowledged, and no read on one replica, a
-    sequentially consistent one included, rules that out. Each replica reads its own
-    parts, and one that does not answer fails the statement. None when fewer distinct
-    servers answered than the cluster lists."""
+    one statement (`replica_versions.versions_on_replicas`): on a self-hosted
+    ReplicatedMergeTree a replica may not hold yet a row another acknowledged, and no read
+    on one replica, a sequentially consistent one included, rules that out. Each replica
+    reads its own parts, and one that does not answer fails the statement. None when
+    fewer distinct servers answered than the cluster lists."""
     if not source_uris:
         return []
     params = {"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)}
-    held = await replica_versions.held(
+    found = await replica_versions.versions_on_replicas(
         ch or _default_client(), cluster, [("documents", _LIVE_ON_REPLICA_SQL)], params
     )
-    if held is None:
+    if found is None:
         return None
-    return [{source_uris[i - 1]: v for i, v in replica.items()} for replica in held["documents"]]
+    return [{source_uris[i - 1]: v for i, v in replica.items()} for replica in found["documents"]]
 
 
 class PageDocument(TypedDict):

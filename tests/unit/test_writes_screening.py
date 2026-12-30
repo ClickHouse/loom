@@ -1009,9 +1009,9 @@ async def test_a_cleanup_past_its_blocks_end_still_sends_before_the_claims_last_
 
 
 class _Replicas:
-    """A replicated cluster as `replica_versions.held` reads it: the row of how many
-    servers the cluster lists, then a row per replica that answers with the (index,
-    version) of each source asked whose live version it holds."""
+    """A replicated cluster as `replica_versions.versions_on_replicas` reads it: the row of
+    how many servers the cluster lists, then a row per replica that answers with the
+    (index, version) of each source asked whose live version it holds."""
 
     def __init__(self, listed: int, held: list[dict[str, int]]) -> None:
         self.listed, self.held = listed, held
@@ -1037,6 +1037,7 @@ class _Replicas:
         pytest.param("replicated", [{_URI: 3}, {_OTHER: 5}], "dropped", id="no replica holds it"),
         pytest.param("replicated", [{}], "unread", id="a replica did not answer"),
         pytest.param("too few listed", [], "unread", id="a cluster that lists too few"),
+        pytest.param("shared, no cluster", [], "dropped", id="SharedMergeTree with no cluster"),
     ],
 )
 async def test_a_settle_on_a_replicated_cluster_asks_every_replica(
@@ -1055,7 +1056,8 @@ async def test_a_settle_on_a_replicated_cluster_asks_every_replica(
     consistency, and the row is absent only when no replica holds it; a replica that does
     not answer keeps both, logged, and so does a cluster that lists too few replicas, at
     once, since the listing is read before the wait. On one server and on SharedMergeTree
-    a read with sequential consistency sees every acknowledged insert, and settles it."""
+    a read with sequential consistency sees every acknowledged insert, and settles it,
+    whatever cluster `LOOM_CH_CLUSTER` names on SharedMergeTree."""
     from server.core import unconfirmed
 
     seen, store = _storing(
@@ -1063,10 +1065,11 @@ async def test_a_settle_on_a_replicated_cluster_asks_every_replica(
     )
     servers = _Replicas(listed=2, held=answered)
     monkeypatch.setattr(writes, "get_client", lambda: servers)
-    if deployment == "too few listed":
+    if deployment in ("too few listed", "shared, no cluster"):
+        shared = deployment == "shared, no cluster"
 
         async def refused(_ch: Any = None) -> None:
-            raise unconfirmed.ListingMissing("the cluster lists 1 of the 2 replicas")
+            raise unconfirmed.ListingMissing("the cluster lists no host", shared=shared)
 
         monkeypatch.setattr(unconfirmed, "listing", refused)
     elif deployment != "one server":
@@ -1074,7 +1077,7 @@ async def test_a_settle_on_a_replicated_cluster_asks_every_replica(
         monkeypatch.setattr(unconfirmed, "_listing", listing)
     with pytest.raises(RuntimeError, match="answer was lost"):
         await store(how)
-    one_read = [("read", ([_URI], True, True))] if deployment in ("one server", "shared") else []
+    one_read = [("read", ([_URI], True, True))] if deployment.startswith(("one", "shared")) else []
     dropped = [_DROPPED, _TAKEN_BACK] if verdict == "dropped" else []
     # The listing is read before the wait: one that refuses keeps the rows at once.
     waited = [] if deployment == "too few listed" else [("wait", ["loom-carry/a-send"])]

@@ -22,7 +22,7 @@ from server.core.cell_ch import CLUSTER_SQL
 
 # The statement's settings (under which an aggregate over no rows returns its row, so a
 # replica holding none answers), and each replica's own read whatever a profile sets.
-SETTINGS = f"{CLUSTER_SQL}, select_sequential_consistency = 0"
+_SETTINGS = f"{CLUSTER_SQL}, select_sequential_consistency = 0"
 # The servers the cluster lists now, read on the server the statement runs on.
 _LISTED = (
     "SELECT '' AS t, '' AS h, toUInt16(0) AS p, [(toUInt64(count()), toUInt64(0))] AS seen "
@@ -39,7 +39,7 @@ def _block(n: int, inner: str) -> str:
     )
 
 
-async def held(
+async def versions_on_replicas(
     ch: Any, cluster: str, reads: Sequence[tuple[str, str]], params: Mapping[str, Any]
 ) -> dict[str, list[dict[int, int]]] | None:
     """Each of `reads` (a name, and an inner SELECT of `i` and `v` over `params`) on every
@@ -49,7 +49,7 @@ async def held(
     blocks = [_LISTED, *(_block(n, inner) for n, (_, inner) in enumerate(reads))]
     named = {f"t{n}": name for n, (name, _) in enumerate(reads)}
     rows = await ch.query_all(
-        " UNION ALL ".join(blocks) + f" {SETTINGS}", {**params, **named, "cluster": cluster}
+        " UNION ALL ".join(blocks) + f" {_SETTINGS}", {**params, **named, "cluster": cluster}
     )
     listed = 1
     answers: dict[str, dict[tuple[str, int], dict[int, int]]] = {}

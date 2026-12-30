@@ -1047,9 +1047,9 @@ def _note_answered(
     query_id: str, handed: Sequence[_GuardedBatch], e: BaseException | None = None
 ) -> None:
     """A guarded send `query_id` answered with its rows, or with `e`: ended
-    (`rmt_carry.note_ended`) unless `e` proves no end (no code, or `_NOT_ENDED_CODES`),
-    resent when the driver may have sent a batch of `handed` twice, and unsettled for
-    `_UNKNOWN_STATUS_OF_INSERT`."""
+    (`rmt_carry.note_ended`) unless `e` is not the server's own answer (no exception code)
+    or does not end the query (`_NOT_ENDED_CODES`); resent when the driver may have sent a
+    batch of `handed` twice, and unsettled for `_UNKNOWN_STATUS_OF_INSERT`."""
     from server.core import rmt_carry
 
     code = None if e is None else error_code(e)

@@ -1263,7 +1263,9 @@ class ClickHouseSettings(BaseModel):
     # A ClickHouse of more than one replica sets it to the cluster that holds
     # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
     # server each read reaches, and a cluster with a replica that does not answer leaves
-    # every graph cold.
+    # every graph cold. On self-hosted ReplicatedMergeTree a failed knowledge write reads
+    # whether its document landed on every replica of this cluster, which must be one
+    # shard listing every replica, or it keeps the write's chunks.
     ch_cluster: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]*$")] = "default"
     # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
     ch_secure: bool | None = None

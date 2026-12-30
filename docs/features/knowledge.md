@@ -12520,7 +12520,8 @@ bound has (`rmt_carry.unanswered_over`). A send answered with code 319
 version, and cleans up when no server holds it:
 
 - On a single server or on SharedMergeTree, one read with sequential consistency, which
-  sees every insert acknowledged before it.
+  sees every insert acknowledged before it. It needs no cluster: on SharedMergeTree the
+  read runs whatever `LOOM_CH_CLUSTER` names, a name the server does not know included.
 - On a self-hosted ReplicatedMergeTree cluster, each replica that `LOOM_CH_CLUSTER`
   lists, through `clusterAllReplicas`: a sequentially consistent read there can miss a
   row another replica acknowledged. A replica that does not answer fails the read, and
