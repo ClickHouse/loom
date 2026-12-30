@@ -28,7 +28,7 @@ export function RetryNamespaceAccess({ read, namespace }: { read: NamespaceRoleR
     !whoami ||
     !org ||
     !namespace ||
-    (read.role !== null && !(read.role === "none" && read.rows && unreadRole(read.rows))) ||
+    (read.role !== null && read.role !== "none") ||
     (read.loading && phase === "ready") ||
     (read.rows && !unreadRole(read.rows))
   )

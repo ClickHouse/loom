@@ -1,9 +1,29 @@
 import type { MyNamespaceEntry } from "../api";
 import { rolePerRow } from "./role";
+import { sameAnswer } from "./namespace";
 import { keepRoleLimits } from "./namespaceRole";
 import { reachRow } from "./ownReach";
 import { currentMine, forgetShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
+
+// Picker and retry calls that share one membership read must also agree
+// on the linked namespace. A later check gets a new reach decision.
+const checking = new WeakMap<
+  Promise<MyNamespaceEntry[]>,
+  { namespace: string; result: Promise<MyNamespaceEntry | null> }
+>();
+
+function recheck(request: Promise<MyNamespaceEntry[]>, org: string, namespace: string) {
+  const pending = checking.get(request);
+  if (pending?.namespace === namespace) return pending.result;
+  const result = reachRow(org, namespace)
+    .catch(() => null)
+    .finally(() => {
+      if (checking.get(request)?.result === result) checking.delete(request);
+    });
+  checking.set(request, { namespace, result });
+  return result;
+}
 
 /** A fresh read by the picker or a retry also refreshes the roles other panels use.
  *  A change of account, scope or grants while it was pending makes its answer stale. */
@@ -26,7 +46,7 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
     !rolePerRow(whoami) &&
     currentMine(org, request) &&
     useStore.getState().whoami === whoami
-      ? await reachRow(org, grant.namespace).catch(() => null)
+      ? await recheck(request, org, grant.namespace)
       : null;
   const now = useStore.getState();
   const current = currentMine(org, request);
@@ -41,9 +61,13 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
     if (current) forgetShared(`mine:${org}`);
     throw new Error("The membership check is out of date.");
   }
-  if (whoami && identity?.org === org && now.myNamespaces !== rows) {
-    keepRoleLimits(org, whoami, rows, confirmed?.namespace);
-    now.setMyNamespaces(rows);
+  if (whoami && identity?.org === org && (reachRefused || now.myNamespaces !== rows)) {
+    // A reach decision can change while list_mine is cached. Preserve
+    // the shared answer and give subscribers a new list in that case.
+    const checked = reachRefused ? sameAnswer(rows, [...rows]) : rows;
+    keepRoleLimits(org, whoami, checked, confirmed?.namespace);
+    now.setMyNamespaces(checked, rows);
+    return checked;
   }
   return rows;
 }

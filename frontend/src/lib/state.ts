@@ -258,7 +258,7 @@ const NAMESPACE_KEY = "namespace";
 
 /** The namespace the address names: the page's, or the one a link asked for while the
  *  account cannot read it. */
-function pageNamespace(): string {
+export function pageNamespace(): string {
   const s = useStore.getState();
   return s.deniedNamespace ?? s.identity?.namespace ?? "";
 }
@@ -760,7 +760,8 @@ export interface AppState {
   setAuthed: (v: boolean) => void;
   setGateReason: (r: GateReason) => void;
   setSessionExpired: (v: boolean) => void;
-  setMyNamespaces: (rows: MyNamespaceEntry[] | null) => void;
+  // A reach check can refine the shared list without invalidating its request.
+  setMyNamespaces: (rows: MyNamespaceEntry[] | null, source?: MyNamespaceEntry[] | null) => void;
   addReachedNamespace: (row: MyNamespaceEntry) => void;
   setOrgNamespaces: (rows: MyNamespaceEntry[]) => void;
   setReachRefused: (namespace: string) => void;
@@ -898,9 +899,9 @@ export const useStore = create<AppState>((set, get) => ({
   setAuthed: (authed) => set({ authed }),
   setGateReason: (gateReason) => set({ gateReason }),
   setSessionExpired: (sessionExpired) => set({ sessionExpired }),
-  setMyNamespaces: (rows) =>
+  setMyNamespaces: (rows, source = rows) =>
     set((s) => {
-      invalidateOtherMemberships(s.identity?.org ?? openedOrg(s.whoami) ?? s.whoami?.org, rows);
+      invalidateOtherMemberships(s.identity?.org ?? openedOrg(s.whoami) ?? s.whoami?.org, source);
       return { myNamespaces: rows && withReached(rows, s.reachedNamespaces) };
     }),
   // Once per namespace: a second boot (StrictMode's) asks namespace.get again. Neither

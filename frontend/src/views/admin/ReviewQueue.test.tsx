@@ -9495,6 +9495,34 @@ describe("ReviewQueue", () => {
       expect(readReviewWork).toHaveBeenCalledTimes(1);
     });
 
+    it("rechecks a refused link after the last role expired and its replacement failed", async () => {
+      const { listMine } = await import("../../api");
+      const { recoverMemberships } = await import("../../lib/recoverMemberships");
+      const mine = vi.mocked(listMine).mockClear();
+      const whoami = { ...person, roles: ["ORG_ADMIN"], namespaces: ["ns-a"], reads_org: true };
+      const tokenRow = (token_role: "admin" | "viewer") =>
+        Object.assign([{ ...member("ns-a", "viewer"), role: "jwt" as const, token_role }], { token_roles_read: true });
+      window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
+      vi.mocked(readReviewWork).mockResolvedValue(counted({ duplicate: 3 }));
+      useStore.setState({
+        identity: { org: ORG, namespace: "ns-a", agent: "loom-ui" },
+        whoami,
+        myNamespaces: null,
+      });
+      mine.mockResolvedValueOnce(tokenRow("viewer"));
+      await recoverMemberships(ORG);
+      useStore.getState().setMyNamespaces(null);
+      mine.mockRejectedValueOnce(new Error("unavailable"));
+      render(<ReviewQueue />);
+      await waitFor(() => expect(mine).toHaveBeenCalledTimes(2), WAIT);
+      const retry = await screen.findByRole("button", { name: "Retry access check" }, WAIT);
+      expect(listMemoryDuplicates).not.toHaveBeenCalled();
+      mine.mockResolvedValueOnce(tokenRow("admin"));
+      await userEvent.click(retry);
+      await waitFor(() => expect(listMemoryDuplicates).toHaveBeenCalled(), WAIT);
+      expect(retry).not.toBeInTheDocument();
+    });
+
     it("keeps focus when checking the replacement sign-in fails again", async () => {
       const { retry, mine } = await open();
       mine.mockRejectedValueOnce(new Error("Verification still pending"));

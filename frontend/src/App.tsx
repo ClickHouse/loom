@@ -527,35 +527,20 @@ export default function App() {
         // kind the view needs (a code or QA one for Repositories, Graph, Settings,
         // Namespaces in your org and the admin views; nothing for a memory view, which renders
         // its own empty state — see `ViewSwitch`). No deep link is redirected to Setup.
-        if (initial) {
-          const ns = deepLinkNamespace(initial, pick, reach, mine);
-          // An empty namespace is the honest "nothing selected" state; every
-          // view's ScopeBadge names it. The provisional paint above usually already
-          // holds this answer, and an equal identity keeps its object.
-          bootIdentity({ org: effectiveOrg, namespace: ns ?? "", agent: "loom-ui" }, denied, opened);
-          bootView(initial);
-        } else {
-          // The bare root: the default-namespace chain (saved pick → own memory namespace →
-          // first memory claim) lands on Memories, where the first-run checklist sits. A saved
-          // pick of a code or tracker namespace, or a token that reaches only code/tracker
-          // namespaces, lands on Repositories with the picker on that namespace; one that
-          // reaches only shared collections lands on the Library, and one that reaches nothing
-          // else lands on Setup, whose notice says how to get in.
-          let target = landingTarget(pick, reach, mine);
-          if (target.view === "setup") {
-            // Nothing but shared collections, maybe: `collection.list` decides, with the gate's
-            // rules (`landingWithCollections`). Loaded on demand: in the shell it takes the index
-            // chunk over its budget; a failed load lands on Setup.
-            const setup = target;
-            target = await import("./lib/collectionPlaces").then(
-              (m) => m.landingWithCollections(effectiveOrg, mine),
-              () => setup,
-            );
-          }
-          if (!current()) return;
-          bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
-          bootView(target.view ?? "memories");
+        let target = initial
+          ? { view: initial, namespace: deepLinkNamespace(initial, pick, reach, mine) }
+          : landingTarget(pick, reach, mine);
+        if (!initial && target.view === "setup") {
+          // On the bare root, only a collection grant can still change Setup to Library.
+          const setup = target;
+          target = await import("./lib/collectionPlaces").then(
+            (m) => m.landingWithCollections(effectiveOrg, mine),
+            () => setup,
+          );
         }
+        if (!current()) return;
+        bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
+        bootView(target.view ?? "memories");
         // An org admin's picker lists the org's namespaces (`reachOrg`), read once the page is
         // up: a link to one opens through namespace.get above, a pick as that link would.
         if (hasOwnReach(w))

@@ -6,7 +6,7 @@ import { checkingRoles, hasOwnReach, readsOrg } from "./role";
 import { reloadPage } from "./navigation";
 import { endSession, sessionEndedNote, whoamiWhenReady } from "./session";
 import { currentMine, pauseMemberships, sharedMine } from "./sharedReads";
-import { useStore } from "./state";
+import { pageNamespace, useStore } from "./state";
 
 let recheck: { timer: ReturnType<typeof setTimeout>; run: () => Promise<void> } | undefined;
 
@@ -80,7 +80,8 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
     return;
   }
   // Even a named claim may have no access to a restricted namespace.
-  const linked = s().identity?.namespace;
+  // A refused URL can name a different namespace than the saved landing page.
+  const linked = pageNamespace();
   let reached: MyNamespaceEntry | null = null;
   if (linked && readsOrg(now)) {
     try {
@@ -93,7 +94,7 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
       return storedToken() === token ? retryLater() : restart();
     }
     if (!pending()) return;
-    if (storedToken() !== token || !sameOrg() || s().identity?.namespace !== linked) return restart();
+    if (storedToken() !== token || !sameOrg() || pageNamespace() !== linked) return restart();
     if (!reached) {
       // Reloading could reopen the refused link on a claim or saved pick.
       // Keep the original address, but leave no selected namespace behind it.

@@ -163,6 +163,74 @@ describe("tokenChangedElsewhere", () => {
     }
   });
 
+  it.each(["cached allow", "cached denial", "renewal", "fallback"])("rechecks a refused link on %s", async (mode) => {
+    const saved = useStore.getState();
+    const admin = {
+      authenticated: true,
+      subject: "ada",
+      org: "dev",
+      roles: ["ADMIN"],
+      namespaces: ["*"],
+      reads_org: true,
+    };
+    const verify = vi.mocked(whoamiWhenReady).mockResolvedValue(admin);
+    const mine = vi
+      .mocked(listMine)
+      .mockClear()
+      .mockImplementation(async () => Object.assign([row("team", "viewer")], { token_roles_read: true }));
+    const get = vi.mocked(getNamespace).mockClear();
+    invalidateShared();
+    useStore.setState({
+      identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+      whoami: admin,
+      linkOpened: "team",
+      deniedNamespace: null,
+      reachRefused: null,
+      myNamespaces: [row("team", "admin")],
+      sessionExpired: false,
+    });
+    const role = () => {
+      const now = useStore.getState();
+      return heldRole(now.whoami!, now.myNamespaces, "team");
+    };
+    try {
+      get.mockResolvedValueOnce(null);
+      await tokenChangedElsewhere("same-person", null);
+      expect(role()).toBe("none");
+      expect(useStore.getState().deniedNamespace).toBe("team");
+      if (mode.startsWith("cached")) {
+        const allow = mode === "cached allow";
+        if (allow) get.mockResolvedValueOnce(null);
+        await recoverMemberships("dev");
+        expect(role()).toBe(allow ? "none" : "admin");
+        const prior = useStore.getState().myNamespaces;
+        if (!allow) get.mockResolvedValueOnce(null);
+        const [reopened, joined] = await Promise.all([recoverMemberships("dev"), recoverMemberships("dev")]);
+        expect(joined).toEqual(reopened);
+        expect(get).toHaveBeenCalledTimes(3);
+        expect(mine).toHaveBeenCalledTimes(1);
+        expect(role()).toBe(allow ? "admin" : "none");
+        expect(heldRole(admin, reopened, "team")).toBe(role());
+        expect(useStore.getState().myNamespaces).not.toBe(prior);
+      } else {
+        if (mode === "fallback")
+          useStore.getState().bootIdentity({ org: "dev", namespace: "fallback", agent: "loom-ui" }, "team");
+        get.mockResolvedValueOnce(null);
+        await tokenChangedElsewhere("same-person", null);
+        expect(get).toHaveBeenLastCalledWith({ org: "dev", namespace: "team" });
+        expect(get).toHaveBeenCalledTimes(2);
+        expect(useStore.getState()).toMatchObject({ deniedNamespace: "team", reachRefused: "team" });
+        expect(role()).toBe("none");
+      }
+    } finally {
+      invalidateShared();
+      get.mockReset();
+      mine.mockReset();
+      verify.mockReset();
+      useStore.setState(saved);
+    }
+  });
+
   it.each(["denied", "named denial", "unavailable", "changed link"])(
     "withholds the replacement admin role until the link is checked (%s)",
     async (result) => {
