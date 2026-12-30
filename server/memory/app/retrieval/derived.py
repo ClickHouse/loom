@@ -286,14 +286,14 @@ async def _live_operands(
     probation: bool = False,
 ) -> tuple[str, str]:
     """The liveness test of the operands `matched` selects: the memory at the operand's
-    key, judged at its newest version (FINAL) under the namespace condition the request
-    reads (`label_scope.where`), with a pack's `rule` one the pack would serve, and with
-    `probation` not one that is `external` and unattested; and the classes of those
-    memories, a scalar the aggregate selects, which its items' text is served under. Each
-    reads loom.memory at the matched operands' keys alone, which is a range of its sort
-    key, never the namespace. The aggregate's scan of loom.derived_facts reads the facts of
-    a memory the condition leaves out too, so a scope that can leave one out holds the
-    request's store figures back (`reads.hold_figures_under`)."""
+    key, judged at its newest version (FINAL) under the namespace condition of the
+    request's scope (`label_scope.namespaces_sql`), with a pack's `rule` one the pack would
+    serve, and with `probation` not one that is `external` and unattested; and the classes
+    of those memories, a scalar the aggregate selects, which its items' text is served
+    under. Each reads loom.memory at the matched operands' keys alone, which is a range of
+    its sort key, never the namespace. The aggregate's scan of loom.derived_facts reads the
+    facts of a memory the condition leaves out too, so a scope that can leave one out holds
+    the request's store figures back (`reads.hold_figures_under`)."""
     label = await label_scope.scope(org, [namespace])
     await hold_figures_under(org, label)
     names = label_scope.namespaces_sql(label, params)

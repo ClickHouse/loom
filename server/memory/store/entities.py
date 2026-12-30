@@ -26,7 +26,7 @@ from server.memory.store.inserts import insert_embedding_rows
 from server.memory.store.key_slices import slice_where
 from server.memory.store.lifecycle import insert_versions_over_heads
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
-from server.memory.store.reads import memory_rows_by_identity_keys
+from server.memory.store.reads import hold_figures_under, memory_rows_by_identity_keys
 from server.memory.store.rows import (
     EMBEDDING_PERSISTED_COLS,
     IdentityKey,
@@ -446,11 +446,15 @@ async def held_entity_spellings(
     joins the entity filter and matches no row, which costs a share of the entity boost
     and never a result, and the read stays on the `entities` skip index without a merge.
     For the same reason it reads the namespaces by their names alone: a spelling only a
-    row the request may not read holds matches no row the search serves."""
+    row the request may not read holds matches no row the search serves. So the rows and
+    bytes it reads grow with such a row, and a label scope that can leave one out holds the
+    request's store figures back (`reads.hold_figures_under`)."""
     if not spellings:
         return set()
     params: dict[str, Any] = {"org": org, "spellings": list(spellings), "n": len(spellings)}
-    sql = await label_scope.filled(
+    label = await label_scope.scope(org, namespaces)
+    await hold_figures_under(org, label)
+    sql = label_scope.fill(
         """
         SELECT DISTINCT arrayJoin(arrayIntersect(entities, {spellings:Array(String)})) AS entity
         FROM loom.memory_embeddings
@@ -459,9 +463,8 @@ async def held_entity_spellings(
           AND hasAny(entities, {spellings:Array(String)})
         LIMIT {n:UInt32}
         """,
+        label,
         params,
-        org=org,
-        targets=namespaces,
         table="loom.memory_embeddings",
     )
     rows = await ch.query_all(sql, params=params)

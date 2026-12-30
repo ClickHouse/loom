@@ -581,7 +581,8 @@ on a key that moved on after the caller's read or whose recovery reads the key's
 memory by key or id under a label scope that can leave out a version at the key, lists,
 counts or searches a namespace under a label scope that can leave out a row, or, in an org
 that may hold a labelled row, reads a key's head or versions for a write or ends a search
-across namespaces before it reaches one of them
+across namespaces, under the Postgres memory authority or an entity type, before it reaches
+one of them
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 
 The ledger row of a request keeps the store figures `Server-Timing` leaves out for a

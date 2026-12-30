@@ -11,9 +11,9 @@ nothing keeps them.
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
 with a hidden row and one without; a scan under the plain filter that holds its figures
-back; and a search that leaves a namespace of its fan-out unreached, whose graph and entity
-reads carry no label condition, that keeps its figures in an org that may hold a labelled
-row.
+back; and a search under the Postgres authority or an entity type that leaves a namespace
+of its fan-out unreached, whose gap or type read took that namespace with no label
+condition, that keeps its figures in an org that may hold a labelled row.
 """
 
 from __future__ import annotations
@@ -48,6 +48,7 @@ from server.memory.app.search.digest_descent import _run_digest_descent
 from server.memory.app.search.key_match import _key_match_rows
 from server.memory.domain.search_types import Looked, SearchQuery
 from server.memory.store import reads
+from server.memory.store.entities import held_entity_spellings
 from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read
@@ -93,11 +94,16 @@ def _bound(value: Any) -> Iterator[str]:
 class WorldCH:
     """A ClickHouse client over `rows`, which reads as a scan by the namespace names does:
     each statement reads every row whose namespace it binds, whatever the label condition
-    then keeps, and answers no row (a count of 0, no version). Each statement's summary is
-    folded into the request as the client folds it."""
+    then keeps, and answers no row (a count of 0), but `version` to a read of the newest
+    version (0: none). Each statement's summary is folded into the request as the client
+    folds it."""
 
     def __init__(self, rows: list[Row]) -> None:
         self.rows = rows
+        self.version = 0
+
+    def _answer(self, sql: str) -> dict[str, Any] | None:
+        return {"v": self.version} if self.version and "max(version)" in sql else None
 
     def _read(self, params: dict[str, Any] | None) -> None:
         names = {t for v in (params or {}).values() for t in _bound(v)}
@@ -108,11 +114,12 @@ class WorldCH:
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         self._read(params)
-        return []
+        answer = self._answer(sql)
+        return [answer] if answer else []
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
         self._read(params)
-        return None
+        return self._answer(sql)
 
 
 # A read, given the client it reads through (a `WorldCH` or a client that keeps statements).
@@ -203,6 +210,10 @@ READERS: dict[str, Read] = {
     "memory.list": lambda ch: query.handle_memory_list_op(_list_input()),
     "memory.list, count_only": lambda ch: query.handle_memory_list_op(_list_input(count_only=True)),
     "memory.list, by score": lambda ch: query.handle_memory_list_op(_list_input(sort_by="score")),
+    "memory.list, by score, applies ended": lambda ch: query.handle_memory_list_op(
+        _list_input(sort_by="score", applies="ended")
+    ),
+    "memory.list, a poll nothing moved for": lambda ch: _poll(ch),
     # memory.search's legs
     "vector legs": lambda ch: retrieval.vector_search(
         SearchQuery(
@@ -273,6 +284,9 @@ READERS: dict[str, Read] = {
         org=ORG, namespace=NS, ch=ch
     ),
     "past-time legs": _past_legs,
+    "entity spellings": lambda ch: held_entity_spellings(
+        ch, org=ORG, namespaces=[NS], spellings=["employer"]
+    ),
     "past-time shared vector leg": _past_shared_legs,
 }
 
@@ -284,6 +298,20 @@ async def _readable_shadow_version(ch: Any) -> int:
 
 def _list_input(**extra: Any) -> MemoryListInput:
     return MemoryListInput(org=ORG, namespace=NS, agent="*", **extra)
+
+
+# The newest version a poll of NS has, which the namespace still holds in both worlds.
+POLLED = 7
+
+
+async def _poll(ch: WorldCH) -> Any:
+    """A poll that sends the change watermark it has, answered "nothing moved" from the
+    watermark's own reads: under a scope that reads no shadow, `namespace_version` alone,
+    which reads every row of the namespace."""
+    ch.version = POLLED
+    out = await query.handle_memory_list_op(_list_input(known_version=str(POLLED)))
+    assert out.unchanged
+    return out
 
 
 @pytest.fixture
@@ -367,24 +395,37 @@ async def test_a_kept_count_holds_its_figures_back(
 
 
 @pytest.mark.parametrize(
-    ("reached", "possible", "held"),
+    ("postgres", "typed", "reached", "possible", "held"),
     [
-        (False, True, True),
-        (False, False, False),
-        (True, True, False),
+        (True, False, False, True, True),
+        (False, True, False, True, True),
+        (True, False, False, False, False),
+        (False, False, False, True, False),
+        (True, True, True, True, False),
     ],
-    ids=["unreached, org may hold labels", "unreached, org holds none", "every one reached"],
+    ids=[
+        "postgres, unreached, org may hold labels",
+        "entity type, unreached, org may hold labels",
+        "postgres, unreached, org holds none",
+        "clickhouse, unreached, no type",
+        "every one reached",
+    ],
 )
 async def test_a_fan_out_that_leaves_a_namespace_unreached_holds_its_figures_where_labels_may_be(
+    postgres: bool,
+    typed: bool,
     reached: bool,
     possible: bool,
     held: bool,
     scope_of: Callable[[LabelScope], None],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The entity-vector boost, the graph stages and the overlay read each namespace of the
-    search by its name alone; a namespace whose tier the waterfall never reached had its
-    scope loaded by no leg, so the org decides."""
+    """The overlay's gap read under the Postgres authority and the read of each namespace's
+    entity names of a type take every namespace of the search by its name, before the legs
+    and with no label condition. A leg decides for a namespace it reaches; for one the
+    waterfall never reached, the org decides. Under ClickHouse with no type, no read takes
+    an unreached namespace without its scope: the entity-vector boost, the graph stages
+    and the identity maps skip one whose rows the scope leaves out."""
     scope_of(PLAIN)
 
     async def labels_possible(org: str) -> bool:
@@ -393,6 +434,7 @@ async def test_a_fan_out_that_leaves_a_namespace_unreached_holds_its_figures_whe
     async def search_one(ctx: Any, ns: str) -> tuple[str, list[Any]]:
         return ns, []
 
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
     monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
     monkeypatch.setattr(vector_legs, "_search_one", search_one)
     # The first tier's hits clear the floor unless every tier is to be read.
@@ -402,6 +444,7 @@ async def test_a_fan_out_that_leaves_a_namespace_unreached_holds_its_figures_whe
         namespaces=[NS, "other"],
         namespace_order="token",
         entity_boost_by_key={},
+        type_scope=SimpleNamespace() if typed else None,
     )
     with _request() as work:
         await vector_legs._run_vector_legs(ctx, None)

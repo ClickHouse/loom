@@ -507,7 +507,7 @@ async def _change_watermark(input: MemoryListInput) -> _Watermark:
         if not kept:
             return _Watermark(0, 0)
     label = await label_scope.scope(input.org, [input.namespace])
-    # Both versions are the newest of every row read by the names, a hidden one too.
+    # Both statements read every row at the names, a hidden one too.
     await hold_figures_under(input.org, label)
     if not input.kept_only:
         own = await memory_repo.namespace_version(input.org, input.namespace)

@@ -1083,30 +1083,37 @@ not one of them. A write that passes one of them the plain filter of the names i
 on, which leaves no row of them out whatever its caller reads, has the figures held back
 where labels may be, as below.
 
-A read that scans a namespace, with no key or id to find, reads by the names alone too:
-the label condition sits in the statement's `WHERE` after the merge, and no label column is
-in the table's sort key, so the rows and bytes it reads grow with each row the condition
-leaves out. A namespace with one hidden row reads one more row than the same namespace
-without it, and a statement that reads a table with no label column (a vector index, the
-term statistics, a derived table) reads the hidden row's entries whatever it serves. So each
-such read decides under the scope it renders, before it reads: `memory.list`'s page and
-counts (`reads.list_by_namespace` with its preview, `count_by_namespace` for the total, the
-today count, a prefix's hidden count and the left-out count, the change watermark's
-`namespace_version` and `readable_shadow_version`, and a list by score with its total and
-left-out count), the counts of a namespace's rows (`live_tally`,
-`identity_tally`, `live_row_count`, `live_row_counts_by_writer`, and `set_row_counts` for
-the kept count), and `memory.search`'s legs. Every vector leg of a search, the main one of
-each namespace, a sub-query's, a set phrase's and the reads of other namespaces, loads its
-scope through `retrieval.label.labelled`, which decides for each statement of the leg: the
-fact, chunk, lexical, record and recency reads and the index, statistics and count reads
-beside them. The legs that load their own scope decide where they load it: the anchor pool,
-the key match, the digest descent, the query's spelling, the session and entity summaries
-and the summaries' entity list, the current-state observation, a date difference's operand,
-the derived aggregate, the recent graph seeds, the tiers that list the namespace first, and
-a search at a past time with its shared vector leg. The entity-vector boost, the graph
-stages and the Postgres overlay read every namespace of a fan-out by its name with no label
-condition; a namespace whose tier the waterfall never reached had its scope loaded by no
-leg, so a search that leaves one unreached holds the figures back where labels may be
+The scans of `memory.list`, of the counts of a namespace's rows and of `memory.search`,
+which have no key or id to find, read by the names alone too: the label condition sits in
+the statement's `WHERE` after the merge, and no label column is in the table's sort key, so
+the rows and bytes each reads grow with each row the condition leaves out. A namespace with
+one hidden row reads one more row than the same namespace without it, and a statement that
+reads a table with no label column (a vector index, the term statistics, a derived table)
+reads the hidden row's entries whatever it serves. So each decides under the scope it
+renders, before it reads (`reads.hold_figures_under`). `memory.list` decides for its page
+and counts (`reads.list_by_namespace` with its preview, `count_by_namespace` for the total,
+the today count, a prefix's hidden count and the left-out count), for its change watermark
+(`namespace_version` and `readable_shadow_version`), for the ended sessions and branches
+that `applies: "ended"` reads first (`scope_ended.scoped_lines`), and for a list by score
+with its total and left-out count. The counts decide in `live_tally`, `identity_tally`,
+`live_row_count`, `live_row_counts_by_writer` and `set_row_counts`, the kept count's. Every
+vector leg of a search, the main one of each namespace, a sub-query's, a set phrase's and
+the reads of other namespaces, loads its scope through `retrieval.label.labelled`, which
+decides for each statement of the leg: the fact, chunk, lexical, record and recency reads
+and the index, statistics and count reads beside them. The legs that load their own scope
+decide where they load it: the anchor pool, the key match, the digest descent, the query's
+spelling, the session and entity summaries and the summaries' entity list, the
+current-state observation, a date difference's operand, the derived aggregate, the recent
+graph seeds, the tiers that list the namespace first, a search at a past time with its
+shared vector leg, and the read of the spellings a search's names add
+(`entities.held_entity_spellings`), under the scope of every namespace of the search. The
+entity-vector boost, the graph stages and the identity maps skip a namespace whose rows the
+scope leaves out (`graph_support.withheld`). Two reads before the legs take every namespace
+of a search by its name with no label condition: the overlay's gap read under the Postgres
+memory authority and, under `entity_type`, the read of each namespace's entity names of the
+type (`type_check.settle`). The legs decide for each namespace they reach, so a search
+across namespaces that ends before it reaches one of them, under the Postgres authority or
+an entity type, holds the figures back where labels may be
 (`request_work.withhold_store_parts_in`). A scan under the plain filter reads its target's
 rows alone, every one of which each reader of the namespace reads, and keeps its figures.
 
