@@ -172,12 +172,19 @@ async def test_the_status_names_each_shard_its_load_and_the_orgs_due(
     }
 
 
+async def _texts() -> list[str]:
+    """The findings' texts, each graded WARN."""
+    found = await content_capacity.findings()
+    assert {grade for grade, _ in found} <= {"WARN"}
+    return [text for _, text in found]
+
+
 async def test_the_findings_warn_of_each_org_due_with_no_dedicated_shard_and_each_unread(
     shards: dict[int, Any],
 ) -> None:
     """acme, past the tenth with dedicated shard 3, is left out: its new namespaces start
     there."""
-    found = await content_capacity.findings()
+    found = await _texts()
     assert len(found) == 2
     assert "org initech holds 150 chunks" in found[0]
     assert "150 of them on pooled shards" in found[0]
@@ -185,7 +192,7 @@ async def test_the_findings_warn_of_each_org_due_with_no_dedicated_shard_and_eac
     assert found[1].startswith("content shards 2 did not answer")
     shards[2] = {}
     shards[1] = {"initech": 10}
-    assert await content_capacity.findings() == []
+    assert await _texts() == []
 
 
 async def test_the_findings_warn_of_each_set_of_shards_all_past_their_target(
@@ -199,7 +206,7 @@ async def test_the_findings_warn_of_each_set_of_shards_all_past_their_target(
         return {1: Load(HOUR, 1 << 30), 3: Load(HOUR, 1 << 30)}
 
     monkeypatch.setattr(content_directory, "loads", loads)
-    [line] = await content_capacity.findings()
+    [line] = await _texts()
     assert line.startswith(
         "none of the dedicated shards of org acme that placement draws from is under its "
         "target size"
@@ -210,7 +217,7 @@ async def test_the_findings_warn_of_each_set_of_shards_all_past_their_target(
         return {1: Load(HOUR, 1 << 30), 2: Load(HOUR, 1 << 31), 3: Load(HOUR, 1 << 30)}
 
     monkeypatch.setattr(content_directory, "loads", full)
-    pooled, dedicated = await content_capacity.findings()
+    pooled, dedicated = await _texts()
     assert pooled.startswith("no pooled shard that placement draws from is under its target size")
     assert pooled.endswith("add one (`loom content shard add`)")
     assert dedicated.startswith("none of the dedicated shards of org acme")
@@ -232,7 +239,7 @@ async def test_the_findings_name_a_shard_placement_leaves_out_for_totals_behind(
     monkeypatch.setattr(content_directory, "loads", loads)
     found = await content_capacity.status()
     assert (found.pooled_full, found.full, found.stale, found.unread) == (True, [], [2], [])
-    pooled, left_out = await content_capacity.findings()
+    pooled, left_out = await _texts()
     assert pooled.startswith("no pooled shard that placement draws from is under its target size")
     assert left_out == (
         "content shard 2's totals are from 2001-02-03 01:00 UTC, more than an hour behind "
@@ -244,15 +251,15 @@ async def test_the_findings_name_a_shard_placement_leaves_out_for_totals_behind(
         return {1: Load(HOUR, 1), 2: behind, 3: Load(HOUR, 1)}
 
     monkeypatch.setattr(content_directory, "loads", room)
-    assert await content_capacity.findings() == [left_out]
+    assert await content_capacity.findings() == [("WARN", left_out)]
 
 
 def _doctor_line(
-    monkeypatch: pytest.MonkeyPatch, found: list[str] | Exception
+    monkeypatch: pytest.MonkeyPatch, found: list[tuple[str, str]] | Exception
 ) -> list[tuple[str, str, str]]:
     closed: list[str] = []
 
-    async def findings() -> list[str]:
+    async def findings() -> list[tuple[str, str]]:
         if isinstance(found, Exception):
             raise found
         return found
@@ -281,7 +288,7 @@ def test_the_doctor_line_warns_of_each_finding_and_passes_with_none(
         "every org past 100 chunks has dedicated shards, and new namespaces have a shard "
         "under its target size to start on"
     )
-    lines = _doctor_line(monkeypatch, ["org acme holds 120 chunks"])
+    lines = _doctor_line(monkeypatch, [("WARN", "org acme holds 120 chunks")])
     assert lines == [("content_capacity", "WARN", "org acme holds 120 chunks")]
     [(name, grade, detail)] = _doctor_line(monkeypatch, RuntimeError("no answer"))
     assert (name, grade, detail.startswith("not checked:")) == ("content_capacity", "WARN", True)
@@ -289,4 +296,4 @@ def test_the_doctor_line_warns_of_each_finding_and_passes_with_none(
 
 def test_the_doctor_line_is_absent_under_clickhouse_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-    assert _doctor_line(monkeypatch, ["never read"]) == []
+    assert _doctor_line(monkeypatch, [("WARN", "never read")]) == []

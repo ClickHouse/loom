@@ -30,6 +30,7 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 _PROBE_S: Final = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+WARN: Final = "WARN"  # the grade of every doctor finding here
 
 
 @dataclass(frozen=True)
@@ -179,13 +180,14 @@ async def status() -> Status:
     )
 
 
-async def findings() -> list[str]:
-    """What `loom doctor` warns of: each org past `dedicated_chunks()` with chunks on pooled
-    shards and no dedicated shard yet, the pooled shards or an org's dedicated ones when
-    no shard of the set that placement draws from is under its target size, the shards
-    that placement leaves out as stale, and the shards that did not answer. An org with
-    dedicated shards is left out of the first: its new namespaces start there, and
-    `loom content status` names its chunks still on pooled shards."""
+async def findings() -> list[tuple[str, str]]:
+    """What `loom doctor` warns of, as (WARN, text) pairs: each org past
+    `dedicated_chunks()` with chunks on pooled shards and no dedicated shard yet, the
+    pooled shards or an org's dedicated ones when no shard of the set that placement draws
+    from is under its target size, the shards that placement leaves out as stale, and the
+    shards that did not answer. An org with dedicated shards is left out of the first: its
+    new namespaces start there, and `loom content status` names its chunks still on pooled
+    shards."""
     found = await status()
     lines = [
         f"org {o.org} holds {o.chunks} chunks, past a tenth of a shard's "
@@ -216,4 +218,4 @@ async def findings() -> list[str]:
     if found.unread:
         unread = ", ".join(str(s) for s in found.unread)
         lines.append(f"content shards {unread} did not answer: their chunks are not counted")
-    return lines
+    return [(WARN, line) for line in lines]

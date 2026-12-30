@@ -2281,35 +2281,17 @@ def _content_capacity_checks() -> list[tuple[str, str, str]]:
     no shard of the set that placement draws from is under its target size, the shards
     that placement leaves out for totals more than an hour behind, and the shards that did
     not answer (`content_capacity.findings`); nothing under ClickHouse-only."""
-    import asyncio
-
-    from server.core import ch, pg
+    from server.core import pg
 
     if not pg.enabled():
         return []
     from server.knowledge.app import content_capacity
 
-    async def go() -> list[str]:
-        try:
-            return await content_capacity.findings()
-        finally:
-            # No pool or shard client keyed by this loop stays behind once it closes.
-            await ch.disconnect_content_shard_clients()
-            await pg.close_pool()
-
-    try:
-        found = asyncio.run(asyncio.wait_for(go(), timeout=_CONTENT_READ_S))
-    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        why = _read_failure(e, _CONTENT_READ_S)
-        return [("content_capacity", WARN, f"not checked: {why}")]
-    if not found:
-        past = content_capacity.dedicated_chunks()
-        text = (
-            f"every org past {past} chunks has dedicated shards, and new namespaces have a "
-            "shard under its target size to start on"
-        )
-        return [("content_capacity", PASS, text)]
-    return [("content_capacity", WARN, text) for text in found]
+    passed = (
+        f"every org past {content_capacity.dedicated_chunks()} chunks has dedicated shards, "
+        "and new namespaces have a shard under its target size to start on"
+    )
+    return _findings_line("content_capacity", content_capacity.findings, passed)
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:
