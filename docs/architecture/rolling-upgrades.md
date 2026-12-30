@@ -29191,6 +29191,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
       side; the mixed-version gate does not check this rule.
 
+1127. **A document's replacer that a label hides from the reader is named nowhere, and
+      the replacers are read as private work** (no migration, no setting, no wire field;
+      no stored row changes shape; `links_read._replacers`, `documents.label_hidden`). N
+      judges each replacer the reverse read found by the label condition on its newest
+      row, a deleted one included, before any other read of it, and leaves out a hidden
+      one (a derived shadow's row of a set the reader lacks, a row that carries a removal
+      the reader does not hold) with its edges. N-1 checks every replacer's reach and
+      reads the titles of every replacer as counted work beside the titles of the
+      addresses a page's edges name; its live read leaves a hidden replacer out of
+      `replaced_by`, but a `replaced` close in a mark's history names it: as
+      `readable: false` when it is stored in a shadow, and by its address when it carries
+      a removal in a namespace the reader reads, whose reach check then also leaves that
+      namespace's `namespace.platform_access` audit row, recorded check and audience cut
+      for the request. N names neither, runs no reach check for it and counts no
+      replacer's read in `Server-Timing` or the ledger row, its label check among them,
+      one statement for each namespace whose rows the condition leaves out. A replacer
+      the label condition keeps and the reader may not read is `readable: false` on both.
+      While both serve, a history's `replaced` closes, the audit rows, recorded checks
+      and coverage of a read with replacers, and the request's figures follow the build
+      that served it. A rollback needs no step. `tests/unit/test_links_read.py` and
+      `tests/unit/test_links_read_replaces.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

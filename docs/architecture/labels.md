@@ -4384,7 +4384,14 @@ tombstoned one included.
   namespace that carries no removal entry, which a get names `readable: false` to a caller
   without a grant there. A document of another namespace's shadow, or one there that
   carries a removal, is one the list's scope cannot judge, so its edge leaves nothing out
-  (`document_links.replaced_targets_sql`). `knowledge.outline`, `knowledge.citations.check`
+  (`document_links.replaced_targets_sql`). A get, a search page, a list row and a mark's
+  history name no replacer a label hides from the caller, not even as `readable: false`:
+  `links_read.serve` judges each replacer's newest row, a deleted one included, by the
+  label condition before anything else (`documents.label_hidden`) and leaves a hidden
+  one out with its edges, with no reach check and no titles read. It reads the replacers
+  as private work (`item_links_read.uncounted`), so the answer, `Server-Timing`, the
+  statement count and the ledger row are those of a document no hidden document
+  replaces. `knowledge.outline`, `knowledge.citations.check`
   and a proposal's document source read the address as `knowledge.get` serves it: the
   outline through `source_claims.served_document`, the other two through
   `source_claims.served_document_heads`, which reads every address at once and judges each

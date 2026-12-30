@@ -21,6 +21,7 @@ import pytest
 from server.auth import authz, reach
 from server.auth.jwt import AuthInfo
 from server.core import request_work
+from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import hit_marks, link_targets, links_read, marks_read
 from server.knowledge.app.links_read import PageLinks, ServedLinks
@@ -353,6 +354,8 @@ def _gate(
     reads: list[str] = []
 
     async def claims(auth: object, role: object, org: str, namespace: str, **_: object) -> bool:
+        if is_reserved_name(namespace):  # before any read, as the gate refuses a shadow
+            raise PermissionError(RESERVED_REFUSED)
         _statement()  # the gate's reads
         if namespace in cut:
             reach.note_withheld(namespace)
@@ -460,6 +463,45 @@ async def test_a_withheld_replacer_leaves_no_audit_pair_recorded_check_cut_or_st
         [],
     )
     assert OPS in got.withheld_reads
+
+
+@pytest.mark.parametrize("how", ["shadow", "removal"])
+async def test_a_replacer_a_label_hides_leaves_the_answer_and_figures_of_none(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when a replacer the caller's labels hide shows in what a read of PAGE leaves:
+    a labelled document stored in the shadow of `docs` under a set the operator lacks, or
+    a document of `ops` that carries a removal the operator does not hold, replaces PAGE.
+    The answer would name it for a `replaced` close (`replacer_of_edge`: `readable: false`
+    for the first, the second's address), its check would leave the `ops` pair for a
+    `namespace.platform_access` audit row and the recorded check, and the titles read
+    would count it in the request's `Server-Timing` and ledger row, none of which a world
+    with no replacer has. The titles read is a keyed read whose cost follows the addresses
+    it is sent, and the label condition leaves the hidden replacer out of it."""
+    hidden = (f"{NS}~derived", "kb/new.md") if how == "shadow" else (OPS, "kb/new.md")
+    left = _gate(monkeypatch, withheld=set(), cut=frozenset())
+    judged: list[str] = []
+
+    async def label_hidden(org: str, namespace: str, uris: Any, **_: object) -> set[str]:
+        _statement()
+        judged.append(namespace)
+        return {u for u in uris if (namespace, u) == hidden}
+
+    async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
+        n = len(addresses)
+        request_work.note_ch_summary({"read_rows": n, "read_bytes": 4096 * n, "elapsed_ns": 10**6})
+        return [_title_row(a, f"Title of {a[1]}") for a in addresses if a != hidden]
+
+    monkeypatch.setattr(documents, "label_hidden", label_hidden)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+    declared = {PAGE: [_edge("src", OPEN_SRC)]}
+    replaces = _edge("new", PAGE, hidden, kind="replaces")
+
+    without = await left(lambda: links_read.serve(ORG, PageLinks(declared)))
+    got = await left(lambda: links_read.serve(ORG, PageLinks(declared, [replaces])))
+
+    assert (got.answer, *got.notes()) == (without.answer, *without.notes())
+    assert judged == [hidden[0]]
 
 
 async def test_a_drafts_review_refuses_a_source_its_publish_could_not_record(
