@@ -855,6 +855,7 @@ def test_the_agents_read_runs_outside_the_callers_context(
     async def pack() -> str:
         ch_mod.set_quota_key(f"{ORG}:{SUBJECT_A}")
         ch_mod.set_query_tag("context.pack req-1")
+        tenant_pool.set_key(ORG)  # as a request's tenant slot sets it
         with ch_mod.statement_timeout(0.5):
             await m.mentor_profile(ORG, NS, AGENT, auth=TOKEN_A)
         return ch_mod.current_query_tag()
@@ -862,7 +863,7 @@ def test_the_agents_read_runs_outside_the_callers_context(
     assert asyncio.run(pack()) == "context.pack req-1"
     assert ch.statements() == [*_AGENT_READ, *_TOKEN_ENTRY]
     assert set(seen[:-2]) == {("insights.mentor_read", f"{ORG}:", ORG, 0.0)}
-    assert set(seen[-2:]) == {("insights.mentor_profile", f"{ORG}:{SUBJECT_A}", "-", 0.5)}
+    assert set(seen[-2:]) == {("insights.mentor_profile", f"{ORG}:{SUBJECT_A}", ORG, 0.5)}
 
 
 def test_the_tokens_part_runs_as_background_work(
