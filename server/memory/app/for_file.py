@@ -1500,7 +1500,7 @@ async def _merged_rows(
         )
         skipped = linked.result() is None  # read by the own read above
         if not extras:
-            current, dropped = await current_file_rows(input.org, own)
+            current, dropped = await current_file_rows(input.org, own, requested=requested)
             return _supersede_order(current), skipped, dropped
         got = await asyncio.gather(
             *(
@@ -1537,7 +1537,9 @@ async def _merged_rows(
         if k not in seen:
             seen.add(k)
             merged.append(r)
-    current, dropped = await current_file_rows(input.org, merged[: int(input.top_k)])
+    current, dropped = await current_file_rows(
+        input.org, merged[: int(input.top_k)], requested=requested
+    )
     return _supersede_order(current), skipped, dropped
 
 
@@ -1647,7 +1649,9 @@ async def _read_own(
             }
         )
     # Postgres owns what is current: among the rows read, a redacted head never reaches guidance.
-    return await current_file_rows(input.org, _supersede_order(sorted(rows, key=_order_key)))
+    return await current_file_rows(
+        input.org, _supersede_order(sorted(rows, key=_order_key)), requested=True
+    )
 
 
 def _extra_names(input: MemoryForFileInput) -> list[str]:
@@ -1773,7 +1777,7 @@ async def _read_taken_up(
         of[ns].append(r | {"taken_up": True, "code_state": "", "links": []})
     kept = [r for ns in namespaces for r in _supersede_order(of[ns])[:_TAKEN_UP_ROWS]]
     # Postgres owns what is current: a row its head no longer serves is dropped, not refilled.
-    return await current_file_rows(input.org, kept)
+    return await current_file_rows(input.org, kept, requested=True)
 
 
 def _not_answered(team: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1823,18 +1827,20 @@ def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
 
 
 async def current_file_rows(
-    org: str, rows: list[dict[str, Any]]
+    org: str, rows: list[dict[str, Any]], *, requested: bool
 ) -> tuple[list[dict[str, Any]], int]:
     """(kept, dropped): Postgres owns visibility and metadata when enabled, so a row its
     head no longer serves at the revision read is dropped and counted. Every row and 0
-    with ClickHouse as the only authority."""
+    with ClickHouse as the only authority. `requested`: whether the read of `rows` let in
+    the versions an open publication request names (`label_scope.without_requested`), so
+    the head read lets them in alike and a requested version served keeps its row."""
     if not rows or not pg.enabled():
         return rows, 0
     keys = [
         (org, r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"])
         for r in rows
     ]
-    heads = await memory_reads.guidance_heads(keys)
+    heads = await memory_reads.guidance_heads(keys, requested=requested)
     now = naive_utc_now()
     kept = []
     for row, key in zip(rows, keys, strict=True):
@@ -1884,6 +1890,9 @@ async def guided_file_rows(
     half of what is left (`dispute_mark.row_marks`), so one that is late reads `unknown`
     and the rows are still served."""
     noted = {id(row): _noted(row) for row in rows} if names else {}
+    # Each row as read, with every column its trust fields fold: the trust read reads no
+    # head beside it, which would leave out a requested version served.
+    as_read = [_with_status(row) for row in rows]
     # Nested: `gather` is typed for six awaitables at most.
     (
         (code_states, source_states, flags, upstream, trust, replaced),
@@ -1895,9 +1904,9 @@ async def guided_file_rows(
             if verified_at
             else guidance_code_states(org, rows),
             guidance_source_states(org, rows),
-            guidance_event_flags(org, [_with_status(row) for row in rows]),
+            guidance_event_flags(org, as_read),
             row_flags(org, rows, op="memory.for_file"),
-            trust_fields(org, rows, want=want | GUIDANCE_WIRE),
+            trust_fields(org, as_read, want=want | GUIDANCE_WIRE),
             names_replaced.marks(
                 org, list(noted.values()), scope=request_scope(), op="memory.for_file", short=True
             ),
