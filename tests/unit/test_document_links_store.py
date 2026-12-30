@@ -165,7 +165,7 @@ async def test_a_read_on_read_takes_its_keys_before_any_edge_is_checked(
 def test_a_reverse_read_merges_in_blocks_of_one_granule_of_the_reverse_table() -> None:
     """Fails when the reverse table's granule changes and the read's block does not: a
     wider block reads past the read's limit, a narrower one only adds blocks."""
-    block = re.search(r"max_block_size = (\d+)", store._KEYS_IN_ORDER)
+    block = re.search(r"max_block_size = (\d+)", store._REVERSE_IN_ORDER)
     assert block is not None
     granule = re.findall(r"index_granularity = (\d+)", ddl("document_link_targets"))
     assert granule == [block[1]]
