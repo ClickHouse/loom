@@ -137,6 +137,13 @@ def unqualify(sql: str) -> str:
     return _translate(sql, [(database(), SCHEMA), (telemetry_database(), TELEMETRY)])
 
 
+def names_schema(ddl: str) -> bool:
+    """Whether DDL read back from ClickHouse qualifies a name with the schema's configured
+    database. String literals, comments and other quoted identifiers do not count."""
+    found = _tokens((database(),), "").finditer(ddl)
+    return any(m["bt1"] or m["dq1"] or m["bare1"] for m in found)
+
+
 # The driver methods that take a statement first, positionally or by name.
 _SQL_METHODS = {
     "query": "query",

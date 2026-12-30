@@ -61,7 +61,7 @@ from server.core.backup_groups import (
 )
 from server.core.backup_points import Attempt, PointRow, PointStatus
 from server.core.ch import query_tag, set_query_tag
-from server.core.ch_names import database
+from server.core.ch_names import database, names_schema, quote, telemetry_database
 from server.core.datetimes import iso_utc_ms
 from server.core.past_time import CLOCK_MARGIN_S
 from server.core.patch_parts import Mutation
@@ -988,10 +988,11 @@ def _read_plan(restore: Restore, read: list[Group], table: str) -> str:
 
 def _target_refusal() -> int:
     """What `--apply` checks before its first migrate: the server holds the destination
-    the backups were written to, and the database is fresh. Read, as the migrate's
-    preflight reads, on a client with no database selected: a session whose database does
-    not exist fails every statement, and an absent database is a fresh target, which the
-    migrate creates. A refusal leaves the server as it was."""
+    the backups were written to, the database is fresh, and no materialized view of another
+    database works on it. Read, as the migrate's preflight reads, on a client with no
+    database selected: a session whose database does not exist fails every statement, and an
+    absent database is a fresh target, which the migrate creates. A refusal leaves the
+    server as it was."""
     from server.core.schema import preflight
 
     db = database()
@@ -1011,6 +1012,7 @@ def _target_refusal() -> int:
                 settings=tag,
             ).result_rows[0][0]
         )
+        views = _foreign_views(ch, tag)
     finally:
         ch.close()
     if not found:
@@ -1030,7 +1032,34 @@ def _target_refusal() -> int:
             file=sys.stderr,
         )
         return 2
+    if views:
+        print(f"loom backup restore: {_foreign_refusal(db, views)}", file=sys.stderr)
+        return 2
     return 0
+
+
+def _foreign_views(ch: Any, tag: dict[str, str]) -> list[str]:
+    """The materialized views of other databases whose `TO` table or query names the
+    restored database, as SQL spells them. ClickHouse keeps the names a view was created
+    with when its database is renamed, so the views of a renamed copy are among them. The
+    telemetry database is the deployment's own: its views read the schema by design."""
+    rows = ch.query(
+        "SELECT database, name, create_table_query FROM system.tables"
+        " WHERE engine = 'MaterializedView' AND database NOT IN ({db:String}, {telemetry:String})"
+        " ORDER BY database, name",
+        parameters={"db": database(), "telemetry": telemetry_database()},
+        settings=tag,
+    ).result_rows
+    return [f"{quote(db)}.{quote(name)}" for db, name, ddl in rows if names_schema(ddl)]
+
+
+def _foreign_refusal(db: str, views: list[str]) -> str:
+    drops = "\n".join(f"  {view}: DROP TABLE {view} SYNC" for view in views)
+    return (
+        f"materialized views of other databases name tables of {db}. They would run on the "
+        "restored tables, and the restore does not stop them. Drop each, then run the restore "
+        f"again:\n{drops}"
+    )
 
 
 async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:

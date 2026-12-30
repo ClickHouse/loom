@@ -83,6 +83,25 @@ def test_ddl_read_back_names_the_aliases_again() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("ddl", "names"),
+    [
+        ("CREATE MATERIALIZED VIEW x.v TO {db}.memory AS SELECT 1", True),
+        ("CREATE MATERIALIZED VIEW x.v TO x.t AS SELECT org FROM `{db}`.memory", True),
+        ("CREATE MATERIALIZED VIEW x.v TO x.t AS SELECT org FROM {db}_damaged.memory", False),
+        ("CREATE MATERIALIZED VIEW x.v TO x.t AS SELECT '{db}.memory' AS org FROM x.s", False),
+        ("CREATE MATERIALIZED VIEW x.v TO x.t AS SELECT {db} FROM x.s", False),
+    ],
+)
+def test_ddl_names_the_schema_only_as_a_qualifier(ddl: str, names: bool) -> None:
+    assert ch_names.names_schema(ddl.format(db=ch_names.database())) is names
+
+
+def test_ddl_names_the_configured_schema(renamed: None) -> None:
+    assert ch_names.names_schema(f"SELECT 1 FROM {ch_names.database()}.memory")
+    assert not ch_names.names_schema("SELECT 1 FROM loom.memory")
+
+
 def test_only_the_telemetry_database_moves(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "ch_telemetry_database", "acme_telemetry")
     sql = "INSERT INTO loom_telemetry.t SELECT * FROM loom.memory; KeeperMap('/loom/x')"
