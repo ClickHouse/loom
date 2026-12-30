@@ -1608,21 +1608,23 @@ edges at the keys it takes of each document, which are decided before the next r
 and its cursor is compared column by column. For a document with E live keys in the
 reverse table, the reads number at most 8 + ⌊(E − 12,827)/10,000⌋. A read of one
 document reads the keys it takes and up to three granules of each part around them, every
-version and ended edge included, so its reads together read its keys about once; a first
-read of several documents reads through each one's keys. A read of the reverse table in
-key order runs on one thread in blocks of one granule (1,024 rows): with the default
-blocks of about 65,000 rows, its FINAL merge would read up to that many keys past the
-cursor before the limit applies. Each read also reads the granules of
-`loom.document_links` that hold the keys it took. The documents that rest on a decision
-(`resting_documents`) are found by reads of `loom.document_link_targets` whose rows
-include documents the caller may not read. Those reads and the checks of what they found
-run as private work: 1,000 rows, then twice as many each time up to 10,000, each from the
-last document the one before took, until they hold 1,000 documents the caller may know of
-or the rows end, so a document it may not read takes no place among the 1,000 counted. For
-R documents resting on the keys, the reads number at most 5 + ⌊(R − 15,000)/10,000⌋; a
-read of one key reads the rows it takes and up to three granules of each part around
-them, every version and ended edge included. The heads and titles of the documents the
-caller may know of count as the caller's own work.
+version and ended edge included, so its reads together read its keys once, plus up to
+three granules of each part per read; a first read of several documents reads through
+each one's keys. A read of one document runs on one thread in blocks of one granule
+(1,024 rows): by default its FINAL merge emits blocks of about 65,000 rows and its
+threads read their ranges ahead, so each read would run through every key of the
+document past the cursor. Each read also reads the granules of `loom.document_links` that
+hold the keys it took. The documents that rest on a decision (`resting_documents`) are
+found by reads of `loom.document_link_targets` whose rows include documents the caller may
+not read. Those reads and the checks of what they found run as private work: 1,000 rows,
+then twice as many each time up to 10,000, each from the last document the one before
+took, until they hold 1,000 documents the caller may know of or the rows end, so a
+document it may not read takes no place among the 1,000 counted. For R documents resting
+on the keys, the reads number at most 5 + ⌊(R − 15,000)/10,000⌋; a read of one key reads
+the rows it takes and up to three granules of each part around them, and a read of
+several keys reads every row of each past the cursor, every version and ended edge
+included. The heads and titles of the documents the caller may know of count as the
+caller's own work.
 
 ### Resolution and visibility
 

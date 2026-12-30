@@ -172,6 +172,22 @@ def test_a_reverse_read_merges_in_blocks_of_one_granule_of_the_reverse_table() -
 
 
 @pytest.mark.asyncio
+async def test_only_a_reverse_read_of_one_target_key_runs_on_one_thread() -> None:
+    """Fails when a reverse read of several target keys runs on one thread: it reads every
+    row of each past its cursor however it runs, so one thread only slows it. A keys read
+    and a resting read of one key take the settings, of two keys neither does."""
+    ch = RecordingCH(strict=False)
+    one, two = [(NS, SOURCE)], [(NS, SOURCE), (NS, "kb/other.md")]
+    decisions = ["decision:0123456789abcdef", "decision:fedcba9876543210"]
+    for targets in (one, two):
+        await store.reverse_keys(ORG, targets, kind="derived_from", per_target=101, ch=ch)
+    for keys in (decisions[:1], decisions):
+        await store.resting_pages(ORG, NS, keys, limit=1000, ch=ch)
+    tails = [" ".join(s.sql.split()).endswith(store._REVERSE_IN_ORDER.strip()) for s in ch.calls]
+    assert tails == [True, False, True, False]
+
+
+@pytest.mark.asyncio
 async def test_the_edges_at_taken_keys_are_the_live_ones_naming_each_target() -> None:
     """One statement binds every key as one table; an edge whose newest version names
     another address (scrubbed, or a colliding key) or sits at a key taken for another

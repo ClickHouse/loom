@@ -1,12 +1,14 @@
 """The reverse reads behind `derived_into`, run as real SQL on clickhouse-local against the
 link table and its reverse view: a document reads on past the keys of the reverse table
-whose edge `loom.document_links` no longer holds.
+whose edge `loom.document_links` no longer holds, and each read reads the keys it takes
+and a few granules of each part, not the rest of the document's keys.
 
 A defect these fail on: a reverse key whose edge is gone (an erasure between its two
 deletes, a scrubbed edge, the view's lag) taking a place in a read and ending the
 document's reads, so it lists fewer pages than it has, or none, and says no more exist;
 a cursor that stops at the page, so a read cut between two keys of one page skips the
-second."""
+second; a read on that runs through every key of its document past its limit, so a
+document's reads together read about the square of its keys."""
 
 from __future__ import annotations
 

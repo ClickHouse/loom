@@ -9,7 +9,7 @@ wave under its document's claim. The erasure statements live in
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence, Sized
 from datetime import datetime
 from typing import Any, TypedDict, cast
 
@@ -238,8 +238,16 @@ _DECLARING = ("namespace", "source_uri", "edge_id")
 # A FINAL read of the reverse table in key order stops near its LIMIT only on one thread
 # and in blocks of one granule of that table (index_granularity 1024): by default its merge
 # emits blocks of max_block_size rows, about 65,000, and its threads read their ranges
-# ahead, so each read on from a cursor would read every row of its target past it.
+# ahead, so each read on from a cursor would read every row of its target past it. Only a
+# read of one target key takes it: a read of several reads every row of each past the
+# cursor however it runs, so it keeps its threads.
 _REVERSE_IN_ORDER = " SETTINGS max_threads = 1, max_block_size = 1024"
+
+
+def _in_order(keys: Sized) -> str:
+    """The settings of a reverse read of `keys`, its target keys: `_REVERSE_IN_ORDER` for
+    one, none for several."""
+    return _REVERSE_IN_ORDER if len(keys) == 1 else ""
 
 
 async def reverse_keys(
@@ -259,9 +267,10 @@ async def reverse_keys(
     is taken all the same: a read decides from these keys whether a target has keys left
     and where the next read starts, so it moves past them, and `edges_at` reads which of
     them are the target's live edges. Two addresses with one target key take the same
-    keys. A read of one target stops within a few granules of each part past the keys it
-    takes (`_REVERSE_IN_ORDER`), so the reads on of a target read its keys about once; a
-    read of several reads through each one's keys, as LIMIT BY skips none."""
+    keys. A read of one target key reads the keys it takes and up to three granules of
+    each part around them (`_REVERSE_IN_ORDER`), so a target's reads on read its keys
+    once, plus up to three granules of each part per read; a read of several reads
+    through each one's keys, as LIMIT BY skips none."""
     named: dict[tuple[str, int], list[tuple[str, str]]] = {}
     for t in sorted(set(targets)):
         named.setdefault((t[0], rules.target_key(org, *t)), []).append(t)
@@ -281,7 +290,7 @@ async def reverse_keys(
               AND kind = {{kind:String}} AND tombstoned_at IS NULL{past}
             ORDER BY target_namespace, target_key, kind, namespace, source_uri, edge_id
             LIMIT {{each:UInt32}} BY target_namespace, target_key
-            LIMIT {{n:UInt32}}{_REVERSE_IN_ORDER}
+            LIMIT {{n:UInt32}}{_in_order(part)}
             """,
             params | {"keys": part, "n": per_target * len(part)},
         )
@@ -416,9 +425,10 @@ async def resting_pages(
     decisions `keys` of `namespace`, in that order, at most `limit`, with `after` only
     those that sort after it, compared column by column so the primary index reads only
     the range past it: a prefix read of the reverse table, decided on its newest
-    versions, as `resting_term` reads one key. A read of one key stops within a few
-    granules of each part past the rows it takes (`_REVERSE_IN_ORDER`), so the reads on
-    from a cursor read its rows about once."""
+    versions, as `resting_term` reads one key. A read of one key reads the rows it takes
+    and up to three granules of each part around them (`_REVERSE_IN_ORDER`), so its reads
+    on from a cursor read its rows once, plus up to three granules of each part per read;
+    a read of several keys reads and sorts every row of each past the cursor."""
     if not keys:
         return []
     params: dict[str, Any] = {
@@ -438,7 +448,7 @@ async def resting_pages(
           AND target_key IN {{tk:Array(UInt64)}} AND kind = 'rests_on'
           AND tombstoned_at IS NULL{past}
         ORDER BY namespace, source_uri
-        LIMIT {{lim:UInt32}}{_REVERSE_IN_ORDER}
+        LIMIT {{lim:UInt32}}{_in_order(params["tk"])}
         """,
         params,
     )
