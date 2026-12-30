@@ -288,8 +288,8 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
         ),
         # Every server reaches replica 1, as a self-hosted replicated cluster must
         # (docs/architecture/clickhouse.md, "What sequential consistency covers"), so F8a
-        # loses the other one. Each heal waits until both replicas caught up; R compares
-        # them once the writers stop.
+        # loses the other one. Each heal waits until both replicas hold what their logs
+        # held when the wait began; R compares them once the writers stop.
         Phase(
             "F8",
             6,

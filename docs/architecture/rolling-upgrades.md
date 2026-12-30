@@ -26915,40 +26915,49 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       pair of handle and address the directory ties to a subject, each once and at most
       1,000, and records a subject revocation (`/v1/admin/revoke_subject`, a
       session-revoked security event) under each spelling, in one order: the subject, an
-      email's lower case, the tied spellings sorted. A user erasure and the other callers
-      of `aliases.spellings` take their spellings from the same list. A subject that more
+      email's lower case, the tied spellings sorted. A subject revocation on N also
+      records each stored handle that is the subject in another case, with or without an
+      address, the first 1,000 in sort order (`aliases.account_handles`), where N-1
+      records the spellings alone. A user erasure and the other callers of
+      `aliases.spellings` take their spellings from the same list. A subject that more
       than 1,000 pairs name raises `aliases.TooManySpellings` on N: a subject revocation
-      records the subject as written, an email under its lower case too, each stored
-      handle that is the subject in another case and, unless more than 1,000 pairs with a
-      verified email name it, each stored spelling of the accounts that hold it as their
-      handle or verified email, and then fails (409 `PRECONDITION_FAILED` with
-      `reason: "too_many_spellings"` on the route; a security event revokes in each of its
-      orgs, answers 503 and is delivered again). `audit.reads` answers that 409 to a
-      `person` filter, `erasure.request` and `erasure.export` to such a user id with
-      nothing recorded, a review of a decision to the store of such a person's earlier
-      confirmation, and `grants.revoke` to an address that no verified account holds and
-      that never held a grant of its own in the namespace. A `grants.revoke` that takes
-      the address's own row reaches the tokens made under that row and the address as
-      written alone, a check of whether a user erasure names the person answers that it
-      does, the first boot's task copy under the Postgres authority leaves out the tasks
-      under such a user id alone, and no other caller acts on a part of the spellings.
-      N-1, as each build before it, reads eight of the accounts that name the subject, in
-      no order, and its change reaches the spellings of those eight. Both builds store a
-      revocation as one row a spelling, and the token check of either build reads it by
-      the exact subject, so the rows of one build hold on the other. A revocation a build
-      before N recorded for a subject that more than eight accounts name, during the
-      upgrade or earlier, holds under the spellings that build read: send
-      `/v1/admin/revoke_subject` again once every replica runs N, which records the
-      remaining spellings and keeps the rows already there. A session-revoked event such a
-      build handled is not delivered again: send `/v1/admin/revoke_subject` for its email
-      with `issued_before` at the event's time. A user erasure such a build ran for a user
-      id that more than eight accounts name selected among the spellings it read: request
-      it again once N serves alone. A rollback restores N-1's read, and the rows N wrote
-      stay in force. `tests/unit/test_auth_aliases.py`,
-      `tests/unit/test_admin_revoke_subject.py`, `tests/unit/test_erasure_holds.py`,
-      `tests/unit/test_erasure_export_pages.py`, `tests/unit/test_decision_review.py` and
-      `tests/unit/test_tasks_boot.py` check N's side; the mixed-version gate does not
-      check this rule.
+      records the subject as written, an email under its lower case too, those handles
+      and, unless more than 1,000 pairs with a verified email name it, each stored
+      spelling of the accounts that hold it as their handle or verified email, and then
+      fails (409 `PRECONDITION_FAILED` with `reason: "too_many_spellings"` on the route; a
+      security event revokes in each of its orgs, answers 503 and is delivered again). A
+      subject that more than 1,000 stored handles are in another case fails the same way,
+      with its spellings and the first 1,000 of those handles recorded. `audit.reads`
+      answers that 409 to a `person` filter, `erasure.request` and `erasure.export` to
+      such a user id with nothing recorded (a person's export to an org-wide requester;
+      any other requester gets a retryable 503), a review of a decision to the store of
+      such a person's earlier confirmation while the erasure ledger holds a user erasure
+      of the org (to a caller with the admin role on the decision's namespace; any other
+      caller gets a retryable 503, and with no user erasure in the ledger the record is
+      stored), and `grants.revoke` to an address that no verified account holds and that
+      never held a grant of its own in the namespace. A `grants.revoke` that takes the
+      address's own row reaches the tokens made under that row and the address as written
+      alone, a check of whether a user erasure names the person answers that it does, the
+      first boot's task copy under the Postgres authority leaves out the tasks under such
+      a user id alone, and no other caller acts on a part of the spellings. N-1, as each
+      build before it, reads eight of the accounts that name the subject, in no order, and
+      its change reaches the spellings of those eight. Both builds store a revocation as
+      one row a spelling, and the token check of either build reads it by the exact
+      subject, so the rows of one build hold on the other. A revocation a build before N
+      recorded for a subject that more than eight accounts name, or that a stored handle
+      with no address, or one that differs from the subject in a letter outside ASCII, is
+      in another case, during the upgrade or earlier, holds under the spellings that build
+      read: send `/v1/admin/revoke_subject` again once every replica runs N, which records
+      the remaining spellings and handles and keeps the rows already there. A
+      session-revoked event such a build handled is not delivered again: send
+      `/v1/admin/revoke_subject` for its email with `issued_before` at the event's time. A
+      user erasure such a build ran for a user id that more than eight accounts name
+      selected among the spellings it read: request it again once N serves alone. A
+      rollback restores N-1's read, and the rows N wrote stay in force.
+      `tests/unit/test_auth_aliases.py`, `tests/unit/test_admin_revoke_subject.py`,
+      `tests/unit/test_erasure_holds.py`, `tests/unit/test_erasure_export_pages.py`,
+      `tests/unit/test_decision_review.py` and `tests/unit/test_tasks_boot.py` check N's
+      side; the mixed-version gate does not check this rule.
 
 1068. **A write that keeps a live document's text stores the copied class its writer
       declares, a draft from code stores the class of the repository prose it prints, and
@@ -27767,6 +27776,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_high_rows_sql.py`, `tests/unit/test_untrusted_fence.py` and
       `tests/integration/test_memory_conflicts.py` check N's side; the mixed-version gate
       does not check this rule.
+
+1090. **The erasure fence's bound is its reader's start less the clock margin, never below
+      the epoch, on N only** (no migration, no stored form, no wire field; the text of
+      `ledger_sql.UNFINISHED_SINCE`, which every ClickHouse statement that carries the
+      fence takes): N compares a completion with
+      `fromUnixTimestamp(greatest({since:Int64} - {margin:UInt32}, 0))`, the margin
+      subtracted in seconds before the conversion to a `DateTime`, where N-1 converts the
+      start and subtracts the margin as an interval. For a start at or past the margin,
+      which a reader's clock start or stored server time is, the two bounds are one
+      instant, so a fence read returns the same rows on either build. The Postgres
+      ledger's read subtracts in Python (`pg_ledger._since`) and is one on both builds. A
+      decision review's first read of the org's user erasures
+      (`decision_review._stored_or_forbidden`) starts at 0: under the ClickHouse authority
+      N takes every user erasure the ledger holds there, a completed one too, and N-1
+      those that have not completed. A build with no decision review records (rule 318)
+      sends no such read. A review record a build before N stored under the ClickHouse
+      authority for a confirmer whose user erasure had completed names the confirmer as
+      the decision's attestation does: once every replica runs N, file that user's erasure
+      again, a request that runs every step of a user erasure. Its census counts
+      `loom.decision_reviews`, and its `decision_reviews.scrub` step replaces the user as
+      the reviewer of the records it finds. A rollback restores N-1's read.
+      `tests/unit/test_erasure_session_scope.py` and `tests/unit/test_decision_review.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
