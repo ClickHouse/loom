@@ -1163,32 +1163,36 @@ async def test_the_end_of_a_row_another_readable_item_asserts_is_noted_unread(
     assert await _unread_answer(world, caplog) == (["docs/a.md"], [note], [warning])
 
 
-async def test_a_version_seed_reads_its_decision_and_the_version_before_it_at_once(
-    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a read from a decision's version, as the chain reads its why side, reads
-    the version before it apart from the decision that asserts the `supersedes` row
-    between them: that decision's check reads its key, so the version joins that read,
-    which sends three decision statements (the records, the extractor's rows and the
-    versions), not five over two rounds."""
+def _decision_statements(
+    monkeypatch: pytest.MonkeyPatch, *, held: bool = True, down: str = ""
+) -> list[str]:
+    """The decision statements below the real resolver: the active records (`records`),
+    the extractor's rows (`rows`) and the versions (`versions`), each named in the list
+    returned as it is sent. Every key named holds an active record unless not `held`, and
+    the statement `down` names raises instead."""
     from server.memory.app import decision_ends
 
     sent: list[str] = []
     body = json.dumps({"outcome": "Use the column store"})
 
+    def send(statement: str) -> None:
+        sent.append(statement)
+        if statement == down:
+            raise ConnectionError(f"{statement} down")
+
     async def active(org: str, ns: str, keys: list[str], **kw: Any) -> list[DecisionRecord]:
-        sent.append("records")
+        send("records")
         return [DecisionRecord(k, body, AT, False, "v2", EXTRACTOR_WRITER, None, "derived")
-                for k in keys]  # fmt: skip
+                for k in keys if held]  # fmt: skip
 
     async def guidance(idents: list[Any]) -> dict[Any, dict[str, Any]]:
-        sent.append("rows")
+        send("rows")
         return {i: {"status": "active", "sensitivity": "", "tombstoned_at": None} for i in idents}
 
     async def versions(org: str, ns: str, named: Any) -> list[DecisionRecord]:
         if not named:  # the store sends no statement for no version
             return []
-        sent.append("versions")
+        send("versions")
         return [DecisionRecord(k, body, AT, False, v, EXTRACTOR_WRITER, None, "derived")
                 for k, v in named]  # fmt: skip
 
@@ -1197,6 +1201,18 @@ async def test_a_version_seed_reads_its_decision_and_the_version_before_it_at_on
     monkeypatch.setattr(decision_ends, "guidance_heads", guidance)
     monkeypatch.setattr(decision_ends, "decision_record_versions", versions)
     monkeypatch.setattr(decision_ends, "request_narrowed", lambda: False)
+    return sent
+
+
+async def test_a_version_seed_reads_its_decision_and_the_version_before_it_at_once(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read from a decision's version, as the chain reads its why side, reads
+    the version before it apart from the decision that asserts the `supersedes` row
+    between them: that decision's check reads its key, so the version joins that read,
+    which sends three decision statements (the records, the extractor's rows and the
+    versions), not five over two rounds."""
+    sent = _decision_statements(monkeypatch)
     owner = decision_address("pub", "db-choice")
     later, earlier = (decision_address("pub", "db-choice", v) for v in ("v2", "v1"))
     world.link(owner, later, earlier, relation="supersedes", asserter=LINEAGE_ASSERTER)
@@ -1206,6 +1222,65 @@ async def test_a_version_seed_reads_its_decision_and_the_version_before_it_at_on
     got = await links_of(scope, seed, 5)
 
     assert [link.other_address for link in got.links] == [earlier]
+    assert sorted(sent) == ["records", "rows", "versions"]
+
+
+@pytest.mark.parametrize("down", ["records", "versions"])
+async def test_a_version_another_item_links_to_is_not_read_with_its_decision(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, down: str
+) -> None:
+    """Fails when the version of a decision is read with that decision's check though the
+    decision does not assert the row that names it: the decision asserts the seed's
+    `decided_in` row, and `docs/hidden.md`, which the reader may not read, links the seed
+    to a version of it. The answer, its notes and its warnings are those of a read without
+    that row, whether the decision's records cannot be read (its own failure, noted) or
+    only the versions read would fail, which no read sends."""
+    sent = _decision_statements(monkeypatch, down=down)
+    owner = decision_address("pub", "db-choice")
+    _hidden_owner(world)
+    world.link(owner, SEED, owner, relation="decided_in", asserter=LINEAGE_ASSERTER)
+
+    readable = await _unread_answer(world, caplog)
+    world.link("docs/hidden.md", SEED, decision_address("pub", "db-choice", "v0"))
+    dropped = await _unread_answer(world, caplog)
+
+    unread = (
+        ["docs/a.md"],
+        ["knowledge: decisions_unread (ConnectionError)"],
+        ["decisions unread, their links dropped: ConnectionError"],
+    )
+    assert readable == (unread if down == "records" else (sorted(["docs/a.md", owner]), [], []))
+    assert dropped == readable
+    assert "versions" not in sent
+
+
+async def test_a_version_its_dropped_decision_asserts_fails_as_that_decision(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a version of a decision whose row the owner check drops goes unread, or
+    its failure is named more than once: the decision holds no active record, so its
+    `supersedes` row toward the version before it is dropped, and the version, read with
+    the decision's check, fails that check, which `degraded` and the log name once."""
+    import logging
+
+    from server.observability import degradations
+
+    sent = _decision_statements(monkeypatch, held=False, down="versions")
+    owner = decision_address("pub", "db-choice")
+    later, earlier = (decision_address("pub", "db-choice", v) for v in ("v2", "v1"))
+    world.link(owner, later, earlier, relation="supersedes", asserter=LINEAGE_ASSERTER)
+    scope = await item_links_read.scope_for(ORG, "pub")
+    seed = item_links_read.SeedRef("pub", later, later, "pub", (key(ORG, later),))
+
+    with caplog.at_level(logging.WARNING), degradations.scoped():
+        got = await links_of(scope, seed, 5)
+        notes = degradations.current()
+
+    assert got.links == []
+    assert notes == ["knowledge: decisions_unread (ConnectionError)"]
+    assert [r.getMessage() for r in caplog.records] == [
+        "decisions unread, their links dropped: ConnectionError"
+    ]
     assert sorted(sent) == ["records", "rows", "versions"]
 
 
