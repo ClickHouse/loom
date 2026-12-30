@@ -2408,10 +2408,11 @@ ClickHouse tables (`server/cli/cell_move_content.py`):
   C1's last restore of it ended and the newest namespace move of the org onto it flipped, C2
   holds the warehouse of one of the org's dedicated shards for another shard, or C2's
   directory gives the org's id to another org. The refusal names the command that registers
-  a missing shard, with the services C1 holds for a warehouse C2 has not registered. A
-  restore of the shard at C2 after the move starts from C2's newest backup, and a namespace
-  move at C1 waits only for a backup at C1's own path: without such a backup here, it would
-  start from one that lacks what that restore wrote back or that move copied, or from none.
+  a missing shard at C1's target size, which placement weighs it by, with the services C1
+  holds for a warehouse C2 has not registered. A restore of the shard at C2 after the move
+  starts from C2's newest backup, and a namespace move at C1 waits only for a backup at C1's
+  own path: without such a backup here, it would start from one that lacks what that restore
+  wrote back or that move copied, or from none.
 - **Writers.** From the Postgres fence on, each C1 content writer releases the org's buckets
   once their queues are empty, after the batch's closing record, stopping a training check
   that waits or runs; `apply` waits until every writer lease row of the org at C1 is
@@ -2424,10 +2425,12 @@ ClickHouse tables (`server/cli/cell_move_content.py`):
   finished whole shard restores of the org's shards, so it refuses, as C1 does, a backup of
   a restore's target that started before the restore ended, and sets `replaced` its row of
   each of the org's dedicated shards that a restore at C1 replaced: C2 may hold one from
-  before that restore, whose service may be lost, and no C2 pass reaches it then. Then each
-  shard's `placement` row of each namespace names C2 at the new generation: a C1 holder that
-  is still running, at the old one, fails the head-insert guard, and a C2 writer fails it
-  until that row lands. A re-run, and `recover`, write what is missing.
+  before that restore, whose service may be lost, and no C2 pass reaches it then. Of a
+  pooled shard that each cell restored, C2 goes by its own record, whose target its backups
+  of the shard wait on before they go (`content_restores.restores`). Then each shard's
+  `placement` row of each namespace names C2 at the new generation: a C1 holder that is
+  still running, at the old one, fails the head-insert guard, and a C2 writer fails it until
+  that row lands. A re-run, and `recover`, write what is missing.
 - **Removal.** Before C1's deletes, each namespace of the org leaves an id-only `dropped`
   `placement` row, names cleared and `cell` naming C2, on each of C1's pooled shards that
   holds no row of it, as a namespace move's drop leaves one on its source: a restore that

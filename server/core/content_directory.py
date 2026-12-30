@@ -537,10 +537,15 @@ def check_shard(
             raise ShardRefused("the warehouse holds another org's dedicated shards")
 
 
+def issued_here(shard_id: int) -> bool:
+    """Whether `shard_id` carries this cell's number: this cell's own sequence drew it."""
+    return shard_id >> ID_BITS == settings.cell_number
+
+
 def check_shard_id(shard_id: int) -> None:
     """Refuse an id another cell gave a shard (`register_shard`'s `shard_id`) that carries
     this cell's number: this cell's own sequence draws those."""
-    if shard_id >> ID_BITS == settings.cell_number:
+    if issued_here(shard_id):
         raise ShardRefused(
             f"shard {shard_id} carries this cell's number: --shard names the id another "
             "cell gave a shard"

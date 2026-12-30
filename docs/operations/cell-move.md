@@ -29,15 +29,17 @@ that exits 4 had an unknown outcome: run the same command again.
 - Every content namespace of the org is `active`, and C2 holds under the same id each of the
   org's dedicated shards and each pooled shard its namespaces sit on, and has backed each up
   since C1 last restored it or moved one of the org's namespaces onto it. Register each at
-  C2 under its id, with the services C1 holds for a warehouse C2 has not registered, or move
-  a namespace off a pooled shard only C1 holds to one both cells hold, before `plan`:
+  C2 under its id and C1's target size, with the services C1 holds for a warehouse C2 has
+  not registered, or move a namespace off a pooled shard only C1 holds to one both cells
+  hold, before `plan`:
 
   ```bash
   loom content shard add --shard 281474976710657 --warehouse pool-1 --database pool_1 \
-    --writer pool-1-writer:9440 --search pool-1-search:9440 --apply   # at C2
+    --writer pool-1-writer:9440 --search pool-1-search:9440 \
+    --target-bytes 3675000000000 --apply                             # at C2
   loom content shard add --dedicated --org acme --shard 281474976710660 \
     --warehouse acme-1 --database acme_1 --writer acme-1-writer:9440 \
-    --search acme-1-search:9440 --apply                                # at C2
+    --search acme-1-search:9440 --target-bytes 7350000000000 --apply # at C2
   loom content move --namespace acme/docs --to 281474976710657       # at C1
   ```
 

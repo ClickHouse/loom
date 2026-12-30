@@ -140,13 +140,14 @@ class Restores:
     # one it restored into: a backup of the shard that started before then lacks rows the
     # run wrote, or holds rows it deleted.
     ended: Mapping[int, datetime] = field(default_factory=dict)
-    # The shard a finished whole shard's run restored each shard it replaced into.
+    # The shard a finished whole shard's run restored each shard it replaced into: this
+    # cell's own run's where a run copied with an org restored the shard too.
     replaced: Mapping[int, int] = field(default_factory=dict)
 
 
 async def restores(conn: Any = None) -> Restores:
     """Every run's mark on the backups (`Restores`), read on `conn` when given: the cell an
-    org moves from."""
+    org moves from, where only `ended` holds (`replaced` takes this cell's runs first)."""
     rows = await (conn or pg).fetch(
         "SELECT shard, target, step, ended_at FROM loom.content_restores"
     )
@@ -158,7 +159,9 @@ async def restores(conn: Any = None) -> Restores:
         if r["step"] != "done":
             skipped |= {shard, target} - {0}
             continue
-        if target:
+        # A shard both cells held can have a run of each once an org moves between them
+        # (`copy_whole_runs`): this cell's own, into a shard it drew, restored its backups.
+        if target and (shard not in replaced or content_directory.issued_here(target)):
             replaced[shard] = target
         into = target or shard
         if into not in ended or r["ended_at"] > ended[into]:
@@ -181,7 +184,7 @@ async def copy_whole_runs(source: Any, target: Any, shards: Sequence[int]) -> No
         await target.execute(
             f"INSERT INTO loom.content_restores ({_COLUMNS}) "
             "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (org, run_id) DO NOTHING",
-            *(r[name] for name in _COLUMNS.split(", ")),
+            *r.values(),
         )
 
 

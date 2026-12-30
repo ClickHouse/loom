@@ -101,7 +101,8 @@ def _not_held(
     dedicated = f" --dedicated --org {org}" if shard.kind == "dedicated" else ""
     add = (
         f"`loom content shard add --warehouse {shard.warehouse} --database {shard.database}"
-        f"{services}{dedicated} --shard {shard.shard} --apply`"
+        f"{services}{dedicated} --target-bytes {shard.target_bytes} --shard {shard.shard} "
+        "--apply`"
     )
     if dedicated:
         return f"{on} is not registered here: register it with {add}"
@@ -359,18 +360,11 @@ async def _backing_up(cells: move.Cells, shard: Shard) -> bool:
     lease = f"{content_backups.LEASE_KINDS[0]}:{shard.shard}"
     if await cells.source_pg.fetchval(leases.ROW_LIVE_NAMED, [lease]):
         return True
-    if shard.state != REPLACED:
-        # A serving shard's service answers, or removal stops: a backup may still run.
-        return await _taking(cells, shard)
-    try:
-        return await _taking(cells, shard)
-    except Exception:  # noqa: BLE001 — removal passes a replaced shard's lost service
-        return False
-
-
-async def _taking(cells: move.Cells, shard: Shard) -> bool:
-    """Whether the service of `shard`, a row of C2's, is taking a backup of it into C1's
-    directory at C1's destination."""
-    c = await content_directory.writer_on(cells.target_pg, shard)
     url, cell = cells.source.content_backup_destination, cells.source.cell_number
-    return await content_backups.taking(c, url, cell, shard.shard)
+    try:
+        c = await content_directory.writer_on(cells.target_pg, shard)
+        return await content_backups.taking(c, url, cell, shard.shard)
+    except Exception:  # a replaced shard's service may be lost
+        if shard.state != REPLACED:
+            raise
+        return False
