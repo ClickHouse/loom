@@ -1448,6 +1448,8 @@ def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_not
             session_id=head.session_id,
             record_json=json.dumps({"outcome": "as recorded"}),
             created_at=head.created_at,
+            record_id="rec-1",
+            version=10,
         )
 
     async def _unwritten(*_a: Any, **_k: Any) -> bool:
@@ -1470,8 +1472,11 @@ def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_not
                 if_match_sha256=sha,
                 fields={"outcome": "as corrected"},
             )
+            active = SimpleNamespace(
+                record_id="rec-1", version=10, record={"outcome": "as recorded"}
+            )
             written = decision_review._correct(
-                review, head, [], "human:reviewer", sha, False, mark=""
+                review, head, [], "human:reviewer", sha, False, active=active, mark=""
             )
         else:
             mark = SimpleNamespace(review_id="r1")
@@ -1601,7 +1606,7 @@ def _callers_of(finder: tuple[str, str]) -> set[tuple[str, str]]:
 def test_the_rows_namespace_is_noted_only_by_a_check_that_passed() -> None:
     """Fails when a call site in `server/` that decides the namespace of a ledger row is
     added, moved or removed without this list. `request_work.note_row_namespace` is called
-    by the four checks that note the namespace they admitted the caller on, once each.
+    by the five checks that note the namespace they admitted the caller on, once each.
     `files_row` is passed by the checks of the seventeen functions listed, which decide the
     namespace of the row their call acts on (`readable_repository` passes on what its
     caller chose), and by no other check of those files. The transport passes it once,

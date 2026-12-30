@@ -27,6 +27,7 @@ export interface ReviewedPeople extends DecisionPeople {
 }
 
 export interface ReviewResult {
+  ignored_args?: string[];
   /** False for a repeat, which wrote no record. */
   changed: boolean;
   memory_id: string;
@@ -53,11 +54,18 @@ export interface ReviewResult {
   dry_run?: boolean;
 }
 
+/** The row version is decimal text. The assignment version is an opaque value. */
+export interface EditVersions {
+  ifVersion: string;
+  ifRecordVersion: string;
+}
+
 /** Review the decision `memoryId`: confirm it as written, correct it (`fields`, then
  *  confirmed), mark it wrong (`reason`) or accept a proposed revision (`proposedRevisionId`),
  *  at the content hash `ifMatch` the caller read; withdraw the caller's own confirmation or
  *  mark (a namespace admin's withdraw also reopens another person's); or decline a proposed
- *  revision. A review of other content than `ifMatch` is refused with 409. `dryRun`, for a
+ *  revision. A different statement hash, row version or record version returns 409.
+ *  `dryRun`, for a
  *  correction alone, stores nothing (`previewCorrection`); `signal` aborts the request. */
 export async function reviewDecision(
   id: { org: string; namespace: string },
@@ -65,6 +73,8 @@ export async function reviewDecision(
   action: ReviewAction,
   opts: {
     ifMatch?: string;
+    ifVersion?: string;
+    ifRecordVersion?: string;
     note?: string;
     fields?: CorrectedFields;
     reason?: string;
@@ -79,6 +89,8 @@ export async function reviewDecision(
     memory_id: memoryId,
     action,
     ...(opts.ifMatch ? { if_match_sha256: opts.ifMatch } : {}),
+    ...(opts.ifVersion !== undefined ? { if_version: opts.ifVersion } : {}),
+    ...(opts.ifRecordVersion !== undefined ? { if_record_version: opts.ifRecordVersion } : {}),
     ...(opts.fields ? { fields: opts.fields } : {}),
     ...(opts.reason ? { reason: opts.reason } : {}),
     ...(opts.note ? { note: opts.note } : {}),
@@ -96,8 +108,9 @@ export function previewCorrection(
   id: { org: string; namespace: string },
   memoryId: string,
   ifMatch: string,
+  versions: EditVersions,
   fields: CorrectedFields,
   signal?: AbortSignal,
 ): Promise<ReviewResult> {
-  return reviewDecision(id, memoryId, "correct", { ifMatch, fields, dryRun: true, signal });
+  return reviewDecision(id, memoryId, "correct", { ifMatch, ...versions, fields, dryRun: true, signal });
 }

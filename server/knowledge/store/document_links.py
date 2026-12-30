@@ -268,15 +268,13 @@ def replaced_targets_sql(params: dict[str, Any], org: str, scope: label_scope.La
     targets and their readable shadows, `label_scope.read_names`) that no live replaces
     edge names by the name they are stored under, as `naming` matches a replacer. Only an
     edge whose declaring document no label hides from the caller counts: one `scope`'s
-    condition admits, or a plain document of another namespace that carries no removal
-    entry (`_PLAIN_ELSEWHERE`), which counts whatever the caller's grant there, as a get
-    names such a replacer `readable: false`. A document of another namespace's shadow, or
-    one there that carries a removal, is one the scope cannot judge, so its edge leaves
-    nothing out. Keys come from the reverse
-    table's (org, target_namespace) range, decided on this table's newest versions; the
-    declaring documents are read at the addresses of that range. The replacer's liveness
-    is not joined (a live edge implies a live replacer). It binds the org and names it
-    reads, so it needs no parameter of the statement it is nested in."""
+    condition admits, or one of another namespace that `_PLAIN_ELSEWHERE` keeps, which
+    counts whatever the caller's grant there, as a get names such a replacer
+    `readable: false`. Keys come from the reverse table's (org, target_namespace) range,
+    decided on this table's newest versions; the declaring documents are read at the
+    addresses of that range. The replacer's liveness is not joined (a live edge implies a
+    live replacer). It binds the org and names it reads, so it needs no parameter of the
+    statement it is nested in."""
     params["replaced_org"], params["replaced_ns"] = org, label_scope.read_names(scope)
     params["replaced_targets"] = list(scope.targets or ())
     admitted = label_scope.namespaces_sql(scope, params, prefix="rp")

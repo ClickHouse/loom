@@ -6098,6 +6098,126 @@ async def test_an_unsure_or_self_contradicting_answer_changes_nothing_but_stamps
     assert counts.skipped_no_action == 1
 
 
+def _open_pair(e: NS, *, user_id: str = "u") -> None:
+    e.mem.status = e.heads["m2"].status = "conflicted"
+    e.mem.user_id = e.heads["m2"].user_id = user_id
+    e.mem.conflict_with = ["m2"]
+    e.heads["m2"].conflict_with = ["m1"]
+    e.peers[0].update(status="conflicted", user_id=user_id, conflict_with=["m1"])
+
+
+@pytest.mark.parametrize(
+    ("entry", "user_id", "reason"),
+    [
+        (_entry("p1", "update", 0.94), "u", "low_confidence"),
+        (_entry("p1", "contradiction", 0.93), "u", "low_confidence"),
+        (_entry("p1", "unrelated", 0.89), "-", "low_confidence"),
+        (_entry("p1", "update", 0.99), "-", "different_sessions"),
+        (_entry("p1", "contradiction", 1.0), "-", "different_sessions"),
+        ({**_entry("p1"), "same_entity": False}, "u", "different_fact"),
+        ({**_entry("p1"), "same_attribute": False}, "u", "different_fact"),
+    ],
+)
+async def test_a_comparison_can_explain_an_open_pair_without_settling_it(
+    row_env: NS, entry: dict[str, Any], user_id: str, reason: str
+) -> None:
+    _open_pair(row_env, user_id=user_id)
+    row_env.answer = _answer({**entry, "reason": "private explanation"})
+    counts = await _resolve()
+    assert row_env.llm_calls == 1 and row_env.acted == []
+    assert row_env.stamped == ["office_city"] and counts.skipped_no_action == 1
+    assert row_env.audits == [
+        [
+            {
+                "peer_id": "m2",
+                "action": cr.NOTHING,
+                "reason": reason,
+                "memory_sha256": "sha-new",
+                "peer_sha256": "sha-m2",
+                **{k: entry[k] for k in ("verdict", "confidence", "same_entity", "same_attribute")},
+            }
+        ]
+    ]
+
+
+@pytest.mark.parametrize("change", ["hash", "pinned", "sensitive", "unlinked", "erasing", "policy"])
+async def test_a_review_explanation_needs_both_current_unprotected_flags(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    _open_pair(row_env)
+    judge = resolver.judge
+    row_env.answer = _answer(_entry("p1", "update", 0.85))
+
+    async def changed(*args: Any, **kwargs: Any) -> Any:
+        result = await judge(*args, **kwargs)
+        peer = row_env.heads["m2"]
+        if change == "erasing":
+            row_env.erasing = True
+        elif change == "pinned":
+            peer.pinned = True
+        elif change == "sensitive":
+            peer.sensitivity = "high"
+        elif change == "unlinked":
+            peer.conflict_with = []
+            peer.version += 1
+        elif change == "policy":
+            row_env.captured_settings["default_conflict_policy"] = "append_only"
+        else:
+            peer.content_sha256 = "other text"
+        return result
+
+    monkeypatch.setattr(resolver, "judge", changed)
+    await _resolve()
+    assert row_env.llm_calls == 1 and row_env.audits == row_env.acted == []
+
+
+async def test_a_missing_answer_never_counts_as_a_comparison(row_env: NS) -> None:
+    _open_pair(row_env)
+    row_env.answer = _answer()
+    await _resolve()
+    assert row_env.llm_calls == 1 and row_env.audits == row_env.acted == row_env.stamped == []
+
+
+async def test_recording_a_skip_cannot_adopt_a_lower_captured_threshold(row_env: NS) -> None:
+    _open_pair(row_env)
+    row_env.answer = _answer(_entry("p1", "update", 0.8))
+    row_env.mem.capture_origin = "codex"
+    row_env.heads["m2"].capture_origin = "claude-code"
+    row_env.captured_settings = {
+        "captured_conflict_policy": "resolver_update",
+        "captured_conflict_confidence": 0.75,
+    }
+    await _resolve(captured_policy="resolver_update", captured_confidence=0.98)
+    assert row_env.acted == []
+    assert row_env.audits[0][0]["reason"] == "low_confidence"
+
+
+@pytest.mark.parametrize("case", ["ordinary", "mixed", "disabled", "order", "eligible"])
+async def test_an_open_pair_below_the_general_threshold_checks_capture_first(
+    row_env: NS, case: str
+) -> None:
+    _open_pair(row_env)
+    row_env.answer = _answer(_entry("p1", "update", 0.8))
+    row_env.mem.capture_origin = "" if case == "ordinary" else "codex"
+    row_env.heads["m2"].capture_origin = "" if case in ("ordinary", "mixed") else "claude-code"
+    row_env.captured_settings = {
+        "captured_conflict_policy": "manual_review" if case == "disabled" else "resolver_update",
+        "captured_conflict_confidence": 0.75,
+    }
+    if case == "order":
+        row_env.asserted = {"m1": _PEER_AT, "m2": _ROW_AT}
+    counts = await _resolve(captured_policy="resolver_update", captured_confidence=0.75)
+    assert row_env.llm_calls == 1
+    pair = row_env.audits[0][0]
+    if case == "eligible":
+        assert counts.retired == 1
+        assert pair["action"] == cr.RETIRE and pair["applied_policy"] == "captured_resolver_update"
+    else:
+        assert counts.skipped_no_action == 1 and row_env.acted == []
+        assert pair["action"] == cr.NOTHING and pair["reason"] == "low_confidence"
+        assert "applied_policy" not in pair
+
+
 @pytest.mark.parametrize("bad", [_answer(), "not json", ""])
 async def test_the_judge_asks_once_more_after_an_answer_with_nothing_usable(
     monkeypatch, bad: str

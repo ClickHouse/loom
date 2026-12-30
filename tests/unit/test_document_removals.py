@@ -62,6 +62,8 @@ class _World:
         self.order: dict[tuple[str, str], int] = {}
         self.seq = itertools.count()
         self.tombstoned: list[tuple[list[str], str, str]] = []
+        # The versions each list delete was handed (`over`), None with none.
+        self.handed: list[dict[str, int] | None] = []
         self.audits: list[tuple[str, str, list[dict[str, Any]]]] = []
         self.pending = False
 
@@ -125,8 +127,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         )
         return [store.removal(r) for r in rows[:limit]]
 
-    async def bulk_delete(input: Any, *, review_route: str) -> None:
+    async def bulk_delete(
+        input: Any, *, review_route: str, over: Mapping[str, int] | None = None
+    ) -> None:
         w.tombstoned.append((list(input.source_uris), review_route, pipeline_actor_var.get()))
+        w.handed.append(None if over is None else dict(over))
         if w.pending:
             raise PublicationPending()
 
