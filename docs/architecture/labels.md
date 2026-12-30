@@ -785,9 +785,13 @@ admits (`reads.served_heads_by_ids`), and writes each row under the name it is s
 judging the head it lands over by the condition again. A row the caller may not read, or
 one rewritten since under a label set it does not read, answers as a missing one: nothing
 of it is cleared or tombstoned, and the call's statements, answer and audit labels are
-those of a pair without it. With the label sets unread the scope serves no shadow row, so
-a pair stored there answers as missing. A decision row tombstoned there retires its key's
-record under the target, as a delete does.
+those of a pair without it. The exception is an id held under two keys of one name (a
+namespace restored into itself under another agent): it is read and written at that
+name's newest head of it, so a newer head the caller may not read answers as missing,
+though the other key's head is one it reads. With the label sets unread the scope serves
+no shadow row, so a pair stored there answers as missing. A kind's row tombstoned by id
+there, by this op or a blacklist sweep, retires its key's records under the target, as a
+delete does.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
 with `get_by_key_for_write`, which leaves no row out. `memory.bulk_set` lands above a head
