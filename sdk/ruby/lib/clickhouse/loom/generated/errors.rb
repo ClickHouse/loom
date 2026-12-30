@@ -440,6 +440,16 @@ module ClickHouse
       CODE = "DATE_RANGE_EMPTY"
     end
 
+    # `DEDUP_AMBIGUOUS_ID`: Server code
+    class DedupAmbiguousId < Error
+      CODE = "DEDUP_AMBIGUOUS_ID"
+    end
+
+    # `DEDUP_PAIR_CHANGED`: Server code
+    class DedupPairChanged < Error
+      CODE = "DEDUP_PAIR_CHANGED"
+    end
+
     # `DEDUP_PAIR_NOT_FOUND`: Server code
     class DedupPairNotFound < Error
       CODE = "DEDUP_PAIR_NOT_FOUND"
@@ -1804,6 +1814,8 @@ module ClickHouse
       "CURSOR_VERSION_UNKNOWN" => CursorVersionUnknown,
       "DATABASE_SPELLING_LOST" => DatabaseSpellingLost,
       "DATE_RANGE_EMPTY" => DateRangeEmpty,
+      "DEDUP_AMBIGUOUS_ID" => DedupAmbiguousId,
+      "DEDUP_PAIR_CHANGED" => DedupPairChanged,
       "DEDUP_PAIR_NOT_FOUND" => DedupPairNotFound,
       "DEFAULT_NAMESPACE_REFUSED" => DefaultNamespaceRefused,
       "DEFINITION_CEILING" => DefinitionCeiling,

@@ -15,9 +15,10 @@ from fastapi import HTTPException
 
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import grant_cache, label_scope, lease_writes, pg, pg_code_repos, request_work
-from server.core.errors import DerivationPendingError, ValidationError
+from server.core.errors import DerivationPendingError, ErasureUnfinished, ValidationError
 from server.core.label_scope import ItemRef, LabelScope, label_identity
 from server.core.set_ids import pg_int64, set_id
+from server.erasure.domain import stored_hold
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_working_memory import (
     WorkingMemoryAppendInput,
@@ -72,6 +73,8 @@ class Store:
         self.sets: list[tuple[Any, ...]] = []
         self.held = False
         self.fail_at = ""
+        # The unfinished erasures the ledger read lists.
+        self.erasures: list[tuple[str, str]] = []
 
     def _run(self, sql: str) -> None:
         self.statements.append(sql)
@@ -127,6 +130,8 @@ class _Conn:
 
     async def fetch(self, sql: str, *args: Any) -> list[Any]:
         self.store._run(sql)
+        if sql == stored_hold.PG_OPEN:
+            return [{"scope_type": t, "scope_value": v} for t, v in self.store.erasures]
         if sql == label_sets_pg._SET:
             # A set already held answers no row, as `ON CONFLICT ... WHERE removed` does.
             held = any(s[:3] == args[:3] for s in self.sets)
@@ -302,6 +307,48 @@ async def test_a_held_erasure_lock_refuses_the_write_before_any_row(store: Store
         )
     assert store.rows == {}
     assert pg_working_memory._LOCK not in store.statements
+
+
+@pytest.mark.erasure_hold
+@pytest.mark.parametrize("erasure", [("namespace", "n"), ("namespace_list", '["n"]')])
+async def test_an_unfinished_erasure_of_the_namespace_refuses_the_write_before_any_row(
+    store: Store, erasure: tuple[str, str]
+) -> None:
+    """Read after the refusal locks, which an erasure page takes alone, so a write the read
+    lets through commits before the page deletes; the shadow's rows go with the namespace."""
+    store.erasures = [erasure]
+    with pytest.raises(ErasureUnfinished, match="waits for an unfinished erasure"):
+        await wm.handle_working_memory_set(
+            _input(WorkingMemorySetInput, content="x"), label=_label()
+        )
+    assert store.rows == {}
+    # The ledger read follows the refusal locks, and nothing follows it.
+    shapes = _shapes(store)
+    assert shapes[shapes.index("try refusal locks") :] == ["try refusal locks", "SELECT"]
+
+
+# Fails when a Postgres delete waits for an erasure: it writes no text, and the erasure
+# deletes the same rows.
+@pytest.mark.erasure_hold
+async def test_an_unfinished_erasure_of_the_namespace_leaves_a_delete_to_run(
+    store: Store,
+) -> None:
+    await wm.handle_working_memory_set(
+        _input(WorkingMemorySetInput, content="secret"), label=_label()
+    )
+    store.erasures = [("namespace", "n")]
+    store.statements.clear()
+    out = await wm.handle_working_memory_delete(_input(WorkingMemoryDeleteInput))
+    assert out.deleted and store.rows == {}
+    assert stored_hold.PG_OPEN not in store.statements
+    assert "DELETE" in _shapes(store)
+
+
+@pytest.mark.erasure_hold
+async def test_a_user_s_or_a_session_s_erasure_leaves_the_write_to_land(store: Store) -> None:
+    store.erasures = [("user_id", "u"), ("session", '{"namespace": "n", "session_id": "s"}')]
+    await wm.handle_working_memory_set(_input(WorkingMemorySetInput, content="x"), label=_label())
+    assert [r["content"] for r in store.rows.values()] == ["x"]
 
 
 async def test_a_write_is_accepted_at_its_commit_and_a_lost_commit_is_not(store: Store) -> None:
