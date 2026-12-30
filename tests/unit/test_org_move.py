@@ -251,6 +251,22 @@ async def test_a_waited_mutation_keeps_its_class_bound_and_reports_a_failure(
 
 
 @pytest.mark.asyncio
+async def test_a_waited_mutation_is_read_again_soon_and_then_less_often(
+    on_a_cell: list[frozenset[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mutation done within tens of milliseconds is not waited for half a second."""
+    slept: list[float] = []
+
+    async def _sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(ch.asyncio, "sleep", _sleep)
+    client = _Client(polls=([{"done": 0}],) * 6)
+    await ch.mutate_org(["x"], "DELETE FROM loom.sources WHERE 1", client=client)  # type: ignore[arg-type]
+    assert slept == [0.05, 0.1, 0.2, 0.4, 0.5, 0.5]
+
+
+@pytest.mark.asyncio
 async def test_a_resent_mutation_is_waited_for_on_each_entry_and_a_killed_one_fails(
     on_a_cell: list[frozenset[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

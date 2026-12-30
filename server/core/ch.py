@@ -3652,7 +3652,11 @@ _MUTATION_LEAD = re.compile(
 _TAG_PARAM = "loom_mutation_tag"
 # The statement's own SETTINGS clause: the last, with no parenthesis after it.
 _OWN_SETTINGS = re.compile(r"\bSETTINGS\b(?=[^()]*$)", re.IGNORECASE)
-_MUTATION_POLL_S = 0.5  # not a setting: how often a waited mutation's entries are read
+# Not settings: the pause before a waited mutation's entries are read again, doubled from the
+# first to the longest. A mutation of a few rows is done within tens of milliseconds, and a
+# removal waits for several of them a row.
+_MUTATION_POLL_FIRST_S = 0.05
+_MUTATION_POLL_S = 0.5
 # The rest of both reads below: the failure a replica reports, one row per mutation the
 # tag names (a resent attempt registers a second).
 _MUTATION_ENTRIES = """
@@ -3717,6 +3721,7 @@ async def _wait_until_done(ch: _Executes, table: str, tag: str, bound_s: float) 
     )
     began = time.monotonic()
     deadline = began + bound_s if bound_s > 0 else math.inf
+    pause = _MUTATION_POLL_FIRST_S
     while True:
         rows = await ch.query_all(query, params)
         if rows and all(r["done"] for r in rows):
@@ -3737,7 +3742,8 @@ async def _wait_until_done(ch: _Executes, table: str, tag: str, bound_s: float) 
                 statement_class="ddl",
                 timeout_s=bound_s,
             )
-        await asyncio.sleep(_MUTATION_POLL_S)
+        await asyncio.sleep(pause)
+        pause = min(2 * pause, _MUTATION_POLL_S)
 
 
 _analyst: AnalystCHClient | None = None
