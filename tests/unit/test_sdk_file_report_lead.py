@@ -87,6 +87,29 @@ def test_a_return_must_carry_the_requested_result(replacement: str) -> None:
         assert not source.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD)
 
 
+@pytest.mark.parametrize(
+    ("test", "expected"),
+    [
+        ("", ()),
+        (" and item.cost < limit", ()),
+        (" and order.account.credit < limit", ()),
+        (" and account.credit < limit.extra", ()),
+        (" and log('if account.credit < limit:')", ()),
+        (" and limit >= account.credit", (reports._OWNER,)),
+        (" and account.credit <= limit", (reports._OWNER,)),
+    ],
+)
+def test_logging_both_values_does_not_apply_a_limit(test: str, expected: tuple[str, ...]) -> None:
+    text = reports._LOCAL[reports._OWNER].replace(" and account.credit < limit", test)
+    text = text.replace("return account.credit", "log(account.credit)\n        log(limit)")
+    files = reports._LOCAL | {reports._OWNER: text}
+    index = linked._catalog(text=files, linked=False)
+    lazy = index.catalog.defer_sources(lambda *_: files, expected_commit=linked._HEAD)
+    assert lazy
+    for source in (index, lazy):
+        assert source.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD) == expected
+
+
 @pytest.mark.parametrize("ext", ["ts", "js"])
 @pytest.mark.parametrize("ending", [";", "", " / 100;", "\n        / 100;", "\n        .type;"])
 def test_an_expression_can_continue_after_the_member_name(ext: str, ending: str) -> None:

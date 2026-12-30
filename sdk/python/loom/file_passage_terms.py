@@ -90,6 +90,11 @@ _RESULT = re.compile(r"[ \t]+(?!(?:None|True|False|null|nil|true|false|undefined
 _VALUE = re.compile(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)[ \t]*(;?)[ \t]*(#.*)?\r?$")
 _RETURN = re.compile(r"([ \t]*)(?:return|yield)[ \t]+")
 _RETURN_LINE = re.compile(r"(?m)^[ \t]+(?:return|yield)[ \t]+\w")
+_OPERAND = r"[A-Za-z_]\w{0,63}(?:\.[A-Za-z_]\w{0,63}){0,3}"
+_COMPARISON = re.compile(
+    rf"(?:\b(?:if|elif|while|and|or)\b|&&|\|\|)[ \t]*\(?[ \t]*"
+    rf"({_OPERAND})[ \t]*[<>]=?[ \t]*({_OPERAND})(?=[ \t]*(?:[):{{]|&&|\|\||\b(?:and|or)\b|$))"
+)
 _MAX_TOKENS = 524_288
 _MAX_FEATURES = 131_072
 _MAX_LINE = 2048
@@ -326,6 +331,7 @@ class Document:
     header: bytes = b""
     accesses: frozenset[bytes] = frozenset()
     returned: frozenset[tuple[int, bytes]] = frozenset()
+    compared: frozenset[tuple[int, bytes]] = frozenset()
 
 
 def _accesses(
@@ -557,6 +563,25 @@ def _returned(
             yield start, key
 
 
+def _comparisons(
+    line: str, n: int, offset: int, mask: bytearray, digest: _Digest
+) -> Iterator[tuple[int, bytes]]:
+    # The subject can name the bound before or after the measured value.
+    if not re.match(r"\s*(?:if|elif|while)\b", line):
+        return
+    section = (n - 1) // passages.SECTION_LINES
+    for hit in _COMPARISON.finditer(line):
+        if mask[offset + hit.start(1)] != 1 or mask[offset + hit.start(2)] != 1:
+            continue
+        left, right = _value_words(hit[1]), _value_words(hit[2])
+        if not left or not right:
+            continue
+        for words in (left + right, right + left):
+            key = digest(" ".join(words))
+            for start in range(max(0, section - 1), section + 1):
+                yield start, key
+
+
 def _line_activity(
     line: str, mask: bytearray, start: int, reserved: frozenset[str]
 ) -> tuple[int, int]:
@@ -600,6 +625,7 @@ def _build(
         header = bytearray()
         start = 0
         returned: set[tuple[int, bytes]] = set()
+        compared: set[tuple[int, bytes]] = set()
         results = _python_results(path, verified, trees) if trees is not None else {}
         lines = text.split("\n")
         for n, line in enumerate(lines, 1):
@@ -607,6 +633,8 @@ def _build(
                 active.append(0)
             if len(line) <= _MAX_LINE and ("return" in line or "yield" in line):
                 returned.update(_returned(lines, n - 1, start, mask, digest, path, results))
+            if len(line) <= _MAX_LINE and ("<" in line or ">" in line):
+                compared.update(_comparisons(line, n, start, mask, digest))
             if active[-1] < _TRANSFER or control < 3:
                 seen, level = _line_activity(line, mask, start, reserved)
                 if seen:
@@ -649,6 +677,7 @@ def _build(
                 bytes(header),
                 _accesses(text, mask, declarations, digest),
                 frozenset(returned),
+                frozenset(compared),
             )
         )
     return tuple(docs)
@@ -724,8 +753,8 @@ def _result_verb(part: str) -> re.Match[str] | None:
 
 
 def _location_evidence(doc: Document, part: str, hit: passages.Match, digest: _Digest) -> bool:
-    # Generic use can be implicit. A result also needs a return or yield
-    # alongside the code that handles the requested value.
+    # A reference can establish use. Applying a bound or returning a
+    # value requires a comparison or result with the requested operands.
     passive = re.search(r"\s(applied|returned|yielded)$", part, re.I)
     active = _result_verb(part)
     if active and passive:
@@ -740,7 +769,8 @@ def _location_evidence(doc: Document, part: str, hit: passages.Match, digest: _D
     if (passive or active) and len(terms(subject, digest)) < 2:
         return False
     result = None
-    if active or (passive and passive[1].lower() != "applied"):
+    checks = doc.compared if passive and passive[1].lower() == "applied" else doc.returned
+    if active or passive:
         name = re.sub(
             r"^(?:where\s+(?:is|are|was|were)\s+)?(?:(?:the|a|an|my|our|their)\s+)?",
             "",
@@ -750,7 +780,7 @@ def _location_evidence(doc: Document, part: str, hit: passages.Match, digest: _D
         result = digest(" ".join(_value_words(name)))
     ends = doc.layout.ends
     for start in hit.supported:
-        if result and (start, result) not in doc.returned:
+        if result and (start, result) not in checks:
             continue
         lo = ends[start - 1] if start else 0
         hi = ends[min(start + 1, len(ends) - 1)]
