@@ -116,7 +116,7 @@ class _Copy:
 
 # The rows copied by the decision's key: its lexical statistics and its pending
 # re-derivations (an ended one stays with its removal's counts at the source), and its
-# reinforcement row, which names no session.
+# reinforcement rows, one for each memory of the key, which name no session.
 _BY_KEY: Final = (
     _Copy("loom.memory_doc_stats", _OWN_KEY),
     _Copy(
@@ -327,7 +327,7 @@ async def copy_rows(
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The rows of the key no writer's own path copies, again in `to_namespace`: its review
-    records, lexical statistics, reinforcement row, pending re-derivations and the
+    records, lexical statistics, reinforcement rows, pending re-derivations and the
     reference rows of every id in `memory_ids`. The tables whose copy wrote fewer rows
     than the source holds."""
     client = ch or _default_client()

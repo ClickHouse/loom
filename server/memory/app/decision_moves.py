@@ -202,7 +202,7 @@ MOVE_TABLES: Final[Mapping[str, tuple[MoveClass, str]]] = {
     ),
     "loom.memory_chunks": ("copied", "a long value's chunks, by insert_content_rows"),
     "loom.memory_doc_stats": ("copied", "lexical statistics, by key"),
-    "loom.memory_reinforcement": ("copied", "the reinforcement row, by key"),
+    "loom.memory_reinforcement": ("copied", "the reinforcement rows, by key"),
     "loom.entity_type_rows": (
         "dropped",
         "graph rows of the namespace's entities, built again by the decision's next write;"

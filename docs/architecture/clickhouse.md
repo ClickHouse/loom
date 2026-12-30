@@ -4369,10 +4369,13 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   `(namespace, agent, user_id, memory_key, memory_id)`, with no session and no label
   column, and the join reads the statement's namespace and matches a row by its name and
   memory id: of a key one writer holds in two sessions, each memory takes its own folded
-  count, whichever the fold wrote last, and a row of the derived shadow takes none. Every
-  other row is ordered by the count stored on its own `loom.memory` row when it was
-  written. Under the Postgres authority the score list serves its heads' counter rows, which
-  the same fold writes by memory, in the same order.
+  count, whichever the fold wrote last, and a row of the derived shadow takes none. A
+  folded row with the zero id, as builds before migration 164 wrote, and the row of a
+  deleted memory whose key was written again under a new id join no row: no later fold
+  replaces them, and they stay until an erasure or a decision purge removes them, read
+  with the writer's prefix. Every other row is ordered by the count stored on its own
+  `loom.memory` row when it was written. Under the Postgres authority the score list
+  serves its heads' counter rows, which the same fold writes by memory, in the same order.
 
   A build that counts differently from the one that wrote the rows folds every total once
   more. The first pass that finds every replica on migration `366_usage_formula_gate.sql`

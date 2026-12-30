@@ -28182,7 +28182,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       memory of its identity replaced has none once the old table has merged them, and
       ranks by its write-time base until its next fold, as it does on N-1. A replaced
       row the old table has not merged yet is copied as a row of its own, and its memory
-      ranks by that older fold until its next fold. The statements that change: the fact
+      ranks by that older fold until its next fold. No later fold replaces two kinds of
+      row: one with the zero id, which builds before migration 164 wrote, so every row of
+      a 1.4 install, beside which the refold from the start writes each used memory's own
+      row, and the row of a deleted memory whose key is written again under a new id. N
+      reads neither. Each stays until an erasure or a decision purge removes it, and the
+      fact leg's lookup and `usage_counters.folded_join` read it with the rest of their
+      range, so it costs read rows on both. The statements that change: the fact
       leg's lookup (`reinforcement.reinforcement_lookup_sql`) and
       `usage_counters.folded_join` group by the memory too, and the fold's reset read
       (`usage_fold.FOLDED_FOR_STATEMENT`) reads by the table's sort key whether each memory

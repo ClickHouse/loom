@@ -2120,9 +2120,13 @@ and shared duplicate selection by phrase completion.
    label column. A row of the namespace takes the folded row written for the memory it
    holds, so a copy of the key in another session lends it none and, folded after it,
    takes none of its own away. A row of the derived shadow takes none and ranks by its
-   write-time base. When either read fails, every row keeps its write-time base, a pinned
-   row is boosted and a locked one decays, and `degraded` names `reinforcement_unread`. A
-   configured reranker reorders the pool and fails open: identifier-pinned rows keep their
+   write-time base. A folded row with the zero id, as builds before migration 164 wrote,
+   and the row of a deleted memory whose key was written again under a new id are no
+   served row's: no later fold replaces them, they stay until an erasure or a decision
+   purge removes them, and the lookup reads them with the rest of the namespace's range.
+   When either read fails, every row keeps its write-time base, a pinned row is boosted
+   and a locked one decays, and `degraded` names `reinforcement_unread`. A configured
+   reranker reorders the pool and fails open: identifier-pinned rows keep their
    slots and are not sent to it, and a changed order hands out the pool's own scores in the
    new order.
 7. **Verdict** (`verdict.py`, `_finalize_abstain`): empty is `no_match`, a weak top hit
