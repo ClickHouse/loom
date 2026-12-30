@@ -322,11 +322,14 @@ async def _write_plain(
     in a step after its commit still answers what it stored and refused, when it is not yet
     published or a repeat of the request would answer the commit (`idempotency.committed`)
     and so leave out what the batch refused and every entry still to be written; one whose
-    commit's answer was lost answers its rows as unknown."""
+    commit's answer was lost answers its rows as unknown. The entries of a batch answered
+    so are counted here when it ended before it counted them; a batch whose error is raised
+    counts none."""
     if not plain:
         return MemoryBulkSetOutput(written=[]), None
     batch = input.model_copy(update={"entries": [input.entries[i] for i in plain]})
-    batch._answer = []
+    batch._answer, batch._count = [], []
+    lost = False
     try:
         out, unpublished = await _write_batch(batch, **options)
     except Exception as e:
@@ -334,7 +337,7 @@ async def _write_plain(
         if not rows:
             raise
         out, unpublished = batch._answer[0](), None
-        if any(r.lost for r in rows):
+        if lost := any(r.lost for r in rows):
             _answer_lost(out)
         else:
             failure = _failure(e, "a step after a bulk write's commit")
@@ -342,6 +345,8 @@ async def _write_plain(
             for r in out.written:
                 if r.version:
                     r.next = " ".join(filter(None, [r.next, _late_step(code)]))
+    for count in batch._count:  # none on a dry run, and no second time
+        count(lost=lost)
     return out or batch._answer[0](), unpublished
 
 
@@ -553,12 +558,14 @@ async def _write_keys(
         if isinstance(got, BaseException):
             raise got
     if failed:
+        for j in unsent:
+            if not labelled[j][0].dry_run:
+                count_write("error")
         if not idempotency.committed():
             raise failed[min(failed)]
         ended_in = {i: _failure(e, "a labelled entry's write") for i, e in failed.items()}
         done.update(ended_in)
         for j, i in unsent.items():
-            count_write("error")
             done[j] = _left_out(labelled[j][0].memory_key, ended_in[i], labelled[j][1])
     return done, unpublished
 

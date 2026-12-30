@@ -1542,9 +1542,12 @@ async def _bulk_audit(
         log.warning("bulk_set: audit row failed (non-fatal): %s", e)
 
 
-def _bulk_record_write_metrics(state: _BulkWriteState) -> None:
+def _bulk_record_write_metrics(state: _BulkWriteState, *, lost: bool = False) -> None:
     """One `loom.memory.writes` tick per entry, under the outcome of its settled result
-    (`entry_outcomes`)."""
+    (`entry_outcomes`); none for a batch counted before."""
+    if state.counted:
+        return
+    state.counted = True
     # Count the write outcomes for this path too: this bulk/extract path inserts into
     # loom.memory directly and skips blacklisted/pinned entries with a log line rather than
     # raising, so without these ticks writes through memory.set_from_messages or the observe
@@ -1553,7 +1556,7 @@ def _bulk_record_write_metrics(state: _BulkWriteState) -> None:
     try:
         from server.observability.metrics import record_memory_write
 
-        for outcome in entry_outcomes(state):
+        for outcome in entry_outcomes(state, lost=lost):
             record_memory_write(outcome=outcome)
     except Exception:  # noqa: BLE001 — telemetry must not fail an ingest
         pass
@@ -2208,6 +2211,7 @@ async def _bulk_phases(
             _intra_pairs = await _bulk_intra_batch_pairs(ch, input, state, review_locks)
 
         input._answer[:] = [functools.partial(_bulk_output, input, state, plan, _bulk_work)]
+        input._count[:] = [functools.partial(_bulk_record_write_metrics, state)]
         try:
             await _bulk_insert(ch, state)
         except ChecksRequiredError as e:

@@ -229,6 +229,9 @@ class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput, PerItemOutcomeF
     # Not a wire field: once the batch goes to its commit, what makes its answer (one item),
     # for a caller that must name what it refused though a step after the commit fails.
     _answer: list[Callable[[], MemoryBulkSetOutput]] = PrivateAttr(default_factory=list)
+    # Not a wire field: set with `_answer`, what counts the batch's entries when the batch
+    # ended before it counted them.
+    _count: list[Callable[..., None]] = PrivateAttr(default_factory=list)
     # Not a wire field: set by the extraction pipeline, whose tags say in full where a fact
     # applies. An entry that repeats a scoped row's text and names no scope then applies
     # everywhere, where a caller's keeps the row's scope.
@@ -610,7 +613,8 @@ REJECTED_BEFORE = "rejected_before"
 # The verdict of an entry written alone for its label whose write refused it with a code
 # the batch answers for the whole call (a quota, a char limit, an invalid field), or failed
 # with a 5xx a repeat under the call's idempotency key would not write
-# (`bulk_labels._write_keys`): `next` names the code and why. Also of an entry of such a call
+# (`bulk_labels._write_keys`): `next` names the code and why, or for a 5xx the code and
+# what to do. Also of an entry of such a call
 # whose commit's answer was lost, which may be stored: `next` says so.
 WRITE_REFUSED = "write_refused"
 # The verdicts of an entry refused outright (version 0): the message produced no row,
@@ -660,7 +664,8 @@ class _BulkSetResult(LabelReply, PerItemRow):
     # written when sent again in another call), or `write_refused` (an entry written alone
     # for its label whose write refused it with another code, or, in a call with an
     # idempotency key that committed another entry, failed with a 5xx: that one is written
-    # when sent again under another key; version 0, `next` names the code and why). Empty
+    # when sent again under another key; version 0, `next` names the code and why, or
+    # for a 5xx the code and what to do). Empty
     # when the entry was not checked (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
