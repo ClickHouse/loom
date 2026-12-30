@@ -710,6 +710,11 @@ module ClickHouse
       CODE = "INVALID_SCOPE"
     end
 
+    # `INVITE_EMAIL_MISMATCH`: Server code
+    class InviteEmailMismatch < Error
+      CODE = "INVITE_EMAIL_MISMATCH"
+    end
+
     # `KEY_HOLDS_FACT`: Server code
     class KeyHoldsFact < Error
       CODE = "KEY_HOLDS_FACT"
@@ -1380,7 +1385,7 @@ module ClickHouse
       CODE = "SELF_SERVICE_OFF"
     end
 
-    # `SELF_SIGNUP_DISABLED`: Server code
+    # `SELF_SIGNUP_DISABLED`: HTTP 404. 404 — a sign-up (`POST /v1/auth/self-signup` or `/v1/auth/agent-signup`) makes no account: self-signup is off, or the invitation link sent with it admits no sign-up.
     class SelfSignupDisabled < Error
       CODE = "SELF_SIGNUP_DISABLED"
     end
@@ -1863,6 +1868,7 @@ module ClickHouse
       "INVALID_IDENTIFIER" => InvalidIdentifier,
       "INVALID_LINK_RULES" => InvalidLinkRules,
       "INVALID_SCOPE" => InvalidScope,
+      "INVITE_EMAIL_MISMATCH" => InviteEmailMismatch,
       "KEY_HOLDS_FACT" => KeyHoldsFact,
       "KEY_IN_USE" => KeyInUse,
       "KEY_TAKEN" => KeyTaken,

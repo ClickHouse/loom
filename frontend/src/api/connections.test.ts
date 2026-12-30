@@ -12,7 +12,7 @@ afterEach(() => {
 describe("connected account API", () => {
   it("uses the own-account ops and authenticated start route with abort signals", async () => {
     setPageOwner(null);
-    setToken("personal-test-bearer");
+    await setToken("personal-test-bearer");
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response("{}"));
     vi.stubGlobal("fetch", fetch);
     const controller = new AbortController();
