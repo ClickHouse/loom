@@ -256,9 +256,9 @@ async def served_document(
     newest the request's label scope of the target admits (`label_scope.admits`), as
     `document_pair` serves it. The shadow is read only when the scope may read a row there
     (`label_scope.reads_shadows`, a capped shadow included), as a search or a listing
-    reads it, since no other shadow row could be served. The shadow's read runs apart
-    from the request, uncounted in it (`documents._newest`), so a row there the scope
-    hides adds nothing to the request's counted work. `include_superseded` keeps a
+    reads it, since no other shadow row could be served. The shadow's read runs uncounted
+    in the request (`documents._newest`), so a row there the scope hides adds nothing to
+    the request's counted work. `include_superseded` keeps a
     deleted head, as `documents.get_one` does, served only when neither name holds a live
     document the scope admits: a delete's tombstone outranks the live document under the
     other name by version. Each head is read as an own write is unless `own_write` is

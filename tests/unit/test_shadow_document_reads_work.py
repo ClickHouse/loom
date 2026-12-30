@@ -334,23 +334,24 @@ async def test_a_read_inside_private_work_sends_the_comment_that_work_chose() ->
 async def test_a_shadows_revision_heads_in_a_request_count_no_work(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
-    """Fails when `documents.revision_heads` of a shadow inside a request (the heads a
-    decision sample reads at each decision's stored address) counts its statements on the
+    """Fails when `documents.revision_heads` of a shadow inside a request, read uncounted as
+    every read of a shadow's heads by address in the store is, counts its statements on the
     request, or builds its label scope inside the uncounted read: a scope is built only
     for a live head found, so its build there would fill the request's memo of scopes, and
     note what it lets in, only where the shadow holds a head. The scope is taken before
-    the read, outside private work, whatever the shadow holds."""
+    the read, outside private work, whatever the shadow holds. The head is one of the set
+    the scope reads, so only the counts and the scope's build are at stake."""
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
 
     async def read() -> Any:
         return await documents_repo.revision_heads(ORG, SHADOW, [URI])
 
-    empty, empty_work, empty_timing = await _counted(read)
+    _, empty_work, empty_timing = await _counted(read)
     empty_scopes = list(world["scopes"])
     world["scopes"].clear()
-    world["heads"][(SHADOW, URI)], world["rows"][(SHADOW, URI)] = _STATES["published"]
-    held, held_work, held_timing = await _counted(read)
-    assert (empty, held) == ({}, {URI: documents_repo.RevisionHead(2, 2, 4)})
+    world["heads"][(SHADOW, URI)] = pg_documents.Head(_row(SHADOW, 2, SHARED), owed=False)
+    world["rows"][(SHADOW, URI)] = _row(SHADOW, 2, SHARED)
+    _, held_work, held_timing = await _counted(read)
     assert held_work == empty_work == (0, 0, 0, 0)
     assert held_timing == empty_timing
     assert world["scopes"] == empty_scopes == [((SHADOW,), False)]

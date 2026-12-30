@@ -1505,13 +1505,13 @@ takes one read by id, and the scope the heads are read under checks the items of
 sets alone. Those reads and those checks run as private work, with memos of their own for
 their scopes, gate checks and item loads, counted in no `ch` or `pg` part of
 `Server-Timing` or of the request's ledger row; the reads of the cited heads' columns
-send the op as their `log_comment` (`ch.uncounted_in_request`). They note nothing as served, no namespace its audience cut and no
-check a repeat of the call must pass, and they read copies of the request's memos
-(`request_work.memos_apart`), of those binding its principal binds, such as a delegated
-token's creator grants and its caller's reach of each label namespace
-(`context.request_memos_apart`), and of the login handles its reach reads, so no later
-read of the request takes an answer they read, and a hidden row there changes no count or
-note the writer is served. The scope is then built again over the sets of the cited heads
+send the op as their `log_comment` (`ch.uncounted_in_request`). They note nothing as
+served, no namespace its audience cut and no check a repeat of the call must pass, and
+they read copies of the request's memos (`request_work.memos_apart`), of those binding
+its principal binds, such as a delegated token's creator grants and its caller's reach of
+each label namespace (`context.request_memos_apart`), and of the login handles its reach
+reads, so no later read of the request takes an answer they read, and a hidden row there
+changes no count or note the writer is served. The scope is then built again over the sets of the cited heads
 it admits, which checks their items again, until those are the sets it was built over: at
 most one build more while the removals are read, and, under removals past
 `label_removals_max`, where the namespaces the sets read name decide which heads' removals
@@ -3918,8 +3918,7 @@ tombstoned one included.
   shadow head. A row the caller's labels hide there adds nothing to those counts, and
   neither does a row it is served; only the request's time grows with the statements a
   hidden head takes. A worker pass reads for no caller, and counts its reads of a shadow
-  where it counts its work.
-  `knowledge.upsert` unions the label of the document its
+  where it counts its work. `knowledge.upsert` unions the label of the document its
   caller is served, read before the address's claim since the label decides where the
   write is stored, and once its revision is published, removes the document under the
   other name when it is older, read again under the claim; a newer one stays, and reads
@@ -3984,8 +3983,8 @@ document head carries no org and a scope whose sets went unread names none, and 
 kept one to the pair's scope. Inside a request the read runs uncounted in it
 (`ch.uncounted_in_request`), in no `ch` or `pg` part of `Server-Timing` or the request's
 ledger row, since a head the caller is not served may carry such a set. A failed read,
-or a call that names no org, refuses the call
-503 `label_state_unavailable` (`retry_after_s` 5) with nothing changed: a version no read
+or a call that names no org, refuses the call 503 `label_state_unavailable`
+(`retry_after_s` 5) with nothing changed: a version no read
 proved unkept is neither removed in passing nor refused as kept. A head whose set the
 loaded copy holds takes no statement, and a call over many keys
 (`key_pairs`, `served_by`: `memory.import`'s key heads, the documents a source claims)
