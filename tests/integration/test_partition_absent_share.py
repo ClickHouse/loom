@@ -7,8 +7,12 @@ accepts the loss."""
 
 from __future__ import annotations
 
+import functools
 from typing import Any
 
+import httpx
+
+from tests.integration._resources import past_rate_limit_sync
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
     HOST,
@@ -37,6 +41,11 @@ def _turn(base: str, worker: str, org: str) -> dict[str, Any]:
     return {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"]}
 
 
+def _commit(base: str, worker: str, body: dict[str, Any]) -> httpx.Response:
+    """The answer to one commit, sent again while a rate limit refuses it."""
+    return past_rate_limit_sync(functools.partial(_post, base, worker, COMMIT, body))
+
+
 def _report(base: str, worker: str, at: dict[str, Any], absent: list[str]) -> list[Any]:
     """The answers to a full turn's commits whose complete listing lacks `absent`, each
     commit declaring the whole number and its count by partition, then its last one."""
@@ -51,12 +60,12 @@ def _report(base: str, worker: str, at: dict[str, Any], absent: list[str]) -> li
     for start in range(0, len(absent), PAGE):
         seen = [{"document_id": one, "kind": "absent"} for one in absent[start : start + PAGE]]
         body = {**at, "seq": seq, "listing": "complete", "counts": counts, "observations": seen}
-        answer = _post(base, worker, COMMIT, body)
+        answer = _commit(base, worker, body)
         assert answer.status_code == 200, answer.text[:300]
         answers.append(answer.json())
         seq += 1
     last = {**at, "seq": seq, "done": True, "listing": "complete", "counts": counts}
-    ended = _post(base, worker, COMMIT, {**last, "absence_checked": True})
+    ended = _commit(base, worker, {**last, "absence_checked": True})
     assert ended.status_code == 200, ended.text[:300]
     return [*answers, ended.json()]
 
@@ -98,10 +107,11 @@ def test_a_vanished_partition_is_held_while_the_others_retire(
     for partition in SIZES:
         for one in _ids(partition):
             body = {**at, **_upload(one, f"The {partition} record {one}."), "partition": partition}
-            put = _post(base, worker, "knowledge.source.worker.put", body)
+            send = functools.partial(_post, base, worker, "knowledge.source.worker.put", body)
+            put = past_rate_limit_sync(send)
             assert put.status_code == 200 and put.json()["status"] == "stored", put.text[:300]
     done = {**at, "seq": 1, "done": True, "listing": "complete", "counts": {"listed": 125}}
-    assert _post(base, worker, COMMIT, {**done, "absence_checked": True}).status_code == 200
+    assert _commit(base, worker, {**done, "absence_checked": True}).status_code == 200
 
     # The listing loses the region `ap-south` whole and three copies of `eu-west`.
     lost, few = _ids("ap-south"), _ids("eu-west")[:3]
@@ -114,8 +124,6 @@ def test_a_vanished_partition_is_held_while_the_others_retire(
     last = answers[-1]
     assert last["absent_held"] == 25
     assert [(p["partition"], p["absent"], p["copies"]) for p in last["held_partitions"]] == held
-    left = _stored(base, worker, at)
-    assert set(lost) <= set(left) and set(left).isdisjoint(few)
 
     sync = _shown(base, viewer, org)
     assert (sync["status"], sync["absent_held"]) == ("ok", 25)
@@ -131,10 +139,15 @@ def test_a_vanished_partition_is_held_while_the_others_retire(
     host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
     accepted = _post(base, host, "knowledge.source.sync_now", {**source, "accept_absent": True})
     assert accepted.status_code == 200, accepted.text[:300]
+    # A turn's last commit gives its claim back, so the next turn reads what this one left.
     at = _turn(base, worker, org)
+    left = _stored(base, worker, at)
+    assert set(lost) <= set(left) and set(left).isdisjoint(few)
     answers = _report(base, worker, at, lost)
     assert sum(answer["retired"] for answer in answers) == 25
     assert (answers[-1]["absent_held"], answers[-1]["held_partitions"]) == (0, [])
-    assert set(_stored(base, worker, at)).isdisjoint(lost)
     sync = _shown(base, viewer, org)
     assert (sync["status"], sync["absent_held"], sync["held_partitions"]) == ("ok", 0, [])
+    asked = _post(base, writer, "knowledge.source.sync_now", {**source, "full": True})
+    assert asked.status_code == 200, asked.text[:300]
+    assert set(_stored(base, worker, _turn(base, worker, org))).isdisjoint(lost)

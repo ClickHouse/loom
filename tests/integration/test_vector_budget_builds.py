@@ -68,12 +68,12 @@ _INSERT_CHUNKS = (
 # them whatever order the graph visits them in, where on random vectors of this width a
 # search through a graph misses some.
 _INSERT_ONE_VECTOR = _INSERT_CHUNKS.replace("cityHash64(number, i, ", "cityHash64(i, ")
-# The fill statements of the index table that ran under the worker's tag since `t`,
-# with the priority each ran at.
+# The fill statements of the staging table, where a build runs, that ran under the
+# worker's tag since `t`, with the priority each ran at.
 _FILLS = (
     "SELECT log_comment, Settings['priority'] AS priority FROM system.query_log "
     "WHERE event_time >= toDateTime({t:UInt32}) AND type = 'QueryFinish' "
-    "AND query_kind = 'Insert' AND has(tables, 'loom.chunk_vectors') "
+    "AND query_kind = 'Insert' AND has(tables, 'loom.chunk_vectors_staging') "
     "AND startsWith(log_comment, 'worker.knowledge_vector_index')"
 )
 _CACHE_MISSES = (
@@ -92,7 +92,13 @@ async def _stores_connected():
 def _every_writer_writes_index_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     """The test is its namespaces' only writer and no search holds an older state: the
     drop and the catch-up do not wait, and a build takes the staging table's parts as they
-    are once their count stops falling."""
+    are once their count stops falling. Every fill statement ran in this process and has
+    returned, so a build that begins again waits for none."""
+
+    async def no_fill_runs(*_: Any) -> float:
+        return 0.0
+
+    monkeypatch.setattr(index_state, "fill_wait_seconds", no_fill_runs)
     monkeypatch.setattr(engine, "whole_after_ms", lambda: 0)
     monkeypatch.setattr(engine, "unread_after_ms", lambda: 0)
     monkeypatch.setattr(vi, "MERGE_SETTLE_SECONDS", 0)
@@ -359,7 +365,6 @@ async def test_a_build_the_last_release_failed_for_the_cache_is_built_again() ->
     while outcomes[-1] != vi.READY and len(outcomes) < 120:
         await asyncio.sleep(0.5)
         outcomes.append(await ns.turn(await _pass()))
-
     assert outcomes[-1] == vi.READY, outcomes[-10:]
     ready = await ns.state()
     assert not {"reason", "cache_bytes", vi.LIMIT} & set(ready.detail)
@@ -396,8 +401,8 @@ async def test_a_build_reports_the_cache_growth_its_first_load_observed(
     admin = mint_test_token(org=ns.org, namespaces=[NS], roles=["admin"], subject="ada")
     status = await _status(http, admin, ns.org, NS)
     assert status.status_code == 200, status.text[:300]
-    body = status.json()
-    assert (body["memory_counted_by"], body["memory_bytes"]) == (budget.OBSERVED, observed), body
+    scope = whole_scope(status.json())
+    assert (scope["memory_counted_by"], scope["memory_bytes"]) == (budget.OBSERVED, observed), scope
 
 
 # A scratch table of 200,000 64-wide vectors under the index the tables declare, i8.
