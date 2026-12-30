@@ -97,6 +97,16 @@ def test_a_batch_counts_the_live_documents_each_kind_adds(
     assert cm.entry_documents(entry, stored) == delta
 
 
+def test_a_carry_adds_nothing_so_an_org_at_its_quotas_takes_it() -> None:
+    """A legal hold's kept keys reach the shard as a carry of their version's rows: the
+    quota check reads it as adding no document and no byte, so no quota refuses it."""
+    carry = Entry("doc://a", Op.CARRY, content_version=1, rows={"held_keys": ({},)})
+    assert cm.entry_documents(carry, [_stored(1, "live")]) == 0 and cm.entry_bytes(carry) == 0
+    full = cm.Usage(documents=5, stored_bytes=10, written_bytes=10)
+    limits = cm.Limits(documents=5, stored_bytes=10, written_bytes_per_hour=10)
+    assert cm.past_quota(full, limits, [(0, 0)]) == {}
+
+
 def test_a_batch_of_several_documents_sums_their_deltas() -> None:
     other = doc_address("doc://b")
     stored = [_stored(1, "live"), _stored(4, "live", other)]

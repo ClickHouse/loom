@@ -769,6 +769,9 @@ reach_memo: ContextVar[GateChecks | None] = ContextVar("loom_label_reach", defau
 # the answer judges label sets by as its asker's own (`judged_for_asker`); None outside
 # such a count.
 _asker_cut: ContextVar[frozenset[str] | None] = ContextVar("loom_label_asker_cut", default=None)
+# Set inside `item_loads_apart`: each scope the request builds there loads its items in an
+# item memo of its own (`_items_memo_apart`), within the request's `ApartLoads`.
+_loads_apart: ContextVar[bool] = ContextVar("loom_label_item_loads_apart", default=False)
 
 
 # The login handle each address a request reads as stands for, by (org, address): the
@@ -806,8 +809,11 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     row that carries one (`_removals`); a grant that cannot be read raises, and the
     request fails, as when the org's public grants switch cannot be read (`primitives`).
     Each read that takes the scope notes the shadows it lets in on the running read
-    (`request_work.note_admitted`), whose reply names their targets, and on the open count
-    the labelled rows the audience cut (`_note_taken`)."""
+    (`request_work.note_admitted`), whose reply names their targets, on the open count
+    the labelled rows the audience cut, and for the call the platform grants that admitted
+    the checks its build made (`LabelScope.platform_access`, `_note_taken`). Inside
+    `item_loads_apart` a scope it builds loads its items within a bound of its own while
+    the request's `ApartLoads` allow it, and within the request's bounds after."""
     from server.auth import context
 
     auth = context.current_auth()
@@ -825,10 +831,26 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         _note_taken(found)
         return found
     # Each gate check below reads the configured code entries: derive them once per scope.
-    with code_entries_once():
+    # The platform grants that admit the build's checks are the scope's, noted with it.
+    # Inside `item_loads_apart`, its items load in a memo of its own while the request's
+    # `ApartLoads` allow it, and the rows they loaded are charged there.
+    loads = apart_loads() if _loads_apart.get() else None
+    apart = loads is not None and not loads.spent
+    with (
+        code_entries_once(),
+        request_work.platform_access_held() as admitted,
+        _items_memo_apart() if apart else nullcontext(),
+    ):
         found = await _scope(auth, org, targets, await _removals(org))
         if targets is not None:
             found = await _with_shadows(org, found)
+        if loads is not None and apart:
+            loaded = _memo()
+            loads.loaded += loaded.loaded + loaded.counted
+        elif loads is not None:
+            loads.shared += 1
+    if admitted:
+        found = replace(found, platform_access=frozenset(admitted))
     memo[key] = found
     _note_taken(found)
     log.debug(
@@ -858,9 +880,10 @@ def _note_taken(scope: LabelScope) -> None:
     the scope notes them, a repeat that the request's memo answers too. The documents of
     the rows the scope leaves out are counted (`LabelScope.left_out`,
     `per_item_scope.note_rows_left_out`), and the limits that refused some of them named
-    (`LabelScope.clamped`, `note_clamped`). Decided by the sets the scope reads, never by
-    the rows a read finds, so the answer reads the same whether or not a row matched. A
-    scope loaded only to check the items of the rows a read reads
+    (`LabelScope.clamped`, `note_clamped`), and the platform grants that admitted its
+    build's checks noted for the call (`LabelScope.platform_access`). Decided by the sets
+    the scope reads, never by the rows a read finds, so the answer reads the same whether
+    or not a row matched. A scope loaded only to check the items of the rows a read reads
     (`PerItemScope.checks_rows`) notes none of its sets that carry items: the read serves
     some of those rows alone and notes each with its own set
     (`request_work.note_served_row`), so a row of the request noted without its set
@@ -887,6 +910,8 @@ def _note_taken(scope: LabelScope) -> None:
         per_item_scope.note_rows_left_out(scope.left_out)
     for limit in scope.clamped:
         per_item_scope.note_clamped(limit)
+    for org, namespace in sorted(scope.platform_access):
+        request_work.note_platform_access(org, namespace)
 
 
 # The orgs whose removals this process last failed to read, each with when (monotonic).
@@ -1939,6 +1964,21 @@ async def _read_own_sets(
 # --- The items a label set carries ---------------------------------------------------
 
 
+@dataclass
+class ApartLoads:
+    """The item rows the label scopes built apart for a request (`item_loads_apart`) loaded,
+    those for a count included (`loaded`), and the scopes built there once those reached
+    `LABEL_ITEM_ROWS_APART_MAX`, in the request's own item memo (`shared`)."""
+
+    loaded: int = 0
+    shared: int = 0
+
+    @property
+    def spent(self) -> bool:
+        """Whether the next scope built apart would be built in the request's item memo."""
+        return self.loaded >= label_scope.LABEL_ITEM_ROWS_APART_MAX
+
+
 @dataclass(slots=True)
 class ItemMemo:
     """What the current request loaded of item sets, by (org, item set id), and learned of
@@ -1949,14 +1989,18 @@ class ItemMemo:
     (`unverified`). `listed` holds, by org, whether each item's list admits the request, a
     limit aside, as a check of a scope that serves items verified it, which the check of a
     label set's items for a count (`_checked`'s `counting`) takes instead of reading the
-    list again. `own_sets` holds, by org and writer, whether each (shadow, label set id)
-    the request asked of holds a row the writer wrote (`_holding_own_rows`). `loaded`
-    counts the item rows the request's loads charged to `LABEL_ITEM_ROWS_LOADED_MAX`, and
-    `counted` those its loads for a count alone (`_counted_items`) charged to a bound of
-    their own of that size, so a count never takes what a read that serves rows may load;
-    a set either loaded costs neither again. `lock` is held across one scope's bound, load
-    and check, so tasks of the request that build scopes at once load and check each item
-    once, within those bounds."""
+    list again. `platform` holds, by org, the collection of each item checked that a
+    platform grant admitted the caller on (`ItemsChecked.platform`), noted again by each
+    check that asks about the item. `own_sets` holds, by org and writer, whether each
+    (shadow, label set id) the request asked of holds a row the writer wrote
+    (`_holding_own_rows`). `loaded` counts the item rows the request's loads charged to
+    `LABEL_ITEM_ROWS_LOADED_MAX`, and `counted` those its loads for a count alone
+    (`_counted_items`) charged to a bound of their own of that size, so a count never
+    takes what a read that serves rows may load; a set either loaded costs neither again.
+    `lock` is held across one scope's bound, load and check, so tasks of the request that
+    build scopes at once load and check each item once, within those bounds. `apart` is the
+    request's `ApartLoads` (`apart_loads`), which every memo its reads load in apart shares
+    (`_items_memo_apart`)."""
 
     sets: dict[tuple[str, int], tuple[ItemRef, ...]] = field(default_factory=dict)
     items: dict[tuple[str, Hashable], dict[ItemRef, bool]] = field(default_factory=dict)
@@ -1964,9 +2008,11 @@ class ItemMemo:
     listed: dict[str, dict[ItemRef, bool]] = field(default_factory=dict)
     own_sets: dict[tuple[str, str], dict[tuple[str, int], bool]] = field(default_factory=dict)
     unverified: dict[tuple[str, Hashable], set[ItemRef]] = field(default_factory=dict)
+    platform: dict[str, dict[ItemRef, str]] = field(default_factory=dict)
     loaded: int = 0
     counted: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    apart: ApartLoads = field(default_factory=ApartLoads)
     # Other answers that depend on the principal, by name (`principal_memo`).
     facts: dict[str, dict[Any, Any]] = field(default_factory=dict)
 
@@ -2004,14 +2050,43 @@ def renew_items_memo() -> None:
 def _items_memo_apart() -> Iterator[None]:
     """Inside the block, the request's reads load and check items in a memo of their own,
     with the whole of `LABEL_ITEM_ROWS_LOADED_MAX`, so they neither spend the item rows the
-    request's other reads load nor depend on how many those loaded first. A request with no
-    memo keeps none."""
+    request's other reads load nor depend on how many those loaded first. The memo shares
+    the request's `ApartLoads` alone. A request with no memo keeps none."""
     bound = items_memo.get()
-    token = items_memo.set(None if bound is None else (bound[0], ItemMemo()))
+    memo = None if bound is None else (bound[0], ItemMemo(apart=bound[1].apart))
+    token = items_memo.set(memo)
     try:
         yield
     finally:
         items_memo.reset(token)
+
+
+def apart_loads() -> ApartLoads:
+    """The request's `ApartLoads`, kept on its item memo, which binding its principal binds
+    (`context.set_current_auth`): so a request that binds no work bag, as an evidence pack's
+    stream, keeps one for its whole life too. A principal bound another way gets a new one
+    on each call, as it gets a new memo (`_memo`)."""
+    return _memo().apart
+
+
+@contextmanager
+def item_loads_apart() -> Iterator[None]:
+    """Inside the block, each label scope the request builds loads and checks its items in
+    an item memo of its own (`_items_memo_apart`), with the whole of
+    `LABEL_ITEM_ROWS_LOADED_MAX`, while the item rows the request's scopes built so loaded
+    stay below `LABEL_ITEM_ROWS_APART_MAX` (`apart_loads`); a scope built after that loads
+    its items in the request's memo, within its bounds, as any other read's. For a step
+    that takes the scopes of rows it may leave out to decide which rows it serves
+    (`audit_pages.decided`), so a scope of a row it serves loads its items whatever the
+    scopes of the rows it leaves out loaded first; an audit page ends before the read
+    whose scopes were built past the bound, or after the first (`audit_pages.fill`). Its
+    scopes are the request's (`scope_memo`), and a scope the request built before is taken
+    as it was."""
+    token = _loads_apart.set(True)
+    try:
+        yield
+    finally:
+        _loads_apart.reset(token)
 
 
 @contextmanager
@@ -2392,7 +2467,8 @@ async def _checked(
     verified of an item this request (`ItemMemo.listed`), a read under
     `per_item_scope.checking_rows` or the check of the caller's own rows' items: that check
     read the same list, and admitted a copy past its source's recheck age only on a live
-    recheck."""
+    recheck. Each call notes the collections of `items` a platform grant admitted the
+    caller on (`ItemsChecked.platform`), of those the request checked earlier too."""
     from server.auth.fail_closed import note_answered_unverified
 
     if counting and not label_scope.counts_items():
@@ -2404,6 +2480,7 @@ async def _checked(
     known = memo.items.setdefault(view, {})
     clamped = memo.clamped.setdefault(view, {})
     listed = memo.listed.setdefault(org, {})
+    platform = memo.platform.setdefault(org, {})
     if counting:
         known.update((i, listed[i]) for i in wanted - known.keys() if i in listed)
     if new := sorted(wanted - known.keys()):
@@ -2411,11 +2488,14 @@ async def _checked(
         if (check := label_scope.item_check()) is not None:
             try:
                 # No read the check makes loads items again: it would wait on the lock
-                # `_readable_item_sets` holds around this call.
-                with label_scope.per_item_ceiling(Rows.NONE):
+                # `_readable_item_sets` holds around this call. Its platform admissions
+                # are noted by item below, by each check that asks about the item.
+                with label_scope.per_item_ceiling(Rows.NONE), request_work.platform_access_held():
                     found = await check(org, new)
             except Exception as e:  # noqa: BLE001 — an item no check verified is read by no one
                 log.warning("item check of org %s failed: %s", log_value(org), error_summary(e))
+        if found is not None:
+            platform.update(found.platform)
         if found is None and not read:
             return frozenset(i for i in wanted if known.get(i)), _clamped_of(clamped, wanted)
         checked = found or label_scope.ItemsChecked(frozenset())
@@ -2435,6 +2515,8 @@ async def _checked(
                 admitted = sum(i in checked.admitted for i in new)
                 metrics.count_label_per_item_checks("admitted", admitted)
                 metrics.count_label_per_item_checks("refused", len(new) - admitted)
+    for collection in sorted({platform[i] for i in wanted if i in platform}):
+        request_work.note_platform_access(org, collection)
     return frozenset(i for i in wanted if known.get(i)), _clamped_of(clamped, wanted)
 
 
@@ -2512,8 +2594,10 @@ async def _admission(
     namespace (`reach_memo`), whatever scope asks: scopes built at the same time share the
     check in flight, which runs while any of them awaits it (`_awaited`). A check that
     raised or was cancelled fails the scopes awaiting it, and the next scope that needs it
-    asks again. With `needs_persons` (a set may name a person), the context also says whom
-    the request reads as, its bot, its audience (`_person_context`) and its writer identity
+    asks again. Each call notes the namespaces among those held that a platform grant
+    admitted the caller on (`request_work.note_platform_access`), whichever scope started
+    their checks. With `needs_persons` (a set may name a person), the context also says
+    whom the request reads as, its bot, its audience (`_person_context`) and its writer identity
     (`reader_identity.writer_identity`). Beside it, whether the gate could not verify one
     of `names`, in this call or earlier in the request; the entries of those of `names`
     the audience cut (`_caller_admit`); and inside a count of an assistant answer
@@ -2542,11 +2626,14 @@ async def _admission(
             check = gate.started[key] = _GateCheck(task)
         checks[name] = check
     answers = await _awaited(list(checks.values()))
-    verdicts = dict(zip(checks, answers, strict=True))
+    verdicts = {name: answer.reach for name, answer in zip(checks, answers, strict=True)}
     unverified = None in verdicts.values()
     if unverified:
         note_answered_unverified()
     held = [name for name, verdict in verdicts.items() if verdict]
+    for name, answer in zip(checks, answers, strict=True):
+        if answer.reach and answer.platform:
+            request_work.note_platform_access(org, name)
     cut = sorted(reach.withheld_namespaces().intersection(names))
     judged = _asker_cut.get()
     asker = [] if judged is None else sorted(judged.intersection(names).difference(held, cut))
@@ -2569,12 +2656,20 @@ async def _admission(
     return admit, unverified, frozenset(entries[n] for n in cut), asker_entries
 
 
+class _Verdict(NamedTuple):
+    """The gate's answer on one label namespace (`authz.row_reach`) and whether a platform
+    grant admitted the caller there."""
+
+    reach: bool | None
+    platform: bool
+
+
 @dataclass
 class _GateCheck:
     """The gate's check of one label namespace for a request, and how many of its scopes
     await it now."""
 
-    task: asyncio.Task[bool | None]
+    task: asyncio.Task[_Verdict]
     waiting: int = 0
 
 
@@ -2602,7 +2697,7 @@ class _Shared:
     unverified: bool = False
 
 
-async def _awaited(checks: list[_GateCheck]) -> list[bool | None]:
+async def _awaited(checks: list[_GateCheck]) -> list[_Verdict]:
     """The answers of `checks`. A scope that stops waiting (its leg cut at a deadline, or
     another of its checks raised) leaves each check to the scopes still awaiting it, and
     cancels those no scope awaits any longer."""
@@ -2617,17 +2712,21 @@ async def _awaited(checks: list[_GateCheck]) -> list[bool | None]:
                 check.task.cancel()
 
 
-async def _gate_check(org: str, namespace: str, slots: asyncio.Semaphore) -> bool | None:
-    """`authz.row_reach` on (org, namespace), holding one of `slots`. Unnoted
-    (`handler_checks_unnoted`): a repeat of the call need not still reach the namespace."""
+async def _gate_check(org: str, namespace: str, slots: asyncio.Semaphore) -> _Verdict:
+    """`authz.row_reach` on (org, namespace), holding one of `slots`, and whether a
+    platform grant admitted the caller there. Unnoted (`handler_checks_unnoted`): a repeat
+    of the call need not still reach the namespace. The admission is kept off the call
+    (`request_work.platform_access_held`): the check is shared by every scope of the
+    request that asks it, so each one that is admitted notes it (`_admission`)."""
     from server.auth import authz
 
     async with slots:
-        with request_work.handler_checks_unnoted():
-            return await authz.row_reach(org, namespace)
+        with request_work.handler_checks_unnoted(), request_work.platform_access_held() as held:
+            verdict = await authz.row_reach(org, namespace)
+    return _Verdict(verdict, (org, namespace) in held)
 
 
-def _failed(task: asyncio.Task[bool | None]) -> bool:
+def _failed(task: asyncio.Task[_Verdict]) -> bool:
     """Whether `task` raised, was cancelled or is being cancelled: no scope joins it."""
     return task.cancelling() > 0 or (
         task.done() and (task.cancelled() or task.exception() is not None)
