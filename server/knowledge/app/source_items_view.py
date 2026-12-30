@@ -317,7 +317,8 @@ def apply_items(items: Sequence[Mapping[str, Any]], view: ItemsView) -> list[dic
     return out
 
 
-# The chat kind's items that are no channel item (`domain.sources.ITEM_FIELDS`).
+# Every item type of the chat kind but the channel item (`domain.sources.ITEM_FIELDS`): one
+# the kind takes later is in the set until its author decides how a row names it.
 _PATTERN_ITEMS = frozenset(ITEM_FIELDS[CHAT_KIND]) - {"channel"}
 
 
