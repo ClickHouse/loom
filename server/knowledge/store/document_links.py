@@ -235,6 +235,11 @@ def _naming_widths(pair: tuple[tuple[str, str], tuple[str, int]]) -> tuple[int, 
 # edge id as text), the order a reverse read takes them in.
 Declaring = tuple[str, str, str]
 _DECLARING = ("namespace", "source_uri", "edge_id")
+# A FINAL read in key order stops near its LIMIT only on one thread and in blocks of one
+# granule of the reverse table (index_granularity 1024): by default its merge emits blocks
+# of max_block_size rows, about 65,000, and its threads read their ranges ahead, so each
+# read on from a key would read every key of its target past that key.
+_KEYS_IN_ORDER = " SETTINGS max_threads = 1, max_block_size = 1024"
 
 
 async def reverse_keys(
@@ -273,7 +278,7 @@ async def reverse_keys(
               AND kind = {{kind:String}} AND tombstoned_at IS NULL{past}
             ORDER BY target_namespace, target_key, kind, namespace, source_uri, edge_id
             LIMIT {{each:UInt32}} BY target_namespace, target_key
-            LIMIT {{n:UInt32}}
+            LIMIT {{n:UInt32}}{_KEYS_IN_ORDER}
             """,
             params | {"keys": part, "n": per_target * len(part)},
         )
