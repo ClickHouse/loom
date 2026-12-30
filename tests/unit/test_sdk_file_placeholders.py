@@ -357,6 +357,8 @@ def test_a_declaration_added_to_a_distant_hit_keeps_both_substitutions() -> None
     [
         ('const first=()=>0; [1].map(x => log("$2","$5"));', "first", False),
         ('function first() {} [1].map(x => log("$2","$5"));', "first", False),
+        ('function first() {log("$2","$5")} [1].map(x => log("$2","$5"));', "first", True),
+        ('[1].map(x => log("$2","$5")); function first() {log("$2","$5")}', "first", False),
         ('const first=()=>0; const next=()=>log("$2","$5");', "next", True),
         ('function first() { [1].map(x => log("$2","$5")); }', "first", True),
     ],
@@ -414,3 +416,36 @@ def test_keep_as_many_complete_groups_as_fit_alongside_the_other_files(
         assert tuple(selected) == paths
         assert selected["a.py"] == ({2, 3} if limit >= 3 else {5})
         assert selected["b.py"] == ({2, 3} if limit == 4 else {5})
+
+
+@pytest.mark.parametrize(("count", "width"), [(2, 1250), (3, 800)])
+def test_a_matching_line_in_the_same_routine_can_stand_on_its_own(count: int, width: int) -> None:
+    question = "Where is the parcel amount checked? How are $2 and $5 used?"
+    text = (
+        "def render(text):\n    value = parcel.amount\n"
+        '    text = text.replace("$2", "' + "x" * width + '")\n'
+        '    return text.replace("$5", "' + "y" * width + '")\n'
+    )
+    sources = {name + ".py": text for name in "abc"[:count]}
+    for paths in permutations(sources):
+        found = _selected({p: sources[p] for p in paths}, question)
+        assert tuple(found) == paths
+        assert sum({3, 4} <= lines for lines in found.values()) == count - 1
+        assert all({3, 4} <= lines or lines == {2} for lines in found.values())
+
+
+@pytest.mark.parametrize(
+    "unrelated",
+    [
+        '    """The parcel amount."""',
+        "    # parcel amount",
+        "    prepare()",
+        '    record("$2", parcel.amount)',
+    ],
+)
+def test_a_partial_read_needs_an_independent_match(
+    monkeypatch: pytest.MonkeyPatch, unrelated: str
+) -> None:
+    monkeypatch.setattr(file_reading, "_LINES", 1)
+    text = _SUBSTITUTIONS.replace("def render(text):", "def render(text):\n" + unrelated)
+    assert not reading_ranges(_QUERY, {"notice.py": text})

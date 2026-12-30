@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_options import _items, _nodes, _text
 from loom.file_passage_terms import (
+    _PLACEHOLDER,
     _ROUTINES,
     _invocation,
     _placeholder_group,
@@ -461,6 +462,22 @@ def _plan(
         * (2.0 if w.startswith("call:") else 1.5 if w.startswith("@") else 1.0)
         for w, n in freqs.items()
     }
+    # A group can share every window with an independent match. Keep one unscored
+    # alternative for the file so the original windows still win whenever they fit.
+    for p, group in {w.path: w.required for w in windows if w.required}.items():
+        markers = _placeholders(question)
+        independent = (
+            i
+            for section in _sections(p, roots[p], lines[p])
+            for i in range(section.first, section.end)
+            if i not in section.omit
+            and i not in group
+            and any(not term.startswith("call:") for term in matches[p][i])
+            and not lines[p][i].lstrip().startswith(("#", "//", "/*", "*"))
+            and markers.isdisjoint(_PLACEHOLDER.findall(lines[p][i]))
+        )
+        if (row := min(independent, key=sizes[p].__getitem__, default=None)) is not None:
+            windows.append(_Window(p, (row,), {}, row))
     seen: dict[str, set[str]] = defaultdict(set)
     floors = _reservations(windows, sizes, budget)
     order = list(lines)

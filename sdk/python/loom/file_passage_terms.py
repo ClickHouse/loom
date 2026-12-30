@@ -282,7 +282,7 @@ def _placeholder_group(
     """Find the first complete set of literal arguments within three lines of one routine."""
     if not names or root is None or root.descendant_count > _MAX_NODES:
         return None, ()
-    uses: dict[tuple[Node, int], set[str]] = defaultdict(set)
+    literals = []
     for owner, node in _literal_arguments(root):
         row = node.start_point.row
         if (
@@ -297,9 +297,11 @@ def _placeholder_group(
             continue
         found = names.intersection(_PLACEHOLDER.findall(_text(node)))
         if found:
-            uses[owner, row].update(found)
-    # Work back from each possible end so an earlier mention cannot displace a closer one.
-    for owner, end in sorted(uses, key=lambda key: key[1]):
+            literals.append((node.end_byte, owner, row, found))
+    # Routines on one line compete in the order their arguments complete the group.
+    uses: dict[tuple[Node, int], set[str]] = defaultdict(set)
+    for _, owner, end, found in sorted(literals, key=lambda hit: hit[0]):
+        uses[owner, end].update(found)
         seen: set[str] = set()
         numbers = []
         for i in range(end, end - 3, -1):
