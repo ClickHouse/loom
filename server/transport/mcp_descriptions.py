@@ -673,7 +673,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "anchors the code index lost), info (unsourced low-confidence rows). "
         "`keys` scopes every check to the keys you wrote. "
         "`healthy` is errors == 0 with no error check skipped; `strict=true` also "
-        "requires zero warnings. Each `detail` names the op that fixes it."
+        "requires zero warnings and no warning check skipped. Each `detail` names the op "
+        "that fixes it."
     ),
     "mentor.brief": (
         "The store's advice to one agent, with the evidence: what this agent "
