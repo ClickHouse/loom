@@ -2435,10 +2435,12 @@ namespace it is stored in, with its label columns: a node's rows, a decision end
 decision row a version is shown on, each experiment an assessment counts and the ends of
 each pending suggestion. A node in the derived shadow so records its set whatever other
 namespace the chain's decision links reach. The seed's decision and a version's own
-statement are read without those columns, so each records what any row of its
-namespace's shadow could carry. Each such fallback is counted once per namespace and
-reply (`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that
-does not select the columns shows there ([monitoring](../operations/monitoring.md#watch)).
+statement and stamp are read without those columns from a decision's records and its
+writer's row, which are kept in the namespace itself and carry removals alone
+([decisions](#decisions-and-user-corrections)), so each records that target's removal
+summary. Each such fallback is counted once per namespace and reply
+(`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that does
+not select the columns shows there ([monitoring](../operations/monitoring.md#watch)).
 A set or summary that cannot be read refuses the record, which fails closed as any record
 does.
 

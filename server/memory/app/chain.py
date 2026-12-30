@@ -28,10 +28,13 @@ Each row the answer serves goes to the run's record under the namespace it is st
 a derived shadow's with its label set (`_note_rows`): a node's rows, a decision end's, the
 decision row a version is shown on, and each experiment an assessment counts. A row's
 versions, kind states and its writer's stated statuses are facts of that row, under its
-label. What the chain reads without label columns records what any row of its namespace
-or that namespace's shadow could carry (`_note_unlabelled`): the seed's decision, read
-from its record, its writer's head and its sources, and a version's own statement and
-stamp. A suggestion's ends are noted where they are read (`link_suggestions`).
+label. What the chain reads without label columns is noted as a row of the namespace it
+is stored in (`_note_unlabelled`), which records what any row stored there could carry:
+the seed's decision, read from its record and its writer's row, and a version's own
+statement and stamp, read from the decision's closed record. A decision's records and its
+writer's row are kept in the namespace itself, never in its derived shadow, and carry
+removals alone, so each records its target's removal summary and no label set. A
+suggestion's ends are noted where they are read (`link_suggestions`).
 """
 
 from __future__ import annotations
@@ -45,7 +48,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Final, Literal, NamedTuple, Protocol
 
-from server.core import naming, request_work
+from server.core import request_work
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.domain.addresses import DecisionRef
@@ -231,6 +234,7 @@ async def handle_memory_chain(input: MemoryChainInput) -> MemoryChainOutput:
             return None
         found = await seed_decision(org, namespace, seed)
         if found is not None:
+            # Its record and its writer's row are read in the namespace itself.
             _note_unlabelled(namespace)
         return found
 
@@ -355,8 +359,9 @@ async def _decision_leg(
     rows in its namespace, read and labelled as the walk's are; a version serves the
     decision's mined row with that version's outcome as its text (`_version_row`). An end
     with no such row is dropped. Each row an end serves is noted for the run's record
-    (`_note_rows`), and a version's statement or stamp, read without label columns, as a
-    row of its namespace (`_note_unlabelled`)."""
+    (`_note_rows`), and a version's statement or stamp, read without label columns from
+    the closed record kept beside the decision's row, as a row of that row's namespace
+    (`_note_unlabelled`)."""
     if not starts:
         return _NO_LEG
     chain = await decision_history.chain_ends(
@@ -401,7 +406,7 @@ async def _decision_leg(
             served, name = [_version_row(head, e)], _version_name(head, e, shown)
             noted: Sequence[KindHead] = [head]
             if e.title or e.said is not None:
-                _note_unlabelled(e.namespace)
+                _note_unlabelled(head.namespace)
         else:
             if not decided[e.node]:
                 continue
@@ -435,10 +440,11 @@ def _note_rows(heads: Iterable[KindHead]) -> None:
 
 
 def _note_unlabelled(namespace: str) -> None:
-    """Note that the answer serves what it read of `namespace` or its derived shadow
-    without label columns: the record takes every set the request reads in the shadow and
-    every removal of the target's summary (`request_work.note_served`)."""
-    request_work.note_served(naming.shadow_of(naming.target_of(namespace)))
+    """Note a row the answer serves without its label columns, as a row of `namespace`,
+    the one it is stored in (`request_work.note_served`): in a target, the record takes
+    every removal of the target's summary, which holds each removal a decision's record
+    carries; in a derived shadow, every set the request reads there too."""
+    request_work.note_served(namespace)
 
 
 def _mined(h: KindHead) -> bool:

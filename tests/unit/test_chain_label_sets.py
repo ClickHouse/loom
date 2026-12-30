@@ -5,10 +5,10 @@ lets in the shadow rows whose label set the caller holds. Each row a chain serve
 node's rows, a decision end's, the decision row a version is shown on, an experiment an
 assessment counts) goes to the run's record with its stored namespace and label columns,
 so a shadow row adds its set whatever other namespace the chain reaches, and a write the
-run makes next carries the set's entries, never landing unlabelled in the target. A leg
-whose label columns the chain does not read (the seed's decision record, a version's
-statement) records what any row of its namespace or shadow could carry. The answer names
-no shadow.
+run makes next carries the set's entries, never landing unlabelled in the target. What
+the chain reads without label columns (the seed's decision, a version's statement and
+stamp) is kept in the namespace itself and records that target's removal summary. The
+answer names no shadow.
 """
 
 from __future__ import annotations
@@ -255,13 +255,14 @@ async def test_kind_heads_keep_the_namespace_and_label_set_each_row_is_stored_un
 
 
 @pytest.mark.parametrize("found", [True, False], ids=["decision served", "no decision"])
-async def test_the_seed_decision_records_what_any_row_of_the_shadow_could_carry(
+async def test_the_seed_decision_records_its_target_s_removals(
     monkeypatch: pytest.MonkeyPatch, found: bool
 ) -> None:
     """Fails when the seed's decision, read over statements that keep no label columns for
-    the chain (its record, its writer's head, its sources), is served with nothing noted of
-    the shadow, where its record may sit under a set no node row carries; or when a seed
-    whose decision is not served falls back at all."""
+    the chain (its record and its writer's row), is served with nothing noted of the
+    namespace those are kept in, the target, whose removal summary holds every removal they
+    carry; when it falls back on every set the request reads in the shadow, where neither is
+    ever stored; or when a seed whose decision is not served falls back at all."""
     _walked().install(monkeypatch)
     record = DecisionRow(memory_key=SEED, namespace=TEAM, outcome="Use the table")
 
@@ -272,29 +273,70 @@ async def test_the_seed_decision_records_what_any_row_of_the_shadow_could_carry(
     with request_work.collect_served() as served:
         out = await chain.handle_memory_chain(_input())
     assert out.seed_decision == (record if found else None)
-    assert served.fallback_shadows == ({SHADOW} if found else set())
+    assert served.fallback_targets == ({TEAM} if found else set())
+    assert served.fallback_shadows == set()
     assert served.label_sets == {(SHADOW, 41)}
 
 
-@pytest.mark.parametrize("stated", [True, False], ids=["statement served", "none served"])
+async def test_a_kept_version_at_the_seed_records_its_own_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's kept version of the seed's key sits in the derived shadow under that
+    person's `user_id`, beside the shared decision: the seed's node serves it as a row of
+    its own, noted with its set, while the decision record the seed serves is the one kept
+    in the target. Fails when the kept row is noted without its set, or when the seed's
+    decision falls back on the shadow because a kept row stands at its key."""
+    _Chain(
+        [
+            _stored(TEAM, SEED, "Use the table", mined=True, removed=["e1#4:everyone"]),
+            {
+                **_stored(SHADOW, SEED, "Use the queue for my exports", label_set_id=9),
+                "user_id": "ana",
+            },
+        ],
+        [],
+    ).install(monkeypatch)
+    record = DecisionRow(memory_key=SEED, namespace=TEAM, outcome="Use the table")
+
+    async def seed_decision(org: str, namespace: str, key: str) -> DecisionRow:
+        return record
+
+    monkeypatch.setattr(chain, "seed_decision", seed_decision)
+    with request_work.collect_served() as served:
+        out = await chain.handle_memory_chain(_input())
+    (seed,) = out.nodes
+    assert sorted(r.excerpt for r in seed.rows) == ["Use the queue for my exports", "Use the table"]
+    assert out.seed_decision == record
+    assert served.label_sets == {(SHADOW, 9)}
+    assert served.removals == {"e1#4"}
+    assert served.fallback_targets == {TEAM} and served.fallback_shadows == set()
+    assert "~derived" not in out.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("title", "stamped", "falls_back"),
+    [("Use cron", True, True), ("", True, True), ("", False, False)],
+    ids=["statement and stamp served", "stamp alone served", "neither served"],
+)
 async def test_a_version_end_notes_its_decision_row_and_falls_back_for_its_statement(
-    monkeypatch: pytest.MonkeyPatch, stated: bool
+    monkeypatch: pytest.MonkeyPatch, title: str, stamped: bool, falls_back: bool
 ) -> None:
     """Fails when a version of another namespace's decision is shown without its decision
     row noted with its label columns, or when its statement or stamp, read without label
-    columns, is served with nothing noted of that namespace's shadow: a version said
-    before a declassification keeps the wider label the row no longer carries. A version
-    that serves neither falls back on nothing."""
-    stamp = VersionStamp("v1", _AT, _AT) if stated else None
+    columns from the closed record kept beside that row, is served with nothing noted of
+    the row's namespace, whose removal summary holds the record's removals. A stamp served
+    with no statement (a key `high` in any version, an anonymized version, a refused
+    statement) falls back too; a version that serves neither falls back on nothing."""
+    stamp = VersionStamp("v1", _AT, _AT) if stamped else None
     decided = DecisionChain(
-        [ChainEnd(COMPANY, SEED, "v1", 1, "why", "Use cron" if stated else "", "derived", stamp)],
+        [ChainEnd(COMPANY, SEED, "v1", 1, "why", title, "derived", stamp)],
         [ChainLink((TEAM, SEED, ""), (COMPANY, SEED, "v1"), "revises", _AT)],
         False,
     )
     _Chain(
         [
             _stored(TEAM, SEED, "Use the table", mined=True),
-            _stored(f"{COMPANY}~derived", SEED, "Use the stream", mined=True, label_set_id=7),
+            _stored(COMPANY, SEED, "Use the stream", mined=True, removed=["e2#3:everyone"]),
         ],
         [],
         decided,
@@ -302,9 +344,10 @@ async def test_a_version_end_notes_its_decision_row_and_falls_back_for_its_state
     with request_work.collect_served() as served:
         out = await chain.handle_memory_chain(_input())
     assert [(n.namespace, n.version_id) for n in out.nodes] == [("", ""), (COMPANY, "v1")]
-    assert served.label_sets == {(f"{COMPANY}~derived", 7)}
-    assert served.fallback_shadows == ({f"{COMPANY}~derived"} if stated else set())
-    assert "~derived" not in out.model_dump_json()
+    assert served.label_sets == set() and served.removals == {"e2#3"}
+    assert served.namespaces == {TEAM, COMPANY}
+    assert served.fallback_targets == ({COMPANY} if falls_back else set())
+    assert served.fallback_shadows == set()
 
 
 def _kind_head(key: str, kind: str, namespace: str, *, set_id: int = 0, removed: Any = ()) -> Any:
