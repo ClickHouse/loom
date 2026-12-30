@@ -252,6 +252,45 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_plan_and_n
     assert seen[(1, 0)] == seen[(1, 1)]
 
 
+async def test_the_plans_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The plan's read of the repository's refs covers every namespace of the org, so it
+    runs as private work: its `log_comment` holds the op alone (`ch.op_named`), the request
+    id is in neither `log_comment` nor `query_id`, its statement counts nowhere, and a
+    record it logs is held until it ends. Fails when the read carries the request id or
+    counts, or when its record is logged at once or dropped."""
+    from server.core import ch, request_work
+
+    comments: list[str] = []
+    query_ids: list[str | None] = []
+    stored = world.refs_for_repo
+
+    def logged() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.getMessage() == "refs past the cap"]
+
+    async def read(org: str, repo_id: str) -> Any:
+        comments.append(ch.query_settings()["log_comment"])
+        query_ids.append(ch.statement_settings("SELECT 1").get("query_id"))
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100, "elapsed_ns": 1})
+        logging.getLogger("server.memory.store.instructions").warning("refs past the cap")
+        assert logged() == [], "held until the read ends"
+        return await stored(org, repo_id)
+
+    monkeypatch.setattr(world, "refs_for_repo", read)
+    world.memory(1)
+    bag = request_work.begin()
+    try:
+        with ch.query_tag("memory.instructions_plan req-123"):
+            await plan()
+    finally:
+        request_work._current.set(None)
+    assert comments == ["memory.instructions_plan"]
+    assert query_ids and not any(q and "req-123" in q for q in query_ids)
+    assert bag.ch_statements == 0
+    assert logged() == ["refs past the cap"]
+
+
 async def test_new_text_none_when_unchanged(world: World) -> None:
     world.memory(1, tags=ASSISTANT)
     out = await plan({"AGENTS.md": "# App\n"}, memory_ids=[mid(1)])

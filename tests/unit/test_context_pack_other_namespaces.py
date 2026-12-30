@@ -323,13 +323,15 @@ def test_refs_of_a_namespace_the_caller_does_not_read_change_no_pack_and_no_coun
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A startup pack's first read of the repository's refs reads every namespace of the
-    org, including those the caller does not read. Its sections, the statements it counts
-    and its `Server-Timing` are the same with or without a ref in a namespace the caller
-    does not read, beside a ref in one it reads or none. The refs read counts nowhere, nor
-    would a probe of the org, and the statement noted once the hide returns counts. Fails
-    when the request counts a read of the org's refs, or none past the hide."""
+    org, including those the caller does not read. Its sections, the statements it counts,
+    its ledger columns and its `Server-Timing` are the same with or without a ref in a
+    namespace the caller does not read, beside a ref in one it reads or none. The refs read
+    counts nowhere, nor would a probe of the org, and the statement noted once the hide
+    returns counts. Fails when the request counts a read of the org's refs, or none past
+    the hide."""
     from server.core import request_work
     from server.memory.app import instruction_hide
+    from server.observability.event_args import request_work_columns
     from server.transport.http import server_timing_header
 
     stated = "a" * 64
@@ -353,7 +355,8 @@ def test_refs_of_a_namespace_the_caller_does_not_read_change_no_pack_and_no_coun
             header = server_timing_header(0, 0, narrowed=False)
         finally:
             request_work._current.set(None)
-        return out.sections, (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes), header
+        work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+        return out.sections, work, request_work_columns(bag), header
 
     seen: dict[tuple[int, int], tuple[Any, ...]] = {}
     for shown in ([], [ref_row("team", "rules/lint", sha8=stated[:8], agent="claude-code")]):

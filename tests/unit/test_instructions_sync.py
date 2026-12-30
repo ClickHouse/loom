@@ -1227,6 +1227,44 @@ async def test_refs_of_a_namespace_the_call_does_not_name_change_no_sync_count(
     assert seen[(True, False)] == seen[(True, True)]
 
 
+async def test_the_syncs_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The sync's read of the repository's refs covers every namespace of the org, so it
+    runs as private work: its `log_comment` holds the op alone (`ch.op_named`), the request
+    id is in neither `log_comment` nor `query_id`, its statement counts nowhere, and a
+    record it logs is held until it ends. Fails when the read carries the request id or
+    counts, or when its record is logged at once or dropped."""
+    import logging
+
+    from server.core import ch, request_work
+
+    comments: list[str] = []
+    query_ids: list[str | None] = []
+    stored = world.refs_for_repo
+
+    def logged() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.getMessage() == "refs past the cap"]
+
+    async def read(org: str, repo_id: str) -> dict[tuple[str, str], RefRow]:
+        comments.append(ch.query_settings()["log_comment"])
+        query_ids.append(ch.statement_settings("SELECT 1").get("query_id"))
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100, "elapsed_ns": 1})
+        logging.getLogger("server.memory.store.instructions").warning("refs past the cap")
+        assert logged() == [], "held until the read ends"
+        return await stored(org, repo_id)
+
+    monkeypatch.setattr(world, "refs_for_repo", read)
+    world.memory(1)
+    bag = RequestWork()
+    with bind(bag), ch.query_tag("memory.instructions_sync req-123"):
+        await sync(commit=C1, committed_at=T1, markers=[marker(1)])
+    assert comments == ["memory.instructions_sync"]
+    assert query_ids and not any(q and "req-123" in q for q in query_ids)
+    assert bag.ch_statements == 0
+    assert logged() == ["refs past the cap"]
+
+
 async def test_a_ref_outside_the_requests_read_scope_answers_as_no_ref(world: World) -> None:
     """A token bounded to user v reads v's rows alone: the ref of u's memory answers as no
     ref, its marker stays unmatched and a commit without it declines it counted nowhere,

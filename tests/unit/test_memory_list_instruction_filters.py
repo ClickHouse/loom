@@ -137,6 +137,30 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     return seen
 
 
+def _score_row() -> dict[str, Any]:
+    """`IN_FILE`'s row as the score statement selects it."""
+    return {
+        "memory_id": IN_FILE,
+        "memory_key": "rules/pnpm",
+        "memory_type": "semantic",
+        "created_at": datetime(2026, 9, 1),
+        # Selected by the score statement; the entry reads them for `expired`.
+        "expires_at": None,
+        "on_expire": "",
+        "tombstoned_at": None,
+        # Selected too: an entry serves a copied row's class and label, and the page notes
+        # the row by its namespace and label columns.
+        "source_class": "asserted",
+        "namespace": NS,
+        "label_set_id": 0,
+        "input_namespaces": ["source#0"],
+        "reach_removed": [],
+        "content_sha256": SHA,
+        "value": '"use pnpm"',
+        "value_truncated": 0,
+    }
+
+
 def _list(**kw: Any) -> MemoryListInput:
     return MemoryListInput(org=ORG, namespace=NS, agent="*", **kw)
 
@@ -328,15 +352,17 @@ async def test_a_list_serves_the_memories_in_a_state_while_the_cache_says_the_or
     async def never(org: str, **kw: Any) -> bool:
         return False
 
-    RecordingCH(strict=False).install(monkeypatch, "server.memory.app.query")
+    RecordingCH(strict=False).on("value_preview AS value", [_score_row()]).install(
+        monkeypatch, "server.memory.app.query"
+    )
     monkeypatch.setattr(refs_store, "org_has_refs", never)
     assert await instruction_hide.org_has_refs_cached(ORG) is False  # cached for a minute
     with _quiet():
         out = await Q._handle_memory_list(_list(instruction_state="present", sort_by=sort_by), None)
     assert reads["states"] == [("present", "kept")]
-    if sort_by == "recency":
-        assert [e.memory_key for e in out.entries] == ["rules/pnpm", "notes/plain"]
-        assert [r.state for r in out.entries[0].instruction_refs] == ["present"]
+    listed = ["rules/pnpm", "notes/plain"] if sort_by == "recency" else ["rules/pnpm"]
+    assert [e.memory_key for e in out.entries] == listed
+    assert [r.state for r in out.entries[0].instruction_refs] == ["present"]
     assert await instruction_hide.org_has_refs_cached(ORG) is True
 
 
@@ -565,27 +591,7 @@ async def test_a_ref_at_an_older_hash_is_not_current(
 async def test_score_entries_carry_their_refs(monkeypatch: pytest.MonkeyPatch) -> None:
     """The score order hashes its row as the recency order does (`selected_row_sha256`), so a
     ref at the row's hash is current and one at another hash is not."""
-    page = {
-        "memory_id": IN_FILE,
-        "memory_key": "rules/pnpm",
-        "memory_type": "semantic",
-        "created_at": datetime(2026, 9, 1),
-        # Selected by the score statement; the entry reads them for `expired`.
-        "expires_at": None,
-        "on_expire": "",
-        "tombstoned_at": None,
-        # Selected too: an entry serves a copied row's class and label, and the page notes
-        # the row by its namespace and label columns.
-        "source_class": "asserted",
-        "namespace": NS,
-        "label_set_id": 0,
-        "input_namespaces": ["source#0"],
-        "reach_removed": [],
-        "content_sha256": SHA,
-        "value": '"use pnpm"',
-        "value_truncated": 0,
-    }
-    RecordingCH(strict=False).on("value_preview AS value", [page]).install(
+    RecordingCH(strict=False).on("value_preview AS value", [_score_row()]).install(
         monkeypatch, "server.memory.app.query"
     )
 

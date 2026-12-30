@@ -3912,9 +3912,9 @@ through `guidance_heads`, which reads Postgres heads there.
   shadow's rows included. The commit applies to the row of a memory the request does not
   serve too, counted nowhere in the answer: its marker found sets it `present` at the
   marker's hash, path and clients (`kept` stays kept at its hash) when it is the one ref
-  of the call's namespaces with that id, and its marker gone declines it. The call moves the watermark past the commit, so a
-  reader's sync of it would not apply it. A shadow keeps no watermark. Declines, keeps and
-  undone declines need no commit.
+  of the call's namespaces with that id, and its marker gone declines it. The call moves
+  the watermark past the commit, so a reader's sync of it would not apply it. A shadow
+  keeps no watermark. Declines, keeps and undone declines need no commit.
 - **Resolution.** A marker, decline or keep resolves against the stored refs of every
   namespace of the repository first; only ids no ref knows are looked up in `loom.memory`:
   one statement over the namespaces the call writes, and at most one more over those it
@@ -3954,29 +3954,32 @@ through `guidance_heads`, which reads Postgres heads there.
   head read binds two identity keys per ref, a form field of them per statement (about 780
   keys of common length): a repository's 5,000 refs take about 13 statements, each a
   primary-key lookup.
-- **Reads.** The sync reads the repository's refs under `FINAL` by key prefix in
-  sort-key order, at most 5,000, so a namespace that keeps any row past the cap keeps its
+- **Reads.** The sync reads the repository's refs under `FINAL` by key prefix in sort-key
+  order, at most 5,000, so a namespace that keeps any row past the cap keeps its
   watermark. No read filters `state` under `FINAL`: ClickHouse may move that predicate to
-  `PREWHERE` and resurrect an older row; every read selects `state` and filters in
-  Python. `memory.get` reads the newest row per repository with `argMax` by the memory's
-  id under the namespace and its derived shadow, the name and the id both in the group: a
-  restored namespace keeps its memory ids, so another namespace's ref of the id is not the
+  `PREWHERE` and resurrect an older row; every read selects `state` and filters in Python.
+  `memory.get` reads the newest row per repository with `argMax` by the memory's id under
+  the namespace and its derived shadow, the name and the id both in the group: a restored
+  namespace keeps its memory ids, so another namespace's ref of the id is not the
   memory's. A ref is shown on the row under its own name, or on the row under the other
   name when the version under its own name, read under `FINAL` by the ref's identity in a
   subquery of the same statement, is a deleted row with the `superseded:label` trace,
-  whose memory lives on there. So the version a move left carries none, and the shared
-  row beside a person's kept version carries none of the kept version's refs. Those heads
-  are ClickHouse's: under the Postgres authority, a move the projection has not taken yet
+  whose memory lives on there. So the version a move left carries none, and the shared row
+  beside a person's kept version carries none of the kept version's refs. Those heads are
+  ClickHouse's: under the Postgres authority, a move the projection has not taken yet
   shows its refs beside the version it left until it does. An org that holds no ref pays
-  no read, from a per-process cache of whether the org has any. Both reads run as
-  private work: the request counts neither in its statements or `Server-Timing`, their
-  `log_comment` names the op alone, and what they log is logged once they end. Whether
-  the org holds a ref is read over every namespace of the org, and the refs of the id
-  under both names, including those of a person's kept version the caller is not served,
-  so counted they would tell such a ref. A failed read serves the memory without refs
-  and notes a partial answer. `memory.list` reads the refs of a page's entries in one
-  statement the same way. Every entry carries them (`LIST_ENTRY_ALWAYS`), so the
-  dashboard gets them without naming the field.
+  no read, from a per-process cache of whether the org has any. Both reads run as private
+  work: the request counts them in neither its statements nor its `Server-Timing`, their
+  `log_comment` names the op alone, and what they log is logged once they end. Whether the
+  org holds a ref is read over every namespace of the org, and the refs of the id under
+  both names, including those of a person's kept version the caller is not served, so
+  counted they would tell such a ref. A failed read serves the memory without refs and
+  notes a partial answer. The cached answer decides whether the refs read runs, so that
+  note, which shows only when the read fails, can tell the caller that the org holds refs
+  in a namespace it does not read; a probe on each read would cost a point read per get or
+  list page in every org that never synced. `memory.list` reads the refs of a page's
+  entries in one statement the same way. Every entry carries them (`LIST_ENTRY_ALWAYS`),
+  so the dashboard gets them without naming the field.
 - **List filters.** `memory.list` `instruction_state` lists the memories whose newest ref
   is `present` or `kept` (`present`) or `declined` (`declined`, an undone decline left
   out). The list, its counts and the score path filter on `(namespace, memory_id) IN` an

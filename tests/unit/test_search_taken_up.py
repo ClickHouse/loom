@@ -1608,13 +1608,14 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_answer_and
 ) -> None:
     """The hide's first read of a repository's refs (`instruction_hide.present_refs`) reads
     every namespace of the org, including those the caller does not read. The answer, the
-    statements the request counts and its `Server-Timing` are the same with or without a
-    ref in a namespace the caller does not read, beside a ref in one it reads or none. The
-    refs read counts nowhere, nor would a probe of the org, and the statement noted once
-    the hide returns counts. Fails when the request counts a read of the org's refs, or
-    none past the hide."""
+    statements the request counts, its ledger columns and its `Server-Timing` are the same
+    with or without a ref in a namespace the caller does not read, beside a ref in one it
+    reads or none. The refs read counts nowhere, nor would a probe of the org, and the
+    statement noted once the hide returns counts. Fails when the request counts a read of
+    the org's refs, or none past the hide."""
     from server.core import request_work
     from server.memory.domain.request_repo import set_request_client, set_request_repo
+    from server.observability.event_args import request_work_columns
     from server.transport.http import server_timing_header
 
     world.namespace("t1", ("stated", 0.9), ("b", 0.8))
@@ -1640,7 +1641,8 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_answer_and
             # One statement for each return from the hide (the search's pool and its
             # taken-up hits each ask it), none for its reads.
             assert refs.served and work == (refs.served, 0, 0), (op, shown, hidden)
-            seen[(len(shown), len(hidden))] = (answer, work, header)
+            columns = request_work_columns(bag)
+            seen[(len(shown), len(hidden))] = (answer, work, columns, header)
     assert seen[(0, 0)] == seen[(0, 1)]
     assert seen[(1, 0)] == seen[(1, 1)]
     assert seen[(0, 0)][0] != seen[(1, 0)][0]  # the ref the caller reads hides its memory

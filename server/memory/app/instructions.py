@@ -628,14 +628,15 @@ def _apply_unread(
     count it nowhere: the call moves the namespace's watermark past the commit, so a
     reader's sync of it would not apply it. A ref whose marker the commit holds is found
     (`_found`) when it is the one ref of the namespaces of this call with the marker's id
-    (`_Refs.of_call`), as a served one resolves only then; a present or kept ref whose
-    marker the commit no longer holds is declined, or it would keep the memory out of
-    every session after its line is gone. The answer counts none of it: the ref's marker
-    is unmatched and not located, as one whose refs sit in another namespace is
-    (`_resolve`). The statements depend on the ref (its identity keys join the head read,
-    the label scope is loaded to judge it, its marker is not located, and a write to it
-    runs the insert and its erasure check, `store.insert_refs`), so the call withholds
-    its store parts (`request_work.withhold_store_parts`)."""
+    (`_Refs.of_call`), served or not, while a served ref resolves when it is the only
+    served ref of the id (`_Refs.one_mine`); a present or kept ref whose marker the commit
+    no longer holds is declined, or it would keep the memory out of every session after
+    its line is gone. The answer counts none of it: the ref's marker is unmatched and not
+    located, as one whose refs sit in another namespace is (`_resolve`). The statements
+    depend on the ref (its identity keys join the head read, the label scope is loaded to
+    judge it, its marker is not located, and a write to it runs the insert and its erasure
+    check, `store.insert_refs`), so the call withholds its store parts
+    (`request_work.withhold_store_parts`)."""
     in_commit = {m.id12 for m in markers}
     first: dict[str, InstructionMarker] = {}
     for m in sorted(markers, key=lambda m: m.path):  # the first path wins
