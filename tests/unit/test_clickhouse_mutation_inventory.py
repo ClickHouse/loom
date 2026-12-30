@@ -1178,6 +1178,10 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # caller passes (`delete_sql`): tables of the shard's database, none of which
         # carries a projection.
         ("server/knowledge/store/content_restores.py", "delete_sql"): 1,
+        # The finished waits the compaction pass deletes past the cell's window, a module
+        # constant `forget_done` sends, on `hold_waits`, a table of the shard's database,
+        # which carries no projection.
+        ("server/knowledge/store/shard_holds.py", ""): 1,
         # A deleted access group's rows and members, on `access_groups` and
         # `access_members`, tables of the shard's database, neither of which carries a
         # projection.

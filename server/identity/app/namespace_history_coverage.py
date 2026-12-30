@@ -10,9 +10,10 @@ A period answers the block of each end and the counts `memory.changes` gives for
 The op writes nothing: no receipt, no exposure-ledger row (it names no key) and no
 usage event. A kind that becomes reconstructible changes its `KIND_LEVELS` entry, and
 where its history starts is read here: a skill's and a guide's, from the namespace's
-oldest stored act and oldest stored revision, and a document's, from the namespace's
-oldest stored ingestion (`_history_starts`); the shared copies', with their gaps at the
-instant asked, from the history of shared copies (`_shared`).
+oldest stored act and oldest stored revision, and a document's, from the oldest stored
+ingestion the caller may read in the namespace or its derived shadow
+(`_history_starts`); the shared copies', with their gaps at the instant asked, from the
+history of shared copies (`_shared`).
 """
 
 from __future__ import annotations

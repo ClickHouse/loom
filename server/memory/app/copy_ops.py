@@ -692,8 +692,8 @@ async def _refuse_held(
     PINNED_CONFLICT, with the request that puts the change in front of a person), naming
     nothing of one the caller is not served, while a version it leaves as it was (a kept
     one beside it) refuses nothing; and a pinned row of another identity in the target
-    refuses a new text beside it (`pin_guard.refuse_beside_pin`, over the target as
-    memory.set reads it, whichever name the copy is stored under)."""
+    refuses a new text beside it (`pin_guard.refuse_beside_pin`, which reads the target
+    as memory.set reads it, whichever name the copy is stored under)."""
     key = str(row["memory_key"])
     for held in touched:
         hidden = any(held is h for h in pair.hidden)
@@ -705,8 +705,7 @@ async def _refuse_held(
                 blocker = str(held.memory_id)
                 change = protection.change_of(held, "text", value, written=row)
             raise await pin_guard.offered_refusal(key, blocker, change)
-    target = naming.target_of(str(row["namespace"]))
-    await pin_guard.refuse_beside_pin({**row, "namespace": target}, ch=ch)
+    await pin_guard.refuse_beside_pin(row, ch=ch)
 
 
 def _resolve_subject_local(org: str) -> str:

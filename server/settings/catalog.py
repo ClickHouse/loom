@@ -4074,6 +4074,12 @@ class KnowledgeSettings(BaseModel):
     # to its writers as one batch per writer bucket, with a head row per version. Read at
     # each page; the default is an estimate.
     content_erasure_page_versions: Annotated[int, LIVE] = Field(default=1000, ge=1, le=100_000)
+    # Released legal holds a release pass takes, the rest waiting for the next pass, and
+    # the waiting documents of a content namespace, or the finished waits of a shard the
+    # compaction pass deletes, read at a time
+    # (docs/architecture/legal-holds.md#holds-on-content-shards). Read at each page; the
+    # default is an estimate.
+    content_hold_release_page: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
     # Seconds between masking passes, each of which deletes from every content shard the
     # rows of the versions whose heads ended them since its last run and every row of a
     # dropped namespace (docs/architecture/content-shards.md#the-masking-pass).

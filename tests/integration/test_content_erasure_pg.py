@@ -9,8 +9,8 @@ key, group or person, scrubs the user's name, under any principal kind and case,
 writers' versions, a withdrawn one included, and a second run finds nothing; the user's own
 withdrawn version stays withdrawn under another writer's head, which reads still serve; a
 write of an erased revision is refused, a new one that read no head lands; an active hold
-leaves the namespace and its documents as they were, its key step cleared; and so does a
-step that fails after its key step."""
+keeps the namespace's id, deletes its permission feed rows and ends what it does not name,
+its key step cleared; and a step that fails after its key step clears it."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ import pytest
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import content_directory, content_placement, leases, pg
 from server.core.content_directory import ShardRefused
-from server.core.errors import BackendUnavailableError, ErasureRunningError, HoldsUnreadableError
+from server.core.errors import BackendUnavailableError, ErasureRunningError
 from server.core.naming import new_mirror_name, shadow_of
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import content_erasure, legal_holds, shard_reads, writer_client
@@ -121,10 +121,12 @@ async def _row(org: str) -> Any:
 
 
 async def _hold(org: str) -> None:
+    """An active hold of `docs` on a source none of its documents came from."""
     await pg.execute(
         "INSERT INTO loom.legal_holds (org, namespace, hold_no, state, placed_at, updated_at, "
-        "version) VALUES ($1, 'docs', 1, 'active', now(), now(), 1)",
+        "version, targets) VALUES ($1, 'docs', 1, 'active', now(), now(), 1, $2)",
         org,
+        '[["source", "crm", ""]]',
     )
 
 
@@ -313,30 +315,34 @@ async def test_a_user_step_finds_the_name_under_any_principal_kind_and_case(
     assert await content_erasure.erase_user(org, "e-1", ["émile"]) == 0
 
 
-async def test_an_active_hold_leaves_the_namespace_and_its_documents_as_they_were(
+async def test_an_active_hold_keeps_the_namespaces_id_and_ends_what_it_does_not_name(
     shards: Shards,
 ) -> None:
     entry = await _namespace("ce-held")
     org = entry.org
-    assert await cw.submit(entry, [_write(entry, MINE, "held", user_id="ann")]) == [None]
+    assert await cw.submit(entry, [_write(entry, MINE, "not named", user_id="ann")]) == [None]
     await _hold(org)
+    feed = FeedKey(org, "docs", "s1")
+    await permission_feeds.listed(feed, started_at=datetime.now(UTC), cursor="c")
+    marks: list[Any] = []
 
     async def mark(conn: Any) -> None:
-        raise AssertionError("a held namespace's step records nothing")
+        marks.append(conn)
 
-    # A key step an earlier attempt left is cleared by the read that refuses.
+    # A key step an earlier attempt left is marked again and cleared by the key transaction.
     async with content_directory.writing() as w:
         await content_directory.begin_key_step(w, entry)
-    with pytest.raises(HoldsUnreadableError):
-        await content_erasure.drop_namespaces(org, ["docs"], mark=mark)
+    assert await content_erasure.drop_namespaces(org, ["docs"], mark=mark) == 1
     row = await _row(org)
     assert (row["ns_id"], row["state"], row["key_step"]) == (entry.ns_id, "active", False)
     assert await _placement(entry) == ("active", entry.generation)
-    assert await _keys(org) == 1 and cw._writers.operations == {}
-    with pytest.raises(HoldsUnreadableError):
-        await content_erasure.erase_user(org, "ann", ["ann"])
-    [head] = await _heads(entry, MINE)
-    assert head.state == "live"
+    assert len(marks) == 1 and await _keys(org) == 0 and cw._writers.operations == {}
+    # Deleted as by the unheld step: the saga retires the sources before it, so nothing
+    # reads the feed again.
+    assert await permission_feeds.read(feed) is None
+    # The hold names no document: the version is erased under its old id
+    # (test_content_holds_pg.py runs what a hold keeps).
+    assert [h.state for h in await _heads(entry, MINE)] == ["erased"]
 
 
 async def test_a_namespace_step_that_fails_after_its_key_step_clears_it(

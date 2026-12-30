@@ -492,21 +492,23 @@ sort key. Every reader of `loom.chunks` takes the test from
   the statement's own `WHERE` and the subquery's hold to the same bound value is equal
   on both sides, so it is left out:
 
-  | Scope of the statement          | Tuple                                                   | Readers                                                                   |
-  | ------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------- |
-  | One namespace, one model        | `(source_uri, doc_version)`                             | A search at a past time, the vector index build, a document's chunks      |
-  | Several namespaces, one model   | `(namespace, source_uri, doc_version)`                  | The search legs, the lexical statistics, the postings report              |
-  | One namespace, every model      | `(embedding_model, source_uri, doc_version)`            | `knowledge.inspect`, `knowledge.restore`, the counts, the retiring writes |
-  | Several namespaces, every model | `(namespace, embedding_model, source_uri, doc_version)` | `knowledge.list`, the integrity census                                    |
+  | Scope of the statement          | Tuple                                                   | Readers                                                                             |
+  | ------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+  | One namespace, one model        | `(source_uri, doc_version)`                             | The vector index build, a document's chunks                                         |
+  | Several namespaces, one model   | `(namespace, source_uri, doc_version)`                  | The search legs now and at a past time, the lexical statistics, the postings report |
+  | One namespace, every model      | `(embedding_model, source_uri, doc_version)`            | `knowledge.inspect`, `knowledge.restore`, the counts, the retiring writes           |
+  | Several namespaces, every model | `(namespace, embedding_model, source_uri, doc_version)` | `knowledge.list`, a document read at a past time, the integrity census              |
 
   A statement names several namespaces when it binds them as a list or computes them,
-  whatever the list holds. A read at a past time (`live_chunk_at_sql`) follows the same
-  rule; one that names its documents narrows the subquery by address and still compares
-  the address. `tests/unit/test_live_chunk_scope.py` examines the statements of the
-  request paths it drives and those of the index build, the postings report and the
-  integrity census, and fails when one of them leaves out a column that its chunk read
-  and its subquery do not hold to one value. It examines no other statement: a new
-  reader of live chunks is added to it.
+  whatever the list holds. A read at a past time (`live_chunk_at_sql`) binds as a list
+  the names its chunk read covers, the namespace and each derived shadow its reader may
+  read (`label_scope.read_names`), since an ingestion's retirement is filed under the
+  name it is stored under; one that names its documents narrows the subquery by address
+  and still compares the address. `tests/unit/test_live_chunk_scope.py` examines the
+  statements of the request paths it drives and those of the index build, the postings
+  report and the integrity census, and fails when one of them leaves out a column that
+  its chunk read and its subquery do not hold to one value. It examines no other
+  statement: a new reader of live chunks is added to it.
 
 - **Unscoped**, `LIVE_CHUNK_SQL_ALL`: the tuple is the whole key and the subquery reads
   every retired ingestion. One statement uses it, which reads every namespace at once:
