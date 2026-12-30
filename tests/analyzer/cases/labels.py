@@ -322,10 +322,6 @@ _REQUEST_ROWS = rows_by_substring(
     {
         # The org's open requests by holder, so the holder's count is above 0.
         "ARRAY JOIN holders": [{"holder": "h@acme.example", "ids": ["r1"]}],
-        # A read by id's first phase: the row's key, which the second reads under FINAL.
-        "SELECT created_at, memory_key": [
-            {"created_at": datetime(2026, 1, 1, tzinfo=UTC), "memory_key": "k1"}
-        ],
     }
 )
 

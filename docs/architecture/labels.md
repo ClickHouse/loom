@@ -2527,11 +2527,12 @@ document's redraft command names the target, in every reader's notes
 (`text_owner.text_owner`). The open marks and live edges under the stored name are those
 every reader of the document's marks and links reads (`knowledge.get` among them),
 including what the write path leaves there: a write over a document its writer is not
-served decides and stores its own as over none, so the `derived_from` edges that document
-left stay live unless the write sends its own, and a removal refused for a legal hold, for
-holds that cannot be read, or for a head moved or not yet published
-(`writes._head_after_removing_unserved`) leaves that document's open marks and edges at
-the address.
+served decides and stores its own as over none, and ends what that document left at the
+address before it stores (`document_effects.end_left_behind`), so the new document holds
+none of its marks or edges; a removal that cannot finish, for a legal hold, for holds
+that cannot be read, or for a head moved or not yet published
+(`writes._head_after_removing_unserved`), refuses the write, which stores nothing above
+that document.
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and
@@ -4305,6 +4306,21 @@ tombstoned one included.
   is served a newer version under the other name. A write of the text the head holds,
   which applies its links to that head, judges it so too. The write is refused 409, and
   its retry's read of the address refuses it (422 `row_key_held` or `kept_beside_shared`).
+  Once the write is decided, just before the store, what the deleted document then at the
+  address left there, the removed head or one deleted before, ends, so the row takes none
+  of its edges or marks (`document_effects.end_left_behind`): its `derived_from` edges,
+  which a delete leaves live for a restore, and what a delete whose effects did not land
+  or are still to publish leaves (anchors, parse record, open marks, `replaces` and
+  `rests_on` edges). The end's own statements run as private work, so the request's
+  counted work, spans and metrics leave them out, and a failure of the end refuses the
+  write. A write that then stores nothing, its end failed or its store known not to have
+  landed with its head unmoved, writes those `derived_from` edges back live, as private
+  work too and under the claim to its end (`EndedLineage.take_back`), so a restore of that
+  document observes them again. A store that may have landed leaves them ended: under the
+  ClickHouse authority a document insert that was sent and answered by a failure, under
+  the Postgres authority a commit whose answer was lost, and a row in that is still to
+  publish or whose older chunks were not retired. So does a store a moved head refused,
+  since another version then holds the address.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any

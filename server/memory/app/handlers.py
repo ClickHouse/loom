@@ -1411,13 +1411,14 @@ async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
         head = await memory_repo.get_by_id(
             str(existing.memory_id),
             org=input.org,
-            namespace=naming.target_of(existing.namespace),
-            scope=WHOLE_NAMESPACE,
+            namespace=existing.namespace,
+            at_key=key_in_namespace(existing),
+            scope=scope,
             fresh=True,
             strong=True,
             own_actor=own,
         )
-        if head is None:
+        if head is None or head.namespace != existing.namespace:
             return MemoryUnpinOutput(unpinned=False, reason="not_found")
         if not bool(getattr(head, "pinned", False)):
             return MemoryUnpinOutput(
