@@ -192,6 +192,32 @@ def test_a_rewrite_after_a_tombstone_takes_the_heads_records_back() -> None:
     assert records_of_versions(history, [10], records, live=50, apart={40, 51}) == ["r11"]
 
 
+def test_a_restatement_after_a_write_under_the_other_name_takes_the_heads_records_back() -> None:
+    """The rewrite case above with no tombstone under the target: a labelled L at 40 left
+    the target live (its supersede failed, or the labelled version is kept), and a plain
+    writer restated X at 50, a copy by its hash, whose record op stamped a new record at
+    52. Every live version under the head's name may stamp one, so 52 is the head's and
+    a redaction of version 10 takes its record alone. Fails when a restatement under the
+    head's name counts as no write: 52 goes to the labelled write and, stating the
+    redacted text, is taken too."""
+    history = [
+        Version(10, _sha("x")),
+        Version(20, _sha("y")),
+        Version(30, _sha("x")),
+        Version(40, _sha("l")),
+        Version(50, _sha("x")),
+        Version(51, _sha("l"), tombstoned=True),
+    ]
+    records = [
+        _record("r11", 11, "x"),
+        _record("r21", 21, "y"),
+        _record("r31", 31, "x"),
+        _record("r42", 42, "l"),
+        _record("r52", 52, "x"),
+    ]
+    assert records_of_versions(history, [10], records, live=50, apart={40, 51}) == ["r11"]
+
+
 def test_a_record_that_is_not_an_object_is_matched_by_its_stamp_alone() -> None:
     history = [Version(10, _sha("a")), Version(20, _sha("b"))]
     records = [

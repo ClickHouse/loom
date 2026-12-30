@@ -3771,19 +3771,19 @@ tombstoned one included.
   count are those of a key with no such head when the caller is not served it. A head's
   records are judged by the versions under its own name: one under the other name with the
   same text is never taken for a copy of the head. A record is the head's when the newest
-  write of the key at or before its stamp is one of the head's run: a write under the
-  other name stamps its own record, and a live version of the head's text after a
-  tombstone under the head's name, a rewrite or a restore, takes the head's records back.
-  A request to change the memory is filed under the name of the head it was refused on or
-  under the target a caller names, so the key's requests are purged under both names. A
-  definition's drafts and plans are filed under the target and scrubbed there, unless the
-  key's live head stored under the target still serves the text. A head in the shadow
-  spares none, since drafts kept for it would tell a caller it does not serve that a live
-  version still holds the text; a reader of the label who redacts an older copy of the
-  shadow head's text therefore loses that text's drafts and plan item, where a key with no
-  shadow keeps them. A head stored under the target spares them even when a removal the
-  caller lacks hides it, as for a key with no shadow, so the drafts kept then show that a
-  version the caller is not served holds the text.
+  version at or before its stamp that may stamp one is of the head's run: under the head's
+  name any live version (a write, a restatement of its text, a rewrite or a restore after
+  a tombstone), under the other name a write, which stamps its own record. A request to
+  change the memory is filed under the name of the head it was refused on or under the
+  target a caller names, so the key's requests are purged under both names. A definition's
+  drafts and plans are filed under the target and scrubbed there, unless the key's live
+  head stored under the target still serves the text. A head in the shadow spares none,
+  since drafts kept for it would tell a caller it does not serve that a live version still
+  holds the text; a reader of the label who redacts an older copy of the shadow head's
+  text therefore loses that text's drafts and plan item, where a key with no shadow keeps
+  them. A head stored under the target spares them even when a removal the caller lacks
+  hides it, as for a key with no shadow, so the drafts kept then show that a version the
+  caller is not served holds the text.
 - **Names.** The key lock, the record lock and the document source claim hash the
   target's name, so a write to a target and one to its shadow serialize on one name, and
   a build that never writes a shadow takes the same name. A build that stores labelled

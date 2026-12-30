@@ -114,22 +114,23 @@ def records_of_versions(
       same fields, has the version's content hash. Two overlapping writes of one key
       can land a record after the other call's row; its text still names its version.
 
-    The live head (`live`, its version, None for none) is not redacted, and neither is
-    its record. A pin, a touch or an entity pass copies the head without a new record,
-    so the head's record is one first written at or after the first version of the
-    head's unbroken run of copies. A copy is stored under the head's own name, so the
-    versions of `history` under the key's other name (`apart`) neither extend nor break
-    that run, whatever their text. A record is the head's by its stamp only when the
-    newest write of the key at or before it (`_writes`, under either name) is one of that
-    run: a write under the other name stamps its own record, and a rewrite of the head's
-    text under the head's name after it stamps the head's again. The head's record
-    stays, unless it states a redacted version's text and not the head's: that one is an
-    overlapping write's late record or a copy a racing write left, never the head's own.
-    With `stated_only` the second rule alone counts: a person erasure judged each record
-    by its own texts and keeps one that states no redacted text, though stamped in a
-    redacted version's span (the other of two overlapping writes, or a record it emptied,
-    whose rewrite stamps it again). The ids come back in the order of `records`, each
-    once."""
+    The live head (`live`, its version, None for none) is not redacted, and neither is its
+    record. A pin, a touch or an entity pass copies the head without a new record, so the
+    head's record is one first written at or after the first version of the head's unbroken
+    run of copies. A copy is stored under the head's own name, so the versions of `history`
+    under the key's other name (`apart`) neither extend nor break that run, whatever their
+    text. A record is the head's by its stamp only when the newest version at or before it
+    that may stamp one is of that run: under the head's name any live version (a write, a
+    restatement of its text, a rewrite or a restore after a tombstone), under the other name
+    a write (`_writes`), which stamps its own record. A pin or a touch under the head's name
+    stamps none, and a late record of the other name's write stamped after it states that
+    write's text, so the head keeps it only while it states no redacted text. The head's
+    record stays, unless it states a redacted version's text and not the head's: that one is
+    an overlapping write's late record or a copy a racing write left, never the head's own.
+    With `stated_only` the second rule alone counts: a person erasure judged each record by
+    its own texts and keeps one that states no redacted text, though stamped in a redacted
+    version's span (the other of two overlapping writes, or a record it emptied, whose
+    rewrite stamps it again). The ids come back in the order of `records`, each once."""
     seen: dict[int, str] = {}
     gone: dict[int, bool] = {}
     for v in history:
@@ -143,9 +144,12 @@ def records_of_versions(
     live_hash = seen.get(live, "") if live is not None else ""
     own = [v for v in ordered if v not in apart]
     head_from = _run_start(own, seen, live)
-    writes = sorted(
-        {*_writes(own, seen, gone), *_writes([v for v in ordered if v in apart], seen, gone)}
+    marks = {v for v in own if not gone[v]} | set(
+        _writes([v for v in ordered if v in apart], seen, gone)
     )
+    if head_from is not None:
+        marks.add(head_from)
+    stamps = sorted(marks)
     out: list[str] = []
     for r in records:
         stated = statement_hashes(r.record_json, r.schema)
@@ -153,7 +157,8 @@ def records_of_versions(
         if (
             head_from is not None
             and head_from <= r.first_version
-            and writes[bisect_right(writes, r.first_version) - 1] not in apart
+            # head_from is in `stamps`, so the newest mark at or before the record is found.
+            and stamps[bisect_right(stamps, r.first_version) - 1] not in apart
             and not (states_redacted and is_content_hash(live_hash) and live_hash not in stated)
         ):
             continue  # the live head's record
@@ -226,12 +231,14 @@ def _run_start(ordered: Sequence[int], hashes: dict[int, str], live: int | None)
 
 
 def _writes(versions: Sequence[int], hashes: dict[int, str], gone: dict[int, bool]) -> list[int]:
-    """Of `versions`, one name's in ascending order, the writes, each of which stamps its
-    record after its row: the first, one whose text is not that of the version before it,
-    one with no content hash, and a live one after a tombstone. A copy (a tombstone, a
-    pin, a touch) holds the text of the version before it and writes no record, so it
-    ends nothing. A live version after a tombstone is a rewrite of the same text or a
-    restore, which the hash cannot tell apart: both are taken for writes."""
+    """Of `versions`, one name's in ascending order, those taken for writes, each of which
+    stamps its record after its row: the first, one whose text is not that of the version
+    before it, one with no content hash, and a live one after a tombstone (a rewrite of
+    the same text or a restore, which the hash cannot tell apart). A tombstone holds the
+    text of the version before it and stamps no record. A live version with the text of a
+    live one before it is a pin, a touch or a restatement, which the hash cannot tell
+    apart either; it is taken for none, so a restatement's record goes to the write before
+    it. `records_of_versions` reads the name other than the head's this way."""
     out: list[int] = []
     before: int | None = None
     for v in versions:

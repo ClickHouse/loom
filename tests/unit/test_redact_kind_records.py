@@ -495,6 +495,35 @@ async def test_a_rewrite_of_the_heads_text_keeps_its_record_after_a_labelled_wri
     assert await _count_purged(monkeypatch, versions, records, _live(50)) == (1, [_OLD])
 
 
+@pytest.mark.parametrize("labelled", ["none", "live", "restored"])
+async def test_a_restatement_of_the_heads_text_keeps_its_record_beside_a_labelled_version(
+    monkeypatch: pytest.MonkeyPatch, labelled: str
+) -> None:
+    """Plain writes put X at the target's version 10, Y at 20 and X at 30, and a plain
+    writer restates X at 50, the key's live head, whose record op stamps a new record at
+    52; an admin redacts version 10. With `live`, a labelled L at 40 that the restatement
+    did not supersede (a kept version, or a supersede that failed) is the shadow's live
+    head; with `restored`, a kept L at 5 was deleted at 45 and restored at 47 between the
+    two target writes of X. The count and the ids purged are those of the plain writes
+    alone: version 10's record. Fails when a restatement under the head's name, a copy by
+    its hash, does not take the head's records back from the labelled version: the
+    head's record at 52, which states the redacted text, is purged too (2)."""
+    team = [(10, "x", False), (20, "y", False), (30, "x", False), (50, "x", False)]
+    records = [(_OLD, 11, "x"), (_R21, 21, "y"), (_R31, 31, "x"), (_NEW, 52, "x")]
+    heads = _live(50)
+    shadow: list[tuple[int, str, bool]] = []
+    if labelled == "live":
+        shadow = [(40, "l", False)]
+        records.append((_MID, 42, "l"))
+        heads.update(_live(40, "team~derived"))
+    elif labelled == "restored":
+        shadow = [(5, "l", False), (45, "l", True), (47, "l", False)]
+        records.append((_MID, 6, "l"))
+        heads.update(_live(47, "team~derived"))
+    versions = {"team": team, "team~derived": shadow}
+    assert await _count_purged(monkeypatch, versions, records, heads) == (1, [_OLD])
+
+
 async def test_under_postgres_a_tombstone_only_the_journal_holds_marks_the_rewrite(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
