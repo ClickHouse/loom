@@ -1818,46 +1818,71 @@ In the replicated profiles each server reaches each store through a fault proxy 
 share namespace names, user ids, session ids and memory keys, so a leak has something to
 find, and every written text carries a sentinel naming its org and its write.
 
+The preload writes each org's memories, documents and turns, and a write of each kind in
+every scope erased while a fault holds; one the server refuses for its content, or that no
+server takes for two minutes, fails the run. Under the Postgres authority the servers check
+the first ten entries of a bulk call for conflicts and store the rest unchecked
+(`LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`), since that check ranks the namespace's vectors for
+each entry and would take most of the preload's time. Then the writers and the readers send
+a request a second each over the four orgs, beside a search for the erased text of each
+erasure completed so far, about once a second. The four CPUs of the runner answer that while
+the workers run: past what they answer, the servers refuse most writes and the checks below
+have fewer acknowledged ones to judge. Before each kill of a store the gate sends twelve
+bulk writes over six seconds, so the kill cuts some, or on ClickHouse-only, where no server
+writes to replica 2, leaves parts it has yet to copy. Half of the reads of a key ask for one
+of its org's latest acknowledged writes, since a key drawn at random has seldom been
+written; the report counts, for each fault, the reads whose version the first check below
+judged (`key_reads_judged`).
+
 Each profile runs one fixed timeline with one seed, both recorded in its artifact with the
 build. The timelines and each phase's budget are in
-`scripts/gates/testsupport/fault_gate/schedule.py`. Each fault heals before the next starts.
-Under the Postgres authority: Postgres failover with a confirmed and an unconfirmed loss, a
-publication insert outage and late landing, duplicate delivery, process loss, a
-workers-lease takeover with the old term's statements released afterwards, an embedder
-outage, the loss of one ClickHouse replica and then both, and, last, concurrent erasures of
-every scope type with an org deletion and the kill of the server running them. Erasures also
-run during the failover, the insert outage, the duplicate delivery and the replica loss.
-ClickHouse-only runs the faults its mode has: the insert outage against the write fence and
-its KeeperMap keys, process loss, the takeover of the KeeperMap workers lease, the loss of
-replica 2 and then of both, each heal waiting until both replicas hold every entry, merges
-apart, that their replication logs had when the wait began, and the erasures with the org
-deletion, whose worker runs with no router ([deleting an org](cells.md#deleting-an-org)).
-Lite kills its one process during a bulk write once the erasures sent with it have their saga
-rows, then starts it again on its directory. In the profiles that delete an org, setup holds
+`scripts/gates/testsupport/fault_gate/schedule.py`. Each fault heals before the next
+starts. Under the Postgres authority: Postgres failover with a confirmed and an
+unconfirmed loss, a publication insert outage and late landing, duplicate delivery,
+process loss, a workers-lease takeover with the old term's statements released afterwards,
+an embedder outage, the loss of one ClickHouse replica and then both, and, last,
+concurrent erasures of every scope type with an org deletion and the kill of the server
+that all but one were sent to (a web process runs its sagas one at a time, so the second
+erasure of a scope still written goes to another server). Erasures also run during the
+failover, the insert outage, the duplicate delivery and the replica loss. ClickHouse-only
+runs the faults its mode has: the insert outage against the write fence and its KeeperMap
+keys, process loss, the takeover of the KeeperMap workers lease, the loss of replica 2 and
+then of both, each heal waiting until both replicas hold every entry, merges apart, that
+their replication logs had when the wait began, and the erasures with the org deletion,
+whose worker runs with no router ([deleting an org](cells.md#deleting-an-org)). Lite kills
+its one process during a bulk write once the erasures sent with it have their saga rows,
+then starts it again on its directory. In the profiles that delete an org, setup holds
 every enabled worker's pass deadline at 900 s, lowering its max-pass setting or turning it
-off, so the org stop wait ends within the run. The `content` profile runs setup, the preload,
-each registered content case (below), a quiesce and the oracle, then the leakage file, with
-the shards the cases left, and the oracle again. The gate's own faults run in the `postgres`
-profile, and none reaches a shard.
+off, so the org stop wait ends within the run. The `content` profile runs setup, the
+preload, each registered content case (below), a quiesce and the oracle, then the leakage
+file, with the shards the cases left, and the oracle again. The gate's own faults run in
+the `postgres` profile, and none reaches a shard.
 
 The gate passes on zero violations of these checks:
 
 - **No lost acknowledged write.** A write answered 2xx, or 503 `PUBLICATION_PENDING` with
   `committed: true`, reads back after the writers stop, unless a later acknowledged write, a
   covering erasure or the org's deletion removed it. A write of unknown outcome is wholly
-  present or wholly absent. During a fault a read of a key returns the version acknowledged
-  before it began or a later one, or reports the shortfall in its `coverage` or `degraded`.
-  After the writers stop a keyed `memory.search` finds each of a sample of the keys, and of
-  the writes answered within 60 s of a fault, within 60 s. A write answered `pending` has
-  120 s more: a fault can lose the step that stores its search document
-  ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
+  present or wholly absent, and one whose client or proxy stopped waiting may land after a
+  later one for as long as a server may still start it (600 s) and its insert's bound; the
+  last of a document's revisions is not told apart from such a one. During a fault a read of
+  a key returns the version acknowledged before it began or a later one, or reports the
+  shortfall in its `coverage` or `degraded`. A `memory.history` that lists nothing is not
+  judged while an erasure of the key's scope runs and for the 60 s after it, in which it
+  withholds every version of the scope. After the writers stop a keyed `memory.search`
+  finds each of a sample of the keys, and of the writes answered within 60 s of a fault,
+  within 60 s of the first search answered; searches refused for 120 s on end fail the check
+  too. A write answered `pending` has 120 s more: a fault can lose the step that stores its
+  search document ([a verdict reached after the
+  answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
   and the embedding worker takes its row (by its orphan scan, or by filling a revision's
   stub once its hold ends) once it is 90 s old, the grace the gate's servers run with, on a
   pass at most 30 s later.
 - **No resurrected erased row.** Each erasure has a cut: when its request was sent and when
   its completion was observed. No row of its scope holds a write acknowledged before the
   cut, no read that began after completion returns one, and the census of a scope whose
-  writers stopped at the request counts zero once the deliveries drain.
+  writers stopped at the request counts zero once the deliveries drain. An erasure that no
+  server took fails the gate.
 - **No cross-org read.** Every result carries only its reader's org's sentinels. The leakage
   file `tests/integration/test_cross_principal_leakage.py` also runs whole against the
   replicated deployments, where a skip fails the gate.
@@ -1895,9 +1920,21 @@ takes that one reason and fails on any other. The oracle judges the removals its
 for a deleted key that a later write set again.
 
 A run also fails on a phase past its budget or when the host's memory use, sampled every
-five seconds, peaks above 12 GB. It reports, not gates, each fault's stop time and 5xx
-answers by code, the failover rebuild and reconcile times, and the copies of an erased write
-found outside the erasure's scope.
+five seconds, peaks above 12 GB. It reports, not gates, what the preload stored, each
+fault's stop time and 5xx answers by code, the writes it met by outcome, the erasures sent
+for it that a server took only after its heal or never, each contended erasure's saga
+status at the kill and the writes that saga met, the failover rebuild and reconcile times,
+and the copies of an erased write found outside the erasure's scope.
+
+A run that tested too little fails too (`unproven` in the report): a fault during which
+the deployment neither served nor lost a write, or a run in which no read of a key owed an
+acknowledged version. A write counts when it was open as the fault began and failed with a
+5xx other than a refusal for capacity (such as `OVERLOADED`), or was sent before the outage
+ended and was acknowledged or left with an unknown outcome, whichever server took it; one
+that was only refused does not. F2's dropped answer is judged by whether an insert met it
+instead. F4's kill is listed too when the server that ran the erasures no longer held the
+workers lease. A fault can refuse every read, so the reads judged during each fault are reported,
+not gated.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that
 already cover it and the gate's cases in each profile that covers it.
@@ -1956,11 +1993,12 @@ resumes from the cursor that listing took; a revocation whose head row the write
 acknowledge leaves the feed's cursor and drained time, and the next drain applies it
 ([permission feeds](document-sources.md#permission-feeds)).
 
-The full timelines run each night and on dispatch, from about one hour on Lite and an hour
-and a half on content shards to about three under the Postgres authority. A pull request
-that changes the gate runs `--self-check` on each profile, which plants a violation of each
-invariant and of the store comparison the profile checks, a cold search included on content
-shards, and passes only when the gate names each of them and nothing else.
+The full timelines run each night and on dispatch. Each phase has a budget
+(`schedule.py`), which adds up to an hour on Lite and two and a half to just over four
+hours on the others. A pull request that changes the gate runs `--self-check` on each
+profile, which plants a violation of each invariant and of the store comparison the
+profile checks, a cold search included on content shards, and passes only when the gate
+names each of them and nothing else.
 
 ### Hosted rungs
 
@@ -1975,12 +2013,13 @@ oracle's budget and the job timeout, each from a timed run of the rung; the gate
 rung without them. Each run names its orgs from its run id, since a cell keeps an earlier
 run's; the org that creates them has no registry row, so setup stops with 404
 `ORG_NOT_FOUND` on a cell whose org registry is required. Setup reads the cell's
-workers-lease term, which F1b and F6 time against, and its documents, and refuses a cell
-holding less than 90% of the row's. It waits until the deliveries owed stop growing at the
-rung's load, and the run fails when that steady phase offered less than 95% of the row's
-rate of writes, searches or gets, or left more than 1% of its requests unanswered; the
-report gives each phase's rate per op. Each quiesce is bounded by 600 s plus twice the time
-the rung's write rate takes to produce what was owed when the writers stopped.
+workers-lease term, which F1b, F5 and F6 time against, and its documents, and refuses a cell
+holding less than 90% of the row's, or running, or able to scale down to, fewer than the two
+web pods F4 needs. It waits until the deliveries owed stop growing at the rung's load, and
+the run fails when that steady phase offered less than 95% of the row's rate of writes,
+searches or gets, or left more than 1% of its requests unanswered; the report gives each
+phase's rate per op. Each quiesce is bounded by 600 s plus twice the time the rung's write
+rate takes to produce what was owed when the writers stopped.
 
 The faults are the cell's own where it has them: F1 is the provider's failover call, after
 which the gate waits until another primary answers (its address and start time). The

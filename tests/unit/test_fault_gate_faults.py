@@ -1,16 +1,19 @@
 """The fault gate's steps (scripts/gates/testsupport/fault_gate/faults.py): `stop_times`
-counts each fault's refusals and resumption within its own window, the late-send check reads
-each replica off the loop the workload sends on, F1b's reconcile may miss its recovery
-target only for the journal in the Postgres that failed over, a command passes on the exit
-codes its caller names, a replica that has not copied the only entry of a table's log has
-not caught up, and a heal's wait ends under load."""
+counts each fault's refusals and resumption within its own window, the report names a failed
+erasure request, the late-send check reads each replica off the loop the workload sends on,
+F1b's reconcile may miss its recovery target only for the journal in the Postgres that failed
+over, a command passes on the exit codes its caller names, a replica that has not copied the
+only entry of a table's log has not caught up, and a heal's wait ends under load."""
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
 import itertools
 import json
 import sys
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,17 +28,19 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     ReplicatedDeployment,
     behind,
 )
-from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times
-from scripts.gates.testsupport.fault_gate.oracle import Write
+from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, unproven, write_artifact
+from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
+from scripts.gates.testsupport.fault_gate.schedule import Phase, Step
 from scripts.gates.testsupport.fault_gate.workload import Workload
 from server.cli.journal_replay import PG_JOURNAL_RESTORED, REISSUE
 from server.cli.restore_report import text_path
 
 
-def _write(n: int, sent: float, status: int) -> Write:
-    return Write(
-        n, "memory.set", "fg-a", "ns-1", "k-1", sent=sent, answered=sent + 0.5, status=status
-    )
+def _write(n: int, sent: float, status: int, **kw: Any) -> Write:
+    """One sent at `sent`; status 0 is an answer that never came unless `lost` says the
+    request was not sent."""
+    at = {"sent": sent, "answered": sent + 0.5, "lost": status == 0}
+    return Write(n, "memory.set", "fg-a", "ns-1", "k-1", status=status, **(at | kw))
 
 
 def test_stop_times_count_each_fault_within_its_own_window() -> None:
@@ -43,10 +48,33 @@ def test_stop_times_count_each_fault_within_its_own_window() -> None:
     heal before the next fault opened."""
     marks = [("F1", "open", 10.0), ("F1", "heal", 20.0), ("F2", "open", 30.0), ("F2", "heal", 40.0)]
     writes = [_write(1, 21.0, 200), _write(2, 32.0, 0), _write(3, 41.0, 200)]
-    out = stop_times(marks, writes)
+    out = stop_times(marks, writes, [], [])
     assert out["F1"]["stop_s"] == 0.0 and out["F2"]["stop_s"] == 9.0
-    out = stop_times(marks, [_write(1, 12.0, 503), _write(2, 41.0, 200)])
-    assert out["F1"] == {"stop_s": 0.0, "5xx": {"503": 1}}
+    out = stop_times(marks, [_write(1, 12.0, 503), _write(2, 41.0, 200)], [], [])
+    assert out["F1"]["stop_s"] == 0.0 and out["F1"]["5xx"] == {"503": 1}
+
+
+def test_stop_times_count_what_a_fault_met() -> None:
+    """The writes open at some moment of the fault, one sent before it included, and the
+    erasures sent for it that a server took only once it had healed, or never. Each erasure
+    counts for one fault: the first to heal after it was sent."""
+    marks = [("F2.outage", "open", 1.0), ("F2.outage", "heal", 5.0)]
+    marks += [("F2.late", "open", 10.0), ("F2.late", "heal", 20.0)]
+    writes = [_write(1, 9.8, 0), _write(2, 12.0, 200), _write(3, 9.0, 200), _write(4, 21.0, 200)]
+    writes += [_write(5, 13.0, 429), _write(6, 14.0, 403)]
+    erasures = [
+        Erasure(5, "user_id", "fg-a", "u", 12.0, asked=12.0, accepted=12.5),
+        Erasure(6, "session", "fg-a", "s", 25.0, asked=8.0, accepted=25.0),
+        Erasure(7, "namespace", "fg-a", "n", 19.0, asked=12.0),
+        Erasure(8, "user_id", "fg-a", "v", 30.0, asked=30.0, accepted=30.5),
+    ]
+    out = stop_times(marks, writes, erasures, [9.9, 12.0, 12.1, 19.9, 20.4, 21.0])
+    met = out["F2.late"]
+    assert (met["acknowledged"], met["unknown_outcome"], met["refused"]) == (1, 1, 2)
+    assert met["key_reads_judged"] == 3
+    assert met["erasures_taken_after_heal"] == ["session"]
+    assert met["erasures_never_taken"] == ["namespace"]
+    assert out["F2.outage"]["erasures_taken_after_heal"] == []
 
 
 class _Replicas(ReplicatedDeployment):
@@ -161,6 +189,110 @@ def test_a_replica_short_of_the_only_entry_of_a_log_is_behind() -> None:
     assert behind(_logs((8, 8), newest=7), 1) == 0
     busy = {1: [("memory", 1, 8, 7)], 2: [("memory", 0, 8, 7)]}
     assert behind(busy, 1) == 1 and behind(busy, 2) == 0
+
+
+def test_a_run_fails_on_a_fault_no_write_met_and_on_no_judged_read() -> None:
+    marks = [("F1a", "open", 10.0), ("F1a", "heal", 20.0), ("F3", "open", 30.0)]
+    marks += [("F3", "heal", 40.0), ("F2.drop", "open", 50.0), ("F2.drop", "heal", 50.1)]
+    # An answer that never came is a write the fault met; a refusal is none, nor is a request
+    # no server received.
+    writes = [_write(1, 12.0, 0), _write(2, 32.0, 429), _write(4, 33.0, 503)]
+    writes.append(_write(5, 34.0, 0, lost=False))
+    met = stop_times(marks, writes, [], [])["F3"]
+    assert (met["unknown_outcome"], met["refused"]) == (0, 3)
+    unmet = "F3: no write sent before its outage ended was acknowledged or lost"
+    unread = "no read of a key owed an acknowledged version"
+    assert unproven(marks, {}, writes, [1.0]) == [unmet]
+    assert unproven(marks, {}, writes, []) == [unmet, unread]
+    served = [*writes, _write(3, 38.0, 200)]
+    assert unproven(marks, {}, served, [1.0]) == []
+    # One acknowledged after the outage, while the fault's heal waits for the recovery.
+    assert unproven(marks, {"F3": 35.0}, served, [1.0]) == [unmet]
+    # One the fault cut: open as it began, then failed.
+    cut = _write(6, 29.8, 503)
+    assert unproven(marks, {"F3": 35.0}, [*writes, cut], [1.0]) == []
+    # A server refuses for capacity without a fault too.
+    for code in ("OVERLOADED", "PROJECTION_BEHIND"):
+        busy = dataclasses.replace(cut, code=code)
+        assert unproven(marks, {"F3": 35.0}, [*writes, busy], [1.0]) == [unmet], code
+
+
+async def test_a_write_after_the_step_that_ends_an_outage_does_not_prove_the_fault() -> None:
+    ledger = SimpleNamespace(writes=[], erasures=[])
+    workload = SimpleNamespace(phase="", churn=False, ledger=ledger, judged=[1.0])
+
+    class _Runner(Runner):
+        async def kill(self) -> None: ...
+
+        async def restore(self) -> None:
+            now = time.time()
+            ledger.writes.append(_write(1, now, 200, answered=now))
+
+        async def recover(self) -> None: ...
+
+    for restores, found in (("F8b", 1), ("", 0)):
+        ledger.writes.clear()
+        runner = _Runner(cast(Any, None), cast(Any, workload), 1)
+        steps = (
+            Step("kill", opens="F8b"),
+            Step("restore", restores=restores),
+            Step("recover", closes="F8b"),
+        )
+        await runner.run_phase(Phase("F8", 1, steps))
+        runner.judge_faults()
+        assert len(runner.report["unproven"]) == found
+
+
+@pytest.mark.parametrize(
+    ("report", "code"),
+    [
+        ({}, 0),
+        ({"overruns": ["F3"]}, 1),
+        ({"oracles": [{"violations": ["I1"]}]}, 1),
+        ({"unproven": ["F3"]}, 1),
+    ],
+)
+def test_the_exit_code_is_read_from_the_report(report: dict[str, Any], code: int) -> None:
+    runner = Runner(cast(Any, None), cast(Any, None), 1)
+    runner.report |= report
+    assert runner.exit_code() == code
+
+
+async def test_a_drop_that_met_no_insert_is_unproven(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def no_sleep(_: float) -> None:
+        return None
+
+    healed: list[int] = []
+    proxy = SimpleNamespace(drops=3)
+
+    class _Runner(Runner):
+        def _ch_proxies(self) -> Any:
+            return [proxy]
+
+        async def ch_pass(self) -> None:
+            healed.append(proxy.drops)
+
+    monkeypatch.setattr(asyncio, "sleep", no_sleep)
+    runner = _Runner(cast(Any, None), cast(Any, None), 1)
+    runner.drops = 3
+    await runner.wait_dropped()
+    missed = runner.report["unproven"][:]
+    proxy.drops = 4
+    await runner.wait_dropped()
+    # The run goes on either way, so the proxies pass again.
+    assert healed == [3, 4] and len(missed) == 1
+    assert runner.report["unproven"] == missed
+
+
+def test_the_report_names_an_erasure_request_the_server_failed(tmp_path: Path) -> None:
+    """It is sent again, since its saga may exist, so nothing else would show the 500."""
+    requests = [{"op": "erasure.request", "id": 1, "failed": True}, {"id": 2, "failed": False}]
+    ledger = SimpleNamespace(other=[*requests, {"op": "memory.delete"}], writes=[], erasures=[])
+    wl = SimpleNamespace(ledger=ledger, judged=[])
+    runner = SimpleNamespace(report={"seed": 7}, marks=[], wl=wl)
+    write_artifact(tmp_path / "report.json", cast(Runner, runner))
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report == {"seed": 7, "stop_times": {}, "erasure_requests_failed": requests[:1]}
 
 
 class _Logs(ClickHouseDeployment):
@@ -303,3 +435,46 @@ def test_a_wait_that_ends_short_says_what_is_left() -> None:
         _Waited(empty, unread).catch_up(1, 0)
     with pytest.raises(GateError, match="replica 1 catching up.*1 left: memory .next log entry 5"):
         _Waited(short, done).catch_up(1, 0)
+
+
+async def test_the_wait_for_the_sagas_asks_again_after_a_refused_list() -> None:
+    erasure = Erasure(1, "user_id", "fg-a", "u-1", 1.0)
+    answers = [None, "", "in_progress"]
+
+    async def saga_status(e: Erasure) -> str | None:
+        return answers.pop(0)
+
+    # One no server took has no row to wait for.
+    refused = Erasure(2, "namespace", "fg-a", "n", 1.0, state="refused")
+    ledger = SimpleNamespace(erasures=[erasure, refused])
+    workload = SimpleNamespace(ledger=ledger, saga_status=saga_status)
+    runner = Runner(_Replicas({}), cast(Workload, workload), 0)
+    runner.phase = "F5"
+    await runner.until_sagas_registered()
+    assert runner.report["faults"]["F5"]["sagas_before_kill"] == {"user_id": "in_progress"}
+
+
+async def test_the_wait_for_a_judged_read_ends_at_the_first_one_or_after_a_minute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run with none goes on: `unproven` reports it."""
+    judged: list[str] = []
+    slept: list[float] = []
+
+    async def sleep(s: float) -> None:
+        slept.append(s)
+        if len(slept) == 3 and not capped:
+            judged.append("F5")
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    runner = Runner(
+        cast(Any, None), cast(Any, SimpleNamespace(judged_beside=judged.__contains__)), 1
+    )
+    capped = False
+    await runner.wait_judged("F5")
+    assert len(slept) == 3
+    capped = True
+    judged.clear()
+    slept.clear()
+    await runner.wait_judged("F5")
+    assert sum(slept) == pytest.approx(60)
