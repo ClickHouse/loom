@@ -23,6 +23,7 @@ OPERATIONS: list[Operation] = [
         skip_namespace_authz=True,
         maturity="experimental",
         idempotent=True,
+        replays=False,  # The reply names the owner's address.
     ),
     # An org admin's own token (`authz.org_reach`): a platform admin's is refused.
     Operation(
@@ -34,6 +35,7 @@ OPERATIONS: list[Operation] = [
         skip_namespace_authz=True,
         maturity="experimental",
         idempotent=True,
+        replays=False,  # The reply names the owner's address.
         audit=True,
         audit_subject=h.audit_subject,
         retains_no_payload=True,

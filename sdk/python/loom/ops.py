@@ -7651,6 +7651,7 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         False,
+        replays=False,
     ),
     "org.owner.set": OpSpec(
         "org.owner.set",
@@ -7663,6 +7664,7 @@ OPS: dict[str, OpSpec] = {
         400,
         True,
         False,
+        replays=False,
     ),
     "org.plan_ontology": OpSpec(
         "org.plan_ontology",

@@ -5070,6 +5070,8 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "namespace.list",
     "org.create",
     "org.delete",
+    "org.owner.get",
+    "org.owner.set",
     "org.scim.issue",
     "org.sso.set",
     "org.update",
