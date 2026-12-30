@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import governance_journal, label_scope, naming, org_quota
+from server.core import governance_journal, label_scope, naming, org_quota, request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.diagnostics import private_work
@@ -441,6 +441,9 @@ async def _keeps_chain(own: _OwnRows) -> bool:
         return True
     org, key = source.org, source.memory_key
     namespace = naming.target_of(source.namespace)
+    # A version the caller is not served can grow the read's figures: the request holds
+    # them back where such a version can be, whichever names the ladder takes.
+    await request_work.withhold_store_parts_in(org)
     # Only the versions' move markers are read: no state.
     into, (versions, _) = await asyncio.gather(
         operator_edges.edges_into(org, namespace, [key], ch=ch),

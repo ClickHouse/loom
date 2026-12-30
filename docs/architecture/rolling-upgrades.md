@@ -29119,9 +29119,92 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_strata_report.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1125. **A read of memory at keys or ids that can take a row its caller is not served holds
+1125. **A links read counts in no request's work** (no migration, no setting, no wire
+      field; no stored row changes shape). Inside an HTTP request, N runs as private work
+      (`item_links_read.uncounted`, through `ch.uncounted_in_request`) each end read with
+      its pages and checks (`item_links_read.node_links`), the head reads and checks that
+      find the items a links read starts from (`seed_refs`) and place a search's hits
+      before their links are read (`_placed`), and the alias read of the keys of an issue
+      no check admitted that a closure or a bisect reads the links at (`with_keys` under
+      `closing._readable` and `bisect_causes._cause_ends`), whose statements follow rows
+      the reader's checks drop. Those statements count in no `ch` or `pg` part of
+      `Server-Timing` and in none of the ledger row's statement figures, and carry no
+      request id in `log_comment` (`ch.op_named`), so `cost.summary`'s compute CPU leaves
+      them out; the links reads of a request share one set of copies of its memos and of
+      those bound to its principal (`request_work.memos_apart`,
+      `context.request_memos_apart`), whose gate checks and item loads start from what the
+      request judged and take what it judged since at each links read, so a label scope
+      they build again checks no item the request judged before them or between them. A
+      scope whose plan binds a mirror marks the request as one that read a mirror when it
+      is prepared (`source_access.prepare`), on both builds, so no row its checks drop
+      changes the mark. The rest of each request stays counted. Every read of links takes
+      this: `knowledge.get` with `links`, a search's link expansion and link filters, the
+      decision chain, a tracker's edges and item graph over Loom's store,
+      `code.bisect_candidates`, and the closing read behind `code.search`'s history route,
+      `code.history`, `code.symbol_history`, `code.blame_range`, `code.pr_check` and
+      `memory.ask`'s change grounding. N-1 counts those statements in the request. While
+      both serve, a request's figures and its compute CPU include its links reads or not
+      by the build that served it; the items its answer serves are the same on both. A
+      rollback needs no step. `tests/unit/test_item_links_read.py` and
+      `tests/unit/test_code_closing.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1126. **A person erasure reads the head of a derived memory row it ends under the name the
+      row is stored in** (no migration, no setting, no stored form, no wire field;
+      `derived_erasure._head`). `speaker.derived` and `speaker.added` end a memory row by
+      its head at its key. N reads that head under the name the row is stored in, the
+      namespace or its derived shadow, with no label condition. N-1 reads it under the
+      label scope of the request that started the saga, which for a row of the namespace
+      also reads the shadow rows the requester reads, a served or newer one at the same
+      identity first, and leaves out a row carrying a removal entry the requester does not
+      hold. Where such a shadow row comes first, or the row carries such an entry, an N-1
+      run a request started does not end the row: `speaker.derived` waits for a later run,
+      and `speaker.added` leaves the row live for the census to count. Where that shadow
+      row is the requester's kept version of an added row, which carries the row's id, N-1
+      tombstones that version in its place. N ends the row in each case. A recovery pass
+      has no caller and reads the same head on both builds. A rollback needs no step, and
+      the upgrade needs no operator step. `tests/unit/test_derived_erasure_heads.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
+1127. **A `number` or `integer` field refuses a number outside a float's finite range and a
+      `string` field a text UTF-8 cannot encode, a record's JSON holds an infinity or a NaN
+      as its text, a rewrite, a copy and a decision version carry or leave out a stored
+      value its field refuses, and the decision people-field match reads a record text that
+      is not valid JSON** (no migration, setting or wire field; the answer to a
+      `memory.record.write` of such a value, a stored `record_json` and what a rewrite or a
+      new version of a stored record writes differ by build). N refuses, with 400
+      `BAD_FIELD_VALUE` and nothing stored, a `number` or `integer` value that is an
+      infinity, a NaN or an integer past a float's range, sent as a number or as its text,
+      where N-1 stores an infinity or a NaN in a `number` field and answers an error for one
+      in an `integer` field and for the integer; and a `string` value that holds half of a
+      surrogate pair, where N-1 answers an error. N writes an infinity or a NaN in a
+      record's JSON as its text (`inf`, `-inf`, `nan`), the text its field row holds, where
+      N-1 writes the token `Infinity`, `-Infinity` or `NaN`; both builds parse either text.
+      A rewrite or a copy of a key's records (`records.restamp_records`,
+      `records.copy_records`) on N writes a value the stored record holds that its field
+      refuses as stored (the field row that holds it again, or `absent` and null in the JSON
+      with no field row), where N-1 writes an infinity or a NaN of a `number` field again
+      and refuses the call, for every record in it, for any other such value. A decision
+      version written over a stored record on N (`decision.outcome`, a `decision.review`
+      correction or accept, a narrowing's copy, a version a source states) leaves such a
+      value out and stores the field `absent`, where N-1 stores an infinity or a NaN of a
+      `number` field again and refuses the call for any other such value; a row either build
+      writes this way is an ordinary row to the other. The people-field match of a person
+      erasure (`decision_purge.keys_holding`, `holding_of`, `records_holding`,
+      `people_left`) on N also takes a record row whose text is not valid JSON and holds one
+      of the person's keys; a `speaker.decisions` step matches as the build that runs it. N
+      reads the `field_type`, `value_number` and `value_bool` columns of
+      `loom.memory_record_fields`, which every schema version holds.
+      `tests/unit/test_memory_record_write_validation.py`,
+      `tests/unit/test_record_rewrite_stored_values.py`,
+      `tests/unit/test_decision_restated_values.py`,
+      `tests/unit/test_speaker_decisions_people.py` and
+      `tests/unit/test_decision_revision.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1128. **A read of memory at keys or ids that can take a row its caller is not served holds
       the request's store figures back** (no migration, no setting, no stored form, no
-      wire field; `reads._hold_figures_under`, `request_work.withhold_store_parts_in`). N
+      wire field; `reads.hold_figures_under`, `request_work.withhold_store_parts_in`). N
       holds back the statement count, rows and bytes read of a request whose
       `reads.get_by_key`, `get_by_id`, `get_many_by_keys`, `head_versions_by_keys`,
       `label_heads_by_keys`, `statuses_by_ids`, `versions_by_ids`, `heads_by_ids` or
@@ -29138,41 +29221,56 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
       `out_pg_wait_ms`. N runs the lookup of the namespaces that hold an id
       (`reads.live_heads` with no namespace, `past_time.namespaces_of_id`) and each
-      holder's reach check (`id_namespace._holders_verdicts`) uncounted in the request, so
-      an op addressed by id (`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and
-      `memory.apply_everywhere` among them) reports fewer statements, rows and bytes than
-      N-1 does, and `cost.summary` charges those statements to no call. N-1 counts all of
-      them, so while both builds serve, the figures N-1 reports for such a request still
-      grow with a version at the key or a holder of the id that the caller is not served.
-      Both builds answer the same body and write the same rows. A rollback needs no step.
+      holder's reach check (`id_namespace._holders_verdicts`) apart from the request:
+      uncounted, on copies of its memos, and what the label scopes the lookup builds note
+      stays in the lookup. So an op addressed by id (`memory.get_by_id`,
+      `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` among them)
+      reports other statements, rows and bytes than N-1 does: fewer for the lookup's own,
+      which `cost.summary` charges to no call, and more where N-1 took a gate check, an
+      item load or the publication requests from a scope the lookup built. N also leaves
+      out what such a scope noted, which N-1 keeps: a shadow it let in on the run's record
+      of reads, a failed count in the `include_per_item` entry, a platform grant's
+      `namespace.platform_access` audit row, a handler check on the stored answer and an
+      audience cut. N reads the publication requests naming the caller before the lookup,
+      so a failed read marks the answer the server's on N where N-1 may answer it whole.
+      While both builds serve, what N-1 reports and records for such a request still
+      follows a version at the key or a holder of the id that the caller is not served. A
+      rollback needs no step.
       `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1126. **The other reads at keys, ids or a block's identity that can take a row their caller
+1129. **The other reads at keys, ids or a block's identity that can take a row their caller
       is not served hold the request's store figures back too** (no migration, no setting,
-      no stored form, no wire field; `reads._hold_figures_under`,
+      no stored form, no wire field; `reads.hold_figures_under`,
       `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
       bytes read of a request whose `reads.kind_heads`, `heads_at_keys`, `actors_by_key`,
-      `served_heads_holding`, `key_holds_established_fact`, `whole_rows`,
+      `served_heads_holding`, `key_holds_established_fact`, `whole_rows`, `rows_at_keys`,
       `guidance_heads`, `row_dates`, `fetch_holds`, `high_memory_ids`, `evidence_marks`,
-      past-time statement (`past_time.scope_filled`, `holders_at`, `key_of_id`) or
-      working-memory render reads under a scope whose condition reads a label column or
-      under a derived shadow's own name; and, in an org that may hold a labelled row, of a
-      request that reads the rows at a key whatever its caller reads
-      (`reads.rows_at_keys` under a plain filter, `served_key_rows`,
-      `pending_heads_by_keys`, `fact_ids_by_keys`, `key_heads_across_sessions`,
-      `_judged`, `judged_heads`, `procedure_fields`, `working_memory._block_rows` and
-      `_pg_write`, `source_claims.document_pair`): `memory.search`, `memory.get` and
-      `memory.get_by_id` at a past time, `memory.history`, `memory.upstream`,
-      `memory.chain`, `memory.delete`, `memory.backlinks`, `memory.provenance`,
-      `memory.export_evidence`, `proposals.decide`, the `working_memory.*` ops and the
-      knowledge writes by address among them. Its `Server-Timing` carries no `ch` or `pg`
-      part and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
-      `out_pg_wait_ms`. N-1 counts them, so while both builds serve, the figures N-1
-      reports for such a request still grow with a row at the key that the caller is not
-      served. Both builds answer the same body and write the same rows. A rollback needs
-      no step. `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      history read (`history.list_history`, `versions_by_hashes`, `key_versions`), past-time
+      statement (`past_time.scope_filled`, `holders_at`, `key_of_id`), upstream read
+      (`upstream_reads.version_states`, `holds_state_rows` and `keys_of_ids`, which
+      `scope_filled` builds, `upstream_reads._ladder` and `pg_head_versions`), decision row
+      or record read (`records.key_row_facts`, `decision_rows_in_scope`,
+      `active_decision_records`) or working-memory render reads under a scope whose
+      condition reads a label column or under a derived shadow's own name; and, in an org
+      that may hold a labelled row, of a request that reads the rows at a key whatever its
+      caller reads (`served_key_rows`, `pending_heads_by_keys`, `fact_ids_by_keys`,
+      `key_heads_across_sessions`, `_judged`, `judged_heads`, `procedure_fields`,
+      `working_memory._block_rows` and `_pg_write`, `source_claims.document_pair`, and a
+      copy rule's, a user correction's or a move's read of every row at a key):
+      `memory.search`, `memory.get` and `memory.get_by_id` at a past time or with their
+      `upstream_changes`, `memory.history`, `memory.chain`, `memory.delete`,
+      `memory.backlinks`, `memory.provenance`, `memory.export_evidence`,
+      `memory.proposal_decide`, `memory.copy_rule.run`, `memory.user_corrections.accept`,
+      `memory.move`, `decision.pr_block`, the knowledge reads with decision parts, the
+      `working_memory.*` ops and the knowledge writes by address among them. Its
+      `Server-Timing` carries no `ch` or `pg` part and its ledger row no `out_ch_*`,
+      `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N-1 counts them, so
+      while both builds serve, the figures N-1 reports for such a request still grow with a
+      row at the key that the caller is not served. Both builds answer the same body and
+      write the same rows. A rollback needs no step.
+      `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
+      gate does not check this rule.
 
 1127. **The generic reads at exact identity keys hold the request's store figures back
       where a row at a key may be one its caller is not served** (no migration, no

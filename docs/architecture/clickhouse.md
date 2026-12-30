@@ -4730,8 +4730,11 @@ tag alone under `ch.op_named` (`<op>` for an audit page's reads, a derived shado
 document heads read by address, and the lookup of the namespaces that hold an id an op is
 addressed by, with each holder's reach check: `reads.live_heads` with no namespace,
 `id_namespace._holders_verdicts`, and `past_time.namespaces_of_id` for a read at a past
-time; `ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse assigns
-one), and it records no span.
+time; `ch.uncounted_in_request`; for a links read's pages and the reads that find its
+starting items, `knowledge.links.read`, `knowledge.links.expand`, `knowledge.links.filter`,
+`knowledge.links.derived` or `code.bisect.causes`, and the op itself for a tracker's edges,
+the decision chain and the code plane's closing read), it sends no `query_id` of Loom's
+(ClickHouse assigns one), and it records no span.
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
 `ops.incidents` evaluates it, and `cost.summary` counts them on no call.

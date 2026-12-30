@@ -17,7 +17,7 @@ from typing import Any, Literal, NamedTuple
 from fastapi import HTTPException
 
 from server.auth.authz import row_in_scope
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import LoomServerError, wire_code
@@ -562,6 +562,9 @@ async def _write_team(
     key = uc.team_key(uc.offer_group(offer.offer_id))
     dates = ", ".join(s.at.isoformat() for s in offer.sessions)
     value = f"{offer.instruction} (the user corrected this in {offer.n} sessions: {dates})"
+    # Every row at the key decides, one the caller is not served too, which can grow the
+    # read's figures: the request holds them back where such a row can be.
+    await request_work.withhold_store_parts_in(input.org)
     async with pg_validation.published_reads(input.org, [input.namespace]):
         rows = await reads.rows_at_keys(
             input.org, input.namespace, [key], label=label_scope.every_row(input.namespace)
