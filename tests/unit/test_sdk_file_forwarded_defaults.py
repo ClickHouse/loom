@@ -2123,6 +2123,28 @@ def test_a_large_set_of_branch_results_cannot_prove_an_exit_is_open(
 
 @pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
 @pytest.mark.parametrize(
+    "initial,value,expected",
+    [
+        ("0", "(not order.active) or 0", ()),
+        ("None", "(not order.active) or None", ()),
+        ("False", "first and 1", ()),
+        ("0", "order.active or 0", _PAIR),
+        ("False", "first or 1", _PAIR),
+    ],
+)
+def test_flags_assigned_together_can_keep_different_literal_types(
+    point: str, initial: str, value: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"first = False\n    second = {initial}\n    if order.other:\n        "
+        f"first = not order.active\n        second = {value}\n    "
+        "if first: second = False\n    if not second: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
     "initial,value,second,guard,expected",
     [
         ("False", "not order.active", "not order.active", "not flag", ()),

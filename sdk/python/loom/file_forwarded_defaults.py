@@ -552,14 +552,12 @@ def _same_value(left: object, right: object) -> bool:
 
 
 def _field_alternative(left: object, right: object, entry: object) -> _Runtime | None:
-    """Keep a field paired with a literal or a field test paired with a boolean."""
+    """Keep a field paired with an unchanged literal or its known outcomes with a boolean."""
     if isinstance(right, _Runtime):
         left, right = right, left
     if not isinstance(left, _Runtime) or isinstance(right, (_Runtime, ast.expr)):
         return None
-    if not left.choices:
-        return left if _same_value(right, entry) else None
-    if isinstance(right, bool) and all(isinstance(item, bool) for item in left.choices):
+    if _same_value(right, entry) or (left.choices and isinstance(right, bool)):
         return left
     return None
 
