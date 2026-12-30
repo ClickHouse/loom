@@ -236,7 +236,8 @@ class State:
 @dataclass(frozen=True, slots=True)
 class KindHead:
     """One row at a key, as `store.reads.kind_heads` returns it: live and served, or one
-    that holds its value when read with `held`."""
+    that holds its value when read with `held`. `namespace` is the one it is stored under,
+    its target's derived shadow for a labelled row, whose `label_set_id` names its set."""
 
     namespace: str
     agent: str
@@ -254,6 +255,7 @@ class KindHead:
     # Where its text came from, as stored (`ifc`); no default, which would read as trusted.
     source_class: str
     reach_removed: tuple[str, ...] = ()  # the removal entries it carries (`assesses`)
+    label_set_id: int = 0  # its label set in the derived shadow; 0 for a target row
 
     @property
     def identity(self) -> tuple[str, str, str, str]:

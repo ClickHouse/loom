@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.core import request_work
 from server.core.ch import sequential_reads_var
 from server.core.errors import ValidationError
 from server.identity.domain.read_scope import ReadFilters
@@ -337,6 +338,28 @@ async def test_held_row_seen_only_by_who_sees_it(
     held_seen(monkeypatch, BO)
     shown = await link_suggestions.pending_for_keys(ORG, NS, ["auth/login"])
     assert [s.held for s in shown] == [True]
+
+
+async def test_the_chain_read_notes_each_end_it_serves_with_its_label_columns(
+    world: World,
+) -> None:
+    """A suggestion the chain read answers is drawn from its ends' text, so each end goes
+    to the run's record with the label columns it was read with. Fails when an end is not
+    noted, or is noted without them, which records the namespace's whole removal summary in
+    place of the end's own removals. A suggestion whose end the caller cannot read notes
+    nothing of its other end."""
+    a = head("m-1", "auth/login", reach_removed=["e1#4:everyone"], label_set_id=0)
+    b = head("m-2", "auth/tokens", reach_removed=["k#0:default_label"], label_set_id=0)
+    c = head("m-3", "auth/session", reach_removed=["e2#1:everyone"], label_set_id=0)
+    unread = head("m-4", "auth/hidden")
+    world.add(a, b, c)
+    world.rows = [stored(a, b, 0), stored(c, unread, 1)]
+    with request_work.collect_served() as served:
+        shown = await link_suggestions.pending_for_keys(ORG, NS, ["auth/login", "auth/session"])
+    assert [(s.memory_key, s.target_key) for s in shown] == [("auth/login", "auth/tokens")]
+    assert served.removals == {"e1#4", "k#0"}
+    assert served.namespaces == {NS}
+    assert served.fallback_targets == set() and served.fallback_shadows == set()
 
 
 async def test_high_row_has_no_excerpt(world: World) -> None:

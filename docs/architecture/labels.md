@@ -2430,7 +2430,13 @@ digest or a typed link as a row of its namespace, a link with the rows read at i
 carries, a deleted brief's and a missing revision's too, and the revision it serves, and
 `profile.render` each section it serves, with their label columns: a profile reads every
 section the caller's check admits under a wider scope than the request's rows, whose sets
-the record would otherwise take. Each such fallback is counted once per namespace and
+the record would otherwise take. `memory.chain` notes each row it serves under the
+namespace it is stored in, with its label columns: a node's rows, a decision end's, the
+decision row a version is shown on, each experiment an assessment counts and the ends of
+each pending suggestion. A node in the derived shadow so records its set whatever other
+namespace the chain's decision links reach. The seed's decision and a version's own
+statement are read without those columns, so each records what any row of its
+namespace's shadow could carry. Each such fallback is counted once per namespace and
 reply (`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that
 does not select the columns shows there ([monitoring](../operations/monitoring.md#watch)).
 A set or summary that cannot be read refuses the record, which fails closed as any record
