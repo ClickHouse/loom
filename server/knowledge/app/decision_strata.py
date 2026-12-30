@@ -1057,12 +1057,9 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
         + sum(r.outcome != "pending" for r in added)
         + caller.added
     )
-    # Left out by its own copy: no figure counts it now, whatever its review.
-    # Left out only by its decision's governing copy: a review already read scores it.
-    unchecked = sum(
-        adding.withheld(r) and (adding.own_withheld(r) or reviews.of(r).outcome == "pending")
-        for r in precision
-    )
+    # Left out by its own copy: no figure counts it now, whatever its review; left out only
+    # by its decision's governing copy: counted while its review went unread.
+    unchecked = sum(adding.own_withheld(r) or reviews.unread(r) for r in precision)
     answered = (
         {**reported, "body": _report_body([*answered_own, *added], caller, rule.origins)}
         if counted
@@ -1643,11 +1640,12 @@ async def _scored(
     stored_half = await half(
         stored_settled, stored_items, _placed(stored_found, by_item, stored_items, names)
     )
-    # A per-item item whose copy could not be confirmed now has no head here, so neither
-    # whether its document is live nor any name it holds is read. Alone in its set, it
-    # settles as it would were every name its labels compare one person's (`ds.anyone`),
-    # which takes every pair a read of the names could, and counts unless that gold holds
-    # no decision recall counts.
+    # A per-item item whose copy could not be confirmed now has no head here: its document
+    # is still stored, as the check withholds no removed copy, but neither whether it is
+    # at its pinned revision nor any name it holds is read. Alone in its set, it settles as
+    # it would were every name its labels compare one person's (`ds.anyone`), which takes
+    # every pair a read of the names could, and counts unless that gold holds no decision
+    # recall counts.
     own_withheld = {
         i
         for i, r in by_item.items()

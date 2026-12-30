@@ -73,10 +73,8 @@ def _admitting(
     `binds` is false; each check's collection, mirror, keys and whether it counted."""
     calls: list[tuple[Any, ...]] = []
 
-    async def admitted_keys(
-        org: str, collection: str, mirror: str, keys: Any, *, counting: bool = False
-    ) -> set[str]:
-        calls.append((collection, mirror, list(keys), counting))
+    async def admitted_keys(org: str, collection: str, mirror: str, keys: Any) -> set[str]:
+        calls.append((collection, mirror, list(keys), False))
         return {k for k in keys if k in admitted}
 
     async def plan(org: str, collection: str, *, counting: bool) -> object:

@@ -97,11 +97,11 @@ class MinedOn:
 class PerItemOn:
     """`per_item_on_items`' answer: the per-item decisions the caller is admitted to, and
     those it left out because the copy of the item each governs from could not be
-    confirmed now (`decision_mirror.CountedRecords.unconfirmed`), with their quotes and
-    memory ids but no people fields, which are not read: whether the gold of an item one
-    quotes is found is not known."""
+    confirmed now (`decision_mirror.CountedRecords.unconfirmed`)."""
 
     found: list[MinedOn] = field(default_factory=list)
+    # Their quotes and memory ids alone: the people fields are not read, so whether the
+    # gold of an item one quotes is found is not known.
     unconfirmed: list[MinedOn] = field(default_factory=list)
 
 

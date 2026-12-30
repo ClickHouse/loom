@@ -1632,10 +1632,10 @@ def _real_checks(
     a plan (its read failed when `unread`) and a check that admits the copies of `opened`
     and whose read fails at its `fails`th call (none at 0). It withholds the copies of
     `opened` that `unconfirmed` names, as `ReadPlan.confirm` withholds a copy the list
-    admits past its source's recheck age that its source gave no live answer for. With `moved`, the namespace also holds the
-    mirror's edge, as a move copies it: under its key and memory id, on the mirror's
-    document. The check runs its own reads as private work
-    (`source_documents.admitted_copies`), so what it is handed is the plan alone."""
+    admits past its source's recheck age that its source gave no live answer for. With
+    `moved`, the namespace also holds the mirror's edge, as a move copies it: under its
+    key and memory id, on the mirror's document. The check runs its own reads as private
+    work (`source_documents.admitted_copies`), so what it is handed is the plan alone."""
     from server.core import per_item_scope
 
     seen = _Checks()
@@ -1753,18 +1753,18 @@ async def test_a_per_item_decision_counts_in_an_answer_only_while_its_items_list
 
 
 @pytest.mark.parametrize(
-    ("unchecked", "recall", "counted"),
+    ("unconfirmed", "recall", "counted"),
     [
         (frozenset(), (1, 1), 2),
         (frozenset({(MIRROR, COPY)}), (0, 0), 0),
         (frozenset({(MIRROR, GOVERNING)}), (0, 0), 0),
     ],
-    ids=["checked", "copy unchecked", "governing item unchecked"],
+    ids=["confirmed", "copy unconfirmed", "governing item unconfirmed"],
 )
 async def test_a_per_item_copy_the_check_could_not_confirm_now_is_left_out_and_counted_apart(
     world: World,
     monkeypatch: pytest.MonkeyPatch,
-    unchecked: frozenset[tuple[str, str]],
+    unconfirmed: frozenset[tuple[str, str]],
     recall: tuple[int, int],
     counted: int,
 ) -> None:
@@ -1777,13 +1777,13 @@ async def test_a_per_item_copy_the_check_could_not_confirm_now_is_left_out_and_c
     the item it left out; the stored report is the same in every case."""
     _per_item_task(world)
     opened = {(MIRROR, COPY), (MIRROR, GOVERNING)}
-    _real_checks(monkeypatch, governing=GOVERNING, opened=opened, unconfirmed=unchecked)
+    _real_checks(monkeypatch, governing=GOVERNING, opened=opened, unconfirmed=unconfirmed)
 
     out = await app.handle_decision_sample(_input("report"))
     document = out.figures["document"].decision_recall
     assert (document.hits, document.n) == recall
-    assert (out.caller_counted, out.caller_unchecked) == (counted, len(unchecked))
-    assert (MIRROR in world.heads_read) is ((MIRROR, COPY) not in unchecked)
+    assert (out.caller_counted, out.caller_unchecked) == (counted, len(unconfirmed))
+    assert (MIRROR in world.heads_read) is ((MIRROR, COPY) not in unconfirmed)
     assert _stored(world)["figures"]["document"]["decision_recall"]["n"] == 0
     got = await app.handle_decision_sample(_input("get", task_id=TASK))
     assert (got.caller_counted, got.caller_unchecked) == (0, 0)
@@ -1794,10 +1794,10 @@ async def test_caller_unchecked_counts_the_labelling_items_a_figure_might_count(
 ) -> None:
     """Fails when `caller_unchecked` counts a labelling item no figure would count once the
     check answers, as `caller_counted` leaves it out: one whose labels settle no gold
-    decision recall counts however its names read (its own copy unchecked, or quoted by a
-    per-item decision left out unchecked), or a drifted one; or when it leaves out one
+    decision recall counts however its names read (its own copy unconfirmed, or quoted by
+    a per-item decision left out unconfirmed), or a drifted one; or when it leaves out one
     with such gold, one whose labels agree only once names its unread text holds are read
-    included. An item quoted by a decision left out unchecked is read neither as found nor
+    included. An item quoted by a decision left out unconfirmed is read neither as found nor
     as missed, though an admitted decision pairs with its gold."""
     world.mirror = MIRROR
 
@@ -1845,7 +1845,7 @@ async def test_caller_unchecked_counts_the_labelling_items_a_figure_might_count(
 
 
 @pytest.mark.parametrize("both", [False, True], ids=["mirror alone", "both stores"])
-async def test_caller_unchecked_counts_each_precision_item_a_copy_left_unchecked(
+async def test_caller_unchecked_counts_each_precision_item_a_copy_left_unconfirmed(
     world: World, both: bool
 ) -> None:
     """Fails when a report's `caller_unchecked` leaves out a precision item a copy left
@@ -1942,12 +1942,12 @@ async def test_a_moved_decision_read_from_both_stores_counts_once_through_the_re
     assert _stored(world)["figures"]["document"]["decision_recall"]["n"] == 0
 
 
-async def test_a_moved_decision_whose_mirror_copy_went_unchecked_is_the_namespaces(
+async def test_a_moved_decision_whose_mirror_copy_went_unconfirmed_is_the_namespaces(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Through the reads themselves, while a move holds the decision in both stores and
-    the copy of the item it governs from in the mirror could not be checked now. Fails
-    when the mirror's unchecked copy of the decision leaves out the item it quotes, as if
+    the copy of the item it governs from in the mirror could not be confirmed now. Fails
+    when the mirror's unconfirmed copy of the decision leaves out the item it quotes, as if
     whether that item's gold is found were not known, or counts it in `caller_unchecked`:
     the namespace's read keeps the decision under the same key and id, and it pairs there."""
     _per_item_task(world)
