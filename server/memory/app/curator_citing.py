@@ -104,16 +104,25 @@ async def stale_citing(org: str, namespace: str, cap: int) -> tuple[list[CitingF
                     )
                 )
                 break
-    listed = {f.memory_id for f in findings}
+    listed = {(f.memory_id, f.stored_namespace, f.at_key) for f in findings}
     kept = await decision_sources.kept_edges(org, namespace, cap + 1)
     cut = cut or len(kept) > cap
     for edge in kept[:cap]:
-        if edge.memory_id not in listed:
-            listed.add(edge.memory_id)
+        holder = (edge.memory_id, edge.key[0], edge.key[1:])
+        if holder not in listed:
+            listed.add(holder)
             ref = (
                 codes.document_ref(edge.source_uri)
                 if edge.doc_namespace == namespace
                 else codes.cited_document_ref(edge.doc_namespace, edge.source_uri)
             )
-            findings.append(CitingFinding(edge.memory_id, codes.SOURCE_GONE, ref, edge.key[1:]))
+            findings.append(
+                CitingFinding(
+                    edge.memory_id,
+                    codes.SOURCE_GONE,
+                    ref,
+                    edge.key[1:],
+                    stored_namespace=edge.key[0],
+                )
+            )
     return findings, cut

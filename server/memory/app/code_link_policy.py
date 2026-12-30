@@ -80,7 +80,13 @@ async def apply_policies(
     pending: dict[str, list[LinkRow]] = defaultdict(list)  # names that wait for a definition
     for a in await store.for_memories(org, due):
         (pending if a["state"] == "pending" else links)[a["memory_id"]].append(a)
-    heads = {h["mid"]: h for h in await store.memory_heads(org, due)}
+    heads: dict[str, dict[str, Any]] = {}
+    ambiguous: set[str] = set()
+    for candidate in await store.memory_heads(org, due):
+        mid = candidate["mid"]
+        if mid in heads:
+            ambiguous.add(mid)
+        heads[mid] = candidate
     policies = await store.code_change_policies(
         org, sorted({h["namespace"] for h in heads.values()})
     )
@@ -88,6 +94,15 @@ async def apply_policies(
     for mid in due:
         try:
             row = heads.get(mid)
+            # The policy queue groups links by ID. A restore can leave
+            # several holders. Never clear, judge or revise the wrong one.
+            if mid in ambiguous or (
+                row is not None
+                and not all(
+                    code_renames.belongs_to(row, link) for link in links[mid] + pending[mid]
+                )
+            ):
+                continue
             if row is None or row.get("tombstoned_at") is not None:
                 rows += store.tombstones(links[mid])  # the memory is gone: so are its links
                 continue

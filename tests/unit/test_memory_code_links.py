@@ -168,6 +168,10 @@ def world(monkeypatch):
         return [
             _full(
                 {
+                    **{
+                        k: (rows[m] if m in rows else _row(m))[k]
+                        for k in ("namespace", "agent", "user_id", "session_id", "memory_key")
+                    },
                     "memory_id": m,
                     "code_namespace": "code-a",
                     "state": s,

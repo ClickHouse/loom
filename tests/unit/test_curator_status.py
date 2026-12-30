@@ -709,7 +709,7 @@ def _store(
         org: str, ns: str, tag: str, *, statuses: tuple[str, ...], limit: int, **_: Any
     ) -> list[dict[str, Any]]:
         assert tag == "source-changed"
-        return [r for r in (tagged or []) if r["status"] in statuses][:limit]
+        return [{"namespace": ns, **r} for r in (tagged or []) if r["status"] in statuses][:limit]
 
     async def stale_links(org: str, ns: str, *, limit: int) -> list[dict[str, Any]]:
         return (links or [])[:limit]
@@ -754,7 +754,7 @@ def _store(
     monkeypatch.setattr(curator_citing.decision_sources, "kept_edges", kept_edges)
 
     async def revisions_for(
-        org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any
+        org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any, for_update: bool = False
     ) -> dict[str, dict[str, Any]]:
         """The live revision of each row asked for by id, as `live_revisions` answers."""
         assert scope == WHOLE_NAMESPACE
@@ -3224,7 +3224,7 @@ def _kept(memory_id: str, source_uri: str, doc_namespace: str = NS) -> SimpleNam
         memory_id=memory_id,
         source_uri=source_uri,
         doc_namespace=doc_namespace,
-        key=(NS, "writer", "-", "-", "decision"),
+        key=(NS, "writer", "-", "-", "source"),
     )
 
 
@@ -3325,6 +3325,73 @@ async def test_a_fact_tagged_and_citing_is_listed_once(monkeypatch: pytest.Monke
     # The section is cut at `limit`, as before.
     cut = (await _status(sections=["stale"], limit=3)).stale
     assert cut is not None and [i.memory_key for i in cut.items] == ["a", "b", "c"]
+
+
+async def test_a_stale_tag_cannot_hide_another_copys_citation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    visible = _row(2, "new") | {"version": 9}
+    _store(
+        monkeypatch,
+        rows=[visible],
+        tagged=[_row(2, "old")],
+        citing=[_cites(2, ("docs/gone", _sha(2)), version=9)],
+    )
+    stale = (await _status(sections=["stale"], limit=1)).stale
+    assert stale is not None
+    assert [(i.memory_key, i.code) for i in stale.items] == [("new", codes.SOURCE_GONE)]
+
+
+async def test_a_kept_edge_survives_a_citation_on_a_different_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept = _kept(_id(3), "docs/kept")
+    kept.key = (NS, "writer", "-", "-", "new")
+    _store(
+        monkeypatch,
+        rows=[_row(3, "new")],
+        citing=[_cites(3, ("docs/gone", _sha(2))) | {"memory_key": "old"}],
+        kept=[kept],
+    )
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None
+    assert [(i.memory_key, i.ref) for i in stale.items] == [("new", "document:docs/kept")]
+
+
+async def test_copies_outside_the_report_cannot_receive_an_id_edit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import provenance
+    from server.memory.store.rows import IdHead
+
+    visible = _row(1, "listed")
+    _store(monkeypatch, rows=[visible], tagged=[visible])
+
+    # Use the report's real revision lookup with a visible key and a second
+    # write target, reachable only as the writer of a labelled copy.
+    async def revisions(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return [_revision(visible)]
+
+    seen: list[str] = []
+
+    async def targets(
+        org: str, ids: list[str], namespaces: list[str], *, strong: bool, own_actor: str, **kw: Any
+    ) -> list[IdHead]:
+        assert namespaces == [NS] and strong and ids == [_id(1)]
+        seen.append(own_actor)
+        return [
+            IdHead(NS, ids[0], None, "active", False),
+            IdHead("shadow", ids[0], None, "active", False),
+        ]
+
+    monkeypatch.setattr(curator_status, "revisions_for", finding_evidence.revisions_for)
+    monkeypatch.setattr(finding_evidence, "live_revisions", revisions)
+    monkeypatch.setattr(provenance, "writer_actor", lambda: "human:reader")
+    monkeypatch.setattr(reads, "live_heads", targets)
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None
+    assert [(i.memory_key, i.apply) for i in stale.items] == [("listed", None)]
+    assert seen == ["human:reader"]
 
 
 async def test_a_failed_head_read_is_not_nothing_stale(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3711,10 +3778,11 @@ async def test_one_read_cites_every_fact_the_lists_show(monkeypatch: pytest.Monk
     asked: list[list[str]] = []
 
     async def counted(
-        org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any
+        org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any, for_update: bool = False
     ) -> dict[str, dict[str, Any]]:
         asked.append([s["memory_id"] for s in samples])
-        return await cited(org, ns, samples, scope=scope)
+        assert for_update
+        return await cited(org, ns, samples, scope=scope, for_update=for_update)
 
     monkeypatch.setattr(curator_status, "revisions_for", counted)
     out = await _status()
@@ -3981,7 +4049,9 @@ async def test_rows_are_read_by_key_and_tag_inside_the_namespace_and_the_statuse
     assert len(await store.rows_by_key(ORG, NS, wanted, statuses=accepted, limit=1, ch=ch)) == 1
     assert await store.rows_by_key(ORG, NS, [], statuses=accepted, limit=10, ch=ch) == []
     tagged = await store.rows_tagged(ORG, NS, "source-changed", statuses=served, limit=10, ch=ch)
-    assert all(set(r) == row_fields | {"version"} for r in tagged)
+    assert all(
+        set(r) == row_fields | {"namespace", "version"} and r["namespace"] == NS for r in tagged
+    )
     assert [(r["id"], r["memory_key"]) for r in tagged] == [(_id(3), "b"), (_id(1), "a")]
     newest = await store.rows_tagged(ORG, NS, "source-changed", statuses=served, limit=1, ch=ch)
     assert [r["memory_key"] for r in newest] == ["b"]
@@ -4233,9 +4303,11 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
         return await reads.statuses_by_ids(org, ns, ids, scope=scope, ch=ch)
 
     async def revisions_for(
-        org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any
+        org: str, ns: str, samples: list[dict[str, Any]], *, scope: Any, for_update: bool = False
     ) -> dict[Any, dict[str, Any]]:
-        return await finding_evidence.revisions_for(org, ns, samples, scope=scope, ch=ch)
+        return await finding_evidence.revisions_for(
+            org, ns, samples, scope=scope, ch=ch, for_update=for_update
+        )
 
     monkeypatch.setattr(curator_status, "statuses_by_ids", statuses_by_ids)
     monkeypatch.setattr(curator_status, "stale_links", stale_links)

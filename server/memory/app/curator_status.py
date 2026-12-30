@@ -149,6 +149,7 @@ class _Section:
     partial: str = ""
     citing_unavailable: str = ""
     reports: CuratorReports | None = None
+    limit: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,7 +235,13 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
     lists = (flagged, stale, pin, unpin)
     shown = {f.memory_id for s in lists if s is not None for f in s.listed}
     revisions, request, links = await asyncio.gather(
-        revisions_for(org, ns, [{"memory_id": i} for i in sorted(shown)], scope=request_scope()),
+        revisions_for(
+            org,
+            ns,
+            [{"memory_id": i} for i in sorted(shown)],
+            scope=request_scope(),
+            for_update=True,
+        ),
         newest_request(org, ns) if codes.OPINIONS in wanted else _not_asked(),
         _corrections(org, ns, flagged),
     )
@@ -717,10 +724,11 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
             codes.SOURCE_CHANGED,
             at_key=key_in_namespace(r),
             version=int(r["version"]),
+            stored_namespace=str(r["namespace"]),
         )
         for r in tagged
     ]
-    by_tag = {str(r["id"]) for r in tagged}
+
     listed += [
         _Listed(
             f.memory_id,
@@ -731,9 +739,17 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
             stored_namespace=f.stored_namespace,
         )
         for f in citing
-        if f.memory_id not in by_tag
     ]
-    return _Section(tuple(listed[:limit]), citing_unavailable=citing_unavailable)
+    # Resolve all reasons for the same ID before the limit. A tag on a
+    # different copy must not displace a citation of the selected record.
+    # The tag and citation are one reason. A stale code link is separate.
+    reasons = dict.fromkeys((item.memory_id, item.code == codes.STALE_LINK) for item in listed)
+    selected = {mid for mid, _ in list(reasons)[:limit]}
+    return _Section(
+        tuple(item for item in listed if item.memory_id in selected),
+        citing_unavailable=citing_unavailable,
+        limit=limit,
+    )
 
 
 async def _citing(org: str, ns: str) -> tuple[list[CitingFinding], str]:
@@ -937,6 +953,7 @@ def _findings(
     if section is None:
         return None
     items = []
+    cited: set[str] = set()
     for f in section.listed:
         revision = revisions.get(f.memory_id)
         if (
@@ -949,6 +966,10 @@ def _findings(
             )
         ):
             continue
+        if f.code in (codes.SOURCE_CHANGED, codes.SOURCE_GONE):
+            if f.memory_id in cited:
+                continue
+            cited.add(f.memory_id)
         items.append(
             CuratorFinding(
                 memory_id=f.memory_id,
@@ -962,6 +983,8 @@ def _findings(
                 apply=_apply(org, ns, f.code, revision),
             )
         )
+        if len(items) == section.limit:
+            break
     # The one code a section carries as `partial` is the pin section's.
     partial = (
         CuratorCode(code=section.partial, title=codes.BREADTH_UNREAD_TITLE)

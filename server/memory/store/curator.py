@@ -469,7 +469,7 @@ async def rows_tagged(
     `statuses`, the last written first: each with its `id`, version and full key."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "tag": tag, "lim": int(limit)}
     sql = await label_scope.filled(
-        f"SELECT {_ROW}, version {_LIVE} AND has(tags, {{tag:String}}) "
+        f"SELECT {_ROW}, namespace, version {_LIVE} AND has(tags, {{tag:String}}) "
         "ORDER BY version DESC, memory_key LIMIT {lim:UInt32}",
         params,
         org=org,
