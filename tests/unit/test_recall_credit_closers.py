@@ -372,7 +372,12 @@ def _run_auto_touch(
     *,
     consumer: tuple[str, str] = ("clickgap", SOURCE_SELF_REPORTED),
     closer_rows: list[dict[str, Any]] | None = None,
+    auth: Any = None,
+    labels: list[Any] | None = None,
 ) -> list[dict[str, Any]]:
+    """The credits the search writes; `auth` is the request's principal, and `labels`
+    gathers the label condition each credit's pick is given."""
+    from server.auth.context import set_current_auth
     from server.memory.app.search import telemetry as h
     from server.memory.store import usage as mru
 
@@ -385,6 +390,7 @@ def _run_auto_touch(
         event_type: str,
         agent: str = "",
         consumer: str | None = None,
+        label: Any = None,
         ch: Any = None,
     ) -> int:
         written.append(
@@ -396,6 +402,8 @@ def _run_auto_touch(
                 "consumer": consumer,
             }
         )
+        if labels is not None:
+            labels.append(label)
         return 1
 
     monkeypatch.setattr(mru, "record_usage_for_keys", _rec)
@@ -404,10 +412,12 @@ def _run_auto_touch(
 
     async def _go() -> None:
         consumer_mod.set_current_consumer(*consumer)
+        set_current_auth(auth)
         try:
             await h._schedule_auto_touch(ctx, h.launch_recall_decision(ctx.input))
             await _drain()
         finally:
+            set_current_auth(None)
             consumer_mod.set_current_consumer("", "")
 
     asyncio.run(_go())
@@ -430,6 +440,69 @@ def test_handler_credits_a_closing_consumer_and_discloses_it(
             "consumer": "clickgap",
         }
     ]
+
+
+def test_a_credit_with_a_caller_picks_its_row_under_the_callers_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the recall credit of a search with a caller gives the pick no label
+    condition, or one other than the loader's scope over the targets of the hits' rows (a
+    labelled row's shadow names its target): the credit would land on the newest copy of
+    the key whatever its label, and raise the served count a reader of another copy's set
+    sees. A search with no caller picks as before, with no condition."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    asked: list[tuple[str, tuple[str, ...] | None]] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        asked.append((org, targets))
+        return LabelScope(targets=targets, shadows={"n~derived": (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    ctx = _ctx()
+    ctx.final_hits = [
+        SimpleNamespace(namespace="n", row_namespace="n~derived", memory_key="lesson_1"),
+        SimpleNamespace(namespace="m", memory_key="lesson_2"),
+    ]
+    keyed = {"n~derived": ["lesson_1"], "m": ["lesson_2"]}
+    labels: list[Any] = []
+    written = _run_auto_touch(monkeypatch, ctx, labels=labels)
+    assert [w["ns_keys"] for w in written] == [keyed]
+    assert labels == [None] and asked == []
+    labels.clear()
+    written = _run_auto_touch(monkeypatch, ctx, auth=_reader(), labels=labels)
+    assert [w["ns_keys"] for w in written] == [keyed]
+    assert asked == [("o", ("m", "n"))]
+    assert labels == [LabelScope(targets=("m", "n"), shadows={"n~derived": (7,)})]
+
+
+def test_a_credit_whose_label_state_cannot_be_read_is_not_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the recall credit of a search with a caller is written once the loader
+    raises (a grant it cannot read): with no condition the pick would land on the newest
+    copy of the key whatever its label. The search still answers credited."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def unreadable(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        raise RuntimeError("grants unread")
+
+    monkeypatch.setattr(label_scope, "_loader", unreadable)
+    ctx = _ctx()
+    assert _run_auto_touch(monkeypatch, ctx, auth=_reader()) == []
+    assert ctx.recall_credit == "credited"
+
+
+def _reader() -> Any:
+    """A principal that reads every namespace of org `o`."""
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    return AuthInfo(
+        subject="reader", org="o", namespaces=("*",), roles=(Role.VIEWER,), is_service_account=False
+    )
 
 
 def test_handler_credits_the_sdk_default_read_under_a_named_consumer(

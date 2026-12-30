@@ -1836,6 +1836,9 @@ class DocumentPassage(BaseModel):
     # Why the original hid the passage's text (`hidden_slide`, `hidden_sheet`; any reason
     # with include_hidden); '' for none.
     hidden: str = ""
+    # Where its chunk is stored, (namespace or derived shadow, source_uri), which its text
+    # is masked for; None to mask it as the answer that holds it. Not served.
+    _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
 
 
 class KnowledgeOutlineInput(ReplyResume, PerItemInput, AudienceInput):
@@ -2363,6 +2366,14 @@ class DocumentAnswer(FetchEvidence):
     # The catalogue card the read served, as its read receipt names it; None for a
     # document. Not served.
     _card: Item | None = PrivateAttr(default=None)
+    # The name the head row a read at a past time or of a revision answers is stored
+    # under, the namespace or its derived shadow, which its fields are masked for; None
+    # for any other answer. Not served.
+    _stored_in: str | None = PrivateAttr(default=None)
+    # The name whose audience label such an answer of passages carries: the derived
+    # shadow when its head or a passage it serves is stored there; None for any other
+    # answer, which is labelled for `_stored_in`. Not served.
+    _labelled_in: str | None = PrivateAttr(default=None)
     # The fields `fields` asked for and those every answer keeps (`read_projection`); None
     # serves every field. Not served.
     _projection: frozenset[str] | None = PrivateAttr(default=None)
