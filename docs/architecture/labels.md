@@ -2256,15 +2256,55 @@ under no audience, the one read a per-item decision is served to
 reaches past the item's list: an admin of the collection the list leaves out is served
 neither the decision nor the row. The check runs as private work, so a refusal adds
 nothing to the answer's `Server-Timing`, and the answer is marked as one that read a
-mirror once a decision is admitted. When the filters on `audit.list` allow
+mirror only when a row it answers names an item or carries a label set its scope reads
+through items (`audit_label.answered`): a row the check admits that the page reads past
+and does not answer marks nothing. When the filters on `audit.list` allow
 `memory.sensitive_read`, Loom omits database details from the header before reading any
-rows. A check that fails admits none. A build that does not
-read `items` judges the entry by its columns, which no label scope admits, and so serves
-the row to nobody. An entry that cannot be read serves the row to nobody, and a scope that
+rows. The decisions of each mirror are checked apart, and a check that fails admits none
+of its mirror's; one that could not verify its answer also marks the answer the server's,
+since a row it leaves out may be one the caller is served. A build that does not read
+`items` judges the entry by its columns, which no label scope admits, and so serves the
+row to nobody. An entry that cannot be read serves the row to nobody, and a scope that
 cannot be loaded fails the call. A request with no caller reads the plain filter, so it is
-served no row whose entry names a shadow. A page of `audit.list` is paged by the rows it
-read, served or not, so it keeps its cursor when the caller is served none of its rows,
-and `erasure.export` counts the rows it serves.
+served no row whose entry names a shadow. A row left out takes no place: a page of
+`audit.list`, `memory.auto_retirements` or an `erasure.export` audit section and a
+snapshot's audit tail read on past the rows they leave out until they hold their size, so
+neither their count nor their end counts those rows, the cursor of the next page is
+sealed, so it holds no time or request id of a row left out, and the reads run as private
+work, so no `Server-Timing` part counts them; only the page's time grows with the rows it
+reads past.
+
+What the filter leaves on the request is that of the rows the page answers
+(`audit_pages.decided`, `audit_label.answered`). The label scopes it takes are noted for
+the run's record of its reads and a snapshot's per-item entry by the answer, and each
+loads its label sets' items within a bound of its own
+(`namespace_labels.item_loads_apart`), so a scope of a row the page serves loads its items
+whatever the scopes of the rows it leaves out loaded first, while the scopes built so for
+the request have loaded fewer than `LABEL_ITEM_ROWS_APART_MAX` (40,000) item rows in all,
+those for a count included; a scope built after that loads within the request's own
+bounds. The page reads no batch past the one whose filter built such a scope, and answers
+that batch only when it is the page's first, so a page always moves on; otherwise it ends
+where that batch starts (`audit_pages.fill`). Either way its cursor stands between two
+batches, where the bound of its scan could put it, and whether it ends there depends on
+the label targets of every row it read, not on which of them it serves. The pages of an
+evidence pack's audit file (`audit.org_wide_pages`) each hold what `limit` rows read serve
+and cannot end early: once the tally is spent, each scope their filter builds loads its
+items in the request's own item memo, within its bounds, as a read outside the filter
+does, so a set a served row carries that no longer fits there, after the scopes built
+before it (those of rows left out among them) loaded theirs, is refused and the row is left
+out of the file. A mark of a read of a mirror its checks make marks nothing
+(`request_work.mirror_marks_unnoted`), and the answer marks what the rows it answers need
+(`LabelScope.per_item`, `LabelScope.own_only`). A `degraded` entry its checks note is
+dropped. A platform grant that admits a scope's gate or item checks is kept on the scope
+(`LabelScope.platform_access`), and by item for an item check (`ItemsChecked.platform`),
+and leaves its `namespace.platform_access` row each time a read takes the scope
+(`namespace_labels._note_taken`); one that admits the check of a per-item decision is kept
+for the request by the decision's mirror. The filter's own admissions are kept in a set it
+drops (`request_work.platform_access_held`), so it leaves no such row, and the answer
+leaves those of the scopes and decisions of the rows it answers. A count of left-out rows
+that failed while the filter took a scope still marks a snapshot's per-item entry as
+uncounted, whichever row the scope was taken for (`per_item_scope.deciding`): the count
+fails closed ([reading the trail](../features/observability/audit.md#reading-the-trail)).
 
 A count of audit rows counts only those its caller would be served: the proposal
 decisions of `curator.status` (its `proposals` counts and `overridden_30d`) and the restore
@@ -2541,15 +2581,25 @@ counts its `item_count` once its load succeeds and one it loaded counts nothing,
 that does not fit is refused and `loom.labels.per_item_check_capped` counts its label
 sets, and the reply's per-item count names no number (`left_out: null`), since the rows it
 left out were checked by no one. A check for a count alone loads within a bound of its own
-of that size, so a request loads at most twice that many item rows in all. A set either
-kind of load loaded costs the other nothing, and a count in one scope of a request (a
-pack's section, a search's leg) never refuses the caller's own rows in another.
-The tasks of one request share those bounds and the memo, which is bound with the
-principal (`context.set_current_auth`): one loads and checks at a time, so two scopes
-built at once load and check each item once, and a principal bound another way, as a probe
-binds its viewer, gets a new memo on each call that is kept nowhere. The check itself
-reads under a `none` ceiling, so it never loads items again. The check runs before any
-statement, so no page, count or cut sees a refused row.
+of that size, so a request loads at most twice that many item rows for its reads. The
+filter that decides which audit rows a page serves builds each label scope with both
+bounds of its own (`namespace_labels.item_loads_apart`) while the scopes it built for the
+request have loaded fewer than `LABEL_ITEM_ROWS_APART_MAX` (40,000) item rows in all, a
+tally kept on the request's item memo, so a request that binds no work bag, as an evidence
+pack's stream, keeps it too. The build that reaches that adds at most both bounds again,
+and a scope built after it loads within the request's own bounds, so a request that pages
+audit rows loads at most six times `LABEL_ITEM_ROWS_LOADED_MAX` (120,000) item rows. A
+page of `audit.list` ends at the first batch whose filter built a scope past that bound;
+the pages of an evidence pack's audit file cannot end early and read on within the
+request's own bounds ([audit rows of labelled rows](#audit-rows-of-labelled-rows)). A set
+either kind of load loaded costs the other nothing, and a count in one scope of a request
+(a pack's section, a search's leg) never refuses the caller's own rows in another. The
+tasks of one request share those bounds and the memo, which is bound with the principal
+(`context.set_current_auth`): one loads and checks at a time, so two scopes built at once
+load and check each item once, and a principal bound another way, as a probe binds its
+viewer, gets a new memo on each call that is kept nowhere. The check itself reads under a
+`none` ceiling, so it never loads items again. The check runs before any statement, so no
+page, count or cut sees a refused row.
 
 A read's `per_item` keyword (`per_item_scope.Rows`) says which of those rows it lets in:
 `admitted` (the default) every readable one, `none` none, and `own` only those the reader

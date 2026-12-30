@@ -13,12 +13,17 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.code.domain.symbol_body import UNMAPPABLE_SOURCE_ENDINGS
 from server.code.store.index import CodeRepo
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_BUDGET_TOKENS = 0
+
+# Every character `str.splitlines` ends a line at, as `repr` writes it (`\n`, `\x0c`,
+# `\u2028`): a text the build reads stays on the line the build writes it on.
+_LINE_ENDS = {ord(c): repr(c)[1:-1] for c in ("\n", *UNMAPPABLE_SOURCE_ENDINGS)}
 
 
 # Section name -> the H2 header build_pr_pack renders. code.context_pack's
@@ -131,7 +136,12 @@ async def build_pr_pack(
     degrades to absence rather than failing the pack. `unlisted_files` counts the changed
     files whose symbols are not among `changed_symbols`: those an earlier pass wrote, for a
     commit too big for one, and those the walk kept that a later commit changed again
-    (`newer_content`)."""
+    (`newer_content`). Each element the build joins is one line of the pack: a signature is
+    written with every run of whitespace as one space and none at its ends, and where the
+    build joins its elements a character `str.splitlines` ends a line at is written as its
+    escape (`\\n`, `\\x0c`, `\\u2028`) and every other character as it is. The head line is
+    stripped at its ends before the join, so whitespace at the end of a title is left
+    out."""
     header = (
         f"merge commit: {commit_sha[:12]} · files changed: {len(changed_paths)}"
         f" · symbols touched: {len(changed_symbols)}"
@@ -156,7 +166,7 @@ async def build_pr_pack(
         if env_line:
             lines.append(env_line)
         for s in changed_symbols[:30]:
-            sig = str(s.get("signature") or "")
+            sig = " ".join(str(s.get("signature") or "").split())
             if sig.startswith("(scip:"):
                 sig = ""  # overload hash, not a human signature
             q = str(s["qualified_name"])
@@ -211,7 +221,8 @@ async def build_pr_pack(
     if len(changed_paths) > 15:
         lines.append(f"- … and {len(changed_paths) - 15} more (the diff has them all)")
 
-    text = "\n".join(lines)
+    # each element is one line of the pack, whatever its texts hold
+    text = "\n".join(line.translate(_LINE_ENDS) for line in lines)
     # Budget: trim whole sections from the bottom until it fits.
     while token_budget and estimate_tokens(text) > token_budget and "\n## " in text:
         text = text[: text.rfind("\n## ")]
