@@ -572,13 +572,17 @@ def _store(
         org: str, ns: str, *, statuses: tuple[str, ...], limit: int, **_: Any
     ) -> list[dict[str, Any]]:
         assert statuses == ("active", "conflicted")
-        return [{"id": _id(n), "version": 1} for n, _ in pins][:limit]
+        by_id = {r["id"]: r for r in live}
+        # The scan lists version one. A later read may find a new version at the same key.
+        return [
+            by_id.get(_id(n), _row(n, str(n))) | {"namespace": ns, "version": 1} for n, _ in pins
+        ][:limit]
 
     async def shown_chars(org: str, ns: str, rows: list[dict[str, Any]], **_: Any) -> dict:
         # No value is measured for a list over the scan cap.
         assert len(rows) <= store.SCAN_CAP
-        listed = {r["id"] for r in rows}
-        return {_id(n): chars for n, chars in pins if _id(n) in listed and n not in unmeasured}
+        measured = {_id(n): chars for n, chars in pins if n not in unmeasured}
+        return {store.citation_key(r): measured[r["id"]] for r in rows if r["id"] in measured}
 
     async def unpinned_ids(
         org: str, ns: str, ids: list[str], *, statuses: tuple[str, ...], **_: Any
@@ -2278,6 +2282,44 @@ async def test_unpin_without_usage_labels_is_unavailable(
     assert [(i.code, i.memory_key, i.count) for i in labelled.items] == [("unused_pin", "a", 0)]
 
 
+@pytest.mark.parametrize("version", [2, 3])
+async def test_a_pin_budget_names_the_copy_it_selected(
+    monkeypatch: pytest.MonkeyPatch, version: int
+) -> None:
+    first = _row(1, "a") | {"version": 3, "namespace": NS}
+    second = _row(1, "b") | {"version": version, "namespace": NS}
+    _store(monkeypatch, rows=[first, second], used={1: 1})
+
+    async def chars(org, ns, rows):
+        return {store.citation_key(r): 1200 for r in rows}
+
+    monkeypatch.setattr(store, "shown_chars", chars)
+    pins = await curator_status._pins(ORG, NS, [first, second])
+    found = await curator_status._unpin(ORG, NS, pins, 5)
+    a = curator_status._findings(ORG, NS, found, {_id(1): _revision(first)})
+    assert a is not None and [r.memory_key for r in a.items] == ["a"]
+    b = curator_status._findings(ORG, NS, found, {_id(1): _revision(second)})
+    assert b is not None and b.items == []
+
+
+async def test_a_pin_budget_measures_each_restored_copy() -> None:
+    ch = LocalCH(
+        ddl("memory"),
+        _fact(1, "a", pinned=True, value="short"),
+        _fact(1, "b", pinned=True, value="a longer value"),
+        _fact(1, "b", pinned=True, value="third", agent="other"),
+        _fact(1, "c", value="not a pin"),
+    )
+    pins = await store.pinned_rows(ORG, NS, statuses=("active",), limit=10, ch=ch)
+    sizes = await store.shown_chars(ORG, NS, pins, ch=ch)
+    assert len(sizes) == 3
+    assert {(p["memory_key"], p["agent"]): sizes[store.citation_key(p)] for p in pins} == {
+        ("a", "writer"): 5,
+        ("b", "writer"): 14,
+        ("b", "other"): 5,
+    }
+
+
 async def test_over_budget_pins_come_least_used_first(monkeypatch: pytest.MonkeyPatch) -> None:
     """Six pins of 150 tokens against a budget of 500. The unused one is listed first;
     750 tokens are left, so the two least used follow, which leaves 450. The order is
@@ -3358,6 +3400,40 @@ async def test_a_kept_edge_survives_a_citation_on_a_different_key(
     assert [(i.memory_key, i.ref) for i in stale.items] == [("new", "document:docs/kept")]
 
 
+@needs_clickhouse
+async def test_an_id_edit_can_read_a_newer_rejected_copy() -> None:
+    # update_by_id chooses the newest non-deleted row before checking its status.
+    ch = LocalCH(
+        ddl("memory"),
+        _fact(1, "active", version=1),
+        _fact(1, "other", status="rejected", version=2),
+    )
+    row = await reads.get_by_id(
+        _id(1), org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, fresh=True, strong=True, ch=ch
+    )
+    assert row is not None and (row.memory_key, row.status) == ("other", "rejected")
+
+
+async def test_a_use_count_cannot_name_one_of_several_holders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = _row(1, "first")
+    other = _row(1, "other") | {"version": 2}
+    single = _row(2, "single")
+    _store(
+        monkeypatch, rows=[first, other, single], harmed=[(1, 5), (2, 1)], served=[(1, 6), (2, 4)]
+    )
+
+    async def revisions(*args: Any, **kwargs: Any) -> dict[str, dict[str, Any]]:
+        return {_id(1): _revision(other) | {"ambiguous_id": True}, _id(2): _revision(single)}
+
+    monkeypatch.setattr(curator_status, "revisions_for", revisions)
+    result = await _status(sections=["flagged", "pin"])
+    assert result.flagged is not None and result.pin is not None
+    assert [f.memory_key for f in result.flagged.items] == ["single"]
+    assert [f.memory_key for f in result.pin.items] == ["single"]
+
+
 async def test_copies_outside_the_report_cannot_receive_an_id_edit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -4191,7 +4267,7 @@ async def test_pins_and_pin_candidates_are_live_served_rows_of_the_namespace() -
     )
     served = ("active", "conflicted")
     pins = await store.pinned_rows(ORG, NS, statuses=served, limit=10, ch=ch)
-    # A pin is its id and its live version, in key order: no text of it is listed.
+    # Read the full identity with the version, without the text.
     assert [(r["id"], int(r["version"])) for r in pins] == [
         (_id(2), 1),
         (_id(1), 1),
@@ -4199,20 +4275,20 @@ async def test_pins_and_pin_candidates_are_live_served_rows_of_the_namespace() -
         (_id(11), 1),
         (_id(12), 1),
     ]
-    assert all(set(r) == {"id", "version"} for r in pins)
+    assert all(
+        set(r) == {"id", "version", "namespace", "agent", "user_id", "session_id", "memory_key"}
+        for r in pins
+    )
     assert len(await store.pinned_rows(ORG, NS, statuses=served, limit=1, ch=ch)) == 1
     # The characters of the text the startup context prints: a JSON string decoded, a
     # character outside the basic plane as one, an object and raw text as stored.
     assert len(STORED_CYRILLIC) > 5 * len(CYRILLIC)
     assert await store.shown_chars(ORG, NS, pins, ch=ch) == {
-        _id(2): len(VALUE),
-        _id(1): len(VALUE),
-        _id(10): len(CYRILLIC),
-        _id(11): len(STORED_OBJECT),
-        _id(12): len(ROCKET),
+        store.citation_key(pin): len(value)
+        for pin, value in zip(pins, [VALUE, VALUE, CYRILLIC, STORED_OBJECT, ROCKET], strict=True)
     }
     # A version the table does not hold is not measured, and no row asks nothing.
-    gone = [{"id": _id(1), "version": 7}, {"id": _id(13), "version": 1}]
+    gone = [pins[1] | {"version": 7}, pins[1] | {"id": _id(13)}]
     assert await store.shown_chars(ORG, NS, gone, ch=ch) == {}
     assert await store.shown_chars(ORG, NS, [], ch=ch) == {}
     ids = [_id(n) for n in range(1, 10)]

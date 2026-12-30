@@ -167,17 +167,18 @@ _LIVE = (
 
 # The length of a value as the startup context prints it (`context_pack._value_text`): a value
 # stored as a JSON string is printed decoded, any other as stored, and the budget counts
-# characters. The stored length counts bytes, and JSON writes a character outside ASCII as
-# six of them. The rows are named by id and version and read without FINAL, so the value
+# characters. A restore can repeat an id and version at another key. Name the full
+# revision that passed the label check and read without FINAL, so the value
 # column is read for the granules that hold them and not for the namespace; a version
 # two parts hold is one row.
 _SHOWN_CHARS_SQL = """
-    SELECT toString(memory_id) AS id,
+    SELECT toString(memory_id) AS id, version, namespace, agent, user_id, session_id, memory_key,
            lengthUTF8(if(JSONType(value) = 'String', JSONExtractString(value), value)) AS chars
     FROM loom.memory
     WHERE org = {org:String} AND /*key*/
-      AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
-    LIMIT 1 BY memory_id, version
+      AND (memory_id, version, namespace, agent, user_id, session_id, memory_key)
+          IN {pairs:Array(Tuple(UUID, UInt64, String, String, String, String, String))}
+    LIMIT 1 BY memory_id, version, namespace, agent, user_id, session_id, memory_key
     LIMIT {lim:UInt32}
 """
 
@@ -489,11 +490,11 @@ async def pinned_rows(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's live pinned rows whose status is one of
-    `statuses`, in key order: each with its `id` and the `version` that is live."""
+    `statuses`, in key order, each with its id, live version and full key."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "lim": int(limit)}
     sql = await label_scope.filled(
-        f"SELECT toString(memory_id) AS id, version {_LIVE} AND pinned = 1 "
-        "ORDER BY memory_key, memory_id LIMIT {lim:UInt32}",
+        f"SELECT {_ROW}, namespace, version {_LIVE} AND pinned = 1 "
+        "ORDER BY memory_key, memory_id, namespace, agent, user_id, session_id LIMIT {lim:UInt32}",
         params,
         org=org,
         targets=[namespace],
@@ -509,11 +510,10 @@ async def shown_chars(
     rows: Sequence[Mapping[str, Any]],
     *,
     ch: _CHClient | None = None,
-) -> dict[str, int]:
-    """The characters of each row's value as the startup context prints it, by id.
-    `rows` name a version each (`id`, `version`), as `pinned_rows` lists them; a version
-    the table no longer holds has no entry."""
-    pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
+) -> dict[CitationKey, int]:
+    """Characters printed at startup for each pin, by stored revision.
+    Omit a pin whose listed version has gone."""
+    pairs = sorted({citation_key(r) for r in rows})
     if not pairs:
         return {}
     params: dict[str, Any] = {"org": org, "pairs": pairs, "lim": len(pairs)}
@@ -521,7 +521,7 @@ async def shown_chars(
         _SHOWN_CHARS_SQL, params, org=org, targets=[namespace], table="loom.memory", requested=False
     )
     found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
-    return {str(r["id"]): int(r["chars"]) for r in found}
+    return {citation_key(r): int(r["chars"]) for r in found}
 
 
 async def citing_rows(
@@ -548,7 +548,7 @@ CitationKey = tuple[str, int, str, str, str, str, str]
 
 
 def citation_key(row: Mapping[str, Any]) -> CitationKey:
-    """The stored revision whose document references a finding describes."""
+    """The stored revision whose text or citations a finding measures."""
     return (str(row["id"]), int(row["version"]), str(row["namespace"]), *key_in_namespace(row))
 
 

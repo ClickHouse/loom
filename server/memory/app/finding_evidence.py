@@ -63,7 +63,8 @@ async def revisions_for(
     if for_update:
         # A writer can revise their own hidden copy. An open publication
         # request can also admit a copy that a report does not cite. Count
-        # possible write targets without returning their fields.
+        # possible write targets without returning their fields. An edit
+        # looks up the newest copy before checking its publication status.
         counts: Counter[str] = Counter()
         for start in range(0, len(ids), LIVE_HEADS_IDS_MAX):
             heads = await reads.live_heads(

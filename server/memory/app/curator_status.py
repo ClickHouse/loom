@@ -159,6 +159,8 @@ class _Pin:
     memory_id: str
     tokens: int
     version: int
+    at_key: KeyInNamespace
+    stored_namespace: str
 
 
 # The calls a process computes at once; a call past them waits its turn. A call that
@@ -881,9 +883,15 @@ async def _pins(org: str, ns: str, rows: list[dict[str, Any]]) -> list[_Pin]:
     version listed; it is left out, since its text was not measured."""
     chars = await store.shown_chars(org, ns, rows)
     return [
-        _Pin(str(r["id"]), tokens_of(chars[str(r["id"])]), int(r["version"]))
+        _Pin(
+            str(r["id"]),
+            tokens_of(chars[key]),
+            int(r["version"]),
+            key_in_namespace(r),
+            str(r["namespace"]),
+        )
         for r in rows
-        if str(r["id"]) in chars
+        if (key := store.citation_key(r)) in chars
     ]
 
 
@@ -929,17 +937,27 @@ async def _unpin(org: str, ns: str, pins: list[_Pin] | None, limit: int) -> _Sec
         org, ns, [p.memory_id for p in pins], days=codes.UNPIN_UNUSED_DAYS
     )
     listed = [
-        _Listed(p.memory_id, codes.UNUSED_PIN, version=p.version)
+        _Listed(
+            p.memory_id,
+            codes.UNUSED_PIN,
+            version=p.version,
+            at_key=p.at_key,
+            stored_namespace=p.stored_namespace,
+        )
         for p in pins
         if p.memory_id not in used
     ]
-    kept = [(p.memory_id, p.tokens, used[p.memory_id]) for p in pins if p.memory_id in used]
-    versions = {p.memory_id: p.version for p in pins}
+    kept = [(p, p.tokens, used[p.memory_id]) for p in pins if p.memory_id in used]
     listed += [
         _Listed(
-            memory_id, codes.OVER_BUDGET_PIN, count=used[memory_id], version=versions[memory_id]
+            p.memory_id,
+            codes.OVER_BUDGET_PIN,
+            count=used[p.memory_id],
+            version=p.version,
+            at_key=p.at_key,
+            stored_namespace=p.stored_namespace,
         )
-        for memory_id in codes.over_budget(kept)
+        for p in codes.over_budget(kept)
     ]
     return _Section(tuple(listed[:limit]))
 
@@ -958,6 +976,8 @@ def _findings(
         revision = revisions.get(f.memory_id)
         if (
             revision is None
+            # Counts by ID alone cannot identify one of several restored copies.
+            or (f.at_key is None and revision.get("ambiguous_id"))
             or (f.at_key is not None and key_in_namespace(revision) != f.at_key)
             or (f.version is not None and int(revision["version"]) != f.version)
             or (

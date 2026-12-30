@@ -552,6 +552,100 @@ def _checked_long_ago(monkeypatch) -> datetime:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("restored", [True, False])
+async def test_ambiguous_policy_rechecks_the_holder_before_judgement(
+    world, monkeypatch, restored
+) -> None:
+    world.rows["m"] = _row("m")
+    world.states["m"] = ["changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    first = True
+
+    async def heads(org, selected):
+        nonlocal first
+        if first:
+            first = False
+            return [world.rows["m"]]
+        other = _row("m", agent="other")
+        return [world.rows["m"], other] if restored else [other]
+
+    monkeypatch.setattr(code_links.store, "memory_heads", heads)
+    assert not (await _apply()).errors
+    assert world.judged == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other", ["holder", "writer"])
+async def test_an_ambiguous_policy_page_leaves_the_next_memory_a_turn(
+    world, monkeypatch, other
+) -> None:
+    then = _checked_long_ago(monkeypatch)
+    ids = [f"m{i:03d}" for i in range(105)]
+    for mid in ids:
+        world.rows[mid] = _row(mid)
+        world.states[mid] = ["changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    reads = code_links.store.for_memories
+
+    async def policy_due(org, cns, version, *, limit):
+        checks = {r["memory_id"]: r["checked_at"] for r in world.cleared}
+        return sorted(ids, key=lambda mid: checks.get(mid, then))[:limit]
+
+    async def for_memories(org, selected):
+        rows = await reads(org, selected)
+        link = next(r for r in rows if r["memory_id"] != ids[-1])
+        return rows + [
+            link | {"code_namespace": "code-b"},
+            link | {"fingerprint_version": "old"},
+            link | {"policy_due": 0, "qualified_name": "done"},
+        ]
+
+    async def heads(org, selected):
+        answer = []
+        for mid in selected:
+            if mid == ids[-1] or other == "holder":
+                answer.append(world.rows[mid])
+            if mid != ids[-1]:
+                answer.append(_row(mid, agent="other"))
+        return answer
+
+    monkeypatch.setattr(code_links.store, "policy_due", policy_due)
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    monkeypatch.setattr(code_links.store, "memory_heads", heads)
+    assert not (await _apply(budget=1)).errors
+    assert world.judged == []
+    first = world.cleared.copy()
+    assert not (await _apply(budget=1)).errors
+    assert world.judged == [ids[-1]]
+    assert _cleared(world) == [ids[-1]]
+    assert [a["memory_id"] for a in first] == ids[:-1]
+    assert all(a["checked_at"] > then and a["policy_due"] == 1 for a in first)
+    assert all(
+        a["code_namespace"] == "code-a" and a["fingerprint_version"] == fingerprint_version()
+        for a in first
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("removed_first", [True, False])
+async def test_ambiguous_policy_can_resume_after_one_copy_is_removed(
+    world, monkeypatch, removed_first
+) -> None:
+    world.rows["m"] = _row("m")
+    world.states["m"] = ["changed"]
+    world.policy["agent-a"] = code_change.REVISE
+    deleted = _row("m", agent="gone", tombstoned_at="2026-01-01")
+
+    async def heads(org, selected):
+        both = [deleted, world.rows["m"]]
+        return both if removed_first else both[::-1]
+
+    monkeypatch.setattr(code_links.store, "memory_heads", heads)
+    assert not (await _apply()).errors
+    assert world.judged == ["m"] and _cleared(world) == ["m"]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_judgement_stays_due_behind_the_rest(world, monkeypatch) -> None:
     async def judge(claim, link, texts, head, budget, *, writer=""):
         budget.judgements -= 1

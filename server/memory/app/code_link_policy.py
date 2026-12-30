@@ -28,6 +28,7 @@ from server.memory.domain import code_change
 from server.memory.domain.code_change import REVISE
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
+from server.memory.store.rows import key_in_namespace
 from server.settings import settings
 
 
@@ -63,6 +64,8 @@ def _policy_heads(
     heads: dict[str, dict[str, Any]] = {}
     ambiguous: set[str] = set()
     for candidate in candidates:
+        if candidate.get("tombstoned_at") is not None:
+            continue
         mid = candidate["mid"]
         if mid in heads or not all(
             code_renames.belongs_to(candidate, link) for link in links[mid] + pending[mid]
@@ -106,10 +109,19 @@ async def apply_policies(
     rows: list[LinkRow] = []  # settled without a judgement: written once, at the end
     for mid in due:
         try:
-            row = heads.get(mid)
             if mid in ambiguous:
+                # A full page of restored IDs must not block later work. Only
+                # move the marks read by this queue to the back.
+                rows += _behind(
+                    [
+                        a
+                        for a in links[mid] + pending[mid]
+                        if a["code_namespace"] == cns
+                        and a["fingerprint_version"] == fingerprint_version()
+                    ]
+                )
                 continue
-            if row is None or row.get("tombstoned_at") is not None:
+            if (row := heads.get(mid)) is None:
                 rows += store.tombstones(links[mid])  # the memory is gone: so are its links
                 continue
             want = inputs_now(org, row)
@@ -268,8 +280,16 @@ async def _revise(
 
 async def _unchanged(org: str, row: dict[str, Any]) -> bool:
     """Whether memory `row` is still as read, and the judge may still read it."""
-    now = await store.memory_heads(org, [row["mid"]])
-    return bool(now) and inputs_now(org, now[0]) == inputs_now(org, row) and _judgeable(now[0])
+    live = [
+        h for h in await store.memory_heads(org, [row["mid"]]) if h.get("tombstoned_at") is None
+    ]
+    return (
+        len(live) == 1
+        and live[0]["namespace"] == row["namespace"]
+        and key_in_namespace(live[0]) == key_in_namespace(row)
+        and inputs_now(org, live[0]) == inputs_now(org, row)
+        and _judgeable(live[0])
+    )
 
 
 def _judgeable(row: dict[str, Any]) -> bool:
