@@ -3208,7 +3208,8 @@ jobs:
     name: tenant isolation (chdb)
     needs: validate-ref
     runs-on: ubuntu-latest
-    # The two files take from 35 to over 43 minutes, as in a mode of tenant-isolation.
+    # The two other files take from 35 to over 43 minutes and the role matrix about three
+    # more, as in a mode of tenant-isolation.
     timeout-minutes: 75
     steps:
       - *integration_checkout
