@@ -21,7 +21,7 @@ const docs = dirname(fileURLToPath(import.meta.url));
 const root = dirname(docs);
 const repository = dirname(root);
 const content = join(root, ".blume-content");
-const locales = ["es", "ja", "ko", "pt-BR", "zh-CN"];
+const locales = ["es", "ja", "ko", "pt-BR", "ru", "zh-CN"];
 const docsBlob = "https://github.com/ClickHouse/loom/blob/main/docs/";
 const docsSite = "https://loom.clickhouse.com/docs";
 // The release renderer retains front matter, so add this summary only to the website.
