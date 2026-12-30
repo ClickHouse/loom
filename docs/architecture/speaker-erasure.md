@@ -934,6 +934,9 @@ then and kept whatever `include_naming_decisions` asks, the person removed from 
 confirmation deletes no decision its preview could not list, and removing the person's
 keys and words is what the request asks of every decision in its reach. The receipt
 counts it in `decisions_person_removed`, or on the mirror's line.
+A record whose text is not valid JSON is found by a key in its text, where its refs hold
+one: ClickHouse's JSON functions read no field of such a text, and the rewrite reads it as
+Python parses it.
 The person's keys are the entity person keys of the scope's emails, which the saga draws
 from the stored email hashes once the entity key is loaded, and those of the records the
 person's upstream ids name in the identity stream of each searched source of their kind,
@@ -1001,7 +1004,11 @@ after the purge:
    the keys and stays. Names, groups, bases, status and said time stay. A record
    rewritten since its read leaves the step to run again. A run rewrites only the
    records that hold one of the person's keys or of which an earlier scrub left a row
-   the census counts, so a rerun leaves a settled record alone.
+   the census counts, so a rerun leaves a settled record alone. A value a record already
+   stores that its field refuses does not stop the rewrite: a field row that holds it is
+   written again as stored, and with no field row the value is written `absent`, null in
+   the record's JSON. A rewritten record's JSON holds an infinity or a NaN as its text,
+   so it stays text the JSON functions read.
 2. Each scrubbed version's quotes, and the speaker of an edge left supporting no other
    version, are emptied under the erasure cause, which no later extraction replaces, and
    each memory version holding its text is redacted as `memory.redact` redacts one,
@@ -1144,9 +1151,15 @@ An `erase` names the head it was judged on, a memory's version or a document's r
 and the write acts on that head and what lies below it, never on a later write. A memory
 is tombstoned exactly over that version while it is the live head; a deleted one, or one
 with a tombstone right above it (an earlier run's, or its writer's delete, which carries
-the judged text), is not tombstoned again. The version that ended the head is recorded,
-and every version up to it is redacted. A document is removed only while its head is
-still that revision. A row a write superseded since is judged again as stored now,
+the judged text), is not tombstoned again. The head is read under the name the row is
+stored in, the namespace or its derived shadow, with no label condition, whatever the
+request that started the saga may read: that request's scope of the namespace also reads
+the shadow rows the requester reads, and would take a newer or live one at the same
+identity for the head, and it leaves out a row carrying a removal entry the requester
+does not hold. A run a request started and a recovery pass, which has no caller, so read
+the same head. The version that ended the head is recorded, and every version up to it is
+redacted. A document is removed only while its head is still that revision. A row a write
+superseded since is judged again as stored now,
 against the same sources, and the new decision is recorded before any write, at most
 three times a run (`speaker_derived.REJUDGE_TRIES`); one whose third such judgement still
 asks for a write waits for the next run, as does a document its purge left (the purge's
@@ -1617,9 +1630,12 @@ run's detail, where the census reads them.
 `speaker.added` (after `speaker.derived`) records each kept row's outcome as an `added`
 item before its write, then acts on a memory by the id the preview read: its head is
 tombstoned as the memory authority holds it while the head at its key carries that id,
-and every version of that id redacted, the versions read inside `ch.decision_reads()`. A
-key deleted and written again since holds another memory under a new id, which no
-preview showed, and the step leaves it; a memory whose id has no live head and no
+and every version of that id redacted, the versions read inside `ch.decision_reads()`.
+The head is read under the name the row is stored in, as `speaker.derived` reads it, so a
+person's kept version in the shadow, which carries the shared row's id, is never
+tombstoned in place of the shared row the requester added. A key deleted and written
+again since holds another memory under a new id, which no preview showed, and the step
+leaves it; a memory whose id has no live head and no
 version left to redact is recorded again `already_removed`. An upload or a synced
 document erased whole is removed through the privacy removal funnel, naming the source
 its head names, and purged with every version; the person's item has their units removed

@@ -1523,12 +1523,18 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         if w.inserted:  # whether a follow-up failed or not
             await _after_stored(w)
     _answer_stored(out, w, pin_step)
+    _answer_advice(out, review, advice, input.namespace)
+    return out
+
+
+def _answer_advice(out: MemorySetOutput, review: str, advice: list[str], namespace: str) -> None:
+    """What the answer advises: the review rule's advisory first when the row waits for
+    review, the value's `advice` last, and a proposal's `next` when it has none."""
     if review and _waits_for_review(out):
         out.advisories = [review_policy.set_advisory(review), *out.advisories]
     out.advisories = [*out.advisories, *advice]
     if out.status == "proposed" and not out.next:
-        out.next = proposal_next_hint(input.namespace)
-    return out
+        out.next = proposal_next_hint(namespace)
 
 
 def _shape_advice(value: Any, memory_type: str) -> list[str]:
