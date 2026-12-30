@@ -200,6 +200,7 @@ test("a timeout while a GitHub body is read is a timeout", async () => {
     fetch: async (url) => {
       const href = String(url);
       if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
+      if (href.endsWith("/commits?sha=main&per_page=1")) return jsonResponse(200, [{ sha: commit }]);
       return {
         ok: true,
         status: 200,
@@ -217,6 +218,7 @@ test("a timeout while a GitHub body is read is a timeout", async () => {
     fetch: async (url) => {
       const href = String(url);
       if (href.endsWith("/repos/acme/widgets")) return jsonResponse(200, { private: false, default_branch: "main" });
+      if (href.endsWith("/commits?sha=main&per_page=1")) return jsonResponse(200, [{ sha: commit }]);
       if (href.includes("/git/trees/")) {
         return jsonResponse(200, {
           truncated: false,
