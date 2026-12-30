@@ -450,7 +450,7 @@ describe("Runs replays a run of another namespace in that namespace", () => {
 });
 
 // The agent filter starts from the page's address: `?agent=<name>` opens the page on that
-// agent's runs, and the Curator tab's "Pass history" link names the curator's.
+// agent's runs, and the Curator tab's "Curator run history" link names the curator's.
 describe("Runs starts from the agent its address names", () => {
   // A curator pass's row, a run a caller filed under the curator's name, and what the page
   // asked run.list for.
