@@ -347,8 +347,7 @@ def test_added_rows_past_one_page_are_listed_across_pages_and_erased_by_one_conf
     sent = json.dumps(body)
     assert not any(r["key"] in sent for r in listed)
     started = _post(url, org_admin, "erasure.request", {"org": org, **body})
-    # Each memory is purged by its own mutations, about half a second a memory under the
-    # Postgres authority.
+    # Each memory is purged by its own mutations, one memory after another.
     status = _finished(url, org_admin, org, started["erasure_id"], max_wait=1200)
     assert status["status"] == "completed", status
     assert status["residue_count"] == 0, status

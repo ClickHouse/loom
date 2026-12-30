@@ -4,14 +4,14 @@ requires a token (`per_item_world`).
 The shadow row `roadmap` of `eng~derived` carries the copy `P`, whose list names x and l,
 and quotes Ana's words in a planning call of `eng` that a `derived_from` edge names as its
 source. x and r administer `eng` and `r1`, the label's namespace; `P`'s list leaves r out.
-Previewing Ana, x sees the row listed with its basis and path. r and an org admin see it
-in no field of a block, `P`'s mirror line has no figure for them, and r's block reads the
-same as before the edge existed; a viewer and a platform admin, who holds no role in the
-org, get no preview. r's person export serves the same derived sections with and without
-the row, x's serves it once. r's confirmation erases it and its census finds nothing left:
-the receipt counts it in no derived figure and gives `P`'s mirror line no figure. The
-viewer l reads the row before erasure but gets no receipt from `erasure.status` or
-`erasure.list`.
+Previewing Ana, x sees the row listed with its basis and path. r and an org admin, one who
+also holds the platform role included, see it in no field of a block, `P`'s mirror line has
+no figure for them, and r's block reads the same as before the edge existed; a viewer and a
+platform admin, who holds no role in the org, get no preview. r's person export serves the
+same derived sections with and without the row, x's serves it once. r's confirmation erases
+it and its census finds nothing left: the receipt counts it in no derived figure and gives
+`P`'s mirror line no figure. The viewer l reads the row before erasure but gets no receipt
+from `erasure.status` or `erasure.list`.
 
 A row can also be built only from one of Ana's copies behind the mirror line: a planning
 call a mirrored recording source of `eng` keeps in `P`'s mirror, its list naming x, which
@@ -26,7 +26,7 @@ one is refused 503 `rollout_incomplete`, with or without a row built from it.
 
 A defect these fail on: a per-item row the requester's lists do not admit listed or
 counted in a preview block, an export or a receipt figure, a mirror line's figure
-answered to an admin of the org, a hidden row the confirmation leaves, a row built
+answered to any caller with a token, a hidden row the confirmation leaves, a row built
 only from one of the person's copies kept by a confirmation that includes its line or
 erased by one that leaves it, served to a requester the copy's list does not admit or
 who asks for no per-item row, or a confirmation accepted while a replica would keep it.
@@ -75,11 +75,12 @@ REQUESTER = "ops@example.com"
 DERIVED_SECTIONS = ("derived_rows", "decisions", "added_rows")
 NO_ROWS = {"document": 0, "memory": 0, "shadow": 0}
 # Who probes each surface, beside x, who administers `eng` and is on `P`'s list.
-HIDDEN_FROM = ("r-admin", "org-admin")
+HIDDEN_FROM = ("r-admin", "org-admin", "both-roles")
 
 
 async def _admins(w: PerItemWorld, mint: Callable[..., str]) -> None:
-    """x and r as admins of `eng` and `r1`, an org admin and a platform admin."""
+    """x and r as admins of `eng` and `r1`, an org admin, a platform admin and a caller with
+    both roles."""
     person = {"roles": ["admin"], "is_service_account": False, "first_party": True}
     admins = ("x", "r")
     await grant_people(w.store, w.org, admins, role="admin", version=2)
@@ -92,6 +93,9 @@ async def _admins(w: PerItemWorld, mint: Callable[..., str]) -> None:
             **person,
         )
     w.tokens["org-admin"] = mint(org=w.org, namespaces=["*"], roles=["org_admin"], subject="sa:org")
+    w.tokens["both-roles"] = mint(
+        org=w.org, namespaces=["*"], roles=["org_admin", "platform_admin"], subject="sa:both"
+    )
     w.tokens["platform"] = mint(
         org=w.org, namespaces=["*"], roles=["platform_admin"], subject="sa:platform"
     )
