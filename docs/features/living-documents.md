@@ -506,8 +506,8 @@ stored under the name that holds it
 ([labels](../architecture/labels.md#reading-a-shadow)). The shadow can hold, at one
 address, a document you read and earlier a document you cannot, so each closed episode
 there is shown only to the readers of the document version it belongs to, and an episode
-of one document that a later document's write closed is shown to nobody. When a labelled
-write moved the document between the namespace and its shadow, its history also lists the
+of a version of another label that a later write closed is shown to nobody. When a write
+moved the document between the namespace and its shadow, its history also lists the
 episodes it left under the other name.
 
 `knowledge.outline` serves each section's open mark on its entry (`mark`), and the marks

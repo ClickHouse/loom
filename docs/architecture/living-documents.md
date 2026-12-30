@@ -1433,11 +1433,12 @@ mode serves them as `stale_history` through the same redaction (`marks_read.serv
 closed episode with `closed` taken from the last part its close closed, and no note. A
 document stored in a derived shadow has its episodes read under the caller's label
 condition: each episode version carries the label columns of the head it was written
-under, so a reader is served those of the versions it reads, and an episode of another
-document that a later document's wave closes or carries there takes no label and is served
-to nobody. No ended edge of such a document is read, since an edge row carries no label. The report also reads the episodes
-the other name holds when a write moved the document between the target and its shadow,
-and the target's ended edges when it moved from there
+under, so a reader is served those of the versions it reads, and an episode of a version
+of another label that a later wave closes or carries there, or that a pass raises from the
+replaced version before the head's parse lands, takes no label and is served to nobody. No
+ended edge of such a document is read, since an edge row carries no label. The report also
+reads the episodes the other name holds when a write moved the document between the target
+and its shadow, and the target's ended edges when it moved from there
 (`serving.in_history_of`, [labels](labels.md#reading-a-shadow)).
 `knowledge.outline` reads the open marks beside its chunks and anchors and serves each
 section's code mark on its entry, the rest in `document_marks`.

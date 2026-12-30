@@ -289,7 +289,8 @@ async def test_a_plan_that_reaches_a_row_waits_for_every_build_to_run_the_step(
     stored: dict[str, Any], caller: dict[str, Any], monkeypatch: pytest.MonkeyPatch, ready: bool
 ) -> None:
     async def fleet_at_cached(migration: int) -> bool:
-        assert migration == label_scope.DERIVED_LABEL_MIGRATION
+        # The build that takes a shadow's reached episodes; it runs the step too.
+        assert migration == label_scope.EPISODE_LABEL_MIGRATION
         return ready
 
     monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
@@ -303,6 +304,15 @@ async def test_a_plan_that_reaches_a_row_waits_for_every_build_to_run_the_step(
         assert await label_reach.plan_detail("acme", ["r~derived"]) == ""
         return
     assert json.loads(await label_reach.plan_detail("acme", ["r"])) == {"label_reach": "org"}
+
+
+def test_the_step_waits_for_the_build_that_takes_a_shadows_episodes() -> None:
+    """The plan's gate names the migration that labels a shadow's episodes, a later one
+    than the build that first ran the step."""
+    migrations = Path(__file__).parents[2] / "schemas" / "migrations"
+    (named,) = migrations.glob(f"{label_scope.EPISODE_LABEL_MIGRATION}_*.sql")
+    assert named.name.endswith("_document_mark_labels.sql")
+    assert label_scope.EPISODE_LABEL_MIGRATION > label_scope.DERIVED_LABEL_MIGRATION
 
 
 class _Keys:
@@ -355,6 +365,8 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "held": {"doc-held": (3,)},
         "hold_reads": [],
         "stored": {},
+        "orphans": [],
+        "episodes_deleted": [],
     }
     seen["keys"] = _Keys({}, seen["order"])
 
@@ -401,6 +413,16 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["outside"].append((ns, admitted, dict(waiting)))
         return 0 if admitted is None else 2
 
+    async def reached_episodes(org: str, ns: str, *_: Any) -> list[tuple[str, ...]]:
+        seen["order"].append(f"episodes:{ns}")
+        return list(seen["orphans"])
+
+    async def delete_episodes(org: str, ns: str, keys: Any) -> None:
+        seen["episodes_deleted"].append(list(keys))
+
+    async def count_episodes(org: str, ns: str, keys: Any) -> int:
+        return len(keys)
+
     async def request_purge(spec: Any, org: str, ns: str, **_: Any) -> None:
         # Both memory indexes hold copies of the reached rows: each takes one request.
         if spec is MEMORY_CHUNK_INDEX:
@@ -417,6 +439,9 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(label_reach, "_erase_versions", erase_versions)
     monkeypatch.setattr(steps_labels, "count_outside", count_outside)
     monkeypatch.setattr(steps_labels, "stored_versions", stored_versions)
+    monkeypatch.setattr(steps_labels, "reached_episodes", reached_episodes, raising=False)
+    monkeypatch.setattr(steps_labels, "delete_episodes", delete_episodes, raising=False)
+    monkeypatch.setattr(steps_labels, "count_episodes", count_episodes, raising=False)
     monkeypatch.setattr(hold_waits, "run_page", run_page)
     monkeypatch.setattr(hold_waits, "record_waits", record_waits)
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
@@ -484,6 +509,31 @@ async def test_a_scoped_plan_erases_only_what_it_admits_and_counts_the_rest(
     assert {p["ns"] for _sql, p in erased["keys"].sent} == {"c~derived"}
     assert erased["purged"] == erased["chunks_purged"] == ["c~derived"]
     assert detail["label_outside"] == 4
+
+
+async def test_a_shadows_episodes_go_after_its_documents_and_a_held_addresss_count_as_left(
+    erased: dict[str, Any],
+) -> None:
+    """In a derived shadow, once its documents went, the episodes no version left carries
+    the label of go; a target's carry no label and are not read. A held address keeps its
+    episodes, counted as left, but a held document the release takes whole
+    (`doc-held`)."""
+    erased["held"] = {"doc-held": (3,), "doc-kept": (5,)}
+    at = ("acme", "c~derived")
+    erased["orphans"] = [
+        (*at, "doc-gone", "code", "m1"),
+        (*at, "doc-held", "code", "m2"),
+        (*at, "doc-kept", "code", "m3"),
+        (*at, "doc-kept", "decision", "m4"),
+    ]
+    _n, detail = await _step("org")
+    assert erased["order"].index("episodes:c~derived") > erased["order"].index("documents")
+    assert "episodes:d" not in erased["order"]
+    assert erased["episodes_deleted"] == [[(*at, "doc-gone", "code", "m1")]]
+    # One read of the holds for the documents, one for the episodes' addresses.
+    assert erased["hold_reads"][-1] == ["doc-gone", "doc-held", "doc-kept"]
+    # Nothing outside a plan that takes every reached row, but doc-kept's two episodes.
+    assert detail["label_outside"] == 2
 
 
 async def test_a_key_whose_latest_version_is_reached_goes_whole_with_its_history_and_copies(
@@ -807,44 +857,55 @@ async def test_on_the_real_tables_a_document_goes_whole_or_by_its_taken_versions
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_on_the_real_tables_a_taken_version_takes_the_episodes_of_its_label_alone(
+async def test_on_the_real_tables_a_reached_episode_goes_whole_once_no_version_carries_its_label(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A shadow document whose latest version stays loses its taken versions' mark
-    episodes: those stamped with a taken version's label (set 7) and no label of a version
-    that stays. The latest version's episodes (set 9), one carried into it under no label,
-    another document's episode of set 7 and the episodes of a document written again under
-    set 7, whose newer version stays with that label, stay; the count of what the step
-    leaves outside a plan that admits set 7 counts the reached episodes of set 8. Fails
-    when a taken version's episode stays, which its label would still serve to the readers
-    of that set, or when the delete takes an episode a version that stays carries."""
+    """After a shadow's documents step, each episode with a reached version the plan admits
+    whose label no version left at its address carries goes with every version of it: at
+    `moved_on`, whose taken version 1 the step deleted, and where a version of no label
+    followed (mark 3); at `purged`, whose versions a tombstone purge deleted; at `retired`,
+    whose set 7 version a retired-version purge deleted. The episodes of set 9, which the
+    plan does not reach, of set 8, which it leaves (counted outside), and of set 7 at
+    `again`, whose version that stays carries set 7, stay. A held address keeps its
+    episodes: those the step would take there count as left, but at a held document the
+    release takes whole (`held_whole`). Fails when such an episode stays uncounted, which
+    no later step finds once its version is gone, when a version of no label after it stays
+    holding its section and parts, or when the delete takes an episode a version that stays
+    carries."""
     versions = [
         # (document, version, label set id): set 7 reached and admitted, 9 not reached
-        ("moved_on", 1, 7),
         ("moved_on", 2, 9),
-        ("again", 1, 7),
         ("again", 2, 7),
-        ("other", 1, 7),
+        ("retired", 3, 9),
+        ("held", 2, 9),
+        ("held_whole", 1, 7),
     ]
+    entry = "r#5:everyone"
     episodes = [
-        # (document, mark, version, label set id)
-        ("moved_on", 1, 1, 7),
-        ("moved_on", 1, 2, 7),
-        ("moved_on", 2, 1, 9),
-        ("moved_on", 3, 1, 7),
-        ("moved_on", 3, 2, 0),
-        ("moved_on", 4, 1, 8),
-        ("again", 5, 1, 7),
-        ("other", 6, 1, 7),
+        # (document, mark, version, label set id, removals)
+        ("moved_on", 1, 1, 7, ""),
+        ("moved_on", 1, 2, 7, ""),
+        ("moved_on", 2, 1, 9, ""),
+        ("moved_on", 3, 1, 7, ""),
+        ("moved_on", 3, 2, 0, ""),
+        ("moved_on", 4, 1, 8, ""),
+        ("again", 5, 1, 7, ""),
+        ("purged", 6, 1, 7, ""),
+        ("purged", 6, 2, 0, ""),
+        ("retired", 7, 1, 7, ""),
+        ("retired", 8, 1, 9, ""),
+        ("held", 9, 1, 7, ""),
+        # reached by its removal: a label no stored version carries
+        ("held_whole", 10, 1, 7, entry),
     ]
     rows = ", ".join(
         f"('o', 'c~derived', '{uri}', 'x', {v}, toDateTime('2026-0{v}-05 00:00:00'), {set_id})"
         for uri, v, set_id in versions
     )
     marks = ", ".join(
-        f"('o', 'c~derived', '{uri}', 'code', '00000000-0000-4000-8000-00000000000{n}', "
-        f"{v}, {set_id})"
-        for uri, n, v, set_id in episodes
+        f"('o', 'c~derived', '{uri}', 'code', '00000000-0000-4000-8000-{n:012d}', {v}, "
+        f"{set_id}, [{repr(removed) if removed else ''}])"
+        for uri, n, v, set_id, removed in episodes
     )
     ch = clickhouse_local.KeptCH(
         tmp_path,
@@ -852,8 +913,9 @@ async def test_on_the_real_tables_a_taken_version_takes_the_episodes_of_its_labe
         clickhouse_local.ddl("document_marks"),
         "INSERT INTO loom.documents (org, namespace, source_uri, content, version, ingested_at, "
         f"label_set_id) VALUES {rows}",
+        # Each version stored: an insert's block would otherwise keep a key's newest alone.
         "INSERT INTO loom.document_marks (org, namespace, source_uri, cause, mark_id, version, "
-        f"label_set_id) VALUES {marks}",
+        f"label_set_id, reach_removed) SETTINGS optimize_on_insert = 0 VALUES {marks}",
     )
 
     async def delete_scoped(table: str, *, org: str, scope_where: str, params: Any, ch: Any) -> int:
@@ -867,23 +929,45 @@ async def test_on_the_real_tables_a_taken_version_takes_the_episodes_of_its_labe
         )
         return int(row["n"])
 
+    holds: list[list[str]] = []
+
+    async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        holds.append(sorted(uris))
+        return {u: (1,) for u in uris if u.startswith("held")}
+
+    async def left() -> list[tuple[str, int, int, int]]:
+        found = await ch.query_all(
+            "SELECT source_uri, toString(mark_id) AS mark, version, label_set_id "
+            "FROM loom.document_marks ORDER BY mark, version"
+        )
+        return [
+            (r["source_uri"], int(r["mark"][-2:]), r["version"], r["label_set_id"]) for r in found
+        ]
+
     monkeypatch.setattr(steps_labels, "delete_scoped", delete_scoped)
-    taken = {"moved_on": (1,), "again": (1,)}
-    await steps_labels.delete_version_episodes("o", "c~derived", taken, ch=ch)
-    left = await ch.query_all(
-        "SELECT source_uri, toString(mark_id) AS mark, version, label_set_id "
-        "FROM loom.document_marks ORDER BY mark, version"
+    monkeypatch.setattr(steps_labels, "_default_client", lambda: ch)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    reached = Reached((7, 8), (entry,))
+    kept = await label_reach._erase_episodes(
+        "o", "c~derived", reached, [7], released=frozenset({"held_whole"})
     )
-    assert [(r["source_uri"], r["mark"][-1], r["version"], r["label_set_id"]) for r in left] == [
-        ("moved_on", "2", 1, 9),
-        ("moved_on", "3", 2, 0),
-        ("moved_on", "4", 1, 8),
-        ("again", "5", 1, 7),
-        ("other", "6", 1, 7),
+    assert await left() == [
+        ("moved_on", 2, 1, 9),
+        ("moved_on", 4, 1, 8),
+        ("again", 5, 1, 7),
+        ("retired", 8, 1, 9),
+        ("held", 9, 1, 7),
+        ("held_whole", 10, 1, 7),
     ]
+    # One read of the holds, of the addresses whose episodes the step would take.
+    assert holds == [["held", "held_whole", "moved_on", "purged", "retired"]]
+    assert kept == 1  # the held address's episode; the held document's release takes its own
     monkeypatch.setattr(steps_labels, "_OUTSIDE_TABLES", ("loom.document_marks",))
     # mark 4, reached by set 8, which the plan leaves.
-    assert await steps_labels.count_outside("o", "c~derived", [7, 8], [], [7], ch=ch) == 1
+    assert await steps_labels.count_outside("o", "c~derived", [7, 8], [entry], [7], ch=ch) == 1
+    # A plan that takes every reached row takes mark 4 as well.
+    await label_reach._erase_episodes("o", "c~derived", reached, None, released=frozenset())
+    assert [m for _, m, _, _ in await left()] == [2, 5, 8, 9, 10]
 
 
 # The tables a revision purge reads or deletes besides those the step deletes itself.
@@ -1054,8 +1138,8 @@ async def test_the_postgres_heads_go_before_the_clickhouse_rows_and_the_document
     monkeypatch.setattr(steps_pg, "delete_pg_reached", delete_pg_reached)
     await _step({"c~derived": [7]})
     order = erased["order"]
-    assert order[0] == "pg:c~derived" and order[-1] == "documents"
-    assert set(order[1:-1]) == set(steps_labels.REACH_TABLES)
+    assert order[0] == "pg:c~derived" and order[-2:] == ["documents", "episodes:c~derived"]
+    assert set(order[1:-2]) == set(steps_labels.REACH_TABLES)
 
 
 def _sort_keys() -> dict[str, list[str]]:
@@ -1196,7 +1280,7 @@ async def test_a_document_held_stays_waiting_and_one_left_otherwise_runs_the_ste
     docs = [*_DOCS, ReachedDocument("doc-free", False, (6, 7))]
     waiting = {"doc-old": (1,), "doc-held": (4,)}
     taken = await label_reach._erase_documents("acme", "e", "c~derived", docs, reference="")
-    assert taken == (1 + 2, waiting)
+    assert taken == (1 + 2, waiting, frozenset({"doc-held"}))
     assert erased["hold_reads"] == [["doc-old", "doc-free", "doc-held"]]
     assert erased["waits"] == [
         (
@@ -1228,7 +1312,7 @@ async def test_a_document_written_again_since_the_read_loses_the_versions_read_a
     the versions the step read."""
     erased["stored"] = {"doc-1": {2, 3, 9}}
     taken = await label_reach._erase_documents("acme", "e", "c~derived", _DOCS, reference="")
-    assert taken == (0 + 3, {"doc-held": (4,)})
+    assert taken == (0 + 3, {"doc-held": (4,)}, frozenset({"doc-held"}))
     assert erased["docs"] == [("c~derived", ["doc-held"])]
     assert erased["versions"] == [("c~derived", {"doc-old": (1,), "doc-1": (2, 3)})]
 
@@ -1236,11 +1320,11 @@ async def test_a_document_written_again_since_the_read_loses_the_versions_read_a
 async def test_the_reads_that_decide_what_the_step_takes_are_sequential(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The reads of the documents, keys and threads the step takes, and the page's and the
-    release's read of the stored versions before a delete by address, see every replica's
-    newest versions: a version the first read missed and the page's saw would read as
-    written again and stay, a key would leave an older version to be served again, and a
-    delete by address would take a newer version."""
+    """The reads of the documents, keys, threads and episodes the step takes, and the
+    page's and the release's read of the stored versions before a delete by address, see
+    every replica's newest versions: a version the first read missed and the page's saw
+    would read as written again and stay, a key would leave an older version to be served
+    again, and a delete by address would take a newer version."""
     from server.core.ch import sequential_reads_active
 
     seen: list[bool] = []
@@ -1262,15 +1346,19 @@ async def test_the_reads_that_decide_what_the_step_takes_are_sequential(
     assert found == {"doc-1": frozenset({2, 3})}
     await steps_labels.reached_documents("acme", "c~derived", [7], [], None)
     await steps_labels.erase_reached("acme", "c~derived", [7], [], None)
-    # The stored versions, the documents, each family's keys and the newest threads.
-    assert seen == [True] * (3 + len(steps_labels.FAMILIES))
+    await steps_labels.reached_episodes("acme", "c~derived", [7], [], None)
+    await steps_labels.version_labels("acme", "c~derived", {"doc-1": (2,)})
+    # The stored versions, the documents, each family's keys, the newest threads, the
+    # episodes no version left carries the label of, and the labels of versions a release
+    # takes: an episode a version on another replica carries stays.
+    assert seen == [True] * (5 + len(steps_labels.FAMILIES))
 
 
 @pytest.fixture
 def released(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The release runner over fakes: the stored versions of each document, the holds, and
     what it runs and deletes."""
-    seen: dict[str, Any] = {"held": {}, "stored": {}, "docs": [], "versions": []}
+    seen: dict[str, Any] = {"held": {}, "stored": {}, "docs": [], "versions": [], "order": []}
 
     async def held_documents(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
         return {u: seen["held"][u] for u in uris if u in seen["held"]}
@@ -1284,10 +1372,25 @@ def released(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def erase_versions(org: str, erasure_id: str, ns: str, versions: Any) -> int:
         seen["versions"].append(dict(versions))
+        seen["order"].append("versions")
         return sum(map(len, versions.values()))
+
+    async def version_labels(org: str, ns: str, versions: Any) -> list[Any]:
+        seen["order"].append(("labels", dict(versions)))
+        return [(uri, 7, []) for uri in sorted(versions)]
+
+    async def labelled_episodes(org: str, ns: str, labels: Any) -> list[tuple[str, ...]]:
+        seen["order"].append(("episodes", list(labels)))
+        return [(org, ns, uri, "code", "m1") for uri, _set, _removed in labels]
+
+    async def delete_episodes(org: str, ns: str, keys: Any) -> None:
+        seen["order"].append(("deleted", list(keys)))
 
     monkeypatch.setattr(legal_holds, "held_documents", held_documents)
     monkeypatch.setattr(steps_labels, "stored_versions", stored_versions)
+    monkeypatch.setattr(steps_labels, "version_labels", version_labels, raising=False)
+    monkeypatch.setattr(steps_labels, "labelled_episodes", labelled_episodes, raising=False)
+    monkeypatch.setattr(steps_labels, "delete_episodes", delete_episodes, raising=False)
     monkeypatch.setattr(label_reach, "_erase_versions", erase_versions)
     monkeypatch.setattr(hold_waits, "run_page", run_page)
     return seen
@@ -1315,6 +1418,21 @@ async def test_a_release_takes_the_versions_its_wait_row_names_and_never_a_newer
     assert left.value.left == ("held",)
     assert released["docs"] == [["same", "gone"]]
     assert released["versions"] == [{"older": [1], "rewritten": [2]}]
+    # A shadow's taken versions' labels are read before they go, and the episodes no
+    # version left carries one of go after them.
+    taken = {"older": [1], "rewritten": [2]}
+    labelled = [("older", 7, []), ("rewritten", 7, [])]
+    at = ("acme", "c~derived")
+    assert released["order"] == [
+        ("labels", taken),
+        "versions",
+        ("episodes", labelled),
+        ("deleted", [(*at, uri, "code", "m1") for uri in ("older", "rewritten")]),
+    ]
+    released["order"].clear()
+    with pytest.raises(hold_waits.ReleaseLeft):
+        await label_reach.release_reached("acme", "c", docs, erasure_id="e", rows=rows)
+    assert released["order"] == ["versions"]  # a target's episodes carry no label
 
 
 async def test_the_documents_run_in_pages_halved_on_overflow_and_ask_one_index_rebuild(
@@ -1370,7 +1488,7 @@ async def test_the_documents_run_in_pages_halved_on_overflow_and_ask_one_index_r
         return await label_reach._erase_documents("acme", "e", "c", docs, reference="")
 
     docs = [f"doc-{i}" for i in range(6)]
-    assert await erase(whole(*docs)) == (6, {})
+    assert await erase(whole(*docs)) == (6, {}, frozenset())
     assert runs == [docs[:2], docs[2:4], docs[4:]]
     assert purges == ["c"]
     with pytest.raises(hold_waits.ReleaseLeft) as left:
@@ -1455,9 +1573,6 @@ def versions_taken(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         order.append("revisions")
         seen["purges"].append((dict(revisions), kw))
 
-    async def delete_version_episodes(org: str, ns: str, versions: Any) -> None:
-        order.append("episodes")
-
     async def delete_version_documents(org: str, ns: str, versions: Any) -> None:
         order.append("documents")
 
@@ -1465,7 +1580,6 @@ def versions_taken(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(steps_labels, "taken_originals", taken_originals)
     monkeypatch.setattr(steps_labels, "delete_version_chunks", delete_version_chunks)
     monkeypatch.setattr(steps_labels, "taken_revisions", taken_revisions)
-    monkeypatch.setattr(steps_labels, "delete_version_episodes", delete_version_episodes)
     monkeypatch.setattr(steps_labels, "delete_version_documents", delete_version_documents)
     monkeypatch.setattr(hold_waits, "_document_steps", document_steps)
     monkeypatch.setattr(label_reach.index_state, "slot_fill_wait_seconds", copy_fill)
@@ -1513,10 +1627,9 @@ async def test_a_taken_versions_rows_go_in_order_their_documents_rows_last(
     # A derived shadow's clusters, trained within its label sets, go whole: the erasure
     # drops them (`vector_ivf_maintenance.drop_shadow_clusters`).
     assert seen["copies"][0][1]["whole"] == ["c~derived"]
-    # A shadow document's episodes carry its versions' labels: those of the taken versions
-    # go before the rows of `loom.documents` the labels are read from. A target's episodes
-    # carry none, so it reads nothing for them.
-    assert seen["order"][-2:] == ["episodes", "documents"]
+    # A shadow's episodes go after its versions, by their own labels: the step's sweep
+    # and the release's (`_erase_episodes`, `release_reached`).
+    assert seen["order"][-2:] == ["revisions", "documents"]
 
 
 async def test_a_taken_versions_vectors_in_a_later_graph_table_note_the_rebuild(

@@ -125,6 +125,15 @@ TURN_PER_ITEM_MIGRATION: Final = 499
 # deletes those a fact it erases links. A capture drawn from per-item reads stores its
 # turns there only once every live build runs it, and none of them before.
 CAPTURE_TURNS_MIGRATION: Final = 507
+# The migration that adds the label columns to the mark episodes
+# (schemas/migrations/533_document_mark_labels.sql). Its build stamps a derived shadow's
+# episodes with their head's label and takes those a label namespace's erasure reaches,
+# so that erasure starts only once every live build runs it: a saga an older build resumes
+# would complete leaving them.
+EPISODE_LABEL_MIGRATION: Final = 533
+# A row's label columns: its label set id and its removals (`label_set_id`,
+# `reach_removed`).
+RowLabel = tuple[int, tuple[str, ...]]
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the

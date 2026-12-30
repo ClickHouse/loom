@@ -224,6 +224,7 @@ from server.knowledge.store import (
     discussion_turns,
     document_facets,
     document_marks,
+    document_parses,
     document_purge,
     document_removals,
     documents,
@@ -1488,6 +1489,29 @@ async def _facet_mirror_lists(client: _SettingsRecorder) -> None:
     ((_, sent),) = client.sent
     assert sent["use_query_condition_cache"] == 0 and sent["readonly"] == 2
     assert sent["max_execution_time"] == 30 and type(sent["max_execution_time"]) is int
+
+
+async def _stored_episode_labels(client: _SettingsRecorder) -> None:
+    """The newest stored label of each episode of a shadow document a wave writes, read at
+    sequential consistency: a replica behind the newest version reads none or an older
+    label, and the version written next would take the head's label in its place."""
+    await document_marks.episode_labels(
+        [("acme", "team~derived", "a.md", "code", "00000000-0000-4000-8000-000000000001")],
+        ch=client,  # type: ignore[arg-type]
+    )
+    assert [s.get("select_sequential_consistency") for _, s in client.sent] == [1]
+
+
+async def _shadow_parse_stamps(client: _SettingsRecorder) -> None:
+    """Which text the stored parse of each shadow document a wave opens an episode of was
+    taken from, read at sequential consistency: a replica behind reads the replaced
+    document's parse, or none, and the new episode would carry no label."""
+    await document_parses.text_stamps(
+        "acme",
+        [("team~derived", "a.md")],
+        ch=client,  # type: ignore[arg-type]
+    )
+    assert [s.get("select_sequential_consistency") for _, s in client.sent] == [1]
 
 
 async def _held_originals(client: _SettingsRecorder) -> None:
@@ -4880,11 +4904,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["a.md", "b.md"],
         ch=c,  # type: ignore[arg-type]
     ),
-    "stored labels of shadow documents' episodes": lambda c: document_marks.episode_labels(
-        "acme",
-        [("team~derived", "a.md", "code", "00000000-0000-4000-8000-000000000001")],
-        ch=c,  # type: ignore[arg-type]
-    ),
+    "stored labels of shadow documents' episodes": _stored_episode_labels,
+    "stored parses of shadow documents a wave opens an episode of": _shadow_parse_stamps,
     # A search's facet counts admit a mirror's copies by the list each group carries, and
     # count them by the admission term that picks the copies of the admitted lists.
     "facet counts' access-list groups": _facet_mirror_lists,

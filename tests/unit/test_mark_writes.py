@@ -74,9 +74,12 @@ class _Store:
         # (namespace, source_uri, section_key, cause) -> the open key's newest version
         self.open_versions: dict[tuple[str, ...], int] = {}
         self.versions_asked: list[list[tuple[str, ...]]] = []
-        # (namespace, source_uri, cause, mark_id) -> the episode's newest stored label
+        # (org, namespace, source_uri, cause, mark_id) -> the episode's newest stored label
         self.episode_labels: dict[tuple[str, ...], tuple[int, tuple[str, ...]]] = {}
         self.labels_asked: list[list[tuple[str, ...]]] = []
+        # (namespace, source_uri) -> which text the document's stored parse was taken from
+        self.stamps: dict[tuple[str, str], dict[str, Any]] = {}
+        self.stamps_asked: list[list[tuple[str, str]]] = []
 
     async def _insert(self, table: str, rows: Any) -> None:
         if not rows:
@@ -104,13 +107,18 @@ class _Store:
             self.versions_asked.append(sorted(keys))
             return {k: v for k, v in self.open_versions.items() if k in keys}
 
-        async def episode_labels(org: str, keys: Any, **_: Any) -> Any:
+        async def episode_labels(keys: Any, **_: Any) -> Any:
             self.labels_asked.append(sorted(keys))
             return {k: v for k, v in self.episode_labels.items() if k in keys}
+
+        async def text_stamps(org: str, keys: Any, **_: Any) -> Any:
+            self.stamps_asked.append(sorted(keys))
+            return {k: v for k, v in self.stamps.items() if k in keys}
 
         monkeypatch.setattr(document_marks, "insert", marks_insert)
         monkeypatch.setattr(document_marks, "open_key_versions", open_key_versions)
         monkeypatch.setattr(document_marks, "episode_labels", episode_labels)
+        monkeypatch.setattr(document_parses, "text_stamps", text_stamps, raising=False)
         monkeypatch.setattr(document_anchors, "insert", anchors_insert)
         monkeypatch.setattr(document_parses, "insert", parses_insert)
         monkeypatch.setattr(mark_writes, "_stamp", stamp)
@@ -303,6 +311,9 @@ def test_a_write_stamp_names_its_own_repositorys_newest_anchor() -> None:
 
 SHADOW = naming.shadow_of("docs")
 REMOVED = ["docs#1:user:kim:shared"]
+# A shadow head of set 7, and a stored parse taken from its text.
+HEAD = {"version": 4, "content_sha256": "text-4", "label_set_id": 7, "reach_removed": []}
+PARSED = {"content_sha256": "text-4", "doc_version": 4, "tombstoned_at": None}
 
 
 async def test_an_episode_carries_the_label_of_the_shadow_head_it_is_written_under(
@@ -323,10 +334,10 @@ async def test_an_episode_carries_the_label_of_the_shadow_head_it_is_written_und
     async def mark_label_heads(org: str, namespace: str, uris: list[str], **_: Any) -> Any:
         held = {source_claims.claim_name(org, namespace, u) for u in uris} <= claims.held
         asked.append((namespace, sorted(uris), held))
-        head = {"source_uri": "doc://a.md", "label_set_id": 7, "reach_removed": REMOVED}
-        return {"doc://a.md": head}
+        return {"doc://a.md": {**HEAD, "source_uri": "doc://a.md", "reach_removed": REMOVED}}
 
     monkeypatch.setattr(documents_repo, "mark_label_heads", mark_label_heads, raising=False)
+    store.stamps = {(SHADOW, "doc://a.md"): PARSED}
     docs = [(SHADOW, "doc://a.md"), (SHADOW, "doc://b.md"), ("docs", "doc://c.md")]
     kept = document_marks.mark_row(
         replace(_mark("doc://a.md"), namespace=SHADOW, mark_id="e-kept", open=False),
@@ -345,7 +356,9 @@ async def test_an_episode_carries_the_label_of_the_shadow_head_it_is_written_und
     assert asked == [(SHADOW, ["doc://a.md", "doc://b.md"], True)]
     # The shadow's episodes' stored labels are read, the target's are not.
     assert store.labels_asked == [
-        sorted((SHADOW, uri, "code", _mark(uri).mark_id) for uri in ("doc://a.md", "doc://b.md"))
+        sorted(
+            (ORG, SHADOW, uri, "code", _mark(uri).mark_id) for uri in ("doc://a.md", "doc://b.md")
+        )
     ]
     labels = {
         (r["namespace"], r["source_uri"], r["mark_id"]): (r["label_set_id"], r["reach_removed"])
@@ -376,9 +389,10 @@ async def test_an_episode_written_under_another_documents_head_carries_no_label(
     store.install(monkeypatch)
 
     async def mark_label_heads(org: str, namespace: str, uris: list[str], **_: Any) -> Any:
-        return {u: {"source_uri": u, "label_set_id": 7, "reach_removed": []} for u in uris}
+        return {u: {**HEAD, "source_uri": u} for u in uris}
 
     monkeypatch.setattr(documents_repo, "mark_label_heads", mark_label_heads, raising=False)
+    store.stamps = {(SHADOW, "doc://a.md"): PARSED}
 
     def mark(section: str) -> marks.Mark:
         m = replace(_mark("doc://a.md"), namespace=SHADOW, section_key=section)
@@ -386,8 +400,8 @@ async def test_an_episode_written_under_another_documents_head_carries_no_label(
 
     own, other, erased, new = (mark(s) for s in ("own", "other", "erased", "new"))
     store.episode_labels = {
-        (SHADOW, "doc://a.md", "code", own.mark_id): (7, ()),
-        (SHADOW, "doc://a.md", "code", other.mark_id): (9, ()),
+        (ORG, SHADOW, "doc://a.md", "code", own.mark_id): (7, ()),
+        (ORG, SHADOW, "doc://a.md", "code", other.mark_id): (9, ()),
     }
     close = marks.Close(how="text_changed", by="human:ada", by_kind="human", channel="", at=AT)
     written = MarkWrites()
@@ -407,3 +421,38 @@ async def test_an_episode_written_under_another_documents_head_carries_no_label(
         ("m-new", 7),
         ("m-new", 7),
     ]
+
+
+async def test_a_new_episode_raised_from_a_parse_of_another_text_carries_no_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pass opens an episode at each of three shadow addresses whose head is a document
+    of set 7. At `a.md` the stored parse was taken from another text: a write stored the
+    head over a replaced document and the head's parse has not landed (its effects failed,
+    or wait for the reconcile), so the sections and anchors the pass read are the replaced
+    document's. That episode carries no label. At `b.md` the wave writes the head's parse
+    with its marks, and at `c.md` the stored parse was taken from the head's text: both
+    carry set 7. Only the stored parses of the documents the wave parses no text of are
+    read. Fails when the episode at `a.md` takes set 7: the head's readers would read the
+    replaced document's section and anchors for good."""
+    claims = FakeLeases.install(monkeypatch, heads=False)
+    store = _Store(claims)
+    store.install(monkeypatch)
+
+    async def mark_label_heads(org: str, namespace: str, uris: list[str], **_: Any) -> Any:
+        return {u: {**HEAD, "source_uri": u} for u in uris}
+
+    monkeypatch.setattr(documents_repo, "mark_label_heads", mark_label_heads, raising=False)
+    store.stamps = {
+        (SHADOW, "doc://a.md"): {**PARSED, "content_sha256": "text-3", "doc_version": 3},
+        (SHADOW, "doc://c.md"): PARSED,
+    }
+    written = MarkWrites()
+    for uri in ("doc://a.md", "doc://b.md", "doc://c.md"):
+        after = replace(_mark(uri), namespace=SHADOW)
+        written.add(ORG, DocIdentity("-", "ada", "-"), before=None, after=after, actor="a")
+    parse = {**PARSED, "org": ORG, "namespace": SHADOW, "source_uri": "doc://b.md"}
+    await mark_writes.write_wave(WavePlan(marks=written, parses=[parse]), at=AT)  # type: ignore[list-item]
+    labels = {r["source_uri"]: r["label_set_id"] for r in store.rows[document_marks.EPISODES]}
+    assert labels == {"doc://a.md": 0, "doc://b.md": 7, "doc://c.md": 7}
+    assert store.stamps_asked == [[(SHADOW, "doc://a.md"), (SHADOW, "doc://c.md")]]

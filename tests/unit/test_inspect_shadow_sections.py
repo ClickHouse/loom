@@ -87,8 +87,9 @@ def _anchor(key: str) -> AnchorOut:
 class _Sections:
     """The reads behind the per-document sections, each recorded: the marks (a history's
     and the open ones'), the row that words the history's notes, the pages built from the
-    document, and the owner rows and anchors the open marks read. Each document holds one open mark, named after the name
-    that stores it, and the anchors `anchors` names by namespace."""
+    document, and the owner rows and anchors the open marks read. Each document holds one
+    open mark, named after the name that stores it, and the anchors `anchors` names by
+    namespace."""
 
     def __init__(self, stubs: Stubs, monkeypatch: pytest.MonkeyPatch) -> None:
         self.stubs = stubs
@@ -398,9 +399,10 @@ async def test_a_listing_of_shadow_documents_alone_words_their_notes_by_the_targ
     stubs: Stubs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every listed document is stored in the shadow: the rules its notes are worded from
-    are the target's, found under the target's name and under the shadow's, whichever the
-    note looks up. Fails when they are held under the shadow's name alone, where a lookup
-    by target finds none and the notes say publish where the target holds a draft."""
+    are the target's, held under the target's name, which the note looks up by the target
+    of the name that stores the document. Fails when they are held under the shadow's name
+    alone, where a lookup by target finds none and the notes say publish where the target
+    holds a draft."""
     _shadow_sets(monkeypatch)
     _Sections(stubs, monkeypatch)
     stubs.answers["newest_documents"] = [_row(SHADOW, 6, label=7)]
@@ -421,7 +423,7 @@ async def test_a_listing_of_shadow_documents_alone_words_their_notes_by_the_targ
     monkeypatch.setattr(document_rules, "review_actor", lambda: "process:ci-bot")
     monkeypatch.setattr(document_rules, "rules_for_reader", rules_for_reader)
     (kept,) = (await ki.handle_knowledge_inspect(_inp())).listed
-    assert [{k: given[0].get(k) for k in ("ns", SHADOW)}] == [{"ns": drafts, SHADOW: drafts}]
+    assert given == [{"ns": drafts}]
     assert kept.marks and "held as a draft" in kept.marks[0].note
 
 

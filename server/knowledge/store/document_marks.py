@@ -21,10 +21,10 @@ from typing import Any, Final, NamedTuple, TypedDict, cast
 from server.code.domain.index.repo_documents import address_prefix
 from server.core import label_scope, naming
 from server.core.background import gather_or_cancel
-from server.core.ch import decision_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain import marks
-from server.knowledge.domain.marks import BodyMarks, Mark, Part
+from server.knowledge.domain.marks import BodyMarks, EpisodeKey, Mark, Part
 from server.knowledge.store.documents import excluded_sql, prefixes_sql
 
 EPISODES = "loom.document_marks"
@@ -369,37 +369,36 @@ async def open_key_versions(
     return {tuple(str(r[c]) for c in OPEN_KEY[1:]): int(r["version"]) for r in rows}
 
 
-# The episode key less the org: (namespace, source_uri, cause, mark_id).
-EpisodeKey = tuple[str, str, str, str]
-
-
 async def episode_labels(
-    org: str, keys: Sequence[EpisodeKey], *, ch: _CHClient | None = None
-) -> dict[EpisodeKey, tuple[int, tuple[str, ...]]]:
+    keys: Sequence[EpisodeKey], *, ch: _CHClient | None = None
+) -> dict[EpisodeKey, label_scope.RowLabel]:
     """The label set and removals of the newest stored version of each episode of `keys`;
-    an episode with no stored version is absent. Point ranges of the whole episode key, the
-    keys bound a slice at a time. A decision statement: the label decides who reads the
-    episode version written next (`mark_writes.write_wave`)."""
-    wanted = sorted(set(keys))
-    with decision_reads():
-        rows = await query_all_sliced(
-            ch or _default_client(),
-            "SELECT namespace, source_uri, cause, mark_id,"
-            " argMax((label_set_id, reach_removed), version) AS label"
-            f" FROM {EPISODES} WHERE org = {{org:String}}"
-            " AND (namespace, source_uri, cause, mark_id)"
-            " IN {keys:Array(Tuple(String, String, String, UUID))}"
-            " GROUP BY namespace, source_uri, cause, mark_id LIMIT {n:UInt32}",
-            {"org": org, "keys": wanted, "n": len(wanted)},
-            "keys",
-        )
-    return {
-        (str(r["namespace"]), str(r["source_uri"]), str(r["cause"]), str(r["mark_id"])): (
-            int(r["label"][0]),
-            tuple(r["label"][1]),
-        )
-        for r in rows
-    }
+    an episode with no stored version is absent. Point ranges of the whole episode key, one
+    statement for each org, the keys bound a slice at a time. A decision statement read
+    sequentially consistent: the label decides who reads the episode version written next
+    (`mark_writes.write_wave`), and a replica behind the newest version reads none or an
+    older label."""
+    by_org: dict[str, list[tuple[str, ...]]] = defaultdict(list)
+    for k in sorted(set(keys)):
+        by_org[k[0]].append(k[1:])
+    out: dict[EpisodeKey, label_scope.RowLabel] = {}
+    with decision_reads(), sequential_reads():
+        for org, wanted in by_org.items():
+            rows = await query_all_sliced(
+                ch or _default_client(),
+                "SELECT namespace, source_uri, cause, mark_id,"
+                " argMax((label_set_id, reach_removed), version) AS label"
+                f" FROM {EPISODES} WHERE org = {{org:String}}"
+                " AND (namespace, source_uri, cause, mark_id)"
+                " IN {keys:Array(Tuple(String, String, String, UUID))}"
+                " GROUP BY namespace, source_uri, cause, mark_id LIMIT {n:UInt32}",
+                {"org": org, "keys": wanted, "n": len(wanted)},
+                "keys",
+            )
+            for r in rows:
+                key = (org, str(r["namespace"]), str(r["source_uri"]), str(r["cause"]))
+                out[(*key, str(r["mark_id"]))] = (int(r["label"][0]), tuple(r["label"][1]))
+    return out
 
 
 async def decision_episodes(

@@ -458,6 +458,12 @@ def _open_mark(section: str, at: datetime) -> marks.Mark:
     return out
 
 
+def _parse(version: int) -> dict[str, Any]:
+    """The parse record of `doc://a.md` in the shadow taken from its text of `version`."""
+    at = {"org": "acme", "namespace": SHADOW, "source_uri": "doc://a.md", "tombstoned_at": None}
+    return {**at, "doc_version": version, "content_sha256": f"text-{version}", "version": version}
+
+
 async def test_a_wave_that_closes_another_documents_open_mark_leaves_its_episode_unread(
     ch: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -465,9 +471,12 @@ async def test_a_wave_that_closes_another_documents_open_mark_leaves_its_episode
     stored there while the first one's open mark stays (its removal refused), and its wave
     closes that mark and opens one of its own. The closed episode carries no label: neither
     a reader of set 7 nor one of set 9 reads it, while the reader of set 7 reads the new
-    document's episode. Fails when the closed episode takes the head's label, which would
-    serve the first document's history to the second one's readers for good."""
-    head = {"label_set_id": 9, "reach_removed": []}
+    document's episode. A document of set 5 is stored last, and a pass opens an episode
+    before its parse lands, from the stored parse of the set 7 document's text: that
+    episode carries no label either. Each write's wave writes its parse. Fails when the
+    closed episode or the pass's takes the head's label, which would serve another
+    document's history to the head's readers for good."""
+    head = {"label_set_id": 9, "reach_removed": [], "version": 1, "content_sha256": "text-1"}
     reader: list[int] = []
 
     async def mark_label_heads(org: str, namespace: str, uris: list[str], **_: Any) -> Any:
@@ -480,24 +489,31 @@ async def test_a_wave_that_closes_another_documents_open_mark_leaves_its_episode
         return LabelScope(targets=targets, shadows={SHADOW: tuple(reader)})
 
     monkeypatch.setattr(document_marks, "_default_client", lambda: ch)
+    monkeypatch.setattr(document_parses, "_default_client", lambda: ch)
     monkeypatch.setattr(documents_repo, "mark_label_heads", mark_label_heads)
     monkeypatch.setattr(mark_writes, "_wave_body_marks", no_options)
     monkeypatch.setattr(label_scope, "_loader", load)
     hidden = _open_mark("s1", T0)
-    first = WavePlan()
+    first = WavePlan(parses=[_parse(1)])  # type: ignore[list-item]
     first.marks.add("acme", IDENTITY, before=None, after=hidden, actor="human:hal")
     await mark_writes.write_wave(first, at=T0)
 
-    head.update(label_set_id=7)
+    head.update(label_set_id=7, version=2, content_sha256="text-2")
     later = T0 + timedelta(hours=1)
     close = marks.Close(how="text_changed", by="human:ada", by_kind="human", channel="", at=later)
     closed = marks.close_parts(hidden, {"k1"}, close)
     assert closed is not None
     own = _open_mark("s2", later)
-    second = WavePlan()
+    second = WavePlan(parses=[_parse(2)])  # type: ignore[list-item]
     second.marks.add("acme", IDENTITY, before=hidden, after=closed, actor="human:ada")
     second.marks.add("acme", IDENTITY, before=None, after=own, actor="human:ada")
     await mark_writes.write_wave(second, at=later)
+
+    head.update(label_set_id=5, version=3, content_sha256="text-3")
+    raised = _open_mark("s3", later + timedelta(hours=1))
+    third = WavePlan()
+    third.marks.add("acme", IDENTITY, before=None, after=raised, actor="worker")
+    await mark_writes.write_wave(third, at=later + timedelta(hours=1))
 
     async def history(*sets: int) -> list[str]:
         reader[:] = sets
@@ -506,10 +522,7 @@ async def test_a_wave_that_closes_another_documents_open_mark_leaves_its_episode
 
     assert await history(7) == [own.mark_id]
     assert await history(9) == []
-    stored = await document_marks.episode_labels(
-        "acme", [(SHADOW, "doc://a.md", "code", m.mark_id) for m in (hidden, own)]
-    )
-    assert stored == {
-        (SHADOW, "doc://a.md", "code", hidden.mark_id): (0, ()),
-        (SHADOW, "doc://a.md", "code", own.mark_id): (7, ()),
-    }
+    assert await history(5) == []
+    keys = [("acme", SHADOW, "doc://a.md", "code", m.mark_id) for m in (hidden, own, raised)]
+    stored = await document_marks.episode_labels(keys)
+    assert stored == dict(zip(keys, [(0, ()), (7, ()), (0, ())], strict=True))

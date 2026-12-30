@@ -7,12 +7,14 @@ repositories' write stamps), then the parse records with the events. Marks land 
 anchors: a crash in between leaves an anchor the next pass still sees as moved, so its
 mark is raised again, where the other order would leave a changed anchor that never
 raises. Each episode version of a document stored in a derived shadow carries the label
-set and removals of the document's head, read under the same claims, unless the episode
-already carries another (`_episode_label`).
+set and removals of the document's head, read under the same claims, or none when the
+episode carries another, or a new one was raised from a parse of another text
+(`_episode_label`).
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter, defaultdict
 from collections.abc import (
     AsyncIterator,
@@ -35,11 +37,12 @@ from server.core import naming
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
+from server.core.label_scope import RowLabel
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import source_claims
 from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_rows import AnchorRow, version_after
-from server.knowledge.domain.marks import BodyMarks, Mark, iso
+from server.knowledge.domain.marks import BodyMarks, EpisodeKey, Mark, iso
 from server.knowledge.store import (
     document_anchors,
     document_links,
@@ -55,7 +58,7 @@ from server.knowledge.store.document_marks import (
     MarkRow,
     OpenMarkRow,
 )
-from server.knowledge.store.document_parses import ParseRow
+from server.knowledge.store.document_parses import ParseRow, TextStamp
 from server.observability.metrics import record_anchor_marks
 
 CLAIM_WAVE = 50  # not a setting: documents the worker claims together (one path batch)
@@ -239,85 +242,114 @@ async def _floors(keys: Sequence[OpenKey]) -> dict[OpenKey, int]:
     return out
 
 
-# An episode version's label columns: its label set and removals.
-Label = tuple[int, tuple[str, ...]]
-_NO_LABEL: Label = (0, ())
-EpisodeKey = tuple[str, str, str, str, str]  # (org, namespace, source_uri, cause, mark_id)
+_NO_LABEL: RowLabel = (0, ())
+# A document's address: (org, namespace, source_uri).
+_Address = tuple[str, str, str]
 
 
 @dataclass(frozen=True)
 class _ShadowLabels:
     """What the episode versions of a wave's shadow documents are labelled from: each
-    document's head's label (`heads`, by (org, namespace, source_uri)) and the label of
-    each episode's newest stored version (`stored`)."""
+    document's head's label (`heads`), the label of each episode's newest stored version
+    (`stored`), and the documents whose parse in force, the one the wave writes or else the
+    stored one, was taken from their head's text (`parsed`)."""
 
-    heads: Mapping[tuple[str, ...], Label] = field(default_factory=dict)
-    stored: Mapping[tuple[str, ...], Label] = field(default_factory=dict)
+    heads: Mapping[_Address, RowLabel] = field(default_factory=dict)
+    stored: Mapping[EpisodeKey, RowLabel] = field(default_factory=dict)
+    parsed: frozenset[_Address] = frozenset()
 
 
 def _episode_key(org: str, m: Mark) -> EpisodeKey:
     return (org, m.namespace, m.source_uri, m.cause, m.mark_id)
 
 
-async def _shadow_labels(writes: MarkWrites) -> _ShadowLabels:
+async def _shadow_labels(writes: MarkWrites, parses: Sequence[ParseRow]) -> _ShadowLabels:
     """The labels of the documents stored in a derived shadow that a transition of
-    `writes` names, read under the wave's claims, so they are those the wave's plan read:
-    the label set and removals of each document's head, a deleted head included (a
-    tombstone carries the label of the document it replaced), one read for the documents
-    of each shadow; and those of each of their episodes' newest stored version, one read
-    for each org. A document with no head has none. A target's document reads nothing:
-    its episodes carry no label."""
+    `writes` names, read under the wave's claims, so they are those the wave's plan read,
+    at sequential consistency: the label set, removals and text hash of each document's
+    head, a deleted head included (a tombstone carries the label of the document it
+    replaced), one read for the documents of each shadow; the labels of their episodes'
+    newest stored versions, one read for each org; and, for each document a transition
+    opens a new episode of and `parses` holds no record of, which text its stored parse
+    was taken from, one read for each org. A document with no head has none. A target's
+    document reads nothing: its episodes carry no label."""
     wanted: dict[tuple[str, str], set[str]] = defaultdict(set)
-    episodes: dict[str, set[tuple[str, str, str, str]]] = defaultdict(set)
+    episodes: set[EpisodeKey] = set()
+    opened: set[_Address] = set()
     for t in writes.transitions:
         if naming.is_shadow(t.after.namespace):
             wanted[(t.org, t.after.namespace)].add(t.after.source_uri)
-            episodes[t.org].add(_episode_key(t.org, t.after)[1:])
+            episodes.add(_episode_key(t.org, t.after))
+            if t.before is None:
+                opened.add((t.org, t.after.namespace, t.after.source_uri))
     if not wanted:
         return _ShadowLabels()
-    groups = sorted(wanted.items())
-    orgs = sorted(episodes)
-    found = await gather_or_cancel(
-        *(_head_labels(org, ns, sorted(uris)) for (org, ns), uris in groups),
-        *(_stored_labels(org, sorted(episodes[org])) for org in orgs),
-    )
-    heads = {k: v for got in found[: len(groups)] for k, v in got.items()}
-    stored = {k: v for got in found[len(groups) :] for k, v in got.items()}
-    return _ShadowLabels(heads, stored)
-
-
-async def _head_labels(org: str, ns: str, uris: list[str]) -> dict[tuple[str, ...], Label]:
-    found = await documents_repo.mark_label_heads(org, ns, uris)
-    return {
-        (org, ns, uri): (int(r.get("label_set_id") or 0), tuple(r.get("reach_removed") or ()))
-        for uri, r in found.items()
+    written = {(p["org"], p["namespace"], p["source_uri"]): p for p in parses}
+    unread: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for org, ns, uri in opened - written.keys():
+        unread[org].add((ns, uri))
+    with sequential_reads():
+        heads, stored, stamps = await asyncio.gather(
+            gather_or_cancel(
+                *(
+                    documents_repo.mark_label_heads(org, ns, sorted(uris))
+                    for (org, ns), uris in sorted(wanted.items())
+                )
+            ),
+            document_marks.episode_labels(sorted(episodes)),
+            gather_or_cancel(
+                *(document_parses.text_stamps(org, sorted(keys)) for org, keys in unread.items())
+            ),
+        )
+    head_rows = {
+        (org, ns, uri): row
+        for ((org, ns), _), found in zip(sorted(wanted.items()), heads, strict=True)
+        for uri, row in found.items()
     }
-
-
-async def _stored_labels(
-    org: str, keys: list[tuple[str, str, str, str]]
-) -> dict[tuple[str, ...], Label]:
-    found = await document_marks.episode_labels(org, keys)
-    return {(org, *k): label for k, label in found.items()}
+    stamp_rows: dict[_Address, TextStamp] = {
+        (org, *key): stamp
+        for org, found in zip(unread, stamps, strict=True)
+        for key, stamp in found.items()
+    }
+    return _ShadowLabels(
+        heads={
+            a: (int(r.get("label_set_id") or 0), tuple(r.get("reach_removed") or ()))
+            for a, r in head_rows.items()
+        },
+        stored=stored,
+        parsed=frozenset(
+            a
+            for a in opened
+            if a in head_rows
+            and document_parses.is_current(
+                written.get(a) or stamp_rows.get(a),
+                content_sha256=str(head_rows[a].get("content_sha256") or ""),
+                version=int(head_rows[a]["version"]),
+            )
+        ),
+    )
 
 
 def _episode_label(
-    t: _Transition, labels: _ShadowLabels, given: Mapping[EpisodeKey, Label]
-) -> Label:
+    t: _Transition, labels: _ShadowLabels, given: Mapping[EpisodeKey, RowLabel]
+) -> RowLabel:
     """The label columns `t`'s episode version takes: none in a namespace; in a derived
-    shadow its document head's, unless the episode's newest version, stored or given
-    earlier in this wave, carries another, or carries none while `t` moves an open mark.
-    The shadow's address holds in turn documents of other label sets, and an open mark of
-    a document its writer was not served can stay at the address (a removal refused or
-    not yet published, delete effects deferred): the head now is another document's, so
-    such an episode takes no label, which no reader reads."""
+    shadow its document head's when the episode's newest version, stored or given earlier
+    in this wave, carries it, or when the episode has no stored version, `t` opens it and
+    the document's parse in force was taken from the head's text; none otherwise. The
+    shadow's address holds in turn documents of other label sets. An open mark of a
+    document its writer was not served can stay at the address (a removal refused or not
+    yet published, delete effects deferred), and until the head's parse lands the anchors
+    and sections a pass reads are the replaced document's: the head now is another
+    document's, so such an episode takes no label, which no reader reads."""
     if not naming.is_shadow(t.after.namespace):
         return _NO_LABEL
-    head = labels.heads.get((t.org, t.after.namespace, t.after.source_uri), _NO_LABEL)
+    address = (t.org, t.after.namespace, t.after.source_uri)
+    head = labels.heads.get(address, _NO_LABEL)
     key = _episode_key(t.org, t.after)
     prior = given.get(key, labels.stored.get(key))
     if prior is None:
-        return head if t.before is None else _NO_LABEL
+        return head if t.before is None and address in labels.parsed else _NO_LABEL
     return head if prior == head else _NO_LABEL
 
 
@@ -335,7 +367,7 @@ def _rows(
     and the events. An episode version takes its label as `_episode_label` gives it."""
     out = _Rows()
     given: dict[OpenKey, int] = {}
-    labelled: dict[EpisodeKey, Label] = {}
+    labelled: dict[EpisodeKey, RowLabel] = {}
     for t in writes.transitions:
         key = _open_key(t.org, t.after)
         floor = max(floors.get(key, 0), given.get(key, 0))
@@ -385,7 +417,7 @@ async def write_wave(plan: WavePlan, *, at: datetime | None = None) -> None:
     keeps its own. Counts the parts raised and cleared once for the wave."""
     floors = await _floors(_unread_keys(plan.marks)) if plan.marks else {}
     options = await _wave_body_marks(plan.marks)
-    labels = await _shadow_labels(plan.marks)
+    labels = await _shadow_labels(plan.marks, plan.parses)
     rows = _rows(plan.marks, options, at or naive_utc_now_ms(), floors, labels)
     await document_marks.insert(document_marks.EPISODES, rows.episodes + plan.episodes)
     await document_marks.insert(document_marks.OPEN, rows.open_rows + plan.open_rows)
