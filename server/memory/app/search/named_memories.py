@@ -119,10 +119,11 @@ def copy_source_term(
     """The memory each served `loom.shared` copy (`copies`, as `(namespace, memory_key)`)
     was promoted from: the row its newest version's first `promoted_from` entry names
     (`domain.promotion_source`), in the copy's own namespace, read like a cited memory under
-    the search's own filters (`asked_filters`). A copy whose newest version is deleted, or
-    whose entry is missing or names another organization or namespace, names none. The
-    term's `name` is the memory's namespace alone, since the entry names the memory
-    exactly."""
+    the search's own filters (`asked_filters`), and live (`memories_sql`'s `live`): no
+    search serves a source whose newest version there is a tombstone, as a delete or a
+    revision under a label leaves it. A copy whose newest version is deleted, or whose
+    entry is missing or names another organization or namespace, names none. The term's
+    `name` is the memory's namespace alone, since the entry names the memory exactly."""
     params["copies"] = sorted(set(copies))
     source = """(namespace, agent, user_id, session_id, memory_key) IN (
                         SELECT namespace, entry[3], entry[4], entry[5],
@@ -145,21 +146,29 @@ def copy_source_term(
 
 
 def memories_sql(
-    terms: Sequence[MemoryTerm], in_scope: str, *, named: bool = False, held: bool = False
+    terms: Sequence[MemoryTerm],
+    in_scope: str,
+    *,
+    named: bool = False,
+    held: bool = False,
+    live: bool = False,
 ) -> str:
     """The key and newest id (`mid`) of each memory `terms` read, whose newest version the
     request's label condition admits, inside a narrowed read's predicates (`in_scope`);
-    `named` adds the memory's `name`, and `held` whether that version is an `external` row
-    no attestation covers (`probationary_sql`). The statement is filled by `fill_terms`."""
+    `named` adds the memory's `name`, `held` whether that version is an `external` row no
+    attestation covers (`probationary_sql`), and `live` keeps a memory only while that
+    version is not a tombstone, which a delete and a revision under a label leave under
+    the name. The statement is filled by `fill_terms`."""
     probation = f", argMax({probationary_sql()}, version) AS held" if held else ""
     newest = "/*newest_label*//*newest_writer*/"
+    alive = " AND argMax(tombstoned_at, version) IS NULL" if live else ""
     return " UNION ALL ".join(
         f"""
                     SELECT memory_key, argMax(memory_id, version) AS mid{more}{newest}
                     FROM {MEMORIES}
                     WHERE org = {{org:String}} AND /*key*/ AND {term.where}{in_scope}
                     GROUP BY {term.one_memory}
-                    HAVING /*label*/"""
+                    HAVING /*label*/{alive}"""
         for term in terms
         for more in [(f", {term.name} AS name" if named else "") + probation]
     )

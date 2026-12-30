@@ -36,12 +36,12 @@ def _support_sql(named: Sequence[MemoryTerm], copied: Sequence[MemoryTerm], in_s
     hit names (`named`) is the one under the name the hit's row is stored in (`names`),
     and its links are stored under that name and, for a derived shadow, the target
     (`named_memories.link_names`); the memory a shared copy was promoted from (`copied`) is
-    named exactly by its entry, in the copy's namespace. A key repeats across writers and
-    versions and the link table has no identity or label column, so a link is followed by
-    the memory's id, and a link of another row of a hit's key counts for no other hit. The
-    link table keeps one row per key and turn, so each link is judged by its latest row:
-    the memory that row names, and a tombstone there ends it, as a merge keeps it. The
-    statement is filled by `fill_terms`."""
+    named exactly by its entry, in the copy's namespace, while its newest version there is
+    live. A key repeats across writers and versions and the link table has no identity or
+    label column, so a link is followed by the memory's id, and a link of another row of a
+    hit's key counts for no other hit. The link table keeps one row per key and turn, so
+    each link is judged by its latest row: the memory that row names, and a tombstone there
+    ends it, as a merge keeps it. The statement is filled by `fill_terms`."""
     served: list[str] = []
     if named:
         served.append(f"""
@@ -53,7 +53,7 @@ def _support_sql(named: Sequence[MemoryTerm], copied: Sequence[MemoryTerm], in_s
     if copied:
         served.append(f"""
                     SELECT name[1] AS link_name, memory_key, mid
-                    FROM ({memories_sql(copied, in_scope, named=True)}
+                    FROM ({memories_sql(copied, in_scope, named=True, live=True)}
                     )""")
     return f"""
         WITH (

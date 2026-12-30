@@ -5,8 +5,10 @@ stored in, holds the id and passes the caller's label condition, and its links a
 under that name and, for a derived shadow, the target. A record hit names the memory it
 cites or its writer's row, and a shared copy the memory it was promoted from. A key
 repeats across writers, and `loom.memory_belief_sources` has no identity or label column,
-so the links of another version at a hit's key, and their turns, change no count. Every
-statement runs on clickhouse-local."""
+so the links of another version at a hit's key, and their turns, add nothing to the count.
+The one exception is the link table's own: it keeps one row per key and turn, so a later
+link of another memory of the key to the same turn takes the hit's link away (the merge
+case). Every statement runs on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -208,10 +210,17 @@ def _shared(*entries: str, tombstoned: bool = False, version: int = 1) -> str:
 
 
 async def _count(
-    monkeypatch: pytest.MonkeyPatch, ch: RecordedCH, *hits: _MemorySearchHit, user: str = ""
+    monkeypatch: pytest.MonkeyPatch,
+    ch: RecordedCH,
+    *hits: _MemorySearchHit,
+    user: str = "",
+    agent: str = "",
 ) -> int:
+    """The count `hits` give, for a search that asks for `user`'s rows and `agent`'s, if
+    named."""
     monkeypatch.setattr(evidence_support, "get_client", lambda: ch)
-    asked = MemorySearchInput(org="o", namespace=NS, query="q", user_id=user or None)
+    named = {"agent": agent} if agent else {}
+    asked = MemorySearchInput(org="o", namespace=NS, query="q", user_id=user or None, **named)
     return await evidence_support._evidence_support_count(asked, list(hits))
 
 
@@ -386,14 +395,37 @@ async def test_a_shared_hit_counts_its_source_only_where_the_search_reads_the_so
 ) -> None:
     """A copy promoted from bob's row counts its link for a token that reads bob's rows,
     and nothing for a token that reads alice's rows alone or a search that asks for alice's
-    rows. Fails when the read scope or the search's own filters do not bind the source,
-    which the copy names apart from its own row."""
+    rows or another agent's. Fails when the read scope or the search's own filters do not
+    bind the source, which the copy names apart from its own row."""
     _labels(monkeypatch, LabelScope(targets=(NS,)))
     ch = RecordedCH(*TABLES, *SERVED, *BOB, _shared(f"o/{NS}/a/bob/-/home"))
     assert await _count(monkeypatch, ch, _copy()) == 1
     assert await _count(monkeypatch, ch, _copy(), user="alice") == 0
+    assert await _count(monkeypatch, ch, _copy(), agent="b") == 0
     with read_filters_bound(current_auth(), OWN):
         assert await _count(monkeypatch, ch, _copy()) == 0
+
+
+# Alice's row of `home` deleted after its promotion, and revised under a label: the delete
+# and the revision each leave a tombstone on the namespace's version, and the revision's
+# head is in the shadow under the same identity and id.
+DELETED = (_memory(NS, "alice", "home", HOME, version=2, tombstoned=True),)
+RELABELLED_SOURCE = (*DELETED, _memory(SHADOW, "alice", "home", HOME, READ, version=3))
+
+
+@pytest.mark.parametrize("reads", [True, False])
+@pytest.mark.parametrize("source", ["deleted", "relabelled"])
+async def test_a_shared_hit_counts_nothing_once_its_source_is_deleted_or_revised_under_a_label(
+    monkeypatch: pytest.MonkeyPatch, reads: bool, source: str
+) -> None:
+    """A copy names its source's row in the copy's namespace, and no search serves that row
+    once its newest version there is a tombstone: the copy counts nothing for a reader of
+    the label's set or of no set, though the source's links stay live. Fails when the copy
+    term keeps a source whose newest version is a tombstone."""
+    _labels(monkeypatch, None if reads else LabelScope(targets=(NS,), unheld={NS: (REMOVED,)}))
+    rows = DELETED if source == "deleted" else RELABELLED_SOURCE
+    ch = RecordedCH(*TABLES, *SERVED, *rows, _shared(SOURCE))
+    assert await _count(monkeypatch, ch, _copy()) == 0
 
 
 async def test_a_record_hit_counts_the_memory_it_cites_only_where_the_search_reads_it(
@@ -401,14 +433,15 @@ async def test_a_record_hit_counts_the_memory_it_cites_only_where_the_search_rea
 ) -> None:
     """A record that cites alice's memory counts its two links. One that cites bob's memory
     counts its link for a token that reads bob's rows, and nothing for a token that reads
-    alice's rows alone or a search that asks for alice's rows. Fails when the read scope or
-    the search's own filters do not bind a cited memory, which the record names by its id
-    alone."""
+    alice's rows alone or a search that asks for alice's rows or another agent's. Fails
+    when the read scope or the search's own filters do not bind a cited memory, which the
+    record names by its id alone."""
     _labels(monkeypatch, LabelScope(targets=(NS,)))
     ch = RecordedCH(*TABLES, *SERVED, *BOB)
     assert await _count(monkeypatch, ch, _record(HOME)) == 2
     assert await _count(monkeypatch, ch, _record(BOB_HOME)) == 1
     assert await _count(monkeypatch, ch, _record(BOB_HOME), user="alice") == 0
+    assert await _count(monkeypatch, ch, _record(BOB_HOME), agent="b") == 0
     with read_filters_bound(current_auth(), OWN):
         assert await _count(monkeypatch, ch, _record(HOME)) == 2
         assert await _count(monkeypatch, ch, _record(BOB_HOME)) == 0

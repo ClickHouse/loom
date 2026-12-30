@@ -3513,13 +3513,14 @@ key, such as another writer's row, another person's kept version, a labelled row
 set the caller does not read or a row that carries a removal the caller does not hold
 (`evidence_support._evidence_support_count`). A shared hit names the memory its copy's
 first `promoted_from` entry names in the copy's namespace, read under the same condition
-and the search's own filters, as a cited memory is (`named_memories.copy_source_term`). A
-link is judged by the latest row of its key and turn, the one a merge keeps, so a turn two
-memories of one key link counts for the memory of that row alone, merged or not. It reads
-no turn, so where a capture stored a link's turn changes no count. Every other read that serves a session's turns reads the
-target alone, the session read that tells
-whether a session holds evidence turns among them (`session_lexical.session_source`), so
-such a turn never shows. Who may delete a session
+and the search's own filters, as a cited memory is, and only while that memory's newest
+version there is no tombstone, which a delete or a revision under a label leaves
+(`named_memories.copy_source_term`). A link is judged by the latest row of its key and
+turn, the one a merge keeps, so a turn two memories of one key link counts for the memory
+of that row alone, merged or not. It reads no turn, so where a capture stored a link's
+turn changes no count. Every other read that serves a session's turns reads the target
+alone, the session read that tells whether a session holds evidence turns among them
+(`session_lexical.session_source`), so such a turn never shows. Who may delete a session
 counts such a turn only for its writer and an admin of the namespace (`session_writers`,
 `session_reach.delete_verdict`): another reader's turn neither refuses a delete nor
 confirms the session, a session of the caller's turns there alone stays theirs to delete,
