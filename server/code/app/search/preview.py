@@ -11,6 +11,7 @@ from starlette.exceptions import HTTPException
 from server.code.api.models_common import _safe_path
 from server.code.api.models_read import CodeReadRange
 from server.code.app import read
+from server.code.app.common import optional_read_scale
 from server.code.app.index.denylist import under_prefixes
 from server.code.app.search.preview_delegation import (
     MAX_BODY_CHARS,
@@ -19,7 +20,12 @@ from server.code.app.search.preview_delegation import (
     plain_preview,
     preview_prose,
 )
-from server.code.app.search.priors import _QUERY_STOPWORDS, is_generated_file, is_prose_path
+from server.code.app.search.priors import (
+    _QUERY_STOPWORDS,
+    _TEST_SUPPORT,
+    is_generated_file,
+    is_prose_path,
+)
 from server.code.app.search.shape import is_code_word
 from server.code.app.search.state import CodeSearchResult, PreviewPair, _SearchState
 from server.code.domain.anchor import bare_name
@@ -59,10 +65,6 @@ _TRACE_EXCLUSION = re.compile(
     r"and|or|then|why|what|how|where|which|who|leave|leaving|left|"
     r"but|instead|versus|vs|(?:rather|other)\s+than)\b|n['’]t\b",
     re.I,
-)
-# Test runners can use any source extension. Also protect mirrored test modules.
-_TEST_SUPPORT = re.compile(
-    r"(?:^|/)(?:e2e|cypress|__tests__|(?:[^/]+[_-])?(?:tests?|specs?))(?:/|\.[^/]+$)", re.I
 )
 _OTHER_INTENT = re.compile(
     r"\b(?:specs?|examples?|cases?|suites?|fixtures?|assertions?|mocks?|coverage|"
@@ -560,7 +562,8 @@ async def _verify(
     budget: Budget | None,
     reader: read.PreviewReader | None,
 ) -> bool:
-    seconds = _MAX_SECONDS
+    limit = _MAX_SECONDS * optional_read_scale()
+    seconds = limit
     if budget is not None:
         seconds = min(seconds, (budget.left_ms() - _PAGE_RESERVE_MS) / 1000)
         if seconds <= 0:
@@ -585,7 +588,7 @@ async def _verify(
             exc, (BackendUnavailableError, OverloadedError)
         ):
             raise
-        if isinstance(exc, TimeoutError) and budget is not None and seconds < _MAX_SECONDS:
+        if isinstance(exc, TimeoutError) and budget is not None and seconds < limit:
             budget.drop("preview cut at the deadline")
         else:
             degradations.partial("code_index", "preview_unavailable", exc)

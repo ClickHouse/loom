@@ -4958,10 +4958,13 @@ a write these read ops make. A request that read finds on its version, which a l
 replica showed moved on, is listed with the head it read. When that read fails, the list
 leaves out every request the plain read showed moved on and says so in `degraded`
 (`publication_requests: moved_on_unconfirmed`); a close that fails is logged and left for a
-later list. The worklist leaves out a declined request whose row's live head in its shadow
-is not kept for its person, or is gone, which no new request can settle:
-`memory.publish_request` answers such a row `found: false`. A share leaves such a head, and
-so does a disclosure's copy that replaced the kept row. Under the Postgres authority a close
+later list. The worklist leaves out a declined request whose row `memory.publish_request`
+answers `found: false`, which no new request can settle: the row's live head in its shadow
+is not kept for its person, is one that person's label scope leaves out, or is gone, or a
+read by id answers the live head of its id in the row's target, which is not older. A share
+leaves a head that is not kept, and so does a disclosure's copy that replaced the kept row.
+The person's own disclosure of a kept row whose label names no namespace keeps the row and
+stores its copy in the row's target under its id. Under the Postgres authority a close
 updates only a request still open; in ClickHouse it stores a new version of each request it
 reads open just before. The person's drawer shows the request's state from one dry run of
 the row's own target, with beside it one naming no target, whose request it shows too when

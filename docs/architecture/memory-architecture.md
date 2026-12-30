@@ -3429,6 +3429,28 @@ and content. `server/memory/domain/review_state.py` holds every fold, with no I/
   statement and source still match the row the caller can read. A private decision
   stays in the mirror. The response names the collection. The text is absent when the
   value is withheld. The editor checks the ID, namespace, key and hash before opening.
+  It sends the row's `version_text` as `if_version` and the active record's
+  `review_record_version` as `if_record_version` for both preview and save.
+  The row version is decimal text. The record version is a digest of the active
+  record ID and its exact version, or `absent`. Two records for one key can share
+  a version. A change to the reader's grants can switch which one they see.
+  A direct record write or the retirement of a revision
+  can change the owner while both the statement hash and the row version stay the same.
+  The server checks the row on entry and checks both versions under the review lease
+  before it saves a review.
+
+  A decision writer holds the record key from the row write through the record
+  write. The editor, the interactive command and `loom review show --save` use
+  `include_review_text` so the read of the active record waits for that key.
+  `memory.record.write` takes the same key when writing a decision. Once the
+  preceding writer releases the key, the editor reads the record with sequential
+  consistency. A replica can otherwise return the old owner with the new row version.
+  A review that supplies a version takes the review lease first and then the
+  record key before it reads the current row. It keeps both through a correction
+  or confirmation, including a repeated confirmation that finishes updating the
+  owner. The record key covers all writers of the same decision on both stores.
+  A preview takes neither lease and writes nothing.
+
 - **Attestations no record explains.** A build without records, or `namespace.restore`,
   can leave an attestation with no record behind it. Every read folds it as an `upgrade`
   record of its actor (`adopted`), whose id is a UUIDv5 of the decision, the content, the
