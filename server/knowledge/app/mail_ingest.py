@@ -31,7 +31,7 @@ one a request reads as them (`aliases.canonical_subject`), so only they read it,
 the namespace's derived shadow, class `imported`, under their own user so their erasure
 removes it. A file holding no thread of theirs fails `mail_not_own`. An uploader whose
 handle the directory's read does not answer (`_handle`) is refused before anything is
-written, as when the directory cannot be read: the job is tried again, then fails.
+written: the job is tried again, then fails `retries_exhausted`.
 
 Either way a thread's address is built from the upload's `source_uri` and its thread key,
 so the same file uploaded again under it rewrites the same documents (`unchanged` when
@@ -723,10 +723,9 @@ async def _handle(org: str, person: str) -> str:
     """The login handle of `person`, as the account stores it: the one a request reads as
     them by (`aliases.canonical_subject`, the address a person signs in with read as the
     handle it ties to), the user id their erasure matches (`aliases.account_handle`).
-    Raises a retryable 503 (`BACKEND_UNAVAILABLE`), as when the directory cannot be read,
-    where the read of that handle ended at its bound with none that is the name
-    (`aliases.TooManySpellings`): the account's handle may be stored past the bound, so
-    the threads are stamped with no other spelling."""
+    Raises 503 `BACKEND_UNAVAILABLE` where the read of that handle ended at its bound
+    with none that is the name (`aliases.TooManySpellings`): the account's handle may be
+    stored past the bound, so the threads are stamped with no other spelling."""
     canonical = await aliases.canonical_subject(org, person)
     try:
         return await aliases.account_handle(org, canonical) or canonical

@@ -281,9 +281,9 @@ class TooManySpellings(Exception):
     revoke took, and the first boot's task copy leaves out the tasks under the user id
     alone (`saga_steps.names_the_users`). An erasure step and a command fail. The read of
     a name's one handle (`account_handle`) raises it where it ended at its bound with none
-    that is the name: a write filed under a person's handle (`labels.person_user`) and a
-    person's own mail upload (`mail_ingest`) then store nothing and answer a retryable
-    503, as for a directory that cannot be read."""
+    that is the name: a write filed under a person's handle (`labels.person_user`) then
+    stores nothing and answers 503 `BACKEND_UNAVAILABLE`, and a person's own mail upload
+    (`mail_ingest`) writes no thread: its job is tried again, then fails."""
 
     def __init__(self) -> None:
         super().__init__(

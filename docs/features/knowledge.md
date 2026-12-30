@@ -13371,8 +13371,7 @@ cancels the job (`knowledge.ingest_cancel`), as the dashboard does.
   handle so only they read it, whichever address they sign in with, and erased with them.
   Where the directory's read of that handle ends at its bound with no handle that is the
   uploader's name, the handle may be stored past the bound: no thread is written, and the
-  job is tried again as when the directory cannot be read, then fails
-  `retries_exhausted`.
+  job is tried again, then fails `retries_exhausted`.
 
 The steps, the dashboard's mailbox picker and a person's live mail are in [mail
 sources](../guides/mail-sources.md#uploading-mail).

@@ -1639,12 +1639,11 @@ its `user_id`, spelled as the account stores its login handle, whether or not it
 is verified, so a user erasure under that handle reaches it. Where the directory's read
 of that handle ends at its bound with no handle that is the person's name, the handle may
 be stored past the bound: the write is filed under no other spelling, stores nothing and
-answers a retryable 503 `BACKEND_UNAVAILABLE`, as when the directory cannot be read. A
-write that names another concrete user, compared in any case, is refused 422
-`person_entry_user`; an address is read as the login handle the directory ties it to. A
-person entry a bot's write declares in `labels` names the person as a reader is matched:
-lower-cased, with an address read as the login handle the directory ties it to, so the
-row is served to that person.
+answers 503 `BACKEND_UNAVAILABLE`. A write that names another concrete user, compared in
+any case, is refused 422 `person_entry_user`; an address is read as the login handle the
+directory ties it to. A person entry a bot's write declares in `labels` names the person
+as a reader is matched: lower-cased, with an address read as the login handle the
+directory ties it to, so the row is served to that person.
 
 A working namespace (its `working_for` names the bot, and it has a default label) is read,
 for that bot, as the namespaces its default label names in place of itself: in the run's

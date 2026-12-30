@@ -368,10 +368,10 @@ async def test_a_write_for_a_person_whose_handle_read_ends_at_its_bound_stores_n
     """Fails when a write for a person is filed under a user of its own choosing where the
     directory's read of the person's handle ended at its bound with none that is the name
     (`aliases.TooManySpellings`): the account's handle may be stored past the bound, and it
-    is the user id an erasure under that handle matches exactly. The write answers a
-    retryable 503, as when the directory cannot be read, before it reads who the person's
-    address is tied to, and its body keeps the user it was sent with. A write whose
-    audience names the person reads no directory and is stored under that handle."""
+    is the user id an erasure under that handle matches exactly. The write answers 503
+    `BACKEND_UNAVAILABLE` before it reads who the person's address is tied to, and its body
+    keeps the user it was sent with. A write whose audience names the person reads no
+    directory and is stored under that handle."""
     tied: list[str] = []
 
     async def account_handle(org: str, name: str) -> str | None:

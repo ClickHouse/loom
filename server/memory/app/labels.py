@@ -249,10 +249,11 @@ LABEL_STATE_TEXT: Final = (
     "The label state this write needs could not be read or stored, so nothing was stored. Retry."
 )
 # A write for a person whose login handle the directory's read did not answer
-# (`aliases.TooManySpellings`), worded as for a directory that cannot be read.
+# (`aliases.TooManySpellings`). It names no retry: the same write is refused until
+# accounts leave the directory.
 HANDLE_UNREAD_TEXT: Final = (
     "The login handle of the person this write is stored for could not be read from the "
-    "directory, so nothing was stored. Retry."
+    "directory, so nothing was stored."
 )
 # A person's write held by the namespace reads its run's chain lost, which the MCP session's
 # run beside the chain never holds (`run_reads.label_reads`): its advice names no session.
@@ -1936,11 +1937,10 @@ async def _stored_handle(ctx: WriteContext, person: str) -> str:
     entry names it): the write's audience's when it names the person, which the request's
     reach resolved already; else the account whose handle it is in any case, verified or
     not, or for an address no handle is, the person it is tied to, read once per call
-    (`one_call`). `person` as named when no account is it. Raises a retryable 503
-    (`BACKEND_UNAVAILABLE`), as when the directory cannot be read, where the read of that
-    handle ended at its bound with none that is the name (`aliases.TooManySpellings`): the
-    account's handle may be stored past the bound, so the write is filed under no other
-    spelling."""
+    (`one_call`). `person` as named when no account is it. Raises 503
+    `BACKEND_UNAVAILABLE` where the read of that handle ended at its bound with none that
+    is the name (`aliases.TooManySpellings`): the account's handle may be stored past the
+    bound, so the write is filed under no other spelling."""
     if rules.is_person_entry(ctx.audience) and rules.person_of(ctx.audience) == person:
         return ctx.audience.removeprefix(PERSON_ENTRY_PREFIX)
 

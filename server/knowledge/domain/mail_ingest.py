@@ -80,7 +80,7 @@ NO_OWN_THREADS_TEXT: Final = (
 )
 CANCELLED_TEXT: Final = "cancelled before its next thread; the threads written before it stay"
 # An own upload whose uploader's login handle the directory's read did not answer
-# (`aliases.TooManySpellings`), worded as for a directory that cannot be read.
+# (`aliases.TooManySpellings`).
 HANDLE_UNREAD_TEXT: Final = (
     "The uploader's login handle could not be read from the directory, so no thread was written."
 )

@@ -847,9 +847,8 @@ def test_an_own_upload_whose_uploaders_handle_read_ends_at_its_bound_writes_noth
     """Fails when an own upload stamps its threads with a user of its own choosing where
     the directory's read of the uploader's handle ended at its bound with none that is the
     name (`aliases.TooManySpellings`): the account's handle may be stored past the bound,
-    and it is the user id an erasure under that handle matches exactly. The run raises a
-    retryable 503, as when the directory cannot be read, before the label's set or a
-    thread is written."""
+    and it is the user id an erasure under that handle matches exactly. The run raises 503
+    `BACKEND_UNAVAILABLE` before the label's set or a thread is written."""
 
     async def account_handle(org: str, name: str) -> str | None:
         raise aliases.TooManySpellings
