@@ -28213,19 +28213,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1101. **`memory.delete_version`'s check answers a version its caller is not served as no
       version** (no migration, no setting, no stored form, no wire field;
       `handlers._strong_head`, `handlers._key_moved_on`, `handlers._caller_served`). When
-      the key the call deletes is stored in a derived shadow and moved on after the
-      call's read, N judges the key's newest version, and the head its recovery reads, by
-      the request's label scope of the target: one the scope leaves out answers
-      `found: false` and notes no label for the call's audit rows. N-1 reads the head
-      under the bare shadow, which reads every label set there, and judges neither: it
-      answers `version_changed` over a live one and notes its label, so its audit row of
-      the call is served only to readers of that label. Both builds write back the same
+      the key the call deletes moved on after the call's read, N judges the key's newest
+      version, and the head its recovery reads, by the request's label scope of the
+      target: a version stored in a derived shadow of a label set the caller does not
+      read, or a version of the namespace itself that carries a removal the caller does
+      not hold, answers `found: false` and notes no label for the call's audit rows. N-1
+      reads the recovery's head of a shadow key under the bare shadow, which reads every
+      label set there, and judges neither row: it answers `version_changed` over a live
+      one and notes a shadow row's label, so its audit row of the call is served only to
+      readers of that label. N leaves the statement counts and bytes read out of
+      `Server-Timing` on every answer of a key that moved on and of every recovery that
+      reads the head, so only the response time is left to tell a hidden version from
+      another remover's tombstone; N-1 sends them. Both builds write back the same
       version above the tombstone, close the same check and retire nothing, and the
       `delete_version_check` worker, which has no caller, answers alike on both. So during
-      the upgrade a call that races another writer's write of a label set it does not
-      read answers by the build that serves it. A rollback needs no step, and the upgrade
-      needs no operator step. `tests/unit/test_delete_version_hidden_head.py` checks N's
-      side; the mixed-version gate does not check this rule.
+      the upgrade a call that races another writer's write it is not served answers by
+      the build that serves it. A rollback needs no step, and the upgrade needs no
+      operator step. `tests/unit/test_delete_version_hidden_head.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

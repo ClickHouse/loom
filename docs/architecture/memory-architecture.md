@@ -2967,11 +2967,13 @@ stamped as this delete's own tombstone, unless this delete's tombstone already c
 every column of that row a copy would carry, the remover's own stamps aside (that remover
 took the very row it checked), so a restore brings back the row it removed and a write
 after it lifts over the copy as over this tombstone. A newest version the caller's label
-scope leaves out answers `found=false` either way, and is still written back
-([labels](labels.md#one-current-version-per-key)). Under the Postgres authority the delete
-reads the key's history once ClickHouse holds every row of the key committed (a write can
-answer at its commit, before ClickHouse has its row). The delete's own call does not wait
-for its own tombstone, which the check sets aside; a retry and the background worker do,
+scope leaves out answers `found=false` either way, and is still written back, and every
+answer of a key that moved on leaves its statement counts and bytes read out of
+`Server-Timing` ([labels](labels.md#one-current-version-per-key)). Under the Postgres
+authority the delete reads the key's history once ClickHouse holds every row of the key
+committed (a write can answer at its commit, before ClickHouse has its row). The delete's
+own call does not wait for its own tombstone, which the check sets aside; a retry and the
+background worker do,
 since they look for it. Other keys' rows are neither waited for nor published by the wait,
 which publishes only the key's own rows whose delivery lease ran out. A wait that runs out
 answers 503 and leaves the check owed. The worker's checks of one pass share one wait

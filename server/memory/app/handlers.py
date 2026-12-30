@@ -2258,7 +2258,8 @@ async def _recover_missing_tombstone(
     written here refuses the removed text or not as the check's choice says (`refuses`: a
     check without one refuses). `owes_job`: it commits the check's job
     (`rerun_delete_check`). A head the caller is not served answers as no head
-    (`_strong_head` with `served`)."""
+    (`_strong_head` with `as_caller`), and the answer's `Server-Timing` names no statement
+    count or bytes read, which would tell such a head from no head."""
     for _ in range(4):
         same_delete, others = await _after_checked(
             removed,
@@ -2276,7 +2277,9 @@ async def _recover_missing_tombstone(
             # Close this terminal check so it cannot starve newer recovery jobs.
             await _close_check(check)
             return MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
-        current = await _strong_head(removed, served=True)
+        # Whatever the head turns out to be, so withholding is no sign of a hidden one.
+        request_work.withhold_store_parts()
+        current = await _strong_head(removed, as_caller=True)
         # A same-version collision is invisible to the history's version range.
         if not unchanged(removed, current):
             await _close_check(check)
@@ -2314,13 +2317,18 @@ async def _key_moved_on(
     left, and so is the other choice's tombstone, which holds the row this delete names.
     A write still in flight lands above it (`write_fence`, whose module docstring says
     how under each authority). A newest version the caller is not served
-    (`_caller_served`) answers `found=False`, as for a key with no head, and is written
-    back all the same, its label noted for no audit row of the call."""
+    (`_caller_served`) answers `found=False`, as another remover's tombstone does, and is
+    written back all the same, its label noted for no audit row of the call. Every answer
+    here withholds its `Server-Timing` statement counts and bytes read: the two cases
+    behind `found=False` send different statements (a tombstone's copy is checked against
+    this delete's own first), and withholding them only for a hidden version would itself
+    tell it apart."""
     same_delete, others = await _after_checked(
         existing, checked=checked, tombstone=tombstone, withdrawn=withdrawn
     )
     if not others:
         return None
+    request_work.withhold_store_parts()
     row = await _version_row(existing, max(others))
     gone = row.tombstoned_at is not None  # another remover took the key
     hidden = not await _caller_served(row)
@@ -2536,8 +2544,11 @@ async def _write_above(row: Any, *, tombstone: int, source_trace: str | None = N
     its own when given. Under Postgres a write below the head never becomes the head, so
     `row` is copied only when the head is the tombstone itself, and only over that very
     head: a write landing since refuses the copy (`ADMISSION_CONTENDED`). Only this
-    delete's own tombstone lets the copy through, so the head is read whatever the caller
-    is served: any other head, served or not, leaves the copy unwritten."""
+    delete's own tombstone lets the copy through, so `_strong_head` is not asked for the
+    head as the caller is served it: any other head, served or not, leaves the copy
+    unwritten, and a head of a derived shadow is read whatever the caller may read. A
+    head under the namespace itself is read under the request's label scope, which serves
+    this delete's tombstone as it served the version the tombstone removed."""
     import server.memory.store as memory_repo
 
     if not pg.enabled():
@@ -2567,16 +2578,16 @@ def _copy_above(row: Any, tombstone: int, source_trace: str | None) -> dict[str,
     )
 
 
-async def _strong_head(row: Any, *, served: bool = False) -> Any:
+async def _strong_head(row: Any, *, as_caller: bool = False) -> Any:
     """The key's head under the identity of `row`, a tombstone included, read strongly. In
     a request, a head of a derived shadow is read under the shadow's name whatever the
     caller may read (a scope of the bare shadow would read every label set's rows there
     too) and noted for the call's audit rows only when the caller is served it
     (`_caller_served`): a note of a head the caller is not served would drop the call's
-    audit row from its own audit list. With `served`, such a head answers None, as for a
-    key with no head. Any other head is read under the request's label scope of `row`'s
-    namespace, which leaves out the heads the caller is not served, and a worker's under
-    the plain filter, which leaves out none."""
+    audit row from its own audit list. With `as_caller`, such a head answers None, as a
+    key with no head does. Any other head is read under the request's label scope of
+    `row`'s namespace, which leaves out the heads the caller is not served, and a
+    worker's under the plain filter, which leaves out none."""
     import server.memory.store as memory_repo
 
     identity = Identity(
@@ -2600,7 +2611,7 @@ async def _strong_head(row: Any, *, served: bool = False) -> Any:
     if await _caller_served(head):
         audit_label.note(head)  # as `get_by_key` notes the head it serves
         return head
-    return None if served else head
+    return None if as_caller else head
 
 
 async def _caller_served(row: Any) -> bool:

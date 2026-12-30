@@ -3912,20 +3912,29 @@ tombstoned one included.
   summary whose evidence its readers still hold. `memory.unpin` answers a missing key
   when nothing is served.
 - **Version delete.** `memory.delete_version` removes the version its caller is served.
-  Its check then reads the key's newest version, and its recovery the key's head, under
-  the name that version is stored in, a derived shadow included, whatever the caller
-  reads, so a write it did not see, of any label set, is written back above its
-  tombstone. In a request the check judges what it read by the request's label scope of
-  the target (`handlers._caller_served`), and no audit row of the call takes the label
-  of a row the scope leaves out. A head the recovery reads before it writes a missing
-  tombstone again answers, when the scope leaves it out, as no head: `found=false`, with
-  the statements of a key with no head. A newest version the scope leaves out answers
-  `found=false` too, as another remover's tombstone does, and is still written back
-  above the tombstone as a served one is: the other writer's write stays, so the check
-  runs the statements of a key that moved on, not those of a delete that stands. A scope
-  that cannot be loaded fails the check, which stays owed. The `delete_version_check`
-  worker, which finishes an owed check for the system, has no caller and judges every
-  row it reads.
+  Its check then reads the key's newest version from the key's history under the name
+  that version is stored in, whatever the caller reads, so a write it did not see, of
+  any label set, is written back above its tombstone. Its recovery, which writes a
+  missing tombstone again, first reads the key's head: under a derived shadow whatever
+  the caller reads, since a scope of the bare shadow reads every label set there, and
+  under the namespace itself under the request's label scope. In a request the check
+  judges each row it read whatever the caller reads by the request's label scope of the
+  target (`handlers._caller_served`), which also leaves out a version of the namespace
+  itself that carries a removal the caller does not hold, and no audit row of the call
+  takes the label of a row the scope leaves out. A head the scope leaves out answers as
+  no head: `found=false`, with the statements of a key with no head. A newest version
+  the scope leaves out answers `found=false` too, as another remover's tombstone does,
+  and is still written back above the tombstone as a served one is, so the other
+  writer's write stays. Those two send different statements, so every answer of a key
+  that moved on, and every recovery that reads the head, leaves its statement counts and
+  bytes read out of `Server-Timing` (`request_work.withhold_store_parts`): the response
+  time is what is left to tell them apart. A later `memory.history` of the key can tell
+  them apart too: a head the caller is not served hides the key's history, as the head
+  check of every read of the past has it, while another remover's tombstone leaves the
+  history the caller reads listed. Closing that would serve versions below a hidden
+  head, which that check rules out. A scope that cannot be loaded fails the check, which
+  stays owed. The `delete_version_check` worker, which finishes an owed check for the
+  system, has no caller and judges every row it reads.
 - **Own writer.** `memory.update_by_id`, `memory.delete` and `memory.unpin` also admit the
   caller's own versions (`label_scope.OWN_ACTOR_COLUMNS`: the `actor` column of
   `loom.memory`), so the writer of a row its reach no longer admits may revise or delete
