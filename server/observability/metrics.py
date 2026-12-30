@@ -1454,13 +1454,16 @@ def _init_run_instruments(meter: Any) -> None:
     )
     # Namespaces a reply's record took without their served rows' label columns, one per
     # namespace and reply, which it records from what any row of the namespace could
-    # carry, by kind (`shadow`, `target`): a read path that does not select the columns
-    # shows here.
+    # carry, by kind (`shadow`, `target`) and op. A receipted answer's items count on
+    # each reply; past them, a read outside the receipts wrapper that does not select the
+    # columns, a receipted handler that notes a row without them in a namespace no item
+    # names, a replayed stored answer, and a handler that served nothing for an op with no
+    # `run_reads._SERVED_IN` entry count, and `op` names the op.
     _run_reads_label_fallback = meter.create_counter(
         name="loom.run.reads_label_fallback",
         description=(
             "Namespaces a reply's record took from their labels for want of their rows' "
-            "label columns, by kind"
+            "label columns, by kind and op"
         ),
         unit="1",
     )
@@ -4781,13 +4784,13 @@ def count_run_reads_recorded(rows: int) -> None:
 
 
 @public_only
-def count_run_reads_label_fallback(kind: str) -> None:
+def count_run_reads_label_fallback(kind: str, op: str) -> None:
     """Count one namespace a reply's record took without its rows' label columns, by kind
-    (`shadow`, `target`)."""
+    (`shadow`, `target`) and the op that served the reply."""
     if _run_reads_label_fallback is None:
         return
     try:
-        _run_reads_label_fallback.add(1, attributes={"kind": kind})
+        _run_reads_label_fallback.add(1, attributes={"kind": kind, "op": op})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

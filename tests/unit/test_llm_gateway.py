@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -464,6 +465,22 @@ def test_a_log_once_logs_each_key_once_up_to_its_cap() -> None:
     full = _full_log_once()
     assert not full.first("new")  # past the cap
     assert not full.first(("acme", "ns-0"))
+
+
+def test_a_log_once_given_a_day_keeps_its_room_for_that_day() -> None:
+    """Fails when a key is logged twice on one day or not again on the next, when the keys
+    of earlier days count against a later day's room (a warning logged once a day then
+    stops once a process has logged a thousand keys), or when a day before the latest one
+    drops the latest day's keys."""
+    one, next_day = date(2026, 3, 1), date(2026, 3, 2)
+    once = LogOnce()
+    assert once.first("a", one) and not once.first("a", one)
+    assert once.first("a", next_day) and not once.first("a", next_day)
+    assert not once.first("a", one)  # an earlier day is read as the latest: nothing dropped
+    full = LogOnce()
+    assert all(full.first(("acme", f"ns-{i}"), one) for i in range(1000))
+    assert not full.first("new", one)  # that day's room is used
+    assert full.first("new", next_day) and not full.first("new", next_day)
 
 
 _AT_GATEWAY = {
