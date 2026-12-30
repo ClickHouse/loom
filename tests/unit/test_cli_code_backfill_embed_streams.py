@@ -34,26 +34,17 @@ class _Local(_Hosted):
         self.shares.append(processes)
 
 
-def test_a_fill_settles_only_an_embedding_stage(monkeypatch: pytest.MonkeyPatch) -> None:
-    settled: list[str] = []
+@pytest.mark.parametrize("stage", ["error", "indexing"])
+def test_a_fill_leaves_another_writers_stage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object, stage: str
+) -> None:
+    from server.code.domain.index.state import STAGE_KEY
 
-    async def fake(_repo: object, org: str, ns: str) -> str:
-        settled.append(f"{org}/{ns}")
-        return "ready"
-
-    monkeypatch.setattr("server.code.app.index.bootstrap.settle_embedding_stage", fake)
-
-    class _Repo:
-        def __init__(self, stage: str) -> None:
-            self.stage = stage
-
-        async def get_state(self, _org: str, _ns: str, _key: str) -> str:
-            return self.stage
-
-    asyncio.run(code_backfill._settle_filled(_Repo("embedding"), "acme", "code"))
-    asyncio.run(code_backfill._settle_filled(_Repo("error"), "acme", "code"))
-    asyncio.run(code_backfill._settle_filled(_Repo("indexing"), "acme", "code"))
-    assert settled == ["acme/code"]
+    store, _ = _harness(monkeypatch, tmp_path, ["a.py"])
+    store.state[STAGE_KEY] = stage
+    monkeypatch.setattr(embedder, "get_embedder", _Local)
+    assert _backfill(embed=True) == 0
+    assert store.state[STAGE_KEY] == stage
 
 
 def test_only_a_full_index_defers_its_embeddings() -> None:
@@ -198,7 +189,7 @@ def test_a_run_that_only_indexes_labels_its_rows_without_the_embedder_s_key(
         "twin-label",
     ],
 )
-def test_a_sized_run_starts_a_worker_only_for_eight_cpus_a_local_model_embeds_on(
+def test_a_full_embed_sizes_workers_for_parsing_and_a_twin_for_inline_embedding(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: object,
     cpus: int,
