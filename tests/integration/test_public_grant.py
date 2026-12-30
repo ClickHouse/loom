@@ -63,7 +63,7 @@ class Org:
 
     def token(self, subject: str, *roles: str, namespaces: tuple[str, ...] = ("*",)) -> str:
         """A dashboard session of the person `subject`, pinned to no user: a first-party
-        one, so an org admin's own authority (`authz.org_wide_admin`) holds on it."""
+        one, so an org admin's own authority (`authz.org_reach`) holds on it."""
         return self.mint(
             org=self.org,
             namespaces=list(namespaces),

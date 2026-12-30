@@ -24,21 +24,21 @@ log = logging.getLogger(__name__)
 
 async def handle_org_set_public_grants(input: OrgSetPublicGrantsInput) -> OrgPublicGrantsOutput:
     """Turn the org's public grants on or off. Turning them on serves every public grant
-    the org holds, so it takes the authority a public grant does: an org admin signed in
-    themselves, or a platform admin (`authz.org_wide_admin`). Any org admin turns them
-    off. Every process applies a change within `LOOM_ACL_WATERMARK_POLL_SECONDS`; the
-    grants stay stored either way."""
+    the org holds, so it takes the authority a public grant does: an org admin of the org
+    signed in themselves (`authz.org_reach`). Any org admin turns them off. Every process
+    applies a change within `LOOM_ACL_WATERMARK_POLL_SECONDS`; the grants stay stored
+    either way."""
     from server.auth import authz
     from server.auth.context import current_auth
 
     one_org(input.org)
     auth = current_auth()
-    if input.enabled and auth is not None and not authz.org_wide_admin(auth, input.org):
+    if input.enabled and auth is not None and not authz.org_reach(auth, input.org):
         raise AuthInsufficientError(
             f"turning public grants on for org {quoted_name(input.org)} needs an org admin "
-            "signed in themselves, or a platform admin"
+            "of it signed in themselves"
         )
-    by, _ = caller(input.org)
+    by = caller(input.org)
     row: dict[str, Any] = {
         "org": input.org,
         "enabled": int(input.enabled),

@@ -99,8 +99,8 @@ const WORKERS = {
   store: { table: "loom.worker_status", rows: 3, reporters: ["deploy:workers:green"] },
 };
 
-async function withRows(page: Page) {
-  await installApi(page, { runRows: 200, memoryRows: 4 });
+async function withRows(page: Page, { platformAdmin = false } = {}) {
+  await installApi(page, { runRows: 200, memoryRows: 4, platformAdmin });
   // Registered after installApi, so these answer first.
   await page.route("**/v1/admin.users", (r) =>
     r.fulfill({
@@ -168,13 +168,16 @@ const TABLES: [string, string][] = [
   ["/admin/health", "Workers"],
 ];
 
+/** Health's Workers table is the deployment's, which a platform admin reads. */
+const deploymentView = (path: string) => path === "/admin/health";
+
 for (const width of [1400, 375]) {
   test.describe(`${width} px`, () => {
     test.use({ viewport: { width, height: 900 } });
     // Under 769 px the runs are list rows, not a table: see runs.spec.ts.
     for (const [path, name] of TABLES.filter(([p]) => width > 768 || !p.startsWith("/runs"))) {
       test(`${path} is a table with rows, axe clean and no sideways scroll`, async ({ page }) => {
-        await withRows(page);
+        await withRows(page, { platformAdmin: deploymentView(path) });
         await open(page, path);
         const table = page.getByRole("table", { name, exact: true });
         await expect(table.locator("tbody tr").first()).toBeVisible();
@@ -231,7 +234,7 @@ test.describe("1280 px with the assistant docked", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
   for (const [path, name] of TABLES) {
     test(`${path} is a table with rows and no sideways scroll`, async ({ page }) => {
-      await withRows(page);
+      await withRows(page, { platformAdmin: deploymentView(path) });
       await dockAssistant(page);
       await open(page, path);
       await expect(page.locator("[data-assistant-panel]")).toHaveAttribute("data-mode", "push");
@@ -396,8 +399,8 @@ const COSTS = ["memory.set", "memory.ask", "memory.list"].map((operation, i) => 
   latency_p99_ms: 80,
 }));
 
-async function withAdminRows(page: Page) {
-  await withRows(page);
+async function withAdminRows(page: Page, { platformAdmin = false } = {}) {
+  await withRows(page, { platformAdmin });
   await page.route("**/v1/agents.connected", (r) => r.fulfill({ json: { rows: CLIENTS, window_hours: 24 } }));
   await page.route("**/v1/cost.summary", (r) => r.fulfill({ json: { rows: COSTS } }));
 }
@@ -416,7 +419,7 @@ for (const width of [1400, 375]) {
     test.use({ viewport: { width, height: 900 } });
     for (const [path, role, bar, count] of ADMIN_COUNTS) {
       test(`${path} counts in its 48 px toolbar, axe clean and no sideways scroll`, async ({ page }) => {
-        await withAdminRows(page);
+        await withAdminRows(page, { platformAdmin: deploymentView(path) });
         await open(page, path);
         const toolbar = page.getByRole(role, { name: bar, exact: true });
         expect((await toolbar.boundingBox())?.height).toBe(48);

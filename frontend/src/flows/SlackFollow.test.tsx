@@ -66,7 +66,7 @@ const SYNC = {
   error: "",
 };
 const FOLLOW = { type: "follow", include: ["eng-*"], exclude: [] };
-const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, platformAdmin: false, closed: false };
+const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, orgAdmin: false, closed: false };
 const UPDATED = {
   name: "eng-slack",
   items: [],
