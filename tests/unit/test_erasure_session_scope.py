@@ -375,8 +375,7 @@ async def test_an_org_fence_can_leave_an_abandoned_saga_out(tmp_path: Path) -> N
 
 def test_the_fence_bound_subtracts_the_margin_before_the_conversion() -> None:
     """A completed erasure is compared with the reader's start less the clock margin, one
-    number of seconds that is never below the epoch, converted once; every fence statement
-    carries that text."""
+    number of seconds that is never below the epoch, converted once."""
     assert (
         "completed_at >= fromUnixTimestamp(greatest({since:Int64} - {margin:UInt32}, 0))"
         in UNFINISHED_SINCE
@@ -441,8 +440,9 @@ async def test_a_completed_erasure_is_read_from_the_start_less_the_margin(
 async def test_the_fence_bound_is_an_instant_of_the_ledger_columns_type(
     since_s: int, bound_s: int
 ) -> None:
-    """The bound, the text a completion is compared with: a `DateTime`, as the ledger's
-    column is, at the start less the margin and at the epoch for a start below the margin."""
+    """The bound, the text a completion is compared with: a `DateTime`, the type under the
+    ledger's `Nullable(DateTime)` column, at the start less the margin and at the epoch for a
+    start below the margin."""
     bound = UNFINISHED_SINCE.partition("completed_at >= ")[2][:-1]
     rows = await LocalCH().query_all(
         f"SELECT toTypeName({bound}) AS type, toUnixTimestamp({bound}) AS seconds",
