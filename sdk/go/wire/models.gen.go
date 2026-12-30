@@ -8723,6 +8723,8 @@ type DecisionReviewInput struct {
 	MemoryID           string                  `json:"memory_id"`
 	Action             string                  `json:"action"`
 	IfMatchSHA256      *string                 `json:"if_match_sha256,omitempty"`
+	IfVersion          json.RawMessage         `json:"if_version,omitempty"`
+	IfRecordVersion    Optional[string]        `json:"if_record_version,omitempty"`
 	Fields             Optional[CorrectFields] `json:"fields,omitempty"`
 	Reason             *string                 `json:"reason,omitempty"`
 	Note               *string                 `json:"note,omitempty"`
@@ -20308,6 +20310,7 @@ type MemoryGetByIDOutput struct {
 	Coverage             Optional[Coverage]            `json:"coverage,omitempty"`
 	Status               Optional[string]              `json:"status,omitempty"`
 	ReviewText           Optional[DecisionReviewText]  `json:"review_text,omitempty"`
+	ReviewRecordVersion  Optional[string]              `json:"review_record_version,omitempty"`
 	MemoryID             *string                       `json:"memory_id,omitempty"`
 	Namespace            *string                       `json:"namespace,omitempty"`
 	Access               *string                       `json:"access,omitempty"`
@@ -26708,6 +26711,35 @@ type PersonDecisionRef struct {
 	Decision   string `json:"decision"`
 	Actor      string `json:"actor"`
 	DecidedAt  string `json:"decided_at"`
+}
+
+// PersonRemoveInput is the request to person.remove.
+type PersonRemoveInput struct {
+	Org       string `json:"org"`
+	Subject   string `json:"subject"`
+	EraseRows *bool  `json:"erase_rows,omitempty"`
+	DryRun    *bool  `json:"dry_run,omitempty"`
+}
+
+// PersonRemoveOutput is the response from person.remove.
+type PersonRemoveOutput struct {
+	IgnoredArgs                  *[]string                       `json:"ignored_args,omitempty"`
+	DidYouMean                   *map[string]string              `json:"did_you_mean,omitempty"`
+	Mirrored                     *bool                           `json:"mirrored,omitempty"`
+	Degraded                     *[]string                       `json:"degraded,omitempty"`
+	Org                          string                          `json:"org"`
+	Subject                      string                          `json:"subject"`
+	OrgAdminRevoked              bool                            `json:"org_admin_revoked"`
+	Subjects                     []string                        `json:"subjects"`
+	Sessions                     int64                           `json:"sessions"`
+	Tokens                       int64                           `json:"tokens"`
+	GrantsRevoked                int64                           `json:"grants_revoked"`
+	Released                     []string                        `json:"released"`
+	ErasedNamespaces             []string                        `json:"erased_namespaces"`
+	SharedOwned                  []string                        `json:"shared_owned"`
+	ErasureIds                   []string                        `json:"erasure_ids"`
+	MemoriesWrittenLeft          Optional[[]MemoriesWrittenLeft] `json:"memories_written_left,omitempty"`
+	MemoriesWrittenLeftTruncated *bool                           `json:"memories_written_left_truncated,omitempty"`
 }
 
 // PlaceOut is a model used by Loom operations.

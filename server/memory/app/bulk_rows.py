@@ -183,6 +183,12 @@ class _BulkWriteState:
     """Request-scoped state that flows between the phases of
     `handle_memory_bulk_set`; created at the top of the call, never shared."""
 
+    # Whether the entries are counted (`bulk_set._bulk_record_write_metrics`).
+    counted: bool = False
+    # Whether the batch's insert step is past its rows, whatever then fails: committed under
+    # Postgres, inserted on ClickHouse, or done with no row to insert. A pass that raises
+    # then counts its entries by their results (`bulk_set._bulk_set_once`).
+    landed: bool = False
     # False: a restatement, merge or identity duplicate records no `evidence` event.
     reinforce: bool = True
     # True: a stored row whose value runs past its excerpt is also cut into verbatim
@@ -1101,17 +1107,20 @@ _VERDICT_OUTCOMES: dict[str, str] = {
 }
 
 
-def entry_outcomes(state: _BulkWriteState) -> list[str]:
+def entry_outcomes(state: _BulkWriteState, *, lost: bool = False) -> list[str]:
     """The `loom.memory.writes` outcome of each entry, in order, read from its result once
     the verdicts are settled: what memory.set counts for the same refusal or verdict
     (`set_commit.count_write`). An entry that wrote no row and met neither is
     `deduplicated`, a new key folded into another row of its bytes, or `unchanged`, a
-    restatement of what its key holds."""
+    restatement of what its key holds. `lost`: the commit's answer was lost, so an entry
+    whose row it held is an `error`, as memory.set counts one."""
     outcomes: list[str] = []
     written: set[str] = set()  # the keys an earlier entry of the batch wrote a row of
     for res in state.results:
         key, verdict = res.memory_key, res.conflict_verdict
-        if verdict in REFUSED:
+        if lost and res.version:
+            outcome = "error"
+        elif verdict in REFUSED:
             outcome = _REFUSAL_OUTCOMES.get(verdict, "rejected")
         elif verdict in _VERDICT_OUTCOMES:
             outcome = _VERDICT_OUTCOMES[verdict]

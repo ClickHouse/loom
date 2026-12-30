@@ -142,6 +142,9 @@ class _World:
     records_there: bool = False
     # Whether the source's key holds a record, in any version.
     source_records: bool = True
+    # The state of the target's edge of the decision that names a record, as a placement
+    # pins one; '' for none, as every edge of a decision never placed.
+    pinned: str = "live"
     # What each write of the target names as its key.
     written: list[tuple[str, str]] = field(default_factory=list)
     # Memory ids the source's key held before its head's.
@@ -326,7 +329,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         there = _row(namespace=COLLECTION)
         theirs = _row(namespace=COLLECTION, memory_id=OTHER_ID)
         other = [_edge(theirs, f"page-2#{SOURCE_ID}")] if w.other_edge else []
-        return {k: [_edge(there), *other] for k in keys if w.target_edges}
+        own = [_edge(there, record_ids=(_RID,) if w.pinned == "live" else ())]
+        if w.pinned not in ("", "live"):
+            own.append(_edge(there, f"page-3#{SOURCE_ID}", state=w.pinned, record_ids=(_RID,)))
+        return {k: [*own, *other] for k in keys if w.target_edges}
 
     async def record_ids(org: str, namespace: str, keys: list[str], **_: Any) -> dict:
         if not (w.records_there if namespace == COLLECTION else w.source_records):
@@ -1164,27 +1170,43 @@ def test_a_gone_decision_is_not_moved(world: _World) -> None:
     assert ("purge", [MIRROR], "moved", None) in world.log
 
 
-def test_a_copy_stopped_before_its_records_is_no_landed_copy(world: _World) -> None:
+@pytest.mark.parametrize(
+    ("pinned", "source_records"),
+    [("live", False), ("", True), ("retired", False)],
+    ids=[
+        "an edge of the copy names a record",
+        "the source still holds records, its edges never placed",
+        "only a retired edge names one",
+    ],
+)
+def test_a_copy_stopped_before_its_records_is_no_landed_copy(
+    world: _World, pinned: str, source_records: bool
+) -> None:
     """A move wrote the decision's head and edges at the target and stopped before its
     records, which go last; the source's rows went since, by another writer than the move,
-    whose purge runs only once the records landed. Fails when that copy is taken for a
-    landed move, which would report a move of a decision with no record at the target and
-    keep it there, or when it is not removed at the head's version."""
+    whose purge runs only once the records landed. What shows it: an edge of the copy, in
+    any state, that names a record, as a placement pins one, or records the source's key
+    still holds, as a memory retention window or a purge stopped before its record deletes
+    leaves them under a decision whose edges no placement pinned. Fails when that copy is
+    taken for a landed move, which would purge the source's records and keep a decision
+    with no record at the target, or when it is not removed at the head's version."""
     world.head, world.target_edges, world.there = None, True, _row(namespace=COLLECTION)
+    world.pinned, world.source_records = pinned, source_records
     assert _move() == decision_moves.Moved(KEY, "gone")
     assert world.log == [("undo", [KEY])]
     assert not world.target_edges
 
 
 def test_the_copy_of_a_decision_with_no_record_finishes_its_move(world: _World) -> None:
-    """A move of a decision whose source's key holds no record in any version, as a pinned
-    decision whose record write failed after its row: the move copied every row and sent
-    the source's purge, which was not confirmed, and the source's head went. Fails when its
-    copy, which holds no record because the source has none, is taken for a move stopped
-    before its records and removed, which would delete the decision from both stores. The
-    source's purge is finished instead and the move audited."""
+    """A move of a decision with no record, as a pinned decision whose record write failed
+    after its row: the source's key holds no record in any version and no edge names one.
+    The move copied every row and sent the source's purge, which was not confirmed, and
+    the source's head went. Fails when its copy, which holds no record because the
+    decision has none, is taken for a move stopped before its records and removed, which
+    would delete the decision from both stores. The source's purge is finished instead
+    and the move audited."""
     world.head, world.target_edges, world.there = None, True, _row(namespace=COLLECTION)
-    world.source_records = False
+    world.pinned, world.source_records = "", False
     assert _move() == decision_moves.Moved(KEY, "")
     assert _names(world) == ["purge", "audit"]
     assert ("purge", [MIRROR], "moved", None) in world.log

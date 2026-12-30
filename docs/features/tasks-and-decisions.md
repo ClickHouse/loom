@@ -1077,7 +1077,9 @@ versions that hold its text, each named as its row below is (**Current**, or whe
 the memory versions. A history page that names no decision version (from a server a release behind, or cut to its
 budget) shows the memory versions alone. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these
 in its drawer.
-From the command line:
+At the command line, save the decision first and choose one of the actions below.
+These examples are alternatives. A confirmation also advances the version.
+Read the decision again and save a fresh file before another review.
 
 ```bash
 loom review show <memory_id> --namespace eng --save d.json
@@ -1090,8 +1092,15 @@ loom review decline <memory_id> --namespace eng --revision <proposed_revision_id
 loom review withdraw <memory_id> --namespace eng --apply
 ```
 
-A correction or an accept of the text changes the decision's hash, so the reject after it names the `content_sha256`
-the review printed; `--from d.json` still holds the hash of the text before it.
+Use `--save` and `--from` together. The file holds the decision ID, namespace and text hash.
+It also holds the versions of the memory row and assignment record when the server returns them.
+Pass the saved namespace to `--namespace` when you review the decision. For scripts, `--json --save d.json`
+prints the full response as JSON and saves just the review fields in `d.json`. Check the exit code before using the file.
+
+A review with both versions catches another person's edit to the owner or due date, even when the
+statement reads the same. The editor and the interactive command send both versions too.
+An older file checks only the fields it contains.
+If Loom reports a change, read the decision again and check the new details. `--sha256` alone checks only the text.
 
 The [op's page](./memory/history-and-provenance.md#reviewing-a-decision-decisionreview) has the rules and every
 surface.
@@ -1492,19 +1501,29 @@ An experiment's `tests` names each hypothesis once with its outcome: `supports` 
 `refutes` write that link, and `inconclusive` writes a `tests` link, which assesses
 nothing. Each tested key the caller cannot read, or with no live row, is listed in
 `tests_missing` with no link; the record keeps the whole list as sent. A changed outcome
-removes the experiment's other evidence link to that hypothesis in the same insert, every
-author's row of it, and a hypothesis the call leaves out keeps its links. An outcome
-recorded again with the same result writes nothing; a `done` experiment recorded again
-with a new `result` or `evidence_refs` ran again, so each outcome it names is a new
-assessment, dated now. Each link the record writes names in its `evidence`, beside
-`experiment.record`, the record's `assessment_id` after `assessed:`. The server sets that
-opaque id and keeps it while the writer's `result` and `evidence_refs` stay the same, so
-a link holds no text of the result. While they stay the same, whether an outcome is new
-is read from the record holding the id its link names, whichever writer or key wrote it:
-another writer's record of the same result, or one at the key `memory.move` gave the
-experiment, writes nothing, and the same call sent again after its links failed to land
-still writes them. A link whose record was erased or lies outside the caller's read scope
-is written again, so the answer tells nothing of a record the caller cannot read.
+removes the caller's own row of the experiment's other evidence link to that hypothesis,
+in the same insert as its new link. Each author holds its own row of a link, as each
+writer holds its own record: another author's row of the old outcome stays, and the
+hypothesis reads the latest assessment. The author is the calling token's subject, so the
+writers under one subject (an agent's sessions, the users one service token writes for,
+every writer with auth off) share one row of a link. A hypothesis the call leaves out
+keeps its links. An outcome recorded again with the same result writes nothing, unless
+the caller also holds a row of another evidence link to that hypothesis, such as one it
+linked with `memory.link`: that row is removed and counted in `edges_written`. A `done`
+experiment recorded again with a new `result` or `evidence_refs` ran again, so each
+outcome it names is a new assessment, dated now. Each link the record writes names in its
+`evidence`, beside `experiment.record`, the record's `assessment_id` after `assessed:`.
+The server sets that opaque id and keeps it while the writer's `result` and
+`evidence_refs` stay the same, so a link holds no text of the result. While they stay the
+same, whether an outcome is new is read from the record holding the id that the caller's
+own row of the link names, or the link's newest row when the caller holds none, whichever
+writer or key wrote that record: another writer's record of the same result, or one at
+the key `memory.move` gave the experiment, is no new assessment, and the same call sent
+again after its links failed to land still writes them. When only other authors' rows
+hold such a link, the record writes the caller's own row of it, dated as the link was
+declared, so the caller's outcome stays when those authors remove theirs. A link whose
+record was erased or lies outside the caller's read scope is written again, so the answer
+tells nothing of a record the caller cannot read.
 `memory.record.write` under the `experiment` schema refuses `assessment_id`. A `planned`
 experiment takes only `inconclusive`, and is refused over a live `supports`, `validates`
 or `refutes` link of its own (422 `planned_has_outcome`): remove that link first with

@@ -84,6 +84,15 @@ class _Store:
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         return [(path, "", "") for path in self.live]
 
+    async def pending_embed_chunks(self, *_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    async def published_chunks_behind(self, *_a: Any, **_k: Any) -> bool:
+        return False
+
+    async def chunk_embed_coverage(self, *_a: Any, **_k: Any) -> tuple[int, int]:
+        return (0, 0)
+
 
 @pytest.mark.parametrize("held", ["", "model calls are held"])
 @pytest.mark.asyncio

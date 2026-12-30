@@ -257,11 +257,13 @@ async def served_document(
     newest the request's label scope of the target admits (`label_scope.admits`), as
     `document_pair` serves it. The shadow is read only when the scope may read a row there
     (`label_scope.reads_shadows`, a capped shadow included), as a search or a listing
-    reads it, since no other shadow row could be served. `include_superseded` keeps a
-    deleted head, as `documents.get_one` does, served only when neither name holds a live
-    document the scope admits: a delete's tombstone outranks the live document under the
-    other name by version. Each head is read as an own write is unless `own_write` is
-    False, for a read that holds its own consistency (`documents.get_one`)."""
+    reads it, since no other shadow row could be served. The shadow's read runs uncounted
+    in the request (`documents._newest`), so a row there the scope hides adds nothing to
+    the request's counted work. `include_superseded` keeps a deleted head, as
+    `documents.get_one` does, served only when neither name holds a live document the
+    scope admits: a delete's tombstone outranks the live document under the other name by
+    version. Each head is read as an own write is unless `own_write` is False, for a read
+    that holds its own consistency (`documents.get_one`)."""
     # served: hidden_text.served — knowledge.get serves the text of the row returned, which
     # the scope admits, through it (`document_reads._get_output`)
     target = naming.target_of(namespace)
@@ -291,9 +293,11 @@ async def served_documents(
     are split as a write's pair is (`write_labels.served_by`), not by `label_scope.admits`
     as `served_document` chooses: a kept version is served to its person alone, none under
     the per-item mode `none`, and a capped shadow's sets the loader did not read are read
-    by id, which a failure refuses. A read that judges heads by `label_scope.admits` uses
-    `served_heads`. An address with no served document is absent. Each one served is
-    noted for the request's audit rows that name its address (`audit_label.note`)."""
+    by id, which a failure refuses. The shadow's read and that read by id run uncounted
+    in the request (`documents._newest`, `write_labels.with_capped_kept`). A read that
+    judges heads by `label_scope.admits` uses `served_heads`. An address with no served
+    document is absent. Each one served is noted for the request's audit rows that name
+    its address (`audit_label.note`)."""
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
     uris = list(dict.fromkeys(source_uris))
@@ -331,11 +335,11 @@ async def served_heads(
     deleted one. Each with its version, deletion, revision and label columns alone, and
     with `sized` the UTF-8 bytes of its text (`documents_repo.head_reach`, as an own write
     unless `own_write` is False): one read of each name for every address, the names read
-    at once. The rows are judged in process and no label set is read, so under the
-    ClickHouse authority the statements sent are the same whatever an address holds. An
-    address with no head the scope admits is absent, as one that holds nothing. Each one
-    served is noted for the request's audit rows that name its address
-    (`audit_label.note`)."""
+    at once. The rows are judged in process and no label set is read, and the shadows'
+    reads run uncounted in the request (`documents._newest`), so the work the request
+    counts is the same whatever a shadow holds at an address. An address with no head the
+    scope admits is absent, as one that holds nothing. Each one served is noted for the
+    request's audit rows that name its address (`audit_label.note`)."""
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
     uris = list(dict.fromkeys(source_uris))
