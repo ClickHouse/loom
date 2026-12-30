@@ -739,13 +739,13 @@ async def _status_before(
 
 async def status_at_version(row: MemoryRow, version: int, *, ch: _CHClient | None = None) -> str:
     """The status `row`'s key held at `version` of its memory, a version the request's label
-    scope reads (that of the name's target, `label_scope.where_stored`); empty for one the
-    history does not hold or the scope leaves out. The key is matched with the memory id,
-    as `status_before` matches it."""
+    scope reads: the scope of the name's target (`label_scope.where_stored`), whose
+    condition names the namespaces read, the name `row` is stored under among them. Empty
+    for a version the history does not hold or the scope leaves out. The key is matched
+    with the memory id, as `status_before` matches it."""
     org, namespace, agent, user_id, session_id, memory_key = identity_key(row)
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "a": agent,
         "u": user_id,
         "s": session_id,
@@ -757,10 +757,10 @@ async def status_at_version(row: MemoryRow, version: int, *, ch: _CHClient | Non
     found = await (ch or _default_client()).query_one(
         f"""
         SELECT status FROM loom.memory_versions
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{a:String}}
+        WHERE org = {{org:String}} AND {in_label} AND agent = {{a:String}}
           AND user_id = {{u:String}} AND session_id = {{s:String}}
           AND memory_key = {{k:String}} AND memory_id = {{id:UUID}}
-          AND version = {{version:UInt64}} AND {in_label}
+          AND version = {{version:UInt64}}
         LIMIT 1
         """,
         params=params,
