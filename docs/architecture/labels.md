@@ -1154,8 +1154,8 @@ The other labelled tables follow the same placement:
   no version the request reads, so it dates nothing. Each name's version at a time is its
   newest by stamp that counts then, in the replays too: a judged retirement, stamped one
   above the version it retires and counting from when it was judged, never stands after
-  a newer version of its name, which a write that raced the resolver can stamp between
-  the two. The upstream ladder lists an
+  a newer version of its name, which a write that raced the resolver, or one from a
+  replica whose clock lags, can stamp between the two. The upstream ladder lists an
   identity's versions under the target and its versions under the shadow apart, and cuts
   each list above its first hidden version, or past `LADDER_VERSIONS` versions, where the
   identity then reads as cut under both names, the other name's versions at or below that

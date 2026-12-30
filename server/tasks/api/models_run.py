@@ -1482,7 +1482,8 @@ class RunRelianceServed(BaseModel):
     valid_basis: str | None = None
     # Against today: `current` (unchanged), `changed`, `deleted`.
     since: Literal["current", "changed", "deleted"] | None = None
-    # When the next version replaced it; null while it is the newest.
+    # When the version the item's key holds next took its place, as a read by key of
+    # this version says; null while none has.
     superseded_at: datetime | None = None
 
 

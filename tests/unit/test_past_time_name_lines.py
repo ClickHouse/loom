@@ -38,11 +38,15 @@ from server.memory.app import changes, past_time
 from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.app.past_time import ReadRule
 from server.memory.domain import refusals
+from server.memory.domain.read_receipts import MEMORY
 from server.memory.store import past_time as store
 from server.memory.store import past_time_search
 from server.memory.store.past_time import ChangeQuery, HeadFilters, ScopeQuery
 from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.memory.store.rows import identity_key, read_memory_value, version_time
+from server.tasks.app import run_as_served
+from server.tasks.domain.reliance import Served, reliance
+from server.tasks.store import runs as runs_store
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = [
@@ -196,6 +200,13 @@ RETIRED_KEPT_GONE = (
 async def _get(ch: _Local, label: LabelScope, served_by: Any, at: int) -> Any:
     served_by(ch, label)
     return (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(at))).answers[KEY]
+
+
+async def _get_version(ch: _Local, label: LabelScope, served_by: Any, version: int) -> Any:
+    """What `memory.get` with `version` answers."""
+    served_by(ch, label)
+    exact = Instants(clock="record", record_ns=version, version=version)
+    return (await past_time.read_keys(ORG, NS, IDENTITY, [KEY], exact)).answers[KEY]
 
 
 def _served(answer: Any) -> tuple[Any, ...]:
@@ -756,6 +767,24 @@ async def test_a_judged_retirement_under_one_name_supersedes_from_when_it_counts
     assert await _changed(ch, V2, V4) == [("retired", V1, V1 + HALF_HOUR, bound_time(V3))]
 
 
+@pytest.mark.parametrize("label", [PLAIN, HOLDER], ids=["one name", "two names"])
+@pytest.mark.parametrize("read", ["version", "record time"])
+async def test_a_judged_retirement_supersedes_a_version_read_at_it_from_when_it_counts(
+    label: LabelScope, read: str, served_by: Any
+) -> None:
+    """The version read by its own version, or at a record time in its microsecond, is
+    superseded at V3, where its retirement counts, under one name as under two. Fails
+    when the bounds statement of one name takes the first version stamped above the bound
+    by its stamp: the versions read stop at the version, so `superseded_at` is the
+    retirement's stamp, the microsecond after it."""
+    ch = _store(RETIRED_ALONE)
+    if read == "version":
+        answer = await _get_version(ch, label, served_by, V1)
+    else:
+        answer = await _get(ch, label, served_by, V1)
+    assert _served(answer) == (V1, "changed", version_time(V3))
+
+
 # The same retirement beside a shared version stored as a duplicate at V3: from V4 the two
 # names' versions rank alike, and the duplicate stands as the newer by its stamp.
 RETIRED_TIE = (*RETIRED_LATER, _row(NS, V3, "A", status="duplicate"))
@@ -927,6 +956,27 @@ async def test_a_retirement_that_a_newer_retirement_overtook_moves_nothing(
     )
     ch = served_by(_store(RETIRED_OVERTAKEN), HOLDER)
     assert await _changed(ch, at, V5) == [("retired", V2, V1, bound_time(V3))]
+
+
+# The same two retirements, both in the holder's kept set, as a second judgment of the
+# kept version writes them: the second, stamped above the first, counts first, at V3.
+RETIRED_TWICE = (
+    _row(NS, V1, "A", status="duplicate"),
+    KEPT_LIVE,
+    _row(SHADOW, V2 + 1, "B", label=KEPT, status="superseded", invalid_s=V4 // 1_000_000_000),
+    _row(SHADOW, V2 + 2, "B", label=KEPT, status="superseded", invalid_s=V3 // 1_000_000_000),
+)
+
+
+async def test_a_retirement_overtaken_by_a_newer_one_of_its_set_supersedes_nothing(
+    served_by: Any,
+) -> None:
+    """At V3+30min+1 the holder reads the second retirement, current and superseded by
+    none: the first, stamped below it, never becomes the kept name's version. Fails when
+    the replay does not compare the two retirements and places the first as that name's
+    version from V4 on, so `superseded_at` is V4 while `since` says current."""
+    answer = await _get(_store(RETIRED_TWICE), HOLDER, served_by, V3 + HALF_HOUR)
+    assert _served(answer) == (V2 + 2, "current", None)
 
 
 async def test_a_name_whose_full_page_holds_the_newest_versions_leaves_the_other_read(
@@ -1137,3 +1187,115 @@ async def test_a_full_name_with_no_version_at_the_bound_cuts_the_key(served_by: 
     )
     answer = await _get(_store((SHARED, *kept)), HOLDER, served_by, newest)
     assert not answer.serves_value and "cut" in answer.gaps, answer
+
+
+# -- what a run was served -------------------------------------------------------------
+
+
+async def _revisions(
+    ch: _Local, label: LabelScope, served_by: Any, *seen: tuple[int, str]
+) -> list[tuple[int, str | None, datetime | None]]:
+    """What `run.reliance` answers of a run served `KEY` at each (version, value) of
+    `seen`: each revision's version, `since` and `superseded_at`."""
+    served_by(ch, label)
+    receipts = [(value[0].lower() * 64, version, False) for version, value in seen]
+    items = reliance([Served(NS, MEMORY, KEY, receipts, START)], [], NS)
+    content = await run_as_served.read_content(
+        ORG, NS, items, runs_store.run_label("r1", (START, NOW)), None, started_s=0
+    )
+    out = []
+    for revision in content.revisions[(MEMORY, KEY)]:
+        assert revision.served is not None, revision
+        out.append(
+            (int(revision.served.version), revision.served.since, revision.served.superseded_at)
+        )
+    return out
+
+
+def _aware(at: datetime | None) -> datetime | None:
+    return None if at is None else at.replace(tzinfo=UTC)
+
+
+async def test_a_run_revision_is_superseded_as_a_read_by_key_of_its_version(
+    served_by: Any,
+) -> None:
+    """The holder's kept version beside a shared duplicate stored above it: the holder's
+    revision of the kept version is current and superseded by none, as `memory.get` of
+    that version answers. Fails when the revision is dated by the next version the key
+    holds under either name, the duplicate, which never stood over the kept version."""
+    by_key = _served(await _get_version(_store(SHARED_RETIRED), HOLDER, served_by, V2))
+    assert by_key == (V2, "current", None)
+    revisions = await _revisions(_store(SHARED_RETIRED), HOLDER, served_by, (V2, "B"))
+    assert revisions == [(V2, "current", None)]
+
+
+# The shared version, and a version of the shadow in a set the reader of set 25 does not
+# read.
+HIDDEN_ABOVE = (SHARED, _row(SHADOW, V2, "D", label=LABELLED))
+
+
+async def test_a_run_revision_is_not_dated_by_a_version_its_reader_may_not_read(
+    served_by: Any,
+) -> None:
+    """The reader of set 25 reads the shared version, current and superseded by none, by
+    key and in a run's revision. Fails when the revision is dated by the shadow's version
+    above it, which the reader may not read."""
+    by_key = _served(await _get_version(_store(HIDDEN_ABOVE), STRANGER, served_by, V1))
+    assert by_key == (V1, "current", None)
+    revisions = await _revisions(_store(HIDDEN_ABOVE), STRANGER, served_by, (V1, "A"))
+    assert revisions == [(V1, "current", None)]
+
+
+@pytest.mark.parametrize(
+    ("history", "label", "seen", "superseded"),
+    [
+        # The holder's kept version, its delete at V3, and a shared revision at V5.
+        (
+            (*KEPT_GONE, _row(NS, V5, "C")),
+            HOLDER,
+            ((V2, "B"), (V5, "C")),
+            version_time(V3),
+        ),
+        # The holder's kept version beside a shared duplicate at V3, which never stands
+        # over it, and a shared revision at V5, which stands as the newer.
+        (
+            (*SHARED_RETIRED, _row(NS, V5, "C")),
+            HOLDER,
+            ((V2, "B"), (V5, "C")),
+            version_time(V5),
+        ),
+        # A judged retirement under one name, and a revision at V4.
+        ((*RETIRED_ALONE, _row(NS, V4, "C")), PLAIN, ((V1, "A"), (V4, "C")), version_time(V3)),
+    ],
+    ids=["two names", "a duplicate between", "one name"],
+)
+async def test_a_run_revision_below_another_is_superseded_by_the_versions_between(
+    history: tuple[str, ...],
+    label: LabelScope,
+    seen: tuple[tuple[int, str], ...],
+    superseded: datetime,
+    served_by: Any,
+) -> None:
+    """A run served the key at two versions, so its versions are read up to the higher
+    one: the lower one's revision is superseded when a read by key of that version says.
+    Fails when the bounds read at the higher version alone date it, which find no change
+    above that version."""
+    lower = seen[0][0]
+    by_key = _served(await _get_version(_store(history), label, served_by, lower))
+    assert by_key[2] == superseded
+    revisions = await _revisions(_store(history), label, served_by, *seen)
+    assert [at for version, _, at in revisions if version == lower] == [_aware(superseded)]
+
+
+async def test_a_run_revision_below_a_full_list_is_superseded_from_bounds_read_at_it(
+    served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two versions a name to a page, a run served the key at V1 and at V4, so the
+    versions read up to V4 leave out V2: the revision of V1 is superseded at V2, as a
+    read by key of V1 says. Fails when it is dated by the versions read alone, at V3."""
+    monkeypatch.setattr(store, "VERSIONS_PER_KEY", 2)
+    history = (SHARED, _row(NS, V2, "B"), _row(NS, V3, "C"), _row(NS, V4, "D"))
+    by_key = _served(await _get_version(_store(history), PLAIN, served_by, V1))
+    assert by_key[2] == version_time(V2)
+    revisions = await _revisions(_store(history), PLAIN, served_by, (V1, "A"), (V4, "D"))
+    assert [at for version, _, at in revisions if version == V1] == [_aware(version_time(V2))]

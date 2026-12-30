@@ -28373,18 +28373,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       key whose newest version under either name the reader does not read as missing and
       lists no change of it, where N answers it deleted by key and lists its `deleted`
       and `restored` entries, as for a reader of no shadow. A search at a past time ranks
-      the key at the version that stands. N dates a judged retirement from its `invalid_at` in the
-      `superseded_at` of the version it supersedes, under one name too, where N-1 gives its
-      stamp. N probes a served version with the erasure-only refusal scope where a delete
-      under the version's own name is at or above it (`KeyBounds.retains`), where N-1 does
-      where the key was deleted since, so where a point deletion's refusal matches the
-      version's text one build can withhold it as `refused` while the other serves it. N
-      reads up to 256 versions of a key under each name, where N-1 reads 256 under both
-      names together: a key past 256 can answer whole on N and `cut` on N-1, and N answers
-      `cut` where a name's full page holds no version at the bound beside a name that does
-      (`lines_unread`). Neither build stores anything for this, so a rollback restores
-      N-1's answers and needs no step; `tests/unit/test_past_time_name_lines.py` checks N's
-      side.
+      the key at the version that stands. N dates a judged retirement from its
+      `invalid_at` in the `superseded_at` of the version it supersedes, under one name too
+      and in a read of that version itself, where N-1 gives its stamp. A run's revision in
+      `run.reliance` with content gives on N the `superseded_at` a read by key of its
+      version gives, where N-1 gives the next version the key holds under either name, one
+      the reader does not read included. N probes a served version with the erasure-only
+      refusal scope where a delete under the version's own name is at or above it
+      (`KeyBounds.retains`), where N-1 does where the key was deleted since, so where a
+      point deletion's refusal matches the version's text one build can withhold it as
+      `refused` while the other serves it. N reads up to 256 versions of a key under each
+      name, where N-1 reads 256 under both names together: a key past 256 can answer whole
+      on N and `cut` on N-1, and N answers `cut` where a name's full page holds no version
+      at the bound beside a name that does (`lines_unread`). Neither build stores anything
+      for this, so a rollback restores N-1's answers and needs no step;
+      `tests/unit/test_past_time_name_lines.py` checks N's side.
 
 1106. **A read at a past time takes a row key's head from its history where the stored head
       is another person's kept version** (no migration, no setting, no wire field, no
