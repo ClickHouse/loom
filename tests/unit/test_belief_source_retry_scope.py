@@ -5,8 +5,9 @@ memory id), so a second row of a key would take the capture's turns and, under F
 once the parts merge, leave one of the two rows without its link. The failure records the
 capture's session; one an older build recorded names it only in its source name, read when
 the name splits into exactly its operation, session and run. Otherwise the retry, and a
-chunk retry alike, reads and writes nothing and gives the failure up: a session read from
-part of the name would serve the capture's turns or links to another session."""
+chunk retry alike, reads and writes nothing and gives the failure up: the source name does
+not tell the session apart, and the repair gives it up rather than guess. A chunk retry
+reads the source's turns under the capture's session alone."""
 
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ MINE_TOO = "00000000-0000-0000-0000-000000000002"
 OTHER_USER = "00000000-0000-0000-0000-000000000003"
 OTHER_SESSION = "00000000-0000-0000-0000-000000000004"
 TURN = "00000000-0000-0000-0000-0000000000e1"
+OTHER_TURN = "00000000-0000-0000-0000-0000000000e2"
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
 
@@ -137,8 +139,8 @@ async def test_a_failure_whose_source_name_holds_no_exact_session_links_nothing(
 ) -> None:
     """Fails when an older build's failure that names no session is retried under a session
     read from part of its source name: that session's row of the key would take the
-    capture's turns. No later pass reads the session either, so the failure is given up
-    with its reason."""
+    capture's turns. The source name does not tell the session apart, and the repair gives
+    the failure up rather than guess."""
     ch = _store(tmp_path, row)
     failure = dataclasses.replace(_failure(["k1"]), source_resource_id=source)
     retried = await pf._retry(failure, ch=ch)
@@ -183,6 +185,70 @@ async def test_a_chunk_retry_whose_source_name_holds_no_exact_session_writes_not
     assert (retried.resolved, retried.abandoned) == (False, True)
     assert retried.reason == pf.UNREAD_SESSION
     assert await ch.query_all("SELECT session_id FROM loom.memory_chunks") == []
+
+
+async def test_a_chunk_link_retry_whose_source_name_holds_no_exact_session_sends_nothing() -> None:
+    """Fails when the repair of a failed chunk link insert that names no session reads and
+    links the chunks of a session taken from part of a source name: `proj:42` read as
+    `proj`. It sends no statement and gives the failure up as `unread_session`."""
+
+    class Unsent:
+        async def query_all(self, sql: str, *_a: Any, **_k: Any) -> list[Any]:
+            raise AssertionError(f"read sent: {sql}")
+
+        async def insert(self, table: str, *_a: Any, **_k: Any) -> None:
+            raise AssertionError(f"insert sent: {table}")
+
+    failure = dataclasses.replace(
+        _failure(["k1"]),
+        projection="memory_chunk_sources",
+        source_resource_id="memory.set_from_messages:proj:42:-",
+        payload={"chunk_count": 1, "source_resource_id": "memory.set_from_messages:proj:42"},
+    )
+    retried = await pf._retry(failure, ch=Unsent())
+    assert (retried.resolved, retried.abandoned) == (False, True)
+    assert retried.reason == pf.UNREAD_SESSION
+
+
+@needs_clickhouse
+async def test_a_chunk_retry_reads_the_turns_of_the_capture_session_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the repair of a failed chunk write reads every turn stored under its
+    source name: session `a` with run `b:c` and session `a:b` with run `c` spell the same
+    name, so the capture's chunks would copy the other capture's turn."""
+    from tests.unit.test_apart_turns_sql import _chunking
+
+    source = "memory.set_from_messages:a:b:c"
+    turns = ", ".join(
+        f"('o', 'n', 'a', 'u1', '{session}', '{source}', '{turn}', 'user', '{text}')"
+        for session, turn, text in (
+            ("a", OTHER_TURN, "the budget review moved"),
+            ("a:b", TURN, "the launch moves to the spring"),
+        )
+    )
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("memory_evidence"),
+        ddl("memory_chunk_sources"),
+        ddl_less_vector_codec("memory_chunks"),
+        "INSERT INTO loom.memory_evidence (org, namespace, agent, user_id, session_id,"
+        f" source_resource_id, evidence_id, role, content) VALUES {turns}",
+    )
+    _chunking(monkeypatch, ch)
+    failure = dataclasses.replace(
+        _failure(["k1"]),
+        projection="memory_chunks",
+        source_resource_id=source,
+        payload={"message_count": 1, "session_id": "a:b", "user_id": "u1"},
+    )
+    assert (await pf._retry(failure, ch=ch)).resolved
+    chunks = await ch.query_all("SELECT session_id, content FROM loom.memory_chunks")
+    assert [
+        (c["session_id"], "budget" in c["content"], "launch" in c["content"]) for c in chunks
+    ] == [("a:b", False, True)]
 
 
 async def _pipeline_capture(monkeypatch: pytest.MonkeyPatch, request: Any) -> None:

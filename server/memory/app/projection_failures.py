@@ -171,8 +171,8 @@ def facts_owed_payload(key: Sequence[str], memory_id: str, version: int) -> dict
 # The `error_type` of a failure recorded with Loom-written text, not an exception.
 TEXT_REASON = "-"
 # Why a retry gives up a failure whose capture's session it cannot read (`_failure_session`):
-# no later pass reads it either, and a guessed session would serve the capture's turns or
-# links to another session's readers.
+# the source name does not tell the session apart, and the repair gives it up rather than
+# guess.
 UNREAD_SESSION = "unread_session"
 # Why a retry gives up a `memory_belief_sources` failure that names no row: a capture that
 # only adopted rows (`adopted`), recorded by a build that did not name them, left nothing
@@ -1444,10 +1444,13 @@ async def _retry_memory_chunks(
     session_id = _failure_session(failure)
     if session_id is None:
         return UNREAD_SESSION
+    # The turns of the source under the capture's session: another capture's source name can
+    # spell the same (session `a`, run `b:c` and session `a:b`, run `c`).
     params: dict[str, Any] = {
         "org": failure.org,
         "ns": failure.namespace,
         "agent": failure.agent,
+        "sid": session_id,
         "source": failure.source_resource_id,
     }
     # Chunks stored apart: the shadow holds every attributed capture's turns of the session,
@@ -1467,6 +1470,7 @@ async def _retry_memory_chunks(
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
               AND agent = {{agent:String}}
+              AND session_id = {{sid:String}}
               AND source_resource_id = {{source:String}}
               {"AND evidence_id IN {ids:Array(UUID)}" if apart else ""}
             ORDER BY evidence_id, created_at DESC
