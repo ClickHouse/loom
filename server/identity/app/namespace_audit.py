@@ -26,8 +26,8 @@ There is no query-shape check: the ledger keeps no query text
 Severity is graded per finding from the thresholds below: `critical` when
 the namespace is being used as something other than a memory (recall cannot
 work), `warning` when a pattern costs recall or storage on part of it,
-`info` when the check ran and found little or nothing. `healthy` is "no
-critical".
+`info` when the check ran and found little or nothing. `healthy` is no
+critical finding with every rule that could find one run (`VERDICT_RULES`).
 """
 
 from __future__ import annotations
@@ -1117,6 +1117,17 @@ class _Audit:
 # reads; a skipped one leaves the population null.
 _SUMMARY_STEPS: tuple[str, ...] = ("summary_live", "summary_embeddings", "summary_ledger")
 
+# The rules `healthy` rests on: the two checks that can grade critical, the summary reads
+# their counts and shares come from, and the wait for the projection. One of them skipped
+# is a verdict not reached, so the report does not answer healthy.
+VERDICT_RULES: tuple[str, ...] = (
+    "summary_live",
+    "summary_ledger",
+    "exact_key_store",
+    "double_encoded_values",
+    pg_validation.PROJECTION,
+)
+
 
 # The sample read's name in the report's skipped lines.
 SAMPLES = "samples"
@@ -1203,7 +1214,7 @@ async def handle_namespace_audit(input: NamespaceAuditInput) -> NamespaceAuditOu
         findings=audit.findings,
         skipped=audit.rules.skipped,
         coverage=audit.rules.coverage,
-        healthy=criticals == 0,
+        healthy=criticals == 0 and not any(audit.rules.was_skipped(rule) for rule in VERDICT_RULES),
         criticals=criticals,
         warnings=warnings,
         infos=infos,
@@ -1219,11 +1230,12 @@ _KIND_LABEL = {
 
 def render_table(out: NamespaceAuditOutput) -> str:
     """The CLI table: summary line, one row per finding (code, severity, kind,
-    count, share, first sample), then the skipped rules."""
+    count, share, first sample), then the skipped rules. The verdict word is NOT JUDGED
+    for a report with no critical finding that skipped a rule of `VERDICT_RULES`."""
     s = out.summary
     lines = [
         f"namespace.audit {out.org}/{out.namespace} — window {out.window_seconds // 86400}d, "
-        f"{'healthy' if out.healthy else 'UNHEALTHY'} "
+        f"{'healthy' if out.healthy else 'UNHEALTHY' if out.criticals else 'NOT JUDGED'} "
         f"({out.criticals} critical, {out.warnings} warning, {out.infos} info)",
         f"  live {s.live_rows} rows / {s.live_bytes:,} B; versions {s.version_rows} rows / "
         f"{s.version_bytes:,} B; excerpts {s.excerpt_bytes:,} B; unembedded {s.unembedded_rows}; "

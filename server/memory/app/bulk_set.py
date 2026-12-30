@@ -1462,8 +1462,15 @@ async def _bulk_settle_verdicts(
     # evidence event into memory_embeddings.reinforcement_count, the search-side boost; the
     # row itself is not rewritten or re-embedded.
     if state.reinforce:
+        # Each row's evidence is recorded under the name it is stored in. An identity
+        # duplicate's keeper is a row of the batch's namespace, the one name it is read in
+        # (`_bulk_identity_dupes`).
         merged, duplicated, restated = await _evidence_due(
-            ch, input, plan.reinforce_ids, state.identity_dup_ids, state.restated_ids
+            ch,
+            input,
+            plan.reinforced,
+            [(input.namespace, i) for i in state.identity_dup_ids],
+            state.restated,
         )
         await _record_evidence(input, merged, "auto_reinforce bump")
         await _record_evidence(input, duplicated, "identity-dedup reinforcement")
@@ -1471,42 +1478,46 @@ async def _bulk_settle_verdicts(
 
 
 async def _evidence_due(
-    ch: Any, input: MemoryBulkSetInput, *id_lists: list[str]
-) -> list[list[str]]:
-    """The ids of each list that take an `evidence` event: every one as listed, unless
-    the batch is an OKF import's (every entry's trace is one, `is_okf_trace`). An import
-    sends its bundle again on every run, so it reinforces a row once: each id once
-    across the lists, and none that already holds such an event of the batch's agent. A
-    batch with nothing to record, or that is not an import's, sends no statement."""
-    if not any(id_lists) or not all(is_okf_trace(e.source_trace) for e in input.entries):
-        return list(id_lists)
+    ch: Any, input: MemoryBulkSetInput, *row_lists: list[tuple[str, str]]
+) -> list[list[tuple[str, str]]]:
+    """The rows of each list, each (the name it is stored in, its memory id), that take an
+    `evidence` event: every one as listed, unless the batch is an OKF import's (every
+    entry's trace is one, `is_okf_trace`). An import sends its bundle again on every run,
+    so it reinforces a row once: each row once across the lists, and none that already
+    holds such an event of the batch's agent under its name and id. A batch with nothing
+    to record, or that is not an import's, sends no statement."""
+    if not any(row_lists) or not all(is_okf_trace(e.source_trace) for e in input.entries):
+        return list(row_lists)
     from server.memory.store.usage import evidence_recorded_by
 
-    wanted = [i for ids in id_lists for i in ids]
+    wanted = [row for rows in row_lists for row in rows]
     try:
-        seen = await evidence_recorded_by(input.org, input.namespace, wanted, input.agent, ch=ch)
+        seen = await evidence_recorded_by(input.org, wanted, input.agent, ch=ch)
     except Exception as e:  # noqa: BLE001 — a usage bump; the write stands
         # Unread, an import records none: recording would add one event on every run.
         log.warning("bulk_set: evidence read failed, none recorded (non-fatal): %s", e)
-        return [[] for _ in id_lists]
-    due: list[list[str]] = []
-    for ids in id_lists:
-        fresh = [i for i in dict.fromkeys(ids) if i not in seen]
+        return [[] for _ in row_lists]
+    due: list[list[tuple[str, str]]] = []
+    for rows in row_lists:
+        fresh = [row for row in dict.fromkeys(rows) if row not in seen]
         seen.update(fresh)
         due.append(fresh)
     return due
 
 
-async def _record_evidence(input: MemoryBulkSetInput, memory_ids: list[str], what: str) -> None:
-    """One `evidence` usage event per id, each fail-open."""
+async def _record_evidence(
+    input: MemoryBulkSetInput, rows: list[tuple[str, str]], what: str
+) -> None:
+    """One `evidence` usage event per row, each (the name it is stored in, its memory id),
+    under that name, each fail-open."""
     from server.memory.store.usage import record_usage_event
 
-    for memory_id in memory_ids:
+    for namespace, memory_id in rows:
         try:
             await record_usage_event(
                 memory_id=memory_id,
                 org=input.org,
-                namespace=input.namespace,
+                namespace=namespace,
                 event_type="evidence",
                 event_count=1,
                 agent=input.agent,

@@ -561,11 +561,13 @@ async def uncounted[T](work: Coroutine[Any, Any, T]) -> T:
     reader may not read, which its checks drop after the read. It reads and fills copies
     of the request's memos and of those bound to its principal (`request_work.memos_apart`,
     `context.request_memos_apart`), so no later read of the request skips a statement for
-    a fact it learned, such as a label scope a dropped row's decision end made it build.
-    Every such read of the request shares one set of those copies: none of them counts.
+    a fact it learned, such as a label scope the decision asserting a dropped row made it
+    build. Every such read of the request shares one set of those copies: none of them
+    counts.
     Its label scopes start empty, and their gate checks and item loads from what the
-    request had judged, so a scope it builds again loads and checks nothing the request
-    judged, and no check that fails only then marks the request.
+    request judged, to which each such read adds what the request judged since the last,
+    so a scope it builds again loads and checks nothing the request judged before such
+    reads or between them, and no check that fails only then marks the request.
     Its logs are logged once it ends, the time stays in the request's, and a check it
     could not verify still marks the answer the server's, whether it answers or raises
     (`fail_closed.noting_unverified_private`). Inside private work, and outside a request

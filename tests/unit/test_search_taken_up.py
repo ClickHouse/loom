@@ -504,7 +504,7 @@ async def test_a_hit_the_repository_instruction_file_carries_gives_its_place(
     already carries is answered, takes one of the three places, or goes uncounted."""
     from server.memory.app import instruction_hide
     from server.memory.domain.request_repo import set_request_client, set_request_repo
-    from server.memory.store.instructions import RefRow
+    from server.memory.store.instructions import RefRow, RepoRefs
 
     world.namespace("t1", ("stated", 0.9), ("b", 0.8), ("c", 0.7))
     world.namespace("t2", ("d", 0.6))
@@ -520,8 +520,8 @@ async def test_a_hit_the_repository_instruction_file_carries_gives_its_place(
     async def _has_refs(org: str, **_: Any) -> bool:
         return True
 
-    async def _refs(org: str, repo_id: str, **_: Any) -> dict[Any, RefRow]:
-        return {ref.key: ref}
+    async def _refs(org: str, repo_id: str, names: Any, **_: Any) -> RepoRefs:
+        return RepoRefs({ref.key: ref} if ref.namespace in names else {})
 
     monkeypatch.setattr(instruction_hide.store, "org_has_refs", _has_refs)
     monkeypatch.setattr(instruction_hide.store, "refs_for_repo", _refs)
@@ -1607,8 +1607,8 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_answer_and
     world: _World, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
     """The hide's first read of a repository's refs (`instruction_hide.present_refs`) reads
-    every namespace of the org, including those the caller does not read. The answer, the
-    statements the request counts, its ledger columns and its `Server-Timing` are the same
+    the namespaces the served hits sit in. The answer, the statements the request counts,
+    its ledger columns and its `Server-Timing` are the same
     with or without a ref in a namespace the caller does not read, beside a ref in one it
     reads or none. The refs read counts nowhere, nor would a probe of the org, and the
     statement noted once the hide returns counts. Fails when the request counts a read of
