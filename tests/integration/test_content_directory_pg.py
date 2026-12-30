@@ -262,9 +262,9 @@ async def test_a_new_namespace_goes_on_a_pooled_shard_with_free_capacity(
     shards: Shards,
 ) -> None:
     """Placement reads the totals the metering worker recorded on the shards' rows: of two
-    pooled shards the more used never takes the namespace, by stored bytes against its
-    target, its share of the written bytes or of the search CPU; a record of an older hour
-    never replaces a newer one's."""
+    pooled shards it weighs the less used heavier (the fixture's draw takes the heaviest),
+    by stored bytes against its target, its share of the written bytes or of the search
+    CPU; a record of an older hour never replaces a newer one's."""
     a, b = shards.pooled
     hour = datetime(2001, 2, 3, 4, tzinfo=UTC)
     target = (await content_directory.get_shard(a)).target_bytes
@@ -289,12 +289,19 @@ async def test_a_new_namespace_goes_on_a_pooled_shard_with_free_capacity(
 
 
 async def test_a_candidate_that_stalls_holds_no_creation_up(shards: Shards) -> None:
-    """A pooled shard whose writer service takes connections and never answers: creations
-    beside it finish at once, since the choice reads the candidates' rows in Postgres and
-    only the shard chosen is reached."""
+    """A pooled shard whose writer service takes connections and never answers. While its
+    last record is low but over an hour older than the live shards', it is left out of the
+    draw; once its record is current but heavy, the draw weighs it lightest, and since the
+    choice reads the candidates' rows in Postgres, only the shard chosen is reached. Either
+    way the creations beside it finish at once."""
+
+    done = asyncio.Event()
 
     async def stall(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        await asyncio.Event().wait()
+        # Held until the test ends, then closed: the server's close waits for its
+        # connections, so a creation that reached the shard fails the test, not hangs it.
+        await done.wait()
+        writer.close()
 
     server = await asyncio.start_server(stall, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
@@ -310,17 +317,23 @@ async def test_a_candidate_that_stalls_holds_no_creation_up(shards: Shards) -> N
                 w, "pooled", "", warehouse, f"{prefix}_stalled", 1 << 40
             )
         hour = datetime(2001, 2, 3, 4, tzinfo=UTC)
-        for shard, stored in ((stalled, 1 << 39), *((s, 1 << 30) for s in shards.pooled)):
-            await content_directory.record_load(shard, Load(hour, stored))
+        later = hour + timedelta(hours=2)
+        await content_directory.record_load(stalled, Load(hour, 1 << 20))
+        for shard in shards.pooled:
+            await content_directory.record_load(shard, Load(later, 1 << 30))
         org = unique_org("cd-stalled")
         async with asyncio.timeout(10):
-            placed = [await _place(org, f"team-{n}") for n in range(6)]
+            placed = [await _place(org, f"stale-{n}") for n in range(3)]
+        await content_directory.record_load(stalled, Load(later, 1 << 39))
+        async with asyncio.timeout(10):
+            placed += [await _place(org, f"heavy-{n}") for n in range(3)]
         assert {e.shard_ids() for e in placed} <= {(s,) for s in shards.pooled}
     finally:
         if stalled:
             await shards.fetch(
                 "UPDATE loom.content_shards SET state = 'closed' WHERE shard = $1", stalled
             )
+        done.set()
         server.close()
         await server.wait_closed()
 

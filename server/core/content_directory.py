@@ -530,7 +530,7 @@ def check_shard_for(shard: Shard, org: str) -> None:
 
 async def _pick(conn: Any, org: str, named: int | None) -> Shard:
     """The shard a new namespace of `org` goes to: `named` when given, else of the org's
-    dedicated shards, or of the pooled ones when it has none, one with free capacity
+    dedicated shards, or of the pooled ones when it has none, one drawn by free capacity
     (`content_load.by_free_capacity`), by the totals the metering worker recorded on their
     rows. Never another org's dedicated shard."""
     if named is not None:

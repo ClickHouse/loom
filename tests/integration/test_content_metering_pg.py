@@ -270,12 +270,14 @@ async def test_the_worker_meters_stored_bytes_and_search_cpu_per_org_and_namespa
     assert sum(stored.values()) <= load.stored_bytes <= 1.01 * parts
     written = sum(len(f"text number {i} ".encode()) * 20 for n in (6, 2, 3) for i in range(n))
     assert (load.written_bytes, load.search_cpu_us) == (written, sum(cpu.values()))
-    # An org past a tenth of a shard's chunks on a pooled shard is due dedicated shards.
+    # An org past a tenth of a shard's chunks on a pooled shard is due dedicated shards;
+    # every shard is far under its target.
     monkeypatch.setattr(settings, "content_shard_chunks", 50)
     found = await content_capacity.status()
-    assert (found.dedicated_chunks, found.due, found.unread) == (
+    assert (found.dedicated_chunks, found.due, found.full, found.unread) == (
         5,
         [content_capacity.OrgChunks(a.org, 8, 8)],
+        [],
         [],
     )
     assert {s.shard: s.load for s in found.shards}[shard] == load

@@ -119,7 +119,7 @@ def _add_content_parser(sub: Any) -> None:
         "--target-bytes",
         type=int,
         default=0,
-        help="the bytes the shard holds, which placement counts its free bytes against "
+        help="the bytes the shard holds, which placement weighs the bytes it stores against "
         "(default: content_shard_target_bytes)",
     )
     add.add_argument(
@@ -148,9 +148,10 @@ def _add_content_parser(sub: Any) -> None:
     status = csub.add_parser(
         "status",
         help="Print each content shard's load as placement reads it (stored bytes against "
-        "its target, bytes written and search CPU of its newest metered hour) and each org "
+        "its target, bytes written and search CPU of its newest metered hour), each org "
         "whose chunks pass a tenth of a shard's while it holds chunks on pooled shards, "
-        "which takes dedicated shards.",
+        "which takes dedicated shards, and the pooled shards or an org's dedicated ones "
+        "when all are past their target.",
     )
     status.set_defaults(func=_cmd_status)
 

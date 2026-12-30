@@ -1,12 +1,13 @@
 """The operator's status of the content shards (server/knowledge/app/content_capacity.py) and
 its `loom doctor` line, with no stores: the orgs past a tenth of a shard's chunks while they
 hold chunks on pooled shards, those with dedicated shards left out of the doctor's line,
-each shard's recorded totals, a shard that does not answer, and the doctor's grades.
+the pooled shards or an org's dedicated ones all past their target size, each shard's
+recorded totals, a shard that does not answer, and the doctor's grades.
 tests/integration/test_content_metering_pg.py reads a metered shard."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -17,7 +18,7 @@ from server.core.content_directory import REPLACED, Shard
 from server.core.content_load import Load
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import content_capacity
-from server.knowledge.app.content_capacity import OrgChunks
+from server.knowledge.app.content_capacity import OrgChunks, ShardStatus
 from server.settings import settings
 
 HOUR = datetime(2001, 2, 3, 4, tzinfo=UTC)
@@ -57,6 +58,33 @@ def test_an_org_past_a_tenth_of_a_shard_with_chunks_on_pooled_shards_is_due() ->
         OrgChunks("acme", 110, 110, 0),
     ]
     assert content_capacity.due({}, shards) == []
+
+
+def _status(
+    shard: int, load: Load | None, kind: str = "pooled", org: str = "", state: str = "active"
+) -> ShardStatus:
+    return ShardStatus(shard, kind, org, f"w{shard}", f"db{shard}", state, 100, load)
+
+
+def test_a_set_of_shards_all_past_their_target_is_full() -> None:
+    """The pooled shards, '' when full, and each org's dedicated ones, by the rule placement
+    draws by: a shard never metered has room, and a closed one or one whose totals trail
+    the newest by more than an hour does not count."""
+    over, under = Load(HOUR, stored_bytes=100), Load(HOUR, stored_bytes=99)
+    stale = Load(HOUR - timedelta(hours=2), stored_bytes=1)
+    shards = [
+        _status(1, over),
+        _status(2, under),
+        _status(3, over, "dedicated", "acme"),
+        _status(4, stale, "dedicated", "acme"),
+        _status(5, None, "dedicated", "acme", state="closed"),
+        _status(6, over, "dedicated", "hooli"),
+        _status(7, None, "dedicated", "hooli"),
+    ]
+    assert content_capacity.full(shards) == ["acme"]
+    shards[1] = _status(2, over)
+    assert content_capacity.full(shards) == ["", "acme"]
+    assert content_capacity.full([]) == []
 
 
 @pytest.fixture
@@ -103,9 +131,10 @@ async def test_the_status_names_each_shard_its_load_and_the_orgs_due(
         (2, "pooled", "", None),
         (3, "dedicated", "acme", Load(HOUR, 500)),
     ]
-    assert (found.dedicated_chunks, found.due, found.unread) == (
+    assert (found.dedicated_chunks, found.due, found.full, found.unread) == (
         100,
         [OrgChunks("initech", 150, 150, 0), OrgChunks("acme", 120, 80, 1)],
+        [],
         [2],
     )
     as_dict: Any = found.as_dict()
@@ -139,6 +168,31 @@ async def test_the_findings_warn_of_each_org_due_with_no_dedicated_shard_and_eac
     assert await content_capacity.findings() == []
 
 
+async def test_the_findings_warn_of_each_set_of_shards_all_past_their_target(
+    shards: dict[int, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """acme's one dedicated shard, and then the pooled shards, past their target: placement
+    fills them anyway, so each set needs another shard."""
+    shards[1], shards[2] = {}, {}
+
+    async def loads() -> dict[int, Load]:
+        return {1: Load(HOUR, 1 << 30), 3: Load(HOUR, 1 << 30)}
+
+    monkeypatch.setattr(content_directory, "loads", loads)
+    [line] = await content_capacity.findings()
+    assert line.startswith("org acme's dedicated shards are all past their target size")
+    assert "loom content shard add --dedicated --org acme" in line
+
+    async def full() -> dict[int, Load]:
+        return {1: Load(HOUR, 1 << 30), 2: Load(HOUR, 1 << 31), 3: Load(HOUR, 1 << 30)}
+
+    monkeypatch.setattr(content_directory, "loads", full)
+    pooled, dedicated = await content_capacity.findings()
+    assert pooled.startswith("the pooled shards are all past their target size")
+    assert pooled.endswith("add one (`loom content shard add`)")
+    assert dedicated.startswith("org acme's")
+
+
 def _doctor_line(
     monkeypatch: pytest.MonkeyPatch, found: list[str] | Exception
 ) -> list[tuple[str, str, str]]:
@@ -167,9 +221,12 @@ def test_the_doctor_line_warns_of_each_finding_and_passes_with_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "storage_authority", "postgres")
-    assert _doctor_line(monkeypatch, []) == [
-        ("content_capacity", "PASS", "every org past 100 chunks has dedicated shards")
-    ]
+    [(name, grade, detail)] = _doctor_line(monkeypatch, [])
+    assert (name, grade) == ("content_capacity", "PASS")
+    assert detail == (
+        "every org past 100 chunks has dedicated shards, and new namespaces have a shard "
+        "under its target size to start on"
+    )
     lines = _doctor_line(monkeypatch, ["org acme holds 120 chunks"])
     assert lines == [("content_capacity", "WARN", "org acme holds 120 chunks")]
     [(name, grade, detail)] = _doctor_line(monkeypatch, RuntimeError("no answer"))

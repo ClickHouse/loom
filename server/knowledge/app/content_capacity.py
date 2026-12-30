@@ -3,9 +3,12 @@
 reads it (`content_directory.loads`), and each org whose chunks pass a tenth of a shard's
 (`content_shard_chunks`) while it holds chunks on pooled shards. Such an org takes dedicated
 shards (`loom content shard add --dedicated --org <org>`), where its new namespaces then
-start. `loom content status` prints it all, and `loom doctor` warns of those orgs that have
-no dedicated shard yet. Loads and chunks are what the metering worker last wrote, once an
-hour, so a status is as old as each shard's newest metered hour. Postgres authority only.
+start. It also names each set placement draws from, the pooled shards or one org's
+dedicated ones, with no shard under its target size: placement fills them anyway, so the
+set needs another shard. `loom content status` prints it all, and `loom doctor` warns of
+those orgs that have no dedicated shard yet and of those sets. Loads and chunks are what
+the metering worker last wrote, once an hour, so a status is as old as each shard's newest
+metered hour. Postgres authority only.
 """
 
 from __future__ import annotations
@@ -55,12 +58,14 @@ class OrgChunks:
 @dataclass(frozen=True)
 class Status:
     """Every shard no restore replaced, the chunks past which an org takes dedicated
-    shards, the orgs past them, the most chunks first, and the shards that did not
-    answer."""
+    shards, the orgs past them, the most chunks first, the orgs whose dedicated shards
+    are all past their target size ('' for the pooled shards), and the shards that did
+    not answer."""
 
     shards: list[ShardStatus]
     dedicated_chunks: int
     due: list[OrgChunks]
+    full: list[str]
     unread: list[int]
 
     def as_dict(self) -> dict[str, object]:
@@ -91,6 +96,17 @@ def due(chunks: Mapping[int, Mapping[str, int]], shards: Sequence[Shard]) -> lis
         if n > past and on_pooled[org] > 0
     ]
     return sorted(found, key=lambda o: (-o.chunks, o.org))
+
+
+def full(shards: Sequence[ShardStatus]) -> list[str]:
+    """The orgs whose active dedicated shards, or '' for the active pooled shards, have no
+    `content_load.room` by their recorded totals: placement then draws from them all, each
+    past its target size."""
+    sets: dict[str, list[content_load.Candidate[int]]] = {}
+    for s in shards:
+        if s.state == "active":
+            sets.setdefault(s.org, []).append((s.shard, s.target_bytes, s.load))
+    return sorted(org for org, found in sets.items() if not content_load.room(found))
 
 
 async def _org_chunks(shard: Shard) -> dict[str, int]:
@@ -128,14 +144,15 @@ async def status() -> Status:
         )
         for s in shards
     ]
-    return Status(rows, dedicated_chunks(), due(chunks, shards), unread)
+    return Status(rows, dedicated_chunks(), due(chunks, shards), full(rows), unread)
 
 
 async def findings() -> list[str]:
     """What `loom doctor` warns of: each org past `dedicated_chunks()` with chunks on pooled
-    shards and no dedicated shard yet, and the shards that did not answer. An org with
-    dedicated shards is left out: its new namespaces start there, and `loom content status`
-    names its chunks still on pooled shards."""
+    shards and no dedicated shard yet, the pooled shards or an org's dedicated ones when
+    all are past their target size, and the shards that did not answer. An org with
+    dedicated shards is left out of the first: its new namespaces start there, and
+    `loom content status` names its chunks still on pooled shards."""
     found = await status()
     lines = [
         f"org {o.org} holds {o.chunks} chunks, past a tenth of a shard's "
@@ -145,6 +162,18 @@ async def findings() -> list[str]:
         for o in found.due
         if not o.dedicated_shards
     ]
+    for org in found.full:
+        if org:
+            lines.append(
+                f"org {org}'s dedicated shards are all past their target size, and its new "
+                "namespaces still start on them: add one "
+                f"(`loom content shard add --dedicated --org {org}`)"
+            )
+        else:
+            lines.append(
+                "the pooled shards are all past their target size, and new namespaces still "
+                "start on them: add one (`loom content shard add`)"
+            )
     if found.unread:
         unread = ", ".join(str(s) for s in found.unread)
         lines.append(f"content shards {unread} did not answer: their chunks are not counted")

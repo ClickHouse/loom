@@ -17,7 +17,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -447,62 +447,96 @@ def no_shard_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(content_directory.ch, "content_shard_client", refused)
 
 
-async def _picks(conn: _Conn, org: str = "initech", times: int = 200) -> Counter[int]:
+@pytest.fixture
+def seeded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Placement's draw from a fixed seed, so each count below is the same every run."""
+    monkeypatch.setattr(content_load, "_RANDOM", random.Random(0))
+
+
+async def _picks(conn: _Conn, org: str = "initech", times: int = 400) -> Counter[int]:
     return Counter([(await content_directory._pick(conn, org, None)).shard for _ in range(times)])
 
 
-@pytest.mark.usefixtures("no_shard_reads")
+@pytest.mark.usefixtures("no_shard_reads", "seeded")
 async def test_place_takes_the_orgs_dedicated_shard_first() -> None:
     conn = _Conn(SHARDS)
     assert (await content_directory._pick(conn, "acme", None)).shard == 3
-    # Never another org's dedicated shard: an org with none goes to a pooled one, the
-    # first registered while none is metered.
-    assert await _picks(conn) == {1: 200}
+    # Never another org's dedicated shard: an org with none goes to a pooled one, either
+    # of the two while none is metered.
+    assert set(await _picks(conn)) == {1, 2}
     with pytest.raises(ShardRefused, match="no active content shard"):
         await content_directory._pick(_Conn(), "initech", None)
 
 
-@pytest.mark.usefixtures("no_shard_reads")
+@pytest.mark.usefixtures("no_shard_reads", "seeded")
 async def test_place_reads_the_totals_recorded_on_the_candidates_rows() -> None:
-    """Of the pooled shards, or of an org's dedicated shards, the more used of two never
-    takes the namespace: by stored bytes, written bytes or search CPU."""
+    """Of the pooled shards, or of an org's dedicated shards, the less used takes more of
+    the namespaces: by stored bytes, written bytes or search CPU."""
     loads = {1: Load(HOUR, stored_bytes=1 << 29), 2: Load(HOUR, stored_bytes=1 << 28)}
-    assert await _picks(_Conn(SHARDS, loads=loads)) == {2: 200}
+    picks = await _picks(_Conn(SHARDS, loads=loads))
+    assert picks[2] > picks[1] > 0
     # Shard 2 holds less, but takes nine tenths of the writes.
     loads[2] = Load(HOUR, stored_bytes=1 << 28, written_bytes=900)
     loads[1] = Load(HOUR, stored_bytes=1 << 29, written_bytes=100)
-    assert await _picks(_Conn(SHARDS, loads=loads)) == {1: 200}
+    picks = await _picks(_Conn(SHARDS, loads=loads))
+    assert picks[1] > picks[2] > 0
     # And the search CPU counts as the writes do.
     loads[2] = Load(HOUR, stored_bytes=1 << 28, search_cpu_us=10)
     loads[1] = Load(HOUR, stored_bytes=1 << 28, search_cpu_us=90)
-    assert await _picks(_Conn(SHARDS, loads=loads)) == {2: 200}
+    picks = await _picks(_Conn(SHARDS, loads=loads))
+    assert picks[2] > picks[1] > 0
     dedicated = (*SHARDS, _shard(5, "dedicated", "acme", "w2"))
     loads[3] = Load(HOUR, stored_bytes=1 << 29)
     loads[5] = Load(HOUR, stored_bytes=1 << 28)
-    assert await _picks(_Conn(dedicated, loads=loads), "acme") == {5: 200}
+    picks = await _picks(_Conn(dedicated, loads=loads), "acme")
+    assert picks[5] > picks[3] > 0 and set(picks) == {3, 5}
+
+
+DRAWS = 10_000
 
 
 def _choose(candidates: Sequence[tuple[int, int, Load | None]], seed: int = 0) -> Counter[int]:
     rng = random.Random(seed)
-    return Counter([content_load.by_free_capacity(candidates, rng) for _ in range(1000)])
+    return Counter([content_load.by_free_capacity(candidates, rng) for _ in range(DRAWS)])
+
+
+def _drawn_by_use(candidates: Sequence[tuple[int, int, Load | None]], uses: list[float]) -> None:
+    """Each candidate takes its weight's share of the draws, within 0.02, its weight
+    1 / (use + 0.1) with `uses` worked out by hand from the candidates' totals."""
+    weights = [1 / (u + 0.1) for u in uses]
+    picks = _choose(candidates)
+    for (shard, _, _), weight in zip(candidates, weights, strict=True):
+        assert abs(picks[shard] / DRAWS - weight / sum(weights)) < 0.02, (shard, picks)
 
 
 def test_each_measure_counts_against_its_fair_share_however_many_candidates() -> None:
-    """Ten shards half full and a new one: the new one takes a share of the namespaces
-    while it carries less than its share of the writes, and none once it carries 40% of
-    them; with two, a shard's bytes and writes weigh alike, each over its fair share."""
+    """A shard's use is its largest share of the stored bytes, written bytes and search
+    CPU, over its share of the target bytes: ten shards half full and a new one, which
+    takes more than its tenth while it carries its share of the writes and less once it
+    carries 40% of them; with two, a shard's bytes and writes weigh alike."""
     half = Load(HOUR, stored_bytes=50, written_bytes=6)
     old = [(n, 100, half) for n in range(1, 11)]
-    picks = _choose([*old, (11, 100, Load(HOUR, written_bytes=6))])
-    assert 0 < picks[11] < 1000
-    assert _choose([*old, (11, 100, Load(HOUR, written_bytes=40))])[11] == 0
+    # 50 of 500 stored bytes and 6 of 66 written, over 100 of 1,100 target bytes.
+    _drawn_by_use([*old, (11, 100, Load(HOUR, written_bytes=6))], [1.1] * 10 + [1.0])
+    _drawn_by_use([*old, (11, 100, Load(HOUR, written_bytes=40))], [1.1] * 10 + [4.4])
     # 50 of 100 is fuller than 60 of 1,000: each one's bytes over its target's share.
-    assert _choose([(1, 100, Load(HOUR, 50)), (2, 1000, Load(HOUR, 60))]) == {2: 1000}
-    # Nine tenths of the writes outweigh 60 of the 70 stored bytes.
+    _drawn_by_use([(1, 100, Load(HOUR, 50)), (2, 1000, Load(HOUR, 60))], [5.0, 0.6])
+    # Nine tenths of the writes against 60 of the 70 stored bytes: about even.
     busy = Load(HOUR, stored_bytes=10, written_bytes=9)
-    assert _choose([(1, 100, busy), (2, 100, Load(HOUR, 60, written_bytes=1))]) == {2: 1000}
+    _drawn_by_use([(1, 100, busy), (2, 100, Load(HOUR, 60, written_bytes=1))], [1.8, 12 / 7])
     cpu = Load(HOUR, stored_bytes=10, search_cpu_us=9)
-    assert _choose([(1, 100, cpu), (2, 100, Load(HOUR, 60, search_cpu_us=1))]) == {2: 1000}
+    _drawn_by_use([(1, 100, cpu), (2, 100, Load(HOUR, 60, search_cpu_us=1))], [1.8, 12 / 7])
+
+
+def test_two_shards_whose_use_is_close_split_an_hours_creations() -> None:
+    """With two candidates, the same totals all hour: neither takes every namespace, and a
+    shard at a tenth of its target that took 96% of the hour's writes takes about as many
+    as one at 95% of its target that took 4%."""
+    close = [(1, 1000, Load(HOUR, 500, 10)), (2, 1000, Load(HOUR, 499, 10))]
+    _drawn_by_use(close, [1000 / 999, 1.0])
+    written = Load(HOUR, stored_bytes=10, written_bytes=96)
+    stored = Load(HOUR, stored_bytes=95, written_bytes=4)
+    _drawn_by_use([(1, 100, written), (2, 100, stored)], [1.92, 2 * 95 / 105])
 
 
 def test_a_shard_past_its_target_is_passed_over_while_another_has_room() -> None:
@@ -510,29 +544,42 @@ def test_a_shard_past_its_target_is_passed_over_while_another_has_room() -> None
     full = Load(HOUR, stored_bytes=100)
     busy = Load(HOUR, stored_bytes=90, written_bytes=99)
     assert set(_choose([(1, 100, full), (2, 100, busy), (3, 100, busy)])) == {2, 3}
-    # With none under its target, the least used of the two drawn.
-    over = Load(HOUR, stored_bytes=150)
-    assert _choose([(1, 100, full), (2, 100, over)]) == {1: 1000}
+    # With none under its target, all are drawn from: 100 and 150 of 250 stored bytes.
+    _drawn_by_use([(1, 100, full), (2, 100, Load(HOUR, stored_bytes=150))], [0.8, 1.2])
 
 
-def test_an_hours_creations_spread_over_the_shards_and_never_reach_the_most_used() -> None:
-    """The same totals all hour: two drawn at random, so the least used takes most, not
-    all, and the most used none; ties go either way."""
+def test_an_hours_creations_spread_over_the_shards_the_least_used_taking_most() -> None:
+    """The same totals all hour: each shard takes a share by its use, the most used the
+    smallest; shards alike take alike."""
     loads = [(n, 100, Load(HOUR, stored_bytes=10 * n)) for n in range(1, 5)]
-    picks = _choose(loads)
-    assert picks[1] > picks[2] > picks[3] > 0 and picks[4] == 0
-    even = _choose([(n, 100, Load(HOUR)) for n in range(1, 4)])
-    assert set(even) == {1, 2, 3}
+    _drawn_by_use(loads, [0.4, 0.8, 1.2, 1.6])
+    _drawn_by_use([(n, 100, Load(HOUR)) for n in range(1, 4)], [0.0] * 3)
 
 
 def test_a_shard_never_metered_counts_as_its_fair_share() -> None:
-    """Neither empty nor full: a shard the worker has not yet metered wins against one
-    over its share and loses against one under it; with no shard metered, the first
-    registered takes every namespace."""
+    """Neither empty nor full: a shard the worker has not yet metered takes more than one
+    over its share and less than one under it; with no shard metered, each is as likely
+    as the next."""
     over, under = Load(HOUR, written_bytes=9), Load(HOUR, written_bytes=1)
-    picks = _choose([(1, 100, None), (2, 100, over), (3, 100, under)])
-    assert picks[2] == 0 and 0 < picks[1] < picks[3]
-    assert _choose([(n, 100, None) for n in range(1, 4)]) == {1: 1000}
+    _drawn_by_use([(1, 100, None), (2, 100, over), (3, 100, under)], [1.0, 1.8, 0.2])
+    _drawn_by_use([(n, 100, None) for n in range(1, 4)], [1.0] * 3)
+
+
+def test_a_shard_whose_totals_trail_the_newest_by_over_an_hour_is_left_out() -> None:
+    """The worker records the totals of a shard it reaches, so one that stopped answering
+    keeps its last record, however low: left out once it trails the newest by more than
+    an hour, while one an hour behind, which the pass has not reached yet, and one never
+    metered stay. When every record is as old, all stay."""
+    live = Load(HOUR, stored_bytes=1000)
+    stale = Load(HOUR - timedelta(hours=2), stored_bytes=1)
+    behind = Load(HOUR - timedelta(hours=1), stored_bytes=1)
+    assert _choose([(1, 2000, stale), (2, 2000, live)]) == {2: DRAWS}
+    assert set(_choose([(1, 2000, behind), (2, 2000, live)])) == {1, 2}
+    # Left out of the sums too: shard 2 is the one metered candidate, at its fair share, so
+    # it takes as many as shard 3, never metered.
+    picks = _choose([(1, 2000, stale), (2, 2000, live), (3, 2000, None)])
+    assert picks[1] == 0 and abs(picks[2] - picks[3]) < 0.04 * DRAWS
+    assert set(_choose([(1, 2000, stale), (2, 2000, stale)])) == {1, 2}
 
 
 async def test_place_and_a_move_refuse_another_orgs_dedicated_shard() -> None:

@@ -73,8 +73,8 @@ unregistered name (`pg_registry.autoregister`) or as a document source's mirror
 
 1. It draws `ns_id`, and `org_id` for an org with none.
 2. It picks the shard: of the org's dedicated shards if it has any, else of the pooled ones,
-   the active shard with the most free capacity. It never picks another org's dedicated
-   shard, and a placement or a move that names one raises `ShardRefused`.
+   an active shard drawn at random, the less used the likelier. It never picks another
+   org's dedicated shard, and a placement or a move that names one raises `ShardRefused`.
 3. It refuses ids the shard's `placement` already holds.
 4. It inserts the directory row, `active` at generation 1 under the content model
    (`settings.content_model()`), and a released row in
@@ -94,15 +94,17 @@ records once an hour on each shard's `loom.content_shards` row
 (`content_directory.record_load`): the bytes on disk of its tables' rows, the text bytes its
 namespaces wrote in the hour before, and the CPU of the newest hour of its search service's
 statements. Step 2 reads them with the candidates' rows, in the creating transaction, so a
-creation reaches no shard but the one it picks. A shard's use is the largest of its shares
-of the metered candidates' stored bytes, written bytes and search CPU, each over its share
-of their target bytes (`target_bytes`), so 1 is its fair share of each; a shard not yet
-metered counts as 1 (`server/core/content_load.py`). Two candidates are drawn at random,
-from those under their target size while any is, and the less used takes the namespace. The
-totals change once an hour, so a choice by the least used alone would send every namespace
-created in that hour to one shard; two drawn spread them, and the more used of the two never
-takes it. While no candidate is metered, nothing tells them apart, and the first registered
-takes the namespace.
+creation reaches no shard but the one it picks. The worker records a shard's totals only
+when it reaches it, so a shard that stopped answering keeps its last record: step 2 leaves
+out a candidate whose totals are more than an hour older than the newest candidate's. A
+shard's use is the largest of its shares of the remaining metered candidates' stored bytes,
+written bytes and search CPU, each over its share of their target bytes (`target_bytes`), so
+1 is its fair share of each; a shard not yet metered counts as 1
+(`server/core/content_load.py`). One candidate is drawn at random, from those under their
+target size while any is, with weight 1 / (use + 0.1). The totals change once an hour, so a
+choice of the least used would send every namespace created in that hour to one shard; the
+weights spread them, the less used taking more, and two shards whose use is close take about
+as many. While no candidate is metered, each is as likely as the next.
 
 Step 3 reads the chosen shard inside the creating transaction, while the registry row's lock
 is held. So a creation needs that shard to answer: while it does not, a registration, a
@@ -144,8 +146,10 @@ on pooled shards, the most first, each with the active dedicated shards it has.
 `loom doctor` warns of each such org with no dedicated shard in its `content_capacity`
 line, and of a shard that did not answer, whose chunks it does not count. An org that has
 dedicated shards needs no more for its namespaces on pooled shards, so the doctor leaves it
-out. Both read what the worker last metered, so they lag a namespace's growth by at most an
-hour and a pass.
+out. Both also name the pooled shards, or an org's dedicated ones, when none of the active
+ones has room by step 2's rule: placement then draws from them all, each past its target
+size, and the set needs another shard. Both read what the worker last metered, so they lag a
+namespace's growth by at most an hour and a pass.
 
 ## The shards' `placement` rows
 
