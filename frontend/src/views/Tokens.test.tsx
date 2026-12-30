@@ -1085,6 +1085,38 @@ describe("the token form", () => {
     },
   );
 
+  it.each(["loading", "failed"])("keeps the first registered name while its grant read is %s", async (stage) => {
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+    await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT);
+    let respond!: (rows: MyNamespaceEntry[]) => void;
+    const first = [...ROWS, row("weekly-review")];
+    if (stage === "failed") vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
+    vi.mocked(listMine).mockImplementationOnce(() => new Promise((resolve) => (respond = resolve)));
+    const input = screen.getByLabelText("New namespace name");
+    const createNamespace = screen.getByRole("button", { name: "Create namespace" });
+    await userEvent.type(input, "weekly-review");
+    await userEvent.click(createNamespace);
+    await waitFor(() => expect(input).toHaveValue(""), WAIT);
+    await userEvent.type(input, "nightly-bot");
+    expect(createNamespace).toBeDisabled();
+    if (stage === "failed") {
+      await userEvent.click(await screen.findByRole("button", { name: "Retry loading namespaces" }, WAIT));
+      expect(createNamespace).toBeDisabled();
+    }
+    expect(registerNamespace).toHaveBeenCalledTimes(1);
+    await act(async () => respond(first));
+    expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+    expect(input).toHaveValue("nightly-bot");
+    expect(createNamespace).toBeEnabled();
+    vi.mocked(listMine).mockResolvedValue([...first, row("nightly-bot")]);
+    await userEvent.click(createNamespace);
+    expect(await screen.findByRole("checkbox", { name: "Read nightly-bot" }, WAIT)).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Read weekly-review" })).toBeChecked();
+    expect(registerNamespace).toHaveBeenCalledTimes(2);
+  });
+
   it("retries only the membership read after registering a namespace", async () => {
     render(<Setup />);
     await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));

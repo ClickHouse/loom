@@ -723,6 +723,7 @@ function TokenForm({
     const saved = registered.current;
     if (!saved) return;
     registered.current = null;
+    setAddingNs(false);
     const { ns } = saved;
     const grant = fresh.find((r) => r.namespace === ns && r.status === "active");
     if (grant) {
@@ -741,7 +742,10 @@ function TokenForm({
     async (_signal, live) => {
       const read = ++membershipRead.current;
       const saved = registered.current;
-      if (saved && (saved.org !== identity.org || saved.owner !== whoami?.subject)) registered.current = null;
+      if (saved && (saved.org !== identity.org || saved.owner !== whoami?.subject)) {
+        registered.current = null;
+        setAddingNs(false);
+      }
       let all: MyNamespaceEntry[];
       try {
         all = await (registered.current ? recoverMemberships(identity.org) : sharedMine(identity.org));
@@ -894,7 +898,7 @@ function TokenForm({
   const onCreateNamespace = async () => {
     const ns = newNs.trim();
     const owner = whoami?.subject;
-    if (!ns || !owner) return;
+    if (addingNs || !ns || !owner) return;
     setAddingNs(true);
     setNewNsTaken("");
     // Whether only the read of the name was sent: its failure cannot have saved anything.
@@ -923,7 +927,8 @@ function TokenForm({
     } catch (e) {
       toastError("Failed to create namespace", e, { read });
     } finally {
-      setAddingNs(false);
+      // A second registration would replace the first choice while we wait for its grant.
+      if (!registered.current) setAddingNs(false);
     }
   };
 
@@ -1242,8 +1247,8 @@ function TokenForm({
                 htmlType="button"
                 iconLeft="plus"
                 onClick={onCreateNamespace}
-                disabled={!newNs.trim() || !whoami?.subject}
-                loading={addingNs}
+                disabled={addingNs || !newNs.trim() || !whoami?.subject}
+                loading={addingNs && !loadFailure}
               >
                 Create namespace
               </Button>
