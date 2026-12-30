@@ -749,6 +749,77 @@ lists the checks that prove a call reached the intended provider.
   `auto`. Set `on` only on a ClickHouse no deployment uses: it runs its own copy and takes
   no lease. During an upgrade an older build leaves the lease to a live newer one.
 
+## Erasure
+
+### A user erasure fails with "person_keys that name the user"
+
+- **Symptom:** under the Postgres authority a user erasure stays `failed`, and
+  `loom erasure status <erasure id>` prints its reason, for a report or for a correction:
+
+  ```text
+  Failure: pg_reports.delete: BACKEND_UNAVAILABLE: 1 report of a page holds person_keys that name the user while none of its names does; the server log names it
+  Failure: pg_corrections.delete: BACKEND_UNAVAILABLE: 1 correction of a page holds person_keys that name the user while none of its names does; the server log names it
+  ```
+
+  With several such rows on a page the text counts them. The `erasure.failed` audit row
+  holds the same text as `error`. After 5 attempts the reason starts with
+  `max_attempts (5) exceeded; last:` and the `erasure.abandoned` audit row holds the text
+  as `last_error`. `loom erasure-re-verify --id <erasure id>` prints the first 160
+  characters of the reason on its `last:` line.
+
+- **Cause:** a report or a correction holds a key in `person_keys` that names the user
+  while none of its names does. A newer build wrote it, under a name this build does not
+  read, or the row is corrupt. A user's pages find their rows by those keys, so the row
+  would match every page: the step deletes and clears the other rows of the page that
+  read it and then fails
+  ([person keys](../architecture/knowledge-reports.md#person-keys),
+  [corrections](../architecture/corrections.md#erasure)).
+- **Check:** the log of the process that ran the attempt names each such row by its
+  namespace and id, as many as one line holds: for a run of the recovery worker
+  `docker logs loom-workers 2>&1 | grep 'person_keys that name the user'`, and
+  `loom-server` for the request's own run. Read the row's names beside its keys in a psql
+  session on `LOOM_PG_DSN`:
+
+  ```sql
+  SELECT reporter, user_id, assignee, reason_by, written_by, person_keys
+  FROM loom.knowledge_reports
+  WHERE org = '<org>' AND namespace = '<namespace>' AND report_id = '<report id>';
+  SELECT people, user_id, decided_by, person_keys
+  FROM loom.corrections
+  WHERE org = '<org>' AND namespace = '<namespace>' AND correction_id = '<correction id>';
+  ```
+
+  The statements list the names this build reads, so both causes print the same: a key
+  that names the user and no name that does. The reason and the log line read the same
+  too. A newer build wrote the row when a build newer than this one has served the
+  database and the row holds that key's name, in any letter case, in a column the
+  statements do not list (`SELECT *` with the same `WHERE` prints every column).
+  Otherwise the row is corrupt. A row that holds the name only in `actor` or in a
+  correction's `opened_by` can be either kind: this build stores both columns, each as
+  `<kind>:<subject>`, and keys neither. Leave such a row as a newer build's, and take it
+  as corrupt once the erasure fails the same way on the newest build that has served the
+  database.
+
+  That a newer build has served the database shows in the deploy history and in what that
+  build left. This build's boot log says `schema is newer than this build` or
+  `Postgres schema has migrations this build does not carry`, each with the migration
+  files this build lacks, when the newer build carried one; a new column of either table
+  comes with a Postgres file. `loom.instances`, in the same psql session, keeps the
+  newest row of each schema version after its process is gone: a row with a
+  `schema_version` above this build's is a newer build's, and holds its `build_commit`.
+  `loom.audit_log` rows in ClickHouse hold the `build_commit` of the build that wrote
+  them.
+
+- **Fix:** for a newer build's row, change nothing on this build and run the erasure on a
+  build that reads the name. Keys set from the names this build reads would leave that
+  name out, so the erasure would complete here while the row names the user. For a
+  corrupt row, set `person_keys` to the keys of its names; a later write of the row
+  through its own op sets them too. `lower()` over the name columns as declared lowers
+  ASCII letters alone, so take the key of a name beyond ASCII from the server's function
+  ([person keys](../architecture/knowledge-reports.md#person-keys)). The erasure then
+  completes at the recovery worker's next run, or, once recovery has stopped retrying it,
+  with `loom erasure-re-verify --id <erasure id> --resume`.
+
 ## Host
 
 ### The host or ClickHouse runs out of disk

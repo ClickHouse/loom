@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from typing import Any
 
@@ -9,6 +10,7 @@ from server.memory.domain import lock, sensitivity, trust
 from server.memory.domain.delete_marks import copy_rule_of
 from server.memory.domain.proposal_policy import TeamPromotion
 
+PROJECT_KEY = r"^lessons/(project-[0-9a-f]{32})/"
 SHARE = "share-with-team"
 PUBLISH = "auto-publish"
 _PRIVATE = (
@@ -17,10 +19,31 @@ _PRIVATE = (
     "preference",
     "profile",
     "transcript",
+    "telemetry",
+    "session-log",
     "customer",
     "pii",
     "secret",
 )
+
+
+def routed_to(row: Any, team: str, rule_id: str) -> bool:
+    """A generic rule must not take a lesson marked for a different team or consent."""
+    reserved = re.match(PROJECT_KEY, row.memory_key)
+    targets = {tag for tag in row.tags or () if tag.startswith("project-team:")}
+    if reserved is None:
+        return not targets
+    return reserved[1] == rule_id and targets == {f"project-team:{team}"}
+
+
+def project_rule(team: str, rule_id: str, conditions: dict[str, Any]) -> bool:
+    """Only the member preset supplies agent defaults. Edited rules need their own instructions."""
+    return re.fullmatch(r"project-[0-9a-f]{32}", rule_id) is not None and conditions == {
+        "memory_type": "semantic",
+        "key_prefix": f"lessons/{rule_id}/",
+        "tags_all": sorted([SHARE, PUBLISH, "project-lesson", f"project-team:{team}"]),
+        "tags_any": ["decision", "gotcha", "investigation", "limit", "runbook"],
+    }
 
 
 def safe_lesson(row: Any) -> bool:

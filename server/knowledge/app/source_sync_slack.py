@@ -4135,8 +4135,10 @@ def _kept_on_reread(
 async def _purge_queued(t: _Turn) -> None:
     """Purge what the queues hold once their oldest entry is an hour old (or a batch is
     full): older versions below each head, then retired moved days whole. Each purge
-    call reads the holds by address for its batch first (`legal_holds.held_documents`)
-    and sends only the addresses no hold covers there."""
+    call reads the holds by address first (`legal_holds.held_documents`) and sends only
+    the addresses no hold covers there: the older versions' call for its batch, the
+    moved days' call for every queued day the turn's own set does not cover, of which it
+    sends the PURGE_PER_TURN oldest no hold covers."""
     if _stop_now(t):
         return
     held = t.held
@@ -4146,9 +4148,9 @@ async def _purge_queued(t: _Turn) -> None:
     await _purge_whole(t, held)
 
 
-def _batch(t: _Turn, queue: dict[str, list[Any]], held: HeldSet | None = None) -> list[str]:
-    """The first PURGE_PER_TURN addresses of a queue by queued_at (none `held` covers),
-    [] while the queue is short and its oldest entry younger than PURGE_MIN_AGE_S."""
+def _due(t: _Turn, queue: dict[str, list[Any]], held: HeldSet | None = None) -> list[str]:
+    """A queue's addresses by queued_at, oldest first, none `held` covers; [] while they
+    are fewer than PURGE_PER_TURN and the oldest is younger than PURGE_MIN_AGE_S."""
     if not queue or t.run.budget.exhausted():
         return []
     order = sorted(
@@ -4160,11 +4162,11 @@ def _batch(t: _Turn, queue: dict[str, list[Any]], held: HeldSet | None = None) -
     oldest = parse_iso_aware(queue[order[0]][1]) or t.now
     if len(order) < PURGE_PER_TURN and (t.now - oldest).total_seconds() < PURGE_MIN_AGE_S:
         return []
-    return order[:PURGE_PER_TURN]
+    return order
 
 
 async def _purge_below(t: _Turn) -> None:
-    uris = _batch(t, t.purge_below)
+    uris = _due(t, t.purge_below)[:PURGE_PER_TURN]
     if not uris:
         return
     done: Sequence[str] = ()
@@ -4189,19 +4191,19 @@ async def _purge_below(t: _Turn) -> None:
 
 
 async def _purge_whole(t: _Turn, held: HeldSet) -> None:
-    uris = _batch(t, t.purge_whole, held)
-    if not uris:
+    queued = _due(t, t.purge_whole, held)
+    if not queued:
         return
     # Naive UTC, as a ClickHouse time reads: the rows written before the retire go.
     removed_at = {
         u: (parse_iso_aware(t.purge_whole[u][1]) or t.now).astimezone(UTC).replace(tzinfo=None)
-        for u in uris
+        for u in queued
     }
     try:
-        # Read here, beside the delete: the turn's own set was read at its gate. A day a
-        # hold covers is not sent and stays queued.
-        kept = await legal_holds.held_documents(t.src.org, t.ns, uris)
-        if not (free := [u for u in uris if u not in kept]):
+        # Read here, beside the delete, for every queued day the turn's own set does not cover.
+        # The call takes the oldest days no hold covers there; a day one covers stays queued.
+        kept = await legal_holds.held_documents(t.src.org, t.ns, queued)
+        if not (free := [u for u in queued if u not in kept][:PURGE_PER_TURN]):
             return
         # Each day's retire (`_retire_moved`) recorded its removal.
         with governance_journal.not_journalled("knowledge.document_purge"):

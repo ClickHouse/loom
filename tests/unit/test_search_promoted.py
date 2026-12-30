@@ -510,6 +510,7 @@ async def _resumed(
         return {k: {"version": 1, "status": "active"} for k in keys}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     for module in (output, guidance, promoted):
         monkeypatch.setattr(module, "request_scope", lambda: scope)
     patch_handler_name(monkeypatch, "get_client", lambda: BlobClient(content))
