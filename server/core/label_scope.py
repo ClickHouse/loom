@@ -336,6 +336,14 @@ def holds_kept(entries: Iterable[str]) -> bool:
     return any(is_kept_entry(e) for e in entries)
 
 
+def holds_kept_sql(column: str = "input_namespaces") -> str:
+    """`holds_kept` over the label entries in `column`, as a ClickHouse term."""
+    return (
+        f"arrayExists(e -> startsWith(e, '{PERSON_ENTRY_PREFIX}')"
+        f" AND endsWith(e, '{KEPT_SUFFIX}'), {column})"
+    )
+
+
 def holds_audience_entry(entries: Iterable[str]) -> bool:
     """Whether a label of `entries` holds a person entry that is not a kept one: one an
     audience read put there (`user:<P>` or `user:<P>/<bot>`), which neither a share nor a

@@ -913,8 +913,12 @@ shadow only when no row of the target the read served holds that id and the shad
 not a kept version, which keeps the shared row's id (`usage_counters.credit_owners`). The
 reads of a row's usage totals by id (`memory.get`, `memory.list`, the stack, the outcome's
 answer, `memory.proposals`, team promotion), the check that a report sent again labels
-nothing twice and the quarantine's count take the same rule. A retraction reads the
-namespace's labels under both names and cancels each under the name it was recorded under.
+nothing twice and the quarantine's count take the same rule, and `memory.health` and the
+owner report take it as SQL over the live rows they list (`usage_counters.EARLIER_NAME`).
+The curator's harm and use reads count a memory id's credits under both names, so a kept
+version's credit counts there for the id it shares with the shared row. A retraction
+reads the namespace's labels under both names and cancels each under the name it was
+recorded under.
 A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A

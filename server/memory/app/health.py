@@ -33,7 +33,7 @@ from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
 from typing import Any, Final
 
-from server.core import label_scope
+from server.core import label_scope, usage_counters
 from server.core.ch import get_client, statement_timeout
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope
@@ -70,9 +70,17 @@ def _live_sql(label: LabelScope, params: dict[str, Any]) -> str:
     `params`) joined to their usage and to their key's served reads (`served.by_key_sql`).
     The ledgers hold no label column, so they take the namespace names alone, and the usage
     joins a row by its name and id together: one id can be live under the target and in its
-    shadow, under labels the reader does not hold."""
+    shadow, under labels the reader does not hold. A row takes too the totals an earlier
+    build recorded for it under its target's name (`usage_counters.EARLIER_NAME`)."""
     names = label_scope.namespaces_sql(label, params, table="loom.memory")
     keys = label_scope.key_sql(label, params, table="loom.memory")
+    usage = f"""
+        SELECT namespace, memory_id, sum(recall_count) AS recall_count,
+               sum(used_count) AS used_count, sum(harm_count) AS harm_count,
+               max(last_recalled_at) AS last_recalled_at
+        FROM loom.memory_usage_totals
+        WHERE org = {{org:String}} AND {keys}
+        GROUP BY namespace, memory_id"""
     # per key, over every live copy: a read lands on the newest copy, which may be one the
     # active rows leave out (rejected, a duplicate)
     served_per_key = served.by_key_sql(label, params, "")
@@ -83,27 +91,23 @@ def _live_sql(label: LabelScope, params: dict[str, Any]) -> str:
            m.invalid_at AS invalid_at, m.pinned AS pinned,
            m.last_reinforced_at AS last_reinforced_at,
            m.value_chars AS value_chars,
-           coalesce(u.recall_count, 0) AS recall_count,
-           coalesce(u.used_count, 0) AS used_count,
-           coalesce(u.harm_count, 0) AS harm_count,
-           u.last_recalled_at AS last_recalled_at,
+           coalesce(u.recall_count, 0) + coalesce(t.recall_count, 0) AS recall_count,
+           coalesce(u.used_count, 0) + coalesce(t.used_count, 0) AS used_count,
+           coalesce(u.harm_count, 0) + coalesce(t.harm_count, 0) AS harm_count,
+           greatest(ifNull(u.last_recalled_at, toDateTime(0)),
+                    ifNull(t.last_recalled_at, toDateTime(0))) AS last_recalled_at,
            coalesce(s.served, 0) AS served_count
     FROM (
         SELECT namespace, memory_id, memory_key, memory_type, created_at,
                expires_at, valid_to, invalid_at, pinned, last_reinforced_at,
-               length(value) AS value_chars
+               length(value) AS value_chars,
+               {usage_counters.EARLIER_NAME} AS earlier_name
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names}
           AND tombstoned_at IS NULL AND status = 'active'
     ) AS m
-    LEFT JOIN (
-        SELECT namespace, memory_id, sum(recall_count) AS recall_count,
-               sum(used_count) AS used_count, sum(harm_count) AS harm_count,
-               max(last_recalled_at) AS last_recalled_at
-        FROM loom.memory_usage_totals
-        WHERE org = {{org:String}} AND {keys}
-        GROUP BY namespace, memory_id
-    ) AS u ON u.namespace = m.namespace AND u.memory_id = m.memory_id
+    LEFT JOIN ({usage}) AS u ON u.namespace = m.namespace AND u.memory_id = m.memory_id
+    LEFT JOIN ({usage}) AS t ON t.namespace = m.earlier_name AND t.memory_id = m.memory_id
     LEFT JOIN ({served_per_key}) AS s ON s.memory_key = m.memory_key
 """
 

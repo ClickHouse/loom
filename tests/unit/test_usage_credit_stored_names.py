@@ -33,7 +33,7 @@ from server.memory.store.rows import MemoryRow
 from tests.unit.claims_fake import FakeLockTable
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 from tests.unit.test_search_requested_versions import KEPT_SET, NS, ORG, SHADOW, SHARED_SET
-from tests.unit.test_search_usage_copies import KEPT, KEPT_COPY, REMOVAL, SHARED, X
+from tests.unit.test_search_usage_copies import KEPT, KEPT_COPY, OTHER, REMOVAL, SHARED, X, Y
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -308,3 +308,55 @@ async def test_an_earlier_builds_credit_counts_for_a_labelled_row_but_no_kept_ve
     assert usage_counters.row_credit_names(SHADOW, kept=False) == [SHADOW, NS]
     held = await usage.evidence_recorded_by(ORG, [(SHADOW, other), (NS, X)], "", ch=kept)
     assert held == {(SHADOW, other), (NS, X)}
+
+
+async def _health_used(db: KeptCH, monkeypatch: pytest.MonkeyPatch, scope: LabelScope):
+    """memory.health's used and harm counts of each live row `scope` reads, by memory id."""
+    from server.memory.api.models_admin import MemoryHealthInput
+    from server.memory.app import health
+
+    _scoped(monkeypatch, scope)
+    monkeypatch.setattr(health, "get_client", lambda: db)
+    rows = await health._live_rows(MemoryHealthInput(org=ORG, namespace=NS), NOW.date())
+    return {str(r["memory_id"]): (int(r["used_count"]), int(r["harm_count"])) for r in rows}
+
+
+async def _owner_used(db: KeptCH, monkeypatch: pytest.MonkeyPatch, scope: LabelScope):
+    """The owner report's used and harm counts of the rows `scope` reads, by namespace."""
+    from server.auth.context import labelled_scope
+    from server.memory.app import owner_report
+
+    _scoped(monkeypatch, scope)
+    filtered = await labelled_scope(ORG, [NS])
+    (_, _, (sql, params)), _ = owner_report.build_queries(
+        org=ORG, user_id="-", scope=filtered, since_hours=24, limit=10
+    )
+    return {
+        str(r["namespace"]): (int(r["used"]), int(r["harm"]))
+        for r in await db.query_all(sql, params)
+    }
+
+
+async def test_health_and_the_owner_report_count_each_credit_for_the_row_it_names(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """memory.health and the owner report take the rule as SQL. The person's use of their
+    kept version, under the shadow, counts on that row alone; an earlier build's use under
+    the namespace's name counts for the shared row and not for the kept version, which the
+    person reads in place of the shared row here; an earlier build's harm of `OTHER`, a
+    labelled row that is no kept version, counts for it. Fails while either reader matches
+    a credit to the row stored under its name alone: `OTHER`'s harm counts for no row."""
+    kept.create(ddl("memory_served_daily"), OTHER)
+    await kept.insert(
+        "loom.memory_usage_events",
+        [
+            _credit("used", 2),
+            _credit("used", 3, namespace=NS),
+            _credit("used", 1, memory_id=Y),
+            _credit("harm", 1, namespace=NS, memory_id=Y),
+        ],
+    )
+    assert await _health_used(kept, monkeypatch, PERSON) == {X: (2, 0)}
+    assert await _health_used(kept, monkeypatch, READER) == {X: (3, 0), Y: (1, 1)}
+    assert await _owner_used(kept, monkeypatch, PERSON) == {SHADOW: (2, 0)}
+    assert await _owner_used(kept, monkeypatch, READER) == {NS: (3, 0), SHADOW: (1, 1)}

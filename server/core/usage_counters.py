@@ -38,7 +38,8 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Literal
 
 from server.core.datetimes import to_naive_utc
-from server.core.naming import is_shadow, target_of
+from server.core.label_scope import holds_kept_sql
+from server.core.naming import is_shadow, shadow_name_sql, target_of, target_sql
 
 _EPOCH = "toDateTime(0)"
 
@@ -163,6 +164,18 @@ def credit_owners[O](rows: Iterable[tuple[str, str, bool, O]]) -> dict[tuple[str
         if is_shadow(ns) and not kept:
             owners.setdefault((target_of(ns), mid), owner)
     return owners
+
+
+# `credit_owners` over the live rows a statement lists, as a ClickHouse expression for its
+# select list over `loom.memory`: the name an earlier build's credits of the row are under,
+# its target's, for a derived shadow's row that is no kept version and whose id no listed
+# row under that target holds, else '', which no credit names. The window spans the rows
+# the statement's WHERE keeps.
+EARLIER_NAME = (
+    f"if({shadow_name_sql()} AND NOT {holds_kept_sql()}"
+    f" AND countIf(NOT {shadow_name_sql()}) OVER (PARTITION BY memory_id, {target_sql()}) = 0,"
+    f" {target_sql()}, '')"
+)
 
 
 def owned_totals[O](

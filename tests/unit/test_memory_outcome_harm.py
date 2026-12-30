@@ -60,8 +60,8 @@ def test_outcome_run_negative_emits_one_harm_per_resolved_row(env) -> None:
     fake, events = env
     fake.all.append(
         [
-            {"memory_id": "id-a", "memory_key": "k1"},
-            {"memory_id": "id-b", "memory_key": "k2"},
+            {"memory_id": "id-a", "memory_key": "k1", "namespace": "n"},
+            {"memory_id": "id-b", "memory_key": "k2", "namespace": "n"},
         ]
     )
     out = asyncio.run(
@@ -86,13 +86,13 @@ def test_outcome_run_positive_and_used_are_unchanged(env) -> None:
     from server.memory.app.ops import handle_memory_outcome_run
 
     fake, events = env
-    fake.all.append([{"memory_id": "id-a", "memory_key": "k1"}])
+    fake.all.append([{"memory_id": "id-a", "memory_key": "k1", "namespace": "n"}])
     asyncio.run(
         handle_memory_outcome_run(
             MemoryOutcomeRunInput(org="o", namespace="n", outcome="positive", memory_keys=["k1"])
         )
     )
-    fake.all.append([{"memory_id": "id-a", "memory_key": "k1"}])
+    fake.all.append([{"memory_id": "id-a", "memory_key": "k1", "namespace": "n"}])
     asyncio.run(
         handle_memory_outcome_run(
             MemoryOutcomeRunInput(org="o", namespace="n", outcome="used", memory_keys=["k1"])
@@ -164,6 +164,7 @@ def test_an_outcome_names_a_memory_carrying_a_removal_only_to_its_readers(env, m
                 org="o",
                 namespace="n",
                 evidence_count=1,
+                input_namespaces=[],
                 reach_removed=removal,
             )
 

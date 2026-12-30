@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.auth.context import OrgScopeFilter
+from server.core import usage_counters
 
 
 def _rows_sql(ns: str) -> str:
@@ -60,7 +61,8 @@ def _usage_sql(names: str, ns: str) -> str:
     """The usage of the owner's live rows per namespace: the totals under `names`
     (` AND <names alone>`), joined to the rows under `ns` by name and id together, since
     one id can be live under a target and in its shadow under labels the reader does not
-    hold."""
+    hold, and by the name an earlier build recorded a row's credits under
+    (`usage_counters.EARLIER_NAME`)."""
     return f"""
 SELECT m.namespace AS namespace,
        sum(u.recall_count) AS recalls, sum(u.used_count) AS used,
@@ -71,10 +73,15 @@ FROM (
     WHERE org = {{org:String}}{names}
 ) AS u
 INNER JOIN (
-    SELECT memory_id, namespace FROM loom.memory FINAL
-    WHERE org = {{org:String}} AND user_id = {{uid:String}}
-      AND status = 'active' AND tombstoned_at IS NULL{ns}
-) AS m ON u.namespace = m.namespace AND u.memory_id = m.memory_id
+    SELECT memory_id, namespace,
+           arrayJoin(arrayFilter(x -> x != '', [namespace, earlier_name])) AS credit_name
+    FROM (
+        SELECT memory_id, namespace, {usage_counters.EARLIER_NAME} AS earlier_name
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND user_id = {{uid:String}}
+          AND status = 'active' AND tombstoned_at IS NULL{ns}
+    )
+) AS m ON u.namespace = m.credit_name AND u.memory_id = m.memory_id
 GROUP BY m.namespace
 ORDER BY m.namespace
 """
