@@ -254,11 +254,12 @@ async def reverse_keys(
     """Of each of `targets`, the first `per_target` keys of `kind` the reverse table files
     under its target key, in key order, and with `after` only those past it, compared
     column by column so the primary index reads only the range past it: decided on the
-    reverse table's own newest versions, live ones. A key whose edge this table no longer
-    holds, or whose edge names another address (scrubbed, or a key collision), is taken
-    all the same: a read decides from these keys whether a target has keys left and where
-    the next read starts, so it moves past them, and `edges_at` reads which of them are
-    the target's live edges. Two addresses with one target key take the same keys."""
+    reverse table's own newest versions, live ones. A key whose edge `loom.document_links`
+    no longer holds, or whose edge names another address (scrubbed, or a key collision),
+    is taken all the same: a read decides from these keys whether a target has keys left
+    and where the next read starts, so it moves past them, and `edges_at` reads which of
+    them are the target's live edges. Two addresses with one target key take the same
+    keys."""
     named: dict[tuple[str, int], list[tuple[str, str]]] = {}
     for t in sorted(set(targets)):
         named.setdefault((t[0], rules.target_key(org, *t)), []).append(t)

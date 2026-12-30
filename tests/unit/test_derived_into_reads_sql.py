@@ -4,7 +4,9 @@ whose edge `loom.document_links` no longer holds.
 
 A defect these fail on: a reverse key whose edge is gone (an erasure between its two
 deletes, a scrubbed edge, the view's lag) taking a place in a read and ending the
-document's reads, so it lists fewer pages than it has, or none, and says no more exist."""
+document's reads, so it lists fewer pages than it has, or none, and says no more exist;
+a cursor that stops at the page, so a read cut between two keys of one page skips the
+second."""
 
 from __future__ import annotations
 
@@ -62,6 +64,21 @@ def _titled(address: tuple[str, str]) -> PageDocument:
         version=1,
         content_sha256="sha",
         revision=1,
+    )
+
+
+def _edge(uri: str, edge_id: str) -> Any:
+    """A live edge from the page `uri` of `docs` deriving it from D."""
+    return document_links.link_row(
+        org=ORG,
+        namespace="docs",
+        source_uri=uri,
+        kind="derived_from",
+        edge_id=edge_id,
+        declared_by="frontmatter",
+        target_namespace=D[0],
+        target_uri=D[1],
+        target_key=target_key(ORG, *D),
     )
 
 
@@ -171,3 +188,27 @@ async def test_a_key_whose_edge_is_gone_is_read_past(ch: KeptCH) -> None:
         ("docs", f"p{i:04}.md") for i in range(100)
     ]
     assert more is True
+
+
+async def test_a_read_cut_between_two_keys_of_one_page_takes_the_second_next(ch: KeptCH) -> None:
+    """`docs/p.md` holds two keys under D: one of an edge an erasure deleted from the link
+    table but not yet from the reverse one, and one of the edge the page declared again,
+    whose id sorts after it; `docs/a.md` holds one more such deleted edge, first by
+    address. Listing one page reads two keys first, `a.md`'s and `p.md`'s deleted one, and
+    reads on from that key: the next read takes `p.md`'s live key, so D lists `p.md`."""
+    gone_a, gone_p = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+    live_p = "00000001-0000-4000-8000-000000000003"  # sorts after `gone_p` on either half
+    await document_links.insert([_edge("a.md", gone_a), _edge("p.md", gone_p)], ch=ch)
+    await ch.execute(
+        f"DELETE FROM {document_links.TABLE} WHERE org = {{org:String}}"
+        " AND edge_id IN {gone:Array(UUID)}",
+        {"org": ORG, "gone": [gone_a, gone_p]},
+    )
+    await document_links.insert([_edge("p.md", live_p)], ch=ch)
+    first = await document_links.reverse_keys(ORG, [D], kind="derived_from", per_target=2)
+    assert first == {D: [("docs", "a.md", gone_a), ("docs", "p.md", gone_p)]}
+
+    listed, more = (await links_read.derived_into(ORG, [D], limit=1))[D]
+
+    assert [(p.namespace, p.source_uri) for p in listed] == [("docs", "p.md")]
+    assert more is False
