@@ -17,10 +17,11 @@ The same read says which namespaces `namespace.delete` soft-deleted. A call that
 addresses one still reaches it (its admin reviews it before bringing it back), but no
 fan-out sweeps it and no call that names no namespace lands in it, so a deleted
 namespace's memories stop reaching an agent's recall. Unreadable, nothing is deleted,
-but for two readers that ask `deleted` with `fail_closed`: an op addressed by a memory id,
-which a deleted namespace holds none of, answers as for a missing id, and the restricted
-gate's sign-in check (`IdentityDirectory.is_deleted`) refuses a sign-in whose grant is
-below admin.
+but for the readers that ask `deleted` with `fail_closed`: an op addressed by a memory
+id, which a deleted namespace holds none of, answers as for a missing id; the worklist's
+`publication_declined` kind, which lists what such an op finds, is not listed; a reach
+over the org's namespaces (`org_ontology`) refuses; and the restricted gate's sign-in
+check (`IdentityDirectory.is_deleted`) refuses a sign-in whose grant is below admin.
 
 Under the Postgres authority an org's snapshot is read from the registry's Postgres head,
 patched by name from its notices and lives, under a verified listener, up to

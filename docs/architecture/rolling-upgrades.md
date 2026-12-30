@@ -28921,6 +28921,70 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_usage_copies.py` and `tests/unit/test_negative_escalation.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1123. **An evidence import labels the chunks it stores from its runs' reads**
+      (`533_import_chunks_apart_gate.sql`, a migration with no statement;
+      `label_scope.IMPORT_CHUNKS_MIGRATION`; no wire field added or removed;
+      `memory.import_evidence` answers 422 `derived_from_mirror`, `person_entry_user` and
+      `label_too_wide` and 503 `derivation_pending` and `rollout_incomplete`, and its audit
+      row gains the label fields; the text of the export's chunk link read, of memory.ask's
+      reads of the turns a chunk copies and of a user erasure's chunk and chunk link
+      predicates changes, the export reads the hashes of the chunks with no user its caller
+      admits at each position it serves, the link of an imported chunk with no user stores
+      the first half of the chunk's hash as its `evidence_id`, and the export's chunk cursor
+      gains a field). N stores a chunk whose label names a namespace or a person in the
+      target's derived shadow with its label set, once every live build stores labels, and
+      checks it against the target's refusals as well as the shadow's. N-1 stores every
+      imported chunk in the target with no label, so while both serve, one import is stored
+      for every reader of the target or for its label's readers alone by the replica that
+      serves it. N reads a served chunk's links under the name the chunk is stored in, and
+      writes the link of an imported chunk with no user, in the target too, with the first
+      half of the chunk's hash as its `evidence_id`, which keeps each chunk's links apart
+      under the table's sort key (`chunk_links.chunk_link_id`). It names and holds back a
+      chunk with no user by the links of each chunk with no user its caller admits at its
+      position, and in the target by the links there that name no chunk as well, as N-1
+      writes an import's. N pages an export's chunks by session, index, importer, hash and
+      whether the chunk is stored in the shadow (`chunk_links.ChunkAddress`): the same text
+      imported with a label and without one is stored at the same four in the target and in
+      the shadow, and a page that ends on one copy leaves the other to the next. Each build
+      answers the other's chunk cursor 422 `CURSOR_INVALID`, so a client paging one export
+      across both builds starts it again rather than skip a chunk; N-1's own pages, by the
+      four alone, page past the second copy. N-1 names a chunk with no user in the target by
+      every link at its position, N's among them, and reads links in the target alone, so it
+      exports a chunk N stored in a shadow linked to no key, or to the keys of the target's
+      chunk at its address, and judges its hold by those. N-1's other reads of `evidence_id`
+      take N's value for a turn's id: memory.ask's probation finds no turn of that id and
+      holds nothing by it, though for a chunk whose row stores no class at that position it
+      then reads every turn id of the namespace (`lookups.held_by_copied_turns`), where N
+      leaves such a link out of both reads (`lookups._NAMES_A_TURN`), and a person erasure's
+      read of the chunks that copy a turn matches no such link (`apart_turns`). A user
+      erasure N runs matches a chunk stored with no user, and its links, under the target of
+      its name against the user's keys under the targets of theirs: a chunk in a shadow
+      whose parent row lies in the target, and a chunk in the target whose parent row lies
+      in the shadow, are deleted, and N's census counts both. N-1's saga and census match
+      such a chunk under its own name alone, and its saga deletes the user's rows last
+      (`memory.retire`), so a later saga finds no key to match it by. As N-1 names a chunk
+      in the target by every link at its position, a chunk N stored there with a removal
+      would name and hold, for a reader the removal hides it from, the chunk that reader is
+      served there. N therefore stores a chunk with no user under a label, in a shadow or in
+      the target with a removal, only once `instances.fleet_at_cached` says every live
+      process runs migration 533; before that it refuses such an import 503
+      `rollout_incomplete`, with `retryable: true`, before it stores anything
+      (`evidence_transfer._refuse_unbound_labelled`), so no such chunk exists while N-1
+      serves. A chunk bound to a user is matched by that user and named by its own links on
+      either build. N-1's erasure also leaves a chunk with no user in the target whose
+      parent row a label stored in the shadow; N stores such a chunk with no label, as N-1
+      does, so the gate does not wait for it. A rollback below migration 533 is refused by
+      `loom doctor --rollback-to` while `loom.memory_chunks` holds an imported chunk with no
+      user under a label, in a derived shadow or in the target with a removal
+      (`rollback_import_chunks`): N-1 would leave one in a shadow, and its links, when it
+      erases the user whose row of its parent key lies in the target, and pass its census,
+      and would name and hold a chunk in the target by the links of one a removal hides.
+      `tests/unit/test_import_evidence_label.py`,
+      `tests/unit/test_import_evidence_label_sql.py`,
+      `tests/unit/test_import_evidence_refuses_blacklisted.py`,
+      `tests/unit/test_chunk_stored_class.py` and `tests/unit/test_doctor_rollback.py` check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
