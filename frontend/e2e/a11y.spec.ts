@@ -114,6 +114,24 @@ for (const width of [1400, 375]) {
   });
 }
 
+async function routeReviewText(page: Page, people: Record<string, string> = {}) {
+  const row = queueRow("decision-rollout", { review_actions: ["confirm", "correct"] });
+  await page.route("**/v1/memory.get_by_id", (route) => {
+    const read = route.request().postDataJSON();
+    if (!read.include_review_text) return route.fallback();
+    expect(read.memory_id).toBe(row.memory_id);
+    return route.fulfill({
+      json: {
+        ...row,
+        ...people,
+        memory_type: "decision",
+        found: true,
+        review_text: { outcome: row.outcome, reasoning: "The market is ready", alternatives: [] },
+      },
+    });
+  });
+}
+
 // The Decisions tab's dialogs: Edit and confirm… with the people fields and their helper
 // text, a proposed revision's Accept dialog with its changes table, and the Decline question.
 test("the Decisions tab's edit, accept and decline dialogs", async ({ page }) => {
@@ -141,25 +159,7 @@ test("the Decisions tab's edit, accept and decline dialogs", async ({ page }) =>
       ]),
     }),
   );
-  await page.route("**/v1/memory.chain", (r) =>
-    r.fulfill({
-      json: {
-        seed_decision: {
-          memory_key: "decision-rollout",
-          scenario: "payments",
-          outcome: "Roll out payments in Rusk at 18%",
-          reasoning: "The market is ready",
-          alternatives: [],
-          decision_maker: "Ana",
-          owner: "Ben",
-          due: "2026-12-31",
-          made_at: "2026-12-10T14:20:00Z",
-        },
-        nodes: [],
-        edges: [],
-      },
-    }),
-  );
+  await routeReviewText(page, { owner: "Ben", decision_maker: "Ana", due: "2026-12-31" });
   await page.goto("/admin/review_queue?tab=meetings_chat");
   const item = page.getByRole("listitem").filter({ hasText: "Roll out payments in Rusk at 18%" });
   await expect(item.getByText("Proposed revision from Pricing sync, said Dec 11, 2026")).toBeVisible();
@@ -193,22 +193,7 @@ for (const width of [1400, 375]) {
     await page.route("**/v1/decision.review_queue", (r) =>
       r.fulfill({ json: queuePage([queueRow("decision-rollout", { review_actions: ["confirm", "correct"] })]) }),
     );
-    await page.route("**/v1/memory.chain", (r) =>
-      r.fulfill({
-        json: {
-          seed_decision: {
-            memory_key: "decision-rollout",
-            scenario: "payments",
-            outcome: "Roll out payments in Rusk at 18%",
-            reasoning: "The market is ready",
-            alternatives: [],
-            made_at: "2026-12-10T14:20:00Z",
-          },
-          nodes: [],
-          edges: [],
-        },
-      }),
-    );
+    await routeReviewText(page);
     const sent: Record<string, unknown>[] = [];
     await page.route("**/v1/decision.review", (r) => {
       sent.push(r.request().postDataJSON());
@@ -230,7 +215,7 @@ for (const width of [1400, 375]) {
     await item.getByRole("button", { name: "Edit and confirm…" }).click();
     const edit = page.getByRole("dialog", { name: "Edit and confirm" });
     await edit.getByLabel("Outcome").fill("Roll out payments in Rusk at 20%");
-    await expect(edit.getByRole("status")).toContainText("Saving will be refused");
+    await expect(edit.getByRole("status")).toContainText("Loom can’t save this edit yet");
     await expect(edit.getByText(/^Drawn from: knowledge:acl-/)).toBeVisible();
     expect(sent).toEqual([expect.objectContaining({ action: "correct", dry_run: true })]);
     expect(await violations(page)).toEqual([]);

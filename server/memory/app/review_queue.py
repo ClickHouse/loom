@@ -781,7 +781,7 @@ async def _no_reviewer_count(
         )
     records = await decision_review_rights.records_by_id(org, mirror, _writers(page.rows[:size]))
     items = {mid: decision_mirror.governing_item(rec) for mid, rec in records.items()}
-    counted = len(await decision_review_rights.unreviewed(org, mirror, items))
+    counted = len(await decision_review_rights.unreviewed(org, mirror, items, for_count=True))
     return counted, counted > 0 and len(page.rows) > size
 
 

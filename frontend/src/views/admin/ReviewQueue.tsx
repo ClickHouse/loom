@@ -259,6 +259,8 @@ type QueueTab =
 const WRITER_MERGES = "Writers can merge similar memories. This tab shows duplicate lists and repairs to admins.";
 
 const TAB_HELP: Partial<Record<QueueTab, string>> = {
+  meetings_chat:
+    "Check a decision against its source before confirming it. Use Edit and confirm… to correct the details or change the owner.",
   auto: "Check why Loom retired a memory and whether to undo the decision. Links open the current version of each available memory.",
   conflicts:
     "Open a key to read the full memory. Choose which one to keep, or allow both if they apply in different situations.",
@@ -698,6 +700,8 @@ export function whoDecides(
   if (work === null || work === "failed" || role === null) return null;
   const roles = kinds.flatMap((k) => (work.counts[k]?.settleRole ? [work.counts[k].settleRole] : []));
   if (roles.length === 0 || roles.some((r) => settles(role, r))) return null;
+  if (own && kinds.includes("discussion_decision"))
+    return "You can review a private decision if you took part in the original discussion and can still read the source.";
   if (own && kinds.includes("skill_draft"))
     return "You can approve another writer’s draft and publish your own draft after an admin approves it.";
   return `${roles.includes("writer") ? "A writer" : "An admin"} of ${namespace} decides ${own ? "the rest" : "these"}.`;
@@ -1017,8 +1021,7 @@ export function ReviewQueue() {
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [tab, group]);
 
-  // Decisions picked under Browse, where nothing waits in it, opens on the decisions marked
-  // wrong; opened any other way, on those that wait.
+  // Browse suggests Marked wrong. The tab checks for waiting decisions first.
   const [markedFirst, setMarkedFirst] = useState(false);
   const pick = (t: QueueTab | null) => {
     setChoose(false);
