@@ -18,7 +18,7 @@ from server.code.domain.units import reply_chars
 from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
 from server.core.naming import named, present
-from server.core.read_envelope import lists_at, value_at, with_values
+from server.core.read_envelope import continues, current_budget, lists_at, value_at, with_values
 from server.memory.app import read_receipts, served_reads
 from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
@@ -531,6 +531,7 @@ async def _success_response(
         arguments,
         mentor_hint,
         toolset=call.toolset,
+        schema_profile=call.schema_profile,
         trim=result is handled,
         reads_by_address=call.reads_by_address(),
     )
@@ -576,6 +577,8 @@ async def _success_response(
     await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=kept)
     # A cut can page the definitions independently of the hits that quote them.
     shown = fitted.payload
+    if op.name == "code.context_pack" and not fitted.cut and not continues(input_obj):
+        shown = _complete_tour(shown, arguments, sent)
     if op.name == "code.grep" and call.fenced_structured and not fitted.cut:
         shown = structured_grep(shown, result, arguments)
     text, lean_dict = sent.blocks(shown)
@@ -596,6 +599,22 @@ async def _success_response(
             ),
         )
     )
+
+
+def _complete_tour(
+    shown: dict[str, Any], arguments: dict[str, Any], sent: _SentText
+) -> dict[str, Any]:
+    """Add optional guidance only when the entire tour and the guidance fit."""
+    from server.observability.assistant_call import assistant_call
+    from server.transport.code_lean import tour_evidence
+
+    if arguments.get("explain") or assistant_call():
+        return shown
+    enriched = tour_evidence(shown, arguments)
+    chars = current_budget().chars
+    if enriched is not shown and chars is not None and sent.measure(enriched) > chars:
+        return shown
+    return enriched
 
 
 def _handler_failed(
