@@ -763,7 +763,7 @@ def scope_reduction(
     limit: int,
     since_s: int,
     margin_s: int,
-    world: datetime | None = None,
+    world: datetime | None,
 ) -> tuple[str, dict[str, Any]]:
     """The statement that reduces a namespace's versions to the keys held at
     `record_ns`, in key order after `after`, with each key's head version then, and its
@@ -786,13 +786,14 @@ def scope_reduction(
     bound (`_ADMITTED_HEAD`, `_HEAD_DECIDES`, `_ADMITTED_LIVE`), so a key whose deciding
     version is hidden takes no place among the keys a page names and checks in the
     common shapes. About the record alone the version that decides is the head then.
-    About the world time `world` it is too, unless a row of the head version starts after the world
-    time, and then any live version not below the last delete may decide. Before 1970 no
-    stored start is at or before the world time, so every key takes the live-version
-    test; past the end of a DateTime column every stored start is, so every key takes the
-    head test. A scope with nothing to leave out admits every row the statement reads, so
-    it renders the statement the plain filter had. The caller still judges each key it
-    names over its versions, read by the names alone with their label columns.
+    About the world time `world` it is too, unless a row of the head version starts
+    after the world time, and then any live version not below the last delete may
+    decide. Before 1970 no stored start is at or before the world time, so every key
+    takes the live-version test; past the end of a DateTime column every stored start
+    is, so every key takes the head test. A scope with nothing to leave out admits every
+    row the statement reads, so it renders the statement the plain filter had. The
+    caller still judges each key it names over its versions, read by the names alone
+    with their label columns.
 
     The statement leaves out one kind of key the read lists. The retention window drops
     a version whose first write it has passed before the rule runs (`app.past_time.judge`),
@@ -896,7 +897,7 @@ async def keys_at(
     limit: int,
     since_s: int,
     margin_s: int,
-    world: datetime | None = None,
+    world: datetime | None,
     ch: _CHClient | None = None,
 ) -> list[ReducedKey]:
     """The first `limit` keys `scope_reduction` returns after `after`, about the world
