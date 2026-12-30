@@ -410,8 +410,10 @@ async def test_an_id_read_for_a_key_matches_both_the_key_and_the_callers_scope(f
         await pg_memory.head_by_id(mid, scope=OWN_USER, org="o", namespace="n", at_key=key) is None
     )
     sql, args = fake.only()
-    assert args == (uuid.UUID(mid), "o", ["n"], *key, "u")
-    for i, column in enumerate(("agent", "user_id", "session_id", "memory_key"), start=4):
+    assert args == (uuid.UUID(mid), "o", ["n"], "n", *key, "u")
+    for i, column in enumerate(
+        ("namespace", "agent", "user_id", "session_id", "memory_key"), start=4
+    ):
         assert f"{column} = ${i}" in sql
     assert "memory_id = $1" in sql and "tombstoned_at" in sql
     assert (

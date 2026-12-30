@@ -264,6 +264,7 @@ async def test_a_users_decision_adopts_its_writers_idea(monkeypatch: pytest.Monk
     state = await world.capture(ACCEPT)
     (revision,) = world.revisions
     assert revision["memory_id"] == str(IDEA.memory_id)
+    assert revision["at_key"] == (IDEA.agent, IDEA.user_id, IDEA.session_id, IDEA.memory_key)
     assert revision["value"] == ACCEPT["value"]
     assert revision["tags"] == memory_stage.adopted_tags(IDEA.tags, ["user"])
     assert "decision:proposed" not in revision["tags"]
@@ -378,6 +379,8 @@ async def test_a_revision_that_raised_after_its_version_landed_is_adopted(
         reads += 1
         if reads > 1 and reread == "unread":
             raise RuntimeError("ClickHouse unreachable")
+        if reads > 1:
+            assert _kw.get("at_key") == (IDEA.agent, IDEA.user_id, IDEA.session_id, IDEA.memory_key)
         return world.heads.get(memory_id)
 
     monkeypatch.setattr("server.memory.app.update.revise_as_pipeline", revise)

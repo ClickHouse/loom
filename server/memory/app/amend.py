@@ -205,7 +205,7 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
     head = await memory_repo.get_by_id(
         memory_id,
         org=input.org,
-        namespace=input.namespace,
+        namespace=str(candidates[0]["namespace"]),
         at_key=candidate_key(candidates[0], input.memory_key),
         fresh=True,
         strong=True,  # the head feeds a write

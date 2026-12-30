@@ -79,7 +79,7 @@ async def _resolve(input: MemoryApplyEverywhereInput) -> MemoryRow | None:
             )
         if not rows:
             return None
-        namespace = input.namespace
+        namespace = str(rows[0]["namespace"])
         memory_id = str(rows[0]["memory_id"])
         at_key = candidate_key(rows[0], input.memory_key)
     if namespace is None:

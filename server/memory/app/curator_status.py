@@ -104,6 +104,7 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
 from server.memory.store import reminders as reminder_store
 from server.memory.store.reads import statuses_by_ids
+from server.memory.store.rows import KeyInNamespace, key_in_namespace
 from server.observability import degradations
 from server.observability.budget import budget_snapshot
 from server.settings import settings
@@ -130,6 +131,8 @@ class _Listed:
     # A pin candidate's readers and their sessions; None when they were not counted.
     readers: int | None = None
     sessions: int | None = None
+    # A report names its writer and key. A restore can reuse the id elsewhere.
+    reported_at: KeyInNamespace | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -595,7 +598,13 @@ async def _reported(org: str, ns: str, limit: int) -> tuple[list[_Listed], Curat
     }
     # In the targets' order, which the statement gave: most open reports first.
     listed = [
-        _Listed(ids[identity], codes.PROBLEM_REPORTED, t.reports, t.newest_report_id)
+        _Listed(
+            ids[identity],
+            codes.PROBLEM_REPORTED,
+            t.reports,
+            t.newest_report_id,
+            reported_at=identity,
+        )
         for identity, t in at.items()
         if identity in ids
     ]
@@ -883,7 +892,9 @@ def _findings(
     items = []
     for f in section.listed:
         revision = revisions.get(f.memory_id)
-        if revision is None:
+        if revision is None or (
+            f.reported_at is not None and key_in_namespace(revision) != f.reported_at
+        ):
             continue
         items.append(
             CuratorFinding(
@@ -935,9 +946,15 @@ def _flagged_findings(
                 plan_state=link.plan_state,
                 by_curator=link.opened_by == CURATOR_ACTOR,
             )
-    return CuratorFlagged(
-        **dict(findings), reports=section.reports, corrections_unavailable=links is None
-    )
+    reports = section.reports
+    if reports is not None:
+        # Count targets that disappeared or changed hands after the first read.
+        omitted = sum(f.reported_at is not None for f in section.listed) - sum(
+            item.code == codes.PROBLEM_REPORTED for item in findings.items
+        )
+        if omitted:
+            reports = reports.model_copy(update={"not_listed": reports.not_listed + omitted})
+    return CuratorFlagged(**dict(findings), reports=reports, corrections_unavailable=links is None)
 
 
 def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApply | None:

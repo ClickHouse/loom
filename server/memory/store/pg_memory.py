@@ -3907,15 +3907,18 @@ async def head_by_id(
         return None
     if pg.unstorable(org) or pg.unstorable(namespace):
         return None
+    target = target_of(namespace) if at_key is not None else namespace
     args: list[Any] = [mid, org]
     where = "memory_id = $1 AND org = $2 AND " + await label_scope.where_pg(
-        args, org=org, targets=[namespace], own_actor=own_actor, table="loom.memory"
+        args, org=org, targets=[target], own_actor=own_actor, table="loom.memory"
     )
     if at_key is not None:
         if pg.unstorable(at_key):
             return None
         for column, value in zip(
-            ("agent", "user_id", "session_id", "memory_key"), at_key, strict=True
+            ("namespace", "agent", "user_id", "session_id", "memory_key"),
+            (namespace, *at_key),
+            strict=True,
         ):
             args.append(value)
             where += f" AND {column} = ${len(args)}"
@@ -5639,7 +5642,7 @@ async def update_key_candidates(
     where += " AND " + await label_scope.where_pg(args, org=org, targets=[namespace])
     where += pg_scope_and(scope, args)
     rows = await pg.fetch(
-        "SELECT memory_id, agent, user_id, session_id, version, "
+        "SELECT memory_id, namespace, agent, user_id, session_id, version, "
         "coalesce(row->>'status', 'active') AS status FROM loom.memory_current "
         f"WHERE {where} ORDER BY version DESC LIMIT 10",
         *args,

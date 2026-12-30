@@ -260,11 +260,13 @@ async def _head_at_key(org: str, namespace: str, memory_key: str) -> MemoryRow |
     heads = await reads.heads_by_ids(org, namespace, ids, strong=True)
     readable = await _readable(org, namespace)
     # A request follows the ID. Do not file it for another copy after a restore.
-    candidates = {(str(row["memory_id"]), candidate_key(row, memory_key)) for row in rows}
+    candidates = {
+        (str(row["memory_id"]), row["namespace"], candidate_key(row, memory_key)) for row in rows
+    }
     held = [
         head
         for mid, head in heads.items()
-        if (mid, key_in_namespace(head)) in candidates and readable(head)
+        if (mid, head.namespace, key_in_namespace(head)) in candidates and readable(head)
     ]
     guarded = [head for head in held if _guarded(head)]
     if len(guarded) > 1:

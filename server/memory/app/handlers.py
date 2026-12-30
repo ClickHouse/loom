@@ -1408,7 +1408,7 @@ async def handle_memory_unpin(input: MemoryUnpinInput) -> MemoryUnpinOutput:
         head = await memory_repo.get_by_id(
             str(existing.memory_id),
             org=input.org,
-            namespace=naming.target_of(existing.namespace),
+            namespace=existing.namespace,
             at_key=key_in_namespace(existing),
             scope=scope,
             fresh=True,

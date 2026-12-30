@@ -1362,7 +1362,10 @@ def test_an_apply_everywhere_by_key_is_filed_in_the_namespace_it_names_with_its_
         return ["n"]
 
     async def _live(inp: Any, _ch: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": memory_id} for memory_id in live.get(inp.memory_key, [])]
+        return [
+            _held_row(memory_id=memory_id, agent="a" if memory_id == _MID else "b").model_dump()
+            for memory_id in live.get(inp.memory_key, [])
+        ]
 
     async def _head(_memory_id: str, **_: Any) -> MemoryRow | None:
         return heads.pop(0) if heads else None

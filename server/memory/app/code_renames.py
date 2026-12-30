@@ -49,6 +49,7 @@ from server.memory.domain.trust import attests, subject_of
 from server.memory.store import code_links as store
 from server.memory.store.code_links import LinkRow
 from server.memory.store.key_write_lock import KeyBusy
+from server.memory.store.rows import key_in_namespace
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
@@ -161,6 +162,7 @@ async def revise(
                 namespace,
                 str(head["mid"]),
                 revised,
+                at_key=key_in_namespace(head),
                 if_match_sha256=plan.sha256,
                 if_match_files=read,
                 files=plan.files,
@@ -204,6 +206,7 @@ async def _committed(org: str, revised: dict[str, Any], cns: str) -> bool:
         str(revised["mid"]),
         org=org,
         namespace=str(revised["namespace"]),
+        at_key=key_in_namespace(revised),
         fresh=True,
         strong=True,
         scope=WHOLE_NAMESPACE,

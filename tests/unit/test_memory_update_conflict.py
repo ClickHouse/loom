@@ -85,6 +85,7 @@ class _StubCH:
         return [
             {
                 "memory_id": _ID_A,
+                "namespace": "personal",
                 "agent": "cursor",
                 "user_id": "-",
                 "session_id": "-",
@@ -638,6 +639,7 @@ async def _revise_as_pipeline(row: MemoryRow, **files: Any) -> Any:
         "personal",
         _ID_A,
         "Deploys happen on Thursday",
+        at_key=update_mod.key_in_namespace(row),
         if_match_sha256=served_content_sha256(row.value),
         if_match_files=row.files,
         **files,
@@ -663,6 +665,7 @@ async def test_a_pipelines_revision_keeps_the_rows_writer_and_is_derived(wired, 
             "personal",
             _ID_A,
             "Deploys happen on Friday",
+            at_key=update_mod.key_in_namespace(row),
             if_match_sha256="0" * 64,
             if_match_files=[],
         )
@@ -671,6 +674,7 @@ async def test_a_pipelines_revision_keeps_the_rows_writer_and_is_derived(wired, 
         "personal",
         _ID_P,
         "Deploys happen on Friday",
+        at_key=update_mod.key_in_namespace(row),
         if_match_sha256=planned_on,
         if_match_files=[],
     )

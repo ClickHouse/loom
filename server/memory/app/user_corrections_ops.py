@@ -462,7 +462,10 @@ async def _stated_row(input: UserCorrectionsAcceptInput, key: str, owner: str) -
     if len(live) != 1:
         return None
     return await _readable_row(
-        input, str(live[0]["memory_id"]), owner, at_key=candidate_key(live[0], key)
+        input,
+        str(live[0]["memory_id"]),
+        owner,
+        selected=(str(live[0]["namespace"]), candidate_key(live[0], key)),
     )
 
 
@@ -471,7 +474,7 @@ async def _readable_row(
     memory_id: str,
     owner: str,
     *,
-    at_key: KeyInNamespace | None = None,
+    selected: tuple[str, KeyInNamespace] | None = None,
 ) -> MemoryRow | None:
     """The live row `memory_id` the caller may read; None for any other id and for
     another person's person row, whose words are never copied or pinned."""
@@ -479,8 +482,8 @@ async def _readable_row(
         memory_id,
         scope=request_scope(),
         org=input.org,
-        namespace=input.namespace,
-        at_key=at_key,
+        namespace=selected[0] if selected is not None else input.namespace,
+        at_key=selected[1] if selected is not None else None,
         fresh=True,
         strong=True,
     )

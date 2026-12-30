@@ -1541,6 +1541,7 @@ async def _adopt_one(
     from server.memory.app.drops import record_drop
     from server.memory.domain import lock as _lock
     from server.memory.domain.trust import row_content_sha256
+    from server.memory.store.rows import key_in_namespace
     from server.observability.otel import traced
 
     memory_key: str | None = None
@@ -1568,9 +1569,10 @@ async def _adopt_one(
             roles = [t.removeprefix(prefix) for t in fact_tags if t.startswith(prefix)]
             out = await update.revise_as_pipeline(
                 state.org,
-                state.namespace,
+                head.namespace,
                 memory_id,
                 str(fact.get("value") or ""),
+                at_key=key_in_namespace(head),
                 if_match_sha256=row_content_sha256(head),
                 if_match_files=[str(f) for f in head.files or []],
                 tags=memory_stage.adopted_tags(head.tags, roles),
@@ -1588,34 +1590,36 @@ async def _adopt_one(
         log.warning("adoption of %s failed (non-fatal): %s", memory_id, type(e).__name__)
         # On ClickHouse a revision raises after its version row is in when its embedding or
         # its edges fail: the decision landed and is not written a second time.
-        if memory_key and head and await _adoption_landed(state, memory_id, head.version):
+        if memory_key and head and await _adoption_landed(state, head):
             return memory_key
         record_drop(state.org, state.namespace, "extract.adopt", "failed")
         return None
 
 
-async def _adoption_landed(state: WorkflowState, memory_id: str, read_version: int) -> bool:
+async def _adoption_landed(state: WorkflowState, read: MemoryRow) -> bool:
     """Whether a revision that raised landed anyway: the head read again is newer than the
     one revised and no longer reads undecided. An unread head answers False, and the
     decision is written as a new fact."""
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.rows import key_in_namespace
 
     try:
         head = await memory_repo.get_by_id(
-            memory_id,
+            str(read.memory_id),
+            at_key=key_in_namespace(read),
             org=state.org,
-            namespace=state.namespace,
+            namespace=read.namespace,
             fresh=True,
             strong=True,
             scope=WHOLE_NAMESPACE,
         )
     except Exception as e:  # noqa: BLE001 — an unread head writes the decision as a new fact
-        log.warning("adoption: re-read of %s failed: %s", memory_id, type(e).__name__)
+        log.warning("adoption: re-read of %s failed: %s", read.memory_id, type(e).__name__)
         return False
     return (
         head is not None
-        and head.version > read_version
+        and head.version > read.version
         and memory_stage.row_stage(head) != "undecided"
     )
 

@@ -2630,6 +2630,24 @@ async def test_a_report_on_one_user_s_row_flags_no_other_row_at_the_key(
     assert flagged.reports.not_listed == 0
 
 
+@pytest.mark.parametrize("other", [{"user_id": "private"}, {"memory_key": "other"}])
+async def test_a_report_cannot_offer_a_write_to_a_restored_copy(
+    monkeypatch: pytest.MonkeyPatch, other: dict[str, str]
+) -> None:
+    """A different holder of the reported id cannot supply a correction or a write."""
+    row = _row(1, "refund-window")
+    _store(
+        monkeypatch,
+        rows=[row, row | other],
+        open_reports=(0, 1, 0),
+        targets=[_reported("refund-window", 1, "r-1")],
+    )
+    flagged = (await _status(sections=["flagged"])).flagged
+    assert flagged is not None and flagged.reports is not None
+    assert not flagged.items
+    assert flagged.reports.not_listed == 1
+
+
 async def test_a_mirrored_copy_is_counted_and_not_listed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the address of a document the namespace does not hold is in the
     answer, when a mirrored copy gives a row, or when either is not counted."""

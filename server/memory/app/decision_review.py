@@ -970,7 +970,8 @@ async def _review(
     answers once its checks pass (`_dry_correct`)."""
     reads = await _review_reads(row, collection)
     head = reads.head
-    if head is None:
+    # The edges and source rights above belong to the key selected before the lease.
+    if head is None or _key_of(head) != _key_of(row):
         raise _not_found(input.memory_id)
     action = input.action
     sha = await _checked_sha(input, head)

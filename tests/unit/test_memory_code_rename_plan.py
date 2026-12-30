@@ -1011,6 +1011,8 @@ def _head(mid: str, text: Any, **fields: Any) -> dict[str, Any]:
         "mid": mid,
         "namespace": "ns",
         "memory_key": f"k/{mid}",
+        "agent": "author",
+        "session_id": "run",
         "user_id": "-",
         "value": json.dumps(text),
         "tags": ["repo:x"],
@@ -1207,6 +1209,7 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         *,
         if_match_sha256: str,
         if_match_files: Any,
+        at_key: Any,
         files: Any = None,
     ) -> MemoryUpdateByIdOutput:
         listing["steps"].append("write")
@@ -1215,6 +1218,7 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         listing["written"].append(
             {
                 "at": (org, namespace, memory_id),
+                "at_key": at_key,
                 "value": value,
                 "if_match": if_match_sha256,
                 "if_match_files": if_match_files,
@@ -1229,6 +1233,7 @@ def writer(listing: dict, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def get_by_id(memory_id: str, **kw: Any) -> SimpleNamespace:
         listing["steps"].append("read")
+        listing["read_key"] = kw.get("at_key")
         head = {"memory_id": memory_id, "namespace": kw["namespace"], "user_id": "-", "tags": []}
         if not listing["written"]:
             return SimpleNamespace(content_sha256="s", files=[], **head)
@@ -1304,6 +1309,7 @@ async def test_the_link_pass_writes_the_edits_a_plan_offers(writer: dict) -> Non
     assert await _revise(writer, actor="human:alice", user_id="u1")
     (written,) = writer["written"]
     assert written["at"] == ("o", "code", "m1")
+    assert written["at_key"] == ("author", "u1", "run", "k/m1")
     assert written["value"] == "`fetch_rows` retries twice."
     # over the text it was planned for: refused once the memory moved on
     assert written["if_match"] == served_content_sha256(TEXT)
@@ -1660,6 +1666,7 @@ async def test_a_revision_that_fails_past_its_commit_is_linked_all_the_same(
     finally:
         pass_context.clear()
     assert writer["steps"] == ["link", "write", "read", "insert"]
+    assert writer["read_key"] == ("author", "-", "run", "k/m1")
     assert _read_back(writer, EDITED) == [("changed", writer["linked"][0]["inputs"])]
     # the pass counts the failed step
     assert ctx.count == 1 and ctx.failures[0][0] == "revise"

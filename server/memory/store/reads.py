@@ -836,8 +836,9 @@ async def get_by_id(
     `namespace`: the row of that namespace. A namespace restored from another's snapshot
     keeps its memory ids, so every lookup names the namespace; an op addressed by the id
     alone finds it first (`id_namespace.namespace_for_id`). A write that has already
-    chosen a key passes that writer and key as `at_key`. A newer copy of the ID
-    under another key cannot take its place.
+    chosen a key passes its stored namespace and its writer and key as `at_key`.
+    The target's label scope still applies. A newer copy under the target or its
+    derived name cannot take the selected row's place.
 
     `fresh`: the row may have been written moments ago — on a miss, read once more
     with sequential consistency (see `_point_lookup`).
@@ -899,7 +900,8 @@ async def _row_by_id(
     except ValueError:
         return None  # a text that is no id names no row, as under the other authority
     params: dict[str, Any] = {"mid": mid, "org": org}
-    label = await label_scope.scope(org, [namespace])
+    target = target_of(namespace) if at_key is not None else namespace
+    label = await label_scope.scope(org, [target])
     names = label_scope.key_sql(label, params, own_actor=own_actor, table="loom.memory")
     keys = f"org = {{org:String}} AND {names}" + scope_and(scope, params)
     if at_key is None:
@@ -912,6 +914,10 @@ async def _row_by_id(
         )
     else:
         params["agent"], params["uid"], params["sid"], params["key"] = at_key
+        # The same ID and key can occur in both the target and its shadow.
+        # Keep only the selected name among those the scope already admits.
+        bound = label_scope.names_param()
+        params[bound] = [name for name in params[bound] if name == namespace]
         held = (
             "agent = {agent:String} AND user_id = {uid:String} "
             "AND session_id = {sid:String} AND memory_key = {key:String}"
@@ -4105,6 +4111,16 @@ def _revision_order(label: LabelScope) -> str:
     return f"ORDER BY {WILDCARD_KEY_ORDER} LIMIT 1 BY agent, user_id, session_id, memory_key"
 
 
+def _one_revision_per_id(sql: str, *, by_copy: bool, per_name: bool) -> str:
+    """Select the newest candidate per id before the batch limit so restored copies
+    cannot displace another id. Under Postgres the authority checks each readable name."""
+    if by_copy:
+        # The inner statement selected the served copy of each key. Its id can differ.
+        sql = f"SELECT * FROM ({sql}) WHERE toUUID(id) IN {{ids:Array(UUID)}}"
+    columns = "namespace, id" if per_name else "id"
+    return f"{sql} ORDER BY version DESC LIMIT 1 BY {columns}"
+
+
 async def revision_scope(org: str, namespace: str) -> LabelScope:
     """The label scope `live_revisions` reads `namespace`'s heads under, rendered on
     loom.memory, which a caller that judges the heads it serves no row for applies too: the
@@ -4136,7 +4152,8 @@ async def live_revisions(
     'size', or '' for a row that is hashed. A citation must match
     the live head a read by key selects within both scopes, including a row in a
     readable shadow. Its id, version and redaction state must still agree.
-    Review excludes expired rows before choosing the head. Findings can cite them.
+    An id-only request cites the newest visible key for each id. Review excludes
+    expired rows before choosing the head. Findings can cite them.
     With `noted`, note the served head's label for an audit that names this key. The rows
     are read under `revision_scope` on loom.memory."""
     if not memory_ids and not identities:
@@ -4156,7 +4173,7 @@ async def live_revisions(
     named: list[str] = []
     visible = f"org = {{org:String}} AND {in_label} AND tombstoned_at IS NULL"
     visible += _revision_expiry(include_expired) + scope_and(scope, params)
-    by_copy = memory_ids and names > 1 and not pg.enabled()
+    by_copy = bool(memory_ids) and names > 1 and not pg.enabled()
     if memory_ids:
         params["ids"] = list(memory_ids)
         by_id = "memory_id IN {ids:Array(UUID)}"
@@ -4177,18 +4194,18 @@ async def live_revisions(
         )
     # The id is selected under another name: an alias named memory_id would shadow the
     # column in WHERE.
-    rows = await ch.query_all(
-        f"""
+    sql = f"""
         SELECT namespace, memory_key, toString(memory_id) AS id, version, sensitivity, value_len,
                redacted_at IS NOT NULL AS redacted,
                agent, user_id, session_id, memory_type, source_class, updated_at, status{labels}
         FROM loom.memory FINAL
         WHERE {visible} AND ({" OR ".join(named)})
         {"" if pg.enabled() else _revision_order(label)}
-        LIMIT {{cap:UInt32}}
-        """,
-        params=params,
-    )
+        """
+    ids_only = bool(memory_ids) and not identities
+    if ids_only:
+        sql = _one_revision_per_id(sql, by_copy=by_copy, per_name=copies > 1)
+    rows = await ch.query_all(sql + " LIMIT {cap:UInt32}", params=params)
     if by_copy:
         ids, keys = set(memory_ids), set(identities)
         rows = [r for r in rows if r["id"] in ids or _row_key(r) in keys]
@@ -4203,6 +4220,9 @@ async def live_revisions(
             include_expired=include_expired,
         )
         rows = [r for r in rows if _served(r, heads.get(_row_key(r)))]
+        if ids_only and copies > 1:
+            # After the authority checked the names, keep the newest served key.
+            rows = list({r["id"]: r for r in reversed(rows)}.values())
     # 0 cites no hash; otherwise every row but a high one or one over the bound.
     for r in rows:
         r["hash_withheld"] = _hash_withheld(r, hash_max_bytes)

@@ -168,9 +168,15 @@ async def judge(new: cr.Note, peers: list[cr.Note]) -> tuple[dict[str, cr.PeerVe
     return verdicts, str(getattr(res, "model", "") or settings.conflict_resolver_model)
 
 
-async def _head(org: str, namespace: str, memory_id: str) -> Any:
+async def _head(org: str, namespace: str, memory_id: str, *, selected: Any | None = None) -> Any:
     return await memory_repo.get_by_id(
-        memory_id, org=org, namespace=namespace, scope=WHOLE_NAMESPACE, fresh=True, strong=True
+        memory_id,
+        org=org,
+        namespace=namespace,
+        scope=WHOLE_NAMESPACE,
+        fresh=True,
+        strong=True,
+        at_key=queue.key_identity(selected) if selected is not None else None,
     )
 
 
@@ -313,7 +319,7 @@ async def _retire(
     retired = [{**r, "label": cr.UPDATE, **why} for r in into.get(CONFLICT_RESOLVER, [])]
     if not retired:
         # Nothing tracked does not mean nothing landed (a lost response): the head says.
-        head = await _head(org, namespace, pair[0])
+        head = await _head(org, namespace, pair[0], selected=loser)
         if head is None or (head.status, str(head.superseded_by)) != ("superseded", pair[1]):
             if _holds(head, namespace, loser_sha):
                 intent_marks.resolve_soon(org, [intent])  # still live as judged: none landed
@@ -442,7 +448,8 @@ async def _remove_flags(org: str, namespace: str, links: dict[str, tuple[Any, se
         read, gone = links[str(r.memory_id)]
         sha = str(read.content_sha256 or "")
         return (
-            r.pinned
+            queue.key_identity(r) != queue.key_identity(read)
+            or r.pinned
             or not gone & {str(x) for x in r.conflict_with}
             or bool(sha and not holds_content(r, sha))
         )
@@ -700,8 +707,8 @@ async def _current_pair(
     # re-read: the supersede (`apply_refines` with the judged hash) reads the winner again
     # and retires nothing once it holds another value.
     row, head = await asyncio.gather(
-        _head(org, namespace, str(judged.row.memory_id)),
-        _head(org, namespace, str(peer["memory_id"])),
+        _head(org, namespace, str(judged.row.memory_id), selected=judged.row),
+        _head(org, namespace, str(peer["memory_id"]), selected=peer),
     )
     if (
         not (
@@ -1028,7 +1035,7 @@ async def resolve_row(
             return None
         if counts.cleared != cleared:
             # Select peers against the version left by our own cleanup.
-            fresh = await _head(org, namespace, str(row.memory_id))
+            fresh = await _head(org, namespace, str(row.memory_id), selected=row)
             if (
                 not _holds(fresh, namespace, str(row.content_sha256 or ""))
                 or fresh.pinned
@@ -1098,7 +1105,7 @@ async def _release_dead_flags(org: str, namespace: str, row: Any, counts: Counts
     if not dead:
         return
     async with key_write_locks.hold(org, namespace, *queue.key_identity(row)):
-        head = await _head(org, namespace, str(row.memory_id))
+        head = await _head(org, namespace, str(row.memory_id), selected=row)
         if not _holds(head, namespace, str(row.content_sha256 or "")) or head.pinned:
             return
         if await queue.under_erasure(org) or not await _unlink(org, head, *dead):
@@ -1131,8 +1138,8 @@ async def _release_event_pairs(
         nonlocal written
         peer_id = str(peer.memory_id)
         async with _pair_locks(org, namespace, row, peer):
-            head = await _head(org, namespace, str(row.memory_id))
-            peer = await _head(org, namespace, peer_id)
+            head = await _head(org, namespace, str(row.memory_id), selected=row)
+            peer = await _head(org, namespace, peer_id, selected=peer)
             if not (
                 _live(head)
                 and str(head.namespace) == namespace
@@ -1180,7 +1187,7 @@ async def _still_unprotected(
     or key holds a high shape the sweep has not labelled yet. (None, []) when the
     judged row is no longer eligible, holds one or is now judged alone (it is stamped
     judged, with no model call); such a peer is dropped."""
-    fresh = await _head(org, str(row.namespace), str(row.memory_id))
+    fresh = await _head(org, str(row.namespace), str(row.memory_id), selected=row)
     if not _holds(fresh, str(row.namespace), str(row.content_sha256 or "")):
         return None, []
     if judged_alone(fresh):  # retyped as one since it was queued: never judged

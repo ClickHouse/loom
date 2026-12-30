@@ -119,6 +119,30 @@ async def test_a_keyed_id_read_checks_the_id_after_merging_the_exact_writer_key(
     assert "tombstoned_at IS NULL" in after
 
 
+@pytest.mark.parametrize("name", [NS, NS + "~derived"])
+async def test_a_postgres_keyed_reread_is_held_to_the_stored_name(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A write checks the target's permissions and rereads only the selected copy."""
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def labels(org: str, targets: list[str]) -> LabelScope:
+        assert (org, targets) == (ORG, [NS])
+        return LabelScope(targets=(NS,), shadows={NS + "~derived": (7,)})
+
+    async def fetch(sql: str, *args: Any) -> None:
+        calls.append((sql, args))
+
+    monkeypatch.setattr(label_scope, "scope", labels)
+    monkeypatch.setattr(pg, "fetchrow", fetch)
+    key = ("bot", "owner", "here", "runbook")
+    await pg_memory.head_by_id(MID, scope=WHOLE_NAMESPACE, org=ORG, namespace=name, at_key=key)
+    ((sql, args),) = calls
+    assert "label_set_id" in sql and "memory_id = $1" in sql
+    assert args[-5:] == (name, *key)
+    assert f"AND namespace = ${len(args) - 4} AND agent =" in sql
+
+
 async def test_a_bulk_key_read_fetches_its_located_versions_by_names_alone(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:

@@ -552,7 +552,14 @@ async def test_the_limit_counts_a_change_filed_a_moment_ago(
 
 
 @pytest.mark.parametrize(
-    "changed", [{"memory_key": "other"}, {"session_id": "other"}, {"user_id": "other"}, {}]
+    "changed",
+    [
+        {"namespace": "n~derived"},
+        {"memory_key": "other"},
+        {"session_id": "other"},
+        {"user_id": "other"},
+        {},
+    ],
 )
 async def test_a_request_by_key_never_targets_a_different_copy_of_the_id(
     monkeypatch: pytest.MonkeyPatch, changed: dict[str, str]
