@@ -1036,8 +1036,13 @@ def _scan_split(row: store.AssignedRow, states: dict[str, dict[str, Any]]) -> cl
 
 @pytest.mark.parametrize(
     "left",
-    [{"decision:a": "busy"}, {"decision:a": "edited"}, {}],
-    ids=["one a rerun may split", "one for a person", "none"],
+    [
+        {"decision:a": "busy"},
+        {"decision:a": decision_narrowing.UNRECORDED},
+        {"decision:a": "edited"},
+        {},
+    ],
+    ids=["one a rerun may split", "one waiting on a mirror row", "one for a person", "none"],
 )
 def test_the_copy_age_scan_runs_an_owed_split_until_it_leaves_no_decision(
     monkeypatch: pytest.MonkeyPatch, left: dict[str, str]
@@ -1046,18 +1051,22 @@ def test_the_copy_age_scan_runs_an_owed_split_until_it_leaves_no_decision(
     again by the scan, under its switch's change, or when the mark is cleared while a
     decision is left: one a rerun may split would stay readable to the whole namespace for
     good, and one left for a person would go uncounted from the next scan on, while it
-    stays readable all the same; or when the mark is kept once none is."""
+    stays readable all the same; or when the mark is kept once none is. Fails too when
+    a decision left waiting on a row of the mirror no record states, which waits at every
+    run while that record never lands, goes uncounted at any scan."""
     out = decision_narrowing.Narrowed(left=dict(left), unasked=2)
     row, states, runs = _owing(monkeypatch, MIRRORED_ACCESS, out)
     kept = sum(why == "edited" for why in left.values())
+    waiting = sum(why == decision_narrowing.UNRECORDED for why in left.values())
     found = _scan_split(row, states)
     assert runs == ["T"]
     assert (SPLIT_OWED in states[row.source_id]) is bool(left)
     assert states[row.source_id]["n"] == 1
     assert (found.narrowed_for_a_person, found.narrowed_unasked) == (kept, 2)
+    assert found.narrowed_unrecorded == waiting
     again = _scan_split(row, states)
     assert runs == ["T"] * (2 if left and not kept else 1)
-    assert again.narrowed_for_a_person == kept
+    assert (again.narrowed_for_a_person, again.narrowed_unrecorded) == (kept, waiting)
 
 
 def test_a_split_that_left_only_decisions_for_a_person_runs_again_only_past_its_wait(
@@ -1134,8 +1143,9 @@ def test_an_owed_split_of_a_source_read_by_the_whole_namespace_again_is_dropped(
     [
         ({"decision:a": "edited", "decision:b": "refused"}, True),
         ({"decision:a": "edited", "decision:b": "busy"}, False),
+        ({"decision:a": "edited", "decision:b": decision_narrowing.UNRECORDED}, False),
     ],
-    ids=["each for a person", "one a rerun may split"],
+    ids=["each for a person", "one a rerun may split", "one waiting on a mirror row"],
 )
 def test_a_narrowings_entry_holds_its_copies_only_for_a_decision_a_rerun_may_split(
     work: Any, monkeypatch: pytest.MonkeyPatch, left: dict[str, str], retired: bool
@@ -1162,8 +1172,15 @@ def test_a_narrowings_entry_holds_its_copies_only_for_a_decision_a_rerun_may_spl
     monkeypatch.setattr(cleanup.source_narrowing, "split_decisions", split)
     with cleanup.pass_context.ensure_pass(cleanup.WORKER) as ctx:
         _pass_in(ctx)
-    counted = {k: ctx.public_counts[k] for k in ("narrowed_for_a_person", "narrowed_unasked")}
-    assert counted == {"narrowed_for_a_person": 2 if retired else 1, "narrowed_unasked": 1}
+    counted = {
+        k: ctx.public_counts[k]
+        for k in ("narrowed_for_a_person", "narrowed_unasked", "narrowed_unrecorded")
+    }
+    assert counted == {
+        "narrowed_for_a_person": 2 if retired else 1,
+        "narrowed_unasked": 1,
+        "narrowed_unrecorded": sum(why == decision_narrowing.UNRECORDED for why in left.values()),
+    }
     if retired:
         assert work.pages == [["source-doc:a"]] and work.failures == []
     else:
@@ -1911,7 +1928,7 @@ def test_the_pass_reports_what_it_expired_and_why(
         _pass()
         line = (
             "knowledge_source_retire: expired_silent=2 expired_waiting=3 silent_over_day=2"
-            " narrowed_for_a_person=0 narrowed_unasked=0"
+            " narrowed_for_a_person=0 narrowed_unasked=0 narrowed_unrecorded=0"
         )
         assert reported() == [line]
         assert not any(name in line for name in (*cases, ops.HOME, ops.ORG))

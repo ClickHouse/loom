@@ -114,7 +114,7 @@ from server.knowledge.store import sources as store
 from server.knowledge.store.document_removals import WHERE_MAX
 from server.knowledge.store.sources import PAGE_START as _STAMP_START
 from server.llm import customer
-from server.memory.app.decision_narrowing import FINAL_REASONS, Narrowed
+from server.memory.app.decision_narrowing import FINAL_REASONS, UNRECORDED, Narrowed
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit, metrics
@@ -176,14 +176,18 @@ class Expired:
     # What the pass's runs of a narrowed source's split left (`decision_narrowing.Narrowed`),
     # or the last run's note says it left (`SPLIT_HELD`): decisions left for a person, which
     # stay readable to every reader of the collection, and other sources' documents left
-    # unasked to be mined again.
+    # unasked to be mined again; and the decisions the runs left waiting on a row of the
+    # mirror no record states (`decision_narrowing.UNRECORDED`), which a later run splits
+    # once that record lands, and which wait at every run while it never does.
     narrowed_for_a_person: int = 0
     narrowed_unasked: int = 0
+    narrowed_unrecorded: int = 0
 
     def add_split(self, out: Narrowed) -> None:
         """Count what one run of a narrowed source's split left."""
         self.narrowed_for_a_person += sum(why in FINAL_REASONS for why in out.left.values())
         self.narrowed_unasked += out.unasked
+        self.narrowed_unrecorded += sum(why == UNRECORDED for why in out.left.values())
 
 
 _Place = tuple[str, str, str]
@@ -252,6 +256,7 @@ async def run_once() -> None:
             "silent_over_day": found.silent_over_day,
             "narrowed_for_a_person": found.narrowed_for_a_person,
             "narrowed_unasked": found.narrowed_unasked,
+            "narrowed_unrecorded": found.narrowed_unrecorded,
         }
         pass_context.public_counts(**counts)
         metrics.record_access_stale_sources(found.stale_lists)

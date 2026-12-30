@@ -28233,16 +28233,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       per-item key, and N's is `K~<16hex>`. A widened decision narrowed back to its own
       list origin derives its own key, which the collection holds, so N copies a part of
       it at that key with a `~s` suffix and moves it whole under its own key. Whatever the
-      gate, N goes on from a copy begun at either form, only from one that holds records,
+      gate, N goes on from a copy begun at either form, judged by the records there alone,
       never from a decision the mirror mined there from the item's copy, which names a
       document of the mirror by its edge or its row's citation
-      (`decision_narrowing._mined`; N-1 judges by texts and times alone). At the key it
-      copies a part to, N answers `busy` while the key serves a row and holds no record, a
-      mining's or a copy's whose record has not landed, until the record lands; N-1 takes
-      such a row for its own first copy cut off before its record, writes the part's
-      versions over it and copies the decision's review records onto its id, so while an
+      (`decision_narrowing._mined`; N-1 judges by texts and times alone). At either form
+      N writes nothing while the key serves a row whose text no record there states, a
+      mining's or a copy's whose record has not landed, and leaves the decision
+      `unrecorded` (counted as `narrowed_unrecorded` in the retirement worker's status
+      row, which N-1 neither writes nor reads), but for such a row that names a document of
+      the mirror at the part's key, beside which N copies the part at once; nor does N
+      move a decision whole beside such a row at its keeping part's key. N-1 takes a row
+      with no record for its own first copy cut off before its record, and a row one
+      version past the key's records for its copy cut off after them: it writes the part's
+      versions over it and copies the decision's review records onto its id. So while an
       N-1 process narrows, a mined decision whose record has not landed may still take a
-      part's copy and its review records. Whatever the gate, N goes on from a move where
+      part's copy and its review records, and a copy whose record send is pending may be
+      copied twice. Whatever the gate, N goes on from a move where
       it began while no other decision holds that key, by its rows or its live or kept
       edges: at the decision's own key, beside the part's key, or under it
       (`decision_narrowing._keeper_key`). A move at a key another decision took since goes

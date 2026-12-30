@@ -2642,11 +2642,13 @@ both call. Each count is what one pass saw: one page of the scan, 1,000 sources 
 seconds, so on a deployment with more assigned sources than a page a single pass is not
 a total.
 
-The other two count what the pass's runs of a narrowed source's split left, or what the
+The other three count what the pass's runs of a narrowed source's split left, or what the
 note of a run that left only decisions held for a person says it left
 ([narrowing a source](decision-lineage.md#narrowing-a-source)): `narrowed_for_a_person`,
-kept decisions left for a person, which stay readable to the whole collection, and
-`narrowed_unasked`, other sources' documents left unasked to be mined again.
+kept decisions left for a person, which stay readable to the whole collection;
+`narrowed_unasked`, other sources' documents left unasked to be mined again; and
+`narrowed_unrecorded`, kept decisions left waiting on a row of the mirror no record
+states, which also stay readable to the whole collection until a run splits them.
 
 The worker's pass is private, so its `loom.worker_status` row holds a code and no
 duration, outcome or error text. The counts are the exception: the pass declares
