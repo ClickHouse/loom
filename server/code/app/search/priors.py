@@ -21,7 +21,11 @@ from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.idents import embedded_idents
 from server.code.domain.index.package_entries import is_ci_or_docs_path
-from server.code.domain.index.test_conventions import TS_TEST_VARIANT, in_type_test_dir
+from server.code.domain.index.test_conventions import (
+    TS_TEST_VARIANT,
+    in_type_test_dir,
+    is_test_unit_path,
+)
 from server.code.domain.search_scope import glob_to_re2, split_globs
 from server.code.domain.units import CodeUnit
 from server.code.store.index import is_generated_path
@@ -87,19 +91,32 @@ def _dir_match(path: str, recent_dirs: list[str]) -> bool:
 # drop.
 _NOISE_DIR_RE = re.compile(r"(?:^|/)(?:tests?|examples?|fuzzers|benchmarks)(?:/|$)")
 _NOISE_FILE_RE = re.compile(r"(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:h|hpp|cpp|cc|cxx)$")
+_PROSE_NOISE_DIR_RE = re.compile(r"(?:^|/)(?:bench|__tests__|__mocks__)(?:/|$)")
+# Test runners can use any source extension. Also protect mirrored test modules.
+_TEST_SUPPORT = re.compile(
+    r"(?:^|/)(?:e2e|cypress|__tests__|(?:[^/]+[_-])?(?:tests?|specs?))(?:/|\.[^/]+$)", re.I
+)
 _PROSE_NOISE_RE = re.compile(
-    r"(?:^|/)(?:bench|__tests__|__mocks__)(?:/|$)"
-    r"|(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:py|go|rs|ts|js)$"
+    r"(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:py|go|rs|ts|js)$"
     r"|\.(?:test|spec|servertest|clienttest|stories|bench)\.(?:ts|tsx|js|jsx|mjs|cjs)$"
 )
 
 
-def _noise_path(path: str, *, prose: bool = False) -> bool:
+def _noise_path(path: str, *, prose: bool = False, preview_match: bool = False) -> bool:
     """Tests and benchmarks alongside the implementation lose rank on prose searches."""
     if _NOISE_DIR_RE.search(path) or _NOISE_FILE_RE.search(path):
         return True
-    return prose and bool(
-        _PROSE_NOISE_RE.search(path) or TS_TEST_VARIANT.search(path) or in_type_test_dir(path)
+    if not prose:
+        return False
+    if _PROSE_NOISE_DIR_RE.search(path) or in_type_test_dir(path):
+        return True
+    if not (_PROSE_NOISE_RE.search(path) or TS_TEST_VARIANT.search(path)):
+        return False
+    # A test beside the source can identify the implementation even when its name differs.
+    return not (
+        preview_match
+        and is_test_unit_path(path)
+        and not _TEST_SUPPORT.search(path, 0, path.rfind("/") + 1)
     )
 
 
@@ -380,6 +397,7 @@ def _apply_fusion_signals(
     prose_penalty: float = 1.0,
     generated_penalty: float = 1.0,
     prose: bool = True,
+    file_preview: bool = False,
     entry_paths: frozenset[str] = frozenset(),
 ) -> list[CodeUnit]:
     """Path-noise penalty, stem affinity, embedded-identifier boost, file coherence —
@@ -399,16 +417,23 @@ def _apply_fusion_signals(
     embedded = embedded_idents(query)
     implementation = prose and asks_for_implementation(query, intent)
     orient = implementation and _project_question(query)
+    # A preview chooses files before declarations. A common word matching one
+    # symbol can otherwise displace a better match for the whole question.
+    compare_files = file_preview and implementation and not orient
+    symbol_keywords = frozenset() if compare_files else keywords
+    # Coherence adds up evidence by file. Apply the same path penalty to all
+    # its matches once both legs agree on at least one unit in the file.
+    supported = {u.path for u in ranked if u.via == "both"} if compare_files else set()
     max_fan_in = max((u.fan_in for u in ranked), default=0) if prior_cap > 0 else 0
     path_parts: dict[str, frozenset[str]] = {}
     scored: list[tuple[CodeUnit, float]] = []
     for u in ranked:
         s = u.score
-        noisy = _noise_path(u.path, prose=implementation)
+        noisy = _noise_path(u.path, prose=implementation, preview_match=u.path in supported)
         if not test_intent and noisy and not (prose and intent & _BENCH_INTENT):
             s *= _ORIENT_AUX if orient else _NOISE_PENALTY
         if implementation and not noisy:
-            s *= _implementation_factor(u, keywords, entry_paths, orient=orient)
+            s *= _implementation_factor(u, symbol_keywords, entry_paths, orient=orient)
         if catalogue_penalty != 1.0 and _CATALOGUE_FILE_RE.search(u.path):
             s *= catalogue_penalty
         if prose_penalty != 1.0 and is_prose_path(u.path):

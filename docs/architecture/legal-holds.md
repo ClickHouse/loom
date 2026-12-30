@@ -80,8 +80,12 @@ A write that would drop a held document's `source:<name>` tag (`knowledge.add`,
 `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`,
 and a `knowledge.move` whose copy replaces a deleted document at its destination) is
 refused like a delete, since the hold would stop covering it. Each checks before it
-claims the source and again under the claim. An ingest job whose publish would drop the
-tag fails with `error_code` `legal_hold`, worded for any reader of the job's status.
+claims the source and again under the claim. A `knowledge.upsert` or `knowledge.bulk_add`
+entry over a document its caller isn't served checks it against the namespace's holds as
+read before the claim and as read again under it, whatever the address holds
+([one current version per key](labels.md#one-current-version-per-key)). An ingest job
+whose publish would drop the tag fails with `error_code` `legal_hold`, worded for any
+reader of the job's status.
 
 ### In the namespace's mirror
 
@@ -194,7 +198,13 @@ that reports revoked access is recorded while the holds are unread: the copies i
 gone are retired with the source's other copies, a retirement that keeps every copy the
 holds might cover. The funnel refuses the tombstone with the same 503; the internal
 callers keep the document. A namespace with more than 200 active holds, which the server
-never writes, also reads as unreadable.
+never writes, also reads as unreadable. A `knowledge.upsert` over the wire, and each
+`knowledge.bulk_add` entry written alone, reads the target's holds before its claim and
+under it whatever its address holds, so that a hold on a document its caller isn't
+served is decided after the statements of a write at an empty address
+([one current version per key](labels.md#one-current-version-per-key)): while the holds
+can't be read, more than 200 of them included, every such write answers 503 and stores
+nothing.
 
 ## What a hold defers
 
@@ -1150,11 +1160,14 @@ source keys under it: what the hold alone kept is erased and unreadable, and the
 pass removes its rows and `held_keys` rows. It then runs the user step on each document
 whose `hold_waits` rows no active hold names any more, and writes the rows' done versions,
 `content_hold_release_page` waiting rows of a namespace a read until they or the pass's time
-run out. A hold whose release fails waits for a later pass, and a shard that cannot be read,
-or a namespace whose holds cannot be read or whose step fails, waits for a later pass, while
-the others run. Each of these is noted on the pass as a failure, except holds that cannot be
-read. A namespace being moved, restored or dropped leaves its holds for a later pass, and a
-pass cut short runs again to the same end. The
+run out. A pass walks the shards, a shard's namespaces and, in a namespace with more than a
+page of them, the waiting rows from one picked at random and wrapping round once, so the
+rows a hold still names, which every pass reads again, do not keep the walk from the rows
+after them. A hold whose release fails waits for a later pass, and a shard that cannot be
+read, or a namespace whose holds cannot be read or whose step fails, waits for a later pass,
+while the others run. Each of these is noted on the pass as a failure, except holds that
+cannot be read. A namespace being moved, restored or dropped leaves its holds for a later
+pass, and a pass cut short runs again to the same end. The
 [compaction pass](content-shards.md#the-compaction-pass) deletes a wait's rows, the user's
 id with them, 90 days after its done row. A done row goes to the shard alone: a restore that
 loses it leaves the wait to a later pass, whose user step finds nothing left to end.

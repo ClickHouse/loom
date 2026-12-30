@@ -1,5 +1,5 @@
-// The Review queue's Entity suggestions tab: each pair's ends and evidence, the dry run a
-// decision opens with and its commit, the kept end of two records, a refusal in words and the
+// The Review queue's Entity suggestions tab: each pair's ends and evidence, an example or a
+// preview whose read ran out of time, the dry run a decision opens with and its commit, the kept end of two records, a refusal in words and the
 // list read again when it says the list is stale, a revoke of a decided pair by the decision
 // that holds it or, when none does, by its two addresses, the states and kinds, a Load more
 // the filters outran, and the role.
@@ -23,6 +23,7 @@ import { axeViolations } from "../../test/axe";
 import {
   DECISION_GONE,
   EMPTY,
+  EXAMPLE_UNREAD,
   EntitySuggestionsPanel,
   INTRO,
   KEEP_LABEL,
@@ -31,6 +32,7 @@ import {
   NO_KINDS,
   NOT_IN_FORCE,
   PAIR_CHANGED,
+  PREVIEW_UNREAD,
   UNKNOWN,
 } from "./EntitySuggestionsTab";
 
@@ -162,6 +164,27 @@ describe("EntitySuggestionsPanel", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("says a name-only end's example was not read on a page whose example read ran out of time", async () => {
+    seed("admin");
+    const bare = (right: string, text: string) => pair({ right, right_view: { end: "mention", text } });
+    vi.mocked(listEntitySuggestions).mockImplementation(async (_scope, input) =>
+      input.cursor
+        ? answer([bare("entity:service/pb", "pb")])
+        : answer([pair(), bare("entity:service/pa", "pa")], {
+            next_cursor: "c1",
+            degraded: ["identity: mention_examples_unread"],
+          }),
+    );
+    render(<EntitySuggestionsPanel />);
+    expect(await screen.findByText(`"pa" (name only), ${EXAMPLE_UNREAD}`)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "kb://docs/a.md" })).toBeTruthy();
+    // A later page that read its examples whole says no example of its own end; the end of
+    // the page before still says its example was not read.
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText(`"pb" (name only), ${NO_EXAMPLE}`)).toBeTruthy();
+    expect(screen.getByText(`"pa" (name only), ${EXAMPLE_UNREAD}`)).toBeTruthy();
+  });
+
   it("lists one entity kind when one is picked", async () => {
     seed("admin");
     vi.mocked(listEntitySuggestions).mockResolvedValue(answer([pair()]));
@@ -217,6 +240,28 @@ describe("EntitySuggestionsPanel", () => {
     });
     await waitFor(() => expect(useStore.getState().reviewDecisions).toBe(1));
     await waitFor(() => expect(vi.mocked(listEntitySuggestions)).toHaveBeenCalledTimes(2));
+  });
+
+  it("says the mentions a decision changes could not be read in time, and still commits it", async () => {
+    seed("admin");
+    vi.mocked(listEntitySuggestions).mockResolvedValue(answer([pair()]));
+    const unread: DecideAnswer = {
+      ...preview,
+      re_resolved: null,
+      re_resolved_total: null,
+      degraded: ["identity: mention_preview_unread"],
+    };
+    vi.mocked(entityDecide)
+      .mockResolvedValueOnce(unread)
+      .mockResolvedValueOnce({ ...unread, dry_run: false, applied: true });
+    render(<EntitySuggestionsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: `Same entity 1: ${BILLING} and ${PAY}` }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(PREVIEW_UNREAD)).toBeTruthy();
+    expect(within(dialog).queryByText(/mentions? you can read/)).toBeNull();
+    await userEvent.type(within(dialog).getByLabelText("Reason"), "one service");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(vi.mocked(entityDecide)).toHaveBeenCalledTimes(2));
   });
 
   it("says which decision blocks a pair", async () => {

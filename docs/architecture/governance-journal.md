@@ -26,7 +26,8 @@ A removal runs inside `governance_journal.removal(path, ...)`:
    fails the versions before it are gone. A `memory.delete` answers as for a missing key
    instead when it finds only versions its caller is not served, so the error does not
    say such a version exists, and answers a plain `BACKEND_UNAVAILABLE` when its served
-   version went before the record of another version it is served failed
+   version went before the record of another version it is served failed, or before
+   that version's tombstone was refused
    ([labels](labels.md#one-current-version-per-key)).
 2. Its ClickHouse writes then run inside `ch.quorum_writes()` ([quorum
    writes](#quorum-writes)).

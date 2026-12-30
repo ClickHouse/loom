@@ -433,10 +433,10 @@ async def revision_rows(
     in_scope = scope_and(scope, params)
     return await ch.query_all(
         f"""
-        SELECT toString(memory_id) AS mid, memory_key, value,
+        SELECT toString(memory_id) AS mid, memory_key, value, source_class,
                pinned, created_at, status, requires_review, conflict_with
         FROM (
-            SELECT memory_id, memory_key, value, pinned, created_at, status,
+            SELECT memory_id, memory_key, value, source_class, pinned, created_at, status,
                    requires_review, conflict_with
             FROM loom.memory FINAL
             WHERE org = {{org:String}}

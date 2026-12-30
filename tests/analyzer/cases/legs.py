@@ -394,6 +394,8 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         since=_AS_OF if c["accessible"] else None,
         rule=_PACK_RULE if c["accessible"] else None,
         probation=c["triples"],  # as memory.ask's searches read it
+        session_id=None,
+        session_ids=[],
     )
 
 
@@ -421,6 +423,8 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_vec=VEC,
         embedding_model=MODEL,
         run_id="run-1" if c["user_id"] else None,
+        session_id=None,
+        session_ids=[],
     )
     await fetch_entity_summaries(
         ch,
@@ -854,6 +858,11 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     user = "alice" if c["user_id"] else None
     vec = VEC if c["vector"] else None
+    # The session and the session set a read is bounded to, as memory.ask hands them on.
+    bound: dict[str, Any] = {
+        "session_id": "s1" if c["session"] else None,
+        "session_ids": ["s1", "s2"] if c["session"] else [],
+    }
     await M.find_by_content_terms(
         org=ORG,
         namespace=NS,
@@ -863,6 +872,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id=user,
         cues=["friday"] if c["vector"] else None,
         ch=ch,
+        **bound,
     )
     await M.find_by_identifier(
         org=ORG,
@@ -875,9 +885,17 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         case_insensitive=c["vector"],
         order="cosine" if c["vector"] else "recent",
         ch=ch,
+        **bound,
     )
     await M.find_by_key_facet(
-        org=ORG, namespace=NS, facets=["deploy"], scope=c["scope"], agent=AGENT, user_id=user, ch=ch
+        org=ORG,
+        namespace=NS,
+        facets=["deploy"],
+        scope=c["scope"],
+        agent=AGENT,
+        user_id=user,
+        ch=ch,
+        **bound,
     )
     await M.find_by_key_prefix(
         org=ORG,
@@ -887,6 +905,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         agent=AGENT,
         user_id=user,
         ch=ch,
+        **bound,
     )
     await M.find_chunks_by_identifier(
         org=ORG,
@@ -899,6 +918,7 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         markers=["fixed"] if c["vector"] else None,
         order="cosine" if c["vector"] else "recent",
         ch=ch,
+        **bound,
     )
     await M.find_chunks_by_session_date(
         org=ORG,
@@ -909,14 +929,17 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         scope=c["scope"],
         agent=AGENT,
         ch=ch,
+        **bound,
     )
     # The keyed read of the chunks' parent classes that memory.ask and memory.get run after
-    # their chunk reads, and under memory.ask's hold the read of the turns a chunk whose
-    # row stores no class copies, under the agent and user of that row.
+    # their chunk reads, inside the bounds the chunks were read under, and under
+    # memory.ask's hold the read of the turns a chunk whose row stores no class copies,
+    # under the agent and user of that row.
     chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1", "agent": AGENT, "user_id": "-"}
-    await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
+    reach: dict[str, Any] = {"scope": c["scope"], "agent": AGENT, "user_id": user, **bound}
+    await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **reach)
     with probation.holding_out(True):
-        await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
+        await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch, **reach)
     await M.find_history_target(ORG, "00000000-0000-0000-0000-000000000001", 7, ch=ch)
     # A namespace restore's match of its payload rows to stored versions, and the count a
     # snapshot gives of the kept rows it leaves out.
@@ -1399,6 +1422,8 @@ async def _literal_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
         limit=5,
         held_out=c["held"],
         reach=reach,
+        session_id="s1" if asked else None,
+        session_ids=["s1", "s2"] if asked else [],
         user_id="u1" if asked else None,
         ch=ch,
     )
@@ -1436,6 +1461,8 @@ async def _waiting_batches(ch: RecordingCH, c: dict[str, Any]) -> None:
         scope=own if narrowed else WHOLE_NAMESPACE,
         reach=reach,
         held_out=c["held"],
+        session_id="s1" if narrowed else None,
+        session_ids=["s1", "s2"] if narrowed else [],
         agent="a" if narrowed else None,
         user_id="u1" if narrowed else None,
         limit=5,
@@ -2028,7 +2055,12 @@ def cases() -> list[Case]:
             "memory_repo.finders",
             MR,
             _memory_finders,
-            {"scope": ("private", "shared"), "user_id": (False, True), "vector": (False, True)},
+            {
+                "scope": ("private", "shared"),
+                "user_id": (False, True),
+                "vector": (False, True),
+                "session": (False, True),
+            },
         ),
         Case("memory_repo.webhooks", MR, _memory_webhooks, {}),
         Case("memory_repo.workers", MR, _memory_workers, {"filters": (False, True)}),

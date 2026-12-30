@@ -1319,7 +1319,9 @@ export interface MemoryById
   content_sha256?: string;
   memory_id: string;
   memory_type?: string | null;
+  version_text?: string | null;
   review_text?: { outcome: string; reasoning: string; alternatives: string[] };
+  review_record_version?: string;
   namespace: string;
   /** The identity that holds the row under its key; a read by key names all three. */
   agent?: string;

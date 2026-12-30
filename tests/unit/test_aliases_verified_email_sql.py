@@ -16,7 +16,7 @@ import pytest
 from server.auth import aliases, sso_links
 from server.core import grant_cache
 from server.identity.store import grants
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, RecordedCH, ddl
 
 pytestmark = [
     pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed"),
@@ -547,6 +547,32 @@ async def test_the_handles_of_a_name_come_in_order_to_one_past_their_bound(
     assert await aliases.account_handles(ORG, "lee") == (["LEE", "Lee", "lee"], False)
     monkeypatch.setattr(aliases, "WHOLE_TIE_ROWS", 2)
     assert await aliases.account_handles(ORG, "LEE") == (["LEE", "Lee"], True)
+
+
+@pytest.mark.asyncio
+async def test_the_statement_lowers_a_capital_that_the_fold_in_python_may_keep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the statement of `aliases.account_handles` does not answer, for the name
+    U+019B `ee`, the stored handle U+A7DC `ee` after the name itself: `lowerUTF8` lowers
+    U+A7DC to U+019B, and `str.lower` of Python 3.12 keeps it. That row took a place of
+    the statement's bound, so the answer says the directory holds more beside the handle
+    the fold in Python keeps; a Python that lowers the code point cuts the handle as the
+    last in order, and answers the same."""
+    name, capital = "\u019bee", "\ua7dcee"
+    client = RecordedCH(
+        *SETUP,
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email,"
+        " password_hash, active, created_at, updated_at) VALUES"
+        f" ('{ORG}', 'wide-1', '{name}', '', 'argon2-hash', 1, now(), now()),"
+        f" ('{ORG}', 'wide-2', '{capital}', '', 'argon2-hash', 1, now(), now())",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    monkeypatch.setattr(aliases, "WHOLE_TIE_ROWS", 1)
+    assert await aliases.account_handles(ORG, name) == ([name], True)
+    ((_, params, rows),) = client.answers
+    assert params == {"org": ORG, "low": name}
+    assert rows == [{"owner_email": name}, {"owner_email": capital}]
 
 
 @pytest.mark.asyncio

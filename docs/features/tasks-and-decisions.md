@@ -1077,7 +1077,9 @@ versions that hold its text, each named as its row below is (**Current**, or whe
 the memory versions. A history page that names no decision version (from a server a release behind, or cut to its
 budget) shows the memory versions alone. A [repository's trunk](./dashboard.md#a-repositorys-trunk) offers none of these
 in its drawer.
-From the command line:
+At the command line, save the decision first and choose one of the actions below.
+These examples are alternatives. A confirmation also advances the version.
+Read the decision again and save a fresh file before another review.
 
 ```bash
 loom review show <memory_id> --namespace eng --save d.json
@@ -1090,8 +1092,15 @@ loom review decline <memory_id> --namespace eng --revision <proposed_revision_id
 loom review withdraw <memory_id> --namespace eng --apply
 ```
 
-A correction or an accept of the text changes the decision's hash, so the reject after it names the `content_sha256`
-the review printed; `--from d.json` still holds the hash of the text before it.
+Use `--save` and `--from` together. The file holds the decision ID, namespace and text hash.
+It also holds the versions of the memory row and assignment record when the server returns them.
+Pass the saved namespace to `--namespace` when you review the decision. For scripts, `--json --save d.json`
+prints the full response as JSON and saves just the review fields in `d.json`. Check the exit code before using the file.
+
+A review with both versions catches another person's edit to the owner or due date, even when the
+statement reads the same. The editor and the interactive command send both versions too.
+An older file checks only the fields it contains.
+If Loom reports a change, read the decision again and check the new details. `--sha256` alone checks only the text.
 
 The [op's page](./memory/history-and-provenance.md#reviewing-a-decision-decisionreview) has the rules and every
 surface.

@@ -42,6 +42,8 @@ from server.cli.instance_bundle import (
     SECTIONS,
     Bundle,
     BundleError,
+    DestinationErasure,
+    ImportBusy,
     TransferRefused,
     carries_activity,
     carries_history,
@@ -71,6 +73,7 @@ from server.cli.instance_plan import (
 from server.core import (
     absorbs_here,
     governance_journal,
+    leases,
     pg,
     pg_grants,
     pg_namespace_types,
@@ -2624,18 +2627,24 @@ def check_source_version(source: Mapping[str, Any]) -> None:
         raise TransferRefused(why)
 
 
+def receiving_orgs(p: Plan) -> list[str]:
+    return sorted({d.target_org for d in p.namespaces if d.action != "skip"})
+
+
 async def _destination_erasures(ch: Any, p: Plan) -> set[tuple[str, str]]:
     if pg.enabled():
         return set()
-    orgs = sorted({d.target_org for d in p.namespaces if d.action != "skip"})
+    orgs = receiving_orgs(p)
     return await target_erasures(ch, orgs) if orgs else set()
 
 
-async def _check_erasures(ch: Any, p: Plan) -> None:
+async def _check_erasures(ch: Any, p: Plan, *, written: bool = False) -> None:
     if await _destination_erasures(ch, p) - p.erasures:
+        # An older worker can complete a request without waiting for our lease.
+        check = "Check any rows already written and review" if written else "Review"
         raise TransferRefused(
             "an erasure was requested on the destination since the import was planned. "
-            "Check any rows already written and review the bundle before planning again"
+            f"{check} the bundle before planning again"
         )
 
 
@@ -2682,11 +2691,25 @@ async def apply(
     the store, as the CLI on chDB is, so no server runs the reconcile pass
     (`_await_clauses`). Its governance rows and deleted versions land unjournalled: they
     are another instance's rows, and the receipt is their record."""
-    with (
-        governance_journal.ungoverned("an instance import"),
-        governance_journal.not_journalled("instance.import"),
-    ):
-        return await _apply(ch, bundle, p, targets, owns_store=owns_store)
+    from server.erasure.app import import_guard
+
+    try:
+        async with import_guard.writing(ch, receiving_orgs(p)):
+            with (
+                governance_journal.ungoverned("an instance import"),
+                governance_journal.not_journalled("instance.import"),
+            ):
+                try:
+                    return await _apply(ch, bundle, p, targets, owns_store=owns_store)
+                except DestinationErasure as e:
+                    # This check runs between completed stages. Release the lease now
+                    # so the waiting erasure can count the rows those stages wrote.
+                    stopped = e
+    except import_guard.ImportBusy as e:
+        raise ImportBusy("another import holds a destination org. Retry after it ends") from e
+    except leases.LeaseLost as e:
+        raise TransferRefused("the import lost its lease. Review a fresh plan to resume") from e
+    raise stopped
 
 
 async def _apply(
@@ -2728,8 +2751,7 @@ async def _apply(
     await _await_clauses(
         run, landed, owns_store=owns_store, activity=carries_activity(bundle.manifest)
     )
-    # Installing retention clauses can take long enough for a new erasure to finish.
-    await _check_erasures(ch, p)
+    await _check_erasures(ch, p, written=True)
     await _load_labels(run, bump=True)
     await _memories(run)
     await _merged_history(run)
@@ -2739,7 +2761,7 @@ async def _apply(
 
         await instance_activity.transfer(run, dry=False)
     await _deletion_refusals(run)
-    await _check_erasures(ch, p)
+    await _check_erasures(ch, p, written=True)
     for d in todo:  # a row-only landing stays unfinished: a later bundle brings its content
         if (d.source_org, d.source) in content and (d.source_org, d.source) not in p.deferred:
             await run.audit(DONE, d.target_org, d.target, run.key(d.source_org, d.source))

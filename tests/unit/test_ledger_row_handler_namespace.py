@@ -1362,7 +1362,10 @@ def test_an_apply_everywhere_by_key_is_filed_in_the_namespace_it_names_with_its_
         return ["n"]
 
     async def _live(inp: Any, _ch: Any) -> list[dict[str, Any]]:
-        return [{"memory_id": memory_id} for memory_id in live.get(inp.memory_key, [])]
+        return [
+            _held_row(memory_id=memory_id, agent="a" if memory_id == _MID else "b").model_dump()
+            for memory_id in live.get(inp.memory_key, [])
+        ]
 
     async def _head(_memory_id: str, **_: Any) -> MemoryRow | None:
         return heads.pop(0) if heads else None
@@ -1445,6 +1448,8 @@ def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_not
             session_id=head.session_id,
             record_json=json.dumps({"outcome": "as recorded"}),
             created_at=head.created_at,
+            record_id="rec-1",
+            version=10,
         )
 
     async def _unwritten(*_a: Any, **_k: Any) -> bool:
@@ -1467,8 +1472,11 @@ def test_a_review_whose_decision_is_gone_after_its_write_leaves_no_namespace_not
                 if_match_sha256=sha,
                 fields={"outcome": "as corrected"},
             )
+            active = SimpleNamespace(
+                record_id="rec-1", version=10, record={"outcome": "as recorded"}
+            )
             written = decision_review._correct(
-                review, head, [], "human:reviewer", sha, False, mark=""
+                review, head, [], "human:reviewer", sha, False, active=active, mark=""
             )
         else:
             mark = SimpleNamespace(review_id="r1")

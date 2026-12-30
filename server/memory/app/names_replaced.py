@@ -366,7 +366,7 @@ async def _judge(org: str, namespace: str, rows: Sequence[ReplacedRow]) -> dict[
     read = await upstream.read_keys(org, namespace, keys, scope=WHOLE_NAMESPACE)
     lagging = upstream.lagging_ids(read.versions, read.heads)
     # On the clock of `still_changed`: a redaction replaces no text.
-    at_key = {key: upstream.key_rows(read, key, redactions=False) for key in keys}
+    at_key = {key: upstream.key_rows(read, key, now=now, redactions=False) for key in keys}
     histories = {
         (row.key, row.memory_id): states
         for row in rows

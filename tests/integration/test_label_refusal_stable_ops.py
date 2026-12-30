@@ -151,6 +151,30 @@ async def test_a_set_after_a_read_is_stored_labelled_from_it(
     assert await _namespaces(w, "read-first") == [SHADOW]
 
 
+async def test_a_proposal_after_a_restricted_read_stays_out_of_the_queue(
+    world: World,  # noqa: F811
+) -> None:
+    """The bot read a source that only some readers of the target may open."""
+    w = world
+    await run_reads.begin(w.org, "source-read", X)
+    await _read(w.org, "run:source-read", X, R1)
+    for dry_run in (True, False):
+        response = await w.op(
+            w.x,
+            "memory.set",
+            _set("restricted", proposed=True, dry_run=dry_run),
+            **{"X-Loom-Run-Id": "source-read"},
+        )
+        assert response.status_code == 403, response.text[:400]
+        detail = response.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("AUTH_INSUFFICIENT", "review_required")
+        message = detail["message"]
+        assert "reviewers" in message and "source references" in message
+        assert "Keep the draft private" in message
+        assert R1 not in message and "without proposed" not in message
+        assert await _namespaces(w, "restricted") == []
+
+
 async def test_a_personal_agents_undeclared_set_follows_the_person_rules(
     world: World,  # noqa: F811
 ) -> None:

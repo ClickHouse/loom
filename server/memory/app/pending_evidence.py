@@ -37,6 +37,7 @@ from server.knowledge.domain.session_reach import Reach, reach_sql
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.domain.probation import HELD_TURN_CLASS
 from server.memory.domain.provenance import fenced_class
+from server.memory.domain.search_sql import user_session_bounds
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
@@ -162,6 +163,8 @@ async def pending_batches(
     scope: ReadFilters,
     reach: Reach,
     held_out: bool,
+    session_id: str | None,
+    session_ids: list[str],
     agent: str | None = None,
     user_id: str | None = None,
     limit: int = 20,
@@ -177,13 +180,24 @@ async def pending_batches(
     a batch whose request declared `external` is none of them
     (`probation.HELD_TURN_CLASS`): it is left out before the read is cut to `limit`, which
     counts kept batches only. Under the Postgres authority they are the identity's open
-    extraction jobs."""
+    extraction jobs. `session_id` and `session_ids` keep the batches to the session and
+    the set of sessions the ask is bounded to (None / empty = every session); both are
+    required, so no caller reads every session's batches by leaving them out."""
     from server.core.ch import get_client
     from server.memory.app.extraction_queue import ENQUEUED_BY_KEY, SESSION_OWNER_KEY, WAITING
 
     if pg.enabled():
         return await _pending_jobs(
-            org, namespace, agent, user_id, scope, reach, held_out, max(1, int(limit))
+            org,
+            namespace,
+            agent,
+            user_id,
+            session_id,
+            session_ids,
+            scope,
+            reach,
+            held_out,
+            max(1, int(limit)),
         )
     ch = ch or get_client()
     asked = ""
@@ -199,6 +213,8 @@ async def pending_batches(
     if user_id and user_id != "-":
         asked += " AND user_id = {uid:String}"
         params["uid"] = user_id
+    bounds = user_session_bounds(None, session_id, session_ids, params, alias="")
+    asked += "".join(f" AND {bound}" for bound in bounds)
     asked += scope_and(scope, params)
     # The select names the enqueue time's text `enqueued_at`, so the retention floor
     # compares the column by its table's name.
@@ -230,6 +246,8 @@ async def _pending_jobs(
     namespace: str,
     agent: str | None,
     user_id: str | None,
+    session_id: str | None,
+    session_ids: list[str],
     scope: ReadFilters,
     reach: Reach,
     held_out: bool,
@@ -245,6 +263,8 @@ async def _pending_jobs(
         namespace,
         agent=named_agent(agent),
         user_id=named_user(user_id),
+        session_id=session_id,
+        session_ids=session_ids,
         scope=scope,
         reach=reach,
         held_out=held_out,
@@ -268,6 +288,8 @@ async def pending_evidence_for(
     namespace: str,
     agent: str | None,
     user_id: str | None,
+    session_id: str | None,
+    session_ids: list[str],
     held_out: bool,
     max_turns: int = 5,
     max_batches: int = 20,
@@ -275,8 +297,8 @@ async def pending_evidence_for(
 ) -> list[Any]:
     """Hits for the pending turns that speak to the question and that the caller may
     read (`pending_batches`); [] when nothing is pending, nothing matches, or a read
-    fails, the caller's session reach among them. `held_out` as `pending_batches`
-    reads it."""
+    fails, the caller's session reach among them. `session_id`, `session_ids` and
+    `held_out` as `pending_batches` reads them."""
     try:
         batches = await pending_batches(
             org=org,
@@ -284,6 +306,8 @@ async def pending_evidence_for(
             scope=request_scope(),
             reach=await session_reach(org, [namespace]),
             held_out=held_out,
+            session_id=session_id,
+            session_ids=session_ids,
             agent=agent,
             user_id=user_id,
             limit=max_batches,

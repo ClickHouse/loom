@@ -79,7 +79,13 @@ async def _aggregate(ch: Any, ns: str) -> dict[str, Any] | None:
     from server.memory.app.retrieval import fetch_derived_aggregate
 
     return await fetch_derived_aggregate(
-        ch, org=ORG, namespace=ns, subject="user", predicate="spent"
+        ch,
+        org=ORG,
+        namespace=ns,
+        subject="user",
+        predicate="spent",
+        session_id=None,
+        session_ids=[],
     )
 
 
@@ -175,7 +181,13 @@ async def test_a_failed_liveness_read_returns_no_aggregate(ch: Any, ns: str) -> 
     from server.memory.app.retrieval import fetch_derived_aggregate
 
     out = await fetch_derived_aggregate(
-        failing, org=ORG, namespace=ns, subject="user", predicate="spent"
+        failing,
+        org=ORG,
+        namespace=ns,
+        subject="user",
+        predicate="spent",
+        session_id=None,
+        session_ids=[],
     )
     assert out is None
     assert failing.statements, "the aggregate issued no statement"
@@ -261,7 +273,13 @@ async def test_the_liveness_read_is_bounded_by_the_matched_keys(ch: Any) -> None
     set_query_tag(tag)
     try:
         out = await fetch_derived_aggregate(
-            ch, org=org, namespace=ns, subject="user", predicate="spent"
+            ch,
+            org=org,
+            namespace=ns,
+            subject="user",
+            predicate="spent",
+            session_id=None,
+            session_ids=[],
         )
     finally:
         set_query_tag("")
