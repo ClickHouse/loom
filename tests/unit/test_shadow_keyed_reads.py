@@ -19,7 +19,7 @@ hidden document's edges, record, warnings or section headings show under a reada
 document of the other name at the same address, or an address live under both names counts
 twice (`document_links.gone_sources`, `document_parses.parse_coverage`, `over_budget`,
 `warned`, a hashless record current by version included), or a same-text read that counts
-the documents under both names at one address as one (`identical_bodies`); a near-duplicate
+a hidden document's record (`identical_bodies`); a near-duplicate
 rule that keeps a readable document out by the check-off switch or frontmatter of a
 document of the other name at its address, or by the switch of a version the reader does
 not read (`near_duplicates.section_counts`); and a keyed read that serves shadow rows when
@@ -373,21 +373,24 @@ async def test_the_near_duplicate_rule_keeps_out_only_documents_the_reader_reads
     assert [c["source_uri"] for c in counts] == ["c.md", "x.md", "z.md"]
 
 
-async def test_the_same_text_read_counts_a_document_under_each_name_it_is_served_from(
+async def test_the_same_text_read_counts_readable_documents_by_address(
     kept: KeptCH, asked: list[tuple[str, ...] | None]
 ) -> None:
-    """`same.md` is live and readable under both names, and both records hold one section
-    text: two documents. The hidden shadow document at `x.md`, whose record holds it too,
-    is not counted."""
+    """`same.md` is live and readable under both names and both records hold one section
+    text, which counts once: one address. `other.md` holds it too, so two documents share
+    it. The hidden shadow document at `x.md`, whose record holds it as well, adds neither a
+    document nor a place."""
     await kept.execute(_doc("same.md", ns=NS, sha="s"))
     await _parse(kept, NS, "same.md", sha="s", big=True)
     await kept.execute(_doc("same.md", sha="s2"))
     await _parse(kept, SHADOW, "same.md", sha="s2", big=True)
+    await kept.execute(_doc("other.md", ns=NS, sha="o"))
+    await _parse(kept, NS, "other.md", sha="o", big=True)
     await kept.execute(_doc("x.md", ns=NS, sha="x"))
     await kept.execute(_doc("x.md", label=OTHER, sha="x"))
     await _parse(kept, SHADOW, "x.md", sha="x", big=True)
     bodies, cut = await document_parses.identical_bodies(ORG, NS, min_chars=5, ch=kept)
     assert not cut
     assert [(b["body_sha256"], b["documents"], b["places"]) for b in bodies] == [
-        ("h", 2, [("same.md", "k1"), ("same.md", "k1")])
+        ("h", 2, [("other.md", "k1"), ("same.md", "k1"), ("same.md", "k1")])
     ]

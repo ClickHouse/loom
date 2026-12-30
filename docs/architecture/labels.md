@@ -2150,12 +2150,14 @@ admitted it, or one whose set the reader lost since its page was parked, answers
 missing, and a request whose label sets could not be read is served no shadow row.
 
 The derived-from listing (`document_links.gone_sources`), the parse reports
-(`document_parses.parse_coverage`, `over_budget`, `identical_bodies` and the reads through
-`_current_of_live`, such as `warned`) and the near-duplicate rule's check-off list
+(`document_parses.parse_coverage`, `over_budget` and the reads through `_current_of_live`,
+such as `warned` and `identical_bodies`) and the near-duplicate rule's check-off list
 (`near_duplicates._checked_out`, which reads a document's own switch under the label
-condition) match a link, a parse record or a check-off flag to its own document, and count
-documents, by namespace and address, never by address alone: the target and its shadow can
-each hold a document at one address, and the reader may read only one of them.
+condition) match a link, a parse record or a check-off flag to its own document by
+namespace and address, never by address alone: the target and its shadow can each hold a
+document at one address, and the reader may read only one of them. The same-text read
+counts the documents holding a text by address: the target's and its shadow's at one
+address count once.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a
