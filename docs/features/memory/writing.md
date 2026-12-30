@@ -1205,7 +1205,8 @@ the `source_trace` a write carried and does not verify that the text came from i
 `readable` means the caller can read every id of `refs`: a conversation with a live
 message in the caller's [session reach](../../architecture/security.md#session-reach), a
 review candidate, a run, both sessions of a contrast, a document of the
-namespace, or a memory's key live in the namespace the trace names
+namespace as `knowledge.get` serves it (one a labelled write stored in the namespace's
+derived shadow included), or a memory's key live in the namespace the trace names
 (`memory:<namespace>/<key>`), which the caller reads. `unavailable` means at least one
 cannot be read. A source that does not
 exist and one the caller may not read are that one state, and it serves no id, so the
