@@ -2122,6 +2122,39 @@ def test_a_large_set_of_branch_results_cannot_prove_an_exit_is_open(
 
 @pytest.mark.parametrize("location", ["wrapper", "direct", "forwarded"])
 @pytest.mark.parametrize(
+    "write,update,guard,expected",
+    [
+        ("order.active = True", "False", "not enabled", ()),
+        ("order.active: bool = True", "False", "not enabled", ()),
+        ("order.active = not order.active", "not enabled", "enabled", _PAIR),
+        ("order.active: bool = not order.active", "not enabled", "enabled", _PAIR),
+        ("order.active = enabled", "not enabled", "enabled", _PAIR),
+        ("if order.active: order.active = False", "not enabled", "enabled", _PAIR),
+        ("if order.reversed: order.active = not enabled", "True", "enabled", ()),
+        ("if order.reversed: order.active = True", "not enabled", "not enabled", _PAIR),
+        ("order.active = True if order.active else True", "False", "not enabled", ()),
+        ("order.other = True", "False", "not enabled", _PAIR),
+    ],
+)
+def test_a_field_write_preserves_the_value_captured_before_it(
+    location: str, write: str, update: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    source = _SOURCE
+    setup = f"enabled = not order.active\n    {write}\n    "
+    if location == "forwarded":
+        source = (
+            source.replace("return ship_order", setup + "return ship_order")
+            .replace("verify=verify)", "verify=verify, saved=enabled)")
+            .replace("verify=False", "verify=False, *, saved")
+        )
+        setup = "enabled = saved\n    "
+    point = "return ship_order" if location == "wrapper" else "if verify:"
+    setup += f"if order.active: enabled = {update}\n    if {guard}: raise RuntimeError\n    "
+    _check_bindings(source.replace(point, setup + point), expected=expected)
+
+
+@pytest.mark.parametrize("location", ["wrapper", "direct", "forwarded"])
+@pytest.mark.parametrize(
     "setup,guard,expected",
     [
         ("enabled = order.active\n    if order.reversed: enabled = not enabled", "enabled", _PAIR),

@@ -45,6 +45,23 @@ class _Runtime(NamedTuple):
         )
 
 
+class _Field(NamedTuple):
+    receiver: object
+    name: str
+
+
+_Known = dict[str | _Field, object]
+
+
+def _binding(value: ast.expr, known: _Known) -> str | _Field:
+    """A field follows the same receiver through aliases and forwarded arguments."""
+    if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
+        owner = known.get(value.value.id)
+        if isinstance(owner, _Runtime) and owner.may_be_object:
+            return _Field(owner.source, value.attr)
+    return _name(value)
+
+
 class _InputPair(NamedTuple):
     """Keep both operands in row-major order when the last can determine identity."""
 
@@ -54,6 +71,8 @@ class _InputPair(NamedTuple):
     columns: int
 
     def align(self, value: object, unknown: ast.expr) -> object:
+        if self.rows * self.columns > _MAX_INPUT_COMBINATIONS:
+            return unknown
         if not isinstance(value, _Runtime) or value.source == self:
             return value
         inputs = value.choices or _IDENTITY_INPUTS
@@ -219,14 +238,14 @@ def _unrestricted(value: object) -> bool:
     return isinstance(value, _Runtime) and not value.choices
 
 
-def _literal(expr: ast.expr, known: Mapping[str, object]) -> object:
+def _literal(expr: ast.expr, known: _Known) -> object:
     if isinstance(expr, ast.Constant):
         return expr.value
-    value = known.get(_name(expr), expr)
+    value = known.get(_binding(expr, known), expr)
     return expr if _unrestricted(value) else value
 
 
-def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool | None:
+def _truth(test: ast.expr, known: _Known, depth: int = 0) -> bool | None:
     """Decide simple tests on literals and comparisons that agree for every choice."""
     if depth > 8:
         return None
@@ -267,7 +286,7 @@ def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool 
 class _ExitReads(NamedTuple):
     fields: set[str]
     names: set[str]
-    known: dict[str, object]
+    known: _Known
     assignments: list[tuple[str, ast.expr, tuple[ast.expr, ...]]]
     exits: list[tuple[ast.expr, bool]]
 
@@ -363,14 +382,17 @@ def _local_exits(
     )
 
 
-def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool:
+def _runtime_read(value: ast.expr, known: _Known, depth: int = 0) -> bool:
     """Limit reads to a name, a field or a simple operation on runtime inputs."""
     if depth > 3:
         return False
     match value:
-        case ast.Name(name):
-            return isinstance(runtime := known.get(name), _Runtime) and runtime.live
-        case ast.Attribute(ast.Name(name), _) | ast.Call(ast.Attribute(ast.Name(name), _), [], []):
+        case ast.Name() | ast.Attribute(ast.Name(), _):
+            key = _binding(value, known)
+            if key in known:
+                return isinstance(runtime := known[key], _Runtime) and runtime.live
+            return isinstance(key, _Field)
+        case ast.Call(ast.Attribute(ast.Name(name), _), [], []):
             return isinstance(owner := known.get(name), _Runtime) and owner.may_be_object
         case ast.Call(ast.Name() | ast.Attribute(ast.Name(), _), args, []):
             return bool(args) and all(_runtime_read(arg, known, depth + 1) for arg in args)
@@ -379,18 +401,14 @@ def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) 
     return False
 
 
-def _input(value: ast.expr, known: Mapping[str, object]) -> _Runtime:
-    """A field belongs to its receiver's binding, even across a call."""
-    if isinstance(value, ast.Name) and isinstance(bound := known.get(value.id), _Runtime):
+def _input(value: ast.expr, known: _Known) -> _Runtime:
+    key = _binding(value, known)
+    if isinstance(bound := known.get(key), _Runtime):
         return bound
-    if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
-        owner = known.get(value.value.id)
-        if isinstance(owner, _Runtime) and owner.may_be_object:
-            return _Runtime((), (owner.source, value.attr))
-    return _Runtime((), value)
+    return _Runtime((), key if isinstance(key, _Field) else value)
 
 
-def _condition(value: ast.expr, known: Mapping[str, object], depth: int = 0) -> _Runtime | None:
+def _condition(value: ast.expr, known: _Known, depth: int = 0) -> _Runtime | None:
     """Preserve the order of outcomes when an alias reverses a test."""
     kind = _runtime_expression(value, known, depth)
     if kind and not kind.choices:
@@ -398,9 +416,7 @@ def _condition(value: ast.expr, known: Mapping[str, object], depth: int = 0) -> 
     return kind
 
 
-def _runtime_expression(
-    value: ast.expr, known: Mapping[str, object], depth: int = 0
-) -> _Runtime | None:
+def _runtime_expression(value: ast.expr, known: _Known, depth: int = 0) -> _Runtime | None:
     """An unresolved exit needs a runtime choice, even through a local assignment."""
     if depth > 8:
         return None
@@ -434,7 +450,7 @@ def _runtime_expression(
     return _input(value, known) if _runtime_read(value, known) else None
 
 
-def _short_circuit(value: ast.BoolOp, known: Mapping[str, object], depth: int) -> object:
+def _short_circuit(value: ast.BoolOp, known: _Known, depth: int) -> object:
     """Return the selected operand for each supported input combination."""
     if depth > 8:
         return value
@@ -471,8 +487,6 @@ def _short_circuit(value: ast.BoolOp, known: Mapping[str, object], depth: int) -
                         len(live.choices or _IDENTITY_INPUTS),
                         len(operand.choices),
                     )
-                    if pair.rows * pair.columns > _MAX_INPUT_COMBINATIONS:
-                        return value
                     first, second = pair.align(live, value), pair.align(operand, value)
                     if (
                         not isinstance(first, _Runtime)
@@ -517,13 +531,31 @@ def _branch_value(
     test: ast.expr,
     selector: _Runtime | None,
     joined: dict[tuple[object, object], object],
+    *,
+    field: bool,
 ) -> object:
     """Keep a bounded set of branch outcomes, distinguishing literals by type."""
     if _same_value(left, right):
         return left
     if selector and isinstance(selector.source, _UnresolvedComparison):
         return test
-    if selector and (pair := _pair(selector, left, right)):
+    pair = _pair(selector, left, right)
+    if (
+        field
+        and selector
+        and not pair
+        and isinstance(entry, _Runtime)
+        and isinstance(entry.source, _Field)
+        and selector.source != entry.source
+    ):
+        # A conditional write still depends on the old field when the write is skipped.
+        pair = _InputPair(
+            selector.source,
+            entry.source,
+            len(selector.choices),
+            len(entry.choices or _IDENTITY_INPUTS),
+        )
+    if selector and pair:
         aligned = pair.align(selector, test)
         if not isinstance(aligned, _Runtime):
             return test
@@ -587,20 +619,22 @@ def _branch_value(
     return _Runtime(values, joined.setdefault(key, object()) if selector else None)
 
 
-def _blocked(
-    body: list[ast.stmt], known: dict[str, object], earlier: _ExitReads, depth: int = 0
-) -> bool:
+def _blocked(body: list[ast.stmt], known: _Known, earlier: _ExitReads, depth: int = 0) -> bool:
     if depth > 8:
         return True
     for step in body:
         if isinstance(step, ast.Raise):
             return True
-        name, value = _assigned(step)
+        match step:
+            case ast.Assign([target], value) | ast.AnnAssign(target, _, value):
+                name = _binding(target, known)
+            case _:
+                name, value = "", None
         if name and value:
             if isinstance(value, ast.Constant):
                 known[name] = value.value
-            elif isinstance(value, ast.Name) and value.id in known:
-                known[name] = known[value.id]
+            elif (bound := _binding(value, known)) in known:
+                known[name] = known[bound]
             elif (
                 isinstance(value, (ast.Compare, ast.UnaryOp))
                 and (result := _truth(value, known)) is not None
@@ -646,9 +680,21 @@ def _blocked(
         selector = _condition(step.test, known)
         joined: dict[tuple[object, object], object] = {}
         for key in yes.keys() | no.keys():
+            if isinstance(key, _Field):
+                # A branch without a write still reads the incoming field.
+                initial = known.get(key, _Runtime((), key))
+                yes.setdefault(key, initial)
+                no.setdefault(key, initial)
+                known[key] = initial
             known[key] = (
                 _branch_value(
-                    yes[key], no[key], known.get(key, step.test), step.test, selector, joined
+                    yes[key],
+                    no[key],
+                    known.get(key, step.test),
+                    step.test,
+                    selector,
+                    joined,
+                    field=isinstance(key, _Field),
                 )
                 if key in yes and key in no
                 else step.test
@@ -675,6 +721,7 @@ def _setup(
     receiver: str = "",
     constructor: ast.Call | None = None,
     method: str = "",
+    inherited: _Known | None = None,
 ) -> _ExitReads | None:
     """Accept local setup and conditional result configuration before the call."""
     # Bound the control flow analysis even if several wrappers share this body.
@@ -684,7 +731,10 @@ def _setup(
             return None
         reads += _name(node) == flag
         methods += isinstance(node, ast.Attribute) and node.attr == method
-    known = {a.arg: values.get(a.arg, _Runtime((), a)) for a in fn.args.args + fn.args.kwonlyargs}
+    known: _Known = {
+        a.arg: values.get(a.arg, _Runtime((), a)) for a in fn.args.args + fn.args.kwonlyargs
+    }
+    known.update((key, val) for key, val in (inherited or {}).items() if isinstance(key, _Field))
     earlier = _ExitReads(set(), set(), known, [], [])
     body = _body(fn)[: -2 if receiver else -1]
     if (
@@ -897,7 +947,7 @@ def _keyword_literals(
 
 def _forwarded_values(
     passed: Mapping[str, ast.expr],
-    known: Mapping[str, object],
+    known: _Known,
     defaults: Mapping[str, object],
     flag: str,
 ) -> dict[str, object] | None:
@@ -907,7 +957,7 @@ def _forwarded_values(
         actual = (
             argument.value
             if isinstance(argument, ast.Constant)
-            else known.get(_name(argument), _input(argument, known))
+            else known.get(_binding(argument, known), _input(argument, known))
         )
         if (
             key != flag
@@ -995,7 +1045,16 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _
             if effective is None:
                 return None
             setup = _setup(
-                direct, inner, effective, flag, obj, members, receiver, expr, call.func.attr
+                direct,
+                inner,
+                effective,
+                flag,
+                obj,
+                members,
+                receiver,
+                expr,
+                call.func.attr,
+                before.known,
             )
             if (
                 setup is None
