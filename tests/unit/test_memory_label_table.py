@@ -1,16 +1,16 @@
-"""Every `label_scope.where` call of `server/` whose statement reads `loom.memory` names
-that table (`table="loom.memory"`).
+"""Every `label_scope.where` (or `where_stored`) call of `server/` whose statement reads
+`loom.memory` names that table (`table="loom.memory"`).
 
 The own-row term of a label condition lets in the caller's own rows of a set read on those
 rows alone (`LabelScope.own_only`) and, under per-item `own`, of a set that carries items.
 It tests the table's writer column (`label_scope.OWN_ACTOR_COLUMNS`), so `where` renders
 it only for a read that names its table: with no table such a read leaves those rows out.
 A function reads `loom.memory` as `label_reads` finds it (the statement strings it builds
-and the module strings they name); each `where` call in its own body passes `table`, or
-the function is listed in `NO_TABLE`. An entry whose function no longer makes such a call
-fails the census, so the list only shrinks. The census sees `where` alone: a read that
-renders the condition through `namespaces_sql`, `fill`, `filled` or `terms` with no table
-leaves the same rows out unseen.
+and the module strings they name); each such call in its own body passes `table`, or the
+function is listed in `NO_TABLE`. An entry whose function no longer makes such a call
+fails the census, so the list only shrinks. The census sees those two calls alone: a read
+that renders the condition through `namespaces_sql`, `fill`, `filled` or `terms` with no
+table leaves the same rows out unseen.
 """
 
 from __future__ import annotations
@@ -42,8 +42,6 @@ NO_TABLE: frozenset[str] = frozenset(
         "server.memory.app.retrieval.derived:_live_operands",
         "server.memory.app.trajectory_notes:supersede_session_procedures",
         "server.memory.app.update:live_rows_for_key",
-        "server.memory.store.code_links:heads_by_identity",
-        "server.memory.store.code_links:served_heads",
         "server.memory.store.dedup:canonical_refs",
         "server.memory.store.dedup:find_duplicate_pairs",
         "server.memory.store.document_decisions:decisions_by_document",
@@ -60,10 +58,12 @@ NO_TABLE: frozenset[str] = frozenset(
 )
 
 # Reads that name the table, which the census must keep seeing: the ask precedent's
-# evidence, the Review queue's counts and conflict chips, the duplicate clusters, the
-# definitions' locate and the entity type votes.
+# evidence, a hit's code link heads (through `where_stored`), the Review queue's counts and
+# conflict chips, the duplicate clusters, the definitions' locate and the entity type votes.
 NAMED = (
     "server.memory.store.ask_precedents:evidence_for",
+    "server.memory.store.code_links:heads_by_identity",
+    "server.memory.store.code_links:served_heads",
     "server.memory.store.conflicts:conflicted_keys",
     "server.memory.store.conflicts:count_review",
     "server.memory.store.dedup:find_duplicate_clusters",
@@ -74,7 +74,8 @@ NAMED = (
 
 
 def _where_calls(fn: Function, module: Module) -> list[ast.Call]:
-    """The `label_scope.where` calls in `fn`'s own body, not in a function nested in it."""
+    """The `label_scope.where` and `where_stored` calls in `fn`'s own body, not in a
+    function nested in it: `where_stored` passes its `table` on to `where`."""
     calls: list[ast.Call] = []
     todo = list(ast.iter_child_nodes(fn.node))
     while todo:
@@ -85,7 +86,7 @@ def _where_calls(fn: Function, module: Module) -> list[ast.Call]:
         if not (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "where"
+            and node.func.attr in ("where", "where_stored")
             and isinstance(node.func.value, ast.Name)
         ):
             continue
