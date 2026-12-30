@@ -226,7 +226,8 @@ async def dangling_links(
     shadow, and none is present. A key no row holds is not judged: a link may name an
     entity, or a session's digest (`summary:<session>`), which another table holds. Nor is
     a key gone whose row names a present one in its place, since reads follow a link to the
-    memory that was moved.
+    memory that was moved. The named row is looked up in the same org and namespace, its
+    derived shadow included: two namespaces can hold one id, as after a snapshot restore.
 
     Skip indexes are off: ClickHouse would test every link's end against the ngram index
     on `memory_key`, which takes far longer than reading the keys."""
@@ -237,6 +238,7 @@ async def dangling_links(
         row_scope += " AND namespace IN {names:Array(String)}"
         params["names"] = naming.key_names(namespace)
     params |= {"lim": int(limit), "hops": SUCCESSOR_HOPS}
+    target = naming.target_sql()
     return await ch.query_all(
         f"""
         WITH RECURSIVE
@@ -246,28 +248,30 @@ async def dangling_links(
             WHERE tombstoned_at IS NULL {edge_scope}
         ),
         replaced AS (
-            SELECT toString(memory_id) AS id, {_SUCCESSOR} AS successor
+            SELECT org, {target} AS target, toString(memory_id) AS id, {_SUCCESSOR} AS successor
             FROM loom.memory FINAL
             WHERE NOT {_PRESENT} AND {_SUCCESSOR} != '' {row_scope}
         ),
         followed AS (
-            SELECT id, 1 AS hop FROM replaced
-            WHERE successor IN (
-                SELECT toString(memory_id) FROM loom.memory FINAL
+            SELECT org, target, id, 1 AS hop FROM replaced
+            WHERE (org, target, successor) IN (
+                SELECT org, {target}, toString(memory_id) FROM loom.memory FINAL
                 WHERE {_PRESENT} {row_scope}
                   AND toString(memory_id) IN (SELECT successor FROM replaced))
             UNION ALL
-            SELECT r.id AS id, f.hop + 1 AS hop
-            FROM replaced AS r INNER JOIN followed AS f ON r.successor = f.id
+            SELECT r.org AS org, r.target AS target, r.id AS id, f.hop + 1 AS hop
+            FROM replaced AS r INNER JOIN followed AS f
+                ON r.org = f.org AND r.target = f.target AND r.successor = f.id
             WHERE f.hop < {{hops:UInt8}}
         ),
         gone AS (
-            SELECT org, {naming.target_sql()} AS target, memory_key
+            SELECT org, {target} AS target, memory_key
             FROM loom.memory FINAL
             WHERE (org, target, memory_key) IN (
                 SELECT org, namespace, arrayJoin([from_key, to_key]) FROM links) {row_scope}
             GROUP BY org, target, memory_key
-            HAVING countIf({_PRESENT} OR toString(memory_id) IN (SELECT id FROM followed)) = 0
+            HAVING countIf({_PRESENT} OR (org, target, toString(memory_id)) IN (
+                SELECT org, target, id FROM followed)) = 0
         )
         SELECT org, namespace, relation, count() AS n
         FROM links

@@ -118,6 +118,50 @@ async def test_a_moved_memory_is_gone_only_with_the_row_it_moved_to(local: KeptC
     assert await _found(local) == [("o", "team", "caused", 1), ("o", "team", "refines", 1)]
 
 
+@pytest.mark.parametrize("elsewhere", [{"namespace": "other"}, {"org": "p"}])
+async def test_a_moved_memory_is_followed_only_in_its_own_org_and_namespace(
+    local: KeptCH, elsewhere: dict[str, str]
+) -> None:
+    """Two namespaces can hold one id. A copy that is present in the other one stands for
+    no link here, whether the first gone row names it or one further along the walk does."""
+    await local.insert(
+        "loom.memory",
+        [
+            memory("live"),
+            memory("moved", 1, duplicate_of=_id(2), **GONE),
+            memory("new-name", 2, **GONE),
+            memory("moved-twice", 3, duplicate_of=_id(1), **GONE),
+            memory("new-name", 2, **elsewhere),
+            # there, the first row's id leads to a present memory
+            memory("moved", 1, duplicate_of=_id(2), **GONE, **elsewhere),
+        ],
+    )
+    await local.insert(
+        "loom.operator_edges",
+        [
+            link("live", "moved"),
+            link("live", "moved-twice"),
+            link("x", "moved", **elsewhere),
+        ],
+    )
+    expected = [("o", "team", "depends_on", 2)]
+    assert await _found(local) == expected
+    assert await _found(local, org="o", namespace="team") == expected
+
+
+async def test_a_memory_moved_into_the_derived_shadow_is_followed(local: KeptCH) -> None:
+    await local.insert(
+        "loom.memory",
+        [
+            memory("live"),
+            memory("moved", 1, duplicate_of=_id(2), **GONE),
+            memory("new-name", 2, namespace="team~derived"),
+        ],
+    )
+    await local.insert("loom.operator_edges", [link("live", "moved")])
+    assert await _found(local) == []
+
+
 async def test_the_listing_keeps_orgs_and_namespaces_apart(local: KeptCH) -> None:
     await local.insert(
         "loom.memory",
