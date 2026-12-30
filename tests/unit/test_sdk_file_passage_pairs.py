@@ -554,3 +554,77 @@ def test_single_file_needs_distinct_code_for_each_action_in_one_passage() -> Non
         assert select(scattered, left, right, whole, _TERMS, {}, evidence=evidence) == (_A,)
     other = [replace(right[0], code_terms=frozenset({_SHARED})), *right[1:]]
     assert not select(whole, left, other, whole, _TERMS, {}, evidence=evidence)
+
+
+@pytest.mark.parametrize(
+    ("call", "competitor", "expected"),
+    [
+        ("Calculator(transfer)", "", ("lib/payment.py",)),
+        ("Gateway(transfer)", "", ()),
+        ("Gateway('Calculator', transfer)", "", ()),
+        ("Calculator(transfer)", "def calculation(): return 0\n", ()),
+    ],
+)
+def test_a_file_that_only_repeats_the_setup_cannot_win_a_second_location(
+    call: str, competitor: str, expected: tuple[str, ...]
+) -> None:
+    files = {
+        "lib/queue.py": (
+            "def retry(stalled, transfer, batch, receipt):\n"
+            "    if stalled:\n"
+            "        prepare(transfer, batch)\n"
+            "    return retry_transfer(stalled, batch, receipt)\n"
+        ),
+        "lib/payment.py": (
+            "def calculation(invoice):\n"
+            "    if invoice:\n"
+            "        return invoice.calculation()\n"
+            "    return 0\n" + "\n" * 24 + "def process(transfer, receipt):\n"
+            "    if receipt:\n"
+            f"        return {call}.publish_receipt(receipt)\n"
+            "    return None\n"
+        ),
+        **{f"lib/other{n}.py": f"def routine{n}(): return {n}\n" for n in range(4)},
+    }
+    if competitor:
+        files["lib/other0.py"] = competitor
+    sources = _catalog(files, links=()).with_sources(files, expected_commit=_REV)
+    assert sources
+    query = "I retry a stalled transfer. Why does the calculation fail? How does it publish the receipt?"
+    assert sources.shortlist(query, expected_commit=_REV) == expected
+
+
+def test_an_unlinked_challenger_needs_a_unique_active_passage_for_both_actions() -> None:
+    symptom = sha256(b"retry").digest()
+    whole = _rank(10, 9, 3)
+    whole[1] = replace(whole[1], code_terms=frozenset({symptom, _SAVE, _SEND}))
+    left, right = _action_rank(_SAVE, (0, 10, 1)), _action_rank(_SEND, (6, 10, 1))
+    setup = Document(_A, Layout((1,), b"\x01", frozenset()), {_SEND: (0,)}, b"", b"\x01")
+    target = Document(
+        _B,
+        Layout((3,), b"\x01" * 3, frozenset()),
+        {symptom: (0,), _SAVE: (1,), _SEND: (2,)},
+        b"",
+        b"\x01",
+    )
+
+    def choose(
+        lead: Document = setup,
+        candidate: Document = target,
+        links: Links | None = None,
+        ranking: list[Match] = whole,
+    ) -> tuple[str, ...]:
+        evidence = Evidence((lead, candidate), {symptom, _SAVE, _SEND}, {symptom})
+        return select(ranking, left, right, whole, _TERMS, links or {}, evidence=evidence)
+
+    assert choose() == (_B,)
+    assert not choose(candidate=replace(target, active=b"\x00"))
+    # A call or another action in the leading file gives it independent support.
+    assert choose(links=_links(_call(_A, _B, _SEND))) == (_A, _B)
+    assert choose(replace(setup, positions={_SAVE: (0,), _SEND: (0,)})) == (_A, _B)
+    a, b, c = whole
+    assert not choose(ranking=[replace(a, local=0), b, c])
+    assert not choose(ranking=[a, replace(b, score=10), c])
+    assert not choose(ranking=[a, b, replace(c, score=8.5)])
+    left[1] = replace(left[1], score=10)
+    assert not choose()

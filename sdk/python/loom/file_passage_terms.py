@@ -112,6 +112,15 @@ def terms(name: str, digest: _Digest) -> set[bytes]:
     return {digest(t) for t in _parts(name)}
 
 
+def role_terms(text: str, digest: _Digest) -> tuple[tuple[bytes, bytes], ...]:
+    """Keep a role such as selector separate from the operation selection in the ranking."""
+    return tuple(
+        (digest(_base(word)), digest(_base(word[:-3] + "or")))
+        for part in _PART.findall(text)
+        if (word := part.lower().removesuffix("s")).endswith("tion") and len(word) >= 7
+    )
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class Document:
     path: str
