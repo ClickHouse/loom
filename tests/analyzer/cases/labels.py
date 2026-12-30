@@ -329,12 +329,13 @@ _REQUEST_ROWS = rows_by_substring(
 
 async def _requested(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A holder's reads of a requested row: the open requests naming it, a row's requests,
-    one request by id and a person's declined ones, then a read by id and the live heads
-    under a scope whose shadow admits the requested version by its memory id, label set and
-    content hash."""
+    one request by id and a person's declined ones, then a read by id, the live heads and
+    the shadow's decision records (`records.active_decision_records` with `stored`) under a
+    scope whose shadow admits the requested version by its memory id, label set and content
+    hash."""
     from server.auth import namespace_labels
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.memory.store import publication_requests, reads
+    from server.memory.store import publication_requests, reads, records
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         key = None if targets is None else tuple(sorted(set(targets)))
@@ -350,6 +351,7 @@ async def _requested(ch: RecordingCH, c: dict[str, Any]) -> None:
     try:
         await reads.get_by_id(_REQUESTED.memory_id, scope=WHOLE_NAMESPACE, org=ORG, namespace=NS)
         await reads.live_heads(ORG, [_REQUESTED.memory_id], [NS], strong=True, ch=ch)
+        await records.active_decision_records(ORG, naming.shadow_of(NS), ["k1"], stored=True, ch=ch)
     finally:
         label_scope._loader = previous
 

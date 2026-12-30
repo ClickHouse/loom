@@ -223,16 +223,17 @@ WHERE {_ACTIVE_SERVED}
 # read of the live heads lets in rows of a derived shadow that no record's own label set
 # can: the versions open publication requests name, by content hash
 # (`label_scope.REQUESTED_TABLES`), and the reader's own rows of the sets read on those
-# alone, by writer (`label_scope.OWN_ACTOR_COLUMNS`). `/*heads*/` is the label condition
-# rendered for `loom.memory`, so a read of the shadow takes in the record of each such
-# row, by its writer and set, and the row's proposed stage.
+# alone, or of the sets that carry items under `own`, by writer
+# (`label_scope.OWN_ACTOR_COLUMNS`). `/*heads_label*/` is the label condition rendered for
+# `loom.memory`, so a read of the shadow takes in the record of each such row, by its
+# writer and set, and the row's proposed stage.
 _HEAD_ROWS = """
     FROM loom.memory FINAL
     WHERE org = {org:String}
       AND memory_key IN {keys:Array(String)}
       AND memory_type = {schema:String}
       AND tombstoned_at IS NULL
-      AND /*heads*/"""
+      AND /*heads_label*/"""
 _PROPOSED_HEAD_WRITERS = f"""
     SELECT memory_key, agent, user_id, session_id{_HEAD_ROWS}
       AND has(tags, {{proposed:String}})
@@ -1078,7 +1079,7 @@ async def active_decision_records(
         sql = _ACTIVE_DECISION_RECORDS
         if stored and _heads_admit_more(scope, namespace):
             heads = label_scope.namespaces_sql(scope, params, prefix="lh", table="loom.memory")
-            sql = _ACTIVE_HEAD_DECISION_RECORDS.replace("/*heads*/", heads)
+            sql = _ACTIVE_HEAD_DECISION_RECORDS.replace("/*heads_label*/", heads)
         sql = label_scope.fill(sql, scope, params)
         rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return [
@@ -1098,12 +1099,15 @@ async def active_decision_records(
 
 
 def _heads_admit_more(scope: label_scope.LabelScope, name: str) -> bool:
-    """Whether a read of the live heads stored under `name` lets in rows that no record's
-    own label set does: a version an open publication request names, or the reader's own
-    row of a set read on those alone (`_ACTIVE_HEAD_DECISION_RECORDS`)."""
+    """Whether a read of the live heads stored under `name` may let in rows that no record's
+    own label set does (`_ACTIVE_HEAD_DECISION_RECORDS`): a version an open publication
+    request names, or the reader's own row of a set read on those alone or of a set that
+    carries items, which a read of the records, with no writer column, renders under
+    `none`. True whenever the scope holds one of them for `name`, whatever mode the read
+    renders under: the head read then admits what that mode admits."""
     return bool(
         label_scope.requested_versions(scope, name)
-        or (scope.own_actor and scope.own_only.get(name))
+        or (scope.own_actor and (scope.own_only.get(name) or scope.per_item.get(name)))
     )
 
 

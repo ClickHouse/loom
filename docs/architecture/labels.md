@@ -2357,14 +2357,14 @@ set the request does not read lends a row nothing, and a person's kept version a
 shared row beside it, with one identity, each take their own. A record is a typed copy of
 its writer's row, so the shadow's read also takes in the record of each row a read of the
 live heads lets in that no record's own set does: the version an open publication request
-names, by its content, and the reader's own row of a set read on those alone, by its
-writer, each matched to its record by writer and set. Under the Postgres authority a
-record is judged by its writer's memory head under the same rendering, and no record is
-stored in a shadow. Search reads its guidance, review and taken-up checks and its date
-window this way too, and a fresh search drops a hit whose head it cannot read, as it drops
-one whose head is gone. The other readers of those heads read them under the condition as
-well: the marker check of `memory.instructions_sync` and the decisions a links read
-resolves as ends.
+names, by its content, and the reader's own row of a set read on those alone or of a set
+that carries items under `own`, by its writer, each matched to its record by writer and
+set. Under the Postgres authority a record is judged by its writer's memory head under the
+same rendering, and no record is stored in a shadow. Search reads its guidance, review and
+taken-up checks and its date window this way too, and a fresh search drops a hit whose
+head it cannot read, as it drops one whose head is gone. The other readers of those heads
+read them under the condition as well: the marker check of `memory.instructions_sync` and
+the decisions a links read resolves as ends.
 
 `memory.for_file` and `memory.stack` serve the holder of an open publication request the
 version it lets in, so the head check of their rows under the Postgres authority

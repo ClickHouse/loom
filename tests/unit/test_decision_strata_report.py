@@ -2199,9 +2199,9 @@ def _two_writers(
         )
 
     async def active_decision_records(
-        org: str, ns: str, keys: list[str], *, own_rows: bool = False
+        org: str, ns: str, keys: list[str], *, stored: bool = False
     ) -> list[Any]:
-        assert own_rows, "the namespace's own records alone"
+        assert stored, "the records stored under the namespace alone"
         return [
             record(who)
             for who in ("extractor", "other")
@@ -2714,9 +2714,9 @@ async def test_mined_decisions_on_items_keep_located_quotes_and_stated_people(
         return edges
 
     async def active_decision_records(
-        org: str, ns: str, keys: list[str], *, own_rows: bool = False
+        org: str, ns: str, keys: list[str], *, stored: bool = False
     ) -> list[Any]:
-        assert own_rows, "the namespace's own records alone"
+        assert stored, "the records stored under the namespace alone"
         return [
             SimpleNamespace(
                 memory_key=k,

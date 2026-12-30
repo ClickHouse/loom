@@ -427,20 +427,46 @@ def test_a_requested_version_takes_its_own_record_in_a_read_that_serves_it(
     assert maker is not None and maker.name == "lee"
 
 
-def test_a_record_of_the_callers_own_row_of_a_set_read_on_its_own_rows_is_served(
+def test_a_requested_version_under_a_removal_the_caller_lacks_lends_its_record_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The caller reads set 10 of the shadow on the rows it wrote alone (`own_only`). The
-    shadow's records read takes in the record of the caller's own row of set 10 at `d5`,
-    as a read of the live heads lets that row in, and not the record of another writer's
-    row of set 10 beside it. Fails when the read admits the shadow's readable sets alone,
-    which leave set 10 out."""
+    """The version of `d2` the open publication request names carries a removal the caller
+    does not hold, so a read of the live heads leaves it out, and the shadow's records read
+    leaves its record out with it. Fails when the record of a requested version is admitted
+    by its version alone, whatever its row carries."""
     from server.memory.store import records
 
+    ch = RecordedCH(
+        ddl("memory"),
+        ddl("memory_records"),
+        _row("d2", 4, namespace=_SHADOW, label=9, removed=(_REMOVED,)),
+        _record(24, "d2", "lee", namespace=_SHADOW, label=9),
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    assert asyncio.run(records.active_decision_records("o", _SHADOW, ["d2"], stored=True)) == []
+
+
+@pytest.mark.parametrize("held", ["own_only", "per_item"])
+def test_a_record_of_the_callers_own_row_of_a_set_read_on_its_own_rows_is_served(
+    monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """The caller reads set 10 of the shadow on the rows it wrote alone: as a set its clamp
+    refuses (`own_only`), or as a per-item set under a request that serves its own per-item
+    rows (`Rows.OWN`). The shadow's records read takes in the record of the caller's own row
+    of set 10 at `d5`, as a read of the live heads lets that row in, and not the record of
+    another writer's row of set 10 beside it. Fails when the read admits the shadow's
+    readable sets alone, which leave set 10 out: a record has no writer column, so a read of
+    the records renders `own` as `none`."""
+    from server.core import per_item_scope
+    from server.core.per_item_scope import Items, PerItemScope, Rows
+    from server.memory.store import records
+
+    sets = {_SHADOW: frozenset({10})}
     scope = LabelScope(
         targets=("n",),
-        shadows={_SHADOW: (7,)},
-        own_only={_SHADOW: frozenset({10})},
+        shadows={_SHADOW: (7, 10) if held == "per_item" else (7,)},
+        own_only=sets if held == "own_only" else {},
+        per_item=sets if held == "per_item" else {},
         own_actor="ann",
         loaded={_SHADOW: frozenset({7, 10})},
     )
@@ -458,7 +484,14 @@ def test_a_record_of_the_callers_own_row_of_a_set_read_on_its_own_rows_is_served
         _record(30, "d5", "mallory", namespace=_SHADOW, label=10, agent="other"),
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    found = asyncio.run(records.active_decision_records("o", _SHADOW, ["d5"], stored=True))
+
+    async def read() -> list[records.DecisionRecord]:
+        if held == "own_only":
+            return await records.active_decision_records("o", _SHADOW, ["d5"], stored=True)
+        with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.OWN, own_actor="ann")):
+            return await records.active_decision_records("o", _SHADOW, ["d5"], stored=True)
+
+    found = asyncio.run(read())
     assert [(r.record_id, r.identity) for r in found] == [(_id(29), ("bot", "-", "-"))]
 
 
