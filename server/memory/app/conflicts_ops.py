@@ -41,7 +41,7 @@ from server.memory.api.models_conflicts import (
     _ConflictRow,
 )
 from server.memory.app import capture_review, definition_allow, webhooks
-from server.memory.app.decision_trust import _left, apply_page_trust, wanted_trust_fields
+from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
 from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import conflict_resolution as cr
 from server.memory.domain import protection, review_policy
@@ -283,7 +283,10 @@ async def _page_trust(
         rounds = [[p for p in pairs if str(p[1]["namespace"]) == ns] for ns in names]
     deadline = time.monotonic() + _TRUST_BUDGET_S
     await asyncio.gather(
-        *(apply_page_trust(org, part, want=want, timeout_s=_left(deadline)) for part in rounds)
+        *(
+            apply_page_trust(org, part, want=want, timeout_s=deadline - time.monotonic())
+            for part in rounds
+        )
     )
 
 

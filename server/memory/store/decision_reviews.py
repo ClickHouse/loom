@@ -199,14 +199,16 @@ async def records_of(
     label set after another (a person's kept version, then their labelled revision of it)
     and this table holds no label, so each of their records is kept only where its
     `sha256_after` is the hash of a version of that row the request's label scope admits
-    (`history.readable_hashes`, read beside the records). Raises when that read fails."""
+    (`history.readable_hashes`, read beside the records). A decision whose id is no UUID
+    has no records and is left out of that read too. Raises when that read fails."""
     client = ch or _default_client()
+    apart = [(*row[:5], mid) for row in apart if (mid := _uuid_text(row[5]))]
     if not apart:
         return _folded(await _pair_rows(org, pairs, client=client), {})
     rows_by, readable = await asyncio.gather(
         _pair_rows(org, pairs, client=client), readable_hashes(org, apart, ch=client)
     )
-    pairs_apart = {(row[0], _uuid_text(row[5])) for row in apart}
+    pairs_apart = {(row[0], row[5]) for row in apart}
     return _folded(rows_by, {pair: readable.get(pair, frozenset()) for pair in pairs_apart})
 
 

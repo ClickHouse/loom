@@ -187,3 +187,24 @@ async def test_versions_by_hashes_keys_each_version_by_its_hash_as_text() -> Non
     assert list(found) == [sha] and found[sha].value == "Ship on Friday."
     (call,) = ch.calls
     assert "LIMIT 1 BY content_sha256" in call.sql and call.params["hashes"] == [sha]
+
+
+async def test_a_shadow_decision_whose_id_is_no_uuid_is_left_out_of_the_hash_read() -> None:
+    """A decision stored in a derived shadow whose id is no UUID has no records, and is
+    left out of the read of its versions' hashes too: bound as `Array(UUID)`, one such id
+    would fail the statement for the page's every shadow row."""
+    (good,) = _ids(1)
+    rows = [{**_row("n~derived", good, 0), "sha256_after": "h" * 64}]
+    hashes = [{"namespace": "n~derived", "mid": good, "content_sha256": "h" * 64}]
+    ch = RecordingCH().on("FROM loom.decision_reviews", rows).on("loom.memory_versions", hashes)
+    apart = [
+        ("n~derived", "bot", "-", "-", "k1", good),
+        ("n~derived", "bot", "-", "-", "k2", "not-a-uuid"),
+    ]
+    read = await store.records_of(
+        "o", [("n~derived", good), ("n~derived", "not-a-uuid")], ch=ch, apart=apart
+    )
+    (versions,) = [c for c in ch.calls if "loom.memory_versions" in c.sql]
+    assert versions.params["ids"] == [good]
+    assert versions.params["keys"] == [("n~derived", "bot", "-", "-", "k1")]
+    assert [r.review_id for r in read.get(good)] == [f"{good}-0000"]

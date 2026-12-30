@@ -74,11 +74,9 @@ async def test_the_locate_statement_reads_no_value_and_the_fetch_reads_no_final(
     assert " value" not in select and "value," not in select
     assert locate_params["limit"] == 50 and locate_params["bv"] == 99
     assert "FINAL" not in fetch_sql
-    assert "(namespace, memory_id, version) IN {rows:Array(Tuple(String, UUID, UInt64))}" in (
-        fetch_sql
-    )
+    assert "(memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}" in fetch_sql
     assert "LIMIT 1 BY namespace, memory_id, version" in fetch_sql
-    assert fetch_params["rows"] == [("n", "a", 20), ("n", "c", 10)]
+    assert fetch_params["pairs"] == [("a", 20), ("c", 10)]
     # the page keeps its order and every column the wire shape needs
     assert [r["memory_key"] for r in rows] == ["k1", "k2"]
     assert rows[0]["value"] == '"one"' and rows[1]["value"] == '"two"'
@@ -150,15 +148,16 @@ async def test_two_identities_sharing_a_key_and_version_each_get_their_own_value
     ]
     ch = _CH(located, values)
     rows = await conflicts_repo.list_conflicted("o", "n", ch=ch, scope=WHOLE_NAMESPACE)
-    assert ch.calls[1][1]["rows"] == [("n", "m-a", 7), ("n", "m-b", 7)]
+    assert ch.calls[1][1]["pairs"] == [("m-a", 7), ("m-b", 7)]
     assert [(r["memory_id"], r["value"]) for r in rows] == [("m-a", '"a"'), ("m-b", '"b"')]
 
 
 @pytest.mark.asyncio
 async def test_a_kept_version_and_the_shared_row_at_one_version_each_get_their_own_value() -> None:
     """A person's kept version in the derived shadow shares the shared row's id, and a
-    batch write can stamp one version on both. The fetch keys on the name each row is
-    stored in too, so neither borrows the other's value, and each keeps its name."""
+    batch write can stamp one version on both. The fetch keeps a row per name, and each
+    value is matched by the name its row is stored in too, so neither borrows the other's
+    value, and each keeps its name."""
     located = [
         {
             "namespace": namespace,
@@ -179,7 +178,7 @@ async def test_a_kept_version_and_the_shared_row_at_one_version_each_get_their_o
     ]
     ch = _CH(located, values)
     rows = await conflicts_repo.list_conflicted("o", "n", ch=ch, scope=WHOLE_NAMESPACE)
-    assert ch.calls[1][1]["rows"] == [("n", "m", 7), ("n~derived", "m", 7)]
+    assert ch.calls[1][1]["pairs"] == [("m", 7)]
     assert [(r["namespace"], r["value"]) for r in rows] == [
         ("n", '"shared"'),
         ("n~derived", '"kept"'),

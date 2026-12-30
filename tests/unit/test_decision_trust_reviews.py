@@ -23,11 +23,14 @@ from server.memory.domain.review_state import ReviewRecord
 from server.memory.store import decision_reviews
 from server.observability import degradations
 from server.operations.base import Role
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.test_decision_trust import _HEAD_COLUMNS, ORG
 from tests.unit.test_decision_trust import reads as reads  # the fixture
 
 SHA = _HEAD_COLUMNS["content_sha256"]
+# The store's own records read, before the `reads` fixture stubs it.
+_RECORDS_OF = decision_reviews.records_of
 BEFORE = "b" * 64
 AT = datetime(2026, 3, 2, 12, tzinfo=UTC)
 
@@ -146,6 +149,77 @@ async def test_a_decision_over_the_record_cap_alone_reads_unconfirmed(reads, mon
     unread = out[full["memory_id"]].confirmation
     assert unread is None or unread.state == "unconfirmed"
     assert any("decision_trust: review_records_over_cap" in n for n in noted)
+
+
+def _shadow_row_confirmed(monkeypatch: pytest.MonkeyPatch, versions: Any) -> dict[str, Any]:
+    """A decision stored in the derived shadow that a person confirmed at its content, read
+    through the store's own records read, whose read of the row's version hashes answers
+    `versions` (rows, or a callable that raises)."""
+    row = _decision(namespace=naming.shadow_of("team"))
+    stored = {
+        "namespace": row["namespace"],
+        "mid": row["memory_id"],
+        "at": AT,
+        "review_id": "r1",
+        "action": "confirm",
+        "via": "decision.review",
+        "actor": "human:ana@acme.com",
+        "participant": 1,
+        "sha256_before": SHA,
+        "sha256_after": SHA,
+        "fields": [],
+        "reason": "",
+        "note": "checked",
+        "withdraws": "",
+    }
+    ch = RecordingCH().on("FROM loom.decision_reviews", [stored])
+    ch.on("loom.memory_versions", versions)
+    monkeypatch.setattr(decision_reviews, "records_of", _RECORDS_OF)
+    monkeypatch.setattr(decision_reviews, "_default_client", lambda: ch)
+    return row
+
+
+@pytest.mark.asyncio
+async def test_a_shadow_row_folds_the_records_of_a_version_it_reads(reads, monkeypatch):
+    def own_version(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        (mid,) = params["ids"]
+        return [{"namespace": "team~derived", "mid": mid, "content_sha256": SHA}]
+
+    row = _shadow_row_confirmed(monkeypatch, own_version)
+    t = await _one(row, with_reviews=True)
+    assert t.confirmation is not None and t.confirmation.state == "confirmed"
+    assert t.reviews is not None and [e.note for e in t.reviews] == ["checked"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["read_fails", "past_the_bound"])
+async def test_a_shadow_row_whose_version_hashes_went_unread_reads_unconfirmed(
+    reads, monkeypatch, failure
+):
+    """The read of a shadow row's version hashes fails, or answers past
+    `READABLE_HASHES_MAX`: no record can be told to be of a version the caller reads, so
+    the decision reads unconfirmed with no records and the read names its records unread,
+    never a confirmation folded from records it could not judge."""
+    from server.memory.store import history
+
+    def unreachable(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise RuntimeError("memory_versions unreachable")
+
+    def past_the_bound(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        ns, mid = "team~derived", params["ids"][0]
+        return [
+            {"namespace": ns, "mid": mid, "content_sha256": f"{i:064x}"}
+            for i in range(history.READABLE_HASHES_MAX + 1)
+        ]
+
+    row = _shadow_row_confirmed(
+        monkeypatch, unreachable if failure == "read_fails" else past_the_bound
+    )
+    with degradations.scoped() as noted:
+        t = await _one(row, with_reviews=True)
+    assert t.confirmation is None or t.confirmation.state == "unconfirmed"
+    assert t.reviews is None
+    assert any(n.startswith("decision_trust: review_records_unread") for n in noted)
 
 
 @pytest.mark.asyncio

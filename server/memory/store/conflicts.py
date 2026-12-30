@@ -80,8 +80,8 @@ async def list_conflicted(
     # under FINAL a statement that selects `value` reads every value in the
     # namespace to keep the few conflicted rows (31.4 MB for 8 rows of 1,490).
     # The key columns locate the page under FINAL; the values come by
-    # (namespace, memory_id, version) without FINAL, the bulk-fetch shape,
-    # reading only the page's rows' granules.
+    # (memory_id, version) pairs without FINAL, the bulk-fetch shape, reading
+    # only the page's rows' granules, and are matched by name too.
     located = await ch.query_all(
         f"""
         SELECT namespace, memory_id, memory_key, memory_type, version, agent, user_id,
@@ -118,18 +118,24 @@ async def list_conflicted(
     ]
     values: list[dict[str, Any]] = []
     if versions:
-        # The located versions passed the whole condition; the fetch names each by the name
-        # it is stored in, its id and its version: a person's kept version shares the
-        # shared row's id, and a row under the other name, one the caller may not read
-        # among them, can hold the same id at the same version.
-        fetch: dict[str, Any] = {"org": org, "rows": versions}
+        # The located versions passed the whole condition; the fetch names each by its id
+        # and version, and each value is matched to its row by the name it is stored in
+        # too (`by_version`): a person's kept version shares the shared row's id, and a row
+        # under the other name, one the caller may not read among them, can hold the same
+        # id at the same version, so the fetch keeps one row per name and the match drops
+        # any not located. A name in the IN set instead would cost the set test about
+        # three times the time over the same rows read.
+        fetch: dict[str, Any] = {
+            "org": org,
+            "pairs": list(dict.fromkeys((mid, version) for _ns, mid, version in versions)),
+        }
         values = await ch.query_all(
             f"""
             SELECT namespace, memory_id, version, value
             FROM loom.memory
             WHERE org = {{org:String}}
               AND {label_scope.key_sql(label, fetch, table="loom.memory")}
-              AND (namespace, memory_id, version) IN {{rows:Array(Tuple(String, UUID, UInt64))}}
+              AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
             LIMIT 1 BY namespace, memory_id, version
             """,
             params=fetch,
