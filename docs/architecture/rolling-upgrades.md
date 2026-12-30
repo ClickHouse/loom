@@ -28736,7 +28736,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_reads_session_bound.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1116. **A failed evidence link is linked again to the memories its capture adopted** (no
+1117. **A failed evidence link is linked again to the memories its capture adopted** (no
       migration, no setting, no wire field; the payload of a `memory_belief_sources`
       failure also holds `adopted`, and a repair gives a failure up as `no_rows_named`). N
       records in the payload of a failed `memory_belief_sources` link the key and id of
