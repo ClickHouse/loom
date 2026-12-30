@@ -317,10 +317,12 @@ async def test_a_refused_tombstone_owes_its_job_to_the_replacement_tombstone(
 async def test_a_retry_runs_the_check_of_an_open_job(
     monkeypatch: pytest.MonkeyPatch, ch: RecordingCH, found: bool, withdraw: bool
 ) -> None:
-    """The lookup binds the name of the call's own choice, under the namespace and then,
-    with no check there, under its derived shadow. Fails when a retry looks its check up
-    under a name that holds no choice: it would run, or answer for, the open check of the
-    other choice's removal of the version."""
+    """The lookup binds the name of the call's own choice, under the namespace and under
+    its derived shadow whatever the first finds, and runs the namespace's check. Fails
+    when a retry looks its check up under a name that holds no choice: it would run, or
+    answer for, the open check of the other choice's removal of the version. Fails too
+    when a check found under the namespace skips the shadow's lookup: the statements sent
+    would tell where a check the caller may not be served is filed."""
     own = _check(refuse_value=not withdraw)
     looked: list[tuple[Any, ...]] = []
     ran: list[dict[str, Any]] = []
@@ -330,8 +332,9 @@ async def test_a_retry_runs_the_check_of_an_open_job(
 
     async def fetchrow(sql: str, *args: Any) -> Any:
         looked.append((sql, *args))
-        spec = pg_delete_checks.job(own)
-        return {"namespace": "ns", "payload": spec.payload} if found else None
+        # With `found`, each name holds an open job of the version: the namespace's runs.
+        spec = pg_delete_checks.job({**own, "namespace": args[-1]})
+        return {"namespace": args[-1], "payload": spec.payload} if found else None
 
     async def rerun(check: dict[str, Any], **kw: Any) -> Any:
         ran.append(check)
@@ -341,7 +344,7 @@ async def test_a_retry_runs_the_check_of_an_open_job(
     monkeypatch.setattr(pg, "fetchrow", fetchrow)
     monkeypatch.setattr(handlers, "rerun_delete_check", rerun)
     out = await handlers._delete_version_locked(_delete(withdraw_version=withdraw), _identity())
-    names = ["ns"] if found else ["ns", naming.shadow_of("ns")]
+    names = ["ns", naming.shadow_of("ns")]
     assert [args for _sql, *args in looked] == [
         ["org", pg_delete_checks.dedup_key({**own, "namespace": name}), name] for name in names
     ]

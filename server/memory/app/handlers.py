@@ -2094,23 +2094,26 @@ async def _delete_version_locked(
         # answers as a read of the key does, which finds no row. So a caller that asked
         # for a refusal is never told its text is refused when the open check records none.
         # The version may be stored under the namespace or its derived shadow, and its
-        # check is filed under that name.
+        # check is filed under that name. Both names are looked up whatever the first
+        # holds, so the statements sent and a failure of either do not depend on where a
+        # check the caller may not be served is filed.
         find = pg_delete_checks.find_open if pg.enabled() else memory_repo.find_delete_check
-        check = None
+        found = []
         for name in naming.key_names(input.namespace):
             ident = (input.org, name, input.agent, input.user_id, input.session_id)
-            check = await find(
-                *ident,
-                input.memory_key,
-                checked=int(input.version),
-                refuse_value=not input.withdraw_version,
+            found.append(
+                await find(
+                    *ident,
+                    input.memory_key,
+                    checked=int(input.version),
+                    refuse_value=not input.withdraw_version,
+                )
             )
-            if check is not None:
-                break
+        check = next((c for c in found if c is not None), None)
         if check is not None and not check["done"]:
             try:
                 answer = await rerun_delete_check(check, as_caller=True)
-            except Exception as e:  # still owed: the next retry or the worker runs it
+            except Exception as e:  # served the version: the worker finishes the check
                 raise _check_deferred(e) from e
             if answer is not None:
                 return answer
@@ -2178,9 +2181,9 @@ async def _delete_version_locked(
                 except _RefusedBeforeSend as e:  # before any tombstone of the call went
                     raise e.refusal from e.refusal.__cause__
                 except Exception as e:
-                    # A retry finishes it, or the worker once its check is recorded. A
-                    # refusal too: one met while reconciling may follow its tombstone (a
-                    # copy-back's commit).
+                    # The worker finishes it once its check is recorded, or a retry while
+                    # the version is live. A refusal too: one met while reconciling may
+                    # follow its tombstone (a copy-back's commit).
                     raise _check_deferred(e) from e
                 if answer is None or not answer.tombstoned:
                     governance_journal.removed_nothing()  # the key moved on, or was erased
@@ -2188,7 +2191,7 @@ async def _delete_version_locked(
             except _RefusedBeforeSend as e:
                 # No tombstone was sent, none is owed; the record may stand.
                 raise e.refusal from e.refusal.__cause__
-            except Exception as e:  # a retry finishes it, or the worker once the check is recorded
+            except Exception as e:  # the worker finishes a recorded check, a retry a live version
                 if _says_nothing_changed(e):
                     # The tombstone's record was refused, or its checks refused it (a
                     # protection placed since the call's own check), in its write fence or
@@ -2232,13 +2235,15 @@ class _DeleteDeferred(BackendUnavailableError):
 
 
 def _check_deferred(e: Exception) -> _DeleteDeferred:
-    """The 503 of a delete that did not finish: its check record, its tombstone, the check
-    after it, or a retry's run of an owed check failed. A recorded check stays owed."""
+    """The 503 of a delete that did not finish: its check record, its tombstone or the check
+    after it failed, or a retry's run of an owed check failed once the caller was known to
+    be served the removed version. The delete may stand, and a recorded check stays owed
+    to the worker, which finishes it; a version still live is deleted by a retry."""
     degradations.partial("memory.delete_version", "check_deferred", e)
     log.warning("memory.delete_version: the delete did not finish: %s", e)
     return _DeleteDeferred(
-        "the delete did not finish; a retry finishes it, or the background worker once its "
-        "check is recorded"
+        "the delete did not finish and may already stand; the background worker finishes "
+        "its recorded check, and a retry deletes a version that is still live"
     )
 
 

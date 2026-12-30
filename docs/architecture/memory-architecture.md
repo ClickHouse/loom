@@ -2981,13 +2981,14 @@ committed (a write can answer at its commit, before ClickHouse has its row). The
 own call does not wait for its own tombstone, which the check sets aside; a retry and the
 background worker do, since they look for it. Other keys' rows are neither waited for nor
 published by the wait, which publishes only the key's own rows whose delivery lease ran
-out. A wait that runs out answers 503 and leaves the check owed. The worker's checks of
-one pass share one wait budget: once it is spent, a check whose key is still unpublished
-fails at once rather than hold the key's lock through a wait of its own. A write below the
-head never becomes the head there, so a row is copied back only when the head is this
-delete's tombstone, and only over that very head: a write since refuses the copy. The
-delete's own call runs its check again and answers 503 only after a second refusal; a
-retry or the worker leaves it owed.
+out. A wait that runs out leaves the check owed: the delete's own call answers 503, and a
+retry answers `found=false` (below). The worker's checks of one pass share one wait
+budget: once it is spent, a check whose key is still unpublished fails at once rather than
+hold the key's lock through a wait of its own. A write below the head never becomes the
+head there, so a row is copied back only when the head is this delete's tombstone, and
+only over that very head: a write since refuses the copy. The delete's own call runs its
+check again and answers 503 only after a second refusal; a retry or the worker leaves it
+owed.
 
 Only when the key did not move on does the delete stand and retire the removed version's
 vectors and chunks: every chunk row its value's passages can hold (`passage_identities`:
