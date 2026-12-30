@@ -121,8 +121,10 @@ def _set(**body: Any) -> Any:
     )
 
 
-def _read(org: str = "acme") -> Any:
-    return asyncio.run(handler.handle_org_embedding_endpoint(OrgEmbeddingEndpointInput(org=org)))
+def _read(org: str = "acme", role: str = "served") -> Any:
+    return asyncio.run(
+        handler.handle_org_embedding_endpoint(OrgEmbeddingEndpointInput(org=org, role=role))
+    )
 
 
 def _admin(**body: Any) -> Any:
@@ -203,13 +205,49 @@ def test_the_read_names_the_model_and_width_the_endpoint_must_answer(
     server must answer as and the width of its vectors, or when a deployment no route can
     stand in for names one."""
     from server.embedding import embedder
+    from server.settings import settings
 
     monkeypatch.setattr(embedder, "get_embedder", lambda: FakeNGramEmbedder(dim=8))
     monkeypatch.setattr(embedder, "served_refusal", lambda: None)
     out = _read()
     assert (out.state, out.model, out.dims) == ("none", "fake-ngram-8", 8)
+    missing = embedder.EmbedderKeyMissing("text-embedding-3-large", "openai", "no key")
+    monkeypatch.setattr(embedder, "served_refusal", lambda: missing)
+    out = _read()
+    assert (out.model, out.dims) == ("", 0)
+    monkeypatch.setattr(embedder, "served_refusal", lambda: None)
     settings_override(embedding_model="bedrock:amazon.titan-embed-text-v2:0")
-    assert (_read().model, _read().dims) == ("", 0)
+    out = _read()
+    assert (out.model, out.dims) == ("", 0)
+    settings_override(embedding_model="text-embedding-3-large")
+    monkeypatch.setattr(type(settings), "gateway_required", lambda self: True)
+    out = _read()
+    assert (out.model, out.dims) == ("", 0)
+
+
+def test_the_content_route_names_its_model_and_never_fails_on_refused_settings(
+    table, org_admin, settings_override, monkeypatch
+) -> None:
+    """Fails when the content route's read does not name the content endpoint's model, or
+    when content settings the boot allows without content namespaces (an empty model under
+    the compatible provider) fail its read or a clear of it."""
+    monkeypatch.setattr(handler.pg, "enabled", lambda: True)
+    settings_override(
+        content_embedding_provider="compatible",
+        content_embedding_model="bge-m3",
+        content_embedding_base_url="https://content.example/v1",
+        content_embedding_max_input_tokens=8192,
+    )
+    out = _read(role="content")
+    assert (out.state, out.model, out.dims) == ("none", "bge-m3", 1024)
+    settings_override(content_embedding_model="")
+    out = _read(role="content")
+    assert (out.state, out.model, out.dims) == ("none", "", 0)
+    out = _set(role="content", base_url="", api_key=None)
+    assert (out.state, out.model) == ("none", "")
+    assert table.rows["acme", "content"]["base_url"] == ""
+    table.rows["acme", "content"]["base_url"] = URL
+    assert _read(role="content").state == "not_verified"
 
 
 def test_only_an_org_admin_on_its_own_token_sets_or_reads_the_route(table, verify, org_admin):

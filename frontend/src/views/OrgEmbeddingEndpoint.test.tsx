@@ -18,6 +18,7 @@ const NOTE =
   "Embedding calls of these namespaces go to your endpoint. The deployment's language model still reads their content and your queries.";
 const UNSET: Route = {
   org: "acme",
+  role: "served",
   base_url: "",
   has_key: false,
   fallback_to_deployment: false,
@@ -61,7 +62,7 @@ describe("OrgEmbeddingEndpoint", () => {
     expect(await screen.findByText("text-embedding-3-large (1024 dimensions)")).toBeInTheDocument();
     expect(screen.getByText(NOTE)).toBeInTheDocument();
     expect(screen.getByText("Not set")).toBeInTheDocument();
-    expect(api.getOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", expect.anything());
+    expect(api.getOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", "served", expect.anything());
     // Nothing to test or clear until a route is saved.
     expect(screen.queryByRole("button", { name: "Test" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
@@ -75,9 +76,11 @@ describe("OrgEmbeddingEndpoint", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Set…" }));
     const dialog = await screen.findByRole("dialog", { name: "Set the embedding endpoint" });
     expect(dialog).toHaveTextContent("must answer as text-embedding-3-large with 1024-dimension vectors");
-    const fallback = within(dialog).getByRole("switch", { name: "Fall back to the deployment's provider" });
+    const fallback = within(dialog).getByRole("switch", { name: "Fall back to the deployment's embedding provider" });
     expect(fallback).not.toBeChecked();
-    expect(fallback).toHaveAccessibleDescription(/never goes to the deployment's embedding provider/);
+    expect(fallback).toHaveAccessibleDescription(
+      "Writes are refused (503) until the endpoint answers, and background work waits, so the org's stored text never goes to the deployment's embedding provider. A search's query goes there whenever the endpoint does not serve it.",
+    );
     expect(await axeViolations(dialog)).toEqual([]);
     await userEvent.type(within(dialog).getByLabelText("Endpoint URL"), "https://gpu.acme.example/v1");
     await userEvent.type(within(dialog).getByLabelText("API key"), "org-key");
@@ -86,7 +89,7 @@ describe("OrgEmbeddingEndpoint", () => {
     await userEvent.type(calls, "8");
     await userEvent.click(within(dialog).getByRole("button", { name: "Test & save" }));
     await waitFor(() =>
-      expect(api.setOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", {
+      expect(api.setOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", "served", {
         base_url: "https://gpu.acme.example/v1",
         api_key: "org-key",
         fallback_to_deployment: false,
@@ -110,11 +113,13 @@ describe("OrgEmbeddingEndpoint", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Change…" }));
     const dialog = await screen.findByRole("dialog", { name: "Change the embedding endpoint" });
     expect(within(dialog).getByLabelText("API key")).toHaveAttribute("placeholder", "Stored, leave blank to keep");
-    await userEvent.click(within(dialog).getByRole("switch", { name: "Fall back to the deployment's provider" }));
+    await userEvent.click(
+      within(dialog).getByRole("switch", { name: "Fall back to the deployment's embedding provider" }),
+    );
     await userEvent.click(within(dialog).getByRole("button", { name: "Test & save" }));
     // No `api_key`: the server keeps the stored one for the same URL.
     await waitFor(() =>
-      expect(api.setOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", {
+      expect(api.setOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", "served", {
         base_url: "https://gpu.acme.example/v1",
         fallback_to_deployment: true,
         concurrency: 8,
@@ -154,9 +159,45 @@ describe("OrgEmbeddingEndpoint", () => {
     for (const call of vi.mocked(api.setOrgEmbeddingEndpoint).mock.calls) {
       expect(call).toEqual([
         "acme",
+        "served",
         { base_url: "https://gpu.acme.example/v1", fallback_to_deployment: false, concurrency: 8 },
       ]);
     }
+  });
+
+  it("re-reads the route before a Test and saves nothing when another change replaced the one shown", async () => {
+    const elsewhere = { ...SAVED, base_url: "https://other.acme.example/v1", fallback_to_deployment: true };
+    const cases: [Route, string][] = [
+      // A platform admin cleared the route.
+      [{ ...UNSET, updated_by: SAVED.updated_by, updated_at: "2026-01-03T00:00:00" }, "Not set"],
+      // Another org admin moved it to another URL and key.
+      [elsewhere, "https://other.acme.example/v1"],
+    ];
+    for (const [fresh, shows] of cases) {
+      vi.mocked(api.getOrgEmbeddingEndpoint).mockResolvedValueOnce(SAVED).mockResolvedValueOnce(fresh);
+      render(<OrgEmbeddingEndpoint />);
+      await userEvent.click(await screen.findByRole("button", { name: "Test" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "The embedding endpoint was changed since this page read it. Check the stored values and test again.",
+      );
+      expect(screen.getByText(shows)).toBeInTheDocument();
+      expect(api.getOrgEmbeddingEndpoint).toHaveBeenLastCalledWith("acme", "served");
+      cleanup();
+    }
+    expect(api.setOrgEmbeddingEndpoint).not.toHaveBeenCalled();
+  });
+
+  it("lists each verified space apart when two store under one model label", async () => {
+    const errors = vi.spyOn(console, "error");
+    const space = SAVED.spaces[0];
+    vi.mocked(api.getOrgEmbeddingEndpoint).mockResolvedValue({
+      ...SAVED,
+      spaces: [space, { ...space, verified_at: null }],
+    });
+    render(<OrgEmbeddingEndpoint />);
+    expect(await screen.findAllByText("text-embedding-3-large")).toHaveLength(2);
+    expect(errors.mock.calls.flat().join(" ")).not.toMatch(/same key/);
+    errors.mockRestore();
   });
 
   it("clears the endpoint once confirmed, and not when declined", async () => {
@@ -171,7 +212,7 @@ describe("OrgEmbeddingEndpoint", () => {
     expect(confirmAction).toHaveBeenLastCalledWith(
       expect.objectContaining({ title: "Clear the embedding endpoint of acme?", confirmLabel: "Clear", danger: true }),
     );
-    await waitFor(() => expect(api.setOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", { base_url: "" }));
+    await waitFor(() => expect(api.setOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", "served", { base_url: "" }));
     expect(await screen.findByText("Not set")).toBeInTheDocument();
   });
 
@@ -183,5 +224,43 @@ describe("OrgEmbeddingEndpoint", () => {
     expect(set).toHaveAccessibleDescription("This deployment's embedding calls cannot go to an org's own endpoint.");
     await userEvent.click(set);
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows the content endpoint only where the deployment takes one or one is stored", async () => {
+    const content: Route = { ...UNSET, role: "content", model: "bge-m3", dims: 1024 };
+    vi.mocked(api.getOrgEmbeddingEndpoint).mockResolvedValue({ ...content, model: "", dims: 0 });
+    const { container } = render(<OrgEmbeddingEndpoint routeRole="content" />);
+    await waitFor(() => expect(api.getOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", "content", expect.anything()));
+    expect(container).toBeEmptyDOMElement();
+    cleanup();
+
+    // A route stored before the deployment stopped taking one can still be cleared.
+    vi.mocked(api.getOrgEmbeddingEndpoint).mockResolvedValue({ ...SAVED, role: "content", model: "", dims: 0 });
+    render(<OrgEmbeddingEndpoint routeRole="content" />);
+    expect(await screen.findByRole("button", { name: "Clear" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Change…" })).toHaveAccessibleDescription(
+      "This deployment's content embedding calls cannot go to an org's own endpoint.",
+    );
+    cleanup();
+
+    vi.mocked(api.getOrgEmbeddingEndpoint).mockResolvedValue(content);
+    vi.mocked(api.setOrgEmbeddingEndpoint).mockResolvedValue({ ...SAVED, role: "content", model: "bge-m3" });
+    render(<OrgEmbeddingEndpoint routeRole="content" />);
+    expect(await screen.findByRole("heading", { name: "Content embedding endpoint" })).toBeInTheDocument();
+    expect(screen.getByText("bge-m3 (1024 dimensions)")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Set…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Set the content embedding endpoint" });
+    const fallback = within(dialog).getByRole("switch", { name: "Fall back to the deployment's content endpoint" });
+    expect(fallback).toHaveAccessibleDescription(/^Queued documents wait until the endpoint answers/);
+    await userEvent.type(within(dialog).getByLabelText("Endpoint URL"), "https://gpu.acme.example/v1");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Test & save" }));
+    await waitFor(() =>
+      expect(api.setOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", "content", {
+        base_url: "https://gpu.acme.example/v1",
+        fallback_to_deployment: false,
+        concurrency: 4,
+      }),
+    );
+    expect(toast).toHaveBeenCalledWith("The content embedding endpoint of acme passed the test and is saved", "ok");
   });
 });

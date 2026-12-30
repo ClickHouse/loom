@@ -169,7 +169,10 @@ def _serves(role: str) -> tuple[str, int]:
     if settings.gateway_required() or _deployment_refusal(role):
         return "", 0
     if role == "content":
-        embedder: object = content_embedder(settings.content_model())
+        try:
+            embedder: object = content_embedder(settings.content_model())
+        except ValueError:  # content settings Health names as their own problem
+            return "", 0
     elif served_refusal() is None:
         embedder = get_embedder()
     else:
@@ -216,7 +219,10 @@ def _state(row: dict[str, Any]) -> RouteState:
     # failed.
     if row["last_error"]:
         return "failing"
-    current = current_space(str(row["role"]))
+    try:
+        current = current_space(str(row["role"]))
+    except ValueError:  # content settings Health names as their own problem
+        current = ""
     spaces = embedding_route.spaces_of(str(row["spaces"]))
     if current and any(s.get("space") == current for s in spaces):
         return "verified"

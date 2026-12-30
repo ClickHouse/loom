@@ -8,6 +8,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   getOrgEmbeddingEndpoint,
   setOrgEmbeddingEndpoint,
+  type EmbeddingRouteRole,
   type EmbeddingRouteState,
   type OrgEmbeddingEndpoint as Route,
 } from "../api/embeddingEndpoint";
@@ -56,52 +57,109 @@ const STATES: Record<EmbeddingRouteState, { label: string; badge: BadgeState; li
   },
 };
 
-const FALLBACK_ON = "A call the endpoint does not serve goes to the deployment's embedding provider.";
-const FALLBACK_OFF =
-  "A call the endpoint does not serve waits and is retried, so the org's stored text never goes to the deployment's embedding provider. A search's query goes there whenever the endpoint does not serve it.";
-const NO_ROUTE = "This deployment's embedding calls cannot go to an org's own endpoint.";
+/** The words that differ between the org's two routes. */
+interface Words {
+  heading: string;
+  /** The route's name inside a sentence. */
+  name: string;
+  /** The deployment's model the endpoint serves. */
+  model: string;
+  /** Where a call goes without the route. */
+  provider: string;
+  /** What the route carries. */
+  calls: string;
+  /** What waits while the endpoint does not answer and the fallback is off. */
+  held: string;
+}
+
+const WORDS: Record<EmbeddingRouteRole, Words> = {
+  served: {
+    heading: "Embedding endpoint",
+    name: "embedding endpoint",
+    model: "the deployment's embedding model",
+    provider: "the deployment's embedding provider",
+    calls: "embedding calls",
+    // Writes embed before they store (docs/architecture/embedding-routes.md#failure-policy).
+    held: "Writes are refused (503) until the endpoint answers, and background work waits",
+  },
+  content: {
+    heading: "Content embedding endpoint",
+    name: "content embedding endpoint",
+    model: "the deployment's content embedding model, for the org's content namespaces",
+    provider: "the deployment's content endpoint",
+    calls: "content embedding calls",
+    // Content chunks are queued for the embedding drain.
+    held: "Queued documents wait until the endpoint answers",
+  },
+};
+
+const fallbackOn = (w: Words) => `A call the endpoint does not serve goes to ${w.provider}.`;
+const fallbackOff = (w: Words) =>
+  `${w.held}, so the org's stored text never goes to ${w.provider}. A search's query goes there whenever the endpoint does not serve it.`;
+const noRoute = (w: Words) => `This deployment's ${w.calls} cannot go to an org's own endpoint.`;
+
+/** Whether another change replaced the route the panel shows. A stored call failure moves
+ *  only the state and the time, which a Test is there to clear. */
+function replaced(seen: Route, fresh: Route): boolean {
+  return (
+    fresh.base_url !== seen.base_url ||
+    fresh.has_key !== seen.has_key ||
+    fresh.fallback_to_deployment !== seen.fallback_to_deployment ||
+    fresh.concurrency !== seen.concurrency
+  );
+}
 
 /**
- * The org's embedding endpoint, for an org admin on a token it uses itself: the org's own
- * OpenAI-compatible endpoint, such as a GPU host, serving the deployment's embedding model.
- * Every save is tested against the deployment's own vectors before it is stored, and Test
- * runs that check again on the saved endpoint.
+ * One of the org's embedding endpoints, for an org admin on a token it uses itself: the
+ * org's own OpenAI-compatible endpoint, such as a GPU host, serving the deployment's
+ * embedding model, or for `routeRole` "content" its content embedding model. Every save is
+ * tested against the deployment's own vectors before it is stored, and Test runs that check
+ * again on the saved endpoint. The content endpoint shows only where the deployment can take
+ * one, or one is stored.
  */
-export function OrgEmbeddingEndpoint() {
+export function OrgEmbeddingEndpoint({ routeRole: role = "served" }: { routeRole?: EmbeddingRouteRole }) {
   const { org } = useIdentity();
+  const words = WORDS[role];
   const [route, setRoute] = useState<Route | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   const [editing, setEditing] = useState(false);
   // The change in flight: a Test or a Clear.
   const [busy, setBusy] = useState<"" | "test" | "clear">("");
-  // Why the last Test failed, in the server's words; the next action clears it.
+  // Why the last Test failed or did not run; the next action clears it.
   const [refusal, setRefusal] = useState("");
 
   useAbortableEffect(
     (signal, live) => {
       setError(null);
-      getOrgEmbeddingEndpoint(org, { signal })
+      getOrgEmbeddingEndpoint(org, role, { signal })
         .then((r) => live() && setRoute(r))
         .catch((e) => live() && setError(e));
     },
     [reload],
   );
 
-  // A save of the stored values runs the save's check again: a pass clears the last error
-  // and keeps the org's cached vectors, and a failure changes nothing.
-  const test = async (saved: Route) => {
+  // A save of the stored values runs the save's check again: a pass clears the last error,
+  // and a failure changes nothing. It re-reads the route first and saves only the one shown,
+  // so a stale panel never undoes another admin's change or a platform admin's clear.
+  const test = async (seen: Route) => {
     setBusy("test");
     setRefusal("");
     try {
+      const fresh = await getOrgEmbeddingEndpoint(org, role);
+      if (replaced(seen, fresh)) {
+        setRoute(fresh);
+        setRefusal(`The ${words.name} was changed since this page read it. Check the stored values and test again.`);
+        return;
+      }
       setRoute(
-        await setOrgEmbeddingEndpoint(org, {
-          base_url: saved.base_url,
-          fallback_to_deployment: saved.fallback_to_deployment,
-          concurrency: saved.concurrency,
+        await setOrgEmbeddingEndpoint(org, role, {
+          base_url: fresh.base_url,
+          fallback_to_deployment: fresh.fallback_to_deployment,
+          concurrency: fresh.concurrency,
         }),
       );
-      toast(`The embedding endpoint of ${org} passed the test`, "ok");
+      toast(`The ${words.name} of ${org} passed the test`, "ok");
     } catch (e) {
       setRefusal(refusalLine(e));
     } finally {
@@ -111,8 +169,8 @@ export function OrgEmbeddingEndpoint() {
 
   const clear = async () => {
     const ok = await confirmAction({
-      title: `Clear the embedding endpoint of ${org}?`,
-      message: "Its URL and key are dropped, and the org's embedding calls go back to the deployment's provider.",
+      title: `Clear the ${words.name} of ${org}?`,
+      message: `Its URL and key are dropped, and the org's ${words.calls} go back to ${words.provider}.`,
       confirmLabel: "Clear",
       danger: true,
     });
@@ -120,8 +178,8 @@ export function OrgEmbeddingEndpoint() {
     setBusy("clear");
     setRefusal("");
     try {
-      setRoute(await setOrgEmbeddingEndpoint(org, { base_url: "" }));
-      toast(`${org} embeds with the deployment's provider`, "ok");
+      setRoute(await setOrgEmbeddingEndpoint(org, role, { base_url: "" }));
+      toast(`The ${words.calls} of ${org} go to ${words.provider}`, "ok");
     } catch (e) {
       toastError("Clear failed", e);
     } finally {
@@ -131,18 +189,20 @@ export function OrgEmbeddingEndpoint() {
 
   const set = !!route?.base_url;
   const shown = route && STATES[route.state];
+  // Most deployments take no content endpoint: its panel waits for a read that names one.
+  if (role === "content" && !(route?.model || set)) return null;
   return (
     <Panel>
       <SectionHeading
-        label="Embedding endpoint"
+        label={words.heading}
         level={2}
-        caption={`${org}'s own OpenAI-compatible endpoint, such as a GPU host, serving the deployment's embedding model.`}
+        caption={`${org}'s own OpenAI-compatible endpoint, such as a GPU host, serving ${words.model}.`}
       />
       {!!error && (
-        <ListState kind="error" things="the embedding endpoint" error={error} onRetry={() => setReload((n) => n + 1)} />
+        <ListState kind="error" things={`the ${words.name}`} error={error} onRetry={() => setReload((n) => n + 1)} />
       )}
       {!error && route === null && (
-        <LoadingSkeleton label="Loading the embedding endpoint">
+        <LoadingSkeleton label={`Loading the ${words.name}`}>
           <SkeletonText lines={3} />
         </LoadingSkeleton>
       )}
@@ -151,7 +211,7 @@ export function OrgEmbeddingEndpoint() {
           {route.note && <Alert state="info" size="medium" text={route.note} />}
           <MetaList>
             <MetaRow label="Model to serve" mono={!!route.model}>
-              {route.model ? `${route.model} (${route.dims} dimensions)` : NO_ROUTE}
+              {route.model ? `${route.model} (${route.dims} dimensions)` : noRoute(words)}
             </MetaRow>
             <MetaRow label="Status">
               <span className="inline-flex flex-wrap items-center gap-2">
@@ -167,13 +227,14 @@ export function OrgEmbeddingEndpoint() {
                 <MetaRow label="Key">{route.has_key ? "Stored" : "None"}</MetaRow>
                 <MetaRow label="Calls at once">{route.concurrency} across the deployment</MetaRow>
                 <MetaRow label="Fallback">
-                  {route.fallback_to_deployment ? `On. ${FALLBACK_ON}` : `Off. ${FALLBACK_OFF}`}
+                  {route.fallback_to_deployment ? `On. ${fallbackOn(words)}` : `Off. ${fallbackOff(words)}`}
                 </MetaRow>
                 <MetaRow label="Verified for">
                   {route.spaces.length === 0
                     ? "No model"
-                    : route.spaces.map((s) => (
-                        <span key={s.model} className="block">
+                    : route.spaces.map((s, i) => (
+                        // Two spaces can store under one label, such as one model at two widths.
+                        <span key={i} className="block">
                           <span className="font-mono">{s.model}</span> ({s.dims} dimensions)
                           {s.verified_at && (
                             <>
@@ -233,7 +294,7 @@ export function OrgEmbeddingEndpoint() {
                 </Button>
               </>
             )}
-            <Unavailable reason={route.model ? null : NO_ROUTE}>
+            <Unavailable reason={route.model ? null : noRoute(words)}>
               <Button
                 type="primary"
                 htmlType="button"
@@ -252,6 +313,7 @@ export function OrgEmbeddingEndpoint() {
       {editing && route && (
         <EndpointDialog
           org={org}
+          role={role}
           route={route}
           onClose={() => setEditing(false)}
           onSaved={(r) => {
@@ -281,15 +343,18 @@ function callsAtOnce(text: string): number | null {
  *  test is over. */
 function EndpointDialog({
   org,
+  role,
   route,
   onClose,
   onSaved,
 }: {
   org: string;
+  role: EmbeddingRouteRole;
   route: Route;
   onClose: () => void;
   onSaved: (r: Route) => void;
 }) {
+  const words = WORDS[role];
   const id = useId();
   const [url, setUrl] = useState(route.base_url);
   const [key, setKey] = useState("");
@@ -306,14 +371,14 @@ function EndpointDialog({
     setBusy(true);
     setRefused(null);
     try {
-      const saved = await setOrgEmbeddingEndpoint(org, {
+      const saved = await setOrgEmbeddingEndpoint(org, role, {
         base_url: url.trim(),
         // Left out, the stored key is kept while the URL stays the same.
         ...(key ? { api_key: key } : {}),
         fallback_to_deployment: fallback,
         concurrency: calls,
       });
-      toast(`The embedding endpoint of ${org} passed the test and is saved`, "ok");
+      toast(`The ${words.name} of ${org} passed the test and is saved`, "ok");
       onSaved(saved);
     } catch (e) {
       const field = e instanceof ApiError && typeof e.detail.field === "string" ? e.detail.field : "";
@@ -330,7 +395,7 @@ function EndpointDialog({
       onOpenChange={(v) => {
         if (!v && !busy) onClose();
       }}
-      title={route.base_url ? "Change the embedding endpoint" : "Set the embedding endpoint"}
+      title={`${route.base_url ? "Change" : "Set"} the ${words.name}`}
       description={`The endpoint must answer as ${route.model} with ${route.dims}-dimension vectors. Loom tests it against the deployment's own vectors before it saves.`}
       className="max-w-[560px] w-full"
     >
@@ -392,13 +457,13 @@ function EndpointDialog({
         </div>
         <div>
           <Switch
-            label="Fall back to the deployment's provider"
+            label={`Fall back to ${words.provider}`}
             checked={fallback}
             onCheckedChange={(v) => setFallback(v === true)}
             aria-describedby={`${id}fallback-hint`}
           />
           <p id={`${id}fallback-hint`} className="m-0 mt-1 text-xs text-text-muted">
-            {fallback ? FALLBACK_ON : FALLBACK_OFF}
+            {fallback ? fallbackOn(words) : fallbackOff(words)}
           </p>
         </div>
         {refused && !["base_url", "concurrency"].includes(refused.field) && (

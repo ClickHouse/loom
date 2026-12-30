@@ -17,6 +17,7 @@ vi.mock("../api", async (importOriginal) => {
   };
 });
 vi.mock("../api/embeddingEndpoint", () => ({ getOrgEmbeddingEndpoint: vi.fn(), setOrgEmbeddingEndpoint: vi.fn() }));
+vi.mock("./ModelsSettings", () => ({ ModelsSettings: () => <h2>Deployment models</h2> }));
 
 const WAIT = { timeout: 5000 };
 
@@ -37,14 +38,16 @@ beforeEach(() => {
     "fetch",
     vi.fn(async () => new Response("{}", { status: 200 })),
   );
-  vi.mocked(api.getOrgEmbeddingEndpoint).mockResolvedValue({
-    org: "acme",
+  vi.mocked(api.getOrgEmbeddingEndpoint).mockImplementation(async (org, role) => ({
+    org,
+    role,
     base_url: "",
     has_key: false,
     fallback_to_deployment: false,
     concurrency: 0,
-    model: "text-embedding-3-large",
-    dims: 1024,
+    // No content endpoint on this deployment.
+    model: role === "served" ? "text-embedding-3-large" : "",
+    dims: role === "served" ? 1024 : 0,
     spaces: [],
     state: "none",
     last_error: "",
@@ -53,7 +56,7 @@ beforeEach(() => {
     note: "",
     updated_by: "",
     updated_at: null,
-  });
+  }));
 });
 afterEach(() => {
   cleanup();
@@ -68,8 +71,21 @@ describe("Settings › Models & keys", () => {
     render(<Setup />);
     expect(await screen.findByRole("tab", { name: "Models & keys" }, WAIT)).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "Embedding endpoint" }, WAIT)).toBeInTheDocument();
-    expect(api.getOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", expect.anything());
+    expect(api.getOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", "served", expect.anything());
+    expect(api.getOrgEmbeddingEndpoint).toHaveBeenCalledWith("acme", "content", expect.anything());
+    expect(screen.queryByRole("heading", { name: "Content embedding endpoint" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Deployment models" })).toBeNull();
     expect(screen.queryByText("Deployment-wide")).toBeNull();
+    expect(screen.getByText("acme")).toBeInTheDocument();
+  });
+
+  it("names both scopes in the header when the tab holds the deployment's models and the org's endpoint", async () => {
+    seed({ roles: ["org_admin", "platform_admin"] });
+    render(<Setup />);
+    expect(await screen.findByRole("heading", { name: "Deployment models" }, WAIT)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Embedding endpoint" }, WAIT)).toBeInTheDocument();
+    expect(screen.getByText("Deployment-wide")).toBeInTheDocument();
+    expect(screen.getByText("acme")).toBeInTheDocument();
   });
 
   it("offers no embedding endpoint to an org admin's scoped or delegated token, which the server refuses", async () => {

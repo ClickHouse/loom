@@ -2,6 +2,10 @@
 // serving the deployment's model (docs/architecture/embedding-routes.md).
 import { post, type RequestOpts } from "../api";
 
+/** Which route (`RouteRole`): "served" stands in for the deployment's embedder, "content"
+ *  for the content namespaces' own endpoint under the Postgres authority. */
+export type EmbeddingRouteRole = "served" | "content";
+
 /** What the route does now (`RouteState` in `server/identity/api/models_embedding_endpoint.py`). */
 export type EmbeddingRouteState = "none" | "verified" | "not_verified" | "failing" | "held" | "gateway_required";
 
@@ -15,6 +19,7 @@ export interface VerifiedSpace {
 /** The fields of `OrgEmbeddingEndpointOutput` the panel reads; never the key. */
 export interface OrgEmbeddingEndpoint {
   org: string;
+  role: EmbeddingRouteRole;
   base_url: string;
   has_key: boolean;
   fallback_to_deployment: boolean;
@@ -43,12 +48,20 @@ export interface EmbeddingEndpointChange {
   concurrency?: number;
 }
 
-export function getOrgEmbeddingEndpoint(org: string, opts: RequestOpts = {}): Promise<OrgEmbeddingEndpoint> {
-  return post("/v1/org.embedding_endpoint", { org }, opts.signal);
+export function getOrgEmbeddingEndpoint(
+  org: string,
+  role: EmbeddingRouteRole,
+  opts: RequestOpts = {},
+): Promise<OrgEmbeddingEndpoint> {
+  return post("/v1/org.embedding_endpoint", { org, role }, opts.signal);
 }
 
 /** Verify the endpoint against the deployment's vectors and store the route once it passes;
  *  a refusal changes nothing. An empty `base_url` clears the route and its key. */
-export function setOrgEmbeddingEndpoint(org: string, change: EmbeddingEndpointChange): Promise<OrgEmbeddingEndpoint> {
-  return post("/v1/org.set_embedding_endpoint", { org, ...change });
+export function setOrgEmbeddingEndpoint(
+  org: string,
+  role: EmbeddingRouteRole,
+  change: EmbeddingEndpointChange,
+): Promise<OrgEmbeddingEndpoint> {
+  return post("/v1/org.set_embedding_endpoint", { org, role, ...change });
 }

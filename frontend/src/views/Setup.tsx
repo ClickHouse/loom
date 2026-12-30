@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
@@ -137,9 +137,12 @@ export function Setup() {
           </>
         }
       >
-        {tab === "models" && canManageModels ? (
-          <span className="text-sm text-text-muted">Deployment-wide</span>
-        ) : tab === "identity" || tab === "models" ? (
+        {tab === "models" ? (
+          <>
+            {canManageModels && <span className="text-sm text-text-muted">Deployment-wide</span>}
+            {canRouteEmbedding && <ScopeBadge kind="org" value={identity.org} />}
+          </>
+        ) : tab === "identity" ? (
           <ScopeBadge kind="org" value={identity.org} />
         ) : (
           <ScopeBadge kind="namespace" value={namespace} />
@@ -239,11 +242,16 @@ export function Setup() {
           )}
         </Tabs.Content>
         <Tabs.Content value="models">
-          {/* The deployment's models are a platform admin's; the org's own embedding endpoint
-              serving them is an org admin's, keyed by org like the Identity tab. */}
+          {/* The deployment's models are a platform admin's; the org's own embedding endpoints
+              serving them are an org admin's, keyed by org like the Identity tab. */}
           <div className="space-y-8">
             {canManageModels && <ModelsSettings />}
-            {canRouteEmbedding && <OrgEmbeddingEndpoint key={identity.org} />}
+            {canRouteEmbedding && (
+              <Fragment key={identity.org}>
+                <OrgEmbeddingEndpoint />
+                <OrgEmbeddingEndpoint routeRole="content" />
+              </Fragment>
+            )}
             {!canManageModels && !canRouteEmbedding && <p>Model settings require a platform administrator.</p>}
           </div>
         </Tabs.Content>

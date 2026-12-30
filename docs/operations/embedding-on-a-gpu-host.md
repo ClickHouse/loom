@@ -111,13 +111,22 @@ endpoint, and **Clear** removes it. The same is `org.set_embedding_endpoint` ove
 an SDK ([an org's own embedding
 endpoint](../getting-started/models-and-keys.md#an-orgs-own-embedding-endpoint)).
 
-With the fallback off, the default, a call the endpoint does not serve waits and is
-retried, and the org's stored text never goes to the deployment's embedding provider; with
-it on, the deployment's provider embeds that call. A search's query embeds at the
-deployment's provider whenever the endpoint does not serve it. Collections, restricted
+With the fallback off, the default, the org's stored text never goes to the deployment's
+embedding provider: while the endpoint does not answer, a write that embeds before it
+stores, such as `memory.set`, answers 503 `EMBEDDING_ROUTE_HELD` for the agent to retry,
+and background work waits ([failure
+policy](../architecture/embedding-routes.md#failure-policy)). With it on, the deployment's
+provider embeds what the endpoint does not. A search's query embeds at the deployment's
+provider whenever the endpoint does not serve it. Collections, restricted
 namespaces, repositories and namespaces with a default label stay on the deployment's
 provider until their own admin opts them in for the host ([which calls a route
 carries](../architecture/embedding-routes.md#which-calls-a-route-carries)).
+
+Where content namespaces embed at a host of their own
+(`LOOM_CONTENT_EMBEDDING_PROVIDER=compatible` under the Postgres authority), their
+documents need a second endpoint, serving the content model, set with `"role": "content"`:
+the panel then shows a **Content embedding endpoint** beside the first. Without it, the
+content namespaces' chunks embed at the deployment's content endpoint.
 
 ### 4. Watch it
 

@@ -1159,7 +1159,9 @@ deployment's provider. `concurrency` is how many calls at once each Loom process
 endpoint. `org.embedding_endpoint` reads the route's state, never its key. A search's query
 embeds on the endpoint when every namespace it reads is routed, and on the deployment's
 model otherwise or when the endpoint is slow; it is never refused. Under the Postgres
-authority, `"role": "content"` sets a second route for the content embedding model.
+authority, `"role": "content"` sets a second route for the content embedding model, which
+the same Settings tab shows as **Content embedding endpoint** where the deployment's
+content namespaces embed at an endpoint of their own.
 
 Collections, restricted namespaces, repositories and namespaces with a default label stay
 on the deployment's model until their own admin opts them in for the endpoint's host, with
