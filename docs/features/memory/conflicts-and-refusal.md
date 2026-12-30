@@ -687,6 +687,15 @@ A token whose read scope is narrowed to one user or session gets in a row's
 `conflict_with_hidden: true` when it left one out. A `conflicts.resolve` without
 `peer_id` still writes every peer flagged against the row.
 
+A row names the class its text is read by (`source_class`) when its memory was
+copied from outside Loom: `imported` or `external`, and `imported` for a memory
+that stores no class or one Loom does not know. A decision's row served with the
+people of a record a copy wrote names the stricter copied class of the two. A
+row written in Loom names none. Under `fields` every row keeps `memory_id`,
+`memory_key`, `sensitivity` and that class, so over MCP a copied row's `value`
+and `memory_type` are fenced as data
+([copied text reaching a model](../provenance.md#copied-text-reaching-a-model)).
+
 All five are HTTP, SDK (`agent.conflicts.*`) and dashboard operations. `conflicts.list`
 and `conflicts.resolve` are MCP tools too: the `all` toolset lists both, `readonly` lists
 `conflicts.list`, and `core` reaches both through `loom_op`. The `assistant` and

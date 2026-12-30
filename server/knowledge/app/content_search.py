@@ -98,7 +98,7 @@ from server.knowledge.domain.content_search import (
 )
 from server.knowledge.domain.vector_lists import Candidate, Rescored, SliceStats
 from server.knowledge.store import content_search as store
-from server.knowledge.store import source_keys, vector_codes
+from server.knowledge.store import shard_holds, source_keys, vector_codes
 from server.knowledge.store.content_search import HeadCheck, PageKey, ShardAnswer
 from server.knowledge.store.vector_codes import LegQuery
 from server.memory.domain.definitions import Name
@@ -1136,6 +1136,42 @@ async def _page(
     return _Page(walk.page, passed, short=walk.short, walked=walk.checked, rounds=rounds)
 
 
+async def _held_keys(
+    page: Sequence[Fused],
+    checked: Mapping[ChunkKey, _Checked],
+    by_ns: Mapping[int, Entry],
+    keys: Mapping[Any, Any],
+    lost: _Lost,
+    deadline: float,
+) -> dict[tuple[int, bytes, int], content_seal.DocumentKey]:
+    """The document keys `held_keys` rows keep, by (ns_id, doc_key, content_version), for
+    each candidate of `page` whose head in `checked` holds a key whose source key was not
+    read: a version a document hold keeps once its source key is gone. One read a
+    (namespace, shard), each by the deadline: a read cut or failed opens none of its
+    versions, and says so in `lost`."""
+    missing: dict[tuple[int, int], set[tuple[bytes, int]]] = {}
+    for f in page:
+        head = checked[f.key].head
+        ns_id, doc_key, version = f.key[:3]
+        entry = by_ns[ns_id]
+        if head["wrapped_key"] and (
+            (entry.namespace, head["source_id"], int(head["key_no"])) not in keys
+        ):
+            missing.setdefault((ns_id, entry.shard_of(doc_key)), set()).add((doc_key, version))
+
+    async def held_on(
+        ns_id: int, shard_id: int, versions: set[tuple[bytes, int]]
+    ) -> dict[tuple[bytes, int], content_seal.DocumentKey]:
+        c = await content_directory.search_client(shard_id)
+        return await shard_holds.held_document_keys(by_ns[ns_id], c, versions)
+
+    sends = {group: held_on(*group, versions) for group, versions in missing.items()}
+    found: dict[tuple[int, bytes, int], content_seal.DocumentKey] = {}
+    for (ns_id, _), opened in (await lost.wait(sends, deadline)).items():
+        found |= {(ns_id, *v): k for v, k in opened.items()}
+    return found
+
+
 async def _hits(
     org: str,
     page: Sequence[Fused],
@@ -1147,11 +1183,12 @@ async def _hits(
 ) -> tuple[dict[ChunkKey, ContentHit], set[ChunkKey]]:
     """The passages of `page`, whose heads and segments `checked` holds, by key, in page
     order: one Postgres statement reads the source keys their heads name, and each document
-    key is unwrapped and its segments opened. A candidate whose head holds no key or whose
-    source key was deleted, both erased, is left out. A key read the deadline cuts serves no
-    passage, and says so in `lost`. A glossary-only candidate is served with the first of
-    the glossary leg's `names` its text holds whole, and left out when it holds none: those
-    come back apart, for the page to refill."""
+    key is unwrapped and its segments opened. A candidate whose head holds no key, or whose
+    source key was deleted and no legal hold keeps its document key (`_held_keys`), both
+    erased, is left out. A key read the deadline cuts serves no passage, and says so in
+    `lost`. A glossary-only candidate is served with the first of the glossary leg's `names`
+    its text holds whole, and left out when it holds none: those come back apart, for the
+    page to refill."""
     refs = set()
     for f in page:
         head = checked[f.key].head
@@ -1169,6 +1206,7 @@ async def _hits(
     except TimeoutError:
         lost.cut = True
         return {}, set()
+    held = await _held_keys(page, checked, by_ns, keys, lost, deadline)
     prepared = [(n, Name.of(n)) for n in names]
     out: dict[ChunkKey, ContentHit] = {}
     unnamed: set[ChunkKey] = set()
@@ -1176,10 +1214,16 @@ async def _hits(
         c = checked[f.key]
         entry = by_ns[f.key[0]]
         source = keys.get((entry.namespace, c.head["source_id"], int(c.head["key_no"])))
-        if not c.head["wrapped_key"] or source is None or not c.segments:
+        if not c.head["wrapped_key"] or not c.segments:
             continue
-        wrap_key, _ = content_seal.subkeys(source)
-        document_key = content_seal.unwrap(wrap_key, bytes.fromhex(str(c.head["wrapped_key"])))
+        if source is None:
+            document_key = held.get(f.key[:3])
+            if document_key is None:
+                continue
+        else:
+            wrap_key, _ = content_seal.subkeys(source)
+            wrapped = bytes.fromhex(str(c.head["wrapped_key"]))
+            document_key = content_seal.unwrap(wrap_key, wrapped)
         rows = [
             {
                 "chunk": s[0],
