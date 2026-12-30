@@ -3273,7 +3273,10 @@ A row under Changes agents ask for is a memory an agent asks to change: it shows
 memory's key, the agent, "Waiting for a person" and the newest change asked for. A row under
 Kinds and links Loom suggested is a suggestion: it shows the key of the memory it is listed
 under, "Waiting for review" and what is suggested, a kind with its status or a link in the
-relation's words. Both open the Review queue's Suggestions tab.
+relation's words. Both open the Review queue's Suggestions tab. The count of Kinds and links
+Loom suggested holds every pending suggestion, so where the card read the kind whole and
+lists fewer, a line under the rows says "The count includes suggestions that name memories
+you cannot read or that changed since.", in the tab's words for what it does not show.
 A row under Corrections is a correction that stopped or whose change plan waits: it
 shows the correction's id, its state in the Corrections view's words ("Interrupted",
 "Awaiting review" or "Partly published"), "N of M plan items applied" for a plan applied

@@ -1864,6 +1864,47 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
+  // Fails when the suggestions' count stands above fewer rows with no line saying why, in
+  // other words than the Suggestions tab's for those it does not show, when a kind whose
+  // rows were cut by the limit says it, or when another kind's count is read as suggestions.
+  it("says that the suggestions it counts hold some it cannot list", async () => {
+    const suggested = (ref: string) =>
+      entry({ kind: "link_suggestion", target_kind: "memory", target_key: "exp/cache-warm", ref, state: "pending" });
+    const suggestions = (total: number, over: Partial<WorklistKind> = {}) =>
+      kind("link_suggestion", total, { settle_op: "memory.suggestion_decide", settle_role: "writer", ...over });
+    const HEADING = "Kinds and links Loom suggested";
+    const LINE = /^The count includes suggestions that name memories you cannot read or that changed since\.$/;
+    const hidden = (card: HTMLElement) => section(card, HEADING).querySelector("[data-unlisted]");
+    // Three counted and two listed, the kind read whole: one names a memory the caller
+    // cannot read. An unknown kind that counts more than it lists says nothing.
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, suggestions(3), kind("audit_note", 2)],
+      entries: [suggested("s-1"), suggested("s-2"), entry()],
+    });
+    expect(hidden(card)).toHaveTextContent(LINE);
+    expect(section(card, "Audit note").querySelector("[data-unlisted]")).toBeNull();
+    expect(await axeViolations(card)).toEqual([]);
+
+    // None listed: the same line.
+    cleanup();
+    resetInsights();
+    const none = await openWorklist({ ...WORKLIST, kinds: [...WORKLIST.kinds, suggestions(2)] });
+    expect(hidden(none)).toHaveTextContent(LINE);
+
+    // Every counted one listed, or the rows cut at the limit: no such line.
+    for (const k of [suggestions(2), suggestions(40, { truncated: true })]) {
+      cleanup();
+      resetInsights();
+      const whole = await openWorklist({
+        ...WORKLIST,
+        kinds: [...WORKLIST.kinds, k],
+        entries: [suggested("s-1"), suggested("s-2")],
+      });
+      expect(hidden(whole)).toBeNull();
+    }
+  });
+
   // Fails when a suite's row opens another page, another suite or an address that keeps
   // a key of the page it left, when the row repeats the suite's name, or when it leaves
   // out how many drafts wait.
