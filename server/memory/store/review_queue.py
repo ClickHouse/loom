@@ -115,7 +115,7 @@ def _counted(where: str, narrow: str) -> str:
     and id) the request's namespace condition reads (`/*names*/` over `loom.memory_versions`,
     which holds the head the page lists too), as `decision_reviews.records_of` reads them.
     `narrow`, a condition each such record meets, keys that history read by the records' row
-    keys and ids. Version 0, which a build before migration 534 stores, names no version."""
+    keys and ids. Version 0, which a build before migration 535 stores, names no version."""
     shadow = (
         "FROM loom.decision_reviews"
         f" WHERE org = {{org:String}} AND namespace = {{shadow:String}} AND {narrow}"

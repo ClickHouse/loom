@@ -206,7 +206,7 @@ LIMIT {{read_plus_one:UInt32}}
 # (a person's kept version) folds for no other row holding the same version number.
 # That term names no table, so it lets in no version an open publication request names,
 # which only a read of the live heads does (`label_scope.REQUESTED_TABLES`), as no history
-# read admits one. Version 0, which a build before migration 534 stores, names neither.
+# read admits one. Version 0, which a build before migration 535 stores, names neither.
 _READABLE_SQL: Final = """
   AND ((namespace, memory_id) NOT IN {apart_pairs:Array(Tuple(String, UUID))}
        OR (namespace, agent, user_id, session_id, memory_key, memory_id, reviewed_version)

@@ -1095,7 +1095,7 @@ async def shadow_decision(
     """A decision stored in its namespace's derived shadow at version 200 under the set 7,
     which the caller reads, whose key held version 100 of the same text under the set 8,
     which the caller does not, with `records` of its content (the version each was made
-    on, 0 for one a build before migration 534 stored, its actor, action and time, and
+    on, 0 for one a build before migration 535 stored, its actor, action and time, and
     optionally its `via` and the id it `withdraws`; an `upgrade` record takes the id
     `adopted` gives one), read and stored by the store's own statements on clickhouse-local,
     where the history's statement reads each version's status (both `active`).

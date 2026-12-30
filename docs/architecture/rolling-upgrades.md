@@ -29539,8 +29539,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_effects.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1124. **A review record names the version it was made on** (migration
-      `534_decision_review_version.sql`): `loom.decision_reviews` gains `reviewed_version`,
+1136. **A review record names the version it was made on** (migration
+      `535_decision_review_version.sql`): `loom.decision_reviews` gains `reviewed_version`,
       `UInt64 DEFAULT 0`. N stores the version of the decision row each record was made on
       (the head `decision.review`, `memory.verify` or `stewardship.review` acted on; for a
       correction, the version it wrote), and reads the records of a decision stored in a
@@ -29588,7 +29588,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_review.py` and `tests/unit/test_decision_review_op.py` check
       N's side, and the mixed-version gate does not check this rule.
 
-1125. **The review queue and change requests serve a decision or a pin stored in the
+1137. **The review queue and change requests serve a decision or a pin stored in the
       namespace's derived shadow** (no migration, no wire change, no stored form). A
       labelled write can store a decision's or a pin's row in the shadow. N's
       `decision.review_queue` lists such a decision to a caller whose label scope reads
