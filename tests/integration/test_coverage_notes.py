@@ -221,7 +221,7 @@ async def test_one_answer_holds_every_note_together(
         )
         await _observed_copy.present(observed, presenter)
         uris = [f"https://drive.example.com/file/{n}" for n in range(3)]
-        copies = await install(org, ns, uris, upstream, owner=reader)
+        copies = await install(org, ns, uris, upstream, owner=reader, mirror=observed.mirror)
         upstream.rate_limited.add(copies[1].uri)
         await _withheld_source(org, ns, f"{QUERY} in the quarry ledger")
         _clock_moved(monkeypatch)

@@ -462,9 +462,12 @@ async def test_a_restore_notes_the_head_it_routes_by_when_its_scope_admits_it(
 async def test_a_metadata_edit_notes_the_document_it_reads_when_its_scope_admits_it(
     bag: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch, admitted: bool
 ) -> None:
-    """`knowledge.update_metadata` reads the document with no label condition: it is noted
-    before the call acts on it, an unchanged answer's audit row included, when the scope
-    admits it, and noted for none when the scope leaves it out."""
+    """`knowledge.update_metadata` reads the document under the namespace and its derived
+    shadow whatever the label scope admits (`source_claims.document_pair`): the one the
+    scope admits is noted before the call acts on it, an unchanged answer's audit row
+    included, and one it leaves out answers as a missing document, noted for none."""
+    from fastapi import HTTPException
+
     from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
     from server.knowledge.app import writes
 
@@ -479,8 +482,8 @@ async def test_a_metadata_edit_notes_the_document_it_reads_when_its_scope_admits
         reach_removed=[REMOVAL],
     )
 
-    async def get_one(*_: Any, **__: Any) -> Any:
-        return document
+    async def get_one(org: str, namespace: str, *_: Any, **__: Any) -> Any:
+        return document if namespace == TARGET else None
 
     def stop(*_: Any) -> None:
         raise _Stop
@@ -490,7 +493,7 @@ async def test_a_metadata_edit_notes_the_document_it_reads_when_its_scope_admits
     if not admitted:
         _scope(monkeypatch, HIDES_REMOVAL)
     body = KnowledgeUpdateMetadataInput(org=ORG, namespace=TARGET, source_uri="notes/a.md")
-    with pytest.raises(_Stop):
+    with pytest.raises(_Stop if admitted else HTTPException):
         await writes._update_metadata(body)
     noted = {
         (ORG, TARGET, "notes/a.md"): [REMOVED],

@@ -34,6 +34,7 @@ import { confirmationText } from "../lib/session-switches.mjs";
 import { appendTurn } from "../lib/turn-journal.mjs";
 import { newRecord, sessionView } from "../lib/session-lineage.mjs";
 import { DENYING_POLICY, payload, pluginCopy, runEntry } from "./code-hook-entry.mjs";
+import { removeDir } from "./hook-sandbox.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 
 const CWD = path.resolve("/work/repo");
@@ -97,7 +98,7 @@ test("Codex hands the hook its Loom MCP calls, as recorded: a symbol lookup is a
   // row 6 of the follow table is measured for Codex (server/code/domain/clients.py).
   const symbol = parse(payload("codex", "mcp-symbol", CWD));
   assert.deepEqual(
-    [symbol.session_id, symbol.tool_use_id, symbol.prompt_id, symbol.cwd, symbol.kind, symbol.tool_call],
+    [symbol.session_id, symbol.tool_use_id, symbol.prompt_id, path.resolve(symbol.cwd), symbol.kind, symbol.tool_call],
     [
       "01a2741a-e507-72c1-8797-75d73b692a23",
       "call_1",
@@ -266,7 +267,7 @@ const KEPT = "Loom kept 1 memory from your save: Use one header a line.";
 /** A scratch home and temp directory whose session journal holds three turns, as loom-run and loom-conversation write them under Codex. */
 function codexSession(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-codex-save-")));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => removeDir(dir));
   appendTurn(SID, "user", "make the parser read one header a line", { dir });
   appendTurn(SID, "assistant", "Done: the parser now reads one header per line and the tests pass.", { dir });
   appendTurn(SID, "user", "good, keep it that way", { dir });

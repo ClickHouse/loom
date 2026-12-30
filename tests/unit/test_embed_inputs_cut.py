@@ -170,6 +170,10 @@ _DIRECT_EMBED_MANY = {
     "server/code/app/index/round_models.py": "its inputs passed clip_for_embedding",
     "server/code/workers/embed_recovery.py": "its inputs passed clip_for_embedding",
     "server/code/workers/summary.py": "its input passed clip_for_embedding",
+    "server/knowledge/app/embed_drain.py": (
+        "document windows, which fit the embedder's limit by its own count; a chunk of one past "
+        "it is left lexical"
+    ),
     "server/knowledge/app/vector_reuse.py": (
         "document windows, which fit the embedder's limit by its own count; one past it is refused"
     ),

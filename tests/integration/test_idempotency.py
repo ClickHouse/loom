@@ -37,6 +37,8 @@ sys.path.insert(0, str(ROOT))
 from tests.integration._eventually import acl_change_adopted_async, eventually  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
+ORG = "test"  # the seeded token is of this org
+
 # ch_client fixture comes from tests/conftest.py (env-aware so Cloud runs work)
 
 # No flaky marker: loom.idempotency is ReplacingMergeTree FINAL, so the read-side
@@ -83,7 +85,7 @@ async def test_same_key_same_body_replays(control_plane_url: str) -> None:
     """Two POSTs with identical key + body — second returns cached response."""
     ns = f"idem-{uuid.uuid4().hex[:8]}"
     body = {
-        "org": "test",
+        "org": ORG,
         "namespace": ns,
         "agent": "t",
         "memory_key": "k",
@@ -108,7 +110,7 @@ async def test_same_key_different_body_returns_409(control_plane_url: str) -> No
     """Reuse of an idempotency key with different body is a contract violation."""
     ns = f"idem-{uuid.uuid4().hex[:8]}"
     body_a = {
-        "org": "test",
+        "org": ORG,
         "namespace": ns,
         "agent": "t",
         "memory_key": "k",
@@ -137,7 +139,7 @@ async def test_different_keys_both_execute(control_plane_url: str) -> None:
     """Distinct idempotency keys → independent executions, distinct versions."""
     ns = f"idem-{uuid.uuid4().hex[:8]}"
     body = {
-        "org": "test",
+        "org": ORG,
         "namespace": ns,
         "agent": "t",
         "memory_key": "k",
@@ -156,7 +158,7 @@ async def test_missing_key_bypasses_cache(control_plane_url: str) -> None:
     """No Idempotency-Key → handler always runs; no replay header."""
     ns = f"idem-{uuid.uuid4().hex[:8]}"
     body = {
-        "org": "test",
+        "org": ORG,
         "namespace": ns,
         "agent": "t",
         "memory_key": "k",
@@ -177,7 +179,7 @@ async def test_cache_hit_short_circuits_handler(control_plane_url: str, ch_clien
     deleting it doesn't change the replayed response."""
     ns = f"idem-{uuid.uuid4().hex[:8]}"
     body = {
-        "org": "test",
+        "org": ORG,
         "namespace": ns,
         "agent": "t",
         "memory_key": "k",
@@ -215,7 +217,7 @@ async def test_reads_are_not_replayed(control_plane_url: str) -> None:
     would serve a stale answer and its claim would cost every read a Keeper write."""
     ns = f"idem-{uuid.uuid4().hex[:8]}"
     set_body = {
-        "org": "test",
+        "org": ORG,
         "namespace": ns,
         "agent": "t",
         "memory_key": "k",
@@ -223,7 +225,7 @@ async def test_reads_are_not_replayed(control_plane_url: str) -> None:
         "value": 1,
     }
     await _post(control_plane_url, "/v1/memory.set", set_body)
-    get_body = {"org": "test", "namespace": ns, "agent": "t", "memory_key": "k"}
+    get_body = {"org": ORG, "namespace": ns, "agent": "t", "memory_key": "k"}
     k = str(uuid.uuid4())
     for _ in range(2):
         r = await _post(control_plane_url, "/v1/memory.get", get_body, k)
@@ -236,7 +238,7 @@ async def test_expired_entry_treated_as_miss(control_plane_url: str, ch_client) 
     """Idempotency rows past `expires_at` are treated as cache miss
     (sweep job will eventually delete them)."""
     body = {
-        "org": "test",
+        "org": ORG,
         "namespace": f"idem-{uuid.uuid4().hex[:8]}",
         "agent": "t",
         "memory_key": "k",

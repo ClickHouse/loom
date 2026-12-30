@@ -210,7 +210,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.chunks:copy_revisions",
             "server.knowledge.store.chunks:count_active_by_uri",
             "server.knowledge.store.chunks:count_active_for_doc",
-            "server.knowledge.store.chunks:count_matching_chunk_hashes",
             "server.knowledge.store.chunks:count_revision",
             "server.knowledge.store.chunks:count_version",
             "server.knowledge.store.chunks:delete_versions",
@@ -1084,7 +1083,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.item_links:_arm",
-            "server.knowledge.store.item_links:mention_ends",
             "server.knowledge.store.link_audits:_arm",
             "server.knowledge.store.link_audits:live_samples",
         ),

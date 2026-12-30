@@ -239,8 +239,15 @@ async def test_an_assistant_tools_reads_are_receipted_under_its_answer(
 
     ns, answer = f"as-{uuid.uuid4().hex[:6]}", f"answer-{uuid.uuid4().hex[:12]}"
     writer = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject="writer")
+    # As the assistant mints it: an answer's token carries the asker's session promise.
     token = mint_token(
-        "assistant", ORG, [ns], ["viewer"], ttl_seconds=600, consumer="loom-assistant"
+        "assistant",
+        ORG,
+        [ns],
+        ["viewer"],
+        ttl_seconds=600,
+        consumer="loom-assistant",
+        session_protection=True,
     )
     ident = {"org": ORG, "namespace": ns, "agent": "writer"}
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
@@ -336,28 +343,48 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
             "conflict": 10,
             "definition_dispute": 0,
             "user_contradicted": 0,
+            "misleading_memory": 0,
             "evidence_changed": 0,
             "upstream_changed": 0,
+            "stale_section": 0,
             "stale_verification": 0,
             "review": 0,
             "discussion_decision": 0,
+            "decision_owner_inactive": 0,
+            "decision_owner_unadmitted": 0,
             "proposal": 0,
             "link_suggestion": 0,
+            "change_request": 0,
             "learning": 0,
-            "stale_section": 0,
             "question": 0,
+            "labelled_output": 0,
+            "publication_requested": 0,
+            "publication_declined": 0,
+            "label_item_gone": 0,
+            "names_replaced": 0,
         }
         # A viewer is told which kinds its role does not list, with no count of them.
         assert [(n["kind"], n["cause"]) for n in totals["not_listed"]] == [
+            ("entity_suggestion", "role"),
+            ("stale_term", "role"),
             ("report", "role"),
+            ("answer_report", "role"),
+            ("decision_orphaned", "role"),
             ("duplicate", "role"),
             ("curator_draft", "role"),
+            ("live_operation", "role"),
             ("skill_draft", "role"),
             ("document_draft", "role"),
             ("suite_draft", "role"),
+            ("extractor_audit_due", "role"),
             ("channel_pending_notice", "role"),
             ("channel_proposed", "role"),
+            ("observed_waiting", "role"),
+            ("accountable_person_needed", "role"),
+            ("acknowledgement_due", "role"),
+            ("declaration_due", "role"),
             ("correction", "role"),
+            ("kept_person_inactive", "role"),
         ]
 
         # Two kinds in one call are refused before the handler.

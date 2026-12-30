@@ -937,11 +937,12 @@ function offer(args) {
   );
 }
 
-/** SessionStart's detached offer plan: the job file holds {root, client};
- *  it is read and removed first, then the count-only plan runs
- *  (lib/instructions.mjs maybeRefreshOffer). Only SessionStart starts it, so
- *  its plan is the plugin's own read, marked and held as the hooks' are.
- *  Nothing is printed: no one reads a detached process's output. */
+/** SessionStart's detached offer plan: the job file holds
+ *  {root, client, session_id}; it is read and removed first, then the
+ *  count-only plan runs (lib/instructions.mjs maybeRefreshOffer). Only
+ *  SessionStart starts it, so its plan is the plugin's own read, marked and
+ *  held as the hooks' are. Nothing is printed: no one reads a detached
+ *  process's output. */
 async function offerRefresh(args) {
   hookRunsThisProcess();
   const file = args.args[0];
@@ -949,7 +950,11 @@ async function offerRefresh(args) {
   const job = readJsonFile(file, null);
   removeFile(file);
   if (!job || typeof job.root !== "string") throw stop(2, `Loom: ${file} holds no offer job.`);
-  await maybeRefreshOffer({ root: job.root, client: String(job.client || "claude-code") });
+  await maybeRefreshOffer({
+    root: job.root,
+    client: String(job.client || "claude-code"),
+    sessionId: String(job.session_id || ""),
+  });
 }
 
 // --- main -------------------------------------------------------------------------------------
