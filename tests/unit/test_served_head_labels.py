@@ -33,6 +33,7 @@ from server.memory.app import curation, decision_trust, for_file
 from server.memory.app.search import guidance
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.store import reads
+from server.memory.store.code_links import LinkRow
 from server.memory.store.rows import IDENTITY_COLUMNS
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, ddl
 from tests.unit.memory_rows import sealed
@@ -414,18 +415,13 @@ async def test_memory_for_file_hands_the_trust_read_its_rows_with_every_fact(
         f" '{_SHA}', ['src/a.py'], '{_BEN}', '{_BEN}')",
     )
     monkeypatch.setattr(for_file, "get_client", lambda: ch)
-    linked: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-    linked.set_result({})
+
+    async def no_links() -> dict[str, list[LinkRow]] | None:
+        return {}
+
     asked = MemoryForFileInput(org="o", namespace="n", path="src/a.py")
-    # the read takes a task; a settled future answers it the same
-    rows = await for_file._rows_for(
-        asked,
-        "n",
-        "src/a.py",
-        [],
-        linked,  # type: ignore[arg-type]
-        line=ServeLine(),
-    )
+    linked = asyncio.create_task(no_links())
+    rows = await for_file._rows_for(asked, "n", "src/a.py", [], linked, line=ServeLine())
     assert [r["memory_key"] for r in rows] == ["d1"]
     lacking: list[bool] = []
 

@@ -112,8 +112,9 @@ def _served(rows: list[dict[str, Any]]) -> dict[str, tuple[int, int, Any]]:
 
 
 async def _same_rows(
-    _org: str, rows: list[dict[str, Any]], **_: Any
+    _org: str, rows: list[dict[str, Any]], *, requested: bool
 ) -> tuple[list[dict[str, Any]], int]:
+    assert requested is True
     return rows, 0
 
 

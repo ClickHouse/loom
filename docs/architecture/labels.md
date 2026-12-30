@@ -2231,8 +2231,8 @@ cannot read, as it drops one whose head is gone. The other readers of those head
 under the condition as well: the marker check of `memory.instructions_sync` and the
 decisions a links read resolves as ends.
 
-`memory.for_file` and `memory.stack` serve its holder a version an open publication request
-lets in, so the head check of their rows under the Postgres authority
+`memory.for_file` and `memory.stack` serve the holder of an open publication request the
+version it lets in, so the head check of their rows under the Postgres authority
 (`for_file.current_file_rows`) lets in what their read let in, and a requested version
 keeps its row. Their rows carry every column a decision's trust fields are folded from, so
 the trust read reads no head beside them.
