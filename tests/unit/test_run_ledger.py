@@ -539,6 +539,10 @@ def test_a_client_close_with_the_log_off_waits_for_no_postgres(env, monkeypatch)
     assert admitted == []
 
 
+# The columns of a run's row that its close stamps from the clock.
+_CLOCK_FIELDS = frozenset({"completed_at", "duration_ms", "version"})
+
+
 @pytest.mark.parametrize("refused", ["behind", "postgres_down", "pool_busy"])
 def test_a_client_close_whose_wait_for_postgres_fails_stores_and_counts_no_recalled_key(
     env, monkeypatch, refused
@@ -547,7 +551,8 @@ def test_a_client_close_whose_wait_for_postgres_fails_stores_and_counts_no_recal
     for Postgres fails, or answers by the keys hidden from the caller: the session's end
     sends its close once, so a refusal would lose the close. The close is stored and
     `recalled` is -1, as with the log off, whether the trace lists no key, a served one or
-    a hidden one, with the same statements on the request and no judgment read."""
+    a hidden one, with the same statements on the request and no judgment read. The row
+    stored is, past its clock fields, the one a close whose wait passed stores."""
     from server.core import pg, request_work
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
@@ -558,12 +563,24 @@ def test_a_client_close_whose_wait_for_postgres_fails_stores_and_counts_no_recal
         "pool_busy": pg.PgPoolBusyError("every connection is in use"),
     }[refused]
 
-    async def admit(*_: Any, **__: Any) -> bool:
+    async def wait_fails(*_: Any, **__: Any) -> bool:
         raise error
+
+    async def wait_passes(*_: Any, **__: Any) -> bool:
+        return False
+
+    def unclocked(row: dict[str, Any]) -> dict[str, Any]:
+        # The close's clock fields differ from one call to the next.
+        return {k: v for k, v in row.items() if k not in _CLOCK_FIELDS}
 
     fake, _, h = env
     answers = []
-    for traced in ([], ["ci:flaky"], ["secret"]):
+    for traced, admit in (
+        ([], wait_fails),
+        (["ci:flaky"], wait_fails),
+        (["secret"], wait_fails),
+        ([], wait_passes),
+    ):
         _labels_hide(monkeypatch, {"secret"}, traced)
         made = _counted_judgment(monkeypatch, {"secret"})
         monkeypatch.setattr(pg_validation, "admit", admit)
@@ -576,7 +593,7 @@ def test_a_client_close_whose_wait_for_postgres_fails_stores_and_counts_no_recal
         finally:
             request_work._current.set(None)
         closed = [
-            r["status"]
+            unclocked(r)
             for table, rows in fake.inserted[before:]
             if table.endswith("agent_runs")
             for r in rows
@@ -584,8 +601,10 @@ def test_a_client_close_whose_wait_for_postgres_fails_stores_and_counts_no_recal
         spent = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
         answers.append((out.recalled, closed, spent, made))
     assert answers[0] == answers[1] == answers[2]
-    assert answers[0][:2] == (-1, ["completed"])
-    assert answers[0][3] == []
+    recalled, closed, _, made = answers[0]
+    assert (recalled, [r["status"] for r in closed], made) == (-1, ["completed"], [])
+    # The close a passed wait stores: the same row, its count 0 for an empty trace.
+    assert answers[3][:2] == (0, closed)
 
 
 @pytest.mark.parametrize("hidden", [1, 9_600], ids=["one-hidden", "a-page-of-hidden"])
@@ -751,7 +770,7 @@ def test_a_trace_page_past_the_first_leaves_no_statement_on_the_request(
     env, monkeypatch, op
 ) -> None:
     """Fails when a trace page read past the first, or its judgment, counts on the
-    request: a page past the first is read only because hidden keys left the cut short,
+    request: a page past the first is read only because keys left out made the cut short,
     so a per-item decision's key on it would show, through its check (`keys_held`), that
     the first page's keys were hidden from the caller."""
     from server.memory.app import key_holders

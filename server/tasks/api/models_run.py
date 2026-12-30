@@ -640,9 +640,10 @@ class RunCompleteOutput(HoldsPrivateNotes, PerItemRow, PerItemApplied):
     likely_used_applied: int = 0
     # memory_keys written under this run_id (derived from loom.memory).
     memories_written: list[str] = Field(default_factory=list)
-    # Distinct memory_keys memory.search returned under this run_id whose rows your labels
-    # read now, logged from a minute before the run's start; -1 when the trace log is off,
-    # the wait for Postgres failed or the server closed the run.
+    # Distinct keys searches returned under the run that your labels read; -1 when the trace
+    # log is off (LOOM_SEARCH_TRACE_LOG_ENABLED), under the Postgres memory authority when
+    # ClickHouse lags past the wait, or when the server closed the run. Counted from the
+    # searches logged from a minute before the run's start.
     recalled: int = -1
     # episodic observations (observe.record) tagged with this run_id.
     observations: int = 0

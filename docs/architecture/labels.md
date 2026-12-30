@@ -2468,10 +2468,9 @@ order, 10,000 a page (`key_holders.run_keys_served`), judge each page and read t
 until the served keys fill the cut or the keys run out, so a key left out takes no place in
 the cut. The label scope is read first, on the request, then the wait for Postgres, once
 for the run before its first page, which each page's judgment finds taken: it runs for
-every run, and its refusal does not tell a run of one page from one whose hidden keys took
-more. Each page and its judgment are
-private work: a page past the first is read only because hidden keys left the cut short,
-and the first reads the bytes of hidden keys. The log is sorted by namespace and time,
+every run, and its refusal does not tell a run of one page from one whose keys left out
+took more. Each page and its judgment are private work: a page past the first is read only
+because keys left out made the cut short, and the first reads the bytes of hidden keys. The log is sorted by namespace and time,
 with no index on the run: `run.get` and `run.complete` read it from a minute before the
 run's start, which skips the rows logged earlier, so a search labelled with the run's id
 more than a minute before its `run.begin` is not counted; `memory.outcome_run` holds no run

@@ -535,7 +535,8 @@ async def _recalled(
 
 
 def _recalled_count(recalled: list[str] | None) -> int:
-    """`recalled` as an answer counts it: -1 for None (the trace log is off)."""
+    """`recalled` as an answer counts it: -1 for None (the trace log is off, or a client's
+    close found the wait for Postgres failed)."""
     return -1 if recalled is None else len(recalled)
 
 

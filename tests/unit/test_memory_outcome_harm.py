@@ -412,3 +412,56 @@ def test_an_outcome_of_a_run_whose_keys_are_all_hidden_counts_as_one_that_recall
         counts.append((bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes))
     assert counts[0] == counts[1] == (1, 10, 100)
     assert events == []
+
+
+def test_an_outcome_of_a_runs_keys_gives_no_place_in_the_cut_to_a_hit_that_names_no_row(
+    env, monkeypatch
+) -> None:
+    """Fails when memory.outcome_run fills `max_keys` with trace keys that name no memory
+    row (a chunk's, an observation's, an entity summary's or a computed hit's): they sort
+    before creditable keys such as `proc:`, match no row, and leave those uncredited and
+    uncounted. A session digest's key can name a row and keeps its place."""
+    from server.memory import store as memory_repo
+    from server.memory.app.ops import handle_memory_outcome_run
+    from server.memory.store import HiddenKeys
+    from server.memory.store.reads import ReadChunk, WriterKey
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> HiddenKeys:
+        return HiddenKeys(set(), set(keys), {k: [{"memory_key": k}] for k in keys})
+
+    async def read_entity_summaries(org: str, namespace: str, entities: Any, **_: Any) -> Any:
+        return set(entities)
+
+    async def withheld_digests(*_: Any, **__: Any) -> set[str]:
+        return set()
+
+    async def read_chunks(org: str, namespace: str, chunks: Any, **_: Any) -> list[Any]:
+        # A transcript's chunk, cut from no memory row: served on its own labels.
+        return [ReadChunk(sid, idx, WriterKey("a", "-", "")) for sid, idx in chunks]
+
+    monkeypatch.setattr(memory_repo, "read_chunks", read_chunks)
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    monkeypatch.setattr(memory_repo, "read_entity_summaries", read_entity_summaries)
+    monkeypatch.setattr("server.memory.app.link_ends.withheld_digests", withheld_digests)
+    fake, events = env
+    traced = [
+        "chunk:s1:0",
+        "derived_aggregate",
+        "entity_summary:e",
+        "observation:proc:b",
+        "proc:b",
+        "summary:s1",
+        "temporal_diff",
+    ]
+    _paged_trace(fake, monkeypatch, traced)
+    fake.all.append([{"memory_id": "id-b", "memory_key": "proc:b", "namespace": "n"}])
+    out = asyncio.run(
+        handle_memory_outcome_run(
+            MemoryOutcomeRunInput(
+                org="o", namespace="n", outcome="positive", run_id="r1", max_keys=2
+            )
+        )
+    )
+    assert fake.calls[-1][1]["keys"] == ["proc:b", "summary:s1"]
+    assert (out.keys_matched, out.applied) == (2, 1)
+    assert [e["memory_id"] for e in events] == ["id-b"]

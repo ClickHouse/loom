@@ -386,7 +386,7 @@ def test_every_trace_page_is_read_and_judged_as_private_work(
 
 def test_a_runs_pages_wait_for_postgres_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when each trace page's judgment takes its own wait for Postgres: a page past
-    the first is read only because hidden keys left the cut short, so a wait that fails
+    the first is read only because keys left out made the cut short, so a wait that fails
     there, or the second barrier statement, would tell of them. The run waits once, before
     its first page, for the namespace and its shadow."""
     admitted = _admitted(monkeypatch)

@@ -35,6 +35,16 @@ ENTITY_SUMMARY_PREFIX: Final = "entity_summary:"
 TRACE_KEYS_PAGE: Final = 10_000  # not a setting: a scale bound
 
 
+def names_memory_row(key: str) -> bool:
+    """Whether a search hit's key can name a memory row: not a chunk's id, an observation's
+    or an entity summary's hit key, nor a computed hit's. A session digest's key
+    (`summary:<session>`) can."""
+    return not (
+        key.startswith(("chunk:", OBSERVATION_PREFIX, ENTITY_SUMMARY_PREFIX))
+        or key in COMPUTED_KEYS
+    )
+
+
 async def keys_held(org: str, namespace: str, memory_keys: Sequence[str]) -> set[str]:
     """The keys among `memory_keys` at which the namespace holds a row that is not
     deleted, under any agent, user or session, and that the request's label condition
@@ -188,8 +198,8 @@ async def run_keys_served(
     page (`run_trace_keys`), each page judged before the next is read, until `cut` keys
     are served or a page comes back short, so a key left out takes no place in the cut,
     and no bound but the keys' own decides which served keys are read. A page past the
-    first is read only because hidden keys left the cut short, so it and its judgment are
-    private work. So is the first: its statement runs on every call, but the bytes it reads
+    first is read only because keys left out made the cut short, so it and its judgment
+    are private work. So is the first: its statement runs on every call, but the bytes it reads
     include those of keys hidden from the request. Each runs with the op in its statements'
     `log_comment` and its log records kept (`ch.op_named`, `private_work`'s `logs_after`).
     The label scope is taken first, on the request, then the wait for Postgres
@@ -207,7 +217,7 @@ async def run_keys_served(
     after = ""
     with private_work(logs_after=True), op_named():
         # One wait for the whole run, before its first page; each page's judgment finds it
-        # taken. Whether it fails follows the lag alone, not how many pages hidden keys took.
+        # taken. Whether it fails follows the lag alone, not how many pages keys left out took.
         async with pg_validation.published_reads(org, [namespace, naming.shadow_of(namespace)]):
             while True:
                 page = await memory_repo.run_trace_keys(

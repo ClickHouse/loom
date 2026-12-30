@@ -9,6 +9,7 @@ import logging
 import secrets
 import string
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from server.core import audit_label, label_scope, usage_counters, write_deadline
@@ -917,6 +918,16 @@ async def _recalled_rows(
     return rows
 
 
+async def _creditable_keys(org: str, namespace: str, keys: set[str]) -> set[str]:
+    """Of a trace page's `keys`, those that can name a memory row
+    (`key_holders.names_memory_row`) and that the request's label scope serves
+    (`key_holders.keys_read`). A chunk's, an observation's, an entity summary's or a
+    computed hit's key names none, so no credit could reach it."""
+    return await key_holders.keys_read(
+        org, namespace, {k for k in keys if key_holders.names_memory_row(k)}
+    )
+
+
 async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutcomeRunOutput:
     """Apply an outcome to every memory recalled under a run_id, in one call.
 
@@ -929,7 +940,9 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
     trace key the caller's label scope does not serve (`key_holders.keys_read`) is neither
     credited nor counted in `keys_matched`, and only the namespace's own rows that scope
     reads are credited and counted in `applied`: a labelled row, stored in the derived
-    shadow, takes none (`_recalled_rows`).
+    shadow, takes none (`_recalled_rows`). Nor is a trace key that names no memory row (a
+    chunk's, an observation's, an entity summary's or a computed hit's) counted or given a
+    place in the `max_keys` cut (`_creditable_keys`).
     """
     import server.memory.store as memory_repo
     from server.core.ch import get_client
@@ -940,11 +953,17 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
     keys = [str(k) for k in (getattr(input, "memory_keys", None) or []) if k]
     if not keys and named(input.run_id):
         # A trace row lists every key its search served, whoever searched: a key the
-        # caller's label scope does not serve now is neither credited nor counted, and
-        # takes no place in the cut. The op holds no run row, so no start bounds the
-        # read: each page reads every row the namespace's trace log keeps.
+        # caller's label scope does not serve now, or one that names no memory row, is
+        # neither credited nor counted, and takes no place in the cut. The op holds no run
+        # row, so no start bounds the read: each page reads every row the namespace's
+        # trace log keeps.
         keys, _ = await key_holders.run_keys_served(
-            input.org, input.namespace, input.run_id, int(input.max_keys), ch=ch
+            input.org,
+            input.namespace,
+            input.run_id,
+            int(input.max_keys),
+            judge=partial(_creditable_keys, input.org, input.namespace),
+            ch=ch,
         )
     keys = keys[: int(input.max_keys)]
     if not keys:
