@@ -101,31 +101,50 @@ class _CH:
 
 
 def test_export_keys_read_per_chunk() -> None:
+    """Fails when an address with a hash is answered with another hash's keys, an address
+    with no hash with less than every key at its position, or an address with no link
+    with any key. A bound importer's links are its own."""
+
+    def link(ns: str, owner: str, sha: str, keys: list[str]) -> dict[str, Any]:
+        return {
+            "namespace": ns,
+            "session_id": "s1",
+            "chunk_index": 0,
+            "import_user_id": owner,
+            "link_hash": sha,
+            "memory_keys": keys,
+        }
+
     ch = _CH(
         [
-            {
-                "session_id": "s1",
-                "chunk_index": 1,
-                "import_user_id": "u",
-                "link_hash": "sha",
-                "memory_keys": ["k2", "k1"],
-            }
+            link("n~derived", "", "a", ["k2", "k1"]),
+            link("n~derived", "", "b", ["k3"]),
+            link("n~derived", "u", "a", ["k4"]),
+            link("n", "", "a", ["k5"]),
         ]
     )
-    links = asyncio.run(
-        cl.chunk_memory_keys(
-            ch, org="o", namespace="n", chunks=[("s1", 0, "u", "sha"), ("s1", 1, "u", "sha")]
-        )
-    )
-    assert links == {("s1", 1, "u", "sha"): ["k1", "k2"]}
+    asked = [
+        ("n~derived", "s1", 0, "", "a"),
+        ("n~derived", "s1", 0, "", ""),
+        ("n~derived", "s1", 0, "u", "a"),
+        ("n~derived", "s1", 0, "u", "b"),
+        ("n~derived", "s1", 1, "", ""),
+    ]
+    links = asyncio.run(cl.chunk_memory_keys(ch, org="o", chunks=asked))
+    assert links == {
+        ("n~derived", "s1", 0, "", "a"): ["k1", "k2"],
+        ("n~derived", "s1", 0, "", ""): ["k1", "k2", "k3"],
+        ("n~derived", "s1", 0, "u", "a"): ["k4"],
+    }
     sql, params = ch.calls[0]
-    assert f"FROM {cl.SOURCES_TABLE} FINAL" in sql and "GROUP BY session_id, chunk_index" in sql
-    assert "PREWHERE" not in sql and params["sessions"] == ["s1"]
+    assert f"FROM {cl.SOURCES_TABLE} FINAL" in sql
+    assert "GROUP BY namespace, session_id, chunk_index" in sql and "PREWHERE" not in sql
+    assert (params["names"], params["sessions"]) == (["n~derived"], ["s1"])
 
 
 def test_export_keys_with_no_chunks_reads_nothing() -> None:
     ch = _CH([])
-    assert asyncio.run(cl.chunk_memory_keys(ch, org="o", namespace="n", chunks=[])) == {}
+    assert asyncio.run(cl.chunk_memory_keys(ch, org="o", chunks=[])) == {}
     assert ch.calls == []
 
 

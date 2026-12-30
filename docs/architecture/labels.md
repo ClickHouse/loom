@@ -1598,9 +1598,12 @@ again is stored for that namespace's readers alone:
   the target in `reach_removed`. The label set and removal entries are stored first
   (`labels.record_write`), and each labelled chunk is noted for the request's audit and
   ledger rows before it is sent (`audit_label.note`). A chunk's links to memory keys are
-  stored under the chunk's own name, the shadow for a labelled one, and an export reads a
-  served chunk's links under the name the chunk is stored in
-  (`chunk_links.chunk_memory_keys`).
+  stored under the chunk's own name, the shadow for a labelled one, with the chunk's hash.
+  An export reads a served chunk's links under the name the chunk is stored in
+  (`chunk_links.chunk_memory_keys`) and names an imported chunk's by its hash, so two
+  chunks imported at one session and index are each named with their own. A chunk with no
+  user is still held back by every key linked at its position (`evidence_transfer._hold_at`):
+  the link table keeps one row per position and key for such chunks.
 - A chunk stored in the shadow is checked against the refusals of the shadow and of the
   target (`refusals.raw_content_policy_rows`), before the embedder and in the insert's
   fence: a text its writer deleted in the target is left out and named in
@@ -1617,15 +1620,22 @@ again is stored for that namespace's readers alone:
   422 `label_too_wide`. A record or label state that cannot be read refuses it 503
   `derivation_pending`, and a label that names or drops a namespace while a live build does
   not store labels refuses it 503 `rollout_incomplete`, as any labelled write is refused.
-  Nothing is stored in any of these cases.
+- A call that would store a chunk with no user in the shadow is refused 503
+  `rollout_incomplete`, with `retryable: true`, while a live build is older than
+  `label_scope.IMPORT_CHUNKS_MIGRATION` (`evidence_transfer._refuse_unbound_apart`,
+  `instances.fleet_at_cached`): that build's user erasure matches such a chunk under the
+  shadow's name alone and would leave it. `loom doctor --rollback-to` refuses a rollback
+  below that migration while such a chunk is stored (`rollback_import_chunks`).
+
+Nothing is stored in any of these cases.
 
 The import's audit row carries the label fields of the chunks' label
 (`evidence_transfer.import_audit_subject`, `labels.audit_fields`), and a call that stores a
 chunk is counted by what its label rests on (`labels.count_stored`). A user erasure deletes
-a chunk stored with no user, and its links, under the shadow's name or under the target's,
-where the row of its parent key can be held (`predicates.USER_CHUNKS`,
-`predicates.chunk_source_user`); a capture's chunk a label stores in the shadow is matched
-the same way.
+a chunk stored with no user, and its links, when the user holds a row of its parent key
+under the same target, in the target or its shadow, whichever of the two holds the chunk
+(`predicates.USER_CHUNKS`, `predicates.chunk_source_user`); a capture's chunk a label
+stores in the shadow is matched the same way.
 
 A digest takes no label: it is written only where it repeats its source rows exactly, and
 served only to a reader of every one of them (`resolves_source`, [derived

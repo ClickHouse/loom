@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from typing import Any, NamedTuple
 
 from server.core.ch_params import FIELD_BYTES, chunks
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient
 from server.erasure.store.predicates import (
     SUMMARY_ROWS_FROM,
@@ -28,6 +29,12 @@ async def user_key_pairs(org: str, user_id: str, *, ch: _CHClient) -> list[tuple
         params={"org": org, "uid": user_id},
     )
     return sorted((str(r["namespace"]), str(r["memory_key"])) for r in rows)
+
+
+def under_targets(pairs: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """`pairs` (`user_key_pairs`) with each name taken to its target (`naming.target_of`),
+    the values `predicates.TARGET_KEYS_PARAM` binds."""
+    return sorted({(target_of(ns), key) for ns, key in pairs})
 
 
 async def user_doc_hashes(org: str, user_id: str, *, ch: _CHClient) -> list[int]:

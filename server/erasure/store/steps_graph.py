@@ -22,7 +22,6 @@ from server.erasure.store.predicates import (
     COMMUNITY_ROWS_IN,
     CONFLICT_RECORD_IDS_IN,
     CONSOLIDATED_IN,
-    KEYS_PARAM,
     MEMORY_KEYS_IN,
     NS_EQ,
     NS_IN,
@@ -32,6 +31,7 @@ from server.erasure.store.predicates import (
     RECORD_IDS_IN,
     SUMMARY_IDS_IN,
     SUMMARY_VECTORS_IN,
+    TARGET_KEYS_PARAM,
     UID,
     USER_COMMUNITY_ENTITIES,
     USER_GRAPH_KEYS,
@@ -43,6 +43,7 @@ from server.erasure.store.scope_reads import (
     consolidated_slices,
     hashes,
     slices_or_one_empty,
+    under_targets,
     user_key_pairs,
     user_quoted_keys,
     user_summary_rows,
@@ -105,12 +106,23 @@ async def delete_source_links_by_user(
     keys = await user_key_pairs(org, user_id, ch=ch)
     total = 0
     for t in _SOURCE_LINK_TABLES:
-        chunk_links = t == "loom.memory_chunk_sources"
-        for part in slices_or_one_empty(keys) if chunk_links else chunks(keys):
+        if t == "loom.memory_chunk_sources":
+            # A chunk link's key is matched under its target (`chunk_source_user`).
+            for part in slices_or_one_empty(under_targets(keys)):
+                total += await delete_scoped(
+                    t,
+                    org=org,
+                    scope_where=chunk_source_user(TARGET_KEYS_PARAM),
+                    params={"target_keys": part, "uid": user_id},
+                    tombstoned_by=tombstoned_by,
+                    ch=ch,
+                )
+            continue
+        for part in chunks(keys):
             total += await delete_scoped(
                 t,
                 org=org,
-                scope_where=chunk_source_user(KEYS_PARAM) if chunk_links else PARENT_KEYS_IN,
+                scope_where=PARENT_KEYS_IN,
                 params={"keys": part, "uid": user_id},
                 tombstoned_by=tombstoned_by,
                 ch=ch,

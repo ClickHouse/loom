@@ -1,0 +1,9 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- erases the chunks memory.import_evidence stores with no user in its target's derived
+-- shadow (IMPORT_CHUNKS_MIGRATION in server/core/label_scope.py): its user erasure deletes
+-- and counts such a chunk, and its links there, when the user's row of the chunk's parent
+-- key lies in the target. A labelled import stores a chunk with no user there only once
+-- every live process runs this version (instances.fleet_at_cached): an older build's
+-- erasure would leave it behind and pass its census, so until then the import is refused
+-- before it stores anything, and `loom doctor --rollback-to` refuses a rollback below it
+-- while such chunks are stored.
