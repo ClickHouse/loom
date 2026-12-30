@@ -552,10 +552,9 @@ async def uncounted[T](work: Coroutine[Any, Any, T]) -> T:
     reads or between them, and no check that fails only then marks the request.
     Its logs are logged once it ends, the time stays in the request's, and a check it
     could not verify still marks the answer the server's, whether it answers or raises
-    (`fail_closed.noting_unverified_private`). Inside private work, and outside a request
-    in a pass that binds a work bag, it counts as the work around it does and shares that
-    work's request memos; the memos bound to the principal stay apart. `work` is an
-    unstarted coroutine, awaited inside the block."""
+    (`fail_closed.noting_unverified_private`). Inside private work, and outside a request,
+    it counts and shares memos as `context.uncounted_apart` does. `work` is an unstarted
+    coroutine, awaited inside the block."""
     return await uncounted_apart(work, _APART)
 
 

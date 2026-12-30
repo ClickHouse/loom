@@ -303,12 +303,12 @@ async def _wave(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
     whole wave, a failed plan only its document. Each answer names only the open marks its
     request is served; a wave none of whose writes answers its caller reads none of their
     episodes. A wave that holds a document stored in a derived shadow runs its reads, plans
-    and insert apart from the request (`context.uncounted_apart`), over copies of its memos,
-    and a check it could not verify still marks the answer the server's: a shadow address
-    holds in turn the documents of label sets the caller may not read, whose open marks the
-    read returns, which decide what the plans read (anchor rows, whether a live document
-    replaces one, episode labels) and whose closes, with the labels they read, the plans
-    write, so none of it may add to the request's counted work."""
+    and insert apart from the request (`context.uncounted_apart`), over copies of the
+    request's memos: a shadow address holds in turn the documents of label sets the caller
+    may not read, whose open marks the read returns, which decide what the plans read
+    (anchor rows, whether a live document replaces one, episode labels) and whose closes,
+    with the labels they read, the plans write, so none of it may add to the request's
+    counted work. A check it could not verify there still marks the answer the server's."""
     started = time.perf_counter()
     at = naive_utc_now_ms()
     links = LinkWave(ctxs[0].org, at)

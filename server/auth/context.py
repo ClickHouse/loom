@@ -233,20 +233,6 @@ def request_memos_apart(shared: str | None = None) -> Iterator[None]:
             memo.reset(token)
 
 
-async def uncounted_apart[T](work: Coroutine[Any, Any, T], name: str) -> T:
-    """`work`'s answer, its statements counted in no part of the request
-    (`ch.uncounted_in_request`), for work whose reads follow rows the caller may not read.
-    It reads and fills copies of the request's memos and of those bound to its principal,
-    which every such block of the request under `name` shares (`request_work.memos_apart`,
-    `request_memos_apart`), so no later read of the request skips a statement for a fact
-    it learned. A check it could not verify still marks the answer the server's, whether
-    it answers or raises (`fail_closed.noting_unverified_private`). `work` is an unstarted
-    coroutine, awaited inside the blocks."""
-    return await noting_unverified_private(
-        work, uncounted_in_request(memos_apart=name), request_memos_apart(name)
-    )
-
-
 class _Copies(NamedTuple):
     """What `request_memos_apart` binds: each memo with its copy (`values`), taken for
     `auth` from the request's item memo `taken_from`; `own` is the copy of that memo."""
@@ -322,6 +308,23 @@ def _take_newer(auth: AuthInfo | None, values: list[tuple[ContextVar[Any], Any]]
 
 def _copied[K, V](memo: Mapping[K, V] | None) -> dict[K, V] | None:
     return None if memo is None else dict(memo)
+
+
+async def uncounted_apart[T](work: Coroutine[Any, Any, T], name: str) -> T:
+    """`work`'s answer, its statements counted in no part of the request
+    (`ch.uncounted_in_request`), for work whose reads follow rows the caller may not read.
+    It reads and fills copies of the request's memos and of those bound to its principal,
+    which every such block of the request under `name` shares (`request_work.memos_apart`,
+    `request_memos_apart`), so no later read of the request skips a statement for a fact
+    it learned. Inside private work, and outside a request in a pass that binds a work
+    bag, it counts as the work around it does and shares that work's request memos; the
+    memos bound to the principal stay apart. A check it could not verify still marks the
+    answer the server's, whether it answers or raises
+    (`fail_closed.noting_unverified_private`). `work` is an unstarted coroutine, awaited
+    inside the blocks."""
+    return await noting_unverified_private(
+        work, uncounted_in_request(memos_apart=name), request_memos_apart(name)
+    )
 
 
 # The fan-outs the current principal resolved (`server.auth.fanout`), by org, cap,
