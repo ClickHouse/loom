@@ -270,7 +270,8 @@ def _filters(workflow: dict, text: str = "") -> dict[str, tuple[list[str], str, 
     for event, body in _triggers(workflow).items():
         if body.get("paths"):
             # An alias gives its trigger the list object of the anchor.
-            held.setdefault(id(body["paths"]), (body["paths"], []))[1].append(event)
+            _, events = held.setdefault(id(body["paths"]), (body["paths"], []))
+            events.append(event)
     triggers = _under(yaml.compose(text, Loader=yaml.SafeLoader), "on") if text and held else None
     return {
         _where(events): (entries, _line(triggers, events[0]), False)
