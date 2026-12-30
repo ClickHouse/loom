@@ -615,7 +615,6 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
             shared_entities=list(r["shared_entities"]),
             source_class=copied_of(str(r.get("source_class") or "")),
         )
-        # The receipt names the row where it is stored, where the read noted its version.
         hit._row_namespace = str(r["namespace"])
         hits.append(hit)
     await apply_head_trust(input.org, list(zip(hits, rows, strict=True)))

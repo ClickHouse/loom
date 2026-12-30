@@ -2475,13 +2475,14 @@ revision's too, and the revision it serves, and `profile.render` each section it
 with their label columns: a profile reads every section the caller's check admits under a
 wider scope than the request's rows, whose sets the record would otherwise take. Each such
 fallback is counted once per namespace and reply (`loom.run.reads_label_fallback{kind}`,
-`shadow` or `target`), so a read path that does not select the columns shows there
-([monitoring](../operations/monitoring.md#watch)). A receipted answer's items are also
-noted by namespace alone, without label columns (`read_receipts._note_items`), so a
-`memory.search`, `memory.timeline` or `memory.related` reply that serves a row takes the
-fallback for that row's namespace, beside the sets its read noted, and the counter counts
-it. A set or summary that cannot be read refuses the record, which fails closed as any
-record does.
+`shadow` or `target`), so a read path outside the receipts wrapper that does not select
+the columns shows there ([monitoring](../operations/monitoring.md#watch)). Every op whose
+answer lists its items for receipts (`records_receipts` with an item reader) also notes
+each item by namespace alone, without label columns (`read_receipts._note_items`), so its
+reply takes the fallback for each namespace it serves a row from, beside the sets its read
+noted. The counter counts it on each reply a run's record takes (`run_reads.recording`). A
+set or summary that cannot be read refuses the record, which fails closed as any record
+does.
 
 MCP lists `labels` on the memory and working-memory writes and hides `derived_from`,
 `derived_from_run` and `derived_from_complete`; the coding listing, at its ceiling, leaves

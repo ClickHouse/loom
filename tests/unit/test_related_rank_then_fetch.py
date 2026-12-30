@@ -147,9 +147,9 @@ async def test_the_source_and_each_hit_carry_their_stored_namespace_and_label_co
 
 @pytest.mark.asyncio
 async def test_the_source_is_the_row_a_keyed_read_answers() -> None:
-    """The target and its shadow can both hold the source's key under the caller's
-    identity: the read takes the one `memory.get` answers, a served row before any other,
-    then the newest. Fails when the pick is left to the order rows come in."""
+    """The source read orders as a keyed read does. A guard for a machine without the
+    clickhouse binary, where the case that runs the read
+    (`test_the_source_read_picks_the_row_memory_get_answers`) skips."""
     ch: Any = _CH()  # answers the reads the statements make
     await memory_repo.find_related_by_entities(
         _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
@@ -318,6 +318,10 @@ def _stored(*rows: tuple[str, str, int, str, list[str], int]) -> str:
 async def test_the_source_read_picks_the_row_memory_get_answers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The target and its shadow both hold the source's key: the read takes the row
+    `memory.get` answers, a served row before any other, then the newest. A read that
+    leaves the pick to the order rows come in takes the target's superseded row and fails
+    on `('n', 0) != ('n~derived', 7)`."""
     shadow = shadow_of("n")
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
