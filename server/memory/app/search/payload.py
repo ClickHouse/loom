@@ -103,7 +103,8 @@ def _usage_scope(input: Any) -> dict[str, Any]:
 # lands on), its pin and write-time counters, and every live row id of the key so the
 # ledger sums cover the session copies too — the copies the read may see: a user- or
 # session-scoped read sums only its own user's (session's) rows. `kept_mids` are the ids
-# of those that are a person's kept version (`label_scope.is_kept_entry`). Under Postgres
+# of those that are a person's kept version (`label_scope.is_kept_entry`), and `writers`
+# the (agent, user_id) of each, the identities whose folded rows the key may take. Under Postgres
 # the same rows come from the heads (`pg_memory.usage_rows`). `names` is the namespace
 # condition the request reads the namespaces under (`label_scope.where`), with no version
 # an open publication request lets in: no search serves one.
@@ -116,6 +117,7 @@ def _usage_rows_sql(scope_params: dict[str, Any], names: str) -> str:
     return f"""
     SELECT namespace, memory_key,
            groupArray(toString(memory_id)) AS mids,
+           groupUniqArray((agent, user_id)) AS writers,
            groupArrayIf(toString(memory_id), arrayExists(
                e -> startsWith(e, {{person:String}}) AND endsWith(e, {{kept:String}}),
                input_namespaces)) AS kept_mids,
@@ -277,10 +279,13 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                 namespace=ns,
                 memory_keys=[k for n, k in rows_by_key if n == ns],
             )
-            for (_agent, uid, key), hit in folded.items():
+            for (agent, uid, key), hit in folded.items():
                 if "uid" in scope_params and str(uid) != scope_params["uid"]:
                     continue  # another user's reinforcement of the key
                 served = rows_by_key.get((ns, key)) or {}
+                writers = {(str(a), str(u)) for a, u in served.get("writers") or ()}
+                if (str(agent), str(uid)) not in writers:
+                    continue  # an identity the read serves no copy of
                 if not takes_fold(ns, hit, {str(m) for m in served.get("mids") or ()}):
                     continue  # folded for a copy the read does not serve
                 prev = folded_by_key.get((ns, key), 0)

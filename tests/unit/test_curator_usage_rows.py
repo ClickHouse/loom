@@ -209,3 +209,23 @@ async def test_a_version_only_a_request_admits_counts_for_nothing(holder: None) 
     assert await curator.harmed(ORG, NS, limit=10, ch=stored) == []
     assert await curator.usage_labelled(ORG, NS, ch=stored) is False
     assert await curator.used_since(ORG, NS, [KEPT_ID], days=30, ch=stored) == {}
+
+
+def _served_on(memory_id: str, days_ago: int) -> str:
+    """One agent label's reads of `memory_id` under the namespace on one day."""
+    return (
+        "INSERT INTO loom.memory_served_daily (org, namespace, memory_id, agent, day, served, "
+        f"last_at) VALUES ('{ORG}', '{NS}', '{memory_id}', 'bot', today() - {days_ago}, 1, now())"
+    )
+
+
+async def test_a_hidden_rows_served_days_are_not_counted(unremoved: None) -> None:
+    """A pin candidate is a row the reader reads: a row of the namespace that a removal
+    hides from it answers like a missing one. Fails when the hidden row's served days are
+    counted, so its id is listed and takes a place under the section's bound."""
+    served = [_served_on(X, day) for day in range(3)] + [_served_on(W, day) for day in range(4)]
+    stored = LocalCH(*TABLES, ddl("memory_served_daily"), SHARED, REMOVED, *served)
+    missing = LocalCH(*TABLES, ddl("memory_served_daily"), SHARED, *served)
+    for ch in (stored, missing):
+        rows = await curator.served_days(ORG, NS, window_days=7, min_days=3, limit=1, ch=ch)
+        assert [(r["id"], int(r["days"])) for r in rows] == [(X, 3)]

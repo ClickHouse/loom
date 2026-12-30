@@ -3864,7 +3864,9 @@ async def test_rows_are_read_by_key_and_tag_inside_the_namespace_and_the_statuse
 @needs_clickhouse
 async def test_served_days_are_counted_over_days_and_not_over_agent_labels() -> None:
     ch = LocalCH(
+        *MEMORY,
         ddl("memory_served_daily"),
+        *[_fact(n, f"k{n}") for n in range(1, 5)],
         # Three days of the window, one of them under two agent labels.
         _served_on(1, 0),
         _served_on(1, 0, agent="other-reader"),

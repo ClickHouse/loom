@@ -710,11 +710,14 @@ class _Planner:
 
     async def _read_helped(self, memories: list[_Memory]) -> dict[Key, int]:
         """Each memory's score as last folded, by the rule of `usage_score.helped_sql`: a
-        row folded for another memory of the key, in another session, is not its own."""
+        row folded for another memory of the key, in another session, is not its own. A
+        memory of a derived shadow takes no folded score and ranks by its write's count:
+        the fold keeps one row an identity, with no session and no label column, so its
+        rank would move with a copy the caller is not served (`reinforcement.takes_fold`)."""
         helped = {m.key: m.reinforcement for m in memories}
         by_ns: dict[str, list[_Memory]] = defaultdict(list)
         for m in memories:
-            if not m.pinned:
+            if not m.pinned and not is_shadow(m.namespace):
                 by_ns[m.namespace].append(m)
         ch = get_client()
         found = await asyncio.gather(

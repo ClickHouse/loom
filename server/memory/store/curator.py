@@ -142,6 +142,14 @@ def _read_rows(bound: str) -> str:
     )
 
 
+# Each statement with `_read_rows` sends these, as the store's other FINAL reads of
+# `loom.memory` by a skip index do: with exact mode FINAL keeps every granule that holds a
+# newer version of a kept key. The memory_id bloom filter passes a granule for a set of n
+# ids with a chance of about 1 - 0.99^n, so a set of a few hundred ids reads the names'
+# whole range once.
+_BY_ID_FINAL = "SETTINGS use_skip_indexes_if_final = 1, use_skip_indexes_if_final_exact_mode = 1"
+
+
 def _totals_with(column: str, columns: str = "memory_id") -> str:
     """`columns` of the namespace's totals, under both names, whose `column` is not 0."""
     return (
@@ -170,6 +178,7 @@ _HARMED_SQL = (
     ORDER BY harm DESC, memory_id
     LIMIT {lim:UInt32}
 """
+    + _BY_ID_FINAL
 )
 
 # A run counts once for each key it relied on, as `memory.proposals` counts graded runs.
@@ -260,17 +269,30 @@ _CITED_EVIDENCE_SQL = """
 
 # The table holds one row for a memory, an agent label and a day. A caller chooses its
 # agent label, so the days are counted over the memory alone. The sort key bounds the
-# read to the namespace, and the month partitions to the window.
-_SERVED_DAYS_SQL = """
+# read to the namespace, and the month partitions to the window. The table holds no label
+# column, so an id counts only for a live row of the namespace the request reads
+# (`_read_rows`), looked up for the ids served on enough days alone.
+_SERVED_ENOUGH = """(
+        SELECT memory_id FROM loom.memory_served_daily
+        WHERE org = {org:String} AND namespace = {ns:String} AND day > {since:Date}
+        GROUP BY memory_id
+        HAVING uniqExact(day) >= {min_days:UInt32})"""
+_SERVED_DAYS_SQL = (
+    """
     SELECT toString(memory_id) AS id, uniqExact(day) AS days
     FROM loom.memory_served_daily
     WHERE org = {org:String} AND namespace = {ns:String}
       AND day > {since:Date}
+      AND (namespace, memory_id) IN """
+    + _read_rows("namespace = {ns:String} AND memory_id IN " + _SERVED_ENOUGH)
+    + """
     GROUP BY memory_id
     HAVING days >= {min_days:UInt32}
     ORDER BY days DESC, memory_id
     LIMIT {lim:UInt32}
 """
+    + _BY_ID_FINAL
+)
 
 # A range of the sort key (org, namespace, memory_id, agent, day) for each id, with the
 # cutoff `_SERVED_DAYS_SQL` binds.
@@ -284,20 +306,24 @@ _SERVED_DAYS_OF_SQL = """
     LIMIT {lim:UInt32}
 """
 
-# Whether a live row the request reads has a `used` label under the name it is stored in:
-# one scan of the rows its label condition admits, which stops at the first. The totals
-# hold one row a memory, so the set it is tested against is bounded by the namespace's
-# memories and not by its events.
+# Whether a live row the request reads has a `used` label under the name it is stored in.
+# The totals hold one row a memory, so the sets it is tested against are bounded by the
+# namespace's memories and not by its events; with no label, no row of `loom.memory` is
+# read. FINAL merges the range in parallel before the LIMIT stops it.
 _USAGE_LABELLED_SQL = (
     """
     SELECT 1 AS labelled
     FROM loom.memory FINAL
     WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL
+      AND memory_id IN """
+    + _totals_with("used_count")
+    + """
       AND (namespace, memory_id) IN """
     + _totals_with("used_count", "namespace, memory_id")
     + """
     LIMIT 1
 """
+    + _BY_ID_FINAL
 )
 
 # The credits of a labelled memory are recorded under the namespace's derived shadow, so
@@ -321,6 +347,7 @@ _USED_SQL = (
     HAVING used > 0
     LIMIT {lim:UInt32}
 """
+    + _BY_ID_FINAL
 )
 
 
@@ -419,7 +446,7 @@ async def harmed(
     retractions, most reports first, of the live rows the request reads: each with its `id`
     and `harm` count."""
     params: dict[str, Any] = {"org": org, "nss": key_names(namespace), "lim": int(limit)}
-    sql = await _credits_filled(_HARMED_SQL, params, org, namespace)
+    sql = await _label_filled(_HARMED_SQL, params, org, namespace)
     return await (ch or _default_client()).query_all(sql, params=params)
 
 
@@ -645,17 +672,18 @@ async def served_days(
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's memory ids served on at least `min_days` of the
     last `window_days` days, today among them, the id of the most days first: each with
-    its `id` and `days`. Whatever the row is now: the caller keeps the live ones."""
-    return await (ch or _default_client()).query_all(
-        _SERVED_DAYS_SQL,
-        params={
-            "org": org,
-            "ns": namespace,
-            "since": _served_since(window_days),
-            "min_days": int(min_days),
-            "lim": int(limit),
-        },
-    )
+    its `id` and `days`. Only the ids of live rows the request reads: a row it does not
+    read is neither listed nor counted toward the caller's bound. The caller keeps the
+    served facts among them."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "since": _served_since(window_days),
+        "min_days": int(min_days),
+        "lim": int(limit),
+    }
+    sql = await _label_filled(_SERVED_DAYS_SQL, params, org, namespace)
+    return await (ch or _default_client()).query_all(sql, params=params)
 
 
 def _served_since(window_days: int) -> date:
@@ -695,7 +723,7 @@ async def usage_labelled(org: str, namespace: str, *, ch: _CHClient | None = Non
     """Whether any live memory of the namespace the request reads has a `used` label: false
     where no caller labels what it used."""
     params: dict[str, Any] = {"org": org, "nss": key_names(namespace)}
-    sql = await _credits_filled(_USAGE_LABELLED_SQL, params, org, namespace)
+    sql = await _label_filled(_USAGE_LABELLED_SQL, params, org, namespace)
     row = await (ch or _default_client()).query_one(sql, params=params)
     return row is not None
 
@@ -720,12 +748,12 @@ async def used_since(
         "days": int(days),
         "lim": len(ids),
     }
-    sql = await _credits_filled(_USED_SQL, params, org, namespace)
+    sql = await _label_filled(_USED_SQL, params, org, namespace)
     rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
     return {str(r["id"]): int(r["used"]) for r in rows}
 
 
-async def _credits_filled(sql: str, params: dict[str, Any], org: str, namespace: str) -> str:
+async def _label_filled(sql: str, params: dict[str, Any], org: str, namespace: str) -> str:
     """`sql` with the request's label condition over `namespace` at `/*label*/`, rendered
     for `loom.memory` and with no version an open publication request lets in: a count
     reports on the rows the request reads, as any reader of them reads them."""

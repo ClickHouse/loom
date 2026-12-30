@@ -930,22 +930,25 @@ rank or explain a hit: the pin, lock or attestation that holds its boost
 a row of the same identity under the other name) and its `entity_via`
 (`output._fill_entity_via`). `loom.memory_reinforcement` holds one row an agent, user and
 key of a namespace, with no session and no label column, the values of the memory the fold
-wrote last. So a row of the derived shadow takes no folded count, in the fact leg's rank
-(`reinforcement.takes_fold`), in the score order of `memory.list` and of the stack's recent
-section (`usage_counters.folded_join`) and in a hit's `reinforcement_count` under
-`include_usage`: it ranks and is served by its write-time base, the same whether or not a
-copy its reader is not served was folded since, until the fold keeps a row per memory. A
-kept version, which keeps the shared row's id, takes none of the shared row's either. A row
-of the namespace takes the folded row written for the memory it holds, which the holds read
-names beside its hold (for `include_usage`, the copies of the key the read serves), so a
-copy in another session lends it no count. Whether that copy was folded later can still
-take the row's own count away, and the row then ranks by its write-time base. A folded row
-that names no memory, as a build before the fold stamped the id writes it, counts for a row
-of the namespace by its identity in the fact leg and under `include_usage`, and joins none
-in the score order ([rolling upgrades](rolling-upgrades.md), rule 142). A procedure's key vector comes from the newest row of its key
-that holds one and that the whole condition admits within the request's read scope, named
-by the target (`procedure._load_key_embeddings`). Under the Postgres authority the chunk
-leg reads a chunk's parent head in the namespace the chunk is stored in
+wrote last. So a row of the derived shadow takes no folded count: not in the fact leg's rank
+(`reinforcement.takes_fold`), the score order of `memory.list` and of the stack's recent
+section (`usage_counters.folded_join`), the instructions plan's order of a namespace's rules
+(`instructions_plan._read_helped`), nor a hit's `reinforcement_count` under `include_usage`.
+It ranks and is served by its write-time base, the same whether or not a copy its reader is
+not served was folded since. A kept version, which keeps the shared row's id, takes none of
+the shared row's either. A row of the namespace takes the folded row written for the memory
+it holds, which the holds read names beside its hold (for `include_usage`, the copies of the
+key the read serves), so a copy in another session lends it no count. A later fold of that
+copy can still take the row's own count away, and the row then ranks by its write-time base,
+until the fold table is keyed by memory. A folded row that names no memory, as a build
+before the fold stamped the id wrote it, counts by its identity: for a row of the namespace
+in the fact leg, and under `include_usage` only for an agent and user that wrote a copy the
+read serves. It joins no row in the score orders of `memory.list`, the stack and the
+instructions plan ([rolling upgrades](rolling-upgrades.md), rule 142). A procedure's key
+vector comes from the newest row of its key that holds one and that the whole condition
+admits within the request's read scope, named by the target
+(`procedure._load_key_embeddings`). Under the Postgres authority the chunk leg reads a
+chunk's parent head in the namespace the chunk is stored in
 (`pg_memory.parent_heads`) and drops the chunk when that head is not served, as ClickHouse's
 `NOT IN loom.memory FINAL` keyed by the chunk's namespace does. A hit's usage
 counters (`include_usage`) are its own copy's: each ledger credit counts for the served row
@@ -963,13 +966,13 @@ answer, `memory.proposals`, team promotion, the namespace worklist), the check t
 report sent again labels nothing twice and the quarantine's count take the same rule, and
 `memory.health` and the owner report take it as SQL over the live rows they list
 (`usage_counters.EARLIER_NAME`).
-The curator's harm and use reads (`curator.harmed`, `curator.usage_labelled`,
-`curator.used_since`) count a credit for the live row the request reads under the name the
-credit was recorded under (`curator._read_rows`), with no version an open publication
-request lets in: a kept version's credit, or a hidden row's, neither lists an id, counts
-toward the read's bound nor decides whether the namespace labels usage. A retraction
-reads the namespace's labels under both names and cancels each under the name it was
-recorded under.
+The curator's harm, use and served-day reads (`curator.harmed`, `curator.usage_labelled`,
+`curator.used_since`, `curator.served_days`) count a credit or a served day for the live row
+the request reads under the name it was recorded under (`curator._read_rows`), with no
+version an open publication request lets in: a kept version's credit, or a hidden row's
+credit or served day, neither lists an id, counts toward the read's bound nor decides
+whether the namespace labels usage. A retraction reads the namespace's labels under both
+names and cancels each under the name it was recorded under.
 A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
