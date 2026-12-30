@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import * as RadixTooltip from "@radix-ui/react-tooltip";
 import App from "./App";
+import { hasToken, restoreSession } from "./api";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { installStaleChunkReload } from "./lib/staleChunk";
 import { helpAddressDocs } from "./lib/docsLinks";
@@ -24,15 +25,18 @@ if (docs) {
 } else {
   // A render error anywhere shows a message, Reload and Copy diagnostics instead of a blank
   // page.
-  ReactDOM.createRoot(root).render(
-    <React.StrictMode>
-      {/* Click UI's components use tooltips internally and expect a provider above them,
+  const render = () =>
+    ReactDOM.createRoot(root).render(
+      <React.StrictMode>
+        {/* Click UI's components use tooltips internally and expect a provider above them,
         which ClickUIProvider would have mounted. */}
-      <RadixTooltip.Provider delayDuration={300}>
-        <ErrorBoundary>
-          <App />
-        </ErrorBoundary>
-      </RadixTooltip.Provider>
-    </React.StrictMode>,
-  );
+        <RadixTooltip.Provider delayDuration={300}>
+          <ErrorBoundary>
+            <App />
+          </ErrorBoundary>
+        </RadixTooltip.Provider>
+      </React.StrictMode>,
+    );
+  if (hasToken()) void restoreSession().then(render, render);
+  else render();
 }

@@ -110,10 +110,12 @@ NO_OPINIONS: dict[str, Any] = {"items": [], "withheld": [], "unavailable": "", "
 
 
 @pytest.fixture
-async def org(control_plane_url: str, mint_test_token: Any):
+async def org(control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch):
     """A fresh org over HTTP, with the in-process client the tick reads through."""
     from server.core.ch import get_client
 
+    # The in-process ticks exercise model work even when the HTTP server only runs findings.
+    monkeypatch.setattr(settings, "curator_enabled", True)
     ch = get_client()
     await ch.connect()
     try:
@@ -842,7 +844,7 @@ async def test_setup_says_why_no_opinion_was_given(
         True,
     )
     # The deployment's switch is the server's own: the entry and the state agree on it.
-    assert setup["deployment_on"]["met"] is await org.switch_on()
+    assert setup["deployment_on"]["met"] is await org.switch_on(assist=True)
     assert (served["state"] == "deployment_off") is not setup["deployment_on"]["met"]
     # Nothing was spent, and the curator's cap is its share of the namespace's.
     budget = served["budget"]
@@ -1770,7 +1772,7 @@ async def _next_pass(org: _Org, namespace: str) -> dict[str, Any]:
     tick of a later cadence would. Returns the questions its row holds."""
     newest = (await org.passes(namespace))[-1]
     started_s = pass_started_s(newest["run_id"]) + 1
-    await worker._recorded_pass(org.org, namespace, "assist", started_s, True)
+    await worker._recorded_pass(org.org, namespace, "assist", started_s, True, offset=0)
     row = (await org.passes(namespace))[-1]
     assert row["run_id"] == pass_run_id(started_s)
     return dict(row["metadata"]["questions"])
@@ -1966,8 +1968,8 @@ async def test_two_passes_at_once_draft_a_report_once(
     started_s = int(time.time())
 
     await asyncio.gather(
-        worker._recorded_pass(org.org, team, "assist", started_s, True),
-        worker._recorded_pass(org.org, team, "assist", started_s + 1, True),
+        worker._recorded_pass(org.org, team, "assist", started_s, True, offset=0),
+        worker._recorded_pass(org.org, team, "assist", started_s + 1, True, offset=0),
     )
 
     ((cid, status, *_),) = _report_drafts(ch_client, org, team)

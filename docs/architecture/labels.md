@@ -119,10 +119,40 @@ they are cut from; set chunks from the memory row the write committed; record cl
 restamps, with the restamped field rows; session briefs; report versions; and the
 working-memory blocks the first boot under the Postgres authority copies. A row with a new
 key takes the defaults, but a document written with `moved_from` takes the label of the
-document it replaces, which is in the same org and namespace. A build that knows the
-columns therefore keeps a label a later build wrote through its own appends, replacements
-and deletes. A working-memory write instead stores the label it computes, with its head's
-added when it keeps the head's text ([working memory](#working-memory)).
+document it replaces, which is in the same org and namespace, and the new key of a
+`memory.move` takes the label of the row it renames, its item set included, so a row of a
+derived shadow is renamed within that shadow and served to no reader the old key did not
+have. A build that knows the columns therefore keeps a label a later build wrote through
+its own appends, replacements and deletes. A working-memory write instead stores the label
+it computes, with its head's added when it keeps the head's text
+([working memory](#working-memory)).
+
+Over a version of the new key whose label carries items, the moved row keeps the outcome
+of the row it renames, never the one the mover's own reads would settle: kept for that
+row's person when it was kept, labelled otherwise. A move whose row would then hold
+another kept entry, or none in place of one, is refused 422 and stores nothing
+(`labels.CARRIED_OUTCOME_TEXT`). A rename adds no namespace, so its label is held to its
+row's width, not to a lower `write_label_max_namespaces` set since the row was stored. The
+move removes an edge from the old key only when no other live row there rests on it:
+another writer's, the writer's own other version (its version under the target's other
+name, a kept version beside its shared one), or a row its caller cannot read, which it
+reads with no label condition as private work (`move._old_key_held`). A kept version and
+the shared one beside it can hold one identity, so the move reads each name apart
+(`move._live_rows`): read together, the newer of the two would stand for both, and a
+hidden one would hide the other. They can hold one memory id too, so a lineage marker on
+the row's version under the other name counts only when that version was deleted by the
+write that stored the row under its own name (`labels.SUPERSEDED_TRACE`,
+`move._moved_across`). That deleted version is the row's own and keeps no edge, though a
+replica whose history lacks the deletion, or under the Postgres authority a head the
+history lacks yet, still reads it live (`move._OwnRows`). The move's answer
+(`old_edges_kept`, and `rows_sharing_edges`, counted once per writer identity, as
+`memory.list` counts a key's rows) counts only the rows the caller reads, by its label
+scope and its read scope, so it names no hidden row: it answers `old_edges_kept: false`
+when only such a row keeps the edges. The edges kept stay readable at the old key beside
+its redirect (`memory.backlinks` lists its links out), so a caller that reads
+`old_edges_kept: false` beside a live link out of the old key learns that some row it
+cannot read rests there, though not which. That residual is accepted: removing the link
+would take from that row what it rests on, which its writer did not ask.
 
 Under the Postgres authority every read of a record head judges it by its writer's memory
 row at the key (`pg_records._served`), and a record write's new record and field rows take
@@ -824,7 +854,12 @@ scope was never loaded raises while the loader is installed, so a caller that sk
 another namespace raises too. The chunk leg's first stage reads `memory_chunks` without
 `FINAL` and carries the condition; its second stage re-reads each candidate under `FINAL`
 with it, so a chunk whose newest version is hidden is not served. A chunk whose parent
-memory the condition hides is left out with the parent. The query-spelling roll-up counts
+memory the condition hides is left out with the parent. The parent is the row of the
+chunk's identity in the namespace the chunk is stored in, where a labelled row's chunks
+are stored with it: a row of the same identity under the other name, such as a person's
+kept version beside the shared one, decides nothing about the chunks of the row a reader
+is served. An imported chunk (`memory.import_evidence`) is stored in the namespace it was
+imported into and judged by its parent there. The query-spelling roll-up counts
 every row of a namespace, so a search reads it only while its scope leaves no row of the
 namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
 
@@ -881,12 +916,24 @@ addressed one while every reader of each reads the same rows (`LabelScope.plain`
 each scope whole. An answer whose window holds a row of a namespace the key does not read,
 or a labelled row those scopes leave out, is not stored. Its evidence names a labelled row
 by the shadow it is stored in, read again under its target's scope, so it never shares an
-identity with the target's row of the same key. A search document carries its memory row's
-label set and removals, which the search legs test on the document. Each leg also reads the
-namespace its row is in, which the hit keeps off the wire beside the target its
+identity with the target's row of the same key. That read names `loom.memory`, as the legs
+read the row: under per-item `own`, and for a set read on its own rows alone
+(`LabelScope.own_only`), it reads the caller's own rows, and it reads no version an open
+publication request lets in, which no search serves. A search document carries its memory
+row's label set and removals, which the search legs test on the document. Each leg also
+reads the namespace its row is in, which the hit keeps off the wire beside the target its
 reply names (`search_types.stored_namespace`). Every later read of the row by its key (the
 guidance and review heads, the date window, the Postgres authority's check) reads a labelled
-row in its shadow, and only for the hits the legs' condition admitted. A `bodies="source"`
+row in its shadow, and only for the hits the legs' condition admitted. So do the reads that
+rank or explain a hit: the pin, lock or attestation that holds its boost
+(`reads.fetch_holds`, the newest version of the row in the namespace it is stored in, never
+a row of the same identity under the other name) and its `entity_via`
+(`output._fill_entity_via`). A procedure's key vector comes from the newest row of its key
+that holds one and that the whole condition admits within the request's read scope, named
+by the target (`procedure._load_key_embeddings`). Under the Postgres authority the chunk
+leg reads a chunk's parent head in the namespace the chunk is stored in
+(`pg_memory.parent_heads`) and drops the chunk when that head is not served, as ClickHouse's
+`NOT IN loom.memory FINAL` keyed by the chunk's namespace does. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against
@@ -2046,7 +2093,11 @@ labelled write leaves none owed a judgement: a shadow holds rows of several labe
 whose readers differ, and the resolver reads a row's cluster with no label set, so it
 would judge one set's row against another's. A labelled write that merges into a target
 row adds that row no evidence and links none of its relations or entity types to it, since
-the row's readers may not read what the write was derived from.
+the row's readers may not read what the write was derived from. A revision of a row in a
+shadow by `memory.update` or `memory.update_by_id` runs no same-key supersession and no
+restate probe, as `memory.set` runs neither for a row it stores there: the shadow's name
+reads rows of every label set stored there, and a target's row would retire or be flagged
+for text its readers may not read.
 
 A memory write versions its row over the head under the name it lands in, and reads,
 compares and supersedes the key's versions under both names ([one current version per
@@ -2188,8 +2239,9 @@ condition and its frontmatter in a record current for a document that condition 
 match a link, a parse record or a check-off flag to its own document by namespace and
 address, never by address alone: the target and its shadow can each hold a document at one
 address, and the reader may read only one of them. The same-text read counts the documents
-holding a text by address: the target's and its shadow's at one address count once and
-take one place.
+holding a text by address: the target's and its shadow's at one address count once, and
+take one place a section key. A place carries the namespace of the record that holds it,
+the target's when both do, and the report names it from that record.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a
@@ -3152,7 +3204,9 @@ upload, which store no content of their own, refuse a label that names a mirror,
 `derived_from_mirror`. Each write is counted once by outcome and writer kind as its item
 set is stored, before the checks that follow it (a precondition, a quota, a conflict), so
 a write they refuse is counted too, and each refusal past `kept_label_max_items` as it is
-refused, unless the write is a dry run (`loom.write.derived_from_mirror`).
+refused, unless the write is a dry run (`loom.write.derived_from_mirror`). A `memory.move`
+over a version with items is counted neither way: it stores the outcome of the row it
+renames, which no read of the move settled (`labels.record_carried`).
 
 ## Tasks and the run board
 
@@ -4388,14 +4442,16 @@ that leaves per-item rows out serves it. A read that reports on a namespace's ro
 beside a code answer (`namespace.validate`'s checks, a finding's evidence, a code answer's
 lessons, the memory heads a hit's code links and the out-of-date marks are read from,
 `code_links.served_heads` and `heads_by_identity`) reads no requested version either
-(`label_scope.without_requested`). The triples are read once per request
-(`namespace_labels.requested_rows`), and each open request is checked again against the
-holder's grants, lists and sources before it admits anyone (`publish_requests.
-still_holds`), so a holder who loses one of them stops reading the row while the request
-stays open. A caller named in no request issues no statement for them: the org's open
-requests by holder are one value of the grant cache (`grant_cache.PUBLICATION_REQUESTS`),
-which opening or closing a request drops in its process and moves the watermark of for every
-other, with no grant map dropped and no policy moved. `memory.get_by_id` and the disclosure
+(`label_scope.without_requested`). The worklist's stale verifications and duplicates,
+and `memory.dedup_list`, report on the namespace's rows too, and list no requested
+version. The triples are read once per request (`namespace_labels.requested_rows`), and
+each open request is checked again against the holder's grants, lists and sources before
+it admits anyone (`publish_requests.still_holds`), so a holder who loses one of them stops
+reading the row while the request stays open. A caller named in no request issues no
+statement for them: the org's open requests by holder are one value of the grant cache
+(`grant_cache.PUBLICATION_REQUESTS`), which opening or closing a request drops in its
+process and moves the watermark of for every other, with no grant map dropped and no policy
+moved. `memory.get_by_id` and the disclosure
 read of `memory.update_by_id` find the row by its id through the request
 (`namespace_for_id(..., via_request=True)`), then serve it only when a grant of the caller
 reaches its namespace or it is the requested version (`id_namespace.requested_only`); every
@@ -4582,7 +4638,13 @@ already lost an item for good is left as it is.
 ## Erasure
 
 A namespace erasure names each namespace's shadow beside it (`saga_steps.erased_scope`),
-so every namespace step and census count reaches the shadow's rows. Its first step,
+so every namespace step and census count reaches the shadow's rows. While it is unfinished,
+memory intake into the shadow waits for it ([memory consent](memory-consent.md)) as intake
+into its target does, so no labelled `loom.memory` write (the refusal policy's intake)
+lands in the shadow after the steps swept it: `scopes.may_cover_intake` judges a shadow row
+by its target. Knowledge document writes, conversation turns and working-memory blocks
+take no intake hold (a Postgres block write refuses only while an erasure page locks its
+names or its user, `refusals.lock_postgres`). The erasure's first step,
 `namespace_incarnations.bump`, records each named namespace's new incarnation: the second
 the erasure was recorded times 10^9, also the row's version, so a resumed run writes the
 same row and a replayed older erasure never takes a newer one back. A label entry of an

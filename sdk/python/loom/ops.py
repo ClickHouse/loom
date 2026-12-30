@@ -23363,6 +23363,7 @@ class GrantsInviteOutput(TypedDict, total=False):
     url: NotRequired[str]
     expires_at: NotRequired[Optional[str]]
     emailed: NotRequired[bool]
+    signs_up: NotRequired[bool]
 
 
 class GrantsListInput(TypedDict, total=False):
@@ -38426,6 +38427,7 @@ class MemoryCopyRuleListBody(TypedDict, total=False):
 class MemoryCopyRuleListOutput(TypedDict, total=False):
     rules: NotRequired[list["CopyRule"]]
     unattended_runs_enabled: NotRequired[bool]
+    project_rule_id: NotRequired[str]
 
 
 class CopyRule(TypedDict, total=False):

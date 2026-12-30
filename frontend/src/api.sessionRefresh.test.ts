@@ -1,5 +1,19 @@
+import { unseal } from "./lib/sessionVault";
+import { claimsFromToken } from "./lib/boot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { onSignInRejected, post, refreshSession, setSession, setToken, storedToken, whoami } from "./api";
+import {
+  clearToken,
+  onTokenStored,
+  onSignInRejected,
+  post,
+  refreshSession,
+  restoreSession,
+  signOut,
+  setSession,
+  setToken,
+  storedToken,
+  whoami,
+} from "./api";
 
 // A password sign-in's session: the access token lives an hour and its refresh token, kept
 // beside it, replaces it before it ends. Fails if a call goes with a token about to be
@@ -35,38 +49,127 @@ function stubServer(answers: { token?: Answer[]; call?: Answer[] }) {
   return fetchMock;
 }
 
-/** The refresh token stored beside the token, after the session it refreshes. */
-function held(): { sid: string; token: string } | null {
-  const stored = localStorage.getItem("loom_refresh_v1");
-  if (stored === null) return null;
-  const [sid, token] = stored.split(" ");
-  return { sid, token };
+// jsdom has no IndexedDB. Give both tabs the same non-exportable key.
+const { webcrypto } = await vi.importActual<{ webcrypto: Crypto }>("node:crypto");
+const shared = webcrypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+vi.mock("./lib/browserKey", () => ({ browserKey: () => shared }));
+
+async function held() {
+  const record = localStorage.getItem("loom_session_v1");
+  if (!record) return null;
+  const { access, refresh } = await unseal(record);
+  return refresh ? { sid: claimsFromToken(access)?.session, token: refresh } : null;
 }
 
 function bearer(init: RequestInit | undefined): string {
   return String((init?.headers as Record<string, string>).Authorization);
 }
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  vi.stubGlobal("crypto", webcrypto);
+  vi.stubGlobal("indexedDB", {});
+});
 afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();
 });
 
 describe("a password sign-in's session", () => {
-  it("keeps its refresh token beside the token, and a token stored on its own drops it", () => {
+  it("keeps its refresh token beside the token, and a token stored on its own drops it", async () => {
     const access = sessionToken(0);
-    setSession(access, "refresh-1");
-    expect(localStorage.getItem("loom_token_v1")).toBe(access);
-    expect(held()).toEqual({ sid: "s1", token: "refresh-1" });
+    await setSession(access, "refresh-1");
+    expect(storedToken()).toBe(access);
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(access);
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain("refresh-1");
+    expect(await held()).toEqual({ sid: "s1", token: "refresh-1" });
     // A sign-in link's or a pasted token never refreshes with another session's token.
-    setToken("pasted");
-    expect(held()).toBeNull();
+    await setToken("pasted");
+    expect(await held()).toBeNull();
     // An older server's answer carries none, and its token names no session.
-    setSession(sessionToken(0), undefined);
-    expect(held()).toBeNull();
-    setSession(jwt({ sub: "alice", org: "acme" }), "refresh-1");
-    expect(held()).toBeNull();
+    await setSession(sessionToken(0), undefined);
+    expect(await held()).toBeNull();
+    await setSession(jwt({ sub: "alice", org: "acme" }), "refresh-1");
+    expect(await held()).toBeNull();
+  });
+
+  it("restores a sealed session after reload and drops it on sign-out", async () => {
+    const access = sessionToken(0);
+    await setSession(access, "refresh-1");
+    vi.resetModules();
+    const tab = await import("./api");
+    await tab.restoreSession();
+    expect(tab.storedToken()).toBe(access);
+    const fetch = stubServer({});
+    expect(signOut()).toBe(true);
+    expect(tab.storedToken()).toBeNull();
+    expect(localStorage.getItem("loom_session_v1")).toBeNull();
+    expect(String(fetch.mock.calls[0][1]?.body)).toContain("token=refresh-1");
+  });
+
+  it("a tab clearing its refused session leaves a newer one in place before the storage event", async () => {
+    await setSession(sessionToken(0), "refresh-1");
+    vi.resetModules();
+    const tab = await import("./api");
+    await tab.restoreSession();
+    const fresh = sessionToken(0, "s2");
+    await tab.setSession(fresh, "refresh-2");
+    clearToken();
+    await restoreSession();
+    expect(storedToken()).toBe(fresh);
+    expect(await held()).toEqual({ sid: "s2", token: "refresh-2" });
+  });
+
+  it("a sign-out from an older tab ends the sealed session even if this tab missed the event", async () => {
+    await setSession(sessionToken(0), "refresh-1");
+    localStorage.setItem("loom_signed_out_v1", "1");
+    vi.resetModules();
+    const tab = await import("./api");
+    await tab.restoreSession();
+    expect(tab.storedToken()).toBeNull();
+    expect(localStorage.getItem("loom_session_v1")).toBeNull();
+  });
+
+  it("a sign-in by an older tab replaces the sealed session", async () => {
+    await setSession(sessionToken(0), "refresh-1");
+    const next = sessionToken(0, "s2");
+    const off = onTokenStored(vi.fn());
+    try {
+      localStorage.setItem("loom_token_v1", next);
+      window.dispatchEvent(new StorageEvent("storage", { key: "loom_token_v1", newValue: next }));
+      expect(storedToken()).toBe(next);
+      localStorage.removeItem("loom_token_v1");
+      expect(storedToken()).toBeNull();
+      expect(localStorage.getItem("loom_session_v1")).toBeNull();
+    } finally {
+      off();
+    }
+  });
+
+  it("keeps a session in memory alone when key storage is unavailable", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    const access = sessionToken(0);
+    await setSession(access, "refresh-1");
+    expect(storedToken()).toBe(access);
+    expect(JSON.stringify(localStorage)).not.toContain(access);
+    expect(JSON.stringify(localStorage)).not.toContain("refresh-1");
+    vi.resetModules();
+    const tab = await import("./api");
+    await tab.restoreSession();
+    expect(tab.storedToken()).toBeNull();
+  });
+
+  it("seals both parts of an existing session and refuses a damaged record", async () => {
+    const access = sessionToken(0);
+    localStorage.setItem("loom_token_v1", access);
+    localStorage.setItem("loom_refresh_v1", "s1 refresh-1");
+    await restoreSession();
+    expect(await held()).toEqual({ sid: "s1", token: "refresh-1" });
+    expect(localStorage.getItem("loom_token_v1")).toBeNull();
+    expect(localStorage.getItem("loom_refresh_v1")).toBeNull();
+    localStorage.setItem("loom_session_v1", "invalid");
+    await restoreSession();
+    expect(storedToken()).toBeNull();
   });
 
   // Fails if an older dashboard's sign-in, which stores its token and leaves the refresh token
@@ -75,7 +178,7 @@ describe("a password sign-in's session", () => {
   it("never refreshes a token with the refresh token of another session", async () => {
     const ended = vi.fn();
     onSignInRejected(ended);
-    setSession(sessionToken(HOUR - 60, "s1"), "refresh-1");
+    await setSession(sessionToken(HOUR - 60, "s1"), "refresh-1");
     localStorage.setItem("loom_token_v1", sessionToken(HOUR - 60, "s2"));
     const fetchMock = stubServer({
       call: [
@@ -91,7 +194,7 @@ describe("a password sign-in's session", () => {
 
   it("refreshes a token near its end before the call, which goes with the next one", async () => {
     const fresh = sessionToken(0);
-    setSession(sessionToken(HOUR - 300), "refresh-1");
+    await setSession(sessionToken(HOUR - 300), "refresh-1");
     const fetchMock = stubServer({
       token: [{ status: 200, body: { access_token: fresh, refresh_token: "refresh-2" } }],
     });
@@ -106,12 +209,12 @@ describe("a password sign-in's session", () => {
     expect(callUrl).toBe("/v1/memory.list");
     expect(bearer(callInit)).toBe(`Bearer ${fresh}`);
     expect(storedToken()).toBe(fresh);
-    expect(held()).toEqual({ sid: "s1", token: "refresh-2" });
+    expect(await held()).toEqual({ sid: "s1", token: "refresh-2" });
   });
 
   it("refreshes nothing while the token has most of its life left", async () => {
     const kept = sessionToken(60);
-    setSession(kept, "refresh-1");
+    await setSession(kept, "refresh-1");
     const fetchMock = stubServer({});
     await post("/v1/memory.list", { org: "acme" });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/v1/memory.list"]);
@@ -119,7 +222,7 @@ describe("a password sign-in's session", () => {
   });
 
   it("spends its refresh token once for calls that start together", async () => {
-    setSession(sessionToken(HOUR - 60), "refresh-1");
+    await setSession(sessionToken(HOUR - 60), "refresh-1");
     const fetchMock = stubServer({
       token: [{ status: 200, body: { access_token: sessionToken(0), refresh_token: "refresh-2" } }],
       call: [
@@ -132,7 +235,7 @@ describe("a password sign-in's session", () => {
   });
 
   it("takes the token another tab refreshed meanwhile instead of spending the refresh token again", async () => {
-    setSession(sessionToken(HOUR - 60), "refresh-2");
+    await setSession(sessionToken(HOUR - 60), "refresh-2");
     const fetchMock = stubServer({});
     expect(await refreshSession("the-token-this-tab-held")).toBe("fresh");
     expect(fetchMock).not.toHaveBeenCalled();
@@ -142,7 +245,7 @@ describe("a password sign-in's session", () => {
     const ended = vi.fn();
     onSignInRejected(ended);
     const fresh = sessionToken(0, "s1");
-    setSession(sessionToken(60), "refresh-1");
+    await setSession(sessionToken(60), "refresh-1");
     const fetchMock = stubServer({
       token: [{ status: 200, body: { access_token: fresh, refresh_token: "refresh-2" } }],
       call: [
@@ -159,23 +262,23 @@ describe("a password sign-in's session", () => {
   it("ends the page's session when its refresh is refused, dropping the refresh token", async () => {
     const ended = vi.fn();
     onSignInRejected(ended);
-    setSession(sessionToken(HOUR + 10), "refresh-1"); // ran out while the browser was away
+    await setSession(sessionToken(HOUR + 10), "refresh-1"); // ran out while the browser was away
     stubServer({
       token: [{ status: 400, body: { error: "invalid_grant", error_description: "this session has ended" } }],
       call: [{ status: 401, body: { detail: { code: "AUTH_INVALID", message: "token expired" } } }],
     });
     await expect(post("/v1/memory.list", { org: "acme" })).rejects.toMatchObject({ status: 401, sessionEnded: true });
-    expect(held()).toBeNull();
+    expect(await held()).toBeNull();
     expect(ended).toHaveBeenCalledTimes(1);
   });
 
   it("keeps its refresh token when the server cannot answer the refresh", async () => {
     const kept = sessionToken(HOUR - 60);
-    setSession(kept, "refresh-1");
+    await setSession(kept, "refresh-1");
     const fetchMock = stubServer({ token: [{ status: 503, body: { error: "temporarily_unavailable" } }] });
     await post("/v1/memory.list", { org: "acme" });
     expect(bearer(fetchMock.mock.calls[1][1])).toBe(`Bearer ${kept}`);
-    expect(held()).toEqual({ sid: "s1", token: "refresh-1" });
+    expect(await held()).toEqual({ sid: "s1", token: "refresh-1" });
   });
 
   // Fails if a refresh that found the server away, for a token that already ran out, ends a
@@ -183,7 +286,7 @@ describe("a password sign-in's session", () => {
   it("keeps the session when the refresh of a token that ran out gets no answer", async () => {
     const ended = vi.fn();
     onSignInRejected(ended);
-    setSession(sessionToken(HOUR + 10), "refresh-1");
+    await setSession(sessionToken(HOUR + 10), "refresh-1");
     stubServer({
       token: [
         { status: 503, body: { error: "temporarily_unavailable" } },
@@ -197,22 +300,22 @@ describe("a password sign-in's session", () => {
       sessionEnded: false,
     });
     expect(ended).not.toHaveBeenCalled();
-    expect(held()).toEqual({ sid: "s1", token: "refresh-1" });
+    expect(await held()).toEqual({ sid: "s1", token: "refresh-1" });
   });
 
   // Fails if a refusal that leaves the token unspent (a suspended org, a limit) drops it.
   it("drops its refresh token only when the server says the session ended", async () => {
-    setSession(sessionToken(HOUR - 60), "refresh-1");
+    await setSession(sessionToken(HOUR - 60), "refresh-1");
     stubServer({ token: [{ status: 403, body: { error: "access_denied" } }] });
     await post("/v1/memory.list", { org: "acme" });
-    expect(held()).toEqual({ sid: "s1", token: "refresh-1" });
+    expect(await held()).toEqual({ sid: "s1", token: "refresh-1" });
   });
 
   // Fails if a call sent as the page goes away waits for a refresh, whose answer the page
   // would not live to keep.
   it("sends a call made as the page goes away without refreshing first", async () => {
     const kept = sessionToken(HOUR - 60);
-    setSession(kept, "refresh-1");
+    await setSession(kept, "refresh-1");
     const fetchMock = stubServer({});
     await post("/v1/memory.list", { org: "acme" }, undefined, { keepalive: true });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/v1/memory.list"]);
@@ -221,7 +324,7 @@ describe("a password sign-in's session", () => {
 
   it("refreshes, as whoami asks at boot, a token that ran out while the browser was away", async () => {
     const fresh = sessionToken(0);
-    setSession(sessionToken(2 * HOUR), "refresh-1");
+    await setSession(sessionToken(2 * HOUR), "refresh-1");
     const fetchMock = stubServer({
       token: [{ status: 200, body: { access_token: fresh, refresh_token: "refresh-2" } }],
       call: [
@@ -235,17 +338,17 @@ describe("a password sign-in's session", () => {
   });
 
   it("answers whoami unavailable, keeping the session, when that refresh gets no answer", async () => {
-    setSession(sessionToken(2 * HOUR), "refresh-1");
+    await setSession(sessionToken(2 * HOUR), "refresh-1");
     stubServer({
       token: [{ status: 503, body: {} }],
       call: [{ status: 200, body: { authenticated: false } }],
     });
     await expect(whoami(storedToken())).rejects.toMatchObject({ status: 503 });
-    expect(held()).toEqual({ sid: "s1", token: "refresh-1" });
+    expect(await held()).toEqual({ sid: "s1", token: "refresh-1" });
   });
 
   it("refreshes nothing for a token stored with no refresh token", async () => {
-    setToken(sessionToken(2 * HOUR));
+    await setToken(sessionToken(2 * HOUR));
     const fetchMock = stubServer({ call: [{ status: 200, body: { authenticated: false } }] });
     expect(await whoami(storedToken())).toEqual({ authenticated: false });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/v1/whoami"]);
@@ -257,7 +360,7 @@ describe("a password sign-in's session", () => {
 describe("two tabs of a browser without Web Locks", () => {
   it("refresh once between them, the second tab taking the first one's token", async () => {
     expect(globalThis.navigator?.locks).toBeUndefined();
-    setSession(sessionToken(HOUR - 60), "refresh-1");
+    await setSession(sessionToken(HOUR - 60), "refresh-1");
     const fresh = sessionToken(0);
     const fetchMock = stubServer({
       token: [{ status: 200, body: { access_token: fresh, refresh_token: "refresh-2" } }],
@@ -268,6 +371,7 @@ describe("two tabs of a browser without Web Locks", () => {
     const answers = await Promise.all([refreshSession(stale), otherTab.refreshSession(stale)]);
     expect(answers).toEqual(["fresh", "fresh"]);
     expect(fetchMock.mock.calls.filter(([url]) => url === "/oauth/token")).toHaveLength(1);
+    await restoreSession();
     expect(storedToken()).toBe(fresh);
     expect(localStorage.getItem("loom_refresh_v1_turn")).toBeNull();
   });

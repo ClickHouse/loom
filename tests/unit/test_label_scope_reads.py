@@ -1187,7 +1187,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         (
             "server.knowledge.store.near_duplicates:_copied",
             "server.knowledge.store.vector_copy:distances",
-            "server.memory.app.procedure:_load_key_embeddings",
             "server.memory.store.decision_reviews:corrected_in_review",
             "server.memory.store.embeddings:vector_models",
             "server.memory.store.past_time:_span_end",
@@ -1381,6 +1380,11 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.app.copy_rules:_evaluate": _WRITE,
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
+    "server.memory.app.move:_old_key_held": (
+        "a move removes the old key's edges only when no other live row rests on them, a row "
+        "its caller cannot read included; read as private work, it returns no row and the "
+        "answer counts the rows the caller reads alone"
+    ),
     "server.memory.app.ops:handle_memory_resolve_orphan_duplicates": _WRITE,
     "server.memory.store.records:scoped_record_rows": (
         "with `for_write` alone: a finding's record write decides on the namespace's own "
