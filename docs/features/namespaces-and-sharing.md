@@ -1518,6 +1518,16 @@ authority `rules_skipped` also names `samples` when Postgres did not answer whic
 sampled keys the authority holds; every sample read from the memory tables is then left
 out. `complete` is false when any of them was skipped.
 
+`healthy` is false when a rule the verdict rests on is in `rules_skipped`, whatever the
+findings say. For `namespace.audit` those rules are the two checks that can grade
+`critical` (`exact_key_store`, `double_encoded_values`), the summary reads they are
+measured against (`summary_live`, `summary_ledger`) and `projection`, so a report made
+while `telemetry_unavailable` warns is not healthy. For `namespace.validate` they are
+every check of severity `error`, with `strict` every check of severity `warning` too,
+and `projection`. A skipped rule that cannot fail the verdict (the index-row scan above
+its cap, an `info` check, the evidence read) leaves `healthy` to the findings and
+`complete` false.
+
 `loom audit-namespace` runs `namespace.audit` from the shell; the
 [optimize a namespace guide](../guides/optimize-namespace.md) turns its findings into a
 reviewed rework plan. Vocabulary is registered with `namespace.register_category`,
@@ -2654,12 +2664,13 @@ While a binding's accountable person is inactive the bot reads none of the sourc
 items under that binding's group audience. The kind is listed to an admin of the namespace (`listing_role: admin`); a
 writer or a viewer gets it in `not_listed` with `cause: role`.
 
-Each binding is one entry, with `target_kind` `binding`, the source as `target_key`, the
-bot as `ref`, the group audience as `label`, `state` `accountable_person_inactive`, and
-`waiting_since` when the source's registration was last written. No entry names the
-person. A binding leaves the kind when an admin names a new accountable person for it or
-removes it (`settle_op: knowledge.source.update` with `audience_admission`, after its dry
-run; `settle_role: admin`).
+Each source, bot and group audience with such a binding is one entry, with `target_kind`
+`binding`, the source as `target_key`, the bot as `ref`, the group audience as `label`,
+`state` `accountable_person_inactive`, and `waiting_since` when the source's registration
+was last written. Two such bindings of a bot under one group audience on a source are one
+entry, counted once. No entry names the person. A binding leaves the kind when an admin
+names a new accountable person for it or removes it (`settle_op: knowledge.source.update`
+with `audience_admission`, after its dry run; `settle_role: admin`).
 
 #### Sources due an acknowledgement in the worklist
 

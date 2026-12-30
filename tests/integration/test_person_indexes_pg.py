@@ -171,7 +171,7 @@ def _reads(person: str) -> dict[str, Read]:
     """Each per-person read, with the indexes its statements read by."""
     owner, contact = "namespaces_owner_folded", "namespaces_contact_folded"
     active, grants = "namespaces_contact_active", "namespace_grants_by_subject"
-    owners = "namespaces_owner_active"
+    owners, address = "namespaces_owner_active", "namespaces_owner_address"
     return {
         "password sign-in": (lambda: login._head_credentials(person, ORG), {contact}),
         "identity provider sign-in": (
@@ -213,6 +213,12 @@ def _reads(person: str) -> dict[str, Read]:
         ),
         "refresh": (lambda: login.refreshed_roles(person, ORG, ["writer"]), {owner}),
         "aliases": (lambda: aliases.read_aliases(ORG, person, None), {owner, contact}),
+        "account handles": (lambda: aliases.account_handles(ORG, person), {address}),
+        # The handle `_ALIASES` stores with the Kelvin sign, read by a name with a `k`.
+        "account handles of a name with a k": (
+            lambda: aliases.account_handles(ORG, "kate@example.com"),
+            {address},
+        ),
         "grant map": (
             lambda: grant_cache._read(ORG, person),
             {owner, contact, "namespaces_released", grants, *ADDRESSES},

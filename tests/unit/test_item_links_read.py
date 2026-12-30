@@ -1324,16 +1324,19 @@ async def test_a_dropped_rows_per_item_decision_whose_lists_go_unread_is_noted_n
     assert (served["targets"], served["degraded"]) == (["docs/a.md"], ["knowledge: mirror_unread"])
 
 
+@pytest.mark.parametrize("judged_after_a_read", [False, True])
 async def test_a_links_read_loads_and_checks_no_item_the_request_judged(
-    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, judged_after_a_read: bool
 ) -> None:
     """Fails when a label scope a links read builds, over the namespaces it reads or for
     the decision asserting a row it drops, loads and checks again the items of a set the
-    request's own scope judged: a check that fails the second time, as a plan whose read
-    fails does, would mark the request as one that read a mirror, note it degraded, mark
-    its answer the server's and leave its per-item entry with no count, where a read
-    without that row does none of it. Fails too when such a build charges the set to the
-    bound of item rows again, past which it is refused."""
+    request's own scope judged, before the request's first links read or after it
+    (`judged_after_a_read`: a scope of a namespace the first read's did not cover): a check
+    that fails the second time, as a plan whose read fails does, would mark the request as
+    one that read a mirror, note it degraded, mark its answer the server's and leave its
+    per-item entry with no count, where a read without that row does none of it. Fails too
+    when a links read charges the set to its bound of item rows other than once, past
+    which it is refused."""
     from server.auth import context, namespace_labels
     from server.auth.jwt import AuthInfo
     from server.auth.namespace_labels import ShadowSet
@@ -1407,6 +1410,12 @@ async def test_a_links_read_loads_and_checks_no_item_the_request_judged(
         is_service_account=False,
     )
 
+    # A seed no link joins to the decision.
+    first = item_links_read.SeedRef(
+        "pub", "docs/a.md", "docs/a.md", "pub", (key(ORG, "docs/a.md"),)
+    )
+    bounds: list[int] = []
+
     async def answered() -> tuple[Any, ...]:
         checks.clear()
         with request_work.http_owner({}):
@@ -1417,9 +1426,17 @@ async def test_a_links_read_loads_and_checks_no_item_the_request_judged(
                 with per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED)):
                     request_work.note_ch_summary(dict(_OWN))
                     # The request's own scope over what it reads, as `scope_for` builds it.
-                    await label_scope.scope(ORG, ["decisions", "pub"])
+                    if judged_after_a_read:
+                        await label_scope.scope(ORG, ["pub"])
+                        await links_of(scope, first, 1)
+                        await label_scope.scope(ORG, ["decisions"])
+                    else:
+                        await label_scope.scope(ORG, ["decisions", "pub"])
                     got = await links_of(scope, seed_ref(), 1)
                     uncounted = per_item_scope.uncounted()
+                    # The item rows the links reads' own memo holds charged.
+                    apart = request_work.kept_apart(item_links_read._APART)
+                    bounds.append(apart.principal.own[1].loaded if apart else -1)
             finally:
                 context.set_current_auth(None)
             header = server_timing_header(9, 8, narrowed=False)
@@ -1430,7 +1447,7 @@ async def test_a_links_read_loads_and_checks_no_item_the_request_judged(
             bag.mirror_marked,
             bag.answered_unverified,
             uncounted,
-            (degradations.current()),
+            degradations.current(),
         )
 
     readable = await answered()
@@ -1439,7 +1456,7 @@ async def test_a_links_read_loads_and_checks_no_item_the_request_judged(
     refused = await answered()
     assert readable == (["docs/a.md"], _OWN_TIMING, False, False, False, [])
     assert refused == readable
-    assert (loads, checks) == ([[131]] * 2, [items])
+    assert (loads, checks, bounds) == ([[131]] * 2, [items], [carried.item_count] * 2)
 
 
 async def test_a_scope_that_binds_a_mirror_is_marked_whatever_rows_its_checks_drop(
