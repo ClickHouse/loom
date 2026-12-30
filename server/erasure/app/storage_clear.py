@@ -22,7 +22,9 @@ build may have tombstoned (`may_have_tombstoned`) gets none: its tombstones are 
 which no rewrite removes. Nor, under the Postgres authority, does a saga whose scope reaches
 an org's content shards (a user's, a namespace's): their compaction pass clears no replica's
 filesystem cache yet, so nothing bounds when the rows it rewrote leave it
-(docs/architecture/content-shards.md#the-compaction-pass).
+(docs/architecture/content-shards.md#the-compaction-pass). Nor does any compaction rewrite
+the sealed rows whose key a content erasure deleted: they are unreadable at once, and may
+stay in active parts until a merge or the space pass.
 """
 
 from __future__ import annotations

@@ -1175,8 +1175,10 @@ _WORKERS: tuple[_Worker, ...] = (
     ),
     # Rewrites content shards' parts without the rows deletes masked, removes erased heads
     # past their evidence window and recomputes the centres of slices with an erased version
-    # (Postgres authority: content shards): a look every 600 s; a pass starts once an
-    # `erasure_compaction_interval_hours`, and a shard whose run failed runs at each look.
+    # (Postgres authority: content shards): a look every 600 s; a pass starts once a
+    # `content_compaction_interval_hours`, and a shard whose run failed runs at each look.
+    # A shard's rewrite of its masked parts waits for its compaction bound
+    # (`compaction_bound.due`).
     _Worker(
         "content_compaction",
         "server.erasure.workers.content_compaction",
@@ -1184,6 +1186,18 @@ _WORKERS: tuple[_Worker, ...] = (
         600,
         runs_under="postgres",
         max_pass_setting="content_compaction_pass_seconds",
+    ),
+    # Deletes from each content shard, once a day, the versions of imported documents past
+    # knowledge_retired_version_purge_seconds, and deleted ones past the restore window
+    # (Postgres authority: content shards): a look every 600 s; a shard whose run failed
+    # runs at each look; no statement while the window is 0.
+    _Worker(
+        "content_retired_purge",
+        "server.erasure.workers.content_retired_purge",
+        None,
+        600,
+        runs_under="postgres",
+        max_pass_setting="content_retired_purge_pass_seconds",
     ),
     # Backs up the shards of the content warehouses no ClickHouse Cloud service backs up to
     # content_backup_destination, and deletes the backups no restore in the window needs
@@ -1782,6 +1796,10 @@ ORG_FREE_WORKERS: dict[str, str] = {
         "rewrites content shards' parts without the rows deletes masked, and the centres"
         " those rows were averaged into: a deletion"
     ),
+    "content_retired_purge": (
+        "deletes replaced versions of imported-class content documents, and deleted ones past"
+        " the restore window, by age"
+    ),
     "content_backups": "backs up content shards whole and deletes their old backups",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
     "usage_cost_rollup": "meters each org's share of the stores' work from their own records",
@@ -2227,6 +2245,7 @@ NOT_PICKS: dict[str, str] = {
 _MEMORY_RETENTION = ("server.memory.workers.pg_retention_sweep",)
 _KNOWLEDGE_RETENTION = ("server.knowledge.workers.pg_retention_sweep",)
 _ORG_DELETE = ("server.erasure.app.org_delete",)
+_ORG_DELETE_CONTENT = ("server.erasure.app.org_delete", "server.erasure.app.org_delete_content")
 _KEY_RETIRE = ("server.erasure.workers.content_key_retire",)
 
 # The Postgres writes only leader-run code sends (a worker pass or a leader duty, never a
@@ -2289,7 +2308,9 @@ LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.identity.store.org_replica.mark_backfilled": ("server.identity.workers.org_backfill",),
     "server.erasure.app.org_delete.run": ("server.erasure.workers.org_delete",),
     "server.erasure.store.org_deletions.start": _ORG_DELETE,
-    "server.erasure.store.org_deletions.save": _ORG_DELETE,
+    "server.erasure.store.org_deletions.save": _ORG_DELETE_CONTENT,
+    # One fenced transaction: the org's content keys deleted and the step saved.
+    "server.erasure.app.org_delete_content.key_step": _ORG_DELETE,
     # These two write only on the `conn` of the batch's fenced transaction.
     "server.erasure.store.org_deletions.raise_quiet": _ORG_DELETE,
     "server.erasure.store.org_scope.delete_pg_batch": _ORG_DELETE,

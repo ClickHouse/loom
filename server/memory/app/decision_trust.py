@@ -46,6 +46,7 @@ from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
 from server.core import request_work
 from server.core.datetimes import as_aware_utc
+from server.core.label_scope import LabelScope
 from server.core.naming import is_mirror_name, target_of
 from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app import discussion_reads, field_masking
@@ -2073,18 +2074,24 @@ async def apply_page_trust(
         apply_trust(model, trust.get(str(_field(row, "memory_id"))))
 
 
-async def apply_head_trust(org: str, pairs: Sequence[tuple[BaseModel, Mapping[str, Any]]]) -> None:
+async def apply_head_trust(
+    org: str,
+    pairs: Sequence[tuple[BaseModel, Mapping[str, Any]]],
+    *,
+    label: LabelScope | None = None,
+) -> None:
     """Set the trust fields of each served decision whose row names its identity and key
     but not its head (memory.related, memory.timeline): one head read of the decision
     rows for their memory ids, citations and the columns their confirmation is folded
     from, then one `trust_fields` call. A decision whose head was not read is left
-    without them."""
+    without them. With `label`, the scope the rows were read under, a head it leaves out
+    is not read (`guidance_heads`)."""
     decisions = [(m, r) for m, r in pairs if r.get("memory_type") == "decision"]
     if not decisions:
         return
     keys = [(org, *_key(r)) for _m, r in decisions]
     try:
-        heads = await guidance_heads(keys)
+        heads = await guidance_heads(keys, label=label)
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", "heads_unread", e)
         heads = {}
