@@ -964,3 +964,46 @@ async def test_the_readers_read_answers_every_pair_a_form_field_at_a_time() -> N
         assert params["keys"] == sorted({key for key, _ in params["pairs"]})
     assert [pair for params in sent for pair in params["pairs"]] == pairs
     assert read == {pair: frozenset({f"reader-{pair[1][-4:]}"}) for pair in pairs}
+
+
+async def test_project_route_needs_one_live_personal_rule(
+    rules: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def own(org: str, namespace: str) -> bool:
+        return (org, namespace) == (ORG, SOURCE)
+
+    monkeypatch.setattr(copy_rules, "namespace_is_own", own)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(settings, "copy_rule_runs_enabled", True)
+
+    async def route(auth: Any) -> str:
+        with acting_as(auth):
+            out = await copy_rules.handle_copy_rule_list(
+                MemoryCopyRuleListInput(org=ORG, namespace=TEAM)
+            )
+        return out.project_rule_id
+
+    for char in ("a", "b"):
+        name = "project-" + char * 32
+        conditions = {
+            "memory_type": "semantic",
+            "key_prefix": f"lessons/{name}/",
+            "tags_all": ["share-with-team", "project-lesson", "auto-publish", "project-team:team"],
+            "tags_any": ["gotcha", "runbook", "decision", "investigation", "limit"],
+        }
+        await save(ALICE, name, conditions=conditions)
+        if char == "a":
+            assert await route(ALICE) == ""
+        await save(
+            ALICE, name, conditions=conditions, enabled=True, schedule_hours=1, schedule_revision=1
+        )
+        assert await route(ALICE) == (name if char == "a" else "")
+        assert await route(BOB) == ""
+        assert await route(ROBOT) == ""
+    await save(ALICE, name, conditions=conditions, enabled=False)
+    assert await route(ALICE) == "project-" + "a" * 32
+    rules.unread.add(SOURCE)
+    assert await route(ALICE) == ""
+    rules.unread.clear()
+    monkeypatch.setattr(settings, "copy_rule_runs_enabled", False)
+    assert await route(ALICE) == ""

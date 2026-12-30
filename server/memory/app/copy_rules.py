@@ -41,6 +41,7 @@ import server.memory.store as memory_repo
 from server.auth.authz import row_in_scope
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
+from server.auth.own_namespace import person_behind
 from server.auth.single_user import acting_subject, single_user_subject
 from server.core import label_scope, leases, naming, org_quota
 from server.core.ch import get_client
@@ -57,7 +58,7 @@ from server.core.errors import (
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import request_id_var
 from server.core.principals import subject_in
-from server.identity.app.namespace import refuse_unwritable_name
+from server.identity.app.namespace import namespace_is_own, refuse_unwritable_name
 from server.identity.app.request_scope import request_scope
 from server.identity.app.restricted_access import named_namespaces, note_restricted_access
 from server.identity.app.reviewers import person
@@ -81,6 +82,7 @@ from server.memory.app.copy_ops import copy_one
 from server.memory.app.copy_rule_standing import standing
 from server.memory.app.provenance import acting_actor
 from server.memory.app.search import pg_validation
+from server.memory.domain import team_contribution
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
 from server.memory.domain.copy_rules import (
     MAX_CANDIDATES,
@@ -413,7 +415,40 @@ async def handle_copy_rule_list(input: MemoryCopyRuleListInput) -> MemoryCopyRul
         if source not in named:
             rule.from_namespace = ""
         rules.append(rule)
-    return MemoryCopyRuleListOutput(rules=rules, unattended_runs_enabled=enabled)
+    project = ""
+    if enabled and input.rule_id is None and settings.auth_actually_required():
+        project = await _project_rule_id(input.org, input.namespace, rules)
+    return MemoryCopyRuleListOutput(
+        rules=rules, unattended_runs_enabled=enabled, project_rule_id=project
+    )
+
+
+async def _project_rule_id(org: str, team: str, rules: list[CopyRule]) -> str:
+    """A team's other rules, even those reading the same source, confer no consent."""
+    active = [
+        rule
+        for rule in rules
+        if rule.from_namespace
+        and rule.readable
+        and rule.enabled
+        and rule.schedule
+        and rule.schedule.live
+        and team_contribution.project_rule(team, rule.rule_id, rule.conditions)
+    ]
+    if not active:
+        return ""
+    owner = person_behind(current_auth(), org)
+    mine = [rule for rule in active if owner and rule.owner == owner]
+    if len(mine) != 1:
+        return ""
+    rule = mine[0]
+    if (
+        not await row_in_scope(org, team, Role.WRITER)
+        or not await row_in_scope(org, rule.from_namespace, Role.WRITER)
+        or not await namespace_is_own(org, rule.from_namespace)
+    ):
+        return ""
+    return rule.rule_id
 
 
 async def handle_copy_rule_delete(input: MemoryCopyRuleDeleteInput) -> MemoryCopyRuleDeleteOutput:
@@ -632,7 +667,10 @@ async def evaluated(
                 outcome,
                 namespace=namespace,
                 origin=origin,
-                selects=lambda src: matches(conditions, src, now),
+                selects=lambda src: (
+                    matches(conditions, src, now)
+                    and team_contribution.routed_to(src, namespace, rule_id)
+                ),
                 scope=scope,
                 actor=actor,
                 audit_actor=audit_actor,
@@ -761,6 +799,7 @@ async def _evaluate(
                 "narrow its conditions",
                 reason="rule_too_wide",
             )
+        rows = [r for r in rows if team_contribution.routed_to(r, namespace, rule_id)]
         rows = await _served(org, source, conditions, rows, now=now, ch=ch)
         excluded = [source_exclusion(row, now=now) for row in rows]
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]

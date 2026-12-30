@@ -1685,8 +1685,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     it. A row a caller opened under such an id before the fleet reached the migration
     stays in the ledger: its `version` is the nanosecond clock, below the floor every
     read of pass rows applies, so no tick and no later reader takes it for a pass. The
-    switch `LOOM_CURATOR_ENABLED` is read at start, so a replica runs the worker only
-    once it runs N with the switch set. A rollback leaves the pass rows, which N-1
+    switch `LOOM_CURATOR_ENABLED` is read at start. With no override, replicas that
+    default to `findings` run model-free passes. Leave the switch unset for this
+    default during a rolling upgrade, since a build with a boolean switch accepts
+    only `true` or `false`. A rollback leaves the pass rows, which N-1
     serves as it serves any run; they hold counts and codes and follow the ledger's
     retention. The pass stores its finding counts in `loom.namespace_finding_counts`
     only once every live process is at the migration that adds the table, read the

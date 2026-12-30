@@ -133,12 +133,16 @@ async def _tick() -> dict[str, int]:
         over = RuntimeError(f"more than {_OPTED_IN_CAP} namespaces set a curator mode")
         pass_context.note_failure(over, "selection")
         opted = opted[:_OPTED_IN_CAP]
+    if settings.curator_enabled == "findings":
+        opted = [row for row in opted if row["mode"] == codes.MODE_FINDINGS]
     if not opted:
         return done
     # The read leaves out only suspended orgs. In a process that holds the map, this
     # also refuses a deleted org's leftover rows and an org suspended since the read.
     opted = [r for r in opted if org_registry.takes_work(r["org"], refused)]
-    await _serve_requests(opted, began, done)
+    # A queued request may have been filed before a change of deployment settings.
+    if settings.curator_enabled is True:
+        await _serve_requests(opted, began, done)
     due = await _due(opted, int(time.time()))
     done["due"] = len(due)
     # Read once a tick: a pass stores its finding counts only on a fleet at their table.

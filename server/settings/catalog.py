@@ -6355,10 +6355,9 @@ class MemorySettings(BaseModel):
     memory_code_links_mirror_changed_files: int = Field(default=5000, ge=1, le=20000)
 
     # ---- curator ----
-    # The deployment's switch for the curator's scheduled pass, which records what
-    # curator.status counts in each namespace whose curator mode is not `off`. Off, no
-    # namespace's mode runs a pass.
-    curator_enabled: bool = False
+    # Scheduled Curator passes. `findings` runs model-free reviews only. True also permits
+    # namespaces in `assist` mode to run and call a model. False stops all passes.
+    curator_enabled: bool | Literal["findings"] = "findings"
     # Seconds between two passes of one namespace (at least 3600). The worker checks every
     # 300 s which namespaces are due.
     curator_cadence_seconds: Annotated[int, LIVE] = Field(default=86400, ge=3600)

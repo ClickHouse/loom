@@ -67,6 +67,7 @@ def _source(key: str, **over: Any) -> str:
         "memory_type": "semantic",
         "status": "active",
         "sensitivity": "",
+        "tags": ["runbook"],
         "content_sha256": H1,
         "from_id": None,
         "from_namespace": "",
@@ -79,7 +80,7 @@ def _source(key: str, **over: Any) -> str:
     return (
         f"('{ORG}', '{f['namespace']}', '{f['agent']}', '{f['user_id']}', "
         f"'{f['session_id']}', '{key}', '{f['memory_type']}', '\"text of {key}\"', 1, "
-        f"['runbook'], '{f['status']}', '{f['sensitivity']}', '{f['memory_id']}', "
+        f"{f['tags']!r}, '{f['status']}', '{f['sensitivity']}', '{f['memory_id']}', "
         f"'{f['content_sha256']}', {_sql(f['from_id'])}, '{f['from_namespace']}', "
         f"{_sql(f['redacted_at'])}, {_sql(f['expires_at'])}, {_sql(f['tombstoned_at'])}, "
         "'2029-06-01 00:00:00', '2029-06-01 00:00:00')"
@@ -207,6 +208,27 @@ def _rows(out: Any) -> dict[tuple[str, str, str], tuple[str, str]]:
 
 
 # ---------------------------------------------------------------- over the fixture table
+
+
+@needs_clickhouse
+async def test_project_lessons_only_match_the_intended_team_and_rule(preview: Any) -> None:
+    rule_id = "project-" + "a" * 32
+    preview.rules[rule_id] = _rule(rule_id=rule_id)
+    prefix = f"lessons/{rule_id}/"
+    intended = ["runbook", "project-team:team"]
+    preview.ch = LocalCH(
+        *_setup(
+            _source(prefix + "ours", tags=intended),
+            _source(prefix + "other-team", tags=["runbook", "project-team:other"]),
+            _source(prefix + "ambiguous", tags=[*intended, "project-team:other"]),
+            _source(prefix + "missing-team"),
+            _source("lessons/project-" + "b" * 32 + "/other-rule", tags=intended),
+            _source("lessons/without-rule", tags=intended),
+        )
+    )
+    assert (await run()).matched == 0
+    out = await run(rule_id=rule_id)
+    assert [(r.memory_key, r.status) for r in out.rows] == [(prefix + "ours", "would_apply")]
 
 
 @needs_clickhouse

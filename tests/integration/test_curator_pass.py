@@ -110,10 +110,12 @@ NO_OPINIONS: dict[str, Any] = {"items": [], "withheld": [], "unavailable": "", "
 
 
 @pytest.fixture
-async def org(control_plane_url: str, mint_test_token: Any):
+async def org(control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch):
     """A fresh org over HTTP, with the in-process client the tick reads through."""
     from server.core.ch import get_client
 
+    # The in-process ticks exercise model work even when the HTTP server only runs findings.
+    monkeypatch.setattr(settings, "curator_enabled", True)
     ch = get_client()
     await ch.connect()
     try:
@@ -842,7 +844,7 @@ async def test_setup_says_why_no_opinion_was_given(
         True,
     )
     # The deployment's switch is the server's own: the entry and the state agree on it.
-    assert setup["deployment_on"]["met"] is await org.switch_on()
+    assert setup["deployment_on"]["met"] is await org.switch_on(assist=True)
     assert (served["state"] == "deployment_off") is not setup["deployment_on"]["met"]
     # Nothing was spent, and the curator's cap is its share of the namespace's.
     budget = served["budget"]

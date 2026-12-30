@@ -408,6 +408,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(runs_store, "insert_runs", w.ledger.insert_runs)
     monkeypatch.setattr(runs_store, "pass_rows", w.ledger.pass_rows)
     monkeypatch.setattr(runs_store, "request_rows", w.ledger.request_rows)
+    monkeypatch.setattr(settings, "curator_enabled", True)
     monkeypatch.setattr(settings, "curator_cadence_seconds", DAY)
     monkeypatch.setattr(settings, "restricted_serve", True)
     return w
@@ -416,14 +417,26 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 def test_the_worker_runs_only_with_the_deployments_switch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A namespace's mode is its admin's choice and the switch is the operator's: a
-    worker on without it would read namespaces on a deployment whose operator never
-    chose to run passes."""
-    assert Settings.model_fields["curator_enabled"].default is False
+    """An explicit deployment switch still controls the worker."""
+    assert Settings.model_fields["curator_enabled"].default == "findings"
     monkeypatch.setattr(settings, "curator_enabled", False)
     assert worker.WORKER not in enabled_worker_names()
     monkeypatch.setattr(settings, "curator_enabled", True)
     assert worker.WORKER in enabled_worker_names()
+
+
+@pytest.mark.asyncio
+async def test_default_pass_leaves_assist_to_the_operator(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "curator_enabled", "findings")
+    world.modes = {"team": "findings", "other": "assist"}
+    assert worker.WORKER in enabled_worker_names()
+    assert (await worker.run_pass())["passes"] == 1
+    assert world.ledger.passes("team")
+    assert not world.ledger.passes("other")
+    assert await finding_counts.scheduled(ORG, "team")
+    assert not await finding_counts.scheduled(ORG, "other")
 
 
 @pytest.mark.asyncio

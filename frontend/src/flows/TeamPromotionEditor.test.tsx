@@ -40,9 +40,9 @@ it("previews a scoped rule and requires fresh consent after an edit", async () =
   await user.click(consent);
   await user.click(submit);
   expect(save).toHaveBeenCalledWith({
-    key_prefix: "alerts/howto/",
+    key_prefix: "lessons/",
     topic: "lesson",
-    min_contributors: 1,
+    min_contributors: 2,
     min_passes: 3,
   });
 });

@@ -155,6 +155,37 @@ async function menuOf(user: User, rule: string) {
 }
 
 describe("CopyRules", () => {
+  it("pauses a member’s automatic sharing without deleting any rule", async () => {
+    const rule_id = "project-" + "b".repeat(32);
+    const project = {
+      ...RUNBOOKS,
+      rule_id,
+      conditions: {
+        memory_type: "semantic",
+        key_prefix: `lessons/${rule_id}/`,
+        tags_all: ["auto-publish", "project-lesson", "project-team:team", "share-with-team"],
+        tags_any: ["decision", "gotcha", "investigation", "limit", "runbook"],
+      },
+      schedule: { live: true, every_hours: 1, revision: 3, consented_at: RUNBOOKS.created_at },
+    };
+    vi.mocked(listCopyRules).mockResolvedValue({
+      rules: [project],
+      project_rule_id: rule_id,
+      unattended_runs_enabled: true,
+    });
+    vi.mocked(setCopyRule).mockResolvedValue({
+      rule: { ...project, enabled: false, schedule: { ...project.schedule, live: false } },
+      revised: false,
+    });
+    render(<CopyRules />);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Pause sharing" }));
+    expect(setCopyRule).toHaveBeenCalledWith(
+      expect.objectContaining({ namespace: "team" }),
+      expect.objectContaining({ rule_id, enabled: false }),
+    );
+    expect(await screen.findByText(/Automatic sharing is paused/)).toBeVisible();
+    expect(deleteCopyRule).not.toHaveBeenCalled();
+  });
   beforeEach(() => {
     resetNamespaceRoleCache();
     seed(OLGA, "writer");
