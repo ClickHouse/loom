@@ -113,6 +113,11 @@ BACKEND_PG = "postgres"
 @task_write
 async def handle_task_create(input: TaskCreateInput) -> TaskCreateOutput:
     """Poster side. ``namespace`` is the poster's own; ``inbox`` the target."""
+    return await submit_task(input)
+
+
+async def submit_task(input: TaskCreateInput, *, require_review: bool = False) -> TaskCreateOutput:
+    """A consolidation can require owner review even when the inbox trusts its poster."""
 
     if input.kind == REMINDER_KIND:
         raise _invalid(f"the kind {REMINDER_KIND!r} is reserved for the reminder Loom posts")
@@ -136,7 +141,7 @@ async def handle_task_create(input: TaskCreateInput) -> TaskCreateOutput:
             )
             if prior is not None:
                 return await _prior_task(prior)
-        return await _create(input, inbox, subject)
+        return await _create(input, inbox, subject, require_review=require_review)
 
 
 async def _prior_task(prior: TaskRow, *, backfill: bool = True) -> TaskCreateOutput:
@@ -221,7 +226,9 @@ async def _one_create_per_key(org: str, inbox: str, subject: str, key: str) -> A
         yield
 
 
-async def _create(input: TaskCreateInput, inbox: InboxRow, subject: str) -> TaskCreateOutput:
+async def _create(
+    input: TaskCreateInput, inbox: InboxRow, subject: str, *, require_review: bool = False
+) -> TaskCreateOutput:
     mode, policy = await _decide_mode(
         inbox, subject=subject, agent=input.agent, kind=input.kind, brief=input.brief
     )
@@ -231,6 +238,8 @@ async def _create(input: TaskCreateInput, inbox: InboxRow, subject: str) -> Task
             "TASK_POSTER_DENIED",
             f"inbox {input.inbox!r} denies kind {input.kind!r} from this poster",
         )
+    if require_review:
+        mode = "review"
     status: TaskStatus = "todo" if mode == "auto" else "triage"
     now = _naive(_now())
     task_id = str(uuid.uuid4())
