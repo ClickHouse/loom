@@ -5801,8 +5801,6 @@ DISCLOSURE_NAMESPACE_TEXT: Final = (
     "source {name!r} is read by every reader of its namespace, so no item's list leaves a "
     "reader out: disclosure is set on a mirrored source"
 )
-# What a refused change of the option leaves as it is (`stored_for_change`).
-_DISCLOSURE_UNCHANGED: Final = "its disclosure option is unchanged"
 
 
 async def _set_disclosure(
@@ -5860,20 +5858,23 @@ async def _disclosure_write(
     """The disclosure option `fresh` stores and the write that stores `option` in its
     controls with every other control carried, under the sources lease the caller holds.
     Controls this build cannot read (a failed read, a row that does not decode, a stored
-    option it does not write) refuse the change (`stored_for_change`): the write would
-    replace values this build cannot carry, and a stored option it does not write, which
-    reads as `off`, is another build's. The one change taken over a row that does not
+    option it does not write) refuse the change as `stored_for_change` does: the write
+    would replace values this build cannot carry, and a stored option it does not write,
+    which reads as `off`, is another build's. The one change taken over a row that does not
     decode is `off` over an option this build writes: it restricts whatever the row's
-    other controls hold, and every read of the option reads its column alone, so the row is
-    written back as stored with the option alone changed (`write_disclosure_off`)."""
+    other controls hold, and every read of the option reads its column alone, so the row
+    that read found is written back as stored with the option alone changed
+    (`write_disclosure_off`)."""
     from server.knowledge.app import source_controls  # it imports this module
 
     try:
-        stored = await source_controls.stored_for_change(fresh, _DISCLOSURE_UNCHANGED)
-    except PreconditionFailedError:
-        found = await source_controls.undecoded_for_off(fresh) if option == "off" else None
+        stored = await source_controls.stored_controls(fresh)
+    except controls_domain.ControlsUnreadable as unread:
+        found = source_controls.undecoded_for_off(fresh, unread) if option == "off" else None
         if found is None:
-            raise
+            raise source_controls.unreadable_refusal(
+                fresh, "its disclosure option is unchanged", unread
+            ) from None
         held, row = found
         return held, lambda: source_controls.write_disclosure_off(fresh, row, actor=writer_actor())
     after = dataclasses.replace(stored.controls, disclosure=option)
@@ -7065,6 +7066,9 @@ async def _set_mining(
 
 # Reads the window a source's copies are kept under once a call is made.
 WindowRead = Callable[[], Awaitable[rolling.Rolling | None]]
+# A source's stored controls and the mining options a change leaves in them: what
+# `merged_mining` read and merged, for `write_mining` to store.
+MergedMining = tuple[controls_domain.StoredControls, dict[str, Any]]
 
 
 async def merged_mining(
@@ -7072,7 +7076,9 @@ async def merged_mining(
     sent: KnowledgeSourceMiningOptions | None,
     switch: bool | None,
     window: WindowRead | None = None,
-) -> tuple[controls_domain.StoredControls, dict[str, Any]] | None:
+    *,
+    stored_as: KnowledgeSource | None = None,
+) -> MergedMining | None:
     """`src`'s stored controls and its mining options with the options `sent` merged over
     them (`merge_mining`) and the `switch` an admin sent (`mining_defaults.set_switch`),
     either None for none; None when they hold both already. A switch on that the source
@@ -7081,7 +7087,8 @@ async def merged_mining(
     as stored (`source_windows.windows`). A switch on for a per-item assigned source is
     refused (BAD_CONFIG, `mining.WINDOWED_NOT_MINED`) when a window bounds its copies,
     read the same way. Controls this build cannot read refuse the change
-    (`stored_for_change`)."""
+    (`stored_for_change`), with the step of `stored_as`, the source as stored where the
+    call also changes its access, else of `src`."""
     from server.knowledge.app import source_controls  # it imports this module
 
     read: list[rolling.Rolling | None] = []  # the window, read at most once
@@ -7093,7 +7100,9 @@ async def merged_mining(
 
     if switch and mining.window_refuses(src) and await read_window() is not None:
         mining.refuse(mining.WINDOWED_NOT_MINED, switch)
-    stored = await source_controls.stored_for_change(src, "its mining options are unchanged")
+    stored = await source_controls.stored_for_change(
+        stored_as or src, "its mining options are unchanged"
+    )
     raw = stored.controls.mining_json
     before = controls_domain.mining_options(raw)
     after = before
@@ -7113,16 +7122,10 @@ async def _stored_window(src: KnowledgeSource) -> rolling.Rolling | None:
     return (await source_windows.windows([src]))[src.source_id]
 
 
-async def write_mining(
-    src: KnowledgeSource,
-    sent: KnowledgeSourceMiningOptions | None,
-    switch: bool | None,
-    window: WindowRead | None = None,
-) -> bool:
-    """Write `merged_mining`'s options to `src`'s controls row with its other controls
-    kept, under the sources lease the caller holds, and whether that wrote: a row that
-    holds them already writes nothing."""
-    merged = await merged_mining(src, sent, switch, window)
+async def write_mining(src: KnowledgeSource, merged: MergedMining | None) -> bool:
+    """Write `merged`, the answer `merged_mining` gave under the sources lease the caller
+    holds since, to `src`'s controls row with its other controls kept, and whether that
+    wrote: None, a row that holds the options already, writes nothing."""
     if merged is None:
         return False
     await _write_merged(src, *merged)

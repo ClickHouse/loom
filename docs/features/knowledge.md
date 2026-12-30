@@ -3641,15 +3641,16 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   that answered does not have, the leg keeps the call's status, which the summary names
   under any audience. The call keeps its own status.
 - **The reply budget.** Each part runs under an equal share of the call's reply budget,
-  at least 2,000 characters. The entry then fits the call's share: while it is longer,
-  the result of the last part that still holds one is left out (`result` null,
-  `truncated` true), and the entry's `cut` names the reason and `dropped` the parts left
-  out, with no `next`; a call with a larger `reply_chars` reads them. An entry still
-  longer with every result left out is refused `reply_budget_too_small`, with
-  `rewrite.min_reply_chars`, the `reply_chars` that serves it sent alone whatever its
-  parts take then, and `rewrite.bound_by`. A `live` part stores no handle: rows past its
-  share answer with no `next`. Only a part whose result the entry keeps records its read
-  receipts.
+  at least 2,000 characters. The entry then fits the call's share, measured with every
+  time it names at its widest (six digits before any fraction), so the same entry is cut
+  alike whatever time its parts took: while it is longer, the result of the last part
+  that still holds one is left out (`result` null, `truncated` true), and the entry's
+  `cut` names the reason and `dropped` the parts left out, with no `next`; a call with a
+  larger `reply_chars` reads them. An entry still longer with every result left out is
+  refused `reply_budget_too_small`, with `rewrite.min_reply_chars`, the `reply_chars`
+  that serves it sent alone, and `rewrite.bound_by`. A `live` part stores no handle:
+  rows past its share answer with no `next`. Only a part whose result the entry keeps
+  records its read receipts.
 - During a rolling upgrade a replica of the previous release answers a composite call as
   an operation that does not exist; an entry without `composite` did not run as one.
 
@@ -12872,11 +12873,11 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN"
   build that recorded no delete time: it may have been deleted then.
 - **The block.** `knowledge.get` answers it as `history_coverage` (`extraction` on that
   op says how much of a file's text was extracted) and `knowledge.search` as `coverage`.
-  It names `documents` at `identified` with `retained_from`, the oldest stored
-  ingestion of the namespace, and what in the answer is today's: the access check, for
-  the passages of a `knowledge.get` the title, description and tags, and for a search
-  the title, tags, ranking and vectors. The gaps and what each means:
-  [past-time reads](memory/past-time-reads.md#documents).
+  It names `documents` at `identified` with `retained_from`, the oldest stored ingestion
+  the caller may read in the namespace or its derived shadow, and what in the answer is
+  today's: the access check, for the passages of a `knowledge.get` the title,
+  description and tags, and for a search the title, tags, ranking and vectors. The gaps
+  and what each means: [past-time reads](memory/past-time-reads.md#documents).
 - **What is never returned.** A chunk an erasure stamped, a document an unfinished
   erasure may cover, a mirrored copy (it keeps no history and answers at level `none`),
   and the original file. Access is the caller's access now.

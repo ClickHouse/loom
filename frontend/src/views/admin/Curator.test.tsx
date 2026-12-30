@@ -368,6 +368,41 @@ describe("CuratorPanel", () => {
     expect(within(card("Proposals")).queryByText(/model's opinion/)).toBeNull();
   });
 
+  // Fails when decisions the server did not count show as zeros, or take the queue's figures,
+  // the decisions against the model's opinion or the Proposals entry of What to review with
+  // them; or when an answer that counted them, or a server that sends no such field, loses
+  // the counts.
+  it("says when the decisions were not counted and keeps the queue's figures", async () => {
+    const notCounted = {
+      ...DECIDED,
+      decided_7d: 0,
+      accepted_7d: 0,
+      rejected_7d: 0,
+      accepted_30d: 0,
+      rejected_30d: 0,
+      decided_unavailable: "too_large",
+    };
+    await show({ ...FULL, proposals: notCounted }, "overview");
+    expect(screen.getByRole("button", { name: "Proposals (3)" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Full report" }));
+    const body = within(card("Proposals"));
+    expect(body.getByText("Pending").parentElement).toHaveTextContent("3");
+    expect(body.getByText("Filed in 7 days").parentElement).toHaveTextContent("5");
+    expect(body.getByText("Decided in 7 days").parentElement).toHaveTextContent("—");
+    expect(body.queryByText(/Last 7 days/)).toBeNull();
+    expect(body.getByText(/^Decisions of the last 30 days/).textContent).toBe(
+      "Decisions of the last 30 days are not counted: they carry too many labels to read. People decided against the model's opinion 1 time.",
+    );
+    expect(await axeViolations(document.body)).toEqual([]);
+    await showNext({ proposals: { ...notCounted, decided_unavailable: "later" } });
+    expect(within(card("Proposals")).getByText(/^Decisions of the last 30 days/).textContent).toMatch(
+      /^Decisions of the last 30 days are not available\./,
+    );
+    expect(await decidedLine({ decided_unavailable: "" })).toBe(
+      `${COUNTS} People decided against the model's opinion 1 time.`,
+    );
+  });
+
   const OVER_CAP = "More proposals are pending than the Proposals tab lists at once.";
   const queue = (over: Partial<CuratorProposals>): CuratorStatus => ({
     ...FULL,

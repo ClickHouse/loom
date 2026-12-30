@@ -334,10 +334,10 @@ def test_the_search_legs_tuple_names_only_the_free_columns() -> None:
         "doc_superseded_at IS NULL AND (source_uri, doc_version) NOT IN "
         f"(SELECT source_uri, doc_version{retired} = {{ns:String}}{of_model})"
     )
-    assert live_chunk_at_sql(namespace="ns", model="model") == (
-        "doc_version <= {k:UInt64} AND doc_superseded_at IS NULL AND (source_uri, doc_version) "
-        f"NOT IN (SELECT source_uri, doc_version{retired} = {{ns:String}}{of_model}"
-        " AND superseded_at <= {k_s:DateTime})"
+    assert live_chunk_at_sql(namespaces="nss", model="model") == (
+        "doc_version <= {k:UInt64} AND doc_superseded_at IS NULL AND "
+        "(namespace, source_uri, doc_version) NOT IN (SELECT namespace, source_uri, doc_version"
+        f"{retired} IN {{nss:Array(String)}}{of_model} AND superseded_at <= {{k_s:DateTime}})"
     )
     assert live_chunk_sql(namespace="ns", model="model", alias="c").startswith(
         "c.doc_superseded_at IS NULL AND (c.source_uri, c.doc_version) NOT IN (SELECT source_uri,"
@@ -350,10 +350,11 @@ def test_the_search_legs_tuple_names_only_the_free_columns() -> None:
             assert not _left_out_unfixed(statement.sql, statement.params), statement.sql
         return [s.columns for statement in ch.calls for s in _subqueries(statement.sql)]
 
-    # A search of now names its namespaces as a list; one at a past time reads one.
+    # A search names its namespaces as a list, now and at a past time, where it reads one
+    # namespace and the derived shadows its reader may read.
     assert tuples(_search("a", "b")) == [("namespace", "source_uri", "doc_version")] * 3
     past = dataclasses.replace(_search("a"), record_ns=7)
-    assert tuples(past) == [("source_uri", "doc_version")] * 3
+    assert tuples(past) == [("namespace", "source_uri", "doc_version")] * 3
 
 
 def test_a_shape_that_does_not_fix_the_model_keeps_it_in_the_tuple() -> None:
@@ -366,10 +367,10 @@ def test_a_shape_that_does_not_fix_the_model_keeps_it_in_the_tuple() -> None:
         live_chunk_sql(namespace="ns"): across,
         live_chunk_sql(namespaces="nss"): f"namespace, {across}",
         live_chunk_sql(namespace_set="cands"): f"namespace, {across}",
-        live_chunk_at_sql(namespace="ns"): across,
-        live_chunk_at_sql(namespace="ns", not_model="model"): across,
-        live_chunk_at_sql(namespace="ns", source_uri="uri"): across,
-        live_chunk_at_sql(namespace="ns", source_uris="uris"): across,
+        live_chunk_at_sql(namespaces="nss"): f"namespace, {across}",
+        live_chunk_at_sql(namespaces="nss", not_model="model"): f"namespace, {across}",
+        live_chunk_at_sql(namespaces="nss", source_uri="uri"): f"namespace, {across}",
+        live_chunk_at_sql(namespaces="nss", source_uris="uris"): f"namespace, {across}",
         LIVE_CHUNK_SQL_ALL: f"org, namespace, {across}",
     }
     for sql, columns in shapes.items():
@@ -550,17 +551,19 @@ def test_a_retired_version_of_another_model_at_the_same_address_does_not_hide_a_
 
 def test_the_predicate_at_a_time_bounds_the_stamp_and_the_retirement() -> None:
     """Fails when a read at a record time counts an ingestion written after it, counts
-    one retired after it as retired, or reads another namespace's retirements."""
-    sql = live_chunk_at_sql(namespace="ns", model="model")
+    one retired after it as retired, or reads the retirements of other namespaces than
+    those it binds."""
+    sql = live_chunk_at_sql(namespaces="nss", model="model")
     assert sql.startswith("doc_version <= {k:UInt64} AND doc_superseded_at IS NULL AND ")
     assert sql.endswith(
-        "FROM loom.chunk_supersessions WHERE org = {org:String} AND namespace = {ns:String}"
+        "FROM loom.chunk_supersessions WHERE org = {org:String}"
+        " AND namespace IN {nss:Array(String)}"
         " AND embedding_model = {model:String} AND superseded_at <= {k_s:DateTime})"
     )
-    assert "embedding_model" not in _subquery_scopes(live_chunk_at_sql(namespace="ns"))[0]
+    assert "embedding_model" not in _subquery_scopes(live_chunk_at_sql(namespaces="nss"))[0]
     # A statement that reads every model but one reads those models' retirements.
-    assert live_chunk_at_sql(namespace="ns", not_model="model").endswith(
-        " AND namespace = {ns:String} AND embedding_model != {model:String}"
+    assert live_chunk_at_sql(namespaces="nss", not_model="model").endswith(
+        " AND namespace IN {nss:Array(String)} AND embedding_model != {model:String}"
         " AND superseded_at <= {k_s:DateTime})"
     )
 
@@ -577,13 +580,24 @@ def test_the_predicate_at_a_time_takes_one_of_each_pair(pair: dict[str, str]) ->
     """Fails when two terms that name the same bound of the subquery are both taken:
     the second would narrow the first without the caller seeing it."""
     with pytest.raises(ValueError, match="at most one of " + " and ".join(pair)):
-        live_chunk_at_sql(namespace="ns", **pair)
+        live_chunk_at_sql(namespaces="nss", **pair)
 
 
-def test_a_read_of_named_documents_at_a_time_reads_their_retirements_alone() -> None:
+@pytest.mark.parametrize("shadow", [False, True], ids=["the namespace", "with its shadow"])
+def test_a_read_of_named_documents_at_a_time_reads_their_retirements_alone(shadow: bool) -> None:
     """Fails when the passages of one document, or the ingestions of the documents a
     search judges, are read with a liveness subquery that names no address (it would
-    read every retirement row of the namespace), or one the statement does not bind."""
+    read every retirement row of the namespace), or one the statement does not bind;
+    or, for a reader of the namespace's derived shadow, one that reads the retirements of
+    other names than the chunk read covers, or leaves the namespace out of its tuple: a
+    shadow ingestion's retirement is filed under the shadow's name."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={"a~derived": (7,)} if shadow else {})
+
+    label_scope.install(loader)
     ch = RecordingCH(strict=False)
     at = datetime(2031, 5, 1, 12, 0, 0)
 
@@ -599,11 +613,12 @@ def test_a_read_of_named_documents_at_a_time_reads_their_retirements_alone() -> 
     ):
         (scope,) = _subquery_scopes(statement.sql)
         assert scope == (
-            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
             f" AND {address} AND superseded_at <= {{k_s:DateTime}}"
         )
         assert not set(re.findall(r"\{(\w+):", scope)) - set(statement.params)
         assert not _left_out_unfixed(statement.sql, statement.params)
+        assert statement.params["nss"] == (["a", "a~derived"] if shadow else ["a"])
     assert (passages.params["uri"], ingestions.params["uris"]) == ("doc", ["doc", "old"])
 
 
