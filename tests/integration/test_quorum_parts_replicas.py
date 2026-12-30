@@ -15,6 +15,7 @@ import pytest
 from server.core.ch_errors import error_code
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.schema.quorum_parts import TABLES
+from server.erasure.store import org_scope
 from tests.integration._eventually import wait_until
 from tests.integration._replica_shapes import ReplicaStack
 
@@ -133,6 +134,49 @@ def test_reads_go_on_after_a_delete_empties_the_last_quorum_part(
     assert [_orgs(c, emptied) for c in replicas] == [["kept"], ["kept"]]
     first.command(f"OPTIMIZE TABLE {emptied} FINAL", settings={"alter_sync": 2})
     assert [_orgs(c, emptied) for c in replicas] == [["kept"], ["kept"]]
+
+
+async def test_an_orgs_deletion_drops_its_partition_of_a_registry_partitioned_by_org(
+    two_replica_shape: ReplicaStack, replicas: tuple[Any, Any]
+) -> None:
+    """Fails when the deletion leaves Keeper naming a part the table no longer has: the
+    registry of a deployment that changed to the Postgres authority is partitioned by org
+    and takes sequential quorum inserts."""
+    first, _ = replicas
+    table = f"{two_replica_shape.database}.registry_{uuid.uuid4().hex[:8]}"
+    first.command(f"CREATE TABLE {table} AS {two_replica_shape.database}.namespaces")
+
+    class _Ch:
+        """The deletion's statements, on the copy."""
+
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            rows = first.query(sql, parameters={**params, "name": table.split(".")[1]})
+            return {"partition_key": rows.result_rows[0][0]}
+
+        async def execute(self, sql: str, params: Any = None) -> None:
+            first.command(sql.replace(org_scope.NAMESPACES, table), parameters=params)
+
+    try:
+        first.command(f"ALTER TABLE {table} MODIFY SETTING {_SETTINGS}")
+        for org in ("kept", "deleted"):
+            first.insert(
+                table,
+                [(org, "ns", "owner@example.com")],
+                column_names=["org", "namespace", "owner_email"],
+                settings=sequential_quorum_insert_settings(),
+            )
+        ch: Any = _Ch()
+        engine = "ReplicatedReplacingMergeTree"
+        await org_scope.delete_orgs(org_scope.NAMESPACES, engine, ["deleted"], wait_s=60, ch=ch)
+        wait_until(
+            lambda: [_parts(c, table) for c in replicas] == [[1]] * 2,
+            max_wait=60,
+            interval=0.5,
+            description="the dropped partition's part removed on both replicas",
+        )
+        assert [_orgs(c, table) for c in replicas] == [["kept"], ["kept"]]
+    finally:
+        first.command(f"DROP TABLE IF EXISTS {table} SYNC")
 
 
 # The repairs of docs/operations/troubleshooting.md for a partition with rows and without.

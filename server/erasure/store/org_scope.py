@@ -594,6 +594,16 @@ ORDER BY database, name
 # A literal in every delete's WHERE: ClickHouse keeps the command's text, so a delete still
 # running is found by it (`delete_running`).
 _MARK = "'loom.org_delete' = 'loom.org_delete'"
+# The one table that takes sequential quorum inserts and may be partitioned by org
+# (`server.core.schema.quorum_parts`). Keeper names the last part such an insert wrote to a
+# partition: a delete that empties the part leaves the name, and every sequentially
+# consistent read of the table then answers code 289. A dropped partition takes the name
+# with it.
+NAMESPACES = "loom.namespaces"
+DROP_NAMESPACES_PARTITION = (
+    "ALTER TABLE loom.namespaces DROP PARTITION {org:String} "
+    "SETTINGS max_partition_size_to_drop = 0"
+)
 
 
 async def org_tables(*, ch: _CHClient | None = None) -> dict[str, str]:
@@ -648,7 +658,8 @@ async def delete_orgs(
 ) -> None:
     """One delete of every row of `orgs` in `table`: a lightweight delete for a wide table
     (`LIGHTWEIGHT_PURGE_TABLES`), a key drop for a KeeperMap table, else a mutation, waited
-    for up to `wait_s` (`MutationStillRunning` past it, while it keeps running). A security
+    for up to `wait_s` (`MutationStillRunning` past it, while it keeps running). A replicated
+    `NAMESPACES` partitioned by org loses each org's partition instead. A security
     mirror's rows go too: org deletion is one of the writers `pg_mirrors.publishing` lets
     reach it. A receipt table's erased markers are written first
     (`removal_markers.mark_erased`)."""
@@ -664,10 +675,26 @@ async def delete_orgs(
             await run_keeper_delete(table, where=where, params=params, ch=ch)
         elif table in LIGHTWEIGHT_PURGE_TABLES:
             await run_lightweight_delete(table, where=where, params=params, ch=ch, wait_s=wait_s)
+        elif table == NAMESPACES and await _drops_partitions(engine, ch):
+            for org in orgs:
+                await ch.execute(DROP_NAMESPACES_PARTITION, params={"org": org})
         else:
             await run_mutation(
                 table, mutation="DELETE", where=where, params=params, ch=ch, wait_s=wait_s
             )
+
+
+async def _drops_partitions(engine: str, ch: _CHClient) -> bool:
+    """Whether `NAMESPACES`, of `engine`, is replicated with a partition for each org."""
+    if not engine.startswith("Replicated"):
+        return False
+    database, name = ch_names.split_table(NAMESPACES)
+    row = await ch.query_one(
+        "SELECT partition_key FROM system.tables "
+        "WHERE database = {db:String} AND name = {name:String}",
+        params={"db": database, "name": name},
+    )
+    return (row or {}).get("partition_key") == "org"
 
 
 async def count_batch_logs(

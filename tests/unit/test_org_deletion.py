@@ -1913,6 +1913,45 @@ async def test_the_job_reaches_the_batch_logs_under_the_postgres_authority_alone
     assert org_scope.BATCH_LOGS in await org_scope.org_tables(ch=ch)
 
 
+@pytest.mark.parametrize(
+    ("engine", "key", "drops"),
+    [
+        ("ReplicatedReplacingMergeTree", "org", True),
+        ("ReplicatedReplacingMergeTree", "", False),
+        ("ReplacingMergeTree", "org", False),
+        ("SharedReplacingMergeTree", "org", False),
+    ],
+)
+async def test_the_registry_loses_an_orgs_partition_only_where_keeper_names_its_last_part(
+    monkeypatch: pytest.MonkeyPatch, engine: str, key: str, drops: bool
+) -> None:
+    """Fails when a replicated registry partitioned by org is emptied by a mutation, after
+    which every sequentially consistent read of it answers code 289, or when one with no
+    partition key loses a partition, which holds every org's rows."""
+    sent: list[tuple[str, dict[str, Any]]] = []
+    mutated: list[str] = []
+
+    class _Ch:
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any]:
+            assert "partition_key" in sql and params["name"] == "namespaces"
+            return {"partition_key": key}
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            sent.append((sql, params))
+
+    async def _mutation(table: str, **_: Any) -> None:
+        mutated.append(table)
+
+    monkeypatch.setattr(org_scope, "run_mutation", _mutation)
+    ch: Any = _Ch()
+    await _DELETE_ORGS("loom.namespaces", engine, ["acme", "beta"], wait_s=5, ch=ch)
+    if drops:
+        assert [p for _, p in sent] == [{"org": "acme"}, {"org": "beta"}] and mutated == []
+        assert all("DROP PARTITION {org:String}" in sql for sql, _ in sent)
+    else:
+        assert sent == [] and mutated == ["loom.namespaces"]
+
+
 async def test_a_batch_log_delete_that_outlasts_its_pass_is_waited_for_and_sent_once(
     job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
 ) -> None:
