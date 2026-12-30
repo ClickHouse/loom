@@ -1513,3 +1513,90 @@ def test_a_required_keyword_cannot_also_select_an_earlier_exit(
     point, name = ("return ship_order", "cap") if wrapper else ("if verify:", "limit")
     source = source.replace(point, guard.replace("value", name) + "\n    " + point)
     _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize("wrapper", [False, True])
+@pytest.mark.parametrize(
+    "before,after,expected",
+    [
+        ("", "threshold = 1", ()),
+        ("", "if order.active: threshold = 1", ()),
+        ("threshold = 1", "threshold = 0", _PAIR),
+        ("if order.active: threshold = 0", "", ()),
+        ("threshold = order.active", "", _PAIR),
+        ("if order.extra: threshold = order.active", "", _PAIR),
+    ],
+)
+def test_an_exit_reads_the_default_until_an_assignment_changes_it(
+    wrapper: bool, before: str, after: str, expected: tuple[str, ...]
+) -> None:
+    default, point = (
+        ("verify=True", "return ship_order") if wrapper else ("verify=False", "if verify:")
+    )
+    statements = [before, "if threshold == 0: raise RuntimeError", after, point]
+    source = _SOURCE.replace(default, default + ", threshold=0").replace(
+        point, "\n    ".join(step for step in statements if step)
+    )
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize("base", ["object", "Container"])
+@pytest.mark.parametrize(
+    "argument,initializer,expected",
+    [
+        ("", "", _PAIR),
+        ("", "def __init__(self): pass", _PAIR),
+        ("", "def __init__(self, order=None): pass", _PAIR),
+        ("", "def __init__(self, order): pass", ()),
+        ("", "def __init__(self): raise RuntimeError", ()),
+        ("", "def __new__(cls, order): pass", ()),
+        ("", "def __new__(cls): raise RuntimeError", ()),
+        ("order", "def __init__(self): pass", ()),
+        ("order", "def __init__(self, order): order.labels.clear()", ()),
+    ],
+)
+def test_a_subclass_can_supply_its_own_constructor(
+    base: str, argument: str, initializer: str, expected: tuple[str, ...]
+) -> None:
+    receiver = _PLAIN_RECEIVER.replace("class Parcel:", f"class Parcel({base}):\n    {initializer}")
+    source = _SOURCE.replace("Parcel(order)", f"Parcel({argument})")
+    _check_bindings(source, receiver=receiver, constructor_body=None, expected=expected)
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        "parcel.primary = labels.pop()",
+        "reset = labels.clear()",
+        "reset = consume(labels)",
+        "reset = consume(items=labels)",
+        "items = labels\n    reset = consume(items)",
+    ],
+)
+@pytest.mark.parametrize("field,expected", [("labels", ()), ("notes", _PAIR)])
+def test_an_earlier_call_can_change_a_collection_through_an_alias(
+    step: str, field: str, expected: tuple[str, ...]
+) -> None:
+    setup = f"labels = order.{field}\n    {step}\n    "
+    source = _SOURCE.replace("if verify:", setup + "if verify:")
+    _check_bindings(source, query=_REPORT.replace("several", "two"), expected=expected)
+
+
+@pytest.mark.parametrize("wrapper", [True, False])
+@pytest.mark.parametrize("field,expected", [("labels", ()), ("notes", _PAIR)])
+def test_a_helper_can_receive_a_collection_named_in_the_wrapper(
+    wrapper: bool, field: str, expected: tuple[str, ...]
+) -> None:
+    setup = f"items = order.{field}\n    "
+    source = _SOURCE + "\ndef consume(items): items.clear()\n"
+    if wrapper:
+        setup += "reset = consume(items)\n    "
+    else:
+        source = (
+            source.replace("verify=False", "verify=False, *, extras")
+            .replace("verify=verify)", "verify=verify, extras=items)")
+            .replace("if verify:", "reset = consume(extras)\n    if verify:")
+        )
+    _check_bindings(
+        source.replace("return ship_order", setup + "return ship_order"), expected=expected
+    )

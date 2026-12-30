@@ -237,9 +237,11 @@ def _blocked(
             known.clear()
             known.update(no if left else yes)
             continue
-        # A local with different values on the two paths cannot settle a later exit.
+        # Losing an entry value on one branch means a runtime input replaced it.
+        # Other disagreements could leave a local unbound or its literal unknown.
+        live = known.keys() & (yes.keys() ^ no.keys())
         known.clear()
-        for key in yes.keys() | no.keys():
+        for key in (yes.keys() | no.keys()) - live:
             if key in yes and key in no and type(yes[key]) is type(no[key]) and yes[key] == no[key]:
                 known[key] = yes[key]
             else:
@@ -267,7 +269,7 @@ def _setup(
         reads += _name(node) == flag
         methods += isinstance(node, ast.Attribute) and node.attr == method
     flags = {key for key, value in values.items() if isinstance(value, bool)}
-    known = {k: v for k, v in values.items() if writes[k] == 1 and not isinstance(v, ast.expr)}
+    known = {k: v for k, v in values.items() if not isinstance(v, ast.expr)}
     earlier = _ExitReads(set(), set(), known, [])
     body = _body(fn)[: -2 if receiver else -1]
     if (
@@ -282,6 +284,7 @@ def _setup(
         return None
     pending = list(body)
     top_level = set(body)
+    exposed: set[str] = set()
     while pending:
         step = pending.pop()
         match step:
@@ -294,6 +297,10 @@ def _setup(
                     return None
                 if isinstance(target, ast.Name) and value:
                     earlier.assignments.append((target.id, value))
+                    if target.id in exposed and isinstance(
+                        value, (ast.Name, ast.Attribute, ast.Subscript)
+                    ):
+                        earlier.include(value)
                 while isinstance(target, ast.Attribute):
                     earlier.fields.add(target.attr)
                     target = target.value
@@ -322,6 +329,10 @@ def _setup(
                 uses_input = True
         if uses_input and (calls or isinstance(value, ast.Name)):
             return None
+        if calls:
+            # A call can change its receiver or any argument through a local alias.
+            exposed.update(n.id for n in ast.walk(value) if isinstance(n, ast.Name))
+    earlier.names.update(exposed & values.keys())
     return earlier
 
 
@@ -560,13 +571,7 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _
             setup.trace()
             for key in setup.names & passed.keys():
                 argument = passed[key]
-                # A rebound parameter was excluded from the direct function's entry facts.
-                # Its exit could still depend on a changed value from the wrapper.
-                if isinstance(before.known.get(_name(argument)), ast.expr) or (
-                    inner[key] != 1
-                    and not isinstance(effective[key], ast.expr)
-                    and effective[key] != right.get(key, argument)
-                ):
+                if isinstance(before.known.get(_name(argument)), ast.expr):
                     return None
                 before.include(argument)
             before.trace()
@@ -632,7 +637,9 @@ def _imports(trees: Mapping[str, ast.Module], path: str, owner: _Declaration) ->
 def _initializer_fields(cls: ast.ClassDef, call: ast.Call) -> set[str] | None:
     """Only plain initializers can take the input without sending it to unknown code."""
     names = _bindings(cls, namespace_only=True)
-    if cls.bases or cls.keywords or cls.decorator_list or names["__new__"] or names["__setattr__"]:
+    if cls.bases and (call.args or call.keywords):
+        return None
+    if cls.keywords or cls.decorator_list or names["__new__"] or names["__setattr__"]:
         return None
     fields: set[str] = set()
     if not names["__init__"]:
@@ -1203,7 +1210,12 @@ def sites(
                     if arguments.constructed_with_input
                     else arguments.fields
                 )
-                if arguments.constructed_with_input or not cls.bases:
+                if (
+                    arguments.constructed_with_input
+                    or not cls.bases
+                    or isinstance(constructor.func, ast.Name)
+                    or not (constructor.args or constructor.keywords)
+                ):
                     writes = initializer_fields(cls, constructor)
                     if writes is None or not watched_fields.isdisjoint(writes):
                         continue
