@@ -18,14 +18,20 @@ statement that only names keys or versions, or reads a fact of a key's whole his
 
 A person's kept version of a key lies in the shadow beside the shared version, under the
 same identity, and is no version of the key for any other reader. The versions, the bounds,
-the reduction, the change statements and the history's start and gaps (`versions_at`,
-`versions_naming`, `bounds_and_heads`, `scope_reduction`, the search's as-of set,
-`changed_keys`, `change_counts`, `heads_behind`, `before_retained_history` and
-`history.earliest_version_in_namespace`) leave out the rows of the kept sets the request
-does not read (`unkept_and`) before they group a key's versions, so another person's kept
-version decides nothing a reader is answered: no head, delete, `high` label, bound, change
-or start of history. Every other hidden version stays, and still hides the key where it
-decides and labels it `high`.
+the reduction, the change statements, the ladder, the holders and the history's start and
+gaps (`versions_at`, `versions_naming`, `bounds_and_heads`, `scope_reduction`, the search's
+as-of set, `changed_keys`, `change_counts`, `ladder`, `holders_at`, `heads_behind`,
+`before_retained_history` and `history.earliest_version_in_namespace`) leave out the rows
+of the kept sets the request does not read (`unkept_and`) before they group a key's
+versions, so another person's kept version decides nothing a reader is answered: no head,
+delete, `high` label, bound, change, holder, ladder rung or start of history. Every other
+hidden version stays, and still hides the key where it decides and labels it `high`. The
+other statements read rows under the whole label condition, which leaves such a version
+out, or read the names alone for a fact no kept version changes: `version_rows`,
+`rows_today`, the heads leg and the change details read under the condition; `key_of_id`
+names a key, which a kept version shares with the shared one; `namespaces_of_id` names no
+shadow; the erasure fence (`fenced_and`) drops a key for any consolidated version, so it
+leaves out more, never less; the shared copies carry no label.
 
 A key's versions under the namespace and under a shadow the request reads are two lines,
 one row of the key under each name, and a delete ends only its own line: at a bound where
@@ -395,7 +401,7 @@ def _base(org: str, ids: Sequence[KeyId]) -> dict[str, Any]:
     return {"org": org, "ids": [tuple(i) for i in ids]}
 
 
-def unkept_and(label: LabelScope, namespace: str, params: dict[str, Any]) -> str:
+def unkept_and(label: LabelScope, namespace: str, params: dict[str, Any], *, of: str = "") -> str:
     """The `AND` term that leaves out the rows of the kept sets of `namespace`'s shadow
     `label` does not read (`label_scope.kept_unread`): a person's own versions of keys the
     request reads the shared versions of. A reader's answer at a past time then depends on
@@ -404,14 +410,16 @@ def unkept_and(label: LabelScope, namespace: str, params: dict[str, Any]) -> str
     it. Its values are set in `params`, the sets in as many parameters as they take
     (`ch_params.none_of`): a shadow can hold as many kept sets as the loader reads. A
     statement applies it where it reads each row on its own: after `FINAL`, or in a read
-    without it."""
+    without it. `of` qualifies the two columns by their table (`memory_versions.`) where
+    the statement's select list names an aggregate after one of them (`newest_label`), as
+    an alias shadows its column."""
     sets = label_scope.kept_unread(label, namespace)
     if not sets:
         return ""
     params["uk_shadow"] = naming.shadow_of(namespace)
-    term, bound = none_of("label_set_id", sorted(sets), "uk_sets", of="UInt64")
+    term, bound = none_of(f"{of}label_set_id", sorted(sets), "uk_sets", of="UInt64")
     params |= bound
-    return f" AND (namespace != {{uk_shadow:String}} OR {term})"
+    return f" AND ({of}namespace != {{uk_shadow:String}} OR {term})"
 
 
 def unkept_filled(sql: str, label: LabelScope, namespace: str, params: dict[str, Any]) -> str:
@@ -538,6 +546,9 @@ LADDER_VERSIONS = 512
 # namespace by its names alone: the ladder only names versions, and each one a receipt
 # matches is read again and judged by its own label columns (`app.past_time.
 # read_versions`), so a hidden version is never stood in for by the one below it.
+# Another person's kept version is no version of the key (`unkept_and`): the outer read
+# leaves it out after `FINAL`, before the `LIMIT`, so it is not listed above the version a
+# run was served, nor takes a place in a cut list.
 _LADDER_SQL = """
         SELECT agent, user_id, session_id, memory_key, version,
                toStringCutToZero(content_sha256) AS sha256
@@ -548,7 +559,7 @@ _LADDER_SQL = """
               FROM loom.memory_versions
               WHERE org = {org:String} AND /*key*/
                 AND memory_key IN {keys:Array(String)}/*scope*/
-          )/*scope*/
+          )/*scope*//*unkept_where*/
         ORDER BY memory_key, version DESC
         LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
         """
@@ -579,7 +590,8 @@ async def ladder(
     version its list names (the highest such, when several identities' lists of the key
     are cut): a version below it may be held and not listed. A key the history holds no
     version of is absent. A version the request may not read is listed too: the caller
-    reads the versions it serves under the label condition."""
+    reads the versions it serves under the label condition. Another person's kept version
+    is not (`unkept_and`)."""
     if not memory_keys:
         return {}, {}
     ch = ch or _default_client()
@@ -1159,10 +1171,14 @@ async def holders_at(
     `user_id` and `session_id` keep it to one user's and one session's rows; None reads
     every one in scope. An identity whose version at the bound the request may not read
     holds nothing to it: the label condition is tested on that version's label columns,
-    so another identity answers in its place."""
+    so another identity answers in its place. Another person's kept version is no version
+    of its identity (`unkept_and`): it is left out before the versions are grouped, so the
+    version the request reads under that identity in the shadow, its own kept version or
+    a labelled shared one, is the one judged."""
     if not memory_keys:
         return {}
     ch = ch or _default_client()
+    label = await label_scope.scope(org, [namespace])
     params: dict[str, Any] = {"org": org, "keys": list(memory_keys), "k": int(record_ns)}
     identity_clause = ""
     if user_id is not None:
@@ -1171,6 +1187,8 @@ async def holders_at(
     if session_id is not None:
         identity_clause += " AND session_id = {sid:String}"
         params["sid"] = session_id
+    # The select list names the newest version's label set `label_set_id`.
+    unkept = unkept_and(label, namespace, params, of="memory_versions.")
     sql = f"""
         SELECT memory_key, argMax(identity, (served, kept, newest)) AS holder
         FROM (
@@ -1183,13 +1201,13 @@ async def holders_at(
             FROM loom.memory_versions
             WHERE org = {{org:String}} AND /*key*/
               AND memory_key IN {{keys:Array(String)}}{identity_clause}{scope_and(scope, params)}
-              AND version <= {{k:UInt64}}
+              AND version <= {{k:UInt64}}{unkept}
             GROUP BY namespace, memory_key, agent, user_id, session_id
             HAVING /*label*/
         )
         GROUP BY memory_key
         """
-    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    sql = label_scope.fill(sql, label, params)
     rows = await query_all_sliced(ch, sql, params, "keys")
     out: dict[str, KeyId] = {}
     for r in rows:
