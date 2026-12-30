@@ -49,7 +49,7 @@ async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         # The database has no sender: a registry write owes its delivery and does not wait.
         monkeypatch.setattr(pg_mirrors, "landed", _unsent)
         monkeypatch.setattr(org_retention, "one_org", lambda org: None)
-        monkeypatch.setattr(org_retention, "caller", lambda org: ("admin", None))
+        monkeypatch.setattr(org_retention, "caller", lambda _org: "admin")
         try:
             yield target
         finally:
@@ -121,6 +121,7 @@ async def test_a_change_is_read_at_once_by_the_head_reads_and_the_passes(
         assert await _set(org, 90) is False  # the stored days sent again: nothing is written
         stored = await _row(dsn, org)
         assert stored is not None and stored["retention_days"] == 90
+        assert stored["updated_by"] == "admin"
         assert stored["version"] > 10**18  # Postgres's clock in nanoseconds
         read = await org_retention.handle_org_retention(OrgRetentionInput(org=org))
         assert read.retention_days == 90 and read.retention_changed_at == stored[
