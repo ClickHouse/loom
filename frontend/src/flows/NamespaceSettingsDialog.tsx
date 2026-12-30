@@ -11,6 +11,7 @@ import {
   type NamespaceRegisterFields,
   type RegisterResult,
 } from "../api";
+import type { MaintenanceRule } from "../api/admin";
 import { type PrefixEdit, prefixesAfter } from "../api/documentRules";
 import { useStore } from "../lib/state";
 import { roleOnNamespace } from "../lib/namespaceRole";
@@ -37,6 +38,11 @@ import { GovernanceTab } from "./namespaceSettings/GovernanceTab";
 import { SettingRows } from "./namespaceSettings/SettingRows";
 import { readOnlySections, SETTINGS_TAB_TITLE, tabsShown, type SettingsTab } from "./namespaceSettings/tabs";
 import { VectorSearchTab } from "./namespaceSettings/VectorSearchTab";
+
+// Compare all fields even if the server orders the keys or actions differently.
+function scheduleKey(rule?: MaintenanceRule | null) {
+  return rule ? JSON.stringify({ ...rule, actions: [...rule.actions].sort() }, Object.keys(rule).sort()) : "";
+}
 
 // What a turn-on of the review rule is told while a rollout is under way.
 const ROLLOUT_UNFINISHED = "Not every replica enforces the policy yet. Try again when the rollout is done.";
@@ -177,11 +183,31 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     const savedKey = key;
     setSaving(true);
     try {
-      const answer = await reregisterNamespace({ org, namespace }, ns, patch);
+      let target = ns;
+      let schedule = patch.proposal_policy?.maintenance;
+      if (schedule) {
+        const fresh = await getNamespace({ org, namespace });
+        if (keyRef.current !== savedKey) return null;
+        if (!fresh?.proposal_policy) throw new Error("Refresh the team settings before saving a schedule.");
+        const current = fresh.proposal_policy.maintenance;
+        if (schedule.mode === "paused" && current) {
+          schedule = { ...current, mode: "paused" };
+        } else if (scheduleKey(current) !== scheduleKey(ns.proposal_policy?.maintenance)) {
+          setLoaded({ key: savedKey, info: fresh });
+          throw new Error("Another administrator changed maintenance. Review the latest settings and try again.");
+        }
+        target = fresh;
+        patch = { proposal_policy: { ...fresh.proposal_policy, maintenance: schedule } };
+      }
+      const answer = await reregisterNamespace({ org, namespace }, target, patch);
       // A field the server ignored was not saved: no success is said, and its draft stays.
       const missed = notApplied(answer, Object.keys(patch));
-      if (!missed.length) toast("Settings saved", "ok");
       const next = await getNamespace({ org, namespace });
+      if (schedule && scheduleKey(next?.proposal_policy?.maintenance) !== scheduleKey(schedule)) {
+        if (keyRef.current === savedKey && next) setLoaded({ key: savedKey, info: next });
+        throw new Error("Loom could not confirm this maintenance schedule. Refresh the team settings.");
+      }
+      if (!missed.length) toast("Settings saved", "ok");
       // The dialog moved to another namespace while this save was in flight.
       if (keyRef.current !== savedKey) return answer;
       setLoaded({ key: savedKey, info: next });

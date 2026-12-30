@@ -25,6 +25,7 @@ from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.content_holds import ShardHolds
 from server.knowledge.store import permission_feeds, shard_erasure, shard_holds, source_keys
 from server.settings import settings
+from server.workers import pass_context
 
 TEAM = Directory(
     org="acme",
@@ -678,8 +679,9 @@ def waits(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> _Waits:
     async def waiting(
         _c: Any, org_id: int, ns_id: int, limit: int, after: Any
     ) -> list[shard_holds.Waiting]:
-        rows = [r for r in w.rows[ns_id] if (r.hold, r.erasure, r.doc_key) > after]
-        return rows[:limit]
+        # A done row outranks its wait.
+        left = [r for r in w.rows[ns_id] if (ns_id, r.doc_key) not in w.done]
+        return [r for r in left if (r.hold, r.erasure, r.doc_key) > after][:limit]
 
     async def named(_c: Any, org_id: int, ns_id: int, holds: Any, keys: Any) -> dict[bytes, Any]:
         return {k: (1,) for k in keys if k in w.named}
@@ -726,28 +728,48 @@ async def test_the_waits_a_hold_still_keeps_do_not_stall_those_after_them(
     assert (result.waits, result.left, result.failed) == (1, False, [])
 
 
-async def test_a_namespace_whose_waits_fail_leaves_the_others_to_run(waits: _Waits) -> None:
+def _noting(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    noted: list[str] = []
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
+    return noted
+
+
+async def test_a_namespace_whose_waits_fail_leaves_the_others_to_run(
+    waits: _Waits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted = _noting(monkeypatch)
     waits.rows = {11: [_wait(1, b"A")], 21: [_wait(1, b"C")]}
     waits.fails = {21}
     result = content_holds.Released()
     await ce.finish_waits(result, FOREVER)
     assert waits.erased == [(11, [b"A"])] and waits.done == [(11, b"A")]
     assert result.waits == 1 and result.failed == ["acme/lab"]
+    assert noted == ["content hold waits namespace"]
+    # The wait the failed run left has no done row, so the next call reads and runs it.
+    waits.fails = set()
+    again = content_holds.Released()
+    await ce.finish_waits(again, FOREVER)
+    assert waits.erased == [(11, [b"A"]), (21, [b"C"])]
+    assert waits.done == [(11, b"A"), (21, b"C")]
+    assert (again.waits, again.failed) == (1, []) and noted == ["content hold waits namespace"]
 
 
 async def test_a_shard_that_cannot_be_read_leaves_the_others_to_run(
     waits: _Waits, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    waits.rows = {11: [_wait(1, b"A")]}
-    real = shard_holds.waiting_namespaces
+    noted = _noting(monkeypatch)
+    # The lab's wait is on shard 0, the team's on shard 1.
+    waits.rows = {11: [_wait(1, b"A")], 21: [_wait(1, b"C")]}
+    on_shard = {"shard0": [(7, 21, "acme")], "shard1": [(7, 11, "acme")]}
+    down = {"shard0"}
 
     async def serving_shards() -> list[int]:
         return [0, 1]
 
     async def waiting_namespaces(c: Any) -> list[tuple[int, int, str]]:
-        if c == "shard0":
+        if c in down:
             raise BackendUnavailableError("the shard's writer is down", retry_after_s=1)
-        return await real(c)
+        return on_shard[c]
 
     monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
     monkeypatch.setattr(shard_holds, "waiting_namespaces", waiting_namespaces)
@@ -755,6 +777,14 @@ async def test_a_shard_that_cannot_be_read_leaves_the_others_to_run(
     await ce.finish_waits(result, FOREVER)
     assert waits.erased == [(11, [b"A"])] and waits.done == [(11, b"A")]
     assert result.waits == 1 and result.failed == ["shard 0"] and not result.left
+    assert noted == ["content hold waits shard"]
+    # The shard's wait has no done row, so the next call reads and runs it.
+    down.clear()
+    again = content_holds.Released()
+    await ce.finish_waits(again, FOREVER)
+    assert waits.erased == [(11, [b"A"]), (21, [b"C"])]
+    assert waits.done == [(11, b"A"), (21, b"C")]
+    assert (again.waits, again.failed) == (1, []) and noted == ["content hold waits shard"]
 
 
 async def test_a_waits_run_past_its_deadline_is_left_for_the_next_pass(waits: _Waits) -> None:
