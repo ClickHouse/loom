@@ -4635,7 +4635,8 @@ both tables (`server/memory/app/webhook_boot.py`).
   re-point removes every author's row of the edge it replaces, as the writer asked for
   that edge to go. A changed experiment outcome removes the caller's own row of the
   outcome it replaces and leaves every other author's: an experiment record is its
-  writer's own, so another author's row of an outcome is that author's to remove.
+  writer's own, so another author's row of an outcome is that author's to remove. The
+  author is the token subject, so the writers under one subject share one row.
 - A table that can hold memory content is in `_CENSUS`, or in `STEP_ONLY_TABLES` with its
   reason.
 - Canonical authentication registries are in `CANONICAL_OWNER_TABLES`; their owner

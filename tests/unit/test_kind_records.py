@@ -84,6 +84,7 @@ class _World:
         self.restated = False  # memory.set stores no row: the head stays as it was
         self.record_removals: list[list[str]] = []  # each record write's removals
         self.closings: list[list[str]] = []  # the keys of each ClickHouse record closing
+        self.author = AUTHOR  # the caller's token subject, the author of its edge rows
 
 
 def _row(
@@ -230,7 +231,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(kind_records, "assessed_fields", assessed_fields)
     # The caller's token subject, the author of every edge it writes: a stored edge's
     # author by default (`_held`), so a stored edge is the caller's own unless it says not.
-    monkeypatch.setattr(auth_context, "caller_in", lambda _org: AUTHOR)
+    monkeypatch.setattr(auth_context, "caller_in", lambda _org: w.author)
     return w
 
 
@@ -645,6 +646,8 @@ def test_a_planned_re_record_over_a_live_outcome_is_refused(world: _World) -> No
         _experiment(status="planned")
     assert (e.value.extra["reason"], e.value.extra["field"]) == ("planned_has_outcome", "status")
     assert "memory.link(tombstone=true)" in e.value.message
+    # The link removes only the caller's own row: the message says so.
+    assert "another author's row stays until that author removes it" in e.value.message
     assert world.events == []
     # A removed outcome, or an inconclusive one, leaves nothing to stand.
     world.held = [_held("hyp:a", "refutes", tombstoned=True), _held("hyp:b", "tests")]
@@ -1132,6 +1135,58 @@ def test_a_changed_outcome_over_a_standing_row_of_the_callers_removes_only_the_o
     out = _experiment(tests=[{"key": "hyp:a", "outcome": "supports"}])
     assert [_authored(call) for call in world.link_calls] == [[("hyp:a", "refutes", AUTHOR, True)]]
     assert world.recomputed == [["hyp:a"]] and out.edges_written == 1
+
+
+def test_a_resend_reads_its_own_rows_assessment_and_not_a_newer_authors(
+    world: _World,
+) -> None:
+    # Fails when the assessment is read from the edge's newest row of any author: b's row
+    # of the same outcome names another result, so the caller's unchanged resend would
+    # write its own row again, dated now, as a new assessment.
+    world.held = [
+        _held("hyp:a", "supports"),
+        _held("hyp:a", "supports", author="agent:b", assessed="b-1"),
+    ]
+    world.hypothesis_tags = {"hyp:a": ["kind-status:supported", f"kind-status-by:{EXP}"]}
+    world.assessments = {"b-1": {"result": "p99 was 95 ms", "evidence_refs": ""}}
+    world.prior = True
+    world.prior_fields = {"status": "done", "result": "p99 was 80 ms", "evidence_refs": ""}
+    out = _experiment(tests=[{"key": "hyp:a", "outcome": "supports"}])
+    assert world.link_calls == [] and world.recomputed == []
+    assert out.edges_written == 0 and world.assessment_reads == []
+
+
+def test_two_authors_resending_their_own_results_write_nothing(world: _World) -> None:
+    # Fails when the assessment is read from the edge's newest row of any author. a and b
+    # each recorded the experiment with a result of their own: whichever resends while
+    # the other's row of its outcome is newer would write its row again, dated now, and
+    # the two would take turns re-dating the hypothesis's status with nothing new.
+    writers = {AUTHOR: ("a", "a-80", "p99 was 80 ms"), "agent:b": ("b", "b-1", "p99 was 95 ms")}
+    world.assessments = {aid: {"result": r, "evidence_refs": ""} for _, aid, r in writers.values()}
+    world.prior = True
+    for outcomes in (
+        {AUTHOR: "supports", "agent:b": "supports"},
+        {AUTHOR: "refutes", "agent:b": "supports"},
+    ):
+        for newer in writers:
+            world.held = [
+                _held("hyp:a", outcomes[a], author=a, assessed=aid)
+                | ({"created_at": datetime(2026, 1, 2)} if a == newer else {})
+                for a, (_, aid, _) in writers.items()
+            ]
+            for author, (agent, aid, result) in writers.items():
+                status = "supported" if outcomes[author] == "supports" else "refuted"
+                world.hypothesis_tags = {
+                    "hyp:a": [f"kind-status:{status}", f"kind-status-by:{EXP}"]
+                }
+                world.author, world.assessment = author, aid
+                world.prior_fields = {"status": "done", "result": result, "evidence_refs": ""}
+                out = _experiment(
+                    agent=agent,
+                    result=result,
+                    tests=[{"key": "hyp:a", "outcome": outcomes[author]}],
+                )
+                assert (out.edges_written, world.link_calls) == (0, []), (outcomes, newer, author)
 
 
 def test_unlisted_hypotheses_keep_their_edges(world: _World) -> None:
