@@ -267,10 +267,11 @@ async def test_the_neighbour_statement_dates_only_its_windows_parents_and_sessio
         " OR (session_id = {ns1:String} AND chunk_index BETWEEN {lo1:UInt32} AND {hi1:UInt32}))"
     )
     parents = flat[flat.index("FROM loom.memory_embeddings FINAL") : flat.index(") AS pd ON")]
+    # the parents are the rows the read may reach: here those of the read's agent
     assert parents.endswith(
         "AND tombstoned_at IS NULL AND memory_key IN ( SELECT parent_memory_key "
         f"FROM loom.memory_chunks WHERE org = {{org:String}} AND {_NAMES} AND {windows})"
-        " GROUP BY memory_key "
+        " AND agent = {agent:String} GROUP BY memory_key "
     )
     digests = flat[flat.index("FROM loom.session_summaries FINAL") : flat.index(") AS ss ON")]
     assert digests.endswith("AND session_id IN {all_sess:Array(String)} GROUP BY session_id ")
