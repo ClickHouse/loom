@@ -228,6 +228,7 @@ def _setup(
     values: Mapping[str, object],
     flag: str,
     source: str,
+    members: set[str],
     receiver: str = "",
     constructor: ast.Call | None = None,
     method: str = "",
@@ -289,7 +290,7 @@ def _setup(
             if isinstance(node, ast.Call) and node is not constructor:
                 calls = True
             if isinstance(node, ast.Attribute) and receiver and _name(node.value) == receiver:
-                earlier.add(node.attr)
+                members.add(node.attr)
             if isinstance(node, ast.Name) and node.id == source:
                 uses_input = True
         if uses_input and (calls or isinstance(value, ast.Name)):
@@ -297,41 +298,68 @@ def _setup(
     return earlier
 
 
-def _computed(fn: _Function, name: str, writes: int, inputs: set[str]) -> set[str]:
-    """A local can supply a measured value if all paths assign an attribute."""
-    values: list[ast.expr | None] = []
-    for step in fn.body[:-2]:
+def _derived(
+    value: ast.expr | None, inputs: set[str], writes: Counter[str], depth: int = 0
+) -> bool:
+    """Follow named conversions with only input-derived arguments."""
+    if isinstance(value, ast.Name):
+        return value.id in inputs
+    return (
+        depth < 2
+        and isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and not writes[value.func.id]
+        and bool(value.args)
+        and not value.keywords
+        and all(_derived(arg, inputs, writes, depth + 1) for arg in value.args)
+    )
+
+
+def _computed(
+    fn: _Function, name: str, writes: Counter[str], inputs: set[str], origins: set[str]
+) -> set[str]:
+    """A local can supply a measurement when all paths read from forwarded inputs."""
+
+    def measure(step: ast.stmt, live: set[str]) -> str | None:
         key, value = _assigned(step)
-        if key == name:
-            writes -= 1
-            values = [value]
-        elif isinstance(step, ast.If):
-            branches = [
-                [v for child in body for k, v in [_assigned(child)] if k == name]
-                for body in (step.body, step.orelse)
-            ]
-            if all(branches):
-                writes -= sum(map(len, branches))
-                values = [branch[-1] for branch in branches]
-    # A one-sided branch or a nested write leaves the value uncertain.
-    if writes:
-        return set()
-    fields = set()
-    for result in values:
-        match result:
+        if key != name:
+            if key and writes[key] == 1 and _derived(value, live, writes):
+                live.add(key)
+            return None
+        match value:
             case ast.Attribute(ast.Name(obj), field) if obj in inputs:
-                fields.add(field)
-            case ast.Attribute(ast.Call(ast.Attribute(ast.Name(), _), [], []), field):
-                fields.add(field)
+                return field
+            case ast.Attribute(ast.Call(ast.Attribute(ast.Name(obj), _), [], []), field) if (
+                obj in live
+            ):
+                return field
             case _:
-                return set()
-    return fields
+                return ""
+
+    remaining = writes[name]
+    fields: set[str] = set()
+    live = origins.copy()
+    for step in fn.body[:-2]:
+        if (field := measure(step, live)) is not None:
+            remaining -= 1
+            fields = {field}
+        elif isinstance(step, ast.If):
+            branches = []
+            for body in (step.body, step.orelse):
+                local = live.copy()
+                branches.append([f for child in body if (f := measure(child, local)) is not None])
+            if all(branches):
+                remaining -= sum(map(len, branches))
+                fields = {branch[-1] for branch in branches}
+    # A one-sided branch or a nested write leaves the value uncertain.
+    return set() if remaining or "" in fields else fields
 
 
 class _Arguments(NamedTuple):
     literals: dict[str, ast.Constant]
     fields: set[str]
     earlier: set[str]
+    members: set[str]
     imported: str
     constructed_with_input: bool
 
@@ -357,6 +385,12 @@ def _keyword_literals(
         and source not in left
         and outer[source] == inner[name] == 1
     }
+    live = {name for name in params - left.keys() if outer[name] == 1}
+    for step in wrapper.body[:-1]:
+        key, value = _assigned(step)
+        if key and outer[key] == 1 and _derived(value, live, outer):
+            live.add(key)
+    origins = {key for key, arg in passed.items() if inner[key] == 1 and _name(arg) in live}
     obj = _name(passed.get(_name(call.args[0])))
     fields = set()
     for kw in call.keywords:
@@ -367,7 +401,7 @@ def _keyword_literals(
     literals = {}
     for key, name in names.items():
         if name not in passed and name not in right:
-            measured = _computed(direct, name, inner[name], inputs)
+            measured = _computed(direct, name, inner, inputs, origins)
             if not measured or not measured.isdisjoint(fields):
                 return None
             fields.update(measured)
@@ -463,26 +497,40 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _
     if obj in passed:
         if obj in right or inner[obj] != 1 or source not in required or outer[source] != 1:
             return None
-    elif inner[obj]:
+    elif inner[obj] or any(
+        _name(node) == obj for step in (*wrapper.body, *direct.body[:-2]) for node in ast.walk(step)
+    ):
         return None
     for step in direct.body[:-2]:
         name, expr = _assigned(step)
         if name == receiver and isinstance(expr, ast.Call):
             if isinstance(expr.func, ast.Attribute) and inner[_name(expr.func.value)]:
                 return None
-            before = _setup(wrapper, outer, left, flag, source or obj)
-            setup = _setup(direct, inner, effective, flag, obj, receiver, expr, call.func.attr)
+            members: set[str] = set()
+            before = _setup(wrapper, outer, left, flag, source or obj, members)
+            setup = _setup(
+                direct, inner, effective, flag, obj, members, receiver, expr, call.func.attr
+            )
             if before is None or setup is None:
                 return None
             arguments = _keyword_literals(wrapper, direct, passed, call, outer, inner)
             if arguments:
-                aliases = {k for k, arg in passed.items() if source and _name(arg) == source}
-                aliases.add(obj)
-                receives_input = any(_name(node) in aliases for node in ast.walk(expr))
+                # An attribute or a local can alias the collection itself. Only
+                # pass a required argument directly to an input-taking constructor.
+                receives_input = bool(source and (expr.args or expr.keywords))
+                if receives_input:
+                    if len(expr.args) != 1 or expr.keywords:
+                        return None
+                    arg = _name(expr.args[0])
+                    origin = _name(passed.get(arg))
+                    if origin not in required or inner[arg] != 1 or outer[origin] != 1:
+                        return None
                 return (
                     expr,
                     invocation,
-                    _Arguments(*arguments, before | setup, "" if source else obj, receives_input),
+                    _Arguments(
+                        *arguments, before | setup, members, "" if source else obj, receives_input
+                    ),
                 )
     return None
 
@@ -520,20 +568,36 @@ def _imports(trees: Mapping[str, ast.Module], path: str, owner: _Declaration) ->
     )
 
 
-def _initializer_fields(cls: ast.ClassDef) -> set[str]:
-    """A constructor can mutate a collection through an alias without assigning its field."""
+def _initializer_fields(cls: ast.ClassDef) -> set[str] | None:
+    """Only plain initializers can take the input without sending it to unknown code."""
+    names = _bindings(cls, namespace_only=True)
+    if cls.bases or cls.keywords or cls.decorator_list or names["__new__"] or names["__setattr__"]:
+        return None
     fields: set[str] = set()
+    if not names["__init__"]:
+        return fields
+    if names["__init__"] != 1:
+        return None
     for fn in cls.body:
-        if not isinstance(fn, _Function) or fn.name != "__init__":
+        if not isinstance(fn, ast.FunctionDef) or fn.name != "__init__":
             continue
-        args = fn.args.posonlyargs or fn.args.args
-        own = args[0].arg if args and not fn.decorator_list else ""
-        if own and _bindings(fn)[own] != 1:
-            own = ""
-        for node in ast.walk(fn):
-            if isinstance(node, ast.Attribute) and (not own or _name(node.value) != own):
-                fields.add(node.attr)
-    return fields
+        params = _params(fn)
+        if len(params) != 2:
+            return None
+        for step in _body(fn):
+            match step:
+                case ast.Pass():
+                    continue
+                case ast.Assign(
+                    [ast.Attribute(ast.Name(target), attr)],
+                    ast.Constant() | ast.List([]) | ast.Dict([], []) | ast.Tuple([]),
+                ) if target in params:
+                    if target == params[1]:
+                        fields.add(attr)
+                case _:
+                    return None
+        return fields
+    return None
 
 
 def _constructed(
@@ -633,7 +697,7 @@ def _imported_input(
 
 def _rejection(
     fn: _Function, inputs: set[str], keywords: Mapping[str, ast.expr], guard: str
-) -> tuple[str, bool, set[str]] | None:
+) -> tuple[str, bool, set[str], ast.Call | None] | None:
     """A check must reject the collection supplied to the guarded call."""
     if _bindings(fn)["len"] or not inputs:
         return None
@@ -656,6 +720,7 @@ def _rejection(
     }
     values.update(keywords)
     checked: set[str] = set()
+    precondition: ast.Call | None = None
     for step in _body(fn):
         match step:
             case ast.Assign([ast.Name(alias)], ast.Attribute(ast.Name(source), attr)) if (
@@ -696,10 +761,10 @@ def _rejection(
                         return None
                     if isinstance(action, ast.Return) and not zero:
                         checked.add(key)
-                case ast.UnaryOp(ast.Not(), ast.Call(ast.Attribute(ast.Name(receiver), _))) if (
-                    receiver == fn.args.args[0].arg
-                ):
-                    continue
+                case ast.UnaryOp(
+                    ast.Not(), ast.Call(ast.Attribute(), [ast.Name(arg)], []) as call
+                ) if precondition is None and arg in inputs:
+                    precondition = call
                 case ast.Compare(
                     ast.Attribute(ast.Name(obj), attr), [ast.NotEq()], [ast.Constant()]
                 ) if obj in objects:
@@ -730,7 +795,7 @@ def _rejection(
                     return None
         if rejected:
             fields.discard("")
-            return *rejected, fields
+            return *rejected, fields, precondition
     return None
 
 
@@ -827,6 +892,39 @@ def _converted(
     return None
 
 
+def _precondition(fn: _Function) -> set[str]:
+    """Require a path through independent field tests without executing an opaque call."""
+    body = _body(fn)
+    if len(body) != 1 or not isinstance(body[0], ast.Return) or not body[0].value:
+        return set()
+    value = body[0].value
+    terms = (
+        value.values if isinstance(value, ast.BoolOp) and isinstance(value.op, ast.And) else [value]
+    )
+    if len(terms) > 8:
+        return set()
+    seen: set[tuple[str, str]] = set()
+    for term in terms:
+        # The first successful operand of an OR skips every remaining operand.
+        if isinstance(term, ast.BoolOp) and isinstance(term.op, ast.Or):
+            term = term.values[0]
+        match term:
+            case ast.Attribute(ast.Name(obj), field):
+                key = ""
+            case ast.Compare(
+                ast.Constant(str(key)),
+                [ast.In() | ast.NotIn()],
+                [ast.Attribute(ast.Name(obj), field)],
+            ):
+                pass
+            case _:
+                return set()
+        if obj != fn.args.args[1].arg or (field, key) in seen:
+            return set()
+        seen.add((field, key))
+    return {field for field, _ in seen}
+
+
 def _delegate(
     catalog: FileCatalog,
     trees: Mapping[str, ast.Module],
@@ -834,7 +932,7 @@ def _delegate(
     method: _Function,
     params: frozenset[str],
     items: tuple[tuple[str, ast.expr], ...],
-) -> tuple[_Declaration, str, bool, set[str], str] | None:
+) -> tuple[_Declaration, str, bool, set[str], set[str]] | None:
     keywords = dict(items)
     inputs = set(params.difference(keywords))
     body = _body(method)
@@ -886,7 +984,20 @@ def _delegate(
         ):
             return None
         rejection = _rejection(fn, inputs, keywords, guard)
-        return (row, *rejection, helper) if rejection else None
+        if not rejection:
+            return None
+        subject_field, empty, fields, check = rejection
+        helpers = {helper} if helper else set()
+        if check:
+            target = _resolve(catalog, trees, check, fn.args.args[0].arg)
+            if not target or target[1] is not cls:
+                return None
+            reads = _precondition(target[2])
+            if not reads or not reads.isdisjoint(fields):
+                return None
+            fields.update(reads)
+            helpers.add(target[0].name)
+        return row, subject_field, empty, fields, helpers
     return None
 
 
@@ -997,7 +1108,9 @@ def sites(
             or not (rejection := delegate_check(row.path, method, frozenset(bound), items))
         ):
             continue
-        delegate, subject, empty, fields, helper = rejection
+        delegate, subject, empty, fields, helpers = rejection
+        if not arguments.members.isdisjoint({row.name, delegate.name, *helpers}):
+            continue
         # A keyword copied from a guard or the collection can rule out the failure.
         if not arguments.fields.isdisjoint(fields) or not arguments.earlier.isdisjoint(
             fields | arguments.fields | {row.name, delegate.name}
@@ -1014,9 +1127,7 @@ def sites(
             wrapper, direct = (tuple(terms(row.name))[-1] for row in (outer, inner))
             if len({wrapper, direct, words[0]}) == 3:
                 site = Site((outer.path, owner.path), wrapper, direct, words[0], empty)
-                bindings = {owner.name}
-                if helper:
-                    bindings.add(helper)
+                bindings = {owner.name, *helpers}
                 if arguments.imported:
                     bindings.add(arguments.imported)
                 if isinstance(constructor.func, ast.Attribute):
@@ -1024,7 +1135,8 @@ def sites(
                 watched_fields = arguments.fields
                 if arguments.constructed_with_input:
                     watched_fields = watched_fields | fields
-                    if not watched_fields.isdisjoint(initializer_fields(cls)):
+                    writes = initializer_fields(cls)
+                    if writes is None or not watched_fields.isdisjoint(writes):
                         continue
                 pending.append((site, (outer, inner, row, delegate), bindings, watched_fields))
     if not pending:

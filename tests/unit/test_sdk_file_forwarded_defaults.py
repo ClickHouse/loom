@@ -306,9 +306,9 @@ def test_check_inherited_writes_through_an_import_alias(
     receiver = "from freight.base import Box as Crate\n" + _RECEIVER.replace(
         "class Parcel:", "class Parcel(Crate):"
     )
-    _verify(
-        receiver=receiver, expected=expected, **{"freight/base.py": f"class Box:\n    {base}\n"}
-    )
+    files = {"freight/base.py": f"class Box:\n    {base}\n"}
+    _verify(_SOURCE.replace("Parcel(order)", "Parcel()"), receiver, expected=expected, **files)
+    _verify(_SOURCE, receiver, **files)
 
 
 def test_writes_on_a_different_receiver_do_not_hide_the_method() -> None:
@@ -440,13 +440,14 @@ def _check_bindings(
     *,
     receiver: str = _RECEIVER,
     receiver_path: str = _PAIR[1],
-    constructor_body: str = "pass",
+    constructor_body: str | None = "pass",
     query: str = _REPORT,
     **extra: str,
 ) -> None:
-    receiver = receiver.replace(
-        "class Parcel:", f"class Parcel:\n    def __init__(self, order): {constructor_body}"
-    )
+    if constructor_body is not None:
+        receiver = receiver.replace(
+            "class Parcel:", f"class Parcel:\n    def __init__(self, order): {constructor_body}"
+        )
     files = {_PAIR[0]: source, receiver_path: receiver, "shop/__init__.py": initializer, **extra}
     for mode in "empty", "omitted":
         catalog = _omitted(files, mode)
@@ -1204,3 +1205,165 @@ def test_a_constructor_can_receive_the_input_by_another_name() -> None:
     )
     _check_bindings(source, expected=_PAIR)
     _check_bindings(source, constructor_body="order.ready = False")
+
+
+@pytest.mark.parametrize("argument", ["order.labels", "order=order.labels", "*[order.labels]"])
+def test_a_constructor_cannot_receive_the_checked_collection(argument: str) -> None:
+    source = _SOURCE.replace("Parcel(order)", f"Parcel({argument})")
+    _check_bindings(source, constructor_body="order.clear()")
+
+
+def test_a_local_alias_can_hide_the_constructor_input() -> None:
+    source = _SOURCE.replace(
+        "parcel = Parcel(order)", "items = order.labels\n    parcel = Parcel(items)"
+    )
+    _check_bindings(source, constructor_body="order.clear()")
+    source = (
+        _SOURCE.replace("verify=False", "verify=False, *, items")
+        .replace("verify=verify)", "verify=verify, items=order.labels)")
+        .replace("Parcel(order)", "Parcel(items)")
+    )
+    _check_bindings(source, constructor_body="order.clear()")
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "def __init__(self, order): order.labels.clear()",
+        "def __new__(cls, order): order.labels.clear()",
+    ],
+)
+def test_a_base_class_can_mutate_the_input_during_construction(declaration: str) -> None:
+    receiver = _RECEIVER.replace(
+        "class Container:", "class Container:\n    " + declaration
+    ).replace("class Parcel:", "class Parcel(Container):")
+    _check_bindings(_SOURCE, receiver=receiver)
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        "def __new__(cls, order): order.labels.clear()",
+        "__init__ = configure",
+        "def __init__(self, order): normalize(order)",
+        "def __init__(self, order): alias = order; normalize(alias)",
+        "def __init__(self, order): self.handle(order)",
+        "@configure\n    def __init__(self, order): pass",
+    ],
+)
+def test_an_unverified_constructor_cannot_receive_the_input(setup: str) -> None:
+    receiver = _RECEIVER.replace("class Parcel:", "class Parcel:\n    " + setup)
+    _check_bindings(_SOURCE, receiver=receiver, constructor_body=None)
+
+
+@pytest.mark.parametrize(
+    "argument,condition,expected",
+    [
+        ("order.labels", "len(item) == 1", ()),
+        ("order", "len(item.labels) == 1", ()),
+        ("order", "item.ready", ()),
+        ("order", "item.limit", ()),
+        ("order", "another_check(item)", ()),
+        ("order", "False", ()),
+        ("order", "item.active", _PAIR),
+        ("order", "'disabled' not in item.flags and 'active' in item.flags", _PAIR),
+        ("order", "'active' not in item.flags and 'active' in item.flags", ()),
+        ("order", "('paused' not in item.flags or fallback()) and 'active' in item.flags", _PAIR),
+    ],
+)
+def test_a_precondition_needs_an_independent_path(
+    argument: str, condition: str, expected: tuple[str, ...]
+) -> None:
+    receiver = _RECEIVER.replace(
+        "if len", f"if not self.accepts({argument}): return\n        if len"
+    )
+    receiver += f"\n    def accepts(self, item): return {condition}\n"
+    _check_bindings(_SOURCE, receiver=receiver, expected=expected)
+
+
+def test_an_alias_cannot_hide_a_collection_passed_to_an_earlier_check() -> None:
+    receiver = _RECEIVER.replace(
+        "if len", "items = order.labels\n        if not self.accepts(items): return\n        if len"
+    )
+    receiver += "\n    def accepts(self, items): return len(items) == 1\n"
+    _check_bindings(_SOURCE, receiver=receiver)
+
+
+@pytest.mark.parametrize(
+    "operation,expected", [('flags.append("configured")', _PAIR), ("accepts(other)", ())]
+)
+def test_result_setup_is_distinct_from_the_input_precondition(
+    operation: str, expected: tuple[str, ...]
+) -> None:
+    source = _SOURCE.replace("if verify:", f"if order.active: parcel.{operation}\n    if verify:")
+    receiver = _RECEIVER.replace("if len", "if not self.accepts(order): return\n        if len")
+    receiver += '\n    def accepts(self, item): return "enabled" in item.flags\n'
+    _check_bindings(
+        source, receiver=receiver, constructor_body="self.flags = []", expected=expected
+    )
+
+
+def test_forwarding_a_global_can_hide_an_inherited_constructor_write() -> None:
+    source = "from .runtime import current\n" + (
+        _SOURCE.replace("return ship_order(order,", "return ship_order(current,")
+        .replace("parcel.inspect(order,", "parcel.inspect(current,")
+        .replace("limit=order.limit", "limit=3")
+    )
+    receiver = _RECEIVER.replace(
+        "class Container:", "class Container:\n    def __init__(self, order): order.labels.clear()"
+    ).replace("class Parcel:", "class Parcel(Container):")
+    _check_bindings(
+        source,
+        receiver=receiver,
+        **{"shop/runtime.py": "from carriers import CurrentOrder\ncurrent = CurrentOrder()\n"},
+    )
+
+
+@pytest.mark.parametrize(
+    "origin,setup,expected",
+    [
+        ("source", "", _PAIR),
+        ("source", "sensor = open_meter(source)", _PAIR),
+        ("source", "sensor = open_meter(unrelated)", ()),
+        ("source", "sensor = open_meter()", ()),
+        ("source", "sensor = open_meter(source)\n    sensor = other", ()),
+        ("unrelated", "", ()),
+        ("meter", "", ()),
+    ],
+)
+def test_method_measurements_need_a_required_input(
+    origin: str, setup: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace("verify=True", "verify=True, source, meter=None")
+        .replace("verify=False", "verify=False, *, sensor")
+        .replace("verify=verify)", f"verify=verify, sensor={origin})")
+        .replace("limit=order.limit", "limit=cap")
+    )
+    if setup:
+        source = source.replace("sensor=source", "sensor=sensor").replace(
+            "return ship_order", setup + "\n    return ship_order"
+        )
+    source = source.replace("if verify:", "cap = sensor.read().size\n    if verify:")
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize("input_name,expected", [("sensor", _PAIR), ("other", ())])
+def test_measurement_branches_must_use_the_forwarded_input(
+    input_name: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace("verify=True", "verify=True, source")
+        .replace("verify=False", "verify=False, *, sensor")
+        .replace("verify=verify)", "verify=verify, sensor=value)")
+        .replace(
+            "return ship_order",
+            "item = convert(str(source))\n    value = wrap(item)\n    return ship_order",
+        )
+        .replace("limit=order.limit", "limit=cap")
+        .replace(
+            "if verify:",
+            f"if order.active:\n        cap = sensor.read().size\n    else:\n        meter = wrap({input_name})\n        cap = meter.read().count\n    if verify:",
+        )
+    )
+    _check_bindings(source, expected=expected)

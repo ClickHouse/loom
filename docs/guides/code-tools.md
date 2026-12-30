@@ -1195,8 +1195,15 @@ controls this behavior? Why do multiple filters fail?” In a Python-only
 source catalog of up to 1 MiB without a directory filter, the client can
 suggest the file that forwards a different boolean default and the file
 that rejects the collection size. It checks the return type and requires
-one method that accepts the arguments. Inspect any runtime override of
-the returned class separately.
+one method that accepts the arguments.
+
+The client follows simple assignments and conditional exits. When the
+constructor receives the input, the client skips inherited or custom
+construction and calls that pass a field or a local alias. An earlier
+method check needs a visible path through independent fields or
+membership tests. The client skips checks that require a call it cannot
+trace. Inspect other control flow and runtime overrides of the returned
+class separately.
 
 For a Python class that maps format names to converters, you can ask
 “A Parcel record uses kilogram weights. Which converter rejects null
