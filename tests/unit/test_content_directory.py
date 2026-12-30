@@ -1,24 +1,28 @@
 """The content directory (server/core/content_directory.py) and its shards' `placement` rows
 (server/core/content_placement.py), without stores: the cache's fence, the shard choice and
 the registry's refusals, the ids and writer buckets, the reader's rule on a `placement` row,
-a move's or a restore's target check, the routing to a warehouse's writer and search
-services, and the censuses that keep the directory's tables classified and written by one
-module and pin the role each caller of a shard resolves.
+a move's or a restore's target check, the name a restore's refusal and a cutover's mismatch
+give a namespace, the routing to a warehouse's writer and search services, and the censuses
+that keep the directory's tables classified and written by one module and pin the role each
+caller of a shard resolves.
 tests/integration/test_content_directory_pg.py runs the same rules on Postgres and
 ClickHouse."""
 
 from __future__ import annotations
 
 import ast
+import contextlib
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import content_directory, content_placement, grant_cache, naming
+from server.core.cell import ORG_MAX_BYTES
 from server.core.content_directory import (
     KIND,
     Entry,
@@ -33,6 +37,7 @@ from server.core.errors import BackendUnavailableError
 from server.core.schema import content_migrate
 from server.erasure.store import org_scope
 from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
+from server.knowledge.app import content_cutover
 from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -813,6 +818,165 @@ def test_the_target_check() -> None:
     ):
         with pytest.raises(ShardRefused):
             content_placement.check_target(entry, found, cell=0)
+
+
+# -- the name a refusal gives a namespace --------------------------------------------------
+
+
+class _LockedRow:
+    """A transaction's connection that answers the locked read of a namespace's row."""
+
+    def __init__(self, row: Mapping[str, Any] | None) -> None:
+        self.row = row
+
+    async def fetchrow(self, sql: str, *_args: Any) -> Mapping[str, Any] | None:
+        assert "FOR UPDATE" in sql
+        return self.row
+
+
+# A namespace's org and the name a refusal gives the namespace: a pair that is listed, and
+# the longest org name a cell records, whose pair is past the bound on a listed name.
+_EACH_NAME = pytest.mark.parametrize(
+    ("org", "named"),
+    [
+        ("acme", "'acme/team'"),
+        ("o" * ORG_MAX_BYTES, "(name not shown) with (org_id, ns_id) (7, 11)"),
+    ],
+    ids=["listed", "not-listed"],
+)
+
+
+@_EACH_NAME
+async def test_a_restores_refusals_name_the_namespace_by_its_quoted_name_or_its_ids(
+    org: str, named: str
+) -> None:
+    """A restore refuses a namespace a move or a drop runs on, and one deleted while it was
+    restored. Each text names it as one quoted name or, where the pair cannot be listed,
+    by its directory row's ids, which tell it from every other namespace."""
+    entry = _entry(org, state="restoring")
+    dropping = content_directory.Writing(_LockedRow({"state": "dropping"}))
+    with pytest.raises(ShardRefused) as refused:
+        await content_directory.start_restore(dropping, entry)
+    assert str(refused.value) == f"namespace {named} is dropping: retry after it"
+    deleted = content_directory.Writing(_LockedRow(None))
+    with pytest.raises(ShardRefused) as refused:
+        await content_directory.end_restore(deleted, entry, 2)
+    assert str(refused.value) == (
+        f"namespace {named} was deleted while it was restored: run the restore again"
+    )
+
+
+@_EACH_NAME
+def test_a_cutover_mismatch_names_its_namespace_as_a_restores_refusal_does(
+    org: str, named: str
+) -> None:
+    """The cutover copy stops at a namespace whose model is no cut of a served one, and its
+    text names the namespace by its quoted name or, where that cannot be listed, its ids."""
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        content_cutover._models(_entry(org, models=("no-cut",)))
+    assert str(refused.value) == f"{named}: no-cut is no cut of a model"
+
+
+def _head(uri: str) -> content_cutover.store.PageHead:
+    """A live head at its first version, with no chunks, as the cutover pages it."""
+    return content_cutover.store.PageHead(uri, 1, 1, False, datetime(2026, 3, 4), None, {}, False)
+
+
+@_EACH_NAME
+async def test_a_cutover_that_left_heads_out_names_their_namespace(
+    monkeypatch: pytest.MonkeyPatch, org: str, named: str
+) -> None:
+    """Fails when the mismatch that ends a copy which left heads out, their chunks not
+    holding their text, counts and lists them without the namespace that holds them."""
+
+    async def sources(_org: str, _namespace: str) -> content_cutover.cc.Sources:
+        return content_cutover.cc.Sources()
+
+    async def head_page(
+        _org: str, _namespace: str, after: str, _limit: int
+    ) -> list[content_cutover.store.PageHead]:
+        return [] if after else [_head("doc://a")]
+
+    async def copy_page(*_: Any) -> list[str]:
+        return ["doc://a"]
+
+    monkeypatch.setattr(content_cutover.store, "sources", sources)
+    monkeypatch.setattr(content_cutover.store, "head_page", head_page)
+    monkeypatch.setattr(content_cutover, "_copy_page", copy_page)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover._copy_documents(
+            object(),  # type: ignore[arg-type]
+            _entry(org),
+            content_cutover.Expected(),
+        )
+    assert str(refused.value) == (
+        f"{named}: heads whose chunks under the served model do not hold their text, "
+        "1 in all: 'doc://a'"
+    )
+
+
+@_EACH_NAME
+async def test_a_cutover_with_no_sealing_key_for_a_source_names_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, org: str, named: str
+) -> None:
+    """Fails when the mismatch for a document whose source has no sealing key names the
+    source alone: a source id is told apart only within its namespace."""
+
+    async def nothing(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> AsyncIterator[object]:
+        yield object()
+
+    # Main holds no text, chunk or vector of the document, and its source has no key.
+    monkeypatch.setattr(content_cutover.document_text, "text_at", nothing)
+    monkeypatch.setattr(content_cutover.store, "chunks", nothing)
+    monkeypatch.setattr(content_cutover.store, "vectors", nothing)
+    monkeypatch.setattr(content_cutover.pg, "transaction", transaction)
+    monkeypatch.setattr(content_cutover.source_keys, "writer_keys", nothing)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover._copy_page(
+            object(),  # type: ignore[arg-type]
+            _entry(org, models=("prefix:4:served",)),
+            [_head("doc://a")],
+            content_cutover.cc.Sources(),
+            content_cutover._Groups(),
+            content_cutover.Expected(),
+        )
+    # A document that names no source is sealed under the direct writes' source.
+    direct = content_cutover.content_seal.DIRECT
+    assert str(refused.value) == f"{named}: no sealing key for source {direct}"
+
+
+@_EACH_NAME
+async def test_a_cutover_that_does_not_verify_names_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, org: str, named: str
+) -> None:
+    """Fails when the mismatch of a namespace whose shard holds other rows than main holds
+    gives what differs without the namespace."""
+    held = {
+        "heads": {},
+        "checksum": 0,
+        "documents": 1,
+        "segments": 0,
+        "vectors": {},
+        "vector_codes": {},
+        "sync_entries": 0,
+    }
+
+    async def counts(_c: object, org_id: int, ns_id: int) -> dict[str, Any]:
+        assert (org_id, ns_id) == (7, 11)
+        return held
+
+    monkeypatch.setattr(content_cutover.store, "counts", counts)
+    with pytest.raises(content_cutover.CutoverMismatch) as refused:
+        await content_cutover.verify(
+            object(),  # type: ignore[arg-type]
+            _entry(org),
+            content_cutover.Expected(),
+        )
+    assert str(refused.value) == f"{named} did not verify: (main, shard) {{'documents': (0, 1)}}"
 
 
 # -- the censuses -------------------------------------------------------------------------

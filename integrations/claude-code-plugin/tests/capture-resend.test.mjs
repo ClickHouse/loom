@@ -26,7 +26,7 @@ import {
   holdWrite,
 } from "../lib/held-writes.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
-import { flagSession } from "../lib/session-protection.mjs";
+import { flagSession, protectionHoldPath, protectionKept } from "../lib/session-protection.mjs";
 import { removeFile, sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
@@ -286,16 +286,20 @@ test("a held write of a session now off the record, or held a week ago, is dropp
   assert.deepEqual([counts, posts, heldFiles(env)], [{ sent: 0, held: 0, dropped: 1 }, 0, []]);
 });
 
-test("a held write of a session the session rule flagged is dropped, by the rule of the client that held it", () => {
+test("a held write of a session the session rule flagged is dropped, by the rule of the client that held it", (t) => {
   const { env } = home();
   const now = Date.now();
-  assert.ok(flagSession("codex", "s-cx", { env: {} }));
-  assert.ok(flagSession("claude-code", "s-cc", { env: {} }));
+  // Windows keeps no root to flag: a hold in the temp directory, which names the
+  // session and no client, flags it for both clients.
+  const kept = protectionKept();
+  t.after(() => ["s-cx", "s-cc"].forEach((s) => fs.rmSync(protectionHoldPath(s), { force: true })));
+  assert.equal(Boolean(flagSession("codex", "s-cx", { env: {} })), kept);
+  assert.equal(Boolean(flagSession("claude-code", "s-cc", { env: {} })), kept);
   const held = (session, client) => ({ session, client, held_ms: now });
   assert.equal(heldMayGo(held("s-cx", "codex"), { now, env }), false);
-  assert.equal(heldMayGo(held("s-cx", "claude-code"), { now, env }), true);
+  assert.equal(heldMayGo(held("s-cx", "claude-code"), { now, env }), kept);
   assert.equal(heldMayGo(held("s-cc", "claude-code"), { now, env }), false);
-  assert.equal(heldMayGo(held("s-cc", "codex"), { now, env }), true);
+  assert.equal(heldMayGo(held("s-cc", "codex"), { now, env }), kept);
   // The client that held a write is kept with it: a flusher of the other client judges it so.
   const derivation = cites("s-cx");
   holdWrite("observe.record", OBSERVATION, { derivation, client: "codex", serverUrl: SERVER, token: TOKEN, env });
@@ -534,7 +538,7 @@ async function fakeLoom(answer) {
     req.on("end", () => {
       const op = String(req.url).replace("/v1/", "");
       seen.push({ op, body: raw ? JSON.parse(raw) : {}, headers: req.headers });
-      const { status, body } = answer(op, seen);
+      const { status, body } = answer(op);
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(body));
     });

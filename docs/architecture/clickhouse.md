@@ -481,23 +481,29 @@ sort key. Every reader of `loom.chunks` takes the test from
   chunks of named namespaces uses this form: the search legs, `knowledge.list`,
   `knowledge.get`, `knowledge.inspect`, `knowledge.restore`, the lexical statistics, the
   source reads and the writes that retire an ingestion. The parameters are the ones the
-  statement already binds for its own `org`, namespace and model terms. A statement that
-  computes its namespaces names that set instead (`namespace_set`, a `WITH` name): the
-  integrity census (`server/observability/integrity_census.py`, handed the builder by
-  `server/wiring.py`) reads the chunks of the candidate namespaces of one slice of an
-  org's memory keys a step.
+  statement already binds for its own `org`, namespace and model terms. A labelled row is
+  stored in its target's derived shadow, and so are its chunks' retirements, which carry
+  no label column: a statement whose label condition reads the shadow names every
+  namespace that condition reads (`label_scope.read_names`), so a retired ingestion of a
+  labelled document is not read as live. The search legs, `knowledge.inspect`'s chunk
+  counts, `knowledge.dedup_list`'s chunk clusters, a document's chunks and the
+  near-duplicate rule bind them. A statement that computes its namespaces names that set
+  instead (`namespace_set`, a `WITH` name): the integrity census
+  (`server/observability/integrity_census.py`, handed the builder by `server/wiring.py`)
+  reads the chunks of the candidate namespaces of one slice of an org's memory keys a
+  step.
 
   The tuple compares the columns of the ingestion key that the scope leaves free.
   ClickHouse hashes the tuple for every chunk the statement reads, and a column that
   the statement's own `WHERE` and the subquery's hold to the same bound value is equal
   on both sides, so it is left out:
 
-  | Scope of the statement          | Tuple                                                   | Readers                                                                             |
-  | ------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-  | One namespace, one model        | `(source_uri, doc_version)`                             | The vector index build, a document's chunks                                         |
-  | Several namespaces, one model   | `(namespace, source_uri, doc_version)`                  | The search legs now and at a past time, the lexical statistics, the postings report |
-  | One namespace, every model      | `(embedding_model, source_uri, doc_version)`            | `knowledge.inspect`, `knowledge.restore`, the counts, the retiring writes           |
-  | Several namespaces, every model | `(namespace, embedding_model, source_uri, doc_version)` | `knowledge.list`, a document read at a past time, the integrity census              |
+  | Scope of the statement          | Tuple                                                   | Readers                                                                                                                                      |
+  | ------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+  | One namespace, one model        | `(source_uri, doc_version)`                             | The vector index build, a write's live versions, a source copy's chunks                                                                      |
+  | Several namespaces, one model   | `(namespace, source_uri, doc_version)`                  | The search legs now and at a past time, the lexical statistics, the postings report, a document's chunks, the near-duplicate rule            |
+  | One namespace, every model      | `(embedding_model, source_uri, doc_version)`            | `knowledge.restore`, the counts, the retiring writes                                                                                         |
+  | Several namespaces, every model | `(namespace, embedding_model, source_uri, doc_version)` | `knowledge.list`, `knowledge.inspect`, `knowledge.dedup_list`, the near-duplicate rule, a document read at a past time, the integrity census |
 
   A statement names several namespaces when it binds them as a list or computes them,
   whatever the list holds. A read at a past time (`live_chunk_at_sql`) binds as a list
@@ -4855,7 +4861,9 @@ holds more than half of the pool. The gauges `loom.ch.pool.share_in_use` and `sh
 count the share per process, and a request's ledger row carries `out_ch_share_wait_ms`, its
 longest wait for a share slot, `out_ch_share_peak`, the most share slots it held at once,
 and `out_ch_refused`, its statements refused with `OVERLOADED`, best-effort ones included (a
-lower bound: the stream and heartbeat gates are not counted).
+lower bound: the stream and heartbeat gates are not counted). A held request's row leaves
+out `out_ch_refused`, which grows with its statements
+([held rows](../guides/debugging.md#1-capture-the-requests-ids)).
 
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`production`, `interactive`, `bench`, `background`): `priority`, `max_threads`, and for
@@ -5244,9 +5252,12 @@ row, which decides its create, update, delete and claim (`local_orgs`), the list
 idle bench namespaces, whose names the collector erases without a recheck
 (`namespace_census.bench_gc_candidates`), the idempotency replay read, the keyed revision
 lookup of a memory update resend, the read of the instance transfers' org index a
-reconcile after a Postgres restore ends a transfer by, and the byte step of a user's
-erasure (`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the
-user's own originals and whose counts decide which originals and rows are deleted
+reconcile after a Postgres restore ends a transfer by, the byte step of a user's erasure
+(`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the user's
+own originals and whose counts decide which originals and rows are deleted, and the reads
+of the keys by which four steps of a user's erasure delete the cached answers and
+precedents that list their rows (`scope_reads.user_hit_keys`,
+`steps_memory.user_copy_keys`), which no census counts again
 (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the

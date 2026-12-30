@@ -142,7 +142,7 @@ def test_refusals_come_in_order() -> None:
     assert parse("nope", "missing", "missing", schema="decision") == LinkRefusal(
         "invalid_link",
         "link.address_field",
-        "Not registered: link.address_field names no field of this schema: missing.",
+        "Not registered: link.address_field names no field of this schema: 'missing'.",
     )
     assert parse("nope", "item", "missing", schema="decision") == LinkRefusal(
         "invalid_link",
@@ -153,12 +153,13 @@ def test_refusals_come_in_order() -> None:
     assert parse("nope", "item", "missing") == LinkRefusal(
         "invalid_link",
         "link.title_field",
-        "Not registered: link.title_field must name another string field of this schema: missing.",
+        "Not registered: link.title_field must name another string field of this schema: "
+        "'missing'.",
     )
     assert parse("nope") == LinkRefusal(
         "relation_unknown",
         "link.relation",
-        "Not registered: link.relation nope: this namespace has not registered it.",
+        "Not registered: link.relation 'nope': this namespace has not registered it.",
     )
 
 
@@ -168,7 +169,7 @@ def test_the_address_field_is_a_string_identity_field(address_field: str) -> Non
         "invalid_link",
         "link.address_field",
         "Not registered: link.address_field must be a string identity field, so each finding "
-        f"names one item and has one key: {address_field}.",
+        f"names one item and has one key: '{address_field}'.",
     )
 
 
@@ -200,7 +201,7 @@ def test_a_relation_the_namespace_refuses_answers_its_reason(
     relation: str, reason: str, sentence: str
 ) -> None:
     assert parse(relation) == LinkRefusal(
-        reason, "link.relation", f"Not registered: link.relation {relation}: {sentence}."
+        reason, "link.relation", f"Not registered: link.relation '{relation}': {sentence}."
     )
 
 

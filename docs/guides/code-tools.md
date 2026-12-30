@@ -124,9 +124,11 @@ sources locally. If the catalog is incomplete, its commit differs from
 HEAD or the sources cannot be checked, the command stops before search.
 
 By default, the questions stay local. Add `--search-misses` to send a
-multiword question to search if the catalog has no suggestion. The search
-can embed the question. It covers the repository even when `--extension`
-limits the catalog and the files the command can print. Repeated
+multiword question to search if the catalog has no suggestion. Search
+starts across the repository. If files outside `--extension` prevent
+inspection of an unresolved behavior question, the command can search
+once more with that extension. Each request can embed the question.
+The command prints only files in the catalog. Repeated
 identical questions share one lookup. A single word or identifier such
 as `parse_record` uses only the catalog in either mode. An unchanged
 file can still carry an older indexed revision. A preview that names a
@@ -219,6 +221,22 @@ preview as a question, which goes straight to search. The host keeps
 the complete `preview` for a model or a person, including any abstention,
 partial results, source locations and revision hints. The SDK requests
 neither model reranking nor text generation. The server may embed the query.
+
+For a short behavior question with several words, `file_selection` can
+retry search once if a fresh, low-risk preview has no suggestion and
+other file types block local inspection. The retry uses the extension of
+a source catalog that covers the repository at that extension, with no
+directory prefix. Both replies must match the organization, namespace
+and catalog commit. Identifier, path, definition, test and documentation
+requests keep the first search. The SDK checks for a single operation
+or an observation followed by two related questions. A question that
+joins several tasks keeps the first search. Checking the scope does not
+read deferred sources.
+
+`choice.previews` holds the search replies in request order, including
+their trace IDs. `choice.preview` is the reply used for suggestions. If
+the retry is incomplete, stale or outside the catalog, the caller keeps
+the first preview for inspection.
 
 For triage, `shortlist` suggests the definition path or a tuple of likely files.
 A search suggestion needs a fresh, low-risk preview and a common revision.
@@ -348,6 +366,14 @@ with passages in the same catalog. Supply the text mapping used to build
 the catalog. The host checks each selected file against its digest and
 any opening lines from the preview. A mismatch or a missing file cancels
 the comparison.
+
+For two separate questions about the same observation, the host can
+compare a preview hit with another file in the catalog. Each must lead
+one question on words found in code. Together they must also be the two
+strongest code matches for the report. The extra file needs a match in
+code beyond the terms in the observation. The host checks the opening lines
+of every implementation hit, including those it leaves out. A tie at
+either decision leaves the preview open.
 
 When the preview stays open, `choice.preview_evidence(question,
 sources=index, texts=texts, expected_commit=head)` can compare two or
@@ -616,6 +642,14 @@ or a write and read of the same field can support a second location.
 For a single file, each question needs a distinct code term beyond the
 observation. The best passage for the report must support both actions,
 or it must support one and a second passage must support both.
+With two separate questions, a report can also describe an action
+the program skips. One file can answer both questions if it leads
+each one on code terms, leads the full report with and without prose,
+and has evidence of both actions near control flow. For Python, words
+in a function or class signature alone cannot establish either action.
+Two questions about where operations happen can share a file when
+the code supports both. A request to skip files still limits the search.
+
 When a question asks when a recipient from the
 observation gets a value, the same passage may call one helper to store
 it and another to send it. In a close comparison the recipient name

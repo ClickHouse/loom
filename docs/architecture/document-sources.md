@@ -3908,19 +3908,25 @@ reads, exports or erases a mirror by name, and the threat model's rows hold for 
 A platform admin's `audit.mirror_purges` that names a namespace reaches the
 `knowledge.document.purged` rows of every mirror the namespace has had, a forgotten one
 included, each answered under the namespace with `mirror: true`, never under the mirror's
-name. A row names its document by the sha256 of its address, its cause and the pass that
-purged it (an erasure's id), so an operator can take the documents an erasure purged in a
-mirror out of backups and snapshots kept outside Loom. Every other caller, and every caller
-with auth off, is refused the op with the same 403 whatever the namespace. A mirror has no
-directory row and appears in no namespace listing or usage view; a deleted name keeps its
-mirror and counts as in use (`namespace_census.in_use`, with the same code as any other
-reason, whatever the mirror holds) until a namespace erasure, or the mirror-erase command,
-writes its `loom.knowledge_mirrors` row `deleted`. A namespace erasure does that last, after
-the mirror's rows (the row holds names only), so an erased name can be registered again and
-gets a new mirror. An erasure of a name that has ever had a mirror covers every mirror it
-had, a new owner's erasure included, since the registry keeps them. The migration that
-enables the refusal first looks for namespaces of the reserved form, registered or holding
-rows, and refuses to run, naming them, if it finds any.
+name. A row names its document by a keyed hash of its address bound to the mirror
+(`address_hmac`), its cause and the pass that purged it (an erasure's id), and the op's
+`document` takes each address a stored address (it ends in `#<source id>`) may name with
+that id, and each address any other value may name with the id of every source of the
+namespace of the link's kind (of every source for a value of no source kind's link form),
+active or removed, hashing each form in each of those mirrors (no link finds a worker
+source's copy, stored at an address the server builds), so an operator can take the
+documents an erasure purged in a mirror out of backups and snapshots kept outside Loom.
+Every other caller, and every caller with auth off, is refused the op with the same 403
+whatever the namespace. A mirror has no directory row and appears in no namespace listing or
+usage view; a deleted name keeps its mirror and counts as in use (`namespace_census.in_use`,
+with the same code as any other reason, whatever the mirror holds) until a namespace
+erasure, or the mirror-erase command, writes its `loom.knowledge_mirrors` row `deleted`. A
+namespace erasure does that last, after the mirror's rows (the row holds names only), so an
+erased name can be registered again and gets a new mirror. An erasure of a name that has
+ever had a mirror covers every mirror it had, a new owner's erasure included, since the
+registry keeps them. The migration that enables the refusal first looks for namespaces of
+the reserved form, registered or holding rows, and refuses to run, naming them, if it finds
+any.
 
 A `recording` source whose audience is each meeting's attendees writes into the mirror
 too. Its turn runs there under the mirror's worker identity, its own state is kept under
@@ -5223,30 +5229,33 @@ observation stays a listing within the bound, as for any source.
 
 Each mirror turn of a feed source drains the feed first, for at most half of what is left of
 the pass, so a backlog longer than a pass still leaves the turn's listing and the other
-sources their time. It reads the change list from the row's cursor, a page of
-`knowledge_source_feed_changes_per_page` changes at a time, with each changed file's
-permissions where Drive gives them (it leaves them out for a shared drive's files and for a
-file the account may not share, whose list is read on its own then), and has the namespace's
-writer write a head row for the copy's live content version with the new list's access
-group. A removed file's copy takes `unread`. A rate limit or a refused credential on a list
-read, a list read that gets no answer, or one answered with a 5xx while the feed is drained
-to within half of `knowledge_source_acl_stale_seconds` leaves its page unapplied and ends
-the drain, and the next turn reads the page again. No answer is the store's state, not the
-file's, so it ends the page at its first read whatever the feed's age: a stalled permissions
-endpoint costs a turn one read's timeout. Past half the bound a 5xx is asked once more after
-the pace; a second one, like a list the store refuses (a 4xx, a redirect, a body that is not
-JSON), leaves the copy with no list (`unread`, or a connected source's owner alone) until a
-later read of its list, counted in the turn's note: a file whose read keeps answering a 5xx
-holds the page back only until the feed is half the bound behind, not until the source's
-evidence lapses. Only once the writer acknowledged every head row of a page (the batch's
-head insert landed and its lease was still held) does one statement move the row's cursor
-and drained time past it. A batch whose outcome is unknown, or one a writer refused, leaves
-both where they were, and the next turn reads the page again, so the feed never counts a
-revocation as drained before its head row is written. A read of the change list ends with
-its drained time at the read's start only when every corpus answered its end; a read cut at
-the page bound moves the cursor alone. A refused token, a shared drive the account no longer
-sees, or a cursor that lacks a token of a corpus the source reads now records a gap in the
-statement that finds it.
+sources their time. It reads the change list from the row's cursor a page at a time: a page
+asks each corpus the source reads (each shared drive item's, and the account's own for its
+other items) for its changes, 1,000 a request, and stops asking it once more than its even
+share of `knowledge_source_feed_changes_per_page`, at least 1, are in: at most that share
+and 1,000 more for each corpus. Each changed file comes with its permissions where Drive
+gives them (it leaves them out for a shared drive's files and for a file the account may not
+share, whose list is read on its own then), and the turn has the namespace's writer write a
+head row for the copy's live content version with the new list's access group. A removed
+file's copy takes `unread`. A rate limit or a refused credential on a list read, a list read
+that gets no answer, or one answered with a 5xx while the feed is drained to within half of
+`knowledge_source_acl_stale_seconds` leaves its page unapplied and ends the drain, and the
+next turn reads the page again. No answer is the store's state, not the file's, so it ends
+the page at its first read whatever the feed's age: a stalled permissions endpoint costs a
+turn one read's timeout. Past half the bound a 5xx is asked once more after the pace; a
+second one, like a list the store refuses (a 4xx, a redirect, a body that is not JSON),
+leaves the copy with no list (`unread`, or a connected source's owner alone) until a later
+read of its list, counted in the turn's note: a file whose read keeps answering a 5xx holds
+the page back only until the feed is half the bound behind, not until the source's evidence
+lapses. Only once the writer acknowledged every head row of a page (the batch's head insert
+landed and its lease was still held) does one statement move the row's cursor and drained
+time past it. A batch whose outcome is unknown, or one a writer refused, leaves both where
+they were, and the next turn reads the page again, so the feed never counts a revocation as
+drained before its head row is written. A read of the change list ends with its drained time
+at the read's start only when every corpus answered its end; a read cut at the page bound
+moves the cursor alone. A refused token, a shared drive the account no longer sees, or a
+cursor that lacks a token of a corpus the source reads now records a gap in the statement
+that finds it.
 
 The turn's list reads are the permissions listing. Every turn takes a fresh cursor of the
 feed before its list reads, so a change made while they run is drained after them. A cycle
@@ -6213,7 +6222,9 @@ record: a day that keeps other messages is rewritten without it and its older ve
 are purged the same way; a day whose messages all moved is retired through `sync.retire`
 and queued in `slack_purge_whole`, purged whole an hour later (`removed_doc_ids` the
 retired head, `vectors="window"`). Each queue holds at most 500 entries and a turn purges
-at most 100.
+at most 100 of each, oldest first; of the moved days, the 100 oldest that neither the
+legal holds the turn read at its start nor one at its read beside the call covers
+([older versions and originals](legal-holds.md#older-versions-and-originals)).
 
 Slack can stop returning a channel's older history, under the workspace's plan or
 message retention settings, and then answers a thread below that limit as not found. So
@@ -6303,10 +6314,13 @@ rules or the namespace's speaker suppression cannot be read, nothing is listed o
 and the source reads `blocked`. The turn takes the bound gate (`source_gate.current()`),
 its held set and its cut-off, and fails `gate_missing` before any request when none is
 bound. Of the four it reads only the legal holds again, by address: before each of its
-purge calls and before it writes a thread without its messages past retention
-([older versions and originals](legal-holds.md#older-versions-and-originals)). A token
-that lost `reactions:read` while an opt-out reaction is set ends the turn
-`credential_invalid` before any read, since every listing would then answer no reaction.
+purge calls and before it writes a thread without its messages past retention, and an
+archive import's judgement of such a thread reads them too, its preview's included
+([older versions and originals](legal-holds.md#older-versions-and-originals)). A write a
+[keep-out entry](speaker-erasure.md#legal-holds-and-release) hits also reads the legal
+holds, at that write. A token that lost `reactions:read` while an opt-out reaction is set
+ends the turn `credential_invalid` before any read, since every listing would then answer
+no reaction.
 
 Each listed thread parent is admitted in one order before anything is fetched:
 
@@ -6553,7 +6567,14 @@ A reply whose root the export lacks is `root_not_in_archive`, and so is a reply 
 day than a root in a day file past the reader's bounds. A name a rule compares that cannot
 be looked up pauses the job (`participants_unreadable`). Messages count as live sync
 writes them, so the figures add up: `messages` is the messages skipped plus those planned,
-and `not_read` the day files never read.
+and `not_read` the day files never read. A thread's `retention` count and its write take
+one cut-off: where the retention cut-off would leave a part of a thread that started
+before it and that the turn's held set does not cover, the leg reads the legal holds by
+address once as it judges the thread
+([older versions and originals](legal-holds.md#older-versions-and-originals)), a thread a
+hold covers there is planned whole with none of its messages counted `retention`, and the
+import's write renders from that answer. Holds that cannot be read there fail the job's
+turn.
 
 The leg saves its counts and position on the job row at most every 10 seconds and at each
 stop. A channel's index goes on the job's `index` row, so a later turn resumes without

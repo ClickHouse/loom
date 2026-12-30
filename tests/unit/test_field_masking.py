@@ -47,6 +47,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSynthesizeInput,
     _CitedChunk,
     _KnowledgeListEntry,
+    _OutlineEntry,
     _SearchHit,
 )
 from server.knowledge.api.models_links import Graph, GraphEdge, GraphNode
@@ -64,6 +65,7 @@ from server.knowledge.app import (
     synthesize,
 )
 from server.knowledge.app.search import HybridSearchQuery
+from server.knowledge.domain.citations import compared_text
 from server.knowledge.domain.discussion import CitedSpan
 from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.facet_counts import DeclaredField
@@ -1276,6 +1278,42 @@ async def test_an_outline_masks_its_title_and_section_text(world: ClassedWorld) 
     )
     await field_masking.mask_outline(ORG, out, ("support", "t/1"))
     assert (out.title, out.section_content) == (f"{MASKED} runbook", f"Call {MASKED} first.")
+
+
+async def test_an_outline_masks_a_value_as_a_heading_and_a_compared_text_spell_it(
+    world: ClassedWorld,
+) -> None:
+    """Fails when the title, the path or the address of an outline's section holds a value
+    of a class the caller lacks with each run of whitespace one space, as a heading is
+    cleaned, or in the form quotes are compared in, or when the outline is not counted
+    once."""
+    stored = "\uff21\uff23\uff2d\uff25\u00a0Corp"
+    spaced, compared = " ".join(stored.split()), compared_text(stored)
+    assert len({stored, spaced, compared}) == 3
+    world.value("t/1", stored)
+
+    def section(heading: str) -> _OutlineEntry:
+        return _OutlineEntry(
+            path=["Plans", heading],
+            title=heading,
+            depth=2,
+            chunk_idxs=[0],
+            chars=40,
+            address=heading,
+        )
+
+    out = KnowledgeOutlineOutput(
+        found=True,
+        source_uri="t/1",
+        sections=[section(f"{spaced} renewal"), section(f"{compared} terms")],
+    )
+    await field_masking.mask_outline(ORG, out, ("support", "t/1"))
+    assert [(s.title, s.path, s.address) for s in out.sections] == [
+        (f"{MASKED} renewal", ["Plans", f"{MASKED} renewal"], f"{MASKED} renewal"),
+        (f"{MASKED} terms", ["Plans", f"{MASKED} terms"], f"{MASKED} terms"),
+    ]
+    # One count for the answer, of the three texts of each section.
+    assert world.counted == [("customer_id", "outline", 6)]
 
 
 async def test_a_download_masks_the_text_and_refuses_an_original_with_a_value(

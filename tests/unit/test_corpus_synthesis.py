@@ -683,7 +683,8 @@ class _LLM:
 def _patch_reads(monkeypatch: pytest.MonkeyPatch, rows_for: Any) -> None:
     """knowledge.synthesize under no cost cap, reading `rows_for(uri)` for each document:
     rows as the store lists them, at the address read and of one version, which is what
-    the served-chunk check reads of each."""
+    the served-chunk check reads of each, of the document served there, stored at the
+    address read (none where no row is listed)."""
     from server.knowledge.store import chunks as knowledge_repo
 
     written = datetime(2026, 1, 1)
@@ -710,12 +711,16 @@ def _patch_reads(monkeypatch: pytest.MonkeyPatch, rows_for: Any) -> None:
             for r in rows_for(uri)
         ]
 
+    async def _served(org: str, ns: str, uri: str, **_: Any) -> Any:
+        return SimpleNamespace(namespace=ns) if rows_for(uri) else None
+
     monkeypatch.setattr("server.observability.budget.namespace_over_cap", _over_cap)
     monkeypatch.setattr(
         "server.knowledge.app.document_reads.get_embedder",
         lambda: SimpleNamespace(model_name="fake"),
     )
     monkeypatch.setattr(knowledge_repo, "list_for_doc", _list)
+    monkeypatch.setattr("server.knowledge.app.source_claims.served_document", _served)
 
 
 @pytest.mark.asyncio

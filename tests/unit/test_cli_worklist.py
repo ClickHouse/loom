@@ -1115,9 +1115,12 @@ def test_the_commands_it_prints_parse(
             continue
         assert words[:3] == ["python", "-m", "loom"]
         # A refused command line raises SystemExit here. A call's field follows the flags,
-        # where the command takes it as a token (`cli.parse`).
+        # where some Python releases take it as a field and others leave it over.
         args, extra = parser.parse_known_args(given[3:])
-        assert extra == (["memory_id=x"] if kind in cli_worklist.ENTRY_CALLS else []), command
+        if kind in cli_worklist.ENTRY_CALLS:
+            assert [*args.fields, *extra] == ["memory_id=x"], command
+        else:
+            assert extra == [], command
         assert args.org == "acme"
         parsed[kind] = (args.cmd, getattr(args, "action", None))
     named = {

@@ -1320,8 +1320,8 @@ async def test_a_memory_label_count_that_cannot_judge_its_sets_counts_nothing(
     async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets, org=org)
 
-    async def no_removals(org: str) -> tuple[()]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     async def vector_search(q: SearchQuery) -> list[SearchHit]:
         if q.label is not None and q.label.shadows_only:

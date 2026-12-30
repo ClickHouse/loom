@@ -459,6 +459,66 @@ async def test_import_system_turn_reports_role(store, embedder) -> None:
 
 
 @pytest.mark.asyncio
+async def test_instance_import_saves_once_and_respects_a_later_unsave(store, embedder) -> None:
+    from server.knowledge.app import conversations as h
+
+    turn = _import().model_copy(update={"user_id": "reader"})
+    saved = _NOW - timedelta(days=1)
+    out = await h.import_turn(turn, saved_at=saved, mapped_writer="human:reader")
+    assert out.stored
+    [row] = store.messages
+    assert row.writer == "human:reader" and row.user_id == "reader"
+    assert row.is_saved and row.saved_at == saved
+    store.messages[0] = row.model_copy(update={"is_saved": False, "saved_at": None})
+    retry = await h.import_turn(turn, saved_at=saved, mapped_writer="human:reader")
+    assert retry.reason == "duplicate"
+    [existing] = store.messages
+    assert not existing.is_saved
+
+
+@pytest.mark.asyncio
+async def test_mirrored_import_records_items_once_and_replays_only_its_label(
+    store, embedder, monkeypatch
+) -> None:
+    from server.core import label_scope
+    from server.knowledge.app import conversations as h
+    from server.knowledge.store import conversations as repo
+    from server.memory.domain.labels import LabelSet
+
+    items = (label_scope.ItemRef("acl-" + "1" * 24, "doc:one"),)
+    label = LabelSet(
+        (), (), "", "", checked=False, items=items, item_set_id=label_scope.item_set_id(items)
+    )
+    writes = []
+
+    async def exists(org, ns, agent, thread_id, msg_id, *, label_sets, **kwargs):
+        assert ns == "x~derived" and tuple(label_sets) == (label.label_set_id,)
+        return await store.message_exists(org, ns, agent, thread_id, msg_id, **kwargs)
+
+    async def record_items(org, landed, *, counted):
+        assert not counted and landed == label
+        writes.append("items")
+
+    async def record_label(org, ns, landed):
+        assert not store.messages and ns == "x" and landed == label
+        writes.append("label")
+
+    monkeypatch.setattr(repo, "message_exists", exists)
+    monkeypatch.setattr(h.labels, "record_items", record_items)
+    monkeypatch.setattr(h, "_record_label", record_label)
+    turn = _import()
+    store.retention_days = 1
+    assert (await h.import_turn(turn, imported_label=label)).reason == "deleted"
+    assert not writes
+    store.retention_days = 0
+    assert (await h.import_turn(turn, imported_label=label)).stored
+    assert (await h.import_turn(turn, imported_label=label)).reason == "duplicate"
+    assert writes == ["items", "label"]
+    [row] = store.messages
+    assert row.namespace == "x~derived" and row.label_set_id == label.label_set_id
+
+
+@pytest.mark.asyncio
 async def test_replayed_import_reembeds_and_reports_indexed(store, embedder) -> None:
     """Re-sending an import whose embed failed embeds the stored turn again; a later
     re-send finds that vector and embeds nothing."""
