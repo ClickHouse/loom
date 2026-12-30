@@ -4,10 +4,10 @@ request. Under ClickHouse-only `loom.namespaces` is sorted by `(org, namespace)`
 namespace)`, so a read of the accounts that hold an address, of the aliases at an
 address, or of an org's links takes in every such row of the org, and a read of one
 person's aliases the rest of their granules. Those reads are the grant folds of
-`grants.list`, `grants.resolve` and a namespace's member count (the statement that folds each
-granted spelling onto its person), a reader's contact rows (`reader_identity.resolve_reader(s)`), the
-mail guard's person stores (`mail_guard.facts_for`) and the alias claim check's reads
-(`server.auth.alias_rows`). The request counts the same statements, rows and bytes, the
+`grants.list`, `grants.resolve` and a namespace's member count (the statement that folds
+each granted spelling onto its person), a reader's contact rows
+(`reader_identity.resolve_reader(s)`), the mail guard's person stores
+(`mail_guard.facts_for`) and the alias claim check's reads (`server.auth.alias_rows`). The request counts the same statements, rows and bytes, the
 same `ch` and `pg` parts of `Server-Timing` and the same figures on its ledger row whether
 the org holds other principals' accounts, aliases and links or not, and answers the same.
 Each statement runs on clickhouse-local over the production tables, and its rows read are
@@ -225,7 +225,7 @@ async def test_a_grant_fold_counts_no_account_of_the_org_on_the_request(
     """Fails when the statement that folds each granted spelling onto its person counts on
     the request: under ClickHouse-only it takes in every account of the org, so a namespace
     viewer's `grants.list` would tell through its rows and bytes how many accounts the org
-    holds. The statement is one, as is its read of the namespace's grants, so the request
+    holds. The fold and the namespace's grants are read in one statement, so the request
     counts neither."""
     alone, crowded = await _apart(monkeypatch, worlds, read)
     assert crowded.answer == answer
@@ -517,3 +517,32 @@ async def test_a_postgres_registry_read_counts_no_work_on_the_request(
     with request_work.http_owner({}), request_work.bind(bag), ch.query_tag(TAG):
         await read()
     assert (bag.pg_statements, request_work_columns(bag)) == (0, {})
+
+
+async def test_a_postgres_grant_page_counts_its_grant_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the page reads the namespace's grants in statements of
+    their own, which read no account (`_granted_subjects`, `_pg_people`), so the request
+    counts both; the read of the granted spellings' accounts alone is private work."""
+    sent: list[str] = []
+
+    async def fetch_rows(sql: str, *_: Any) -> list[dict[str, Any]]:
+        request_work.note_pg_statement(1.0)
+        if sql == grants_repo._PG_PERSON_ROWS:
+            sent.append("accounts")
+            return []
+        if "SELECT DISTINCT subject" in sql:
+            sent.append("subjects")
+            return [{"subject": "pat@example.com"}]
+        sent.append("page")
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    monkeypatch.setattr(grants_repo, "_default_client", lambda: None)
+    bag = request_work.RequestWork()
+    with request_work.http_owner({}), request_work.bind(bag), ch.query_tag(TAG):
+        await grants_repo.people_page(ORG, "mine", after=None, limit=10, held={})
+    assert sent == ["subjects", "accounts", "page"]
+    assert bag.pg_statements == 2

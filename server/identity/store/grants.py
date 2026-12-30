@@ -435,9 +435,10 @@ ORDER BY granted_at DESC, subject DESC
 # one holder: the claim check, under the org's alias lease, refuses an address another
 # person holds (`alias_rows.judge`), and `{held}` maps each address to one handle.
 # `grants.list`, its member count and `grants.resolve` fold by this one map. It reads every
-# account of the org, `loom.namespaces` being sorted by `(org, namespace)`, so a statement
-# that folds by it is private work inside a request (`ch.uncounted_in_request`), as the
-# account registry's other reads for one subject are (`server.auth.aliases._rows`).
+# account and every linked SSO link of the org, `loom.namespaces` being sorted by
+# `(org, namespace)` and `loom.sso_links` by `(email, org, namespace)`, so a statement that
+# folds by it is private work inside a request (`ch.uncounted_in_request`), as the account
+# registry's other reads for one subject are (`server.auth.aliases._rows`).
 _PERSON_OF = """
             SELECT spelling, min(via_alias) AS alias_only,
                    alias_only = 1 AND length(spelling) != lengthUTF8(spelling) AS stranded,
@@ -578,9 +579,9 @@ async def people_page(
     address beyond ASCII that only a verified alias ties, which the gate reads for nobody,
     is listed in `also`, and a person with no other row is listed by it.
 
-    Under ClickHouse-only the page is one statement that folds by every account of the org
-    (`_PERSON_OF`), so inside a request it is private work and the request counts none of
-    it; a failure still raises.
+    Under ClickHouse-only the page is one statement that folds by every account and every
+    linked SSO link of the org (`_PERSON_OF`), so inside a request it is private work and
+    the request counts none of it; a failure still raises.
     """
     ch = ch or _default_client()
     at, sub = after if after is not None else (datetime(1970, 1, 1), "")
