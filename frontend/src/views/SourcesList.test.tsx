@@ -3347,7 +3347,7 @@ describe("SourcesList", () => {
   // server stored without a field the form sent.
   it("toasts no success for a source added without a field, and keeps Open for one elsewhere", async () => {
     repos.sharedCodeRepos.mockResolvedValue([
-      { namespace: "code-api", repo: "acme/api", repo_key: "github.com/acme/api" } as CodeRepoSummary,
+      { org: "acme", namespace: "code-api", repo: "acme/api", repo_key: "github.com/acme/api" } as CodeRepoSummary,
     ]);
     const { addTo, listed, added } = library({ enabled: true, policy: "collection_wide", ignored: ["repo"] });
     await addTo("Team library", "acme/api");

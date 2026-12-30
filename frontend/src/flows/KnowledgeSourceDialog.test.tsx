@@ -149,6 +149,7 @@ const codeRepo = (name: string, over: Partial<CodeRepoSummary> = {}) =>
   ({
     namespace: `code-${name}`,
     repo: `acme/${name}`,
+    org: "o",
     repo_key: `github.com/acme/${name}`,
     ...over,
   }) as CodeRepoSummary;

@@ -25,7 +25,8 @@ export function useReadableRepos(org: string, wanted: boolean): CodeRepoSummary[
     if (!wanted) return;
     let live = true;
     sharedCodeRepos(org)
-      .then((rows) => live && setRepos(readableRepos(rows)))
+      // The list has every org the caller reads: another org's row would stand for this one's.
+      .then((rows) => live && setRepos(readableRepos(rows.filter((r) => r.org === org))))
       .catch(() => live && setRepos([]));
     return () => {
       live = false;
