@@ -165,7 +165,7 @@ def _braced_owners(path: str, text: str, lines: list[str], rows: set[_Owner]) ->
     suffix = PurePosixPath(path).suffix
     if suffix in (".js", ".mjs", ".cjs"):
         root = file_field_comparison._parse(text, go=False)
-    else:
+    elif suffix == ".go" or suffix in terms._TYPESCRIPT:
         parser = file_behaviors._parser(".go" if suffix == ".go" else ".ts")
         if not parser:
             return _go_owners(path, text, lines, rows) if suffix == ".go" else set()
@@ -173,6 +173,8 @@ def _braced_owners(path: str, text: str, lines: list[str], rows: set[_Owner]) ->
             root = parser.parse(text.encode()).root_node
         except (ValueError, OverflowError):
             return set()
+    else:
+        return set()
     if not root or root.has_error or root.descendant_count > 30_000:
         return set()
     result = set()

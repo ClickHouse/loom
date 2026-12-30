@@ -608,3 +608,20 @@ def test_go_without_a_grammar_ignores_braces_in_comments_and_literals(
     )
     rows = {("rate", 1, 10)}
     assert file_test_preview._braced_owners(_PATH, source, source.splitlines(), rows) == rows
+
+
+@pytest.mark.parametrize("suffix", ["tsx", "jsx"])
+def test_paths_outside_the_passage_index_cannot_use_the_typescript_grammar(suffix: str) -> None:
+    body = "    return item.surcharge + item.discount;"
+    text = f"export function price(item) {{\n{body}\n}}\n"
+    assert not _script_lines(body, suffix=suffix)
+    assert not file_test_preview._braced_owners(
+        f"fees.{suffix}", text, text.splitlines(), {("price", 1, 3)}
+    )
+
+
+@pytest.mark.parametrize("suffix", ["js", "mjs", "cjs"])
+def test_a_javascript_body_can_contain_jsx(suffix: str) -> None:
+    pytest.importorskip("tree_sitter_javascript")
+    body = "    const value = <b>{item.surcharge + item.discount}</b>;\n    return value;"
+    assert _script_lines(body, suffix=suffix)[0] == (f"fees.{suffix}", (2,))

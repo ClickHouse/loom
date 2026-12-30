@@ -444,7 +444,9 @@ The name and line range must match the declaration in the source. A
 nested routine can supply unrelated words, so the comparison skips the
 enclosing routine. Python checks module functions and direct methods of
 classes. JavaScript and TypeScript need the optional parser grammars in
-the `scip` extra. For Go and scripts, the first line must contain the
+the `scip` extra. This comparison supports `.js`, `.mjs`, `.cjs`, `.ts`,
+`.mts` and `.cts` implementations. The passage index excludes `.jsx` and
+`.tsx` files. For Go and scripts, the first line must contain the
 complete signature and open the body. Only lines between the opening and
 closing braces can supply evidence. Without a Go grammar, the comparison
 matches the outer braces of simple named functions and methods, including
