@@ -3,7 +3,7 @@ import { hasOwnReach, rolePerRow } from "./role";
 import { sameAnswer } from "./namespace";
 import { keepRoleLimits, roleLimits } from "./namespaceRole";
 import { reachRow, standardMemoryAccess } from "./ownReach";
-import { currentMine, forgetShared, sharedMine } from "./sharedReads";
+import { currentMine, forgetShared, membershipStorageFailures, sharedMine, storageBlocked } from "./sharedReads";
 import { pageNamespace, useStore } from "./state";
 
 // The picker and a retry may share a membership read. Share the checks
@@ -33,6 +33,7 @@ function recheck(request: Promise<MyNamespaceEntry[]>, org: string, names: strin
  *  A change of account, scope or grants while it was pending makes its answer stale. */
 export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[]> {
   const { identity, whoami } = useStore.getState();
+  const failures = membershipStorageFailures;
   const request = sharedMine(org);
   const rows: MineRows = await request;
   const { reachRefused, myNamespaces } = useStore.getState();
@@ -75,7 +76,8 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
   ) {
     // The next picker must not reuse an answer superseded by a newer list.
     if (current) forgetShared(`mine:${org}`);
-    throw new Error("The membership check is out of date.");
+    // Storage can fail while we recheck a refused link or read the session one last time.
+    throw failures === membershipStorageFailures ? new Error("The membership check is out of date.") : storageBlocked;
   }
   if (whoami && identity?.org === org && (reachRefused || now.myNamespaces !== rows)) {
     // A reach decision can change while list_mine is cached. Preserve

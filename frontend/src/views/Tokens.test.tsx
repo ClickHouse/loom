@@ -1202,6 +1202,27 @@ describe("the token form", () => {
     expect(createToken).not.toHaveBeenCalled();
   });
 
+  it("shows the server's retry delay and request id when loading namespaces", async () => {
+    vi.mocked(listMine).mockRejectedValueOnce(
+      new ApiError({
+        status: 429,
+        code: "RATE_LIMITED",
+        message: "Too many requests",
+        retryAfter: 30,
+        requestId: "request-47",
+      }),
+    );
+    render(<Setup />);
+    const failure = await screen.findByText(/Could not load your namespaces/, undefined, WAIT);
+    expect(failure).toHaveTextContent("Too many requests");
+    expect(failure).toHaveTextContent("Try again in 30 s.");
+    expect(failure).toHaveTextContent("Request id request-47");
+    expect(failure).not.toHaveTextContent("Check your connection");
+    await userEvent.click(screen.getByRole("button", { name: "Retry loading namespaces" }));
+    await waitFor(() => expect(failure).not.toBeInTheDocument(), WAIT);
+    expect(createToken).not.toHaveBeenCalled();
+  });
+
   it("waits for a fresh membership read on retry without discarding the token name", async () => {
     vi.mocked(listMine).mockRejectedValue(new Error("down"));
     render(<Setup />);

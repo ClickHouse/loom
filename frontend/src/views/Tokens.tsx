@@ -23,6 +23,8 @@ import { useStore, useIdentity } from "../lib/state";
 import { Skeleton } from "../components/Skeleton";
 import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
+import { ApiError } from "../lib/errors";
+import { errorLine } from "../lib/errorWords";
 import { relativeTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { useAbortableEffect } from "../lib/hooks";
@@ -710,13 +712,13 @@ function TokenForm({
     const saved = registered.current;
     const prefix = saved ? (saved.created === false ? `${existedLine(saved.ns)}. ` : `Created ${saved.ns}. `) : "";
     setRows(null);
-    setLoadFailure({
-      message:
-        prefix +
-        (error === storageBlocked
-          ? "Could not load your namespaces. Allow site storage for Loom to read your session, then retry."
-          : "Could not load your namespaces. Check your connection and try again."),
-    });
+    const reason =
+      error === storageBlocked
+        ? "Allow site storage for Loom to read your session, then retry."
+        : error instanceof ApiError
+          ? errorLine(error, { read: true })
+          : "Check your connection and try again.";
+    setLoadFailure({ message: `${prefix}Could not load your namespaces. ${reason}` });
   };
   const showMemberships = (fresh: MyNamespaceEntry[]) => {
     const saved = registered.current;

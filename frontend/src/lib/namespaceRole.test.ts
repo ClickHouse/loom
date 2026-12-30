@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type MyNamespaceEntry, type WhoAmI, storedToken } from "../api";
+import { type MyNamespaceEntry, type WhoAmI, getNamespace, storedToken } from "../api";
 import { recoverMemberships } from "./recoverMemberships";
 import { currentMine, membershipToken, sharedMine, storageBlocked } from "./sharedReads";
 import { canWrite, needsRole, roleOnNamespace, resetNamespaceRoleCache, useNamespaceRoleRead } from "./namespaceRole";
@@ -14,6 +14,7 @@ const listMine = vi.fn<(org: string) => Promise<MyNamespaceEntry[]>>();
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   storedToken: vi.fn((): string | null => null),
+  getNamespace: vi.fn(),
   listMine: (org: string) => listMine(org),
 }));
 
@@ -401,6 +402,30 @@ describe("useNamespaceRoleRead", () => {
     expect(listMine).toHaveBeenCalledTimes(1);
     listMine.mockResolvedValueOnce([row("team", "viewer")]);
     expect(await sharedMine("dev")).toEqual([row("team", "viewer")]);
+  });
+
+  it.each(["during", "after"])("explains blocked storage %s a second check of a refused namespace", async (when) => {
+    signIn();
+    useStore.setState({ reachRefused: "team" });
+    listMine.mockResolvedValueOnce([row("team", "admin")]);
+    vi.mocked(getNamespace).mockImplementationOnce(async () => {
+      vi.mocked(storedToken).mockImplementationOnce(() => {
+        throw new DOMException("blocked", "SecurityError");
+      });
+      if (when === "during") membershipToken();
+      return null;
+    });
+    try {
+      await expect(recoverMemberships("dev")).rejects.toBe(storageBlocked);
+      expect(getNamespace).toHaveBeenCalledWith({ org: "dev", namespace: "team" });
+      expect(useStore.getState().myNamespaces).toBeNull();
+      listMine.mockResolvedValueOnce([row("team", "viewer")]);
+      expect(await sharedMine("dev")).toEqual([row("team", "viewer")]);
+      expect(listMine).toHaveBeenCalledTimes(2);
+    } finally {
+      useStore.setState({ reachRefused: null });
+      vi.mocked(getNamespace).mockReset();
+    }
   });
 
   it("reports a blocked session check when a membership answer arrives", async () => {
