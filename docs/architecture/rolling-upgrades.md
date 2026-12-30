@@ -29014,6 +29014,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1125. **The other reads at keys, ids or a block's identity that can take a row their caller
+      is not served hold the request's store figures back too** (no migration, no setting,
+      no stored form, no wire field; `reads._hold_figures_under`,
+      `request_work.withhold_store_parts_in`). N holds back the statement count, rows and
+      bytes read of a request whose `reads.kind_heads`, `heads_at_keys`, `actors_by_key`,
+      `served_heads_holding`, `key_holds_established_fact`, `whole_rows`,
+      `guidance_heads`, `row_dates`, `fetch_holds`, `high_memory_ids`, `evidence_marks`,
+      past-time statement (`past_time.scope_filled`, `holders_at`, `key_of_id`) or
+      working-memory render reads under a scope whose condition reads a label column or
+      under a derived shadow's own name; and, in an org that may hold a labelled row, of a
+      request that reads the rows at a key whatever its caller reads
+      (`reads.rows_at_keys` under a plain filter, `served_key_rows`,
+      `pending_heads_by_keys`, `fact_ids_by_keys`, `key_heads_across_sessions`,
+      `_judged`, `judged_heads`, `procedure_fields`, `working_memory._block_rows` and
+      `_pg_write`, `source_claims.document_pair`): `memory.search`, `memory.get` and
+      `memory.get_by_id` at a past time, `memory.history`, `memory.upstream`,
+      `memory.chain`, `memory.delete`, `memory.backlinks`, `memory.provenance`,
+      `memory.export_evidence`, `proposals.decide`, the `working_memory.*` ops and the
+      knowledge writes by address among them. Its `Server-Timing` carries no `ch` or `pg`
+      part and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. N-1 counts them, so while both builds serve, the figures N-1
+      reports for such a request still grow with a row at the key that the caller is not
+      served. Both builds answer the same body and write the same rows. A rollback needs
+      no step. `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the
+      mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

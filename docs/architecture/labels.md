@@ -1056,6 +1056,20 @@ in `Server-Timing`, and its ledger row no statement count, rows or bytes read. T
 decides before the read, whatever it finds. A read under the plain filter names no shadow
 and leaves out no row of its target, so it keeps them.
 
+The other reads at keys, ids or a block's identity that prune by the names alone and judge
+what they read after decide the same way under the request's scope
+(`reads._hold_figures_under`): `reads.kind_heads`, `heads_at_keys`, `actors_by_key`,
+`served_heads_holding`, `key_holds_established_fact`, `whole_rows`, the heads and holds a
+served row's guidance is read from (`guidance_heads`, `row_dates`, `fetch_holds`), the
+`high` and evidence guards (`high_memory_ids`, `evidence_marks`), a read of memory at a
+past time (each statement `past_time.scope_filled` builds, which `versions_at`,
+`versions_naming`, `version_rows`, `ladder`, `rows_today`, `bounds_and_heads` and the reads
+of `memory.upstream` take, and `holders_at`, `key_of_id` and the Postgres heads of
+`rows_today` and `bounds_and_heads`) and a render of working-memory blocks
+(`working_memory._render_rows`). `rows_at_keys` decides so under a scope that is not plain;
+under a plain one, which a write passes whatever its caller reads and which it cannot tell
+from the request's own, it holds the figures back where labels may be, as below.
+
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
 namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolve an op
@@ -1082,7 +1096,16 @@ and a share read the row they revise by), the read of a key's versions under bot
 `label_heads_by_identity_keys`, which `labels.key_pairs` reads for `memory.bulk_set`;
 `records.active_records_of_key`) and a Postgres `memory.record.write` of a key, whose
 transaction reads the key's head. What the write does next follows a version its caller is
-not served too. Under ClickHouse a record read under a scope that leaves removed rows out
+not served too. So do the reads of a key's rows of one name under every identity
+(`reads.served_key_rows`, which `memory.delete` reads to put back the chunks a key's rows
+share, `pending_heads_by_keys`, `fact_ids_by_keys`, `key_heads_across_sessions`), the label
+judge of a link's ends under both names (`reads._judged`, for `memory.backlinks`,
+`memory.provenance` and `memory.export_evidence`), the heads a parked search page and a
+procedure's fields are judged by (`judged_heads`, `procedure_fields`), a working-memory
+block's rows under both names (`working_memory._block_rows`, and the block's Postgres
+transaction, `_pg_write`) and a knowledge write's read of an address under both names
+(`source_claims.document_pair`), whose read of the target counts a document there that
+carries a removal its caller does not hold; the shadow's runs uncounted. Under ClickHouse a record read under a scope that leaves removed rows out
 judges each record by its writer's row through `label_heads_by_identity_keys`
 (`record_query.hidden_records`), so it holds them back as well; under Postgres
 `pg_records.hidden_heads` judges the records inside its one statement, which runs whether or
@@ -1351,8 +1374,9 @@ The other labelled tables follow the same placement:
   read the versions of a key a read asks for (`past_time.versions_at`), its bounds
   (`past_time.bounds_and_heads`) and the identity a read by key widens to
   (`past_time.holders_at`) read the ones the condition leaves out too, since the guards
-  judge the version that decides whatever the caller may read: the bytes read that
-  `Server-Timing` sums for such a key grow with its hidden versions by design. A read by
+  judge the version that decides whatever the caller may read, so a request whose scope
+  can leave one out holds its store figures back
+  ([reading labelled rows](#reading-labelled-rows)). A read by
   key at a past time widens past the caller's own identity when that identity's newest
   version at the bound under each of the namespace's names is one the condition leaves
   out (`past_time._holds`), as `past_time.holders_at` judges every other identity and as
