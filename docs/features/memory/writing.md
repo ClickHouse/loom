@@ -606,10 +606,10 @@ revision cannot stay where the row is:
   refused as a revision's is, not held as a proposal.
 - `memory.amend` refuses it, 422 `amend_stored_apart`: a corrected past span apart from
   the current text means nothing. Revise the memory with `memory.update`.
-- A decision, requirement, hypothesis or experiment, a row tagged `decision`, or a
-  revision that adds that tag, is refused, 422 `label_too_wide` with `cause: record`. When
-  its label names no namespace or person, the message says the revision draws on
-  restricted documents and names none of them.
+- A revision of a decision, requirement, hypothesis or experiment, or of a row tagged
+  `decision`, or one that adds that tag, is refused, 422 `label_too_wide` with
+  `cause: record`. When its label names no namespace or person, the message says the
+  revision draws on restricted documents and names none of them.
 
 A revision that sends no content, such as a new `char_limit` or a revival, keeps the row's
 label. See [revisions](../../architecture/labels.md#revisions).

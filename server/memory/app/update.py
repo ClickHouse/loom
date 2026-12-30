@@ -90,7 +90,6 @@ from server.memory.app.write import (
     handle_memory_set,
     nested_value_refusal,
     revised_label,
-    revises_kind_row,
     revision_label,
 )
 from server.memory.domain import fact_scope, memory_stage, protection, review_policy, suite_gate
@@ -1321,11 +1320,9 @@ async def _apart_input(
     (`_states_scope`), concepts, `char_limit` (None drops the cap), confidence, run and
     evidence class, `if_match_sha256`, and `revive` as `clear_expiry`; it keeps the row's
     expiry otherwise and stores a restatement of another row as its duplicate, held to
-    `row`, the version it read (`MemorySetInput._revises`), and a kind row
-    (`write.revises_kind_row`) refused a label stored apart (`MemorySetInput._kind_row`).
-    The columns memory.set would derive for itself are the ones a revision in place stores
-    (`_apart_columns`). Raises the 422 of a revision that keeps a value the row does not
-    hold (`serves_unread_text`)."""
+    `row`, the version it read (`MemorySetInput._revises`). The columns memory.set would
+    derive for itself are the ones a revision in place stores (`_apart_columns`). Raises
+    the 422 of a revision that keeps a value the row does not hold (`serves_unread_text`)."""
     value, serialized, sha, tags, concepts = _revised_fields(input, row)
     held = sha == row_content_sha256(row) and protection_gate.holds(row)
     sensitivity, _ = await update_sensitivity(row, serialized, [], held=held)
@@ -1365,9 +1362,6 @@ async def _apart_input(
         wait_for_verdict=True,
     )
     body._label, body._audited_as, body._states_scope = input._label, op, True
-    # A kind row is refused a label stored apart before the hand-off; memory.set refuses it
-    # too, over the head it reads.
-    body._kind_row = revises_kind_row(row, tags)
     body._concepts = concepts
     body._revises = (str(row.memory_id), int(row.version))
     body._kept_columns = _apart_columns(input, row, entities)

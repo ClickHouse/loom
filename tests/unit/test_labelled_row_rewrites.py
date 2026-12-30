@@ -4325,11 +4325,16 @@ async def test_a_bots_revision_for_one_person_of_another_users_row_is_refused(
 
 
 # A kind row a revision is refused a label stored apart over: of a kind's type, tagged a
-# decision, or given that tag by the revision (memory.amend sends no tags).
+# decision, given that tag by the revision, or tagged a decision and sent tags without it,
+# which drop it (memory.amend sends no tags).
 REVISED_KINDS = [
     *(pytest.param(op, "requirement", (), None, id=f"{op}-requirement") for op in IN_PLACE),
     *(pytest.param(op, "semantic", ("decision",), None, id=f"{op}-tagged") for op in IN_PLACE),
     *(pytest.param(op, "semantic", (), ["decision"], id=f"{op}-tag-added") for op in REVISIONS),
+    *(
+        pytest.param(op, "semantic", ("decision",), ["deploys"], id=f"{op}-tag-dropped")
+        for op in REVISIONS
+    ),
 ]
 
 
@@ -4346,15 +4351,15 @@ async def test_a_revision_of_a_kind_row_is_refused_a_label_that_stores_it_apart(
     sent_tags: list[str] | None,
 ) -> None:
     """Fails when a revision of a kind row of the namespace itself, one whose record is
-    kept only beside a row of that namespace (a requirement, a row tagged a decision, or a
-    row the revision tags a decision), is refused as any revision of a target row is, or
-    handed to memory.set and stored, or refused with another code, under a label that
-    names a namespace its readers do not all read, that a mirrored document's read
-    attributes, or both: it is refused in a kind row's words, 422 `label_too_wide` with
-    cause `record` and limit 0, with nothing stored. The message names the namespace where
-    the label names one; for items alone it names none and says the revision draws on
-    restricted documents. A label resting on per-item reads is counted as a refused write
-    drawn from a mirror."""
+    kept only beside a row of that namespace (a requirement, a row tagged a decision, a row
+    the revision tags a decision, or a row tagged a decision whose revision sends tags
+    without it), is refused as any revision of a target row is, or handed to memory.set and
+    stored, or refused with another code, under a label that names a namespace its readers
+    do not all read, that a mirrored document's read attributes, or both: it is refused in
+    a kind row's words, 422 `label_too_wide` with cause `record` and limit 0, with nothing
+    stored. The message names the namespace where the label names one; for items alone it
+    names none and says the revision draws on restricted documents. A label resting on
+    per-item reads is counted as a refused write drawn from a mirror."""
     if read == "namespace":
         _signed_in(monkeypatch, BOT)
         _run_read(monkeypatch, READ_S)
@@ -4383,34 +4388,6 @@ async def test_a_revision_of_a_kind_row_is_refused_a_label_that_stores_it_apart(
     assert (store.versions, recorded.labels) == (before, [])
     kind = {"namespace": None, "item": "person", "both": "service_account"}[read]
     assert recorded.counted == ([] if kind is None else [("refused", kind)])
-
-
-@pytest.mark.parametrize(
-    ("tags", "sent_tags"), [(("decision",), None), ((), ["decision"])], ids=["tagged", "tag-added"]
-)
-@pytest.mark.parametrize("op", REVISIONS)
-async def test_memory_set_refuses_a_kind_rows_revision_handed_to_it_apart(
-    store: MemoryStore,
-    monkeypatch: pytest.MonkeyPatch,
-    op: str,
-    tags: tuple[str, ...],
-    sent_tags: list[str] | None,
-) -> None:
-    """Fails when memory.set stores in the derived shadow a revision of a kind row handed
-    to it, one the update's own check let pass (stubbed out here): the hand-off marks the
-    row a kind row (`MemorySetInput._kind_row`), so memory.set refuses the label it
-    settles at the key, 422 `label_too_wide` with cause `record`, with nothing stored."""
-    _signed_in(monkeypatch, BOT)
-    _run_read(monkeypatch, READ_S)
-    monkeypatch.setattr(write, "_refuse_kind_apart", lambda *_a: None)
-    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, tags=tags)
-    before = list(store.versions)
-    sent = {} if sent_tags is None else {"tags": sent_tags}
-    with pytest.raises(LabelTooWideError) as refused:
-        await _revise(op, memory_id, value=REWRITTEN, **sent)
-    expected = labels.not_carried(write.KIND_ROW_LABEL_TEXT, ("s",), cause="record")
-    assert refused.value.to_detail() == expected.to_detail()
-    assert store.versions == before
 
 
 @pytest.mark.parametrize("op", IN_PLACE)

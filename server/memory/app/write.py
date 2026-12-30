@@ -821,15 +821,15 @@ async def rewritten_label(input: MemorySetInput, row: Any) -> LabelSet:
 REVISION_KIND_FROM_ITEMS_TEXT: Final = (
     "This revision draws on restricted documents this writer read, each served through "
     "its own access list, and a decision, requirement, hypothesis or experiment is served "
-    "to every reader of its namespace; nothing was written. Save it with memory.set, which "
-    "serves it only to readers those documents admit, or send it from a run that read none "
-    "once this writer's reads of them have left labels_token_run_window_s."
+    "to every reader of its namespace; nothing was written. Save the content under another "
+    "type, without the decision tag, or under another key, or send it from a run that read "
+    "none once this writer's reads of them have left labels_token_run_window_s."
 )
 REVISION_KIND_LABEL_TEXT: Final = (
     "A decision, requirement, hypothesis or experiment is stored in its namespace and "
     "served to every reader there, and this revision's label names namespaces or a person "
     "that not every reader there reads: {names}. Nothing was written. Save the content "
-    "with memory.set, which serves it only to the readers its label admits, or revise the "
+    "under another type, without the decision tag, or under another key, or revise the "
     "memory from a run that read none of them."
 )
 # A revision leaves who its row is served to as it was (`revised_label`).

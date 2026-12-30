@@ -28236,26 +28236,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       for the outcome the row holds (`write.revised_label`). It is refused, with nothing
       stored, where it would change the row's kept entries or the user a person entry
       files it under (422 `renamed_readers`, or `person_entry_user` over another user's
-      row), where a kind row of the namespace cannot carry it (422 `label_too_wide` with
-      `cause` `record`), and as `memory.set` refuses a label (503 `derivation_pending`).
-      Over a row of the target whose label only the derived shadow carries,
-      `memory.update` and `memory.update_by_id` hand the revision to `memory.set`, held
-      from its read to its commit to the heads the revision read (503
-      `ADMISSION_CONTENDED` over another version), which stores it in the shadow under the
-      row's memory id, supersedes the row, records the request's idempotency key on the
-      version (`client_op_id`) and, under Postgres, commits the key in its own commit;
-      `memory.amend` refuses it (422 `amend_stored_apart`). Under Postgres a revision
-      commits its key with no fleet gate, in place or through `memory.set` (rule 517). A
-      move that overrides `tags` or `entities` without a `value` takes the mover's label
-      and refusals as one with a `value` does (rule 1100), and a move's dry run answers
-      the label and redirect refusals its move would give. N-1 stores no label of the
-      writer's reads for these: beside N, a revision or such a move that N-1 serves stores
-      the writer's text under the row's label in place, and N-1's dry run previews a move
-      N refuses, as before the upgrade. A keyed resend that N-1 serves after N handed the
-      revision to `memory.set` reads the shadow version as the head and answers it from
-      the key that version records, and under Postgres answers a `memory.update` from the
-      committed key, as N does. Under Postgres N answers a committed `memory.update_by_id`
-      key whose revision a derived shadow holds on the shadow's target, the namespace its
+      row), where a kind's or a decision's row of the namespace, or one the revision tags
+      a decision, cannot carry it (422 `label_too_wide` with `cause` `record`), and as
+      `memory.set` refuses a label (503 `derivation_pending`). Over a row of the target
+      whose label only the derived shadow carries, `memory.update` and
+      `memory.update_by_id` hand the revision to `memory.set`, held from its read to its
+      commit to the heads the revision read (503 `ADMISSION_CONTENDED` over another
+      version), which stores it in the shadow under the row's memory id, supersedes the
+      row, records the request's idempotency key on the version (`client_op_id`) and,
+      under Postgres, commits the key in its own commit; `memory.amend` refuses it (422
+      `amend_stored_apart`). Under Postgres a revision commits its key with no fleet
+      gate, in place or through `memory.set` (rule 517). A move that overrides `tags` or
+      `entities` without a `value` takes the mover's label and refusals as one with a
+      `value` does (rule 1100), and a move's dry run answers the label and redirect
+      refusals its move would give. N-1 stores no label of the writer's reads for these:
+      beside N, a revision or such a move that N-1 serves stores the writer's text under
+      the row's label in place, and N-1's dry run previews a move N refuses, as before
+      the upgrade. A keyed resend that N-1 serves after N handed the revision to
+      `memory.set` reads the shadow version as the head and answers it from the key that
+      version records, and under Postgres answers a `memory.update` from the committed
+      key, as N does. Under Postgres N answers a committed `memory.update_by_id` key
+      whose revision a derived shadow holds on the shadow's target, the namespace its
       handler admits the caller on (`idempotency._committed_hit`). N-1 answers it on the
       shadow's name, which no caller holds a role on, so a resend N-1 serves after the
       stored answer was lost runs as a call sent with no key and writes the revision

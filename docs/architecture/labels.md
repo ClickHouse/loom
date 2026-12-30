@@ -1874,9 +1874,7 @@ the insert refuses a head that moved since it was read (`expected_heads`, under 
   0 and `cause: record`, in a kind row's words: the message names the namespaces and
   people the label names (`write.REVISION_KIND_LABEL_TEXT`), or, for a label that names
   none and rests on per-item reads alone, says the revision draws on restricted documents
-  and names none of them (`write.REVISION_KIND_FROM_ITEMS_TEXT`). A revision handed to
-  `memory.set` carries the same mark (`MemorySetInput._kind_row`), so `memory.set` refuses
-  it with cause `record` too, over the label it settles at the key.
+  and names none of them (`write.REVISION_KIND_FROM_ITEMS_TEXT`).
 - Over any other row of the target itself, such a label cannot be stored in place
   (`write.StoredApart`). `memory.update` and `memory.update_by_id` hand the revision to
   `memory.set` (`update._revise_apart`) once the revision's own checks passed over the
