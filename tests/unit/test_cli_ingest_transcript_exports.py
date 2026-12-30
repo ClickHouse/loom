@@ -236,6 +236,29 @@ def test_inline_data_is_removed_after_redaction_before_the_export_cut() -> None:
     assert redact_head(plain, 100) == plain
 
 
+def test_an_export_import_skips_only_the_conversation_whose_sensitivity_would_change(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when one such conversation ends a run that has already stored others."""
+    payload = _claude_export()
+    payload[1]["chat_messages"][0]["text"] = "data:text/plain;base64,4111111111111111"
+    last = {**_claude_export()[1], "uuid": "claude-conv-3", "created_at": "2025-01-01T12:00:00Z"}
+    src = tmp_path / "claude_export.zip"
+    _make_zip(src, [*payload, last])
+    server = _Server()
+    monkeypatch.setattr(_client, "open_request", server.urlopen)
+    assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
+    assert {thread for thread, _ in server.rows} == {"claude-conv-1", "claude-conv-3"}
+    printed = capsys.readouterr()
+    assert "ingested 3 turns across 2 claude conversation(s)" in printed.out
+    assert "undo: " in printed.out
+    assert "claude-conv-2: skipped: " in printed.err
+
+    _make_zip(src, payload[1:])
+    assert shell._cmd_ingest_transcript(_args(src, select="all")) == 3
+    assert "ingested" not in capsys.readouterr().out
+
+
 def test_client_side_redaction_matches_live_capture(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -626,12 +626,19 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
     if cap_code != 0:
         return cap_code
     tally = Tally()
+    skipped = 0
     try:
         for c in picked:
-            redacted = [
-                ExportTurn(t.role, redact_head(t.content, token=token), t.msg_id, t.ts)
-                for t in c.turns
-            ]
+            try:
+                redacted = [
+                    ExportTurn(t.role, redact_head(t.content, token=token), t.msg_id, t.ts)
+                    for t in c.turns
+                ]
+            except SensitivityChange as exc:
+                # Earlier conversations are already stored: finish the run and its undo line.
+                skipped += 1
+                print(f"{sanitize_display_title(c.conv_id)}: skipped: {exc}", file=sys.stderr)
+                continue
             import_turns(
                 target,
                 thread_id=args.thread_id or c.conv_id,
@@ -644,8 +651,10 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
                 break
     except KeyboardInterrupt:
         return interrupted(target, tally)
+    if skipped == len(picked):
+        return 3
     done = (
-        f"✓ ingested {tally.written} turns across {len(picked)} {fmt} conversation(s) "
+        f"✓ ingested {tally.written} turns across {len(picked) - skipped} {fmt} conversation(s) "
         f"on {target.namespace} ({tally.duplicate + tally.deleted} skipped)"
     )
     return finish_import(target, tally, done, use_import=True)
