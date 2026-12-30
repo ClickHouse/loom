@@ -3330,15 +3330,23 @@ async def head_versions_at_keys(
     inside `scope`, deleted heads included: what the history must hold for a reader of the
     keys' versions to be caught up. The namespace is read by `label`'s names alone
     (`label_scope.pg_key`), so a head `label` hides is read too, for the caller to judge
-    (`upstream_reads.pg_head_versions`)."""
+    (`upstream_reads.pg_head_versions`). `held` says whether ClickHouse's history holds the
+    head's revision: its delivery owes no memory row, but one parked with nothing to send
+    (`PAYLOAD_CLEARED`), which the history holds; one probe of the deliveries' primary key a
+    head."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if not keys or pg.unstorable(org) or pg.unstorable(namespace):
         return []
     args: list[Any] = [org, keys]
+    held = (
+        "NOT EXISTS (SELECT 1 FROM loom.memory_deliveries d WHERE d.org = c.org "
+        "AND d.namespace = c.namespace AND d.seq = c.seq AND NOT d.settled "
+        f"AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> '{PAYLOAD_CLEARED}') AS held"
+    )
     rows = await pg.fetch(
         "SELECT namespace, agent, user_id, session_id, memory_key, "
-        f"memory_id::text AS memory_id, version, {_LABEL_FIELDS} "
-        "FROM loom.memory_current WHERE org = $1 AND memory_key = ANY($2::text[]) "
+        f"memory_id::text AS memory_id, version, {_LABEL_FIELDS}, {held} "
+        "FROM loom.memory_current c WHERE org = $1 AND memory_key = ANY($2::text[]) "
         f"AND {label_scope.pg_key(label, label_scope.binder(args))}{pg_scope_and(scope, args)}",
         *args,
     )
@@ -3623,6 +3631,39 @@ async def label_heads_by_identity_keys(
     rows = await pg.fetch(
         "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
         f"c.version, {_LABEL_FIELDS}, row->>'actor' AS actor{tail}",
+        *_key_arrays(keys),
+    )
+    return {identity_key(r): dict(r) for r in rows}
+
+
+async def heads_with_parked(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+    """`label_heads_by_identity_keys` with deleted heads, each with `parked`: each revision
+    of its row key whose memory row is parked, so ClickHouse's history lacks it, but one
+    parked with nothing to send (`PAYLOAD_CLEARED`), which the history holds. A revision is
+    its label set and a head's fields (`version`, `status`, and `created_at`,
+    `tombstoned_at` and `expires_at` as the stored row's text). The parked deliveries of
+    each head's namespace are read through memory_deliveries_parked and their revisions
+    from the journal by primary key."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return {}
+    row = "j.payload->'row'"
+    parked = (
+        "(SELECT coalesce(jsonb_agg(jsonb_build_object("
+        f"'label_set_id', coalesce(({row}->>'label_set_id')::numeric, 0), "
+        f"'version', j.version, 'status', coalesce({row}->>'status', 'active'), "
+        f"'created_at', {row}->>'created_at', 'tombstoned_at', {row}->>'tombstoned_at', "
+        f"'expires_at', {row}->>'expires_at')), '[]'::jsonb) "
+        f"FROM loom.memory_deliveries d JOIN loom.memory_journal j ON {_POINTED} "
+        f"WHERE d.org = c.org AND d.namespace = c.namespace AND {_PARKED_DELIVERY} "
+        f"AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> '{PAYLOAD_CLEARED}' "
+        "AND (j.agent, j.user_id, j.session_id, j.memory_key) "
+        "= (c.agent, c.user_id, c.session_id, c.memory_key)) AS parked"
+    )
+    rows = await pg.fetch(
+        "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
+        f"c.version, {_LABEL_FIELDS}, row->>'actor' AS actor, "
+        f"row->>'tombstoned_at' AS tombstoned_at, {_EXPIRED} AS expired, {parked}{_EXACT_KEYS}",
         *_key_arrays(keys),
     )
     return {identity_key(r): dict(r) for r in rows}

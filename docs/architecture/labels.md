@@ -1142,23 +1142,33 @@ The other labelled tables follow the same placement:
   over a readable delete under the same row key is that row key's stored head. Where the
   request leaves out a row key's stored head, the head is taken from the row key's history
   instead, as its newest version the request does not leave out, read under the whole
-  condition (`store.past_time._heads_taken`), for `memory.get`, `memory.list`,
-  `memory.changes` and the guards of `memory.history` alike. So the reader of the shared
-  set reads the shared version's value before the delete and the delete after it, at a
-  bound before the kept version was written and after it, as where it was never written,
-  and the kept version's holder reads the kept version. History is read only for the row
-  keys whose stored head the request leaves out, inside the statement that reads the
-  heads. Under the Postgres authority, where the stored heads are in Postgres, one
-  statement reads the shadow's heads of the asked keys, whatever sets they hold, for a
-  request that reads a set of the shadow, and the bounds statement takes the history's
-  head of each kept one. A row key whose history holds no version at or above its stored
-  head, a version not yet delivered there that may be a delete, gives no head, and a kept
-  head whose set the loader did not reach stays a hidden head: either way the key is
-  dropped. The history the list's heads are checked against (`heads_behind`) is unchanged:
-  a head taken from the history is one of its rows, and the never-written reader's
-  history holds the same rows. A kept version beside the shared one under another row key
-  leaves the shared one's head as it is. The kept version's holder reads the newer of it
-  and the shared version. A key's versions under
+  condition (`store.past_time._heads_taken`), for every caller of
+  `store.past_time.bounds_and_heads` (a read by key, a list, the guards of
+  `memory.history`, `read_versions`, `served_lives`, the past-time `memory.search`'s
+  `read_ranked` and the check of a `memory.changes` page) and for the heads of the
+  change statement. So the reader of the shared set reads the shared version's value
+  before the delete and the delete after it, at a bound before the kept version was
+  written and after it, as where it was never written, and the kept version's holder
+  reads the kept version. History is read only for the row keys whose stored head the
+  request leaves out, inside the statement that reads the heads. Under the Postgres
+  authority, where the stored heads are in Postgres, one statement reads the shadow's
+  heads of the asked keys, whatever sets they hold, with each revision of theirs whose
+  memory row is parked, for a request that reads a set of the shadow, and the bounds
+  statement takes the history's head of each kept one. Of the parked revisions of a kept
+  row key that the request does not leave out, which the history lacks, the newest is the
+  row key's head where it is newer than the history's head, as it is where the kept
+  version was never written: a parked delete drops the key, and a parked write answers
+  that the history is behind. A row key whose history holds no version at or above its
+  stored head, a version not yet delivered there that may be a delete, gives no head, and
+  a kept head whose set the loader did not reach stays a hidden head: each way the key is
+  dropped. On
+  ClickHouse a write cut off between its row and its history row below a kept head the
+  history holds is not detected: the history's newest version the request does not leave
+  out stands in for it, so a delete lost there serves the version below it, where a
+  namespace that never held the kept version drops the key. `heads_behind` reads the
+  stored heads: a head taken from the history is one of its rows. A kept version beside
+  the shared one under another row key leaves the shared one's head as it is. The kept
+  version's holder reads the newer of it and the shared version. A key's versions under
   the namespace and under a shadow the request reads are two lines, one row of the key
   under each name, and a delete ends its own line alone. At a bound, of each name's newest
   version, the one the request may read stands first, then the one it may read that is
@@ -1188,7 +1198,9 @@ The other labelled tables follow the same placement:
   bind them; a request that reads no set of the shadow reads none of its rows and sends no
   term. The rows a statement reads still include the shadow's kept rows, which the term
   drops after their granules are read, so the bytes the `ch` part of `Server-Timing`
-  reports grow with them, as with every hidden row. The sets are bound in as many
+  reports grow with them, as with every hidden row. A kept head also makes the heads
+  statement read its row key's history again: 3,970 rows more for 1,000 keys of which
+  500 hold one, on a namespace of 720,000 versions. The sets are bound in as many
   parameters as they take and read as a set the statement builds when it runs
   (`ch_params.one_of_set`), so `label_set_id` is read whether the list is empty or not. A
   kept set the loader did not reach in a shadow it read short (`capped`) is read from
@@ -1206,16 +1218,22 @@ The other labelled tables follow the same placement:
   above its first
   hidden version, which then reads as cut, and selects and judges the label columns only
   while the condition reads them. An identity's list there holds its versions under the
-  target and the derived shadow together; `memory.chain`, which shows one row, reads each
+  target and the derived shadow together, less another person's kept version, which it
+  leaves out before it judges the list (`label_scope.unkept_and`), as a read with no time
+  field leaves out a head the request may not read, so it neither hides nor cuts the
+  identity's shared versions; `memory.chain`, which shows one row, reads each
   name's list apart and selects the label columns whatever the condition reads, since it
   notes each version (`ladder_versions_by_name`), so a version hidden under one name
   leaves a row under the other as it reads without it. Under the Postgres authority the
   heads the ladder is checked against are read by the names alone and judged by their
   label fields (`upstream_reads.pg_head_versions`): an identity whose head is hidden reads
   as cut with no version, never as lagging, even while the history holds only an older,
-  readable version. A statement that only names keys or versions, or reads a fact of a
-  key's whole history (its newest version, whether any version is `high`), reads the names
-  alone, and the text of a version is read again under the whole condition. The upstream
+  readable version. A head under a kept set of the shadow the request does not read is no
+  head there once the history holds its revision, which the same statement reads from
+  its delivery; until then it hides the identity as any hidden head does. A statement
+  that only names keys or versions, or reads a fact of a key's whole history (its newest
+  version, whether any version is `high`), reads the names alone, and the text of a
+  version is read again under the whole condition. The upstream
   notes and the marks of a replaced decision read a served shadow row under the shadow's
   target (`upstream.RowRef.under_target`): a condition whose target is the shadow holds
   none of its label sets and reads every row of it, and the row's edges are stored under

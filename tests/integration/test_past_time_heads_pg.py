@@ -1,6 +1,7 @@
 """Under the Postgres authority, the head a past-time read by key, `memory.history` and the
-check of a `memory.changes` page judge a key by (`past_time._authority_heads`, what
-`bounds_and_heads` returns) is the one a read by key serves: of the key's heads in the
+check of a `memory.changes` page judge a key by (`past_time._authority_heads`, the
+authority's heads, which `bounds_and_heads` returns beside a head it takes from the
+history for another person's kept version) is the one a read by key serves: of the key's heads in the
 namespace and in the shadow the reader reads, inside its read scope, a served head before
 a newer one. A key whose only head is in the shadow has that head, as the ClickHouse
 change statement reads it (`past_time._HEAD_BY_KEY`). The heads are written to a Postgres
@@ -19,6 +20,7 @@ from server.core import label_scope, naming, pg
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store import past_time, pg_memory
+from server.memory.store.rows import MemoryRow
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 from tests.integration._stored_memory import seal_as_boot
@@ -52,6 +54,12 @@ async def heads(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
             yield conn
         finally:
             await conn.close()
+
+
+async def _authority_heads(org: str, ids: list[Any], scope: ReadFilters) -> dict[Any, MemoryRow]:
+    """The authority's heads of `ids` under the request's label scope of `NS`."""
+    label = await label_scope.scope(org, [NS])
+    return await past_time._authority_heads(org, NS, ids, scope, label)
 
 
 async def _write(conn: Any, org: str, rows: list[dict[str, Any]]) -> None:
@@ -129,10 +137,10 @@ async def test_the_authoritys_head_of_a_key_is_the_one_a_read_by_key_serves(head
     await _write(heads, org, _HEADS)
     ids = [("a", r.get("user_id", "-"), "-", r["key"]) for r in _HEADS]
 
-    def judged(found: dict[Any, past_time.Head]) -> dict[str, tuple[int, bool]]:
+    def judged(found: dict[Any, MemoryRow]) -> dict[str, tuple[int, bool]]:
         return {k[3]: (h.version, h.tombstoned_at is not None) for k, h in found.items()}
 
-    found = await past_time._authority_heads(org, NS, ids, WHOLE_NAMESPACE)
+    found = await _authority_heads(org, ids, WHOLE_NAMESPACE)
     assert judged(found) == {
         "shadow_only": (5, False),
         "stamped": (6, False),
@@ -141,7 +149,7 @@ async def test_the_authoritys_head_of_a_key_is_the_one_a_read_by_key_serves(head
         "theirs": (2, False),
     }
     own = ReadFilters(scope="own_user", user_id="-", session_id=None)
-    assert "theirs" not in judged(await past_time._authority_heads(org, NS, ids, own))
+    assert "theirs" not in judged(await _authority_heads(org, ids, own))
 
 
 @pytest.mark.parametrize("deleted_shadow", [False, True])
@@ -168,7 +176,7 @@ async def test_a_newer_deletion_does_not_hide_a_published_duplicate_from_review(
         ],
     )
     key = ("a", "-", "-", "limit")
-    history = await past_time._authority_heads(org, NS, [key], WHOLE_NAMESPACE)
+    history = await _authority_heads(org, [key], WHOLE_NAMESPACE)
     assert history[key].version == 9 and history[key].tombstoned_at is not None
 
     # The projection has published both writes. Its live read omits the deletion.
@@ -227,7 +235,7 @@ async def test_review_skips_expired_heads_without_waiting_for_a_newer_revision(
         ],
     )
     key = ("a", "-", "-", "limit")
-    history = await past_time._authority_heads(org, NS, [key], WHOLE_NAMESPACE)
+    history = await _authority_heads(org, [key], WHOLE_NAMESPACE)
     assert history[key].version == 9
     waited: list[str] = []
 
@@ -265,3 +273,111 @@ async def test_review_skips_expired_heads_without_waiting_for_a_newer_revision(
     assert current[target].version == 8
     assert current[target].content_sha256 == served_content_sha256("v8")
     assert len(ch.calls) == 1
+
+
+async def _revision(
+    conn: Any,
+    org: str,
+    seq: int,
+    version: int,
+    label_set: int,
+    *,
+    last_error: str = "send failed",
+    parked: bool = True,
+) -> None:
+    """A deleted revision of the shadow's key `kept` in the journal, at `seq`, and the
+    delivery that points at it, owing the memory row: parked with `last_error`, or owed
+    under a lease."""
+    at = await conn.fetchval("SELECT now()")
+    full = projection_row(
+        org=org,
+        namespace=SHADOW,
+        agent="a",
+        memory_key="kept",
+        memory_id=str(uuid.uuid4()),
+        status="active",
+        memory_type="semantic",
+        value=f"v{version}",
+        version=version,
+        tombstoned_at=_DELETED,
+        label_set_id=label_set,
+    )
+    full.pop("value_text")
+    await conn.execute(
+        f"INSERT INTO loom.memory_journal ({pg_memory.JOURNAL_COLUMNS}) VALUES ($1, $2, $3, "
+        "$4, '-', 'a', '-', 'kept', $5, $6, '', 'user:a', 'user', '', $7)",
+        org,
+        SHADOW,
+        seq,
+        at,
+        uuid.UUID(full["memory_id"]),
+        version,
+        {"row": pg_memory.sparse_row(pg_memory.encode_row(full)), "audit": {}},
+    )
+    lease = "'infinity'" if parked else "now() + interval '1 day'"
+    await conn.execute(
+        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+        f"fenced_until, last_error, committed_at) VALUES ($1, $2, $3, $4, {lease}, now(), "
+        "$5, $6)",
+        org,
+        SHADOW,
+        seq,
+        pg_memory.MEMORY_ROW,
+        last_error,
+        at,
+    )
+
+
+async def test_a_kept_shadow_head_carries_its_parked_revisions(heads: Any) -> None:
+    """`pg_memory.heads_with_parked` reads, beside each shadow head, every revision of its
+    row key whose memory row is parked, and `past_time._authority_kept` takes the newest the
+    reader does not leave out as the head the history lacks, deleted as it was stored. A
+    revision parked with nothing to send, which the history holds, one still owed, which a
+    read waits for, and one under the kept set the reader does not read are not taken.
+    `head_versions_at_keys` says a head whose own delivery still owes its memory row is not
+    held. Fails when either statement does not run on Postgres, reads a revision the
+    history holds, or reads a revision's fields wrong."""
+    org = unique_org("past-time-parked-pg")
+    await _write(
+        heads,
+        org,
+        [
+            {"key": "kept", "namespace": SHADOW, "version": 9, "label_set": UNREAD_SET},
+            {"key": "other", "namespace": SHADOW, "version": 9, "label_set": READ_SET},
+        ],
+    )
+    await _revision(heads, org, 10, 8, READ_SET)
+    await _revision(heads, org, 11, 7, UNREAD_SET)
+    await _revision(heads, org, 12, 6, READ_SET, last_error=pg_memory.PAYLOAD_CLEARED)
+    await _revision(heads, org, 13, 5, READ_SET, parked=False)
+    kept, other = ("a", "-", "-", "kept"), ("a", "-", "-", "other")
+
+    found = await pg_memory.heads_with_parked([(org, SHADOW, *kept), (org, SHADOW, *other)])
+    parked = sorted(found[(org, SHADOW, *kept)]["parked"], key=lambda r: r["version"])
+    assert [(r["version"], r["label_set_id"], r["tombstoned_at"] is not None) for r in parked] == [
+        (7, UNREAD_SET, True),
+        (8, READ_SET, True),
+    ]
+    assert found[(org, SHADOW, *other)]["parked"] == []
+
+    label = LabelScope(
+        targets=(NS,), shadows={SHADOW: (READ_SET,)}, kept={SHADOW: frozenset({UNREAD_SET})}
+    )
+    answer = await past_time._authority_kept(org, NS, [kept, other], WHOLE_NAMESPACE, label)
+    assert answer is not None and answer.heads == [(kept, 9)]
+    head, status = answer.parked[kept]
+    assert (head.version, head.tombstoned_at, status) == (8, _DELETED, "active")
+    assert list(answer.parked) == [kept]
+
+    # The head of `other` (seq 2) still owes its memory row; that of `kept` (seq 1) owes none.
+    await heads.execute(
+        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+        "committed_at) VALUES ($1, $2, 2, $3, now() + interval '1 day', now())",
+        org,
+        SHADOW,
+        pg_memory.MEMORY_ROW,
+    )
+    rows = await pg_memory.head_versions_at_keys(
+        org, NS, ["kept", "other"], scope=WHOLE_NAMESPACE, label=label
+    )
+    assert {r["memory_key"]: r["held"] for r in rows} == {"kept": True, "other": False}

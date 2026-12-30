@@ -373,15 +373,16 @@ async def test_under_the_postgres_authority_a_key_answers_as_on_clickhouse(
         assert (org, list(keys)) == (ORG, ids)
         return {KEY_ID: held[0]}
 
-    async def shadow_heads(keys: Any, **_: Any) -> dict[Any, Any]:
-        # The authority holds the heads ClickHouse holds, each by its namespace and key.
+    async def shadow_heads(keys: Any) -> dict[Any, Any]:
+        # The authority holds the heads ClickHouse holds, each by its namespace and key,
+        # with no parked revision.
         rows = await ch.query_all("SELECT * FROM loom.memory FINAL")
-        return {k: r for r in rows if (k := identity_key(r)) in keys}
+        return {k: r | {"parked": []} for r in rows if (k := identity_key(r)) in keys}
 
     # The store reads the heads from the authority; the rest of the read is unchanged.
     monkeypatch.setattr(store, "pg", SimpleNamespace(enabled=lambda: True))
     monkeypatch.setattr(store.pg_memory, "served_key_heads", authority)
-    monkeypatch.setattr(store.pg_memory, "label_heads_by_identity_keys", shadow_heads)
+    monkeypatch.setattr(store.pg_memory, "heads_with_parked", shadow_heads)
     bounds, heads, _ = await store.bounds_and_heads(
         ORG, NS, ids, V4 + 1, scope=WHOLE_NAMESPACE, ch=ch
     )

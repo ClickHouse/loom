@@ -28201,18 +28201,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1101. **A read at a past time takes a row key's head from its history where the stored
       head is another person's kept version** (no migration, no setting, no wire field, no
       stored form; `store.past_time._heads_taken`). For a request that reads a set of the
-      shadow, N's heads leg, the change statement's heads and, under the Postgres
-      authority, the bounds statement take such a row key's head as its newest version in
-      `loom.memory_versions` that the request does not leave out, and N sends one more
-      Postgres statement there, which reads the shadow's heads of the asked keys. N-1
-      reads the stored head under the whole label condition, finds none, and drops the
-      key at every bound from `memory.get`, `memory.list`, `memory.changes` and the
-      guards of `memory.history`. While both serve, one request can get either answer: N
-      serves the shared version or its delete where N-1 answers the key as missing.
-      Neither build serves a version the reader does not read, both read the rows of the
-      baseline schema with their own statements, and nothing is stored, so a rollback
-      restores N-1's answers and needs no step. `tests/unit/test_past_time_kept_heads.py`
-      checks N's side; the mixed-version gate does not check this rule.
+      shadow, N's heads leg of `bounds_and_heads`, behind a read by key, a list, the guards
+      of `memory.history`, `read_versions`, `served_lives`, the past-time `memory.search`
+      (`read_ranked`) and the check of a `memory.changes` page, and the change statement's
+      heads take such a row key's head as its newest version in `loom.memory_versions`
+      that the request does not leave out. Under the Postgres authority the bounds
+      statement does, after one more Postgres statement that reads the shadow's heads of
+      the asked keys with their parked revisions; the newest parked revision the request
+      does not leave out is the row key's head where it is newer. N's upstream
+      ladder of one list an identity leaves the kept version out, and a Postgres kept head
+      the history holds is no head of it. N-1 reads the stored head under the whole label
+      condition, finds none, and drops the key at every bound; its ladder cuts the
+      identity. While both serve, one request can get either answer: N serves the shared
+      version or its delete where N-1 answers the key as missing, and N's ladder lists the
+      shared versions where N-1's answers the identity as cut. Neither build serves a
+      version the reader does not read, both read the rows of the baseline schema with
+      their own statements, and nothing is stored, so a rollback restores N-1's answers
+      and needs no step. `tests/unit/test_past_time_kept_heads.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 
