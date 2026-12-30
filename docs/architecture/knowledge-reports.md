@@ -946,11 +946,12 @@ line read the same for both:
   user, and no census would count the row. The erasure completes on a build that reads the
   name.
 - A corrupt row fails every later run the same way after its page, until its keys are the
-  keys of its names. A later write of the row sets them, and so can an operator. `lower()`
-  over the name columns as declared, `COLLATE "C"`, lowers ASCII letters alone, so
-  `JOSÉ@x.io` gives `josÉ@x.io` there and `josé@x.io` on the server: an operator takes the
-  key of a name beyond ASCII from the function. A row whose key is folded another way stays
-  when that person is erased, and no census counts it.
+  keys of its names as the newest build that has written to the table reads them. A later
+  write of the row by that build sets them, and so can an operator. `lower()` over the name
+  columns as declared, `COLLATE "C"`, lowers ASCII letters alone, so `JOSÉ@x.io` gives
+  `josÉ@x.io` there and `josé@x.io` on the server: an operator takes the key of a name
+  beyond ASCII from the function. A row whose key is folded another way stays when that
+  person is erased, and no census counts it.
 
 [Troubleshooting](../operations/troubleshooting.md#a-user-erasure-fails-with-person_keys-that-name-the-user)
 has the check that tells the two kinds apart. For either kind the erasure then completes
