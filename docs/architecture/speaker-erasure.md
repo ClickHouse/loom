@@ -1972,29 +1972,30 @@ turn counted. A sync write an entry hits reads the holds of where its document l
 mirrored source's in its mirror, at that write, whatever its turn's gate read, as does an
 archive import's read of the text that write would store (`discussion_writes.as_stored`):
 one keyed statement at sequential consistency for each, after one registry read in a
-mirror. Holds that cannot be read fail a write an entry hits, so nothing is stored
-without turns a hold may keep. A held copy in an included mirror, which holds no entry,
-waits on the entry of the namespace it mirrors, and that entry's decision reach names the
-included mirrors as the saga's does. On release the runner
-(`hold_waits.RELEASE_RUNNERS["speaker"]`, `speaker_saga.erase_released`) reads the
-entry, a mirror's from the namespace it mirrors (`mirrors.home_of`), and, for each
-document no other hold keeps, judges its head as the saga would. In an included mirror
-that is as `plan_document` judges a mirror's document: the choices made for the namespace
-it mirrors, which its entry holds by address, leave a copy at the same address alone, and
-a head that names the person by a name alone holds nothing of them. In a scope namespace
-it applies the entry's narrowing and title choices, and a match by a name alone counts,
-since the entry does not record which documents the preview listed, except in a document
-the saga recorded `erased`: a head there that names the person by a name alone stays,
-live or deleted, as the saga left it. It purges each decision whose current version
-quotes the person (or that names them, when the erasure asked), at the head and in the
-stored map of each revision below it that a served decision edge cites, where a turn is
-the person's under a label the entry keeps in a document it narrows, and otherwise only
-when tied to their email, upstream id or Slack id (in an included mirror by those ties
-alone): the entry does not record the labels the preview showed. The release judges a
-decision on that one document and changes no decision it keeps: one only an earlier
-version or a proposal quotes stays there as it is, since `speaker.decisions` changed one
-stored before the entry and the mining that stored it one stored since
-([suppression](#suppression)). The rewrite step judges a decision
+mirror, and, where a hold names a source, the head tags of its address
+([legal holds](legal-holds.md#older-versions-and-originals)). Holds that cannot be read
+fail a write an entry hits, so nothing is stored without turns a hold may keep. A held
+copy in an included mirror, which holds no entry, waits on the entry of the namespace it
+mirrors, and that entry's decision reach names the included mirrors as the saga's does.
+On release the runner (`hold_waits.RELEASE_RUNNERS["speaker"]`,
+`speaker_saga.erase_released`) reads the entry, a mirror's from the namespace it mirrors
+(`mirrors.home_of`), and, for each document no other hold keeps, judges its head as the
+saga would. In an included mirror that is as `plan_document` judges a mirror's document:
+the choices made for the namespace it mirrors, which its entry holds by address, leave a
+copy at the same address alone, and a head that names the person by a name alone holds
+nothing of them. In a scope namespace it applies the entry's narrowing and title choices,
+and a match by a name alone counts, since the entry does not record which documents the
+preview listed, except in a document the saga recorded `erased`: a head there that names
+the person by a name alone stays, live or deleted, as the saga left it. It purges each
+decision whose current version quotes the person (or that names them, when the erasure
+asked), at the head and in the stored map of each revision below it that a served
+decision edge cites, where a turn is the person's under a label the entry keeps in a
+document it narrows, and otherwise only when tied to their email, upstream id or Slack id
+(in an included mirror by those ties alone): the entry does not record the labels the
+preview showed. The release judges a decision on that one document and changes no
+decision it keeps: one only an earlier version or a proposal quotes stays there as it is,
+since `speaker.decisions` changed one stored before the entry and the mining that stored
+it one stored since ([suppression](#suppression)). The rewrite step judges a decision
 mined from a document's current text since `speaker.decisions` ran as that step does,
 purging or keeping and changing it. It then rewrites a live head that holds them and
 purges the versions below every live head. A deleted head that holds the person, by a

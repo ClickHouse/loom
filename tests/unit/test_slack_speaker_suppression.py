@@ -209,8 +209,9 @@ class _Writes:
         monkeypatch.setattr(hold_waits, "record_waits", record_waits)
 
 
-# A hold on another document: a write an entry hits then asks which hold covers its address.
-OTHER_HOLD = HeldSet({}, {"other://doc": (9,)})
+# A hold on another source: a write an entry hits then asks whether the head at its address
+# carries that source.
+OTHER_HOLD = HeldSet({"other": (9,)}, {})
 
 
 def _gate(person: sm.HashedPerson | None, **entry: Any) -> source_gate.Gate:
@@ -313,7 +314,7 @@ def test_as_stored_under_a_hold_answers_the_item_whole(monkeypatch: pytest.Monke
     w = _Writes(monkeypatch, holds=(4,), held=OTHER_HOLD)
     _keeps, stored, dropped = _as_stored(_person(slack_user_ids=[ANA]))
     assert (stored, dropped) == (_thread().text, 0)
-    assert w.held_sets == ["eng"]  # the read the write makes
+    assert w.held_sets == ["eng"]  # as_stored reads the holds as the write does
     assert w.stored == [] and w.audits == [] and w.waits == []
 
 

@@ -344,7 +344,8 @@ class Suppressed:
             self.audits.append((namespace, list(subjects)))
 
         async def record_waits(org: str, ns: str, *a: Any, **kw: Any) -> int:
-            self.waits.append((ns, kw))
+            # `holds`: the address -> hold ids map, which `record_held` passes by position.
+            self.waits.append((ns, {**kw, "holds": a[2]}))
             return 1
 
         monkeypatch.setattr(speaker_entries, "active_entries", active_entries)
@@ -434,9 +435,9 @@ async def test_an_ungated_turn_reads_the_suppressor_once_and_the_holds_at_each_w
 async def test_writes_a_turn_runs_at_once_read_the_suppressor_once_and_the_holds_each(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the writes a turn runs at once (a worker copy turn's visits) each read
-    the keep-out list while the first read is still in flight, or when one of them does
-    not read the holds at its own write."""
+    """The writes a turn runs at once (a worker copy turn's visits) read the keep-out
+    list once, the later ones waiting for the first read, and each reads the holds at its
+    own write."""
     from server.erasure.app import speaker_entries
 
     s = Suppressed(monkeypatch)
@@ -508,7 +509,29 @@ async def test_a_gated_write_reads_the_holds_at_its_write_whatever_set_its_gate_
     assert s.held_sets == ["eng"] and s.hold_namespaces == ["eng"]
     [(namespace, wait)] = s.waits
     assert namespace == "eng" and wait["turns"] == {"zoom://m/1": 1}
+    assert wait["holds"] == {"zoom://m/1": (4,)}  # the hold the write's own read answers
     assert s.audits == []
+
+
+async def test_a_gated_write_no_hold_covers_at_its_write_drops_the_turns_whatever_set_its_gate_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gate's set names the item's address and the namespace's holds name nothing:
+    the write reads the holds itself, stores the item without the person's turns and
+    records its audit row and no wait row."""
+    from server.knowledge.app import source_gate
+    from tests.unit import speaker_world as sw
+
+    s = Suppressed(monkeypatch)
+    with source_gate.bound(_gate(SPEAKER_SRC, s.entry, {"zoom://m/1": (4,)})):
+        await discussion_writes.write_item(
+            SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+        )
+    assert sw.SHIP not in s.stored[0] and sw.DEMO in s.stored[0]
+    assert s.held_sets == ["eng"] and s.hold_reads == [] and s.waits == []
+    [(namespace, [subject])] = s.audits
+    assert namespace == "eng" and subject["entry_id"] == s.entry.entry_id
+    assert subject["turns"] == 1
 
 
 async def test_a_held_write_stores_the_persons_turns_and_writes_a_wait_row(

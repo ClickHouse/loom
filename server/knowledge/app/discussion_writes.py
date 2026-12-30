@@ -265,17 +265,17 @@ async def _suppressed(
 ) -> tuple[suppression.SuppressionResult, list[int]]:
     """`item` as the namespace's keep-out entries in `suppress` leave it, and the legal
     holds that keep it whole: when an entry drops a turn and a hold of the home namespace
-    covers the address, the held answer, which changes nothing. The holds are read at
-    this call, in a gated turn and an ungated one alike: the held set of where `src`'s
-    documents live (a mirrored source's mirror, which reads its namespace's source
-    targets), then the address where that set covers anything. HoldsUnreadable fails the
-    item's write: nothing is stored without the person's turns while a hold may keep
-    them."""
+    covers the address, the held answer, which changes nothing. Where an entry hits, the
+    holds are read at this call, in a gated turn and an ungated one alike: the held set
+    of where `src`'s documents live (a mirrored source's mirror, which reads its
+    namespace's source targets), then the address where that set covers anything.
+    HoldsUnreadable fails the item's write: nothing is stored without the person's turns
+    while a hold may keep them."""
     address = item.meta.address
     result = suppress.apply(item, held=False)
     hold_ids: list[int] = []
     if result.entries:
-        # Read here, beside the write that would drop the turn: the home namespace's holds.
+        # Read here, beside the write an entry hits: the home namespace's holds.
         held = await legal_holds.held_set(src.org, home(src)[0])
         if not held.empty():
             stored = await legal_holds.held_documents(src.org, home(src)[0], [address], held=held)
