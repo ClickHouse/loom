@@ -2954,13 +2954,14 @@ and `memory.outcome_run` share:
     the key, if any.
 
   With nothing hidden, these reads tell only whether a memory key's rows or shared copy, a
-  chunk's or an entity summary's rows are still stored; a digest's and a computed hit's key need none. The scope
-  judges the shadow's sets by the copy this replica cached, which may predate a set another
-  replica stored since, whose rows the scope reads as hidden. So after those reads the
-  shadow's live sets are read again, past the copy and sequentially consistent
-  (`namespace_labels.live_set_ids`): a set is stored before its rows, so the sets read then
-  hold the set of every live set's row the reads found, and when the scope does not read
-  each of them, or the shadow holds more sets than one read lists, no such hit is served.
+  chunk's or an entity summary's rows are still stored; a digest's and a computed hit's key
+  need none. The scope judges the shadow's sets by the copy this replica cached, which may
+  predate a set another replica stored since, whose rows the scope reads as hidden. So
+  after those reads the shadow's live sets are read again, past the copy and sequentially
+  consistent (`namespace_labels.live_set_ids`): a set is stored before its rows, so the
+  sets read then hold the set of every live set's row the reads found, and when the scope
+  does not read each of them, or the shadow holds more sets than one read lists, no such
+  hit is served.
   That read runs whenever a hit is judged by its name, which follows the hits the row lists
   and the request's scope alone, never the rows stored. A row can also carry a set no
   longer stored: a user erasure takes the sets that hold the user's person entry and leaves

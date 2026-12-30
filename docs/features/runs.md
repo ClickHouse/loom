@@ -1218,21 +1218,22 @@ filter alike. When the read does not end in time, ClickHouse lags past the wait,
 finds Postgres down or every connection to it busy, or the page stores more than 5,000
 distinct keys, the lists the fields ask for answer empty and `degraded` names
 `stored_keys_unread`; the runs are still listed, and a key is never served unjudged. The
-same Postgres failure after the wait, at the read of the shadow's label sets, fails the
-request with a 503 instead. Raising the op's budget (`LOOM_LATENCY_BUDGET_OVERRIDES`) gives
-a large namespace's pages more time; a smaller `limit` keeps a page under the key bound. The
-dashboard draws such a page's Used and Wrote figures as unread, and so the lists of a run
-opened from it until the run's own read answers. While your labels may hide a row of the
-namespace, `run.list` with `memory_activity` and its `relied_on_*` orders read every run's
-lists as empty, as its rows answer them: `with` keeps only the active runs and those off the
-record, `without` every other run, and the relied-on orders fall to start time. So they do
-too while the namespace's derived shadow holds a label set you do not read, or a labelled
-row whose set an erasure took, and while ClickHouse lags behind Postgres past the wait or
-the wait finds Postgres down or busy, which `degraded` names as `stored_keys_unread`.
-Otherwise they read the lists as stored. `run.complete` counts its recalled keys before it
-writes anything, and what the run wrote before it credits the memories you name, so a count
-that fails fails the call with nothing credited, and the call can be sent again. A failed
-wait for Postgres is the exception: the close is stored and `recalled` is `-1`.
+same Postgres failure after the wait, at the read of the shadow's label sets or of the keys
+that hold a live shared copy (`pg_shared.live_keys`), fails the request with a 503 instead.
+Raising the op's budget (`LOOM_LATENCY_BUDGET_OVERRIDES`) gives a large namespace's pages
+more time; a smaller `limit` keeps a page under the key bound. The dashboard draws such a
+page's Used and Wrote figures as unread, and so the lists of a run opened from it until the
+run's own read answers. While your labels may hide a row of the namespace, `run.list` with
+`memory_activity` and its `relied_on_*` orders read every run's lists as empty, as its rows
+answer them: `with` keeps only the active runs and those off the record, `without` every
+other run, and the relied-on orders fall to start time. So they do too while the
+namespace's derived shadow holds a label set you do not read, or a labelled row whose set
+an erasure took, and while ClickHouse lags behind Postgres past the wait or the wait finds
+Postgres down or busy, which `degraded` names as `stored_keys_unread`. Otherwise they read
+the lists as stored. `run.complete` counts its recalled keys before it writes anything, and
+what the run wrote before it credits the memories you name, so a count that fails fails the
+call with nothing credited, and the call can be sent again. A failed wait for Postgres is
+the exception: the close is stored and `recalled` is `-1`.
 
 **Your private notes.** A run's row names the memories of its namespace alone. A key of your
 own [private notes](namespaces-and-sharing.md#private-notes) is taken out of every list
@@ -1935,7 +1936,8 @@ nothing. When the wait fails, the judgment does not end in time or a memory key'
 answers more rows than its ceiling, no run is listed, `degraded` names `stored_keys_unread`
 and `coverage` lists an `access_unchecked` gap. So it does for a memory key while your
 labels may hide a row of the namespace, with no note. The same Postgres failure after the
-wait, at the read of the shadow's label sets, fails the request with a 503 instead.
+wait, at the read of the shadow's label sets or of the keys that hold a live shared copy
+(`pg_shared.live_keys`), fails the request with a 503 instead.
 
 ```bash
 loom history run --served-key <memory_key> --namespace <namespace>

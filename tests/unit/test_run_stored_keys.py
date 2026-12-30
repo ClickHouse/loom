@@ -1072,9 +1072,9 @@ SKILL_ACTS = {
 def _receipts_answered(monkeypatch: pytest.MonkeyPatch, fake: _FakeCH) -> dict[str, list[str]]:
     """`fake` answers run.list's read of an item's receipts from a copy of `RECEIPTS`,
     returned for a case to change, and the page and count of a list by a served item from
-    the runs its `served` parameter names, and counts each of those statements on the request as the client counts its summary, a
-    row read for each row it answers and one more. The answer's clock is fixed, as two
-    calls share it."""
+    the runs its `served` parameter names, and counts each of those statements on the
+    request as the client counts its summary, a row read for each row it answers and one
+    more. The answer's clock is fixed, as two calls share it."""
     from server.core import request_work
     from server.tasks.app import run_as_served
 

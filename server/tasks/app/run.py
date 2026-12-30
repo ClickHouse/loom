@@ -686,7 +686,7 @@ async def _runs_served(input: RunListInput, published: bool) -> tuple[list[str],
     kind, key, ns = input.served_kind, input.served_key, input.namespace
     # The label scope first, on the request, whatever the kind.
     judged_in = await _keys_judged_in(input.org, [ns])
-    if not (published or not _judges_served_key(input)) or (kind == MEMORY and not judged_in):
+    if (_judges_served_key(input) and not published) or (kind == MEMORY and not judged_in):
         return [], False, True
     served = await _keys_served("run.list", input.org, {(kind, ns): {key}})
     if served is None:

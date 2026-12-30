@@ -810,7 +810,7 @@ describe("Runs starts from the memory its address names", () => {
   // its empty list is partial, and the row says nothing is shown, not that nothing matches.
   it("an unchecked key's empty answer says nothing is shown, and why", async () => {
     const summary =
-      "Receipts as recorded now in namespace ns: incomplete: whether you may read the item was not checked, so none of it was read.";
+      "Receipts as recorded now in namespace ns: incomplete: the runs that read the item are left out, as it could not be checked against access.";
     vi.mocked(listRunsPage).mockImplementation(async () => ({
       runs: [],
       total: 0,
