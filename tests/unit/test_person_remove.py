@@ -158,7 +158,7 @@ class _Steps:
             return 1
 
         async def erase_namespaces(org: str, names: list[str], **kw: Any) -> Any:
-            assert kw["external"] is True
+            assert kw["external"] is True and kw["answers_its_id"] is True
             steps.calls.append(("erase_namespaces", tuple(names)))
             return _erasure("e-own")
 
