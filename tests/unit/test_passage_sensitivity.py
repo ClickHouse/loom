@@ -744,6 +744,8 @@ async def test_the_summary_leg_serves_no_digest_that_reads_as_a_credential(
         user_id="u",
         query_vec=[0.6, 0.8],
         embedding_model="fake",
+        session_id=None,
+        session_ids=[],
     )
     assert [h.memory_key for h in hits] == ["summary:s2"]
 

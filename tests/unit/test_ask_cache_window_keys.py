@@ -130,6 +130,8 @@ async def _digest() -> Any:
         user_id="u",
         query_vec=[0.1],
         embedding_model="m",
+        session_id=None,
+        session_ids=[],
     )
     return _summary_hit_to_wire("ns", hit)
 

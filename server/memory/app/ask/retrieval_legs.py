@@ -327,7 +327,8 @@ async def _order_window_turns(
     aside (the NBA game, the Brooklyn festival) is otherwise absent from a
     list the reader gives confidently, so no second reading is triggered.
     Ordering questions only: the count version measured negative on
-    multi-session. When `held_out` (the ask holds unattested `external` rows out of its
+    multi-session. The turns are those of the session the search is bounded to
+    (`window_turns`). When `held_out` (the ask holds unattested `external` rows out of its
     pool), the read leaves out the turns that store `external` before its page is cut.
     Returns (rendered turns, note) or ("", "")."""
     from server.memory.app import ask_when_evidence as _awe
@@ -348,6 +349,8 @@ async def _order_window_turns(
             namespace=getattr(search_input, "namespace", "") or "",
             agent=getattr(search_input, "agent", "") or "*",
             user_id=getattr(search_input, "user_id", None),
+            session_id=search_input.session_id,
+            session_ids=list(search_input.session_ids),
             question=question,
             bounds=bounds,
             held_out=held_out,

@@ -131,6 +131,23 @@ def _graph_via_path(ctx: SearchContext, ns: str, hit: Any) -> list[str]:
     return via_path(ents, entities_for(ctx, ns), ctx.graph_paths_by_ns.get(ns, {}))
 
 
+def graph_stages_open(input: Any) -> bool:
+    """Whether the graph stages run for `input`: only for a read of every row of its
+    namespaces. Namespace aggregates have no row identity; filtering their keys cannot
+    separate two users' evidence when both wrote the same key. So a read bounded to a
+    user, a session, a session set or a run, and a private read of one agent's rows, run
+    neither stage, and the work estimate counts none of their reads
+    (`plan._size_candidate_pool`)."""
+    return not (
+        any(getattr(input, axis, None) is not None for axis in ("user_id", "session_id", "run_id"))
+        or getattr(input, "session_ids", None)
+        or (
+            getattr(input, "scope", "private") == "private"
+            and getattr(input, "agent", None) not in (None, "", "*", "-")
+        )
+    )
+
+
 async def _run_graph_stages(ctx: SearchContext) -> None:
     """The two graph-mode stages that precede the vector legs, run concurrently.
 
@@ -140,18 +157,9 @@ async def _run_graph_stages(ctx: SearchContext) -> None:
     `triple_matched_by_ns`). They share the input and the namespaces and write disjoint fields,
     so the stage costs the longer of the two instead of their sum: in measured traces the
     triple call is ~566 ms at p50 and runs on every graph-mode search. Both stages return early
-    when the mode is not graph, so the gather is free elsewhere."""
-    input = ctx.input
-    # Namespace aggregates have no row identity; filtering their keys cannot separate
-    # two users' evidence when both wrote the same key.
-    if (
-        any(getattr(input, axis, None) is not None for axis in ("user_id", "session_id", "run_id"))
-        or getattr(input, "session_ids", None)
-        or (
-            getattr(input, "scope", "private") == "private"
-            and getattr(input, "agent", None) not in (None, "", "*", "-")
-        )
-    ):
+    when the mode is not graph, so the gather is free elsewhere. Neither runs for a read
+    the stages do not open for (`graph_stages_open`)."""
+    if not graph_stages_open(ctx.input):
         return
     await asyncio.gather(_run_graph_expansion(ctx), _run_triple_matching(ctx))
 

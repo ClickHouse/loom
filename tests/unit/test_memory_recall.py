@@ -311,6 +311,8 @@ async def test_the_asks_dated_turns_for_an_audience_are_read_only_where_every_se
             question="When did the rollout move?",
             top_k=5,
             held_out=True,
+            session_id=None,
+            session_ids=[],
         )
         return sorted(t.content for t in turns)
 
@@ -346,6 +348,8 @@ async def test_the_asks_dated_turns_stay_inside_the_requests_session(
             question="When did the rollout move?",
             top_k=5,
             held_out=True,
+            session_id=None,
+            session_ids=[],
         )
         return sorted(t.content for t in turns)
 
