@@ -995,6 +995,7 @@
 1de705085b78	ALTER TABLE loom.dataset_rows DELETE WHERE ((org = {org:String} AND user_id = {uid:String}) AND namespace NOT IN {f_ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String
 1e223219a756	ALTER TABLE loom.memory_doc_stats DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 1e2418484dc9	SELECT count() AS n FROM loom.memory_chunk_ivf WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} SETTINGS max_execution_time = ?, timeout_overflow_mode = ?
+1e405d60b36a	SELECT min(version) AS oldest FROM loom.memory_record_versions FINAL WHERE org = {org:String} AND ((namespace = {ls_t0:String}) AND empty(reach_removed)) AND record_id NOT IN ( SELECT r.record_id FROM
 1e4a353f11a5	SELECT kind, name, status, cardinality, if(kind = ?, leftUTF8(description, {chars:UInt32}), ?) AS description, transitive, inverse, direction, authority_class, from_types, to_types, attributes, aliase
 1e4ade061b6b	SELECT hold_no, version FROM loom.legal_holds WHERE org = {org:String} AND namespace = {ns:String} AND hold_no IN {nos:Array(UInt32)}
 1e59bade2dc0	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr
@@ -8023,6 +8024,7 @@ ee228f1eed50	SELECT memory_key, toString(memory_id) AS mid, version, content_sha
 ee2be9cf3b12	SELECT count() AS term_rows FROM loom.chunk_terms WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND term != ? AND namespace NOT IN {f_ns:Array(String)}
 ee2e866c63f1	SELECT tag, count() AS rows FROM (SELECT arrayJoin(tags) AS tag FROM loom.memory FINAL WHERE org = {org:String} AND ((namespace = {ls_t0:String}) AND empty(reach_removed)) AND tombstoned_at IS NULL AN
 ee394fbf6d68	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
+ee53c6ef7bb8	SELECT min(version) AS oldest FROM loom.memory_record_versions FINAL WHERE org = {org:String} AND (((namespace = {ls_t0:String}) AND NOT hasAny(reach_removed, {ls_u0:Array(String)}))) AND record_id NO
 ee542d790441	SELECT * FROM loom.code_paths_batches FINAL WHERE org = {org:String} AND namespace = {ns:String} ORDER BY created_at DESC, batch_id DESC LIMIT ?
 ee5aa690593f	SELECT toString(memory_id) AS id FROM loom.entity_edge_rows WHERE org = {org:String} AND namespace = {ns:String} AND memory_id > {after:UUID} ORDER BY memory_id LIMIT {links:UInt32} SETTINGS select_se
 ee608f0f182c	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em

@@ -298,37 +298,33 @@ _ROWS_AT_K = f"""
 _AT_K = f"""{_ROWS_AT_K}
     WHERE /*label*/"""
 
-# The record that applied at the world time `as_of`, one a logical key: among the records
-# counted at the bound that had started by then, the one first written last. A record
+# The record that applied at the world time `as_of` in each line of records: among the
+# records counted at the bound that had started by then, the one first written last. A
+# line is a logical key, `/*line*/` adding any further column that splits it; a record
 # with no key is its own logical key. The label condition applies to that record, so a
-# hidden one hides its key and never gives its place to the record it superseded.
-_DECIDERS = f"""
+# hidden one hides its line and never gives its place to the record it superseded.
+_LATEST_IN_LINE = f"""
     SELECT * FROM (
         SELECT * FROM ({_ROWS_AT_K}) AS a
         WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
         ORDER BY a.first_version DESC, a.record_id DESC
-        LIMIT 1 BY a.namespace, a.memory_key, if(a.memory_key = '', a.record_id,
-                                                 toUUID('00000000-0000-0000-0000-000000000000'))
-    )
-    WHERE /*label*/"""
-
-# A requirement, hypothesis or experiment record is its writer's own: a write supersedes
-# only its writer's records of the key (`records._own`), so each writer's records of a key
-# are a line of their own, and the query with no time field serves each line's live record
-# (`_matching_records`). The record that applied at `as_of` is chosen in each line as
-# `_DECIDERS` chooses it for a key, and the label condition applies to it, so a hidden one
-# drops its writer's line and never gives its place to the record it superseded. Another
-# writer's record, hidden, deleted or later, never takes a line's place.
-_WRITER_DECIDERS = f"""
-    SELECT * FROM (
-        SELECT * FROM ({_ROWS_AT_K}) AS a
-        WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
-        ORDER BY a.first_version DESC, a.record_id DESC
-        LIMIT 1 BY a.namespace, a.memory_key, a.identity_agent, a.user_id, a.session_id,
+        LIMIT 1 BY a.namespace, a.memory_key,/*line*/
                    if(a.memory_key = '', a.record_id,
                       toUUID('00000000-0000-0000-0000-000000000000'))
     )
     WHERE /*label*/"""
+
+# One record a logical key.
+_DECIDERS = _LATEST_IN_LINE.replace("/*line*/", "")
+
+# A requirement, hypothesis or experiment record is its writer's own: a write supersedes
+# only its writer's records of the key (`records._own`), so each writer's records of a key
+# are a line of their own, and the query with no time field serves each line's live record
+# (`_matching_records`). So a hidden record drops its writer's line alone, and another
+# writer's record, hidden, deleted or later, never takes a line's place.
+_WRITER_DECIDERS = _LATEST_IN_LINE.replace(
+    "/*line*/", " a.identity_agent, a.user_id, a.session_id,"
+)
 
 # A decision's versions tile by said time (`decision_current`), and one said before the
 # current version is written after it: the record that applied at `as_of` is the one whose
@@ -427,6 +423,25 @@ def _build_record_query_at(
     return label_scope.fill(sql, label, params), params
 
 
+# The versions of the active records the read drops after it by their writer's memory row
+# at the key (`hidden_records`): a record carries the removals that row had when it was
+# written, so it lacks one the row took since, and none of its versions is served. The
+# rows are those of the namespace's names (`/*key*/`) whose newest version, deleted or
+# not, carries a removal the request does not hold (`/*removals*/`,
+# `label_scope.removals_and`), so the term is bound by the scope's removals and not by the
+# records read; a row is a record's writer's in the record's own namespace. The records
+# are those `hidden_records` judges, each active one with a key whose own row the
+# condition admits.
+_HIDDEN_BY_WRITER = f"""
+  AND record_id NOT IN (
+    SELECT r.record_id FROM loom.memory_records AS r FINAL
+    WHERE r.org = {{org:String}} AND /*label:r*/ AND r.memory_key != ''
+      AND {_live_record("r.")}
+      AND (r.namespace, r.memory_key, r.identity_agent, r.user_id, r.session_id) IN (
+        SELECT namespace, memory_key, agent, user_id, session_id FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND /*key*/ AND NOT (1/*removals*/)))"""
+
+
 async def record_history_start(
     org: str,
     namespace: str,
@@ -435,25 +450,29 @@ async def record_history_start(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """The oldest version stamp of the namespace's record history that `label`, the
-    request's label scope of the namespace, admits; 0 when it admits none. A condition
-    that reads a label column applies to each version after `FINAL`, as the history reads
-    take it, so a version the request may not read never says where the history it is
-    served starts; the plain filter names the namespace alone, which every copy of a
-    version shares, and merges nothing. It reads the namespace's whole range of the
-    history, so a caller reads it only when its answer is needed. `fenced_users` are the
-    users an erasure's fence holds, lowercased: their records are left out, as the read
-    drops them."""
+    """The oldest version stamp of the namespace's record history that the request may be
+    served under `label`, its label scope of the namespace; 0 when there is none. A
+    condition that reads a label column applies to each version after `FINAL`, as the
+    history reads take it; the plain filter names the namespace alone, which every copy of
+    a version shares, and merges nothing. While the scope leaves out a removal, the
+    versions of an active record whose writer's memory row carries one are left out too
+    (`_HIDDEN_BY_WRITER`), as the read drops that record. So no version the request may not
+    read says where the history it is served starts. It reads the namespace's whole range
+    of the history, so a caller reads it only when its answer is needed. `fenced_users`
+    are the users an erasure's fence holds, lowercased: their records are left out, as the
+    read drops them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    fenced = ""
+    terms = ""
     if fenced_users:
-        fenced = " AND lower(user_id) NOT IN {users:Array(String)}"
+        terms = " AND lower(user_id) NOT IN {users:Array(String)}"
         params["users"] = list(fenced_users)
+    if removals := label_scope.removals_and(label, namespace, params, prefix="hw"):
+        terms += _HIDDEN_BY_WRITER.replace("/*removals*/", removals)
     final = " FINAL" if label.reads_labels else ""
     sql = (
         f"SELECT min(version) AS oldest FROM loom.memory_record_versions{final} "
-        f"WHERE org = {{org:String}} AND /*label*/{fenced}"
+        f"WHERE org = {{org:String}} AND /*label*/{terms}"
     )
     row = await ch.query_one(label_scope.fill(sql, label, params), params)
     return int(row["oldest"]) if row else 0

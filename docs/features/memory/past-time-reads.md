@@ -887,8 +887,8 @@ serves nothing, and no older record of the key comes back. A requirement, hypoth
 experiment record is its writer's own, and the query with no time field returns each
 writer's record of a key, so with `as_of` the record that applied is chosen in each
 writer's records of the key, one for each writer: a record the caller may not read, or
-one that serves nothing, ends its writer's records alone. A record written with no key is
-its own logical key. Filters and predicates select as they do with no time field.
+one that serves nothing, leaves out that writer's record alone. A record written with no
+key is its own logical key. Filters and predicates select as they do with no time field.
 
 Each row is the version row chosen and carries `version`, `recorded_at`, `since`
 (`current`, `changed` or `deleted`) and `superseded_at`, and under `as_of` its
