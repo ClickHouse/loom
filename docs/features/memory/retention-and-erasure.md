@@ -545,22 +545,22 @@ one agent's or user's memories in one namespace only
 ([delete is not erase](#delete-is-not-erase)).
 
 While a `namespace` or `namespace_list` erasure is unfinished (a failed one until the
-recovery worker ends it), a write it may reach answers 503 `BACKEND_UNAVAILABLE`, retryable,
-and stores nothing: memory intake, and a document, a working-memory block, a context
-offload or a conversation turn, its vector or its save, written to a namespace the erasure
-names or to that namespace's derived shadow. So do `knowledge.delete` and
+recovery worker ends it), a write it may reach answers 503 `BACKEND_UNAVAILABLE`,
+retryable, and stores nothing: memory intake, and a document, a working-memory block, a
+context offload or a conversation turn, its vector or its save, written to a namespace the
+erasure names or to that namespace's derived shadow. So do `knowledge.delete` and
 `knowledge.bulk_delete` of a document there, and on ClickHouse a `working_memory.delete`,
 whose tombstone copies the block; `knowledge.move` leaves such a document where it is and
 answers it `erased`. A `session` erasure holds back the turns of its own session, their
-vectors and their saves. Send the write again once the erasure
-finishes (`erasure.status`). A queued `knowledge.ingest` job runs again 30 seconds later
-on its own, its attempt not counted. A write that read the ledger before the erasure was
-recorded can still land after the step that erases its table: under ClickHouse any of
-them, and under Postgres a context offload, a turn or its vector, whose reads no lock
-orders with the step. So can a write of the previous build during an upgrade. The
-erasure's final census counts such a row, and the erasure does not complete while one is
-left. A `user_id` erasure holds back memory intake alone
-([memory consent](../../architecture/memory-consent.md)).
+vectors and their saves. Send the write again once the erasure finishes
+(`erasure.status`). A queued `knowledge.ingest` job runs again 30 seconds later on its
+own, its attempt not counted. A write that read the ledger before the erasure was recorded
+can still land after the step that erases its table: under ClickHouse any of them, and
+under Postgres a context offload, a turn or its vector, whose reads no lock orders with
+the step. So can a write of the previous build during an upgrade. The erasure's final
+census counts such a row, and the erasure does not complete while one is left. A `user_id`
+erasure holds back memory intake alone ([memory
+consent](../../architecture/memory-consent.md)).
 
 | `scope_type`     | `scope_value`                                                                  | Who may request it                               |
 | ---------------- | ------------------------------------------------------------------------------ | ------------------------------------------------ |

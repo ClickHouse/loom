@@ -414,9 +414,13 @@ async def _move(
         reason = "busy"
     except _ServesMore:
         reason = "exists"
-    except DocumentErased:  # under the Postgres authority: an erasure removed it meanwhile
+    except (DocumentErased, ErasureUnfinished):
+        # An erasure removed it meanwhile (under the Postgres authority), or one recorded
+        # since the last read holds back the copy or the source's delete (or a full page of
+        # them, which no read can judge): its copy is taken back, and it is answered as the
+        # move's own reads answer it. The copy may have left its vectors in the index where
+        # it went.
         reason = "erased"
-        # The copy taken back may have left its vectors in the index where it went.
         await chunk_writes.reset_after_erasure(org, dst)
     finally:
         if uri in moved:
@@ -793,9 +797,8 @@ async def _copy(
             raise _TakenBack
     except BaseException as e:  # a cancel too: what this copy wrote must not serve
         if not writes.published_anyway(e):
+            # An erasure that held it back resets the index there (`_move`).
             await _take_back_held(copy)
-            if isinstance(e, ErasureUnfinished):  # its vectors may be in the index there
-                await chunk_writes.reset_after_erasure(doc.org, dst)
         raise
     return copy
 

@@ -1058,6 +1058,31 @@ def test_a_released_held_issue_now_ignored_is_forgotten(
     assert _listings(hub, API) == ["2026-01-01T00:29:00.000Z"]
 
 
+# Fails when an issue an unfinished erasure held back keeps a reason built from its class
+# name, which reads back as the item's own failure: a held ingest job and a held file of
+# every other kind wait with a reason of class `dependency`.
+def test_an_issue_an_unfinished_erasure_holds_back_waits_as_a_dependency_s_failure(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.errors import ErasureUnfinished
+
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item(API)])]
+    hub.issue(API, 1, updated=10)
+
+    async def held(*_a: Any, **_k: Any) -> Any:
+        raise ErasureUnfinished(
+            "A document write waits for an unfinished erasure that may reach it",
+            whole_namespace=True,
+        )
+
+    monkeypatch.setattr(source_sync_github.native_write, "write_native", held)
+    _sync()
+    [_revision, passes, reason] = _detail(world)["file_waits"]["acme/api#1"]
+    assert (passes, reason) == (1, failures.ERASURE_WAIT)
+    assert failures.reason_class(reason) == "dependency"
+    assert world.upserts == []
+
+
 def test_a_given_up_issue_is_tried_again_by_the_next_full_listing(
     world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
 ) -> None:

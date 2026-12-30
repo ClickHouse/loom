@@ -464,6 +464,37 @@ async def test_an_erasure_registered_while_it_copied_takes_the_copy_back_before_
     assert store["deleted"] == [] and store["audited"] == []
 
 
+# Fails when an erasure of the source recorded after the move's last read, whose hold
+# refuses the source's delete, answers the call 503: the copy is taken back and the
+# document answered `erased`, as the move's own reads answer it, and the others move.
+async def test_an_erasure_recorded_after_the_last_read_answers_erased_and_takes_the_copy_back(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = "doc://b.md"
+    store["src"][other] = _doc("src", other, title="B")
+    resets: list[tuple[str, str]] = []
+    delete = move._delete_source
+
+    async def held(doc: DocumentRow) -> Any:
+        if doc.source_uri == URI:
+            raise ErasureUnfinished("A move waits for an unfinished erasure")
+        return await delete(doc)
+
+    async def reset(org: str, ns: str) -> None:
+        resets.append((org, ns))
+
+    async def take_back_copy(copy: move._Copy) -> None:
+        store["taken_back"].append(copy.doc.source_uri)
+
+    monkeypatch.setattr(move, "_delete_source", held)
+    monkeypatch.setattr(move, "_remove_copy", take_back_copy)
+    monkeypatch.setattr(move.chunk_writes, "reset_after_erasure", reset)
+    out = await _run(uris=[URI, other])
+    assert _answers(out) == [(URI, False, "erased"), (other, True, "")]
+    assert store["copied"] == [URI, other] and store["taken_back"] == [URI]
+    assert store["deleted"] == [other] and resets == [(ORG, "dst")]
+
+
 async def test_one_source_failing_leaves_the_others_answered(store: dict[str, Any]) -> None:
     uris = ["doc://1", "doc://2", "doc://3", "doc://4"]
     store["src"] = {u: _doc("src", u) for u in uris}
@@ -1079,10 +1110,11 @@ async def test_a_copy_an_unfinished_erasure_holds_back_is_taken_back_with_its_ve
     real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a copy whose row an unfinished erasure of the destination held back
-    (ErasureUnfinished, before the row was sent) leaves what it wrote there: its chunks,
-    or the vectors they put in the index, which the erasure's step may already have
-    passed. The copy is taken back, the index there is asked to drop them, and the source
-    stays."""
+    (ErasureUnfinished, before the row was sent), one recorded after the move's last read,
+    leaves what it wrote there: its chunks, or the vectors they put in the index, which
+    the erasure's step may already have passed. The copy is taken back, the index there is
+    asked to drop them once, the source stays, and the document is answered `erased`, as
+    the move's own reads answer it."""
     real_copy["copy_gate"].set()
     resets: list[tuple[str, str]] = []
 
@@ -1094,8 +1126,7 @@ async def test_a_copy_an_unfinished_erasure_holds_back_is_taken_back_with_its_ve
 
     monkeypatch.setattr(documents_repo, "insert_one", held)
     monkeypatch.setattr(move.chunk_writes, "reset_after_erasure", reset)
-    with pytest.raises(ErasureUnfinished):
-        await _run()
+    assert _answers(await _run()) == [(URI, False, "erased")]
     assert "taken back" in real_copy["events"] and resets == [(ORG, "dst")]
     assert real_copy["deleted"] == [] and URI not in real_copy["dst"]
 
@@ -2000,8 +2031,11 @@ async def test_a_hold_that_refuses_the_sources_delete_takes_the_copys_map_back(
     monkeypatch.setattr(move, "_default_client", lambda: None)
     monkeypatch.setattr(move.documents_repo, "insert_one", landed)
     monkeypatch.setattr(move, "_delete_source", refused)
-    with pytest.raises(error):
-        await _run()
+    if error is ErasureUnfinished:  # answered as the move's own reads answer an erasure
+        assert _answers(await _run()) == [(URI, False, "erased")]
+    else:
+        with pytest.raises(error):
+            await _run()
     assert "taken back" in real_copy["events"] and real_copy["audited"] == []
     assert written == [("dst", 1)] and deleted == [("dst", [(URI, 1)])]
 

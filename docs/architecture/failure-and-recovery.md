@@ -319,7 +319,11 @@ by that value that search may not find it yet
 
 A failure in an ingest job or a sync item is one of two classes: `item`, the item's own
 fault, and `dependency`, when the embedder, an extractor, a store or the source's upstream
-did not answer. The class comes from the failure itself (`server/knowledge/domain/failures.py`):
+did not answer, or when an unfinished erasure that may reach the item held back its write
+(no dependency is down there, so nothing is checked or held: a sync item waits with the
+reason `erasure_unfinished` and is charged its pass, and an ingest job waits 30 seconds
+with its attempt given back). The class comes from the failure itself
+(`server/knowledge/domain/failures.py`):
 a provider, store or extractor outage, or an upstream answer of `5xx` or none, is a
 dependency's; an upstream answer the fetch cannot use (a body that is not JSON) is the
 item's own. A timeout or a failed connection is the upstream's only where an item's
