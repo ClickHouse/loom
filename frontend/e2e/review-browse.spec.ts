@@ -851,6 +851,54 @@ for (const width of [320, 390]) {
   });
 }
 
+test("Curator separates live findings from the requirement blocking scheduled reviews", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 900 });
+  await installApi(page);
+  await page.route("**/v1/curator.status", (route) =>
+    route.fulfill({
+      json: {
+        mode: "findings",
+        state: "deployment_off",
+        setup: [
+          {
+            code: "deployment_on",
+            title: "Curator is enabled",
+            changed_by: "operator",
+            needed_for: "pass",
+            met: false,
+          },
+        ],
+        stale: {
+          items: [
+            {
+              memory_id: "first",
+              memory_key: "hint:first",
+              agent: "analyst",
+              user_id: "-",
+              session_id: "-",
+              title: "Runbook changed",
+              code: "stale_link",
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=curator`);
+  await expect(page.getByRole("button", { name: /Out of date \(1\)/ })).toBeVisible();
+  await expect(page.getByText("Not running")).toBeVisible();
+  const next = page.getByText(/Ask a deployment operator to check LOOM_CURATOR_ENABLED/);
+  await expect(next).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "Full report" }).click();
+  await expect(next).toBeVisible();
+  const schedule = page.getByRole("region", { name: "Scheduled reviews" });
+  await expect(schedule.getByRole("button", { name: "Curator run history" })).toBeVisible();
+  await expect(schedule).not.toContainText("is due");
+  await expect(page.getByRole("button", { name: "hint:first" })).toBeVisible();
+  expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  expect(await violations(page)).toEqual([]);
+});
+
 for (const width of [1400, 375]) {
   test(`browse tabs explain empty lists and lead to live findings at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });

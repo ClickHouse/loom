@@ -1203,10 +1203,9 @@ async def test_unconfigured_backends_are_noted_as_stubs(run: Any) -> None:
 
 def test_a_code_link_erasure_waits_longer_than_a_linking_pass_runs() -> None:
     from server.erasure.app import saga_steps
-    from server.workers.registry import _WORKERS, _spec_for
+    from server.workers.registry import worker_spec
 
-    (row,) = [w for w in _WORKERS if w.name == "memory_code_links"]
-    assert _spec_for(row).deadline_seconds() < saga_steps._LINK_PASS_WAIT_S
+    assert worker_spec("memory_code_links").deadline_seconds() < saga_steps._LINK_PASS_WAIT_S
 
 
 @pytest.mark.parametrize("scope", ["user_id", "namespace"])

@@ -886,10 +886,10 @@ them.
 The `org_delete` worker sets both gauges at the end of each pass
 ([deleting an org](../../architecture/cells.md#deleting-an-org)), with no attributes.
 
-| Metric                         | Type  | Meaning                                                                                                                    |
-| ------------------------------ | ----- | -------------------------------------------------------------------------------------------------------------------------- |
-| `loom.org_delete.waiting_orgs` | gauge | orgs due for the ClickHouse delete past the 1,000 one pass names, left for the next pass                                   |
-| `loom.org_delete.stuck`        | gauge | deletions whose count still found rows after three rounds; each is named in a log line, and `loom org erase` runs it again |
+| Metric                         | Type  | Meaning                                                                                                                                                                                                                                                          |
+| ------------------------------ | ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.org_delete.waiting_orgs` | gauge | orgs left for the next pass: due for the ClickHouse delete past the 1,000 one pass names, whose content key step ran out of time in the pass, or whose content shard step waits for the masking pass, a backup, a cache or a Cloud backup configuration not read |
+| `loom.org_delete.stuck`        | gauge | deletions whose count still found rows after three rounds; each is named in a log line, and `loom org erase` runs it again                                                                                                                                       |
 
 ### Org sign-in connections and token issuers
 
