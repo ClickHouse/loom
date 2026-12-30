@@ -1008,11 +1008,11 @@ def _stored_world() -> _StoredCH:
     )
 
 
-def _labels(monkeypatch: pytest.MonkeyPatch, *, shadow_read: bool) -> None:
-    """A caller whose labels read a set of the shadow, or none of it."""
+def _labels(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A caller whose labels read a set of the shadow."""
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, shadows={_SHADOW: (7,)} if shadow_read else {})
+        return LabelScope(targets=targets, shadows={_SHADOW: (7,)})
 
     monkeypatch.setattr(label_scope, "_loader", loader)
 
@@ -1037,29 +1037,12 @@ async def _opened(ch: _StoredCH, *hits: _MemorySearchHit) -> list[tuple[tuple[st
     return sorted((t.memory_keys, t.content) for t in turns)
 
 
-async def test_a_labelled_hit_opens_the_turns_stored_beside_it_in_the_shadow(monkeypatch) -> None:
-    """A capture stores a labelled fact's links and turns in the target's derived shadow,
-    so the pass reads them there, under the caller's label condition, and never opens
-    another row of the hit's key. Fails when both reads bind the target, which opens the
-    namespace's row of the key for the labelled hit and the labelled turn for none."""
-    _labels(monkeypatch, shadow_read=True)
-    ch = _stored_world()
-    assert await _opened(ch, _labelled_hit("home", "alice")) == [(("home",), "the labelled turn")]
-    (_, links), (_, turns) = ch.calls
-    assert (links["ns"], links["linked"], links["rows"]) == (
-        _SHADOW,
-        ["ns", _SHADOW],
-        [_ALICE_HOME],
-    )
-    assert turns["pairs"] == [(_SHADOW, "ev-apart")]
-
-
 async def test_a_hit_of_the_namespace_reads_as_it_did_beside_a_labelled_one(monkeypatch) -> None:
     """A hit of the namespace's own rows is read by the statements and parameters it is
     read by alone, and a turn stored in the shadow opens only under the labelled fact
     whose link is stored beside it: a fact of the namespace that links it reaches it by no
     read of the namespace. Fails when the two hits share one read."""
-    _labels(monkeypatch, shadow_read=True)
+    _labels(monkeypatch)
     alone = _stored_world()
     assert await _opened(alone, _row_hit("plain", "bob")) == [(("plain",), "bob's turn")]
     ch = _stored_world()
@@ -1070,18 +1053,6 @@ async def test_a_hit_of_the_namespace_reads_as_it_did_beside_a_labelled_one(monk
     assert [call for call in ch.calls if call[1]["linked"] == ["ns"]] == alone.calls
 
 
-async def test_a_hit_stored_in_a_shadow_the_caller_does_not_read_opens_nothing(
-    monkeypatch,
-) -> None:
-    """No search serves such a hit, and the pass reads no name the caller's label condition
-    leaves out, nor the hit's key under another name. Fails when the hit's rows are read
-    under the target, which opens the namespace's row of its key."""
-    _labels(monkeypatch, shadow_read=False)
-    ch = _stored_world()
-    assert await _opened(ch, _labelled_hit("home", "alice")) == []
-    assert ch.calls == []
-
-
 async def test_the_row_cap_is_one_bound_over_the_rows_of_every_name(
     monkeypatch, checked: list[dict[str, Any]]
 ) -> None:
@@ -1090,7 +1061,7 @@ async def test_the_row_cap_is_one_bound_over_the_rows_of_every_name(
     cap, the labelled memory keeps its row and the two keep the cap between them. Fails
     when each name's rows are capped apart, which hands the high-content check more rows
     than the cap."""
-    _labels(monkeypatch, shadow_read=True)
+    _labels(monkeypatch)
     cap = deep._RAW_EVIDENCE_ROW_CAP
     said = [f"bob turn {i}." for i in range(cap + 1)]
     ch = _StoredCH(

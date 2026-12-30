@@ -2983,12 +2983,16 @@ links under the namespace the row is stored in and its target. Search's source p
 and `memory.ask`'s deep pass read a hit's memory under the name it is stored in, under the
 caller's label condition, and its links under that name and, for a shadow, the target,
 whose links they follow by the memory's id alone: a fact revised under a label keeps its
-id in the shadow and the links and turns of its earlier versions in the target. Each link
-joins only a turn stored under its own name (`payload._source_passages`,
+id in the shadow and the links and turns of its earlier versions in the target. A link
+joins a turn stored under its own name and, for a link of the shadow, under the target: a
+capture no per-item read attributes that restates a key whose live version is labelled
+stores the fact and its link in the shadow and its turns in the target. A link of the
+target joins only a turn of the target (`payload._source_passages`,
 `deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
-its reader is served, never through a fact of the namespace that links it. Every other read that serves a session's turns reads the
-target alone, the session read that tells whether a session holds evidence turns among them
-(`session_lexical.session_source`), so such a turn never shows. Who may delete a session
+its reader is served, never through a fact of the namespace that links it. Every other
+read that serves a session's turns reads the target alone, the session read that tells
+whether a session holds evidence turns among them (`session_lexical.session_source`), so
+such a turn never shows. Who may delete a session
 counts such a turn only for its writer and an admin of the namespace (`session_writers`,
 `session_reach.delete_verdict`): another reader's turn neither refuses a delete nor
 confirms the session, a session of the caller's turns there alone stays theirs to delete,

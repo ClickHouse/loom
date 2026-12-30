@@ -31,6 +31,7 @@ from server.memory.app.search.named_memories import (
     MemoryTerm,
     fill_terms,
     link_names,
+    link_turns,
     links_of,
     memories_sql,
     memory_name,
@@ -937,9 +938,11 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     if sessions := getattr(input, "session_ids", None):
         scope_sql += " AND session_id IN {sessions:Array(String)}"
         asked["sessions"] = list(sessions)
-    # Each link's turn under the name the link is stored in, so a turn is served only
-    # through a link stored beside it.
-    pairs = sorted({(str(r["namespace"]), str(r["evidence_id"])) for r in links})
+    # Each link's turn under the name the link is stored in or, for a link of a shadow, its
+    # target (`link_turns`), so a turn is served only through a link stored beside it or in
+    # the shadow of its name.
+    turns = [link_turns(str(r["namespace"]), str(r["evidence_id"])) for r in links]
+    pairs = sorted({turn for of_link in turns for turn in of_link})
     rows = await ch.query_all(
         f"""
         SELECT namespace, toString(evidence_id) AS eid,
@@ -954,19 +957,21 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
         """,
         {**asked, "nss": sorted({name for name, _ in pairs}), "pairs": pairs},
     )
-    # A passage has no sensitivity of its own; one that reads as `high` is not served.
+    # A passage has no sensitivity of its own; one that reads as `high` is not served, nor
+    # does a turn under another name stand in for it.
     bodies = {
         (str(r["namespace"]), str(r["eid"])): (
-            str(r["body"] or ""),
-            str(r.get("source_class") or ""),
+            ("", "")
+            if reads_high(str(r["body"] or ""))
+            else (str(r["body"] or ""), str(r.get("source_class") or ""))
         )
         for r in rows
-        if not reads_high(str(r["body"] or ""))
     }
     passages: dict[tuple[str, ...], _Passage] = {}
-    for r in links:
+    for r, of_link in zip(links, turns, strict=True):
         eid = str(r["evidence_id"])
-        text, stored = bodies.get((str(r["namespace"]), eid), ("", ""))
+        turn = next((t for t in of_link if t in bodies), None)
+        text, stored = bodies[turn] if turn else ("", "")
         if text:
             span = (int(r.get("char_start") or 0), int(r.get("char_end") or 0))
             held_memory = bool(r.get("memory_held"))

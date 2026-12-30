@@ -58,6 +58,7 @@ from server.memory.app.search.named_memories import (
     MemoryTerm,
     fill_terms,
     link_names,
+    link_turns,
     links_of,
     memory_name,
     memory_terms,
@@ -300,14 +301,14 @@ def join_links_to_evidence(
     links: list[dict[str, Any]], evidence: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """The rows a one-statement FINAL JOIN FINAL would return, built from the two
-    keyed reads: one row per live link whose evidence row, stored under the link's own
-    name, is live and non-empty. `fetch_raw_evidence` orders the rows of every name
-    together (`_joined_order`)."""
+    keyed reads: one row per live link whose evidence row is live and non-empty, stored
+    under the first of the link's names that holds it (`named_memories.link_turns`).
+    `fetch_raw_evidence` orders the rows of every name together (`_joined_order`)."""
 
     by_id = {_stored(e): e for e in evidence}
     out: list[dict[str, Any]] = []
     for link in links:
-        ev = by_id.get(_stored(link))
+        ev = next((by_id[turn] for turn in _turns_of(link) if turn in by_id), None)
         if ev is None:
             continue
         char_start = int(link.get("char_start") or 0)
@@ -332,6 +333,11 @@ def join_links_to_evidence(
 def _stored(row: Mapping[str, Any]) -> tuple[str, str]:
     """The name a link or an evidence row is stored under, and its evidence id."""
     return str(row.get("namespace") or ""), str(row.get("evidence_id") or "")
+
+
+def _turns_of(link: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Where the turn `link` names can be stored (`named_memories.link_turns`)."""
+    return link_turns(*_stored(link))
 
 
 def _is_scoped(row: Mapping[str, Any]) -> bool:
@@ -485,7 +491,7 @@ async def _joined_under(
     by_key, by_id, cited = memory_terms(hits, search_input, params)
     links_sql = fill_terms(_links_sql(by_key, by_id, in_scope, held_out=held_out), labels, params)
     links = await client.query_all(links_sql, params=params)
-    pairs = sorted({_stored(r) for r in links if r.get("evidence_id")})
+    pairs = sorted({turn for r in links if r.get("evidence_id") for turn in _turns_of(r)})
     evidence = (
         await client.query_all(_evidence_sql(in_scope), params={**base, "pairs": pairs})
         if pairs
@@ -513,23 +519,24 @@ async def fetch_raw_evidence(
     still counts for the scoped-first rule, so a memory whose scoped turn is held opens no
     window turn in its place.
 
-    A hit's memory is read under the name it is stored in, a name the request's labels read,
-    and its links and turns under that name and, for a shadow, its target's
-    (`named_memories.fill_terms`, `terms_names`, `link_names`).
+    A hit's memory is read under the name it is stored in, a name the request's labels
+    read, and its links under that name and, for a shadow, the target; a link of a shadow
+    joins its turn under the shadow or else the target (`named_memories.fill_terms`,
+    `terms_names`, `link_names`, `link_turns`).
 
     Two keyed reads a name, no FINAL: the links of those rows (a key-prefix read on
     `memory_belief_sources`, latest version per `(namespace, memory_key, evidence_id)` by
-    `LIMIT 1 BY`, the tombstone filter outside), then the evidence row each link names under
-    its own name (a read of `memory_evidence` by `(namespace, evidence_id)`, latest version
-    per pair, tombstone outside; the 256-row granules keep the read to the rows asked
-    for). The join is done
-    here, and rows are ranked per memory with scoped support types first and a real span
-    before a (0,0) one, then oldest first — the order a one-statement FINAL JOIN FINAL
-    gives, so the caps below see the same rows. The row cap bounds the rows that can open,
-    those of every name together, a row of each memory in turn (`spread_in_order`), so a
-    memory of many links leaves the others a share. The character caps, per memory and in
-    total, which both count a turn as the block the turns render to holds it, are applied
-    in Python (`_bounded_turns`) so the statements stay simple and the caps are exact.
+    `LIMIT 1 BY`, the tombstone filter outside), then the evidence rows the links name (a
+    read of `memory_evidence` by `(namespace, evidence_id)`, latest version per pair,
+    tombstone outside; the 256-row granules keep the read to the rows asked for). The join
+    is done here, and rows are ranked per memory with scoped support types first and a
+    real span before a (0,0) one, then oldest first — the order a one-statement FINAL JOIN
+    FINAL gives, so the caps below see the same rows. The row cap bounds the rows that can
+    open, those of every name together, a row of each memory in turn (`spread_in_order`),
+    so a memory of many links leaves the others a share. The character caps, per memory
+    and in total, which both count a turn as the block the turns render to holds it, are
+    applied in Python (`_bounded_turns`) so the statements stay simple and the caps are
+    exact.
     """
 
     org, namespace = search_input.org, search_input.namespace

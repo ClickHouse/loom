@@ -164,11 +164,21 @@ def fill_terms(sql: str, scope: label_scope.LabelScope, params: dict[str, Any]) 
 
 
 def link_names(name: str) -> list[str]:
-    """The names the links and turns of a memory stored under `name` are stored in: its
-    own, and for a derived shadow its target's too. A memory id is one logical row across
-    a target and its shadow, so a memory captured unlabelled and then revised under a
-    label holds its next version in the shadow under the same id, while the links and
-    turns of its earlier versions stay in the target, which every reader of the target
-    reads. The target's links are followed by the ids of the memories read under `name`,
-    never by identity, so another row of the target with the same key opens none."""
-    return sorted({name, naming.target_of(name)})
+    """The names a memory's links, or a link's turn, stored beside `name` can be stored
+    in: `name` itself first, and for a derived shadow its target, whose rows every reader
+    of the shadow reads; a target reaches no name of its shadow. A memory id is one
+    logical row across a target and its shadow, so a memory captured unlabelled and then
+    revised under a label holds its next version in the shadow under the same id, while
+    the links and turns of its earlier versions stay in the target. A capture no per-item
+    read attributes that restates a key whose live version is labelled stores the fact
+    and its link in the shadow and its turns in the target. The target's links are
+    followed by the ids of the memories read under `name`, never by identity, so another
+    row of the target with the same key opens none."""
+    target = naming.target_of(name)
+    return [name] if target == name else [name, target]
+
+
+def link_turns(namespace: str, evidence_id: str) -> list[tuple[str, str]]:
+    """Where the turn a link stored under `namespace` names can be stored, as
+    `(namespace, evidence_id)`, the link's own name first (`link_names`)."""
+    return [(name, evidence_id) for name in link_names(namespace)]

@@ -34,6 +34,7 @@ TURN_HOME = "00000000-0000-0000-0000-0000000000e1"
 TURN_LABELLED = "00000000-0000-0000-0000-0000000000e2"
 TURN_APART = "00000000-0000-0000-0000-0000000000e3"
 TURN_KEPT = "00000000-0000-0000-0000-0000000000e4"
+TURN_RESTATED = "00000000-0000-0000-0000-0000000000e5"
 
 
 def _memory(
@@ -288,3 +289,39 @@ async def test_a_memory_revised_under_a_label_opens_the_turns_it_kept_in_the_nam
     assert await _deep(_relabelled(), labelled) == ([(("home",), kept)] if reads else [])
     passages = await _passages(monkeypatch, _relabelled(), labelled)
     assert passages == ({f"{SHADOW}/home": kept} if reads else {})
+
+
+def _restated() -> LocalCH:
+    """Alice's labelled fact of `home`, restated by a capture no per-item read attributes:
+    the capture stores the fact and its link in the shadow, beside the key's live labelled
+    version, and its turn in the namespace. Bob's fact of `plain` in the namespace links a
+    turn another capture stored in the shadow."""
+    return LocalCH(
+        ddl("memory"),
+        ddl("memory_belief_sources"),
+        ddl("memory_evidence"),
+        _memory(SHADOW, "alice", "home", HOME_LABELLED, READ),
+        _memory(NS, "bob", "plain", PLAIN),
+        _link(SHADOW, "home", HOME_LABELLED, TURN_RESTATED),
+        _link(NS, "plain", PLAIN, TURN_APART),
+        _turn(NS, TURN_RESTATED, "the restating turn"),
+        _turn(SHADOW, TURN_APART, "the turn stored apart"),
+    )
+
+
+@pytest.mark.parametrize("form", ["reading", "requested", "own", "others", "none"])
+async def test_a_link_stored_in_the_shadow_opens_its_turn_in_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """A link stored in the shadow joins its turn in the shadow or, failing that, in the
+    namespace, so the labelled hit opens the restating turn for a reader of its set, in
+    the deep pass and as its source passage, and for no other reader. A link of the
+    namespace joins only a turn of the namespace: Bob's fact opens nothing. Fails when a
+    shadow link joins only a turn stored in the shadow."""
+    _labels(monkeypatch, form)
+    hits = _hit("plain", "bob"), _hit("home", "alice", SHADOW)
+    reads = form in ("reading", "requested", "own")
+    said = "the restating turn"
+    assert await _deep(_restated(), *hits) == ([(("home",), said)] if reads else [])
+    passages = await _passages(monkeypatch, _restated(), *hits)
+    assert passages == ({f"{SHADOW}/home": said} if reads else {})
