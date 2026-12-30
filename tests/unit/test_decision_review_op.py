@@ -1031,6 +1031,24 @@ async def test_the_shared_head_a_review_reads_is_the_one_noted_for_its_audit_row
     assert noted and {label["label_set_id"] for held in noted.values() for label in held} == {7}
 
 
+async def test_a_change_to_the_version_alone_under_the_lease_stops_a_review(op: _Op) -> None:
+    version = 2**60 + 1
+    op.world.heads[MID] = _decision(version=version)
+    op.under_lease = [_decision(version=version + 1)]
+    with pytest.raises(PreconditionFailedError) as e:
+        await _review(BEN, if_version=str(version))
+    assert e.value.to_detail()["current_sha256"] == SHA
+    assert not op.world.records and not op.writes and not op.under_lease
+
+
+@pytest.mark.parametrize("version", [False, 1.5, "", "2.3", "-1", 2**64])
+def test_the_review_version_is_an_exact_unsigned_integer(version: Any) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        DecisionReviewInput(
+            org="o", namespace="ns", memory_id=MID, action="correct", if_version=version
+        )
+
+
 async def test_a_projection_behind_is_said_and_the_repeat_writes_it(op: _Op) -> None:
     await _review(BEN)
     op.fail_writes = [RuntimeError("store down")]
