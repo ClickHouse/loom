@@ -4956,21 +4956,19 @@ holds a fact under the key, the drawer opens the one the finding lists. Under ea
 [Served revisions](#served-revisions) section unfolded. The tab asks for 50 findings a
 section, and a card draws the first 10 of a list. The tab reads once each time it
 opens. A section the server could not compute says why, and a section with no finding
-says **Nothing to do**. Above the cards, **Scheduled pass** says
-[whether the curator's scheduled pass runs](../architecture/curator.md#whether-the-pass-runs)
-in the namespace: off, not turned on for the deployment, waiting for its first pass,
-overdue, failed, or on with the time the next pass is due. Under that it lists
-[what the curator still needs](../architecture/curator.md#what-the-curator-needs) in the
-namespace, each with what it is needed for (a pass, model opinions or a draftable
-question) and who can change it: an operator of the deployment, an org admin or a
-namespace admin. It shows when the newest pass ran and how it ended and, for a pass that
-asked a model, how that ended, the calls it made, what they cost and what the curator
-spent "over the current hour and the 24 before it" against its share of the namespace's
-daily cost cap. For a pass that
-took up reported facts, a **Corrections:** line counts how each ended, such as "A
-correction was prepared (2)". **Pass history**
-opens the [Runs page](runs.md#curator-passes) on the curator's passes. Every role sees the tab: below admin it shows when the newest
-pass ran and how it ended, and names the role the report needs.
+says **Nothing to do**.
+
+Open **Full report** and check **Scheduled reviews** to see when Curator last ran and when it is due.
+[Setup requirements](../architecture/curator.md#what-the-curator-needs) explain who can unblock a review.
+If the namespace schedule is off, a namespace admin can choose **Findings only** to save counts without model calls.
+If the deployment has scheduling disabled, ask the operator to check `LOOM_CURATOR_ENABLED`.
+During an upgrade the operator may need to check server readiness. For a restricted namespace, the operator
+can check worker access. Current findings refresh when you open Curator even while scheduled reviews are blocked.
+
+**Curator run history** opens the [Runs page](runs.md#curator-passes) filtered to Curator.
+The report shows model usage and spending against the daily limit when available.
+**Corrections** summarizes what happened to reported facts.
+People without admin access can see the latest run and the role required for the full report.
 On a deployment whose server does not serve the report, the tab says in one line that the
 curator's findings are not available there.
 
