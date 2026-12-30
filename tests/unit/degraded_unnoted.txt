@@ -863,6 +863,7 @@ server/memory/app/handlers.py::_retire_searched::1                              
 server/memory/app/handlers.py::_retire_summaries::1                                    write
 server/memory/app/handlers.py::_touch::1                                               write
 server/memory/app/handlers.py::finish_delete_check::1                                  write
+server/memory/app/handlers.py::rerun_delete_check::1                                   fail_closed  # a retry's run before its caller is known to be served the removed version: it answers found=false, as for no check, and the worker runs the check
 server/memory/app/high_fence.py::_settled_fence::1                                     write
 server/memory/app/high_fence.py::fence_committed::1                                    write
 server/memory/app/high_fence.py::recheck_live_vectors::1                               write

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Coroutine, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Coroutine, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final
@@ -71,7 +71,7 @@ async def namespace_for_id(
     from server.core import request_work
 
     request_work.note_lookup_by_id()
-    holders = await _holders(org, memory_id, strong=strong, own_actor=own_actor, role=role)
+    holders = await _holders(org, memory_id, strong=strong, own_actor=own_actor)
     request_work.memo(_HOLDERS)[(org, memory_id)] = holders
     reached = _one_reached(org, holders, await _holders_verdicts(org, holders, role))
     if reached is not None or not via_request or role is not Role.VIEWER:
@@ -91,33 +91,27 @@ async def read_holders(org: str, memory_id: str) -> list[str]:
     return list(held) if held is not None else await _holders(org, memory_id, strong=False)
 
 
-async def _holders(
-    org: str, memory_id: str, *, strong: bool, own_actor: str = "", role: Role = Role.VIEWER
-) -> list[str]:
+async def _holders(org: str, memory_id: str, *, strong: bool, own_actor: str = "") -> list[str]:
     """The live namespaces holding a head of `memory_id`, sorted: a shadow's head counted
     as its target's, soft-deleted ones left out; none for an id that is no UUID, with no
     read. `strong` and `own_actor` as `namespace_for_id` takes them. The heads are read
     across the org, those of a kept version and of a namespace the caller cannot reach too,
-    so the read runs apart from the request (`_lookup_scope`, `_apart_read`), and a head a
-    failed check may have left out is marked for the request only where the caller reaches
-    its target with `role` (`_note_reached_unverified`)."""
+    so the read runs apart from the request (`_lookup_scope`, `_apart_read`): a head a check
+    the read could not verify left out is no holder, and marks nothing."""
     import server.memory.store as memory_repo
 
     try:
         UUID(memory_id)
     except ValueError:
         return []
-    seen: set[str] = set()
     with checking_id():
         label = await _lookup_scope(org)
-        stored, _ = await _apart_read(
+        stored = await _apart_read(
             memory_repo.namespaces_of_id(
-                org, memory_id, strong=strong, own_actor=own_actor, label=label, seen=seen
+                org, memory_id, strong=strong, own_actor=own_actor, label=label
             )
         )
-        found = {naming.target_of(n) for n in stored}
-        await _note_reached_unverified(org, seen - found, role)
-    return await without_soft_deleted(org, sorted(found))
+    return await without_soft_deleted(org, sorted({naming.target_of(n) for n in stored}))
 
 
 # The name the lookup's private blocks keep their copies of the request's memos under.
@@ -195,42 +189,20 @@ def apart_blocks(
     )
 
 
-async def _apart_read[T](read: Coroutine[Any, Any, T]) -> tuple[T, bool]:
-    """`read`, a read of the heads of ids across the org or of what decides one, inside
-    `apart_blocks` with `scopes`, and whether a check in it could not verify. That check
-    marks nothing, neither the request nor an enclosing `fail_closed.noting_unverified`:
-    the scopes it builds are those of holders the caller may not reach, and the scope the
-    request reads the heads under was read before, counted (`_lookup_scope`)."""
+async def _apart_read[T](read: Coroutine[Any, Any, T]) -> T:
+    """`read`, a read of the heads of ids across the org, inside `apart_blocks` with
+    `scopes`. A check it could not verify marks nothing, neither the request nor an
+    enclosing `fail_closed.noting_unverified`: the scopes it builds are those of holders
+    the caller may not reach, so a mark would follow them, and the scope the request reads
+    the heads under was read before, counted (`_lookup_scope`). A head of a holder the
+    caller reaches that such a check left out thus answers as no head, unmarked."""
     from server.auth.fail_closed import noting_unverified
 
     with ExitStack() as blocks:
         for block in apart_blocks(scopes=True):
             blocks.enter_context(block)
-        return await noting_unverified(read, apart=True)
-
-
-async def _note_reached_unverified(org: str, targets: Iterable[str], role: Role) -> bool:
-    """Mark the request answered unverified (`fail_closed.note_answered_unverified`) when
-    one of `targets`, those of live heads the lookup of an id read and left out, is a
-    namespace the caller reaches with `role` whose label scope may have left its head out
-    through a failure: a check it could not verify, label state or an item set it could not
-    read, or removals it could not verify (as `namespace_labels` refuses a citation's
-    scope). The scope of the target alone says so, taken from the lookup's memo or built
-    over the gate and item checks the lookup made. Each reach check and scope is taken
-    apart from the request (`_apart_read`), so a head of a namespace the caller does not
-    reach marks nothing, as no such head does. Whether it marked."""
-    from server.auth.authz import row_reach
-    from server.auth.fail_closed import note_answered_unverified
-
-    for target in sorted(targets):
-        reached, _ = await _apart_read(row_reach(org, target, role))
-        if reached is not True:
-            continue
-        scope, heard = await _apart_read(label_scope.scope(org, [target]))
-        if heard or scope.shadows_unread or scope.items_unchecked or scope.removals_unverified:
-            note_answered_unverified()
-            return True
-    return False
+        answer, _ = await noting_unverified(read, apart=True)
+    return answer
 
 
 async def _requested_holder(org: str, memory_id: str, holders: Sequence[str]) -> str | None:
@@ -393,15 +365,15 @@ async def namespaces_for_ids(
     """Many ids resolved at once, each by `one_reached_holder`'s rule over the namespaces
     holding a live head of it, with no namespace noted for the call's ledger row: (memory
     id as given -> the one the caller reaches with `role`; whether a holder's grant or the
-    directory could not be read, or a failed check may have left out a head of a namespace
-    the caller reaches, `_note_reached_unverified`). Unlike `namespace_for_id`, a holder is
-    asked under the name its head is stored under, never its target's: `check_authorized`
-    refuses every reserved name, so an id held only in a derived shadow or a mirror is
-    absent. An id reached in none or several namespaces, or whose holder's grant could not
-    be read, is absent, one answer for each; when the directory could not be read every id
-    is absent, logged as `without_soft_deleted` logs it. Either failure is noted as the
-    server's, and the flag lets a caller that answers many ids say some went unchecked,
-    naming none. One read of the heads (`LIVE_HEADS_IDS_MAX` ids at most, read current)
+    directory could not be read). Unlike `namespace_for_id`, a holder is asked under the
+    name its head is stored under, never its target's: `check_authorized` refuses every
+    reserved name, so an id held only in a derived shadow or a mirror is absent. An id
+    reached in none or several namespaces, or whose holder's grant could not be read, is
+    absent, one answer for each; when the directory could not be read every id is absent,
+    logged as `without_soft_deleted` logs it. Either failure is noted as the server's, and
+    the flag lets a caller that answers many ids say some went unchecked, naming none;
+    neither is set for a head that a check in the read of the heads could not verify and
+    so left out. One read of the heads (`LIVE_HEADS_IDS_MAX` ids at most, read current)
     and the reach checks, apart from the request as `namespace_for_id`'s are
     (`_apart_read`, `_holders_verdicts`), and each namespace's reach asked once; no read
     for ids none of which is a UUID."""
@@ -417,20 +389,13 @@ async def namespaces_for_ids(
         return {}, False
     holders: dict[str, set[str]] = {}
     label = await _lookup_scope(org)
-    seen: set[str] = set()
-    heads, _ = await _apart_read(
-        memory_repo.live_heads(
-            org, sorted(set(canonical.values())), strong=True, label=label, seen=seen
-        )
+    heads = await _apart_read(
+        memory_repo.live_heads(org, sorted(set(canonical.values())), strong=True, label=label)
     )
     for head in heads:
         if head.tombstoned_at is None:
             holders.setdefault(head.memory_id, set()).add(head.namespace)
-    stored = {ns for found in holders.values() for ns in found}
-    unverified = await _note_reached_unverified(
-        org, seen - {naming.target_of(ns) for ns in stored}, role
-    )
-    live = await _live_holders(org, sorted(stored))
+    live = await _live_holders(org, sorted({ns for found in holders.values() for ns in found}))
     if live is None:
         return {}, True
     verdicts = await _holders_verdicts(org, live, role)
@@ -439,7 +404,7 @@ async def namespaces_for_ids(
         if (ns := _only_reached(sorted(found & verdicts.keys()), verdicts)) is not None:
             held[memory_id] = ns
     found_ids = {given: held[mid] for given, mid in canonical.items() if mid in held}
-    return found_ids, unverified or None in verdicts.values()
+    return found_ids, None in verdicts.values()
 
 
 async def current_heads(
