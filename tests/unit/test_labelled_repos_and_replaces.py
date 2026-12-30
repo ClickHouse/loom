@@ -1,12 +1,12 @@
 """Two reads of side rows that hold no label column judge them by the documents they
 belong to: the repositories a namespace's parse records are scoped to
 (`document_parses.repos_of_namespaces`) are those of the documents the caller's label
-scope admits under either name, and `exclude_replaced` (`document_links.replaced_targets_sql`)
-leaves out a document stored under either name that a replaces edge names, counting only
-an edge whose declaring document the caller reads. The statements run on clickhouse-local
-against the real tables, under a loader that answers as the real one does: a scope of a
-target reads its shadow's readable set and leaves out the target's rows that carry a
-removal the caller does not hold."""
+scope admits under either name, and `exclude_replaced`
+(`document_links.replaced_targets_sql`) leaves out a document stored under either name
+that a replaces edge names, counting only an edge whose declaring document no label hides
+from the caller. The statements run on clickhouse-local against the real tables, under a
+loader that answers as the real one does: a scope of a target reads its shadow's readable
+set and leaves out the target's rows that carry a removal the caller does not hold."""
 
 from __future__ import annotations
 
@@ -175,11 +175,12 @@ def _listed(rows: Sequence[Any]) -> set[tuple[str, str]]:
     return {(r["namespace"], r["source_uri"]) for r in rows}
 
 
-async def test_the_list_leaves_out_what_a_document_the_caller_reads_replaces() -> None:
+async def test_the_list_leaves_out_only_what_a_document_no_label_hides_replaces() -> None:
     """Fails when the filter matches the replaced documents under the targets' names alone
     (a shadow document a served one replaces stays), or counts an edge whose declaring
-    document the scope hides under either name, or one of another namespace's shadow (the
-    list would then leave out a document because of one the caller cannot read)."""
+    document the scope hides under either name, or one of another namespace's shadow, or
+    one there that carries a removal (the list would then leave out a document because of
+    one a label hides, or may hide, from the caller)."""
     rows = await documents_repo.list_with_chunk_counts(
         ORG, [NS], exclude_replaced=True, ch=_local(*REPLACING)
     )

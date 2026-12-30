@@ -1485,15 +1485,16 @@ decision mark of one of the repository's own documents (`repo-doc:<id>:`), since
 decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
-check states of the repositories a stale list names whatever its rows: those the
-live parse records of the documents the caller's label scope admits are scoped to
-(`document_parses.repos_of_namespaces`, at most 200) and `repo`. `marks_read.page_checks` keeps a repository the caller reads with
-every field, and one they cannot read only when a served row's open code marks or
-tracking sections name it, with its state and reason alone. A scope alone never puts an
-unreadable repository in `checked`, so it answers as an unknown one does
-(`test_check_lists_answer_alike_for_unknown_and_unreadable_repositories`). A list with no
-rows answers `checked` too: a server that cannot check a repository never reads as one
-with nothing stale. A marks read that fails serves the rows with empty `marks` and
+check states of the repositories a stale list names whatever its rows. These are `repo`
+when the list names one, else the repositories that the live parse records of its
+namespaces are scoped to (`document_parses.repos_of_namespaces`, at most 200). A record
+counts only when the caller's label scope admits its document. `marks_read.page_checks`
+keeps a repository the caller reads with every field, and one they cannot read only when a
+served row's open code marks or tracking sections name it, with its state and reason alone.
+A scope alone never puts an unreadable repository in `checked`, so it answers as an unknown
+one does (`test_check_lists_answer_alike_for_unknown_and_unreadable_repositories`). A list
+with no rows answers `checked` too: a server that cannot check a repository never reads as
+one with nothing stale. A marks read that fails serves the rows with empty `marks` and
 `tracks_code_in` and notes `marks_unread`; it never fails the list.
 
 **Counts elsewhere.** `knowledge.inspect`'s `anchors` counts the namespace's live anchors

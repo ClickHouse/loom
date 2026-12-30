@@ -49,6 +49,7 @@ from loom import (
     file_passages,
     file_path_builders,
     file_raised_types,
+    file_report_lead,
     file_result_uses,
     file_rust_conditions,
     file_rust_reports,
@@ -1301,6 +1302,7 @@ def _guard_evidence(
 def source_catalog(
     catalog: FileCatalog, sources: Mapping[str, str], expected_commit: str
 ) -> SourceCatalog | None:
+    from loom.file_declaration_evidence import can_verify
     from loom.file_declaration_evidence import sites as declaration_sites
 
     if expected_commit != catalog.commit or not isinstance(sources, Mapping):
@@ -1359,7 +1361,9 @@ def source_catalog(
     library = file_rust_reports.library_root(catalog, verified)
     rust = rust_loader(catalog, verified, library)
     branch_index = branches(catalog, verified, lambda s: _cached_terms(s, memo), _digest)
-    passage_docs, passage_links = file_passage_terms.build(catalog, verified, digest)
+    passage_docs, passage_links = file_passage_terms.build(
+        catalog, verified, digest, trees=trees if can_verify(catalog) else None
+    )
     return SourceCatalog(
         catalog=catalog,
         _documents=tuple(documents),
@@ -1788,7 +1792,7 @@ class _Reported(NamedTuple):
 
 def _preview_request(
     catalog: FileCatalog, query: str, org: str, namespace: str, preview: Mapping[str, Any]
-) -> _Pair | Behavior | Members | _Reported | _ResultPreview | None:
+) -> _Pair | Behavior | Members | _Reported | _ResultPreview | file_report_lead.Lead | None:
     if (
         len(query) > 256
         or org != catalog.org
@@ -1842,6 +1846,9 @@ def _preview_request(
     observed = observed_methods(catalog, query, files, preview, _terms)
     if observed and _available(catalog) is not None:
         return _Reported(observed, prior)
+    if not roles and not prior and len(files) >= 2 and (parts := file_passages.questions(query)):
+        if not _claimed(query, catalog):
+            return file_report_lead.candidate(catalog, parts, preview, _digest)
     return prior
 
 
@@ -2385,8 +2392,23 @@ class SourceCatalog:
         )
 
     def _confirm_request(
-        self, query: str, request: _Pair | Behavior | Members | _Reported | _ResultPreview
+        self,
+        query: str,
+        request: _Pair | Behavior | Members | _Reported | _ResultPreview | file_report_lead.Lead,
     ) -> tuple[str, ...]:
+        if isinstance(request, file_report_lead.Lead):
+            row = request.row
+            site = self._declaration_sites.get(row.qualified)
+            doc = next((d for d in self._passage_docs if d.path == row.path), None)
+            if (
+                site
+                and doc
+                and site.declaration is row
+                and site.body
+                and file_report_lead.supports(request, doc, site.body, _digest)
+            ):
+                return _locations(query, (row.path,))
+            return ()
         if isinstance(request, _ResultPreview):
             link = result_link(request.request, self._handoffs, _terms)
             if not link:
@@ -2700,6 +2722,17 @@ class SourceCatalog:
                     file_passage_terms.body_mentions(doc, distinct - observed)
                     for distinct in (first - second, second - first)
                 ):
+                    return ()
+                if all(x.lower().startswith("where ") for x in (left, right)):
+                    parts = file_passages.questions(query)
+                    if (
+                        parts
+                        and file_passage_terms.agreed_owner(
+                            self._passage_docs, parts, _digest, confirm_locations=True
+                        )
+                        == doc.path
+                    ):
+                        return _locations(query, selected, same_owner=True)
                     return ()
             return _locations(left + " and " + right, selected)
         docs = [d for d in self._passage_docs if d.path in selected]

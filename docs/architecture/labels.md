@@ -3994,17 +3994,22 @@ tombstoned one included.
   reads and supersedes the key's head under the namespace it names, in one transaction:
   no record write computes a label, so none is stored in a shadow.
 - **Delete.** `memory.delete` deletes the served version and then the version under the
-  other name (`source_trace` `deleted:label`), inside one governance removal whose
-  record names every version's id under the target; the key's run ledger and kind
-  records go once. With nothing served it deletes the hidden versions inside a removal
-  of their own, whose record names their ids, with no webhook and, on ClickHouse, no
-  audit row, and answers as for a missing key. When that removal's record cannot be
-  written it removes nothing, and when one of its writes fails what it did not remove
-  stays; either way it still answers as for a missing key, since an error would say the
-  key holds a version. The `agent="*"` fallback runs over served versions alone.
-  When the version under the other name cannot be tombstoned, the summaries are judged
-  all the same, and the delete fails only when that version is one the caller is served,
-  which reads serve next; one it is not served is logged and stays for the next delete.
+  other name (`source_trace` `deleted:label`), each in a governance removal under the
+  target whose record names that version's id and goes with its tombstone (one removal
+  when both names hold the same id); the key's run ledger and kind records go once. With
+  nothing served it deletes the hidden versions one by one, each in a removal of its own
+  whose record names its id, with no webhook and, on ClickHouse, no audit row, and
+  answers as for a missing key. When a version's record cannot be written, it and the
+  versions after it stay while those before it are gone, and when one of its writes
+  fails what it did not remove stays; either way it still answers as for a missing key,
+  since an error would say the key holds a version, and judges the summaries for the
+  versions that went. The `agent="*"` fallback runs over served versions alone.
+  When the version under the other name cannot be tombstoned, or its record cannot be
+  written, the summaries are judged all the same, and the delete fails only when that
+  version is one the caller is served, which reads serve next; one it is not served is
+  logged and stays for the next delete. A record that could not be written fails it
+  with a plain `BACKEND_UNAVAILABLE`, not `governance_outbox_unavailable`, since the
+  served version is gone.
   A version only a person may delete refuses an agent's delete when the agent is served it,
   and otherwise stays, in no removal's record.
   The summaries that cite the key, read under both names, are judged once, after every

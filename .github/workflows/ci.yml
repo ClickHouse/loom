@@ -1411,6 +1411,7 @@ jobs:
           --ignore=tests/integration/test_mirror_latch_at_creation.py
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
+          --ignore=tests/integration/test_role_matrix.py
       # It makes a mirror, which sets the latch: it runs after every case above.
       - name: pytest the mirror that sets the latch
         if: ${{ !cancelled() && matrix.part == 'unlatched' }}
@@ -1450,7 +1451,7 @@ jobs:
       # Split ordinary integration cases over the parts. Signed mirror HTTP cases, the
       # result audience labels and the evidence pack's role cases, which an auth-off server
       # answers for any caller, run in the authenticated isolation step below on every pull
-      # request, the two tenant-isolation files in the tenant-isolation job, and the cases
+      # request, the tenant-isolation files in the tenant-isolation job, and the cases
       # marked `undeclared`, which need a deployment without the latch, in the unlatched
       # part's steps above.
       - name: pytest (this part of tests/integration)
@@ -1470,6 +1471,7 @@ jobs:
           --ignore=tests/integration/test_usage_meter_requests.py
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
+          --ignore=tests/integration/test_role_matrix.py
           --ignore=tests/integration/test_compliance_export.py
           --ignore=tests/integration/test_compliance_sections.py
           --ignore=tests/integration/test_compliance_residency.py
@@ -1961,12 +1963,13 @@ jobs:
           echo "control plane never became healthy"
           tail -100 server.log
           exit 1
-      # The two tenant-isolation files run in the tenant-isolation job alone.
+      # The tenant-isolation files run in the tenant-isolation job alone.
       - name: pytest (the cases marked oldest_clickhouse)
         run: >-
           pytest tests/integration -q --durations=20 -m oldest_clickhouse
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
+          --ignore=tests/integration/test_role_matrix.py
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2945,7 +2948,7 @@ jobs:
           pytest -q
           tests/integration/test_onboard_tenant.py
           tests/integration/test_plugin_run_ledger.py::test_an_answer_in_the_session_is_the_persons_decision_on_the_run
-      # The isolation part's files that write or read memory; the two tenant-isolation files
+      # The isolation part's files that write or read memory; the tenant-isolation files
       # run in the tenant-isolation job. The run claims file runs here too, because a claim
       # is a `loom.run_claims` row under this authority. The projection failures file writes
       # its rows straight into a ClickHouse table the Postgres authority no longer reads
@@ -3062,16 +3065,18 @@ jobs:
             server-auth.log
             mirror_sender.log
 
-  # Tenant isolation: the two files that send every op under a token narrowed to one user
-  # and probe every read across principals, whole, against a server that requires auth, once
-  # per mode. Each mode is its own check, so a red one is an isolation failure and nothing
-  # else; no other step runs these files and they take no `-k`
-  # (tests/unit/test_isolation_gate_census.py). Loom Lite's check is tenant-isolation-lite.
+  # Tenant isolation: the three files that send every op under a token narrowed to one
+  # user, probe every read across principals and check every role against every kind of
+  # namespace, whole, against a server that requires auth, once per mode. Each mode is its
+  # own check, so a red one is an isolation failure and nothing else; no other step runs
+  # these files and they take no `-k` (tests/unit/test_isolation_gate_census.py). Loom
+  # Lite's check is tenant-isolation-lite.
   tenant-isolation:
     name: tenant isolation (${{ matrix.mode }})
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # The two files take from 35 to over 43 minutes in a mode, before the setup.
+    # The two other files take from 35 to over 43 minutes in a mode and the role matrix
+    # about three more, before the setup.
     timeout-minutes: 75
     strategy:
       fail-fast: false
@@ -3186,6 +3191,7 @@ jobs:
           pytest -q
           tests/integration/test_cross_principal_leakage.py
           tests/integration/test_read_scope_isolation.py
+          tests/integration/test_role_matrix.py
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -3196,13 +3202,14 @@ jobs:
             extractor.log
             mirror_sender.log
 
-  # Tenant isolation on Loom Lite: the same two files against the Lite server on embedded
+  # Tenant isolation on Loom Lite: the same files against the Lite server on embedded
   # chDB, which starts its own extractor, with auth on (tests/integration/_lite_server.py).
   tenant-isolation-lite:
     name: tenant isolation (chdb)
     needs: validate-ref
     runs-on: ubuntu-latest
-    # The two files take from 35 to over 43 minutes, as in a mode of tenant-isolation.
+    # The two other files take from 35 to over 43 minutes and the role matrix about three
+    # more, as in a mode of tenant-isolation.
     timeout-minutes: 75
     steps:
       - *integration_checkout
@@ -3226,6 +3233,7 @@ jobs:
           python -m tests.integration._lite_server --auth --keep -q
           tests/integration/test_cross_principal_leakage.py
           tests/integration/test_read_scope_isolation.py
+          tests/integration/test_role_matrix.py
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

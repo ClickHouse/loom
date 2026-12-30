@@ -700,7 +700,9 @@ docker compose --project-directory "$HOME/.loom" exec loom loom code init --name
 docker compose --project-directory "$HOME/.loom" exec loom loom code backfill --namespace code-myrepo --org dev --embed
 ```
 
-`backfill --embed` runs on the stock local embedder. Under a fake embedder (an `.env`
+`backfill --embed` writes the structural index first. The repository is searchable
+when that phase ends, and the same run then fills embeddings on the stock local
+embedder. Under a fake embedder (an `.env`
 that names `fake-ngram-*`) it refuses and exits; to try the wiring anyway, add
 `--allow-fake-embedder`. Choosing a model later in **Settings → Models & keys**
 re-embeds the code index; after an `.env` change it needs its own re-embedding, as
