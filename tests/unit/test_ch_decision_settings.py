@@ -63,6 +63,7 @@ from server.auth import (
     scim,
     scim_people,
     self_signup,
+    subject_revocation,
 )
 from server.auth.alias_rows import AliasClaim
 
@@ -450,6 +451,32 @@ async def _access_sets_count(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
         await access_sets.refresh("acme", "acl-0123456789abcdef01234567", model="m1", ch=client)  # type: ignore[arg-type]
+
+
+async def _revocation_past_the_spellings_read(client: _SettingsRecorder) -> None:
+    """A subject revocation whose subject more pairs of handle and address name than the
+    spellings read takes: that read, the read of the verified pairs and the read of the
+    stored handles that are the subject in another case. What it records is stood in."""
+    pairs = [
+        {"owner_email": f"u-{i:04}", "contact_email": "ada@example.com"}
+        for i in range(aliases.WHOLE_TIE_ROWS + 1)
+    ]
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        return pairs if "contact_email" in sql else [{"owner_email": "Ada@Example.com"}]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr(subject_revocation, "record", AsyncMock(return_value=({}, False)))
+        patch.setattr(subject_revocation, "finish", AsyncMock())
+        with pytest.raises(aliases.TooManySpellings) as over:
+            await subject_revocation.revoke_in_org("acme", "Ada@example.com", by="admin:ops")
+    assert over.value.revoked == ("Ada@example.com", "ada@example.com", "Ada@Example.com")
+    handle_reads = [sql for sql, _ in client.sent if "contact_email" not in sql]
+    assert len(client.sent) == 3 and len(handle_reads) == 1, client.sent
 
 
 async def _label_sets_read() -> None:
@@ -3719,6 +3746,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # the rows carrying them read as written.
     "labels.carried_removals": lambda c: label_sets.carried_removals(),
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
+    # The stored handles a subject revocation reaches beside its spellings.
+    "subject revocation past the spellings read": _revocation_past_the_spellings_read,
+    # The stored handle a person's label and a mail sender are written under.
+    "account handle": lambda c: aliases.account_handle("acme", "Ada"),
     # The grants a widening's confirm hashes.
     "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),
     # Whether a person or a group holds a grant on a trusted caller's ceiling (whoami).

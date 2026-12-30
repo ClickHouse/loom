@@ -134,6 +134,20 @@ async def test_the_writer_takes_the_orgs_key_lock_shared_then_makes_then_reads_b
     assert "last.wrapped IS NULL" in source_keys._MAKE
 
 
+async def test_the_cutover_takes_keys_for_registered_sources_whatever_their_state() -> None:
+    """Fails when the content tier's cutover, which copies the documents of an inactive
+    source or one being deleted under its key, gets no key for such a source, or when a
+    namespace that takes no writes gets one."""
+    conn = _Conn([{"namespace": "team", "source_id": SOURCE, "key_no": 1, "key": KEY}])
+    found = await source_keys.writer_keys(conn, "acme", [("team", SOURCE)], registered=True)
+    assert found == {("team", SOURCE): (1, SourceKey(KEY))}
+    assert conn.statements()[2:] == [source_keys._MAKE_REGISTERED, source_keys._SEALING_REGISTERED]
+    for sql in (source_keys._MAKE_REGISTERED, source_keys._SEALING_REGISTERED):
+        assert "d.state = ANY($4::text[])" in sql
+        assert "FROM loom.knowledge_sources s" in sql
+        assert "s.active" not in sql and "pending_delete" not in sql
+
+
 async def test_a_delete_keeps_each_addresss_last_row_and_marks_the_org_last() -> None:
     """A delete clears the keys, deletes each address's keyless rows below its last, and
     marks the org owed a retirement as its last statement, only when it cleared a key. A

@@ -32,8 +32,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
-from tests.integration._cell_each_fleet import tls_pair
 from tests.integration._spawn import loom_server
+from tests.integration._tls_pair import tls_pair
 
 # Where the client sends the person back. Nothing serves it: the test reads the code off
 # the redirect.

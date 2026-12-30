@@ -115,12 +115,17 @@ def test_the_gate_job_service_and_sidecars_agree() -> None:
 
 def test_the_gate_imports_without_pytest() -> None:
     """The gate image holds no pytest: every module the gate imports, at the top of a file
-    or in a function, loads with it blocked, as the image build checks."""
+    or in a function, loads with it blocked, as the image build checks. Of `scripts/` the
+    image copies the gate and its package alone (deploy/fault-proxy/Dockerfile)."""
     code = (
         "import sys\n"
         "sys.modules['pytest'] = None\n"
         "from scripts.gates.testsupport.fault_gate import image\n"
         "image.imports()\n"
+        "copied = {'scripts', 'scripts.gates', 'scripts.gates.fault_gate',"
+        " 'scripts.gates.testsupport', 'scripts.gates.testsupport.fault_gate'}\n"
+        "print(*sorted(m for m in sys.modules if m.split('.')[0] == 'scripts' and m not in copied"
+        " and not m.startswith('scripts.gates.testsupport.fault_gate.')))\n"
     )
     # The image's path (deploy/fault-proxy/Dockerfile): the tree, then the Python SDK.
     path = os.pathsep.join([str(paths.REPO_ROOT), str(paths.REPO_ROOT / "sdk" / "python")])
@@ -133,6 +138,7 @@ def test_the_gate_imports_without_pytest() -> None:
         timeout=300,
     )
     assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.split() == [], "modules the image does not hold"
 
 
 def test_every_hosted_step_is_a_runner_method_taking_its_args() -> None:
@@ -586,3 +592,44 @@ def test_a_bounded_ledger_keeps_every_read_a_read_check_faults(tmp_path: Path) -
     oracle.during_reads([r for r in reads if wl._judgeable(r)], [w, x], [e], kept)
     assert "I2" in {v.invariant for v in every.violations}
     assert kept.violations == every.violations
+
+
+def test_the_runs_orgs_wait_out_a_busy_router_and_cell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The router's 503 (its placement rate) and the cell's 429 (its request limits) are
+    asked again; any other refusal of the admin org stops the run, with what it said. The
+    admin org's first request is not a platform admin's, which would place nothing."""
+    wl = Workload(7, {"A": "http://a"}, tmp_path, orgs=("fg-a", "fg-b"))
+    sent: list[tuple[str, str]] = []
+    as_admin: set[tuple[str, bool]] = set()
+    refusals = [Answer(503, {}), Answer(200, {}), Answer(429, {})]
+
+    async def call(
+        url: str, op: str, body: dict[str, Any], *, org: str, admin: bool = False
+    ) -> Answer:
+        sent.append((op, str(body.get("name") or org)))
+        as_admin.add((op, admin))
+        return refusals.pop(0) if refusals else Answer(200, {})
+
+    async def now(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(wl.client, "call", call)
+    monkeypatch.setattr(asyncio, "sleep", now)
+    asyncio.run(hosted.create_orgs(wl, "http://a", "fg-admin"))
+    assert sent[:5] == [
+        ("namespace.list", "fg-admin"),
+        ("namespace.list", "fg-admin"),
+        ("org.create", "fg-a"),
+        ("org.create", "fg-a"),
+        ("org.create", "fg-b"),
+    ]
+    assert {("namespace.list", False), ("org.create", True)} <= as_admin
+    assert ("namespace.list", True) not in as_admin
+    for final in (Answer(404, {}, code="ORG_NOT_FOUND"), Answer(503, {}, code="TENANCY_REFUSED")):
+        sent.clear()
+        refusals = [final]
+        with pytest.raises(GateError, match=f"first request of fg-admin.*{final.code}"):
+            asyncio.run(hosted.create_orgs(wl, "http://a", "fg-admin"))
+        assert len(sent) == 1
