@@ -14,8 +14,21 @@ import logging
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    contextmanager,
+    nullcontext,
+)
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import islice
@@ -31,9 +44,17 @@ from server.core import (
     org_quota,
     pg,
     request_work,
+    rmt_carry,
 )
 from server.core.background import bounded_gather
-from server.core.ch import WriteAttempts, own_write_reads, write_attempts
+from server.core.ch import (
+    WriteAttempts,
+    decision_reads,
+    get_client,
+    own_write_reads,
+    sequential_reads,
+    write_attempts,
+)
 from server.core.datetimes import naive_utc_now_ms
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -57,6 +78,7 @@ from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending, answered
 from server.core.principals import PROCESS_PREFIX
+from server.core.repo_base import _CHClient
 from server.core.shielded import finish_cleanup
 from server.core.token_counter import TokenCounter
 from server.core.vectors import codes_state
@@ -312,21 +334,89 @@ def published_anyway(e: BaseException) -> bool:
     return isinstance(e, PublicationPending | OlderNotRetired) or pg.may_have_committed(e)
 
 
+# How often a settle looks again whether a store's unanswered sends still run.
+_SETTLE_POLL_S = 1.0  # not a setting: the send's own bound ends the wait
+
+
 @dataclass
 class _RowSent:
-    """The client's attempts at sending a text write's document rows (`ch.write_attempts`),
-    None until their insert starts. A bulk write holds those of its last insert: each one
-    before it was a commit that a moved head refused (`HeadMoved`) before any send."""
+    """What the store of a text write's document rows sent: the client's attempts at the
+    insert (`ch.write_attempts`, None until it starts) and the insert's guarded sends the
+    server left unanswered (`rmt_carry.unanswered_sends`). A bulk write holds those of its
+    last insert: each one before it was a commit that a moved head refused (`HeadMoved`)
+    before any send. `found_absent`: a read-back found none of the rows (`unlanded`)."""
 
     attempts: WriteAttempts | None = None
+    unanswered: set[str] = field(default_factory=set)
+    found_absent: bool = False
+
+    @contextmanager
+    def sending(self) -> Iterator[None]:
+        """The block of the rows' insert: its attempts counted, its unanswered sends kept."""
+        self.found_absent = False
+        with (
+            write_attempts() as self.attempts,
+            rmt_carry.unanswered_sends(keep_resent=True) as self.unanswered,
+        ):
+            yield
 
     def none_landed(self, e: BaseException) -> bool:
-        """Whether the row is known not to have landed once its store raised `e`: neither
-        committed nor in (`published_anyway`), and no attempt of its insert that may have
-        written. Under the ClickHouse authority an insert sent and answered by a failure
-        may have landed; under the Postgres authority the commit is no ClickHouse attempt,
-        and what may have committed `published_anyway` already says."""
+        """Whether the rows are known not to have landed once their store raised `e`:
+        found absent by a read-back, or neither committed nor in (`published_anyway`) with
+        no attempt of their insert that may have written."""
+        if self.found_absent:
+            return True
         return not published_anyway(e) and (self.attempts is None or self.attempts.none_may_land())
+
+    def settles(self, e: BaseException) -> bool:
+        """Whether rows that may have landed once their store raised `e` are settled by a
+        read-back (`unlanded`): under the ClickHouse authority, rows an attempt of whose
+        insert may have written, and that are not known to be in (`published_anyway`).
+        Under the Postgres authority ClickHouse is sent nothing before the commit, and what
+        may have committed `published_anyway` says."""
+        return not pg.enabled() and not published_anyway(e) and not self.none_landed(e)
+
+    async def unlanded(
+        self,
+        org: str,
+        namespace: str,
+        own: list[tuple[str, int]],
+        e: BaseException,
+        at: float,
+        *,
+        ch: _CHClient | None = None,
+    ) -> list[tuple[str, int]]:
+        """Of `own` (each source and version the store wrote), those whose rows did not
+        land: every one when they are known not to have (`none_landed`). Else, once each
+        send the server left unanswered when the store raised `e` at `at` (monotonic) can
+        no longer run (`rmt_carry.unanswered_over`: in no replica's `system.processes`, or
+        past the send's own bound), those that a read with sequential consistency finds no
+        live row of at their version. None when a read fails: a row that may be live keeps
+        its chunks."""
+        if self.none_landed(e):
+            return own
+        client = ch or get_client()
+        try:
+            ids = sorted(self.unanswered)
+            while ids:
+                if await rmt_carry.unanswered_over(client, ids, at):
+                    break
+                await asyncio.sleep(_SETTLE_POLL_S)
+            with decision_reads(), sequential_reads():
+                live = await documents_repo.live_versions(
+                    org, namespace, [uri for uri, _ in own], ch=client
+                )
+        except Exception as err:  # noqa: BLE001 — a row that may be live keeps its chunks
+            log.warning(
+                "knowledge write: the rows of %d sources may have landed, and keep their "
+                "chunks unread: %s",
+                len(own),
+                error_summary(err),
+            )
+            return []
+        gone = [(uri, version) for uri, version in own if live.get(uri) != version]
+        self.found_absent = len(gone) == len(own)
+        return gone
 
 
 async def _drop_own_chunks(
@@ -372,15 +462,22 @@ async def _undo_unlanded(
     now: datetime,
     embedding_model: str,
     held: screening.HeldWrite,
+    row: _RowSent,
 ) -> None:
-    """The cleanup of a text write whose rows are known not to have landed
-    (`_RowSent.none_landed`), run under `finish_cleanup` so that a request cancelled again
-    and again still runs both steps, holds the source claim until they are done, and the
-    drain waits for them: the chunks of `own` dropped (`_drop_own_chunks`), then the
-    `held` rows of its sources taken back (`HeldWrite.undo`). Never raises: the write's
-    own error answers."""
-    await _drop_own_chunks(org, namespace, own, refusal, now, embedding_model)
-    await held.undo({uri for uri, _ in own})
+    """For each row of `own` that did not land (`_RowSent.unlanded`), its chunks dropped
+    and the `held` rows of its source taken back, in one cleanup that a repeated cancel
+    does not cut (`finish_cleanup`). A row that is in, or may be, keeps both."""
+    if not (row.none_landed(refusal) or row.settles(refusal)):
+        return
+    at = time.monotonic()
+
+    async def undo() -> None:
+        gone = await row.unlanded(org, namespace, own, refusal, at)
+        if gone:
+            await _drop_own_chunks(org, namespace, gone, refusal, now, embedding_model)
+            await held.undo({uri for uri, _ in gone})
+
+    await finish_cleanup(undo(), name="knowledge.write.unlanded")
 
 
 # Clock skew between hosts allowed for when an orphan's age is judged by its writer's
@@ -2370,10 +2467,9 @@ async def _store_text(
     """The new version's chunks and `held` rows first, then its document row over `head`,
     and only then the older versions' chunks retired: a store that fails or is busy leaves
     the current version searchable, not its chunks retired with no new version. The
-    chunks of a row known not to have landed (`_RowSent.none_landed`) go before the error
-    answers, and its held rows are taken back (`_undo_unlanded`); a row that may have
-    landed keeps both. `built_from`: the `doc_id` of the live document the row carries
-    columns from, '' for none. `row` takes the attempts of the row's insert."""
+    chunks of a row that did not land go before the error answers, and its held rows are
+    taken back (`_undo_unlanded`). `built_from`: the `doc_id` of the live document the row
+    carries columns from, '' for none. `row` takes what the row's insert sent."""
     body = p.body
     try:
         async with commit_guard() if commit_guard is not None else nullcontext():
@@ -2382,8 +2478,7 @@ async def _store_text(
                 await chunk_writes.insert_chunks(chunk_rows, lists=_lists([doc_row]))
             # Before the document row: a person's list of held values joins on its revision.
             await held.insert()
-            with traced("ch.insert.documents", table="loom.documents"), write_attempts() as sent:
-                row.attempts = sent
+            with traced("ch.insert.documents", table="loom.documents"), row.sending():
                 await documents_repo.insert_one(
                     doc_row,
                     admission=admission,
@@ -2397,12 +2492,10 @@ async def _store_text(
                     chunked=True,
                 )
     except BaseException as e:  # re-raised: the chunks of a row that did not land go first
-        if row.none_landed(e):  # a row that may have landed keeps its chunks and held rows
-            own = [(body.source_uri, int(doc_row["version"]))]
-            undo = _undo_unlanded(
-                body.org, body.namespace, own, e, p.now, p.embedder.model_name, held
-            )
-            await finish_cleanup(undo, name="knowledge.write.unlanded")
+        own = [(body.source_uri, int(doc_row["version"]))]
+        await _undo_unlanded(
+            body.org, body.namespace, own, e, p.now, p.embedder.model_name, held, row
+        )
         raise
 
 
@@ -5177,10 +5270,9 @@ async def _insert_bulk(
     rows that are in their turn maps `carried` and what follows their screens
     (`screening.after_stored`); the entries committed. A commit that answers
     PUBLICATION_PENDING is published by the delivery worker, which publishes the document
-    rows alone. The chunks of rows known not to have landed (`_RowSent.none_landed`) go
-    before the error answers, and their held rows are taken back (`_undo_unlanded`), but
-    for an entry the commit left out, whose chunks and held rows went already; rows that
-    may have landed keep both."""
+    rows alone. The chunks of rows that did not land go before the error answers, and
+    their held rows are taken back (`_undo_unlanded`), but for an entry the commit left
+    out, whose chunks and held rows went already."""
     if not stored:
         return []
     pending = list(stored)  # `_commit_bulk_rows` takes out each entry it leaves out
@@ -5200,12 +5292,11 @@ async def _insert_bulk(
     except BaseException as e:  # re-raised: the chunks of rows that did not land go first
         if isinstance(e, PublicationPending | documents_repo.OlderNotRetired):  # rows in
             await _rows_in(b, pending, carried, heads)
-        if pending and row.none_landed(e):  # rows that may have landed keep them
+        if pending:
             own = [(s.entry.source_uri, int(s.doc_row["version"])) for s in pending]
-            undo = _undo_unlanded(
-                b.input.org, b.input.namespace, own, e, b.now, b.embedder.model_name, held
+            await _undo_unlanded(
+                b.input.org, b.input.namespace, own, e, b.now, b.embedder.model_name, held, row
             )
-            await finish_cleanup(undo, name="knowledge.write.unlanded")
         raise
     # After the try: the rows are in, so nothing past here takes their chunks back.
     await _rows_in(b, pending, carried, heads)
@@ -5248,8 +5339,8 @@ async def _commit_bulk_rows(
     row: _RowSent,
     held: screening.HeldWrite = screening.NO_HELD,
 ) -> None:
-    """The document rows of `pending` in one commit, each over its head, the attempts of
-    its insert in `row`. Under the Postgres authority the commit is refused whole when a
+    """The document rows of `pending` in one commit, each over its head, what its insert
+    sent in `row`. Under the Postgres authority the commit is refused whole when a
     writer that takes no claim (an older build's) moved one of the heads (`HeadMoved`): a
     guarded entry there answers `conflict` and is taken out of `pending`, its chunks
     dropped and its `held` rows taken back (`_undo_unlanded`), and the rest are committed
@@ -5258,8 +5349,7 @@ async def _commit_bulk_rows(
     while pending:
         uris = {s.entry.source_uri for s in pending}
         try:
-            with write_attempts() as sent:
-                row.attempts = sent
+            with row.sending():
                 await documents_repo.insert_many(
                     [s.doc_row for s in pending],
                     admission=b.admission,
@@ -5275,8 +5365,7 @@ async def _commit_bulk_rows(
                 raise
             pending.remove(gone)
             own = [(moved.source_uri, int(gone.doc_row["version"]))]
-            undo = _undo_unlanded(org, ns, own, moved, b.now, b.embedder.model_name, held)
-            await finish_cleanup(undo, name="knowledge.write.unlanded")
+            await _undo_unlanded(org, ns, own, moved, b.now, b.embedder.model_name, held, row)
             # A head the caller's labels hide is named as none, as a deleted one is.
             scope = await label_scope.scope(org, [naming.target_of(ns)])
             settled = await _settled_after_head_moved(org, ns, moved.source_uri, scope=scope)

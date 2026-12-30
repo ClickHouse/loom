@@ -68,6 +68,7 @@ from server.core.ch_errors import (
     is_shared_memory_limit,
     is_throw_if_refusal,
     is_transient_network_error,
+    opened_no_connection,
     refused_before_it_ran,
 )
 from server.core.ch_names import NamedClient, qualify, split_table
@@ -851,10 +852,10 @@ def checked_read_attempts(check: Callable[[], None]) -> Iterator[None]:
 class WriteAttempts:
     """The attempts of the inserts and statements of a `write_attempts` block, reads
     aside: how many the client started, and how many of those are known to have written
-    nothing: an attempt of a guarded insert that ended at the driver's read of the column
-    types, before its batch was sent, or one whose batch, sent once, ClickHouse refused
-    before the statement ran (`_count_refusal`). `around` is the tally of the block
-    around this one."""
+    nothing: an attempt that a check of its own ended before its send (`_unsent`), one of
+    a guarded insert that ended at the driver's read of the column types, before its
+    batch was sent, and one whose batch, sent once, nothing of could run
+    (`_count_refusal`). `around` is the tally of the block around this one."""
 
     started: int = 0
     wrote_nothing: int = 0
@@ -863,8 +864,7 @@ class WriteAttempts:
     def none_may_land(self) -> bool:
         """The block started no attempt, or each one it started wrote nothing, so nothing
         of the block is in force or can still land. An attempt that ended any other way
-        may have written, whatever a later attempt was answered; one that a check of its
-        own ended before the send counts as such an attempt."""
+        may have written, whatever a later attempt was answered."""
         return self.started == self.wrote_nothing
 
 
@@ -877,9 +877,10 @@ def write_attempts() -> Iterator[WriteAttempts]:
     """Count in the tally it yields every attempt the client starts of each insert and
     statement of the block, reads aside: its first, and each one the client makes again.
     A send the driver makes again by itself (after a peer close, or a connection that
-    timed out) starts no attempt. Only an attempt of a guarded insert (one carried, or
-    sent under a lease) can count as having written nothing: `WriteAttempts` says which,
-    and `_count_refusal` what reads as refused. An attempt counts as it starts, in this
+    timed out) starts no attempt. An attempt its own checks ended before the send counts
+    as having written nothing; of the attempts sent, only one of a guarded insert (one
+    carried, or sent under a lease) can: `WriteAttempts` says which, and `_count_refusal`
+    what reads as refused. An attempt counts as it starts, in this
     tally and in that of each block around this one, so a tally read while a block
     inside it is open holds that block's attempts, and so does one read while a task
     started in `shared_context()` sends. The attempts of an `uncounted_attempts` block
@@ -922,10 +923,20 @@ def _count_attempt(cls: str) -> None:
 
 
 def _count_nothing_written() -> None:
-    """One attempt of a guarded insert wrote nothing: counted in each `write_attempts`
-    block around it."""
+    """One attempt wrote nothing: counted in each `write_attempts` block around it."""
     for tally in _tallies():
         tally.wrote_nothing += 1
+
+
+@contextmanager
+def _unsent() -> Iterator[None]:
+    """The checks an attempt makes of its own before its send: an attempt one of them
+    ends sent nothing, and counts as having written nothing."""
+    try:
+        yield
+    except Exception:
+        _count_nothing_written()
+        raise
 
 
 def _driver_release() -> str:
@@ -1031,11 +1042,20 @@ def _sent_once(resent: int) -> bool:
 def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
     """One attempt of a guarded insert into `table` failed with `answer` to its batch,
     which the driver had sent again `resent` times: counted as having written nothing
-    only when ClickHouse refused it before the statement ran and the driver had not sent
-    the batch again. After a resend, the answer says nothing of the sends before it."""
+    only when the driver had not sent the batch again and nothing of it could run:
+    ClickHouse refused it before the statement ran (`refused_before_it_ran`), the guard's
+    own `throwIf` refused it as its query started (`FENCE_MESSAGE`, `DEADLINE_MESSAGE`,
+    judged before any row is read), or the driver opened no connection to send it on
+    (`opened_no_connection`). After a resend, the answer says nothing of the sends
+    before it."""
     if not _sent_once(resent):
         return
-    if refused_before_it_ran(answer, insert_into=qualify(table)):
+    if (
+        refused_before_it_ran(answer, insert_into=qualify(table))
+        or is_throw_if_refusal(answer, FENCE_MESSAGE)
+        or is_throw_if_refusal(answer, DEADLINE_MESSAGE)
+        or opened_no_connection(answer)
+    ):
         _count_nothing_written()
 
 
@@ -2689,9 +2709,10 @@ class CHClient:
             extra = dedup_settings(token, extra)
 
         async def _q() -> int:
-            _check_attempt()
-            if inserts:
-                write_deadline.check("a ClickHouse insert")
+            with _unsent():
+                _check_attempt()
+                if inserts:
+                    write_deadline.check("a ClickHouse insert")
             payload: dict[str, Any] = (
                 {"external_data": external_data} if external_data is not None else {}
             )
@@ -2823,7 +2844,8 @@ class CHClient:
         settings = await _guard_statement(sql, table, wanted) or {}
 
         async def _q() -> int:
-            _check_attempt()
+            with _unsent():
+                _check_attempt()
             summary = await self._statement_client().raw_insert(
                 table,
                 column_names=list(columns),
@@ -3020,10 +3042,11 @@ class CHClient:
             from server.core import retention_stamps
 
             # Every attempt, a retry's included: a plain insert has no start fence.
-            _check_attempt()
-            write_deadline.check("a ClickHouse insert")
-            # No attempt starts with stamps older than a writer may keep them.
-            retention_stamps.refuse_late_send(table)
+            with _unsent():
+                _check_attempt()
+                write_deadline.check("a ClickHouse insert")
+                # No attempt starts with stamps older than a writer may keep them.
+                retention_stamps.refuse_late_send(table)
             # A carried batch is guarded by the lists it was built against: one
             # that arrives after an ALTER added a column it lacks lands nothing.
             stored = rmt_carry.fence_columns(table) if rmt_carry.carries(table) else None
@@ -3054,11 +3077,12 @@ class CHClient:
                 fenced["query_id"] = rmt_carry.carry_query_id(
                     str(fenced.get("query_id") or uuid.uuid4().hex)
                 )
-                deadline = (
-                    rmt_carry.clock_send_deadline(send_clock)
-                    if send_clock is not None
-                    else rmt_carry.send_deadline()
-                )
+                with _unsent():  # a clock not measured yet refuses the send
+                    deadline = (
+                        rmt_carry.clock_send_deadline(send_clock)
+                        if send_clock is not None
+                        else rmt_carry.send_deadline()
+                    )
                 rmt_carry.note_send(
                     str(fenced["query_id"]), deadline, float(fenced["max_execution_time"])
                 )

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+import aiohttp
 from clickhouse_connect.driver.exceptions import DatabaseError, DataError, OperationalError
 
 from server.core.errors import (
@@ -62,6 +63,15 @@ def is_transient_network_error(e: BaseException) -> bool:
     if isinstance(e, _RECONNECTABLE_EXCEPTIONS) and not isinstance(e, TimeoutError):
         return True
     return isinstance(e, OperationalError) and _NETWORK_ERROR_MARK in str(e)
+
+
+def opened_no_connection(e: BaseException) -> bool:
+    """The driver opened no connection to send a request on: its transport could not
+    connect (a refused connection, no route, a failed TLS handshake or proxy connect),
+    so no byte of the request left. The driver raises `OperationalError` from the
+    transport's `ClientConnectorError`; a connection that dropped or timed out once open
+    raises from another class."""
+    return isinstance(e, OperationalError) and isinstance(e.__cause__, aiohttp.ClientConnectorError)
 
 
 # Server-side errors that are a property of the REPLICA that answered, not of
@@ -224,11 +234,12 @@ def refused_a_row(e: BaseException) -> bool:
 def refused_before_it_ran(e: BaseException, *, insert_into: str) -> bool:
     """ClickHouse refused an insert into `insert_into` (the table as the statement names
     it) before the statement ran, so it wrote nothing and none of it runs on: a read-only
-    user, a sign-in it does not accept, or the missing `INSERT` grant on that table. Each
-    is read on the sentence a server gives before the statement (`_BEFORE_THE_STATEMENT`),
-    never on its code alone: a server raises 164 and 516 while a statement runs too, and a
-    497 for another grant or another table, as the read a view makes once the row is in
-    the table does. An answer in any other wording is not one. Only the driver's relay of
+    user, a sign-in it does not accept, the missing `INSERT` grant on that table, or a
+    server too busy to admit the statement (`_AT_ADMISSION`). The first three are read on
+    the sentence a server gives before the statement (`_BEFORE_THE_STATEMENT`), never on
+    their code alone: a server raises 164 and 516 while a statement runs too, and a 497
+    for another grant or another table, as the read a view makes once the row is in the
+    table does. An answer in any other wording is not one. Only the driver's relay of
     the connected server's own answer is read (`_OWN_ANSWER_START`): an error that quotes
     such an answer, a status with no exception code, and an answer the server relays
     from another server are not refusals. It is the answer to one attempt, and says
@@ -241,6 +252,8 @@ def refused_before_it_ran(e: BaseException, *, insert_into: str) -> bool:
     start = _OWN_ANSWER_START.match(text)
     if start is None or e.code != (code := int(start.group(1))):
         return False
+    if code in _AT_ADMISSION:
+        return True
     sentence = _BEFORE_THE_STATEMENT.get(code)
     said = sentence.match(text, start.end()) if sentence is not None else None
     if said is None:
@@ -290,6 +303,9 @@ _BEFORE_THE_STATEMENT = {
     497: _MISSING_INSERT_GRANT,  # ACCESS_DENIED
     516: _SIGN_IN_REFUSED,  # AUTHENTICATION_FAILED
 }
+# The codes a server raises only as its process list takes a statement in, before the
+# statement's pipeline is built, whatever their sentence: 202 TOO_MANY_SIMULTANEOUS_QUERIES.
+_AT_ADMISSION = frozenset({202})
 # The server's own throwIf refusal (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO), as the HTTP
 # driver relays it with or without the exception-code header.
 _THROW_IF_START = re.compile(
@@ -403,6 +419,7 @@ __all__ = [
     "is_throw_if_refusal",
     "is_transient_network_error",
     "no_answer",
+    "opened_no_connection",
     "refused_a_row",
     "refused_before_it_ran",
     "store_wide",

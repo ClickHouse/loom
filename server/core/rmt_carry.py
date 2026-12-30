@@ -446,15 +446,22 @@ def under_lease(ends_at: float | Callable[[], float]) -> Iterator[None]:
 def claim_writes(
     ends_at: float | Callable[[], float], *, keep_resent: bool = False
 ) -> Iterator[set[str]]:
-    """Track sends without server completion in every enclosing claim; `ends_at` as
-    `under_lease` takes it. With `keep_resent`, a batch the driver may have sent again by
-    itself counts as unanswered whatever its answer, for a claim whose end says that no send
-    of it can still land."""
+    """`unanswered_sends` under a lease (`under_lease`, which takes `ends_at`)."""
+    with unanswered_sends(keep_resent=keep_resent) as pending, under_lease(ends_at):
+        yield pending
+
+
+@contextlib.contextmanager
+def unanswered_sends(*, keep_resent: bool = False) -> Iterator[set[str]]:
+    """Track in the set it yields the guarded sends of this block that the server has
+    not answered, in every enclosing block too: whether they can still run is
+    `unanswered_over`'s to say. With `keep_resent`, a batch the driver may have sent again
+    by itself counts as unanswered whatever its answer, for a block whose end says that no
+    send of it can still land."""
     pending: set[str] = set()
     token = _claim_writes.set((*_claim_writes.get(), _Claim(pending, keep_resent)))
     try:
-        with under_lease(ends_at):
-            yield pending
+        yield pending
     finally:
         _claim_writes.reset(token)
 

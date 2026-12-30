@@ -5,18 +5,20 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+import aiohttp
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError, DataError, OperationalError
 
 from server.core.ch_errors import (
     error_code,
     error_name,
+    opened_no_connection,
     refused_a_row,
     refused_before_it_ran,
     timed_out,
 )
 from server.core.errors import BackendTimeoutError
-from tests.unit.ch_fake import chdb_error, server_error
+from tests.unit.ch_fake import chdb_error, no_connection, server_error
 
 
 def test_error_code_reads_the_server_code_or_none() -> None:
@@ -106,6 +108,48 @@ def test_a_read_only_user_or_a_refused_sign_in_is_refused_before_the_statement_r
         "it in the configuration file.\n\n. (REQUIRED_PASSWORD)"
     )
     assert not _before_it_ran(server_error(hinted, 194))
+
+
+_TOO_BUSY = "Too many simultaneous queries. Maximum: 100. (TOO_MANY_SIMULTANEOUS_QUERIES)"
+
+
+def test_a_server_too_busy_to_admit_the_statement_refused_it_before_it_ran() -> None:
+    """Fails when a 202 the connected server answered does not read as a refusal before
+    the statement ran, in whatever sentence: a server raises it only as its process list
+    takes the statement in. One relayed from another server, or under a status the
+    driver retries, says nothing of this attempt's statement."""
+    assert _before_it_ran(server_error(_TOO_BUSY + _VERSION, 202))
+    assert _before_it_ran(server_error(_TOO_BUSY, 202, detail="scrub"))
+    insert_queries = (
+        "Too many simultaneous insert queries. Maximum: 10. (TOO_MANY_SIMULTANEOUS_QUERIES)"
+    )
+    assert _before_it_ran(server_error(insert_queries, 202))
+    relayed = f"Received from replica-2:9000. DB::Exception: {_TOO_BUSY}"
+    assert not _before_it_ran(server_error(relayed, 202))
+    assert not _before_it_ran(server_error(_TOO_BUSY, 202, retried=True))
+    assert not _before_it_ran(server_error(_TOO_BUSY, 202, detail=False))
+
+
+def _raised_from(cause: BaseException) -> OperationalError:
+    try:
+        raise OperationalError("Network Error") from cause
+    except OperationalError as e:
+        return e
+
+
+def test_only_a_request_no_connection_was_opened_for_reads_as_one_never_sent() -> None:
+    """Fails when the driver's error for a request its transport opened no connection
+    for does not read as such, or when one whose connection was open does: a request on
+    a connection that dropped, was reset or timed out may have reached the server."""
+    assert opened_no_connection(no_connection())
+    for once_open in (
+        aiohttp.ServerDisconnectedError(),
+        aiohttp.ServerTimeoutError("Timeout on reading data from socket"),
+        aiohttp.ClientOSError(104, "Connection reset by peer"),
+    ):
+        assert not opened_no_connection(_raised_from(once_open)), once_open
+    assert not opened_no_connection(OperationalError("Network Error"))
+    assert not opened_no_connection(DatabaseError("Network Error"))
 
 
 @pytest.mark.parametrize(

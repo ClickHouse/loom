@@ -1536,6 +1536,8 @@ def _store_failure(how: str) -> BaseException:
         "not-sent": RuntimeError("the insert was refused before it was sent"),
         "refused-postgres": PostgresUnavailableError("the commit was refused"),
         "sent": RuntimeError("the insert's answer was lost"),
+        "sent-absent": RuntimeError("the insert's answer was lost"),
+        "sent-unread": RuntimeError("the insert's answer was lost"),
         "commit-unanswered": PostgresUnavailableError(
             "the commit's answer was lost", outcome_unknown=True
         ),
@@ -1553,6 +1555,8 @@ def _store_failure(how: str) -> BaseException:
         ("not-sent", False, True),
         ("refused-postgres", True, True),
         ("sent", False, False),
+        ("sent-absent", False, True),
+        ("sent-unread", False, False),
         ("commit-unanswered", True, False),
         ("head-moved", True, False),
         ("publication-pending", True, False),
@@ -1566,11 +1570,13 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
     document's derived_from edges and then stores nothing, and leaves them ended: a
     restore of that document would come back with no sources, though nothing was written
     over it. They come back live under their own identity, a version above the end's, as
-    private work, and a restore observes them. Fails too when they come back after a
-    store that may have landed or did: an insert sent under the ClickHouse authority and
-    answered by a failure, a commit whose answer was lost, a row in that is still to
-    publish or whose older chunks were not retired; or after a moved head, whose version
-    holds the address: the new document would take them."""
+    private work, and a restore observes them; so they do after an insert sent under the
+    ClickHouse authority and answered by a failure whose row the read that settles it
+    finds absent. Fails too when they come back after a store that may have landed or
+    did: such an insert whose row that read finds, or that the read failed for, a commit
+    whose answer was lost, a row in that is still to publish or whose older chunks were
+    not retired; or after a moved head, whose version holds the address: the new document
+    would take them."""
     from server.knowledge.store import documents as documents_repo
     from tests.unit.ch_fake import write_attempt
     from tests.unit.document_store_fake import DocumentWrites
@@ -1580,13 +1586,23 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
     hidden = _deleted_hidden(docs, store)
     failure = _store_failure(how)
 
+    sent: dict[str, Any] = {}
+
     async def fails(row: Any, **_: Any) -> None:
-        if how == "sent":
+        if how.startswith("sent"):
+            sent.update(row)
             with write_attempt():
                 raise failure
         raise failure
 
+    async def settled(org: str, namespace: str, uris: list[str], **_: Any) -> dict[str, int]:
+        """The read that settles a sent insert: it finds the row, finds none, or fails."""
+        if how == "sent-unread":
+            raise RuntimeError("the read was cut off")
+        return {sent["source_uri"]: int(sent["version"])} if how == "sent" else {}
+
     monkeypatch.setattr(documents_repo, "insert_one", fails)
+    monkeypatch.setattr(documents_repo, "live_versions", settled)
     private: list[bool] = []
     landed_rows = store._landed
 

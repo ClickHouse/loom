@@ -201,6 +201,7 @@ from server.knowledge.app import (
 from server.knowledge.app import document_removals as removals_app
 from server.knowledge.app import legal_holds as legal_holds_app
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app import writes as knowledge_writes
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
@@ -5177,6 +5178,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "connected source cover": _source_cover,
+    # The read of a failed text write's row at its version, which decides whether its
+    # chunks are dropped.
+    "text write settle": lambda c: knowledge_writes._RowSent(
+        attempts=ch.WriteAttempts(started=1)
+    ).unlanded("acme", "team", [("docs/a.md", 5)], RuntimeError(), 0.0, ch=c),  # type: ignore[arg-type]
 }
 
 

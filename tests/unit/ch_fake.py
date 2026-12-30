@@ -19,11 +19,13 @@ import re
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
+import aiohttp
 import pytest
 from clickhouse_connect.driver.common import ShowClickHouseErrors
-from clickhouse_connect.driver.exceptions import DatabaseError
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 from clickhouse_connect.driver.external import ExternalData
 
 Rows = list[dict[str, Any]]
@@ -63,6 +65,17 @@ def server_error(
     return build_http_error(
         500, header, body, show_clickhouse_errors=detail, url=SERVER_URL, retried=retried
     )
+
+
+def no_connection() -> OperationalError:
+    """The HTTP driver's error for a request whose connection its transport could not
+    open: raised from the transport's `ClientConnectorError`."""
+    key = SimpleNamespace(host="db.invalid", port=8123, is_ssl=False, ssl=False)
+    refused = aiohttp.ClientConnectorError(key, ConnectionRefusedError(111, "refused"))  # type: ignore[arg-type]
+    try:
+        raise OperationalError("Network Error") from refused
+    except OperationalError as e:
+        return e
 
 
 def chdb_error(message: str, code: int = 395) -> DatabaseError:

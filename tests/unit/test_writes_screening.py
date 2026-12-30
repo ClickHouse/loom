@@ -24,7 +24,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.core import ifc, instances, shielded
+from server.core import ch, ifc, instances, rmt_carry, shielded
 from server.core.errors import LoomServerError, OverloadedError, SecretRefusedError
 from server.core.pg_lease import PublicationPending
 from server.insights.app import provider_rebuild_batch
@@ -42,7 +42,7 @@ from server.knowledge.store.documents import DocumentRow, build_document_row
 from server.knowledge.store.pg_documents import HeadMoved
 from server.settings import settings
 from tests.unit._fleet import lowest_live
-from tests.unit.ch_fake import write_attempt
+from tests.unit.ch_fake import no_connection, server_error
 from tests.unit.embedder_tokens import set_windows
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_assigned_source import _row as _worker_source
@@ -531,20 +531,43 @@ async def test_a_held_write_takes_back_the_rows_of_the_documents_named(
     assert taken == [(["b"], ["b"]), (["a", "b"], ["b"])]
 
 
-_URI = "docs/a.md"
+_URI, _OTHER = "docs/a.md", "docs/b.md"
 _DROPPED = ("drop", [(_URI, 5)])  # the chunks of the row's version
 _REPLACED = [{"source_uri": _URI, "match_hmac": "h0"}]  # the stored row of the value
 _TAKEN_BACK = ("restore", (["h1"], _REPLACED))
+_STORED = [("insert", ["h1"])]  # the held rows, before the document row
+
+
+def _attempt(refusal: BaseException, how: str) -> None:
+    """Raise `refusal` from the document insert as the client ends an attempt `how`:
+    `none` before its first attempt (the regression suites' refusal), `wrote-nothing`
+    after an attempt the tally counts as having written nothing, `refused` after an
+    attempt whose answer the tally reads (`ch._count_refusal`), or `sent` after a send
+    the server left unanswered, which may have landed."""
+    if how != "none":
+        ch._count_attempt("write")
+    if how == "wrote-nothing":
+        ch._count_nothing_written()
+    elif how == "refused":
+        ch._count_refusal(refusal, "loom.documents", resent=0)
+    elif how == "sent":
+        rmt_carry.note_send("loom-carry/a-send")
+    raise refusal
 
 
 def _storing(
-    monkeypatch: pytest.MonkeyPatch, refusal: BaseException, *, sent: bool = False
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: BaseException,
+    *,
+    attempt: str = "none",
+    live: dict[str, int] | Exception | None = None,
 ) -> tuple[list[tuple[str, Any]], Callable[[str], Awaitable[None]]]:
-    """A store of one row whose document insert raises `refusal` (`sent`: inside an
-    attempt the client started, so the row may have landed), and what it records: its
-    held rows' insert, the drop of its chunks and its held rows' take-back. The store runs
-    as a single write (`writes._store_text`) or as a bulk one (`writes._insert_bulk`,
-    `bulk-guarded`: its entry guarded, its head moved)."""
+    """A store of one row at version 5 whose document insert raises `refusal` as an
+    attempt `attempt` ends it (`_attempt`), and what it records: its held rows' insert,
+    the settle's wait for its unanswered sends and its read of the live versions (which
+    answers `live`, or raises it), the drop of its chunks and its held rows' take-back.
+    The store runs as a single write (`writes._store_text`) or as a bulk one
+    (`writes._insert_bulk`, `bulk-guarded`: its entry guarded, its head moved)."""
     seen: list[tuple[str, Any]] = []
 
     async def nothing(*_: Any, **__: Any) -> None:
@@ -560,15 +583,24 @@ def _storing(
         seen.append(("restore", ([r["match_hmac"] for r in inserted], replaced)))
 
     async def insert(*_: Any, **__: Any) -> None:
-        if sent:
-            with write_attempt():
-                raise refusal
-        raise refusal
+        _attempt(refusal, attempt)
+
+    async def over(_ch: Any, ids: list[str], _at: float) -> bool:
+        seen.append(("wait", ids))
+        return True
+
+    async def live_versions(org: str, ns: str, uris: list[str], **_: Any) -> dict[str, int]:
+        seen.append(("read", (uris, ch.sequential_reads_active(), ch.decision_reads_var.get())))
+        if isinstance(live, Exception):
+            raise live
+        return dict(live or {})
 
     monkeypatch.setattr(writes.chunk_writes, "insert_chunks", nothing)
     monkeypatch.setattr(writes, "_drop_own_chunks", drop)
     monkeypatch.setattr(writes.documents_repo, "insert_one", insert)
     monkeypatch.setattr(writes.documents_repo, "insert_many", insert)
+    monkeypatch.setattr(writes.documents_repo, "live_versions", live_versions)
+    monkeypatch.setattr(rmt_carry, "unanswered_over", over)
     monkeypatch.setattr(held_items, "insert_held", insert_held)
     monkeypatch.setattr(held_items, "restore", restore)
     body = SimpleNamespace(org=ORG, namespace=NS, source_uri=_URI)
@@ -593,57 +625,185 @@ def _storing(
                 held=held,
             )
             return
-        b = SimpleNamespace(
-            source=None,
-            input=body,
-            now=now,
-            embedder=embedder,
-            admission=None,
-            outcomes={},
-            screens={},
-        )
         guarded = 1 if how == "bulk-guarded" else None
-        entry = SimpleNamespace(source_uri=_URI, expected_revision=guarded)
-        stored = SimpleNamespace(
-            entry=entry,
-            doc_row=doc,
-            chunk_rows=[],
-            chunks=[SimpleNamespace(content_class="")],
-            over=0,
-            built_from="",
-        )
-        await writes._insert_bulk(b, [stored], {}, {_URI: None}, held)  # type: ignore[arg-type, list-item]
+        b = _bulk_write(body, now, embedder)
+        stored = [_bulk_entry(_URI, doc, guarded)]
+        await writes._insert_bulk(b, stored, {}, {_URI: None}, held)  # type: ignore[arg-type]
 
     return seen, store
 
 
+def _bulk_write(body: Any, now: datetime, embedder: Any) -> Any:
+    return SimpleNamespace(
+        source=None,
+        input=body,
+        now=now,
+        embedder=embedder,
+        admission=None,
+        outcomes={},
+        screens={},
+    )
+
+
+def _bulk_entry(uri: str, doc: Any, guarded: int | None) -> Any:
+    entry = SimpleNamespace(source_uri=uri, expected_revision=guarded)
+    return SimpleNamespace(
+        entry=entry,
+        doc_row=doc,
+        chunk_rows=[],
+        chunks=[SimpleNamespace(content_class="")],
+        over=0,
+        built_from="",
+    )
+
+
+def _denied() -> BaseException:
+    grant = "default: Not enough privileges. To execute this query, it's necessary to have the "
+    return server_error(f"{grant}grant INSERT ON loom.documents. (ACCESS_DENIED)", 497)
+
+
 @pytest.mark.parametrize("how", ["single", "bulk"])
+@pytest.mark.parametrize(
+    ("refusal", "attempt"),
+    [
+        pytest.param(lambda: HeadMoved(_URI), "none", id="moved head"),
+        pytest.param(
+            lambda: RuntimeError("the regression suites did not admit the text"),
+            "none",
+            id="refused before its first attempt",
+        ),
+        pytest.param(lambda: RuntimeError("a write deadline"), "wrote-nothing", id="unsent"),
+        pytest.param(_denied, "refused", id="grant refused"),
+        pytest.param(
+            lambda: server_error("Too many simultaneous queries. Maximum: 100", 202),
+            "refused",
+            id="too busy to admit it",
+        ),
+        pytest.param(
+            lambda: server_error(f"{ch.FENCE_MESSAGE}: while executing 'FUNCTION throwIf'"),
+            "refused",
+            id="its guard's throwIf",
+        ),
+        pytest.param(no_connection, "refused", id="no connection"),
+    ],
+)
 async def test_the_chunks_and_held_rows_of_a_row_that_did_not_land_are_taken_back(
-    monkeypatch: pytest.MonkeyPatch, how: str
+    monkeypatch: pytest.MonkeyPatch, how: str, refusal: Callable[[], BaseException], attempt: str
 ) -> None:
-    """A moved head, or an insert refused before it was sent: the row is known not to
-    have landed, so its chunks go and its held rows are taken back."""
-    for refusal in (HeadMoved(_URI), RuntimeError("the insert was refused before it was sent")):
-        seen, store = _storing(monkeypatch, refusal)
-        with pytest.raises(type(refusal)):
-            await store(how)
-        assert seen == [("insert", ["h1"]), _DROPPED, _TAKEN_BACK]
+    """Fails when a store whose row is known not to have landed keeps its chunks, which
+    search would serve for a version no document has, or its held rows, which replaced
+    the stored rows of the same values: a moved head, a refusal before the first attempt,
+    an attempt the tally counts as having written nothing, and the answers the tally reads
+    as such (`ch._count_refusal`), each with no read of the rows."""
+    error = refusal()
+    seen, store = _storing(monkeypatch, error, attempt=attempt)
+    with pytest.raises(type(error)):
+        await store(how)
+    assert seen == [*_STORED, _DROPPED, _TAKEN_BACK]
 
 
 @pytest.mark.parametrize("how", ["single", "bulk"])
-async def test_the_chunks_and_held_rows_of_a_row_that_may_have_landed_stay(
+@pytest.mark.parametrize(
+    ("live", "kept"),
+    [
+        pytest.param({_URI: 5}, True, id="found"),
+        pytest.param({_URI: 3}, False, id="absent"),
+        pytest.param(RuntimeError("the read failed"), True, id="unread"),
+    ],
+)
+async def test_a_row_that_may_have_landed_is_settled_by_a_read_of_its_version(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    how: str,
+    live: Any,
+    kept: bool,
+) -> None:
+    """Fails when a store whose insert was sent and left unanswered keeps its chunks and
+    held rows without settling whether its row landed, so search serves the text of a
+    write that failed, or drops them before the send can no longer run, or without a
+    read of its version with sequential consistency as a decision. A row found at its
+    version keeps both; one found absent loses both; a read that fails keeps both, and
+    says so in the log."""
+    seen, store = _storing(
+        monkeypatch, RuntimeError("the answer was lost"), attempt="sent", live=live
+    )
+    with pytest.raises(RuntimeError):
+        await store(how)
+    settled = [("wait", ["loom-carry/a-send"]), ("read", ([_URI], True, True))]
+    assert seen == [*_STORED, *settled, *([] if kept else [_DROPPED, _TAKEN_BACK])]
+    unread = [r for r in caplog.records if "keep their chunks unread" in r.getMessage()]
+    assert len(unread) == (1 if isinstance(live, Exception) else 0)
+
+
+@pytest.mark.parametrize("how", ["single", "bulk"])
+async def test_a_row_in_or_a_commit_that_may_have_committed_keeps_its_chunks_unread(
     monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
-    """Fails when a store whose document insert was sent and answered by a failure drops
-    its chunks and takes back its held rows: under the ClickHouse authority that row may
-    have landed, and would then serve with no chunks to search and none of its held
-    values. A committed row still to publish keeps them too."""
-    sent_and_failed = RuntimeError("the insert's answer was lost")
-    for refusal, sent in ((sent_and_failed, True), (PublicationPending(), False)):
-        seen, store = _storing(monkeypatch, refusal, sent=sent)
+    """Fails when a store reads back, or drops the chunks and held rows of, a row that is
+    in and still to publish, or one whose Postgres commit may have committed: under the
+    Postgres authority ClickHouse is sent nothing before the commit."""
+    from server.core import pg
+
+    lost = pg.PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True)
+    for refusal in (PublicationPending(), lost):
+        seen, store = _storing(monkeypatch, refusal, attempt="sent", live={})
+        monkeypatch.setattr(pg, "enabled", lambda: True)
         with pytest.raises(type(refusal)):
             await store(how)
-        assert seen == [("insert", ["h1"])]
+        assert seen == _STORED
+
+
+async def test_a_bulk_write_settles_on_its_last_insert_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a bulk write judges its rows by the commit a moved head refused rather
+    than by the insert it sent after it: a guarded entry whose head moved is dropped and
+    its held rows taken back, and the other entry's insert, then sent and left
+    unanswered, keeps its chunks and held rows (under the Postgres authority, no read)."""
+    from server.core import pg
+
+    seen, _ = _storing(monkeypatch, RuntimeError("unused"))
+    sends: list[set[str]] = []
+
+    async def commits(rows: Any, **_: Any) -> None:
+        sends.append({str(r["source_uri"]) for r in rows})
+        if len(sends) == 1:
+            raise HeadMoved(_URI)
+        _attempt(RuntimeError("the answer was lost"), "sent")
+
+    async def settled(*_: Any, **__: Any) -> Any:
+        return SimpleNamespace(outcome="conflict")
+
+    async def scope(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(writes.documents_repo, "insert_many", commits)
+    monkeypatch.setattr(writes, "_settled_after_head_moved", settled)
+    monkeypatch.setattr(writes, "_entry_settled", lambda uri, s: s)
+    monkeypatch.setattr(writes.label_scope, "scope", scope)
+    body = SimpleNamespace(org=ORG, namespace=NS)
+    now, embedder = datetime(2026, 1, 1), SimpleNamespace(model_name="m")
+    docs = {
+        uri: build_document_row(
+            prior=None, org=ORG, namespace=NS, source_uri=uri, content="text", version=5
+        )
+        for uri in (_URI, _OTHER)
+    }
+    other = [{"source_uri": _OTHER, "match_hmac": "h9"}]
+    rows = [{"source_uri": _URI, "match_hmac": "h1"}, {"source_uri": _OTHER, "match_hmac": "h2"}]
+    held = screening.HeldWrite(rows, [*_REPLACED, *other])
+    stored = [_bulk_entry(_URI, docs[_URI], 1), _bulk_entry(_OTHER, docs[_OTHER], None)]
+    with pytest.raises(RuntimeError, match="answer was lost"):
+        await writes._insert_bulk(
+            _bulk_write(body, now, embedder),
+            stored,  # type: ignore[arg-type]
+            {},
+            {_URI: None, _OTHER: None},
+            held,
+        )
+    assert sends == [{_URI, _OTHER}, {_OTHER}]
+    assert seen == [("insert", ["h1", "h2"]), _DROPPED, _TAKEN_BACK]
 
 
 @pytest.mark.parametrize("how", ["single", "bulk", "bulk-guarded"])
@@ -694,7 +854,7 @@ async def test_a_store_cancelled_again_and_again_still_takes_back_its_held_rows(
     early = (task.done(), draining.done())
     release.set()
     await asyncio.wait_for(task, 5)
-    taken = [("insert", ["h1"]), _DROPPED, _TAKEN_BACK]
+    taken = [*_STORED, _DROPPED, _TAKEN_BACK]
     assert (early, await draining, seen) == ((False, False), [], taken)
 
 
