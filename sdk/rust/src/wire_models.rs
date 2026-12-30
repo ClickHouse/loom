@@ -95701,6 +95701,8 @@ pub struct OriginProgress {
     pub precision_drawn: Integer,
     #[serde(default = "default_origin_progress_precision_reviewed")]
     pub precision_reviewed: Integer,
+    #[serde(default = "default_origin_progress_precision_unread")]
+    pub precision_unread: Integer,
     #[serde(default = "default_origin_progress_documents_drawn")]
     pub documents_drawn: Integer,
     #[serde(default = "default_origin_progress_linked_drawn")]
@@ -95857,6 +95859,8 @@ pub struct DecisionSampleOutput {
     pub reported_at: Option<String>,
     #[serde(default = "default_decision_sample_output_caller_counted")]
     pub caller_counted: Integer,
+    #[serde(default = "default_decision_sample_output_caller_unchecked")]
+    pub caller_unchecked: Integer,
     #[serde(default = "default_decision_sample_output_public_default_origins")]
     pub public_default_origins: Vec<String>,
 }

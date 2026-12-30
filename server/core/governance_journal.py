@@ -740,8 +740,21 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "deletes the rows of versions whose newest head ended them, which the head check "
             "already refuses to every read, and every row of a namespace an erasure gave a "
-            "fresh id, which no directory row names; the head, erasure and drop that ended "
-            "them were recorded"
+            "fresh id, which no directory row names, or an org deletion set dropping; the "
+            "head, erasure, deletion and drop that ended them were recorded"
+        ),
+    ),
+    # The retired-version purge on content shards
+    # (`server/erasure/app/content_retired_purge.py`): every row of a version of an
+    # imported document past the retirement window, or deleted past the restore window.
+    "content.retired_purge": PathRule(
+        "housekeeping",
+        _SHARD_CONTENT,
+        "worker",
+        reason=(
+            "deletes the rows of versions a later version superseded, or a delete ended, "
+            "past the windows main's retired-version purge keeps them for, which the head "
+            "check already serves only to history reads and restores"
         ),
     ),
     # The content shards' compaction pass (`server/erasure/app/content_compaction.py`).
@@ -778,8 +791,8 @@ _PATHS: dict[str, PathRule] = {
         ("worker", "cli"),
         reason=(
             "deletes the batch logs, the term statistics and the org lists' records of a "
-            "namespace an erasure gave a fresh id, once its rows have left its shards; the "
-            "erasure was recorded"
+            "namespace an erasure gave a fresh id or an org deletion dropped, once its rows "
+            "have left its shards; the erasure or the deletion was recorded"
         ),
     ),
     "reembed.delete_old": PathRule(

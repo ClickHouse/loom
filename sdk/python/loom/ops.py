@@ -34662,12 +34662,14 @@ class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
     below_gate: NotRequired[list[str]]
     reported_at: NotRequired[Optional[str]]
     caller_counted: NotRequired[int]
+    caller_unchecked: NotRequired[int]
     public_default_origins: NotRequired[list[str]]
 
 
 class OriginProgress(TypedDict, total=False):
     precision_drawn: NotRequired[int]
     precision_reviewed: NotRequired[int]
+    precision_unread: NotRequired[int]
     documents_drawn: NotRequired[int]
     linked_drawn: NotRequired[int]
     claimed: NotRequired[int]
