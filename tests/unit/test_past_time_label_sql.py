@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -372,3 +373,75 @@ async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> 
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, label=label_scope.every_row(NS), ch=ch
     )
     assert [v.version for v in versions[KEY]] == [V3, V2, V1] and cut == set()
+
+
+SHADOW = naming.shadow_of(NS)
+# A reader of the namespace who holds set 41 of its derived shadow.
+READS_SET = LabelScope(targets=(NS,), shadows={SHADOW: (41,)})
+
+
+def _named(namespace: str, version: int, value: str, *, kind: str = "semantic") -> str:
+    """A version of the one identity at `KEY` under `namespace`, a shadow's under set 41,
+    a hypothesis refuted when `kind` is one."""
+    mid = "0b" if naming.is_shadow(namespace) else "0a"
+    tags = "['kind-status:refuted']" if kind == "hypothesis" else "[]"
+    label = 41 if naming.is_shadow(namespace) else 0
+    return (
+        f"('{ORG}', '{namespace}', 'a', '-', '-', '{KEY}',"
+        f" '00000000-0000-0000-0000-0000000000{mid}', '{kind}', '{value}',"
+        f" '{value.lower() * 64}', {version}, '2026-01-01 00:00:00', NULL, [], {label}, {tags})"
+    )
+
+
+def _named_history(*versions: str) -> LocalCH:
+    """`_history` of versions under the target and its derived shadow."""
+    columns = f"{_COLUMNS}, label_set_id, tags"
+    values = ", ".join(versions)
+    return LocalCH(
+        ddl("memory_versions"),
+        ddl("memory"),
+        f"INSERT INTO loom.memory_versions ({columns}) VALUES {values}",
+        f"INSERT INTO loom.memory ({columns}) VALUES {values}",
+    )
+
+
+@pytest.fixture
+def reads_set(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A loader whose scope of the namespace reads set 41 of its shadow, and a ladder that
+    lists one version of each list."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(READS_SET, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(upstream_reads, "LADDER_VERSIONS", 1)
+    yield
+
+
+@pytest.mark.parametrize("kind", ["semantic", "hypothesis"])
+async def test_the_chain_ladder_limits_each_name_s_list_apart(reads_set: None, kind: str) -> None:
+    """Two versions under the shadow are newer than the one under the target, all of one
+    identity. Fails when the statement limits an identity's versions under both names
+    together, so the shadow's crowd the target's out: the ladder lists the target's
+    version and cuts the shadow's list alone, and the states read holds a state of each
+    name's newest kind version. The shadow's list answered past the limit, so it may hold
+    more."""
+    ch: Any = _named_history(  # answers as the read's client does
+        _named(NS, V1, "A", kind=kind),
+        _named(SHADOW, V2, "B", kind=kind),
+        _named(SHADOW, V3, "C", kind=kind),
+    )
+    key = ("a", "-", "-", KEY)
+    read = await upstream_reads.ladder_versions_by_name(
+        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
+    )
+    assert [(v.namespace, v.version) for v in read.versions[KEY]] == [(SHADOW, V3), (NS, V1)]
+    assert read.cut == {(SHADOW, key)} and read.full == {(SHADOW, key)}
+    # The oldest admitted version of each row, the one below the shadow's cut included.
+    assert {(ns, mid[-2:]): v for (ns, mid), v in read.oldest.items()} == {
+        (NS, "0a"): V1,
+        (SHADOW, "0b"): V2,
+    }
+    if kind == "hypothesis":
+        states = await upstream_reads.version_states(ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch)
+        assert sorted((mid[-2:], v) for mid, v in states) == [("0a", V1), ("0b", V3)]

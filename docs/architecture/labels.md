@@ -1057,15 +1057,16 @@ The other labelled tables follow the same placement:
   key's list above its first hidden version, which then reads as cut, and selects and
   judges the label columns only while the condition reads them. An identity's list there
   holds its versions under the target and the derived shadow together; `memory.chain`,
-  which shows one row, reads each name's list apart (`ladder_versions_by_name`), so a
-  version hidden under one name leaves a row under the other as it reads without it.
-  Under the Postgres
-  authority the heads the ladder is checked against are read by the names alone and judged
-  by their label fields (`upstream_reads.pg_head_versions`): an identity whose head is
-  hidden reads as cut with no version, never as lagging, even while the history holds only
-  an older, readable version. A statement that only names keys or versions, or reads a
-  fact of a key's whole history (its newest version, whether any version is `high`), reads
-  the names alone, and the text of a version is read again under the whole condition.
+  which shows one row, reads each name's list apart and selects the label columns whatever
+  the condition reads, since it notes each version (`ladder_versions_by_name`), so a
+  version hidden under one name leaves a row under the other as it reads without it. Under
+  the Postgres authority the heads the ladder is checked against are read by the names
+  alone and judged by their label fields (`upstream_reads.pg_head_versions`): an identity
+  whose head is hidden reads as cut with no version, never as lagging, even while the
+  history holds only an older, readable version. A statement that only names keys or
+  versions, or reads a fact of a key's whole history (its newest version, whether any
+  version is `high`), reads the names alone, and the text of a version is read again under
+  the whole condition.
 - A Postgres document head (`knowledge_heads`) serves text only through a keyed read that
   applies `admits` to the head it fetched (`section_slice`) or that pairs it with the
   `documents` rows the caller then filters. The head lists, revisions, hashes and serving
@@ -2478,32 +2479,32 @@ carries, a deleted brief's and a missing revision's too, and the revision it ser
 section the caller's check admits under a wider scope than the request's rows, whose sets
 the record would otherwise take. `memory.chain` notes each row it serves under the
 namespace it is stored in, with its label columns: a node's rows, a decision end's, the
-decision row a version is shown on, the ends of each pending suggestion, and each writer
-record a hypothesis's stated status is served from, which carries the removals its writer's
-row had when it was written. It notes each experiment an assessment counts too, though the
-row's own label covers it (`record_kinds.assesses`). A node's row in the derived shadow
-thus records its set whatever other namespace the chain's decision links reach. A key's
-rows are read under both names, and a person's kept version stored under the shared row's
-identity keeps that row's `memory_id` ([kept versions](#kept-versions-and-sharing)): a node
-shows the one of the two the reader is served, the newer, a tie to the target's. A row's
-versions and kind states are read by the name it is stored under and its id, so each
-carries the row's label or a narrower one, since a revision carries the entries of the
-version it replaces. Each name's list of an identity is judged and cut apart, so a version
-the reader cannot read under one name, such as another person's kept version, changes
-nothing of a row under the other. A version of the id under the other name is none of the
-row's, and a row that has one older than its own reads as cut short there, naming no writer
-of a claim that may have started before it. One exception stands: a row
-`governance.declassify` narrowed and left labelled keeps its older versions under the wider
-set, so a reader who holds that set may be named their writer and times while the record
-notes the row's narrower set alone. The seed's decision and a version's own
-statement and stamp are read without those columns from a decision's records and its
-writer's row, which are kept in the namespace itself and carry removals alone
-([decisions](#decisions-and-user-corrections)), so each records that target's removal
-summary. Each such fallback is counted once per namespace and reply
-(`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that does
-not select the columns shows there ([monitoring](../operations/monitoring.md#watch)).
-A set or summary that cannot be read refuses the record, which fails closed as any record
-does.
+decision row a version is shown on, the ends of each pending suggestion, each version a
+row's facts are read from, and each writer record a hypothesis's stated status is served
+from, which carries the removals its writer's row had when it was written. It notes each
+experiment an assessment counts too, though the row's own label covers it
+(`record_kinds.assesses`). A node's row in the derived shadow thus records its set whatever
+other namespace the chain's decision links reach. A key's rows are read under both names,
+and a person's kept version stored under the shared row's identity keeps that row's
+`memory_id` ([kept versions](#kept-versions-and-sharing)): a node shows the one of the two
+the reader is served, the newer, a tie to the target's. A row's versions and kind states
+are read by the name it is stored under and its id. An older version can carry a set the
+row no longer does, the kept one after a share or a person's labelled revision, or a wider
+one after `governance.declassify`, so the record notes each version the row's facts are
+read from with its own label columns. Each name's list of an identity is judged, cut and
+timed apart, so a version the reader cannot read under one name, such as another person's
+kept version or its redaction, changes nothing of a row under the other. A version of the
+id under the other name is none of the row's, and a row whose id holds an admitted version
+there older than its own, read below that list's cut too, or a list that may hold more past
+the statement's limit, reads as cut short, naming no writer of a claim that may have
+started before it. The seed's decision and a version's own statement and stamp are read
+without those columns from a decision's records and its writer's row, which are kept in the
+namespace itself and carry removals alone ([decisions](#decisions-and-user-corrections)),
+so each records that target's removal summary. Each such fallback is counted once per
+namespace and reply (`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a
+read path that does not select the columns shows there
+([monitoring](../operations/monitoring.md#watch)). A set or summary that cannot be read
+refuses the record, which fails closed as any record does.
 
 MCP lists `labels` on the memory and working-memory writes and hides `derived_from`,
 `derived_from_run` and `derived_from_complete`; the coding listing, at its ceiling, leaves

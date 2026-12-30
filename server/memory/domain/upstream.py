@@ -130,6 +130,9 @@ class Version:
     state: Pursuit = ""
     state_cause: str = ""
     namespace: str = ""  # the name its row is stored under, a derived shadow's for a labelled row
+    # Its label columns, where the read selected them (`ladder_versions_by_name`).
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
     @property
     def identity(self) -> tuple[str, str, str, str]:

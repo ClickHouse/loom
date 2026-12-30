@@ -38,7 +38,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 from uuid import UUID
 
 from server.core import label_scope, pg
@@ -77,6 +77,7 @@ from server.memory.store.past_time import LADDER_VERSIONS, KeyId, scope_filled
 from server.memory.store.rows import version_time
 
 _SCOPE = "/*scope*/"
+_LABEL_COLUMNS = "/*label_columns*/"
 _MICROSECOND = timedelta(microseconds=1)
 
 # The identities that hold each of `keys`, from the `by_key` projection: what both reads
@@ -141,8 +142,18 @@ _VERSION_STATES_SQL = (
 )
 
 
-def _version(r: dict[str, Any]) -> Version:
+def _version(r: dict[str, Any], *, labelled: bool = False) -> Version:
+    """A version as the ladder's statement answers it; `labelled` for a statement that
+    selected its label columns, which it then carries."""
     sha = str(r["sha256"])
+    label: dict[str, Any] = (
+        {
+            "label_set_id": int(r["label_set_id"]),
+            "reach_removed": tuple(map(str, r["reach_removed"])),
+        }
+        if labelled
+        else {}
+    )
     return Version(
         namespace=str(r["namespace"]),
         memory_key=str(r["memory_key"]),
@@ -174,6 +185,7 @@ def _version(r: dict[str, Any]) -> Version:
         event=bool(r["event"]),
         held=code_change.held(r | {"sha": sha}),
         pinned=bool(r["pinned"]),
+        **label,
     )
 
 
@@ -200,10 +212,23 @@ async def ladder_versions(
     and a hidden version below a readable one never lets the version below it stand for
     its time. An identity's versions under the target and its derived shadow are one list.
     A scope with nothing to leave out selects and judges no label column."""
-    out, cut = await _ladder(
+    read = await _ladder(
         org, namespace, keys, scope=scope, label=label, states=states, ch=ch, by_name=False
     )
-    return out, {key_id for _, key_id in cut}
+    return read.versions, {key_id for _, key_id in read.cut}
+
+
+class NamedLadder(NamedTuple):
+    """`ladder_versions_by_name`'s answer: each key's versions, each with its label
+    columns; each name's list of an identity cut short, by (namespace, identity); the
+    oldest version of each row the request's label scope admits, by (namespace,
+    memory_id), read below a cut too; and each name's list of an identity the statement's
+    limit may have left a version of out, by (namespace, identity)."""
+
+    versions: dict[str, list[Version]]
+    cut: set[tuple[str, KeyId]]
+    oldest: dict[tuple[str, str], int]
+    full: set[tuple[str, KeyId]]
 
 
 async def ladder_versions_by_name(
@@ -212,17 +237,19 @@ async def ladder_versions_by_name(
     keys: Sequence[str],
     *,
     scope: ReadFilters,
-    states: bool = True,
     ch: _CHClient | None = None,
-) -> tuple[dict[str, list[Version]], set[tuple[str, KeyId]]]:
-    """`ladder_versions` for a read that shows one row: an identity's list under the
-    target and its list under the derived shadow are listed, judged and cut apart, each
-    cut named by the name it is under and the identity. A version hidden under one name
-    leaves the other's list as it reads without it, so a reader is served a row's
-    versions as if a row it cannot read, a person's kept version beside the shared one,
-    were not there."""
+) -> NamedLadder:
+    """`ladder_versions` for a read that shows one row, with no state: an identity's list
+    under the target and its list under the derived shadow are listed, judged and cut
+    apart, each cut named by the name it is under and the identity, and every version
+    carries its label columns, which the statement selects whatever the scope reads. A
+    version hidden under one name leaves the other's list as it reads without it, so a
+    reader is served a row's versions as if a row it cannot read, another person's kept
+    version beside the shared one, were not there; the oldest admitted version of each row
+    is kept from every row read, so whether a row of the same id under the other name
+    started earlier does not hang on where that name's list was cut."""
     return await _ladder(
-        org, namespace, keys, scope=scope, label=None, states=states, ch=ch, by_name=True
+        org, namespace, keys, scope=scope, label=None, states=False, ch=ch, by_name=True
     )
 
 
@@ -236,13 +263,13 @@ async def _ladder(
     states: bool,
     ch: _CHClient | None,
     by_name: bool,
-) -> tuple[dict[str, list[Version]], set[tuple[str, KeyId]]]:
+) -> NamedLadder:
     """The ladder both reads share: each list is an identity's under one name with
     `by_name`, else under both, and each cut names the list's name ('' for both) and its
     identity."""
     out: dict[str, list[Version]] = {k: [] for k in keys}
     if not keys:
-        return out, set()
+        return NamedLadder(out, set(), {}, set())
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -256,10 +283,14 @@ async def _ladder(
     if label is None:
         label = await label_scope.scope(org, [namespace])
     sql = _LADDER_VERSIONS_SQL.replace(_SCOPE, scope_and(scope, params))
+    if by_name:
+        sql = sql.replace(_LABEL_COLUMNS, f", {', '.join(label_scope.DEPENDENT_COLUMNS)}")
     sql = label_scope.fill(sql, label, params)
     judged = label.reads_labels
     listed: dict[tuple[str, KeyId], int] = {}
+    returned: dict[tuple[str, KeyId], int] = {}
     cut: set[tuple[str, KeyId]] = set()
+    oldest: dict[tuple[str, str], int] = {}
     # A decision is set aside anew only on a version carrying `memory.set_aside`'s trace
     # mark (`delete_marks` names the writes that stamp it, a restore and a copy included):
     # a key with none read needs no state.
@@ -267,13 +298,18 @@ async def _ladder(
     for r in await query_all_sliced(ch, sql, params, "keys"):
         key_id: KeyId = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), r["memory_key"])
         held = (str(r["namespace"]) if by_name else "", key_id)
+        returned[held] = returned.get(held, 0) + 1
+        admitted = not judged or label_scope.admits(r, label)
+        if admitted:
+            row, version = (str(r["namespace"]), str(r["memory_id"])), int(r["version"])
+            oldest[row] = min(oldest.get(row, version), version)
         if held in cut:
             continue
-        if listed.get(held, 0) >= LADDER_VERSIONS or (judged and not label_scope.admits(r, label)):
+        if listed.get(held, 0) >= LADDER_VERSIONS or not admitted:
             cut.add(held)
             continue
         listed[held] = listed.get(held, 0) + 1
-        out.setdefault(key_id[3], []).append(_version(r))
+        out.setdefault(key_id[3], []).append(_version(r, labelled=by_name))
         kind = r["memory_type"]
         if kind in NON_DECISION_KINDS or (kind == "decision" and r["aside"]):
             stated.add(key_id[3])
@@ -286,7 +322,10 @@ async def _ladder(
                 else v
                 for v in out[key]
             ]
-    return out, cut
+    # The statement reads `per`, one past the limit, of each list: one that answered them
+    # all may hold more.
+    full = {held for held, n in returned.items() if n > LADDER_VERSIONS}
+    return NamedLadder(out, cut, oldest, full)
 
 
 async def version_states(

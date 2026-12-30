@@ -117,9 +117,11 @@ def _ns(minutes: int) -> int:
     return int((_AT + timedelta(minutes=minutes)).timestamp()) * 10**9
 
 
-def _version(namespace: str, key: str, minutes: int, actor: str, sha: str) -> Version:
-    """A version of the row `id-note` at `key` stored under `namespace`, written by `actor`
-    `minutes` after `_AT`, of the claim `sha`."""
+def _version(
+    namespace: str, key: str, minutes: int, actor: str, sha: str, *, label_set_id: int = 0
+) -> Version:
+    """A version of the row `id-note` at `key` stored under `namespace`, under the set
+    `label_set_id` there, written by `actor` `minutes` after `_AT`, of the claim `sha`."""
     return Version(
         memory_key=key,
         memory_id="id-note",
@@ -131,6 +133,7 @@ def _version(namespace: str, key: str, minutes: int, actor: str, sha: str) -> Ve
         content_sha256=sha,
         actor=actor,
         namespace=namespace,
+        label_set_id=label_set_id,
     )
 
 
@@ -297,8 +300,14 @@ def _real_facts(
 
     async def ladder(
         org: str, namespace: str, keys: Sequence[str], **_: Any
-    ) -> tuple[dict[str, list[Version]], set[Any]]:
-        return {k: [v for v in versions if v.memory_key == k] for k in keys}, set()
+    ) -> upstream_reads.NamedLadder:
+        held = {k: [v for v in versions if v.memory_key == k] for k in keys}
+        # Every version is admitted, so each row's oldest is its oldest version read.
+        oldest: dict[tuple[str, str], int] = {}
+        for v in (v for at_key in held.values() for v in at_key):
+            row = (v.namespace, v.memory_id)
+            oldest[row] = min(oldest.get(row, v.version), v.version)
+        return upstream_reads.NamedLadder(held, set(), oldest, set())
 
     async def states(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}
@@ -602,7 +611,7 @@ async def test_a_kept_version_and_the_shared_one_show_one_row_with_its_own_facts
     _Chain([shared, kept] if not kept_newer else [kept, shared], []).install(monkeypatch)
     versions = [
         _version(TEAM, note, 0, "ana", "a"),
-        _version(SHADOW, note, 10, "bo", "k"),
+        _version(SHADOW, note, 10, "bo", "k", label_set_id=9),
         *([_version(TEAM, note, 30, "carol", "k")] if not kept_newer else []),
     ]
     _real_facts(monkeypatch, {}, versions)
@@ -831,3 +840,96 @@ async def test_the_record_history_reads_each_record_s_label_columns() -> None:
         41,
         ("e8#1:everyone",),
     )
+
+
+@pytest.mark.parametrize("hidden", [False, True], ids=["alone", "beside-a-hidden-revision"])
+async def test_a_kept_row_reads_as_cut_whatever_the_shared_row_s_list_hides(
+    monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """A person is served their kept version, which revised the shared row they read. A
+    later revision of the shared row carries a removal the person lacks. Fails when that
+    hidden revision ends the shared row's list before its older version, so the kept row
+    no longer reads as starting after it and names its own first writer: the answer then
+    hangs on a version the person cannot read. Both read as cut, naming no writer."""
+    kept = {
+        **_stored(SHADOW, NOTE, "Kept text", label_set_id=9),
+        "memory_id": "id-note",
+        "version": _ns(10),
+    }
+    person = LabelScope(targets=(TEAM,), shadows={SHADOW: (9,)}, unheld={TEAM: (E7,)})
+    ladder = [
+        _ladder_row(TEAM, 0, "ana", "a"),
+        _ladder_row(SHADOW, 10, "bo", "k", label_set_id=9),
+        *([_ladder_row(TEAM, 30, "carol", "c", removed=[E7])] if hidden else []),
+    ]
+    _Chain([kept], []).install(monkeypatch)
+    _real_facts(monkeypatch, {})
+    _real_ladder(monkeypatch, ladder, person)
+    out = await chain.handle_memory_chain(_input(NOTE))
+    ((row,),) = [n.rows for n in out.nodes]
+    assert (row.excerpt, row.written_by, row.written_at) == ("Kept text", "", None)
+
+
+async def test_a_kept_version_s_redaction_moves_no_time_of_the_shared_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A redaction moves the event time of every later version of its own list. Fails when
+    the kept version's redaction moves the shared row's later version, so the person who
+    reads the kept version is told a later time for the shared row than everyone else."""
+    shared = {**_stored(TEAM, NOTE, "Shared text"), "memory_id": "id-note", "version": _ns(30)}
+    kept = {
+        **_stored(SHADOW, NOTE, "Kept text", label_set_id=9),
+        "memory_id": "id-note",
+        "version": _ns(10),
+    }
+    redacted = replace(
+        _version(SHADOW, NOTE, 10, "bo", "k", label_set_id=9),
+        redacted_at=_AT + timedelta(hours=1),
+    )
+    versions = [
+        _version(TEAM, NOTE, 0, "ana", "a"),
+        redacted,
+        _version(TEAM, NOTE, 30, "carol", "c"),
+    ]
+    _Chain([shared, kept], []).install(monkeypatch)
+    _real_facts(monkeypatch, {}, versions)
+    out = await chain.handle_memory_chain(_input(NOTE))
+    ((row,),) = [n.rows for n in out.nodes]
+    assert (row.excerpt, row.written_by) == ("Shared text", "carol")
+    assert row.written_at == _AT + timedelta(minutes=30)
+
+
+async def test_the_versions_a_row_s_facts_are_read_from_are_noted_with_their_sets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person shared their kept row, which dropped the kept entry, so the row's set is
+    not its older version's. The row names that version's writer. Fails when the record
+    notes the row's set alone and not the set of each version its facts are read from."""
+    row = {**_stored(SHADOW, NOTE, "Shared now", label_set_id=41), "version": _ns(20)}
+    versions = [
+        replace(
+            _version(SHADOW, NOTE, 10, "bo", "k", label_set_id=9), memory_id="id-note:queue-41"
+        ),
+        replace(
+            _version(SHADOW, NOTE, 20, "ana", "k", label_set_id=41), memory_id="id-note:queue-41"
+        ),
+    ]
+    _Chain([row], []).install(monkeypatch)
+    _real_facts(monkeypatch, {}, versions)
+    with request_work.collect_served() as served:
+        out = await chain.handle_memory_chain(_input(NOTE))
+    ((shown,),) = [n.rows for n in out.nodes]
+    assert shown.written_by == "bo"
+    assert served.label_sets == {(SHADOW, 9), (SHADOW, 41)}
+
+
+async def test_a_row_reads_as_cut_while_the_other_name_s_list_may_hold_more() -> None:
+    """Fails when a kept row whose id's list under the target answered past the
+    statement's limit names its first writer: an older version of that id may sit past
+    the limit, so the row's claim may have started there."""
+    versions = [_version(SHADOW, NOTE, 10, "bo", "k", label_set_id=9)]
+    identity = versions[0].identity
+    by_row = {(SHADOW, "id-note"): versions}
+    crowded = upstream_reads.NamedLadder({NOTE: versions}, set(), {}, {(TEAM, identity)})
+    assert chain._cut_rows(by_row, crowded) == {(SHADOW, "id-note")}
+    assert chain._cut_rows(by_row, crowded._replace(full=set())) == set()

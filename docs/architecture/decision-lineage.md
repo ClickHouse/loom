@@ -3034,8 +3034,9 @@ version with no text has a sentence that quotes none. The walk's nodes count aga
 both walks placed, and the leg sets `cut` when it stops at it or a node holds more links
 than one read takes. The answer notes every row it serves for the run's record under the
 namespace it is stored in, with its label columns: the walk's rows, a decision end's, the
-decision row a version is shown on, each experiment an assessment counts and the ends of
-each suggestion. The seed's decision and a version's statement and stamp, read without
+decision row a version is shown on, each version a row's facts are read from, each writer
+record a hypothesis's stated status is served from, each experiment an assessment counts
+and the ends of each suggestion. The seed's decision and a version's statement and stamp, read without
 them, record their namespace's removal summary ([recording the labelled rows a run
 read](labels.md#recording-the-labelled-rows-a-run-read)). A failed read of the leg serves
 the walk alone and is named `memory.chain: decision_links_unread`.
