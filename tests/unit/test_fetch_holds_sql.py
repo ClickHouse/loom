@@ -1,5 +1,6 @@
-"""What `fetch_holds` answers on clickhouse-local: the hold of the newest version at each
-identity, which decides whether search boosts a row and whether the boost decays."""
+"""What `fetch_holds` answers on clickhouse-local: the hold of the newest version of each
+row, by its namespace and identity, which decides whether search boosts a row and whether
+the boost decays."""
 
 from __future__ import annotations
 
@@ -7,8 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from server.core import label_scope
-from server.memory.store.reads import Hold, HoldKey, fetch_holds
+from server.core import label_scope, naming
+from server.core.label_scope import LabelScope
+from server.memory.store.reads import Hold, HoldKey, fetch_holds, hold_key
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -35,7 +37,7 @@ ROWS: dict[str, tuple[list[dict[str, str]], Hold]] = {
 
 
 def _ident(key: str, session_id: str = "-") -> HoldKey:
-    return "a", "-", session_id, key
+    return "n", "a", "-", session_id, key
 
 
 async def _write(
@@ -72,3 +74,25 @@ async def test_each_identity_reads_the_hold_of_its_newest_version(tmp_path: Path
         **{_ident(key): hold for key, (_, hold) in ROWS.items()},
         _ident("plain", "s1"): Hold(pinned=True, held=False),
     }
+
+
+async def test_a_row_reads_the_hold_of_its_own_namespace_not_its_shadow(tmp_path: Path) -> None:
+    """A key under one identity in the namespace and, newer and pinned, in its shadow under
+    a label set the reader does not hold: the namespace's row reads its own hold, so a row
+    the reader's labels hide never moves the rank of one it is served. The shadow's row,
+    under a set the reader holds, reads its own. Fails when the holds are grouped across
+    the namespace and its shadow."""
+    shadow = naming.shadow_of("n")
+    kept = KeptCH(tmp_path, ddl("memory"))
+    await _write(kept, "k", 1, {}, at=("n", "-"))
+    await _write(kept, "k", 2, {"pinned": "1", "label_set_id": "9"}, at=(shadow, "-"))
+    await _write(kept, "own", 1, {}, at=("n", "-"))
+    await _write(kept, "own", 2, {"lock_mode": "'soft'", "label_set_id": "7"}, at=(shadow, "-"))
+    reader = LabelScope(targets=("n",), shadows={shadow: (7,)})
+    rows = [
+        {"namespace": "n", "agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k"},
+        {"namespace": "n", "agent": "a", "user_id": "-", "session_id": "-", "memory_key": "own"},
+        {"namespace": shadow, "agent": "a", "user_id": "-", "session_id": "-", "memory_key": "own"},
+    ]
+    holds = await fetch_holds("o", reader, map(hold_key, rows), ch=kept)
+    assert [holds.get(hold_key(r)) for r in rows] == [FREE, FREE, HELD]

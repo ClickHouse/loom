@@ -292,6 +292,58 @@ async def test_entity_via_reads_the_hits_own_row_within_the_read_scope(
     assert entry.members_used == ["tom", "tommy"] and entry.display_name == "tom"
 
 
+async def test_entity_via_reads_a_shadow_hits_row_in_the_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One writer holds key `k` in the namespace and, labelled, in its shadow, each row with
+    its own names. A hit served from the shadow names the target on the wire, and its
+    `entity_via` comes from its own row in the shadow. Fails when the hit's row is looked
+    up under the target, whose row of the key is another row."""
+    from server.core import naming
+
+    shadow = naming.shadow_of("n")
+    found, bound = await identity_app.search_names(
+        "o", ["n"], ["tom"], op="t", ch=_ch({"tom": "thomas", "tommy": "thomas"})
+    )
+    stored = [
+        {
+            "namespace": ns,
+            "memory_key": "k",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "entities": [names],
+        }
+        for ns, names in (("n", "thomas"), (shadow, "tommy"))
+    ]
+    ch = RecordingCH(strict=False).on("FROM loom.memory_embeddings FINAL", stored)
+    monkeypatch.setattr(output, "get_client", lambda: ch)
+    monkeypatch.setattr(output, "request_scope", lambda: WHOLE_NAMESPACE)
+    ctx = SimpleNamespace(
+        input=SimpleNamespace(org="o", namespace="n"),
+        effective_entity_filter=["tom"],
+        entity_filter_by_ns=bound,
+        identity_by_ns=found,
+    )
+
+    def hit(stored_in: str, writer: tuple[str, str, str] | None) -> _MemorySearchHit:
+        h = _MemorySearchHit(
+            memory_key="k",
+            memory_type="semantic",
+            content_excerpt="",
+            distance=0.1,
+            similarity=0.9,
+            namespace="n",
+        )
+        h._row_namespace = stored_in
+        h._row_identity = writer
+        return h
+
+    hits = [hit(shadow, ("a", "-", "-")), hit(shadow, None), hit("n", ("a", "-", "-"))]
+    await output._fill_entity_via(ctx, hits)  # type: ignore[arg-type]
+    assert [h.entity_via for h in hits] == ["tommy", "tommy", "thomas"]
+
+
 @pytest.mark.parametrize("current", [(), ("thomas",)])
 async def test_entity_via_uses_the_names_on_the_current_hit(
     monkeypatch: pytest.MonkeyPatch, current: tuple[str, ...]

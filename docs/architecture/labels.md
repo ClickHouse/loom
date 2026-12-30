@@ -886,8 +886,16 @@ label set and removals, which the search legs test on the document. Each leg als
 namespace its row is in, which the hit keeps off the wire beside the target its
 reply names (`search_types.stored_namespace`). Every later read of the row by its key (the
 guidance and review heads, the date window, the Postgres authority's check) reads a labelled
-row in its shadow, and only for the hits the legs' condition admitted. A `bodies="source"`
-passage, named by the row's shadow, is read under the label scope of the shadow's target
+row in its shadow, and only for the hits the legs' condition admitted. So do the reads that
+rank or explain a hit by its row: the pin, lock or attestation that holds its boost
+(`reads.fetch_holds`, the newest version of the row in the namespace it is stored in, never
+a row of the same identity under the other name), its `entity_via`
+(`output._fill_entity_via`) and a procedure's key vector (`procedure._load_key_embeddings`,
+under the whole condition). Under the Postgres authority the chunk leg reads a chunk's
+parent heads in the namespace and each shadow the scope reads (`pg_memory.parent_heads`),
+and drops the chunk when any of them is not served, as ClickHouse's
+`NOT IN loom.memory FINAL` over those names does. A `bodies="source"` passage, named by
+the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against
 the label condition of the caller reading it (`guidance._label_denied`): a fact or anchor

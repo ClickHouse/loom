@@ -4836,10 +4836,10 @@ class KeyHeads:
 
 @dataclass(frozen=True)
 class ParentRead:
-    """A `parent_heads` read: the exact keys' heads, and what the parent keys' live heads
-    say."""
+    """A `parent_heads` read: the exact keys' heads, one in each namespace that holds one,
+    and what the parent keys' live heads say."""
 
-    heads: dict[KeyInNamespace, ParentHead]
+    heads: dict[KeyInNamespace, list[ParentHead]]
     key_heads: dict[str, KeyHeads]
 
 
@@ -4874,20 +4874,25 @@ async def parent_heads(
     org: str, namespace: str, keys: Sequence[KeyInNamespace], memory_keys: Sequence[str]
 ) -> ParentRead:
     """What the chunk leg reads of its chunks' parents, in one statement. `heads` holds the
-    head of each (agent, user_id, session_id, memory_key) of `keys`, deleted ones included;
-    a key with no head is absent, and a head the request's label scope leaves out reads as
+    heads of each (agent, user_id, session_id, memory_key) of `keys`, deleted ones included,
+    in each namespace the request reads of `namespace`: the namespace and the shadows its
+    label scope reads (`label_scope.read_names`), where a labelled row and its chunks are
+    stored, as ClickHouse's `NOT IN loom.memory FINAL` reads them by the namespace's names.
+    A key with no head is absent, and a head the request's label scope leaves out reads as
     deleted. `key_heads` holds, for each of `memory_keys`, the newest `temporal_anchor` and
     `valid_at`, the classes and whether one is an `external` head no attestation covers,
     over its live heads under any identity inside that scope, as ClickHouse's parent-date
     join gives them; a key with no such head is absent."""
-    exact = [(org, namespace, *k) for k in keys if not pg.unstorable((org, namespace, *k))]
+    label = await label_scope.scope(org, [namespace])
+    names = label_scope.read_names(label, table="loom.memory")
+    exact = [(org, ns, *k) for ns in names for k in keys if not pg.unstorable((org, ns, *k))]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     out = ParentRead({}, {})
     if (not exact and not memory_keys) or pg.unstorable([org, namespace]):
         return out
     args: list[Any] = [*_key_arrays(exact), org, memory_keys]
-    in_label = await label_scope.where_pg(
-        args, org=org, targets=[namespace], alias="c", table="loom.memory"
+    in_label = label_scope.pg_namespaces(
+        label, label_scope.binder(args), alias="c", table="loom.memory"
     )
     rows = await pg.fetch(_PARENT_HEADS.replace("/*label*/", in_label), *args)
     for r in rows:
@@ -4899,7 +4904,8 @@ async def parent_heads(
                 bool(r["unattested_external"]),
             )
         else:
-            out.heads[key_in_namespace(r)] = ParentHead(str(r["status"]), bool(r["deleted"]))
+            head = ParentHead(str(r["status"]), bool(r["deleted"]))
+            out.heads.setdefault(key_in_namespace(r), []).append(head)
     return out
 
 

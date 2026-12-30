@@ -226,6 +226,62 @@ def test_rows_without_a_key_vector_keep_their_situation_score(
     assert by["p:b"].goal_similarity == pytest.approx(0.0) and by["p:b"].score == 0.0
 
 
+def _key_vector_rows() -> list[str]:
+    """Procedure rows with key vectors: `p:t` in the namespace, its newer row there under a
+    removal the reader does not hold beside it; `p:s` only in the namespace's shadow, under
+    a label set the reader holds; `p:h` only there, under a set it does not hold."""
+    from server.core import naming
+    from tests.unit.clickhouse_local import ddl_less_vector_codec
+
+    shadow = naming.shadow_of("n")
+    rows = [
+        ("n", "a", "p:t", 1, 0, "[]", "[1.0, 0.0]"),
+        ("n", "b", "p:t", 2, 0, "['gone#0:r']", "[0.0, 1.0]"),
+        (shadow, "a", "p:s", 1, 7, "[]", "[0.5, 0.5]"),
+        (shadow, "a", "p:h", 1, 9, "[]", "[0.25, 0.75]"),
+    ]
+    return [
+        ddl_less_vector_codec("memory_embeddings"),
+        *(
+            "INSERT INTO loom.memory_embeddings (org, namespace, agent, memory_key, version,"
+            " label_set_id, reach_removed, memory_type, scope, embedding_model, embedding,"
+            " embedding_dim, memory_key_embedding, memory_key_embedding_dim) VALUES"
+            f" ('o', '{ns}', '{agent}', '{key}', {version}, {sets}, {removed}, 'procedural',"
+            f" 'private', 'm', {vector}, 2, {vector}, 2)"
+            for ns, agent, key, version, sets, removed, vector in rows
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_key_vectors_are_the_readers_rows_named_as_their_hits_name_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A procedure's key vector is read from a row the reader is served, and named under
+    the namespace its hit names: a row stored in the shadow under the target. Fails when a
+    shadow procedure's vector is named under the shadow, where its hit finds none, or when
+    a row the reader's labels hide answers for its key."""
+    from server.core import label_scope, naming
+    from server.core.label_scope import LabelScope
+    from server.memory.app import procedure as proc
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    reader = LabelScope(
+        targets=("n",), unheld={"n": ("gone#0:r",)}, shadows={naming.shadow_of("n"): (7,)}
+    )
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        assert sorted(targets) == ["n"]
+        return reader
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: LocalCH(*_key_vector_rows()))
+    keys = await proc._load_key_embeddings("o", {"n": ["p:t", "p:s", "p:h"]})
+    assert keys == {("n", "p:t"): [1.0, 0.0], ("n", "p:s"): [0.5, 0.5]}
+
+
 def test_context_pack_passes_the_query_as_goal_when_situation_differs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

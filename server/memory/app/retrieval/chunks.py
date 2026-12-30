@@ -679,8 +679,9 @@ _UNREAD = pg_memory.KeyHeads(None, None, (), False)
 class _ParentHeads:
     """Under Postgres, what the heads say of the chunks' parents, each read once a search.
     They decide what `NOT IN loom.memory FINAL` decides on ClickHouse, by the parent's
-    whole identity: a chunk whose parent has a head the read would not serve is dropped,
-    and one whose parent has none (session-only evidence, a memory.set chunk) stays. A
+    whole identity in every namespace the read reads: a chunk whose parent has a head the
+    read would not serve, in the namespace or a shadow it reads, is dropped, and one whose
+    parent has none (session-only evidence, a memory.set chunk) stays. A
     chunk takes the classes of its parent key's live heads under any identity, whether one
     of them is an `external` head no attestation covers, and, when its session has no
     digest, their newest dates, as ClickHouse's parent-date join gives them. A chunk whose
@@ -709,7 +710,7 @@ class _ParentHeads:
         new_keys = sorted({p[3] for p in parents if p[3]} - self._keys.keys())
         read = await pg_memory.parent_heads(self._q.org, self._q.namespace, keys, new_keys)
         for parent in parents:
-            found = [read.heads[k] for k in _stored(parent) if k in read.heads]
+            found = [h for k in _stored(parent) for h in read.heads.get(k, ())]
             self._served[parent] = all(not h.deleted and h.status in self._statuses for h in found)
         for key in new_keys:
             self._keys[key] = read.key_heads.get(key, _UNREAD)

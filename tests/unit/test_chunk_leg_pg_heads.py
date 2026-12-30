@@ -53,7 +53,9 @@ class _Heads:
         self.reads.append(sorted(keys))
         self.dated.append(sorted(memory_keys))
         found = {
-            k: pg_memory.ParentHead(h.status, h.deleted) for k, h in self.heads.items() if k in keys
+            k: [pg_memory.ParentHead(h.status, h.deleted)]
+            for k, h in self.heads.items()
+            if k in keys
         }
         dates = {}
         for key in memory_keys:
@@ -495,6 +497,60 @@ async def test_the_parent_heads_read_names_each_key_s_classes(
     assert "AND NOT coalesce(coalesce(c.row->>'verified_by', '') <> ''" in sql
     assert "c.row->>'verified_sha256' = c.content_sha256, false))" in sql
     assert "NULL::boolean AS unattested_external" in sql
+
+
+@pytest.mark.asyncio
+async def test_a_parent_is_judged_by_its_heads_in_every_namespace_the_read_reads(
+    postgres: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chunk stored in the namespace's shadow whose parent's head there is deleted is
+    dropped, as ClickHouse's `NOT IN loom.memory FINAL` over the namespace's names drops it,
+    so a deleted labelled row's text is not served from its chunks; a parent with a live
+    head in the shadow alone keeps its chunk. Fails when the heads are looked up in the
+    namespace alone, where such a parent has no head and its chunk stays."""
+    from server.core import label_scope, naming
+
+    shadow = naming.shadow_of("ns")
+    stored = {
+        ("clickhouse", shadow, "bot", "u", "s1", "deleted"): ("active", True),
+        ("clickhouse", shadow, "bot", "u", "s2", "live"): ("active", False),
+        ("clickhouse", "ns", "bot", "u", "s3", "here"): ("active", False),
+    }
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        asked = set(zip(*args[:6], strict=True))
+        return [
+            {
+                "kind": "head",
+                "agent": agent,
+                "user_id": user,
+                "session_id": session,
+                "memory_key": key,
+                "status": status,
+                "deleted": deleted,
+            }
+            for (org, ns, agent, user, session, key), (status, deleted) in stored.items()
+            if (org, ns, agent, user, session, key) in asked
+        ]
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=tuple(targets), shadows={shadow: (7,)})
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    ch = StubCH()
+    ch.query_all_returns += [
+        [
+            _cand("s1", 0, "deleted", 0.1),
+            _cand("s2", 0, "live", 0.2),
+            _cand("s3", 0, "here", 0.3),
+        ],
+        [],
+    ]
+    await _leg(ch, top_k=5)
+
+    _sql2, p2 = ch.query_all_calls[1]
+    assert p2["cand_sess"] == ["s2", "s3"]
 
 
 @pytest.mark.asyncio
