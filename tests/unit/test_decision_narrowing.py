@@ -2295,6 +2295,9 @@ class _Mirror:
     reads: int = 0
     missed: bool = False
     keys_ready: bool = True
+    # Memory ids the mirror's history holds at a key beside its head's, a key with no head
+    # included.
+    history: dict[str, set[str]] = field(default_factory=dict)
 
 
 @pytest.fixture
@@ -2358,7 +2361,12 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> _Mirror:
     async def incarnations(_org: str, namespace: str, keys: list[str]) -> dict[str, set[str]]:
         if namespace == COLLECTION:
             return {k: {HEAD.memory_id} for k in keys}
-        return {k: {out.heads[k].memory_id} for k in keys if out.heads.get(k) is not None}
+        heads = {k: {out.heads[k].memory_id} for k in keys if out.heads.get(k) is not None}
+        return {
+            k: heads.get(k, set()) | out.history.get(k, set())
+            for k in keys
+            if k in heads or out.history.get(k)
+        }
 
     async def record_ids(_org: str, namespace: str, keys: list[str]) -> dict[str, set[str]]:
         if namespace == COLLECTION:
@@ -3186,6 +3194,71 @@ async def test_no_part_is_copied_onto_another_decisions_edges_alone(
     assert "m-other" not in {
         e.memory_id for e in mirror.edges if e.key == extractor_key(MIRROR, beside)
     }
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["edges alone", "history", "a row of theirs", "edged again"],
+)
+async def test_a_key_of_leftover_edges_is_purged_under_every_id_it_holds(
+    monkeypatch: pytest.MonkeyPatch, mirror: _Mirror, case: str
+) -> None:
+    """The key the lookup chose holds no record and serves no row but another decision's
+    live edge at the part's document, and the fork purges it whole through the real
+    `purge_left`. Fails when the purge leases, or takes by id, fewer memory ids than the
+    key holds, an id its history alone carries among them; or when a row of theirs that
+    stands there (a tombstone too) answers anything but `refused` with nothing written; or
+    when a key that is still edged after its purge is confirmed is copied onto rather than
+    `busy`."""
+    read, part, under, _after = _scoped_part()
+    item = f"drive/a#{SOURCE_ID}"
+    beside = disambiguated(under, item_scope(COLLECTION, MIRROR, item, item))
+    at = extractor_key(MIRROR, beside)
+    leftover = dataclasses.replace(_edge("drive/a", "o1"), key=at, memory_id="m-other")
+    mirror.edges.append(leftover)
+    held = ["m-other"]
+    if case == "history":
+        mirror.history[beside] = {"m-gone"}
+        held = ["m-gone", "m-other"]
+    got: dict[str, Any] = {}
+
+    async def chose(_org: str, key: str, scope: Any) -> tuple[str, None]:
+        return disambiguated(key, scope), None
+
+    @contextlib.asynccontextmanager
+    async def leased(_org: str, ids: dict[str, str], **_k: Any) -> AsyncIterator[dict]:
+        got["leased"] = sorted(ids.values())
+        yield {}
+
+    async def heads(_org: str, namespace: str, keys: list[str], **_k: Any) -> dict[str, Any]:
+        assert namespace == MIRROR and keys == [beside]
+        tombstone = SimpleNamespace(memory_id="m-other", version=4)
+        return {beside: tombstone} if case == "a row of theirs" else {}
+
+    async def purge(_org: str, namespace: str, keys: list[str], **kw: Any) -> Any:
+        assert namespace == MIRROR and keys == [beside] and kw["held"] == {}
+        got["with_ids"] = {k: sorted(ids) for k, ids in kw["with_ids"].items()}
+        if case != "edged again":
+            mirror.edges = [e for e in mirror.edges if e.key != at]
+        return set(keys), set()
+
+    monkeypatch.setattr(dn, "recorded_key", chose)
+    monkeypatch.setattr(dn.decision_moves, "_leased", leased)
+    monkeypatch.setattr(dn.decision_moves, "extractor_heads", heads)
+    monkeypatch.setattr(dn.decision_moves, "_purge", purge)
+    forked = await dn._fork(CHANGE, read, part, HELD)
+    assert got["leased"] == held
+    if case == "a row of theirs":
+        assert forked == ("refused", "") and "with_ids" not in got
+        assert mirror.records == {} and mirror.edges == [leftover]
+        return
+    assert got["with_ids"] == {beside: held}
+    if case == "edged again":
+        assert forked == ("busy", "") and mirror.records == {}
+        return
+    assert forked == ("", beside)
+    assert {r.memory_key for r in mirror.records.values()} == {beside}
+    assert "m-other" not in {e.memory_id for e in mirror.edges if e.key == at}
 
 
 @pytest.mark.parametrize("keeper", ["b", None], ids=["the new part keeps the id", "none does"])

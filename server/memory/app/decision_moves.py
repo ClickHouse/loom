@@ -1432,20 +1432,20 @@ async def _finish_gone(
     """The moves of `memory_keys`, keys with no row left at the source: one whose copy
     landed at the target (the target holds a live or kept edge at the key it moves to
     (`_at`) under a memory id the source's edges of the key name, its head under one of
-    those ids, and records, which a move writes last, unless the source's key holds no
-    record in any version, as a decision with none, whose move copies none) had its purge
+    those ids, and records, which a move writes last, unless none of those edges names a
+    record (`record_ids`), as a decision with none, whose move copies none) had its purge
     sent and not confirmed, and only that purge is finished; any other is `gone`, a head
     there under another id included, which is no copy of the move's and keeps its key:
     the decision's edges there alone are written `deleted` (`_edges_deleted`), as a
     removal finds them where another write took the key, and the key is `purging` until
     they are. A copy writes its head before its edges, and both before its records, so
-    edges with no head at the target, or a head and edges with no record where the source
-    still holds records, are what a move stopped before its records or a removal of a copy
-    left unconfirmed, whose source is gone since: that copy is removed, at the head's
-    version where it has one, and the key is `purging` until the removal is confirmed. A
-    copy whose source's records a purge took with its rows is kept and its move finished:
-    nothing tells it from a decision with no record, and a copy is never deleted on a
-    guess."""
+    edges with no head at the target, or a head and edges that name records the target
+    does not hold, are what a move stopped before its records or a removal of a copy left
+    unconfirmed, whose source is gone since: that copy is removed, at the head's version
+    where it has one, and the key is `purging` until the removal is confirmed. An edge an
+    earlier build wrote names no record, so a copy of such edges stopped before its
+    records is kept and its move finished, by choice: a copy is deleted only where its
+    own edges show what it lacks."""
     if not memory_keys:
         return {}
     at = {k: _at(renamed, k) for k in memory_keys}
@@ -1458,31 +1458,33 @@ async def _finish_gone(
         if at[k] in heads and str(heads[at[k]].memory_id) in ids
     }
     recorded: dict[str, set[str]] = {}
-    sourced: dict[str, set[str]] = {}
     if copied:
         with decision_reads(), own_write_reads():
             recorded = await purge_store.record_ids(org, to_store, [at[k] for k in copied])
-            if unrecorded := [k for k in copied if at[k] not in recorded]:
-                sourced = await purge_store.record_ids(org, from_store, unrecorded)
-    landed = {k: head for k, head in copied.items() if at[k] in recorded or k not in sourced}
-    out = dict.fromkeys(memory_keys, "gone")
-    if taken := {k: ids for k, ids in edged.items() if at[k] in heads and k not in copied}:
+    unrecorded = {k for k in copied if at[k] not in recorded}
+    taken = {k for k in edged if at[k] in heads and k not in copied}
+    there: dict[Any, list[LineageEdge]] = {}
+    if taken or unrecorded:
         with decision_reads(), own_write_reads():
             there = await decision_sources.edges_of_decisions(
-                org, [extractor_key(to_store, at[k]) for k in taken]
+                org, [extractor_key(to_store, at[k]) for k in sorted(taken | unrecorded)]
             )
-        edges = {
-            k: [
-                e
-                for e in there.get(extractor_key(to_store, at[k]), [])
-                if e.state in SUPPORTING_STATES and str(e.memory_id) in ids
-            ]
-            for k, ids in taken.items()
-        }
+
+    def edges_at(k: str) -> list[LineageEdge]:
+        return [
+            e for e in there.get(extractor_key(to_store, at[k]), []) if str(e.memory_id) in edged[k]
+        ]
+
+    # A copy's edges name the records they support, which the move writes after them.
+    cut = {k for k in unrecorded if any(e.record_ids for e in edges_at(k))}
+    landed = {k: head for k, head in copied.items() if k not in cut}
+    out = dict.fromkeys(memory_keys, "gone")
+    if taken:
+        edges = {k: [e for e in edges_at(k) if e.state in SUPPORTING_STATES] for k in taken}
         out |= dict.fromkeys(
             await _edges_deleted({k: es for k, es in edges.items() if es}), "purging"
         )
-    if strays := {at[k]: k for k in edged if at[k] not in heads or k in copied.keys() - landed}:
+    if strays := {at[k]: k for k in edged if at[k] not in heads or k in cut}:
         removed, _ = await _purge(
             org,
             to_store,

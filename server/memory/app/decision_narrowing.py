@@ -738,7 +738,9 @@ async def _clear_edged(change: _Change, target: _Target) -> str:
     the review lease of every memory id those versions and edges carry, while the key
     holds no head, each link to the key dropped (`decision_moves.purge_left`). Nothing
     else removes such edges: a removal not confirmed, or an edge a document's new copy
-    repointed after a removal confirmed, leaves them. '' once the purge is confirmed and
+    repointed after a removal confirmed, leaves them. `target` holds every edge of the key
+    that is not deleted: the edges table keeps one row per document of a key (its sort
+    key names no memory id), as `_rows_at` reads them. '' once the purge is confirmed and
     no link names the key; `busy` until then, or `refused` for a row of theirs that
     stands there, a tombstone too."""
     ids = (await _ids_at(change, [target.key])).get(target.key, set())
