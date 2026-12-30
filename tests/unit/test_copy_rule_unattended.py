@@ -953,6 +953,31 @@ async def test_a_requester_who_does_not_read_the_source_is_named_no_labelled_pro
     assert (whole.applied, [r.memory_key for r in whole.rows]) == (2, ["a", "b"])
 
 
+async def test_a_requester_who_does_not_read_the_source_is_counted_no_failed_write(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run writes `a`'s copy for every reader of the destination, and `b`'s write
+    fails. A failed write stored no copy, so the account that asked, which does not read
+    the source, is not known to read one: its answer counts no failed write, as it counts
+    no labelled proposal. Fails when the answer counts `b`."""
+
+    async def copy_one(row: Any, **_: Any) -> copy_ops.Proposed:
+        if row.memory_key == "b":
+            raise BackendUnavailableError("the write did not answer")
+        return copy_ops.Proposed(Outcome("applied", "", f"copy-of-{row.memory_key}"), everyone=True)
+
+    monkeypatch.setattr(copy_rules, "copy_one", copy_one)
+    world.read = [_memory("a"), _memory("b")]
+    out = await requested()
+    assert (out.source_counts, out.applied, out.failed) == ("withheld", 1, 0)
+    assert [r.memory_key for r in out.rows] == ["a"] and mid("b") not in out.model_dump_json()
+    # A reader of the source is answered the failed write.
+    world.runs.clear()
+    world.rules["runbooks"] = _scheduled(schedule_consented_at=NOW)
+    whole = await requested(READER)
+    assert (whole.applied, whole.failed, whole.reasons) == (1, 1, {"backend_unavailable": 1})
+
+
 async def test_a_requester_who_reads_the_source_gets_the_answer_whole(world: Any) -> None:
     world.read = [_memory("a", agent="planner"), _memory("b", sensitivity="high")]
     world.copies.update(undecided=2, pending=2, shared=0)
@@ -1392,22 +1417,35 @@ async def test_a_run_whose_owner_reads_cannot_be_checked_fails_and_reads_no_memo
     assert (labels.calls, labels.written) == ([], [])
 
 
-async def test_a_requested_run_whose_requesters_removals_went_unread_fails(
-    labels: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The owner's label scope is checked, but the gate check that holds the requester's
-    lapsed entry could not verify. The run would read fewer rows than the rule selects and
-    be recorded as one that ended, so it is recorded `failed` and due again in an hour.
-    Fails when such a run is recorded `ran`."""
+def _requester_unverified(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gate check that holds the owner's lapsed entry verifies, and the requester's
+    could not be verified."""
 
     async def gate_reads(auth: Any, org: str, namespace: str) -> bool | None:
         return True if auth.subject == "alice" else None
 
     monkeypatch.setattr(namespace_labels, "_gate_reads", gate_reads)
-    labels.read = [_memory("a")]
+
+
+@pytest.mark.parametrize("conditions", [None, SERVED], ids=["plain", "served_to"])
+async def test_a_requested_run_whose_label_scope_of_the_source_is_removals_unverified_fails(
+    labels: Any, monkeypatch: pytest.MonkeyPatch, conditions: str | None
+) -> None:
+    """The owner's label scope is checked, but the requester's label scope of the source is
+    `removals_unverified` (removals unread or a gate check unverified): the gate check that
+    holds the requester's lapsed entry could not verify. The run would read fewer rows than
+    the rule selects and be recorded as one that ended, so it is recorded `failed`,
+    `standing_unverified`, and due again in an hour; a rule that holds `served_to` too,
+    since no read of receipts failed. Fails when such a run is recorded `ran`, or under
+    another reason."""
+    _requester_unverified(monkeypatch)
+    if conditions is not None:
+        labels.rules["runbooks"] = _scheduled(conditions=conditions)
+        _readers(labels, monkeypatch, {("a", H1): frozenset({"bob", "carol"})})
+    labels.read = [_memory("a", actor="human:alice")]
     out = await requested()
     assert (out.outcome, labels.written) == ("failed", [])
-    assert [_recorded(r)[:2] for r in labels.runs] == [("failed", "error")]
+    assert [_recorded(r)[:2] for r in labels.runs] == [("failed", "standing_unverified")]
 
 
 async def test_a_newer_head_that_carries_a_removal_its_owner_does_not_read_is_no_candidate(

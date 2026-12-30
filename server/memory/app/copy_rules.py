@@ -19,9 +19,9 @@ under a claim on the rule.
 
 Two callers run a rule. Its owner, signed in, runs the revision they previewed. A
 service account that writes the destination asks for a run of a rule whose schedule is
-live (`copy_rule_unattended.run_unattended`): the run is made on the owner's standing
-and reads only the source rows both the owner and the account read, and the account's
-own reach of the source decides what the answer shows it.
+live (`copy_rule_unattended.run_unattended`): the run is made on the owner's standing,
+leaves out the memories the account's label scope leaves out (a removal that lapsed for
+it), and the account's own reach of the source decides what the answer shows it.
 """
 
 from __future__ import annotations
@@ -658,7 +658,9 @@ def _withheld(whole: MemoryCopyRuleRunOutput, shared: frozenset[str]) -> MemoryC
     `shared`, each of which every reader of the destination reads, without the agent and
     session the source files the memory under; `applied` counts them. A proposal stored
     under a label is read only by readers of its label, which such a caller is not known
-    to be, so no answer names or counts it, as the run record counts none."""
+    to be, so no answer names or counts it, as the run record counts none. A write that
+    failed is treated the same way: it stored no copy, so no reader of the destination
+    is known to read one, and `failed` counts none."""
     rows = [
         row.model_copy(update={"agent": "", "session_id": ""})
         for row in whole.rows
@@ -672,6 +674,7 @@ def _withheld(whole: MemoryCopyRuleRunOutput, shared: frozenset[str]) -> MemoryC
             "source_counts": "withheld",
             "rows": rows,
             "applied": len(rows),
+            "failed": 0,
             "reason": None,
         }
     )
@@ -961,9 +964,10 @@ async def _evaluate(
 ) -> _Evaluation:
     """The one evaluation a preview and a run share, reading the source's own rows in
     `scope` and the request's label scope, and in `owner_label` too for a run with nobody
-    present: a row either label scope leaves out is no candidate. Such a run whose
-    requester's removals went unread raises `LabelStateUnavailable`: it would read fewer
-    rows and be recorded as a run that ended, so it fails. A run that would cover
+    present: a row either label scope leaves out is no candidate. Such a run whose label
+    scope of the source is `removals_unverified` (removals unread or a gate check
+    unverified) raises `LabelStateUnavailable`: it would read fewer rows and be recorded
+    as a run that ended, so it fails. A run that would cover
     only a part of what the rule selects is refused before the destination is read. A
     rule that holds `served_to` is refused before any statement while read receipts are
     off, and otherwise keeps the candidates whose current content enough readers besides
@@ -974,7 +978,10 @@ async def _evaluate(
     if owner_label is not None:
         label = label_scope.with_removals_of(label, owner_label)
         if label.removals_unverified:
-            raise LabelStateUnavailable("The removals the run's label scope reads went unread.")
+            raise LabelStateUnavailable(
+                "The run's label scope of the source is unverified: its removals went unread"
+                " or a gate check could not be verified."
+            )
 
     def still(_: Any, head: Any) -> bool:
         # The authority's newer head is judged as the row it replaces was read.

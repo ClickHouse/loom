@@ -981,8 +981,13 @@ async def principal_scope(
     `removals_unverified`. It holds no shadow's label set, so it reads no shadow row."""
 
     async def reads(namespace: str) -> bool | None:
-        verdicts = [await _gate_reads(p, org, namespace) for p in principals]
-        return True if True in verdicts else None if None in verdicts else False
+        unverified = False
+        for principal in principals:
+            verdict = await _gate_reads(principal, org, namespace)
+            if verdict:
+                return True
+            unverified = unverified or verdict is None
+        return None if unverified else False
 
     return await _scope(reads, org, (target,), await _removals(org))
 

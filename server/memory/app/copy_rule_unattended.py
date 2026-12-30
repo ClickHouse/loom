@@ -34,6 +34,7 @@ import time
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
+from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import leases
 from server.core.ch import get_client
 from server.core.errors import ValidationError
@@ -155,16 +156,17 @@ async def run_unattended(
 async def _made(
     stored: dict[str, Any], *, trigger: str, requester: str, now: datetime
 ) -> tuple[copy_rules.Evaluated, str, str]:
-    """One run of `stored`, a rule whose schedule is live: its answer (`Evaluated`), and
-    the outcome and reason to record (`RUN_REASONS`). Conditions this build cannot evaluate
-    and an owner whose standing is not `ok` end the run before a memory is read, and so
-    does an owner's label scope of the source that cannot be checked: the run would read
-    fewer rows and record `ran`, so it fails as an unverified standing does. A rule
-    that selects more than one evaluation judges is refused, and so is one that holds
-    `served_to` while read receipts are off. Any other failure of the evaluation is the
-    run's, recorded `failed` for the next run to try again: `usage_unavailable` for a
-    rule that holds `served_to`, whose candidates are read through the receipts, so the
-    run never falls back to the conditions that remain."""
+    """One run of `stored`, a rule whose schedule is live: its answer (`Evaluated`), and the
+    outcome and reason to record (`RUN_REASONS`). Conditions this build cannot evaluate and
+    an owner whose standing is not `ok` end the run before a memory is read, and so does an
+    owner's label scope of the source that cannot be checked: the run would read fewer rows
+    and record `ran`, so it fails as an unverified standing does, as does a run whose
+    requester's label scope or label state went unread. A rule that selects more than one
+    evaluation judges is refused, and so is one that holds `served_to` while read receipts
+    are off. Any other failure of the evaluation is the run's, recorded `failed` for the
+    next run to try again: `usage_unavailable` for a rule that holds `served_to`, whose
+    candidates are read through the receipts, so the run never falls back to the conditions
+    that remain."""
     body, readable = stored_conditions(str(stored["conditions"]))
     if not readable:
         # Never the conditions this build does know: they would select more.
@@ -177,10 +179,7 @@ async def _made(
         return _nothing(stored), "failed", "standing_unverified"
     if verdict != "ok":
         return _nothing(stored), "refused", verdict
-    # What the owner reads of the source now, under the claims its standing was read by:
-    # no row of it is copied that the owner does not read, whoever asked for the run.
-    # Removals past their bound hide every row that carries one; removals or a gate
-    # check that went unread fail the run, as an unverified standing does.
+    # What the owner reads of the source now; one that cannot be checked fails the run.
     owner_label = await owner_scope(org, source, claims)
     if owner_label is None or owner_label.removals_unverified:
         return _nothing(stored), "failed", "standing_unverified"
@@ -200,6 +199,15 @@ async def _made(
             now=now,
             ch=get_client(),
         )
+    except LabelStateUnavailable as e:
+        # A label scope the run reads the source in, or the label state under it, went
+        # unread: what the run reads could not be checked, as for an unverified standing.
+        log.warning(
+            "copy rule %s: the unattended run's label state went unread (%s)",
+            stored["rule_id"],
+            type(e).__name__,
+        )
+        return _nothing(stored), "failed", "standing_unverified"
     except Exception as e:  # a run that fails is recorded, so the rule is due again in an hour
         refusal = e.extra.get("reason") if isinstance(e, ValidationError) else None
         if refusal == "rule_too_wide":

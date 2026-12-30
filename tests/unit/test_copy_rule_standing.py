@@ -1,10 +1,16 @@
-"""`copy_rule_standing.standing` and `authz.claims_reach`: whether a copy rule's owner
-still reaches both namespaces with no token, decided from the directory, the revocation
-list and the owner's grants by the law a request takes.
+"""`copy_rule_standing.standing`, `copy_rule_standing.owner_standing` and
+`authz.claims_reach`: whether a copy rule's owner still reaches both namespaces, and each
+namespace the default label of either names, with no token, decided from the directory,
+the revocation list and the owner's grants by the law a request takes. Then
+`copy_rule_standing.owner_scope` and `namespace_labels.principal_scope`: what the owner
+reads of the source under the claims her standing was read by, a lapsed removal held only
+where the gate admits her now.
 
 The directory, the alias read, the revocation cutoffs and the provisioning check are
 stand-ins; the grant decision is the real `authz.claims_reach` over a recording client
-that answers the grant read from the grants a test gives the owner.
+that answers the grant read from the grants a test gives the owner. The label scope's
+removals and label settings are stand-ins, and the gate's check under them is the real
+one.
 """
 
 from __future__ import annotations

@@ -239,11 +239,13 @@ RUN_REASONS: dict[str, tuple[str, ...]] = {
     "ran": ("",),
     "waiting": ("deferred",),
     "refused": (
-        # The owner no longer reads the source or writes the destination by a grant.
+        # The owner no longer reads the source or writes the destination by a grant, or
+        # no longer reads a namespace the default label of either names.
         "owner_lost_access",
         # The owner was revoked or deactivated after the consent.
         "owner_revoked",
-        # The source or the destination is restricted.
+        # The source or the destination, or a namespace the default label of either names,
+        # is restricted.
         "restricted",
         # The rule selects more than `MAX_CANDIDATES` memories.
         "rule_too_wide",
@@ -253,7 +255,8 @@ RUN_REASONS: dict[str, tuple[str, ...]] = {
         "conditions_unreadable",
     ),
     "failed": (
-        # The owner's access, or what the owner reads of the source, could not be read.
+        # The owner's access, or a label scope the run reads the source in, could not be
+        # read.
         "standing_unverified",
         # The read of recorded reads failed.
         "usage_unavailable",
