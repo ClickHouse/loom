@@ -917,9 +917,9 @@ class Workload:
         return str(row.get("status") or "")
 
     async def follow(self, e: Erasure, server: str | None = None, until: float = 3600.0) -> None:
-        """Poll erasure.status until the saga completes, fails for good, or `until` passes."""
+        """Poll erasure.status until the saga completes, is abandoned, or `until` passes."""
         end = time.monotonic() + until
-        while e.state == "in_progress" and time.monotonic() < end:
+        while e.open() and time.monotonic() < end:
             await asyncio.sleep(2.0)
             a = await self.client.call(
                 self.url(server), "erasure.status", {"erasure_id": e.ref}, org=e.org

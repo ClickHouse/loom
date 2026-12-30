@@ -4,9 +4,10 @@ Pure: no I/O; child.py `snapshot` reads the stores and the gate reads through Lo
 
 I1 no lost acknowledged write: after a quiesce what an acknowledged write stored reads back,
 unless a later acknowledged write or delete, a covering erasure or org D's deletion removed
-it; a write of unknown outcome is wholly present or wholly absent. During faults a read of a
-key returns the version acknowledged before it began, or a later one, or reports the
-shortfall.
+it, or the entity extractor wrote it again with its entities (the version history of the
+keys read back above every version acknowledged there says so); a write of unknown outcome is
+wholly present or wholly absent. During faults a read of a key returns the version
+acknowledged before it began, or a later one, or reports the shortfall.
 I2 no resurrected erased row: no row of an erasure's scope holds a write it covered, no read
 that began after the erasure completed returns one, quiet scopes count zero and no saga
 fails for good.
@@ -27,16 +28,18 @@ count and sum per partition, reading keys only where they differ.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.core.rmt_carry import send_bound_s
 from server.core.write_deadline import DEADLINE_S
 from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
+from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 from server.erasure.domain.scopes import SESSION_NAMESPACE_COLUMNS, session_columns
 
 SENTINEL = re.compile(r"fg:(fg-[a-z]+):(\d+)")
@@ -230,6 +233,27 @@ class Erasure:
         assert self.accepted is not None
         return self.accepted + 1.0
 
+    def open(self) -> bool:
+        """Whether the saga may still complete: under way, or failed at a step, which the
+        erasure_recovery worker resumes unless it abandoned the saga or `loom reconcile` owns
+        its replay."""
+        return self.state == "in_progress" or (
+            self.state == "failed"
+            and not self.failure_reason.startswith((ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON))
+        )
+
+    def scope(self) -> dict[str, Any]:
+        """What the snapshot child reads of it."""
+        return {
+            "id": self.id,
+            "scope_type": self.scope_type,
+            "org": self.org,
+            "value": self.value,
+            "contended": self.contended,
+            "t_send": self.t_send,
+            "meetings": list(self.meetings),
+        }
+
     def namespaces(self) -> tuple[str, ...]:
         if self.scope_type == "namespace":
             return (self.value,)
@@ -319,9 +343,14 @@ def place(store: str, table: str) -> str:
 class VectorRow:
     store: str
     table: str
-    row: dict[str, str]
+    row: dict[str, str]  # its scope columns, and its memory_key where it has no memory_id
     memory_id: str
     version: int
+
+    def ident(self) -> Ident:
+        r = self.row
+        scope = (r["org"], r["namespace"], r["agent"], r["user_id"], r["session_id"])
+        return (*scope, r["memory_key"])
 
 
 @dataclass
@@ -329,10 +358,15 @@ class Snapshot:
     """What the stores hold for the gate's orgs after a quiesce (child.py `snapshot`)."""
 
     pg_heads: dict[Ident, tuple[str, int, bool]] = field(default_factory=dict)
+    # Key -> what a search is to show of its Postgres head: its status and its text's hash.
+    pg_shown: dict[Ident, str] = field(default_factory=dict)
     # Per replica: key -> (memory_id, version, tombstoned).
     ch_heads: list[dict[Ident, tuple[str, int, bool]]] = field(default_factory=list)
-    # Per replica: key -> (version, embedding_dim).
-    ch_embeddings: list[dict[Ident, tuple[int, int]]] = field(default_factory=list)
+    # Per replica: key -> its newest search document's (version, embedding_dim, what it shows).
+    ch_embeddings: list[dict[Ident, tuple[int, int, str]]] = field(default_factory=list)
+    # Key -> the version of the entity extractor's rewrite of its head -> the version of the
+    # same text it rewrote.
+    extracted: dict[Ident, dict[int, int]] = field(default_factory=dict)
     pg_docs: dict[tuple[str, str, str], int] = field(default_factory=dict)
     ch_docs: list[dict[tuple[str, str, str], int]] = field(default_factory=list)
     mirror_mismatches: list[str] = field(default_factory=list)
@@ -433,7 +467,8 @@ def invariant_1(
             by_ident[w.ident()].append(w)
     heads = snapshot.pg_heads if two_stores else snapshot.ch_heads[0]
     for ident, ws in by_ident.items():
-        _memory_key(ident, ws, readback, heads.get(ident), erasures, deleted, report)
+        extracted = snapshot.extracted.get(ident, {})
+        _memory_key(ident, ws, readback, heads.get(ident), extracted, erasures, deleted, report)
     _elsewhere(writes, readback, heads, by_ident, erasures, deleted, report)
     _unknown_requests(writes, readback, heads, by_ident, erasures, deleted, report)
     _documents(writes, docs, erasures, deleted, report)
@@ -449,6 +484,7 @@ def _memory_key(
     ws: list[Write],
     readback: Mapping[Ident, ReadBack],
     head: tuple[str, int, bool] | None,
+    extracted: Mapping[int, int],
     erasures: Sequence[Erasure],
     deleted: set[str],
     report: Report,
@@ -471,7 +507,13 @@ def _memory_key(
         report.add("I1", request_ref(last), f"acknowledged write {at} missing")
     elif not last.pending() and rb.version < last.version:
         report.add("I1", request_ref(last), f"version gone back: {rb.version} < {last.version}")
-    elif not last.pending() and rb.version > last.version:
+    elif (
+        not last.pending()
+        and rb.version > last.version
+        # The entity extractor stores its entities as a new version of the text it read. One
+        # over any other version leaves that version unexplained.
+        and extracted.get(rb.version) != last.version
+    ):
         report.add("I1", request_ref(last), f"unexplained later version {rb.version}")
     elif last.sentinel and last.sentinel not in rb.sentinels:
         report.add("I1", request_ref(last), "the stored version does not hold its text")
@@ -789,6 +831,20 @@ def _monotonic(
             report.add("I1", ref, f"hit {hit.key} at {hit.version} after version {w.version}")
 
 
+def _may_hold(ws: Sequence[Write], version: int) -> list[Write]:
+    """The writes of one key, in `order`, that a search document of it at `version` may
+    hold: the one of that version or of the one below, since a copy takes the version one
+    above its document's and a write draws the clock. Else the newest known below it and
+    each other sent by then, of unknown outcome or version, that may have landed after it."""
+    known = [w for w in ws if w.version and w.version <= version]
+    if known and version - known[-1].version <= 1:
+        return known[-1:]
+    sent = [w for w in ws if (w.sent - 1.0) * 1e9 <= version]
+    if not known:
+        return [w for w in sent if w.unknown() or w.pending()]
+    return [known[-1], *open_after(sent, known[-1])]
+
+
 def invariant_2(
     writes: Sequence[Write],
     erasures: Sequence[Erasure],
@@ -800,8 +856,9 @@ def invariant_2(
     the quiet scopes and org D, and every saga's end."""
     by_sentinel = {w.sentinel: w for w in writes if w.sentinel}
     by_version = {(w.memory_id, w.version): w for w in writes if w.memory_id and w.version}
-    # A ClickHouse search document has no memory_id: its version, a nanosecond, names it.
-    by_version.update({("", w.version): w for w in writes if w.version})
+    by_key: dict[Ident, list[Write]] = defaultdict(list)
+    for w in sorted(writes, key=order):
+        by_key[w.ident(w.merged_into or None)].append(w)
     for e in erasures:
         if e.state == "failed":
             report.add("I2", f"erasure {e.id} ({e.scope_type})", f"failed: {e.failure_reason}")
@@ -828,13 +885,18 @@ def invariant_2(
                 name = f"{e.scope_type}:{f.table}"
                 report.derived[name] = report.derived.get(name, 0) + 1
     for v in snapshot.vectors:
-        w = by_version.get((v.memory_id, v.version))
-        if w is None:
+        if v.memory_id:
+            named = by_version.get((v.memory_id, v.version))
+            held = [named] if named else []
+        else:  # a ClickHouse search document names its key alone
+            held = _may_hold(by_key.get(v.ident(), ()), v.version)
+        if not held:
             continue
         for e in erasures:
-            if e.covers(w) and e.holds_row(v.row, v.table, snapshot.census.get(e.scope_type, [])):
+            covered = all(e.covers(w) for w in held)
+            if covered and e.holds_row(v.row, v.table, snapshot.census.get(e.scope_type, [])):
                 report.add(
-                    "I2", f"erasure {e.id} {request_ref(w)}", f"vector row left in {v.table}"
+                    "I2", f"erasure {e.id} {request_ref(held[0])}", f"vector row left in {v.table}"
                 )
     for row in snapshot.unreadable:
         report.add("I2", row, "a sealed row in a table read as text")
@@ -847,7 +909,7 @@ def invariant_2(
 def reconcile(snapshot: Snapshot, ledger_keys: set[Ident], report: Report) -> None:
     """R: every Postgres head is in ClickHouse at its key, memory_id and version on every
     replica, tombstoned as the head is, and every ClickHouse key has a head; a live head the
-    workload wrote has its search document at that version with a vector; every document
+    workload wrote has a search document of its status and text with a vector; every document
     head is in loom.documents at its version; the mirrors agree."""
     for i, ch in enumerate(snapshot.ch_heads):
         replica = f"replica {i + 1}"
@@ -863,9 +925,10 @@ def reconcile(snapshot: Snapshot, ledger_keys: set[Ident], report: Report) -> No
         for ident, (_, version, tombstoned) in snapshot.pg_heads.items():
             if tombstoned or ident not in ledger_keys:
                 continue
-            doc = emb.get(ident)
-            if doc is None or doc[0] != version or doc[1] <= 0:
-                report.add("R", _key(ident), f"search document on replica {i + 1}: {doc}")
+            doc, shown = emb.get(ident), snapshot.pg_shown.get(ident)
+            if not _found_as(doc, shown):
+                at = f"head at {version}, {shown}"
+                report.add("R", _key(ident), f"search document on replica {i + 1}: {doc}, {at}")
     for i, ch_docs in enumerate(snapshot.ch_docs):
         for uri, version in snapshot.pg_docs.items():
             if ch_docs.get(uri) != version:
@@ -876,35 +939,78 @@ def reconcile(snapshot: Snapshot, ledger_keys: set[Ident], report: Report) -> No
         report.add("R", "mirror", line)
 
 
-def settle(snapshot: Snapshot, read: Callable[[Snapshot], None], passes: int = 3) -> None:
-    """The replicas' heads read into `snapshot` by `read` (replica 1, then each other one
-    once synced, child.py), and read again while some key differs between replicas,
-    `passes` reads at most; a key that differed takes its rows from the latest read.
-    Workers still run while the gate reads, and one may write a key's rows during one read
-    and again during the next, such as an orphan's search document stub and then its fill:
-    such a key agrees by the third read. A row lost or diverged on a replica differs in
-    every read."""
-    read(snapshot)
+async def settle(
+    snapshot: Snapshot,
+    read: Callable[[Snapshot], Awaitable[None]],
+    *,
+    two_stores: bool = False,
+    passes: int = 3,
+    pause_s: float = 0.0,
+) -> None:
+    """The heads read into `snapshot` by `read` (child.py), and read again while some key
+    differs between the stores or the replicas and its rows still change, `passes` reads at
+    most, `pause_s` apart; a key that differed takes its rows from the latest read. Workers
+    still run while the gate reads, and one may write a key's rows during one read and again
+    during the next, such as an orphan's search document stub and then its fill: such a key
+    agrees by the third read. With `two_stores` a head the entity extractor rewrites between
+    the Postgres read and a replica's, or whose publication is on its way, agrees once
+    `pause_s` has passed. A row lost or diverged differs in every read."""
+    await read(snapshot)
+    tables = _tables(snapshot, two_stores)
     for _ in range(passes - 1):
-        tables = _replica_tables(snapshot)
-        moved = [_differing(replicas) for replicas in tables]
+        moved = _moved(snapshot, two_stores)
         if not any(moved):
             return
+        await asyncio.sleep(pause_s)
         again = Snapshot()
-        read(again)
-        for replicas, replicas_again, keys in zip(
-            tables, _replica_tables(again), moved, strict=True
-        ):
-            for rows, rows_again in zip(replicas, replicas_again, strict=True):
+        await read(again)
+        changed = False
+        for group, later, keys in zip(tables, _tables(again, two_stores), moved, strict=True):
+            for rows, rows_again in zip(group, later, strict=True):
                 for key in keys:
+                    if rows.get(key) == rows_again.get(key):
+                        continue
+                    changed = True
                     if key in rows_again:
                         rows[key] = rows_again[key]
                     else:
-                        rows.pop(key, None)
+                        del rows[key]
+        if not changed:
+            return
 
 
-def _replica_tables(snapshot: Snapshot) -> list[list[dict[Any, Any]]]:
-    return [snapshot.ch_heads, snapshot.ch_embeddings, snapshot.ch_docs]
+def _tables(snapshot: Snapshot, two_stores: bool) -> list[list[dict[Any, Any]]]:
+    """The tables R compares, in the groups a read again replaces together: with two stores
+    Postgres's rows go with the replicas'."""
+    s = snapshot
+    if not two_stores:
+        return [s.ch_heads, s.ch_embeddings, s.ch_docs]
+    memory = [s.pg_heads, s.pg_shown, *s.ch_heads, *s.ch_embeddings]
+    return [memory, [s.pg_docs, *s.ch_docs]]
+
+
+def _moved(snapshot: Snapshot, two_stores: bool) -> list[set[Any]]:
+    """The keys that differ, for each group of `_tables`."""
+    s = snapshot
+    if not two_stores:
+        return [_differing(t) for t in (s.ch_heads, s.ch_embeddings, s.ch_docs)]
+    memory = {k for ch in s.ch_heads for k in _differing([s.pg_heads, ch])}
+    for docs in s.ch_embeddings:
+        memory |= {
+            k
+            for k, (_, _, tombstoned) in s.pg_heads.items()
+            if not tombstoned and not _found_as(docs.get(k), s.pg_shown.get(k))
+        }
+    return [memory, {k for ch in s.ch_docs for k in _differing([s.pg_docs, ch])}]
+
+
+def _found_as(doc: tuple[int, int, str] | None, shown: str | None) -> bool:
+    """Whether a search document has a vector and shows its head: its status, a tombstoned
+    document's its own, and its text, by the hash both hold. Not its version: a copy that
+    changes the entities or another field alone takes a version one above the document it
+    copies, so it can lie on either side of the head's. Each write of the workload has a
+    text of its own."""
+    return doc is not None and doc[1] > 0 and doc[2] == shown
 
 
 def _differing(replicas: list[dict[Any, Any]]) -> set[Any]:
@@ -1006,6 +1112,17 @@ def unfound(judged: Sequence[Write], readback: Mapping[Ident, ReadBack]) -> list
     Postgres heads I1 reads, to tell a tombstone from a lost write."""
     keys = {w.ident() for w in judged if w.op in MEMORY_WRITES}
     return sorted(k for k in keys if not readback.get(k, ReadBack(found=False)).found)
+
+
+def rewritten(writes: Sequence[Write], readback: Mapping[Ident, ReadBack]) -> list[Ident]:
+    """The memory keys that read back at a version above every one acknowledged: those
+    whose version history I1 reads, to tell the entity extractor's rewrite from a write
+    nothing explains."""
+    newest: dict[Ident, int] = {}
+    for w in writes:
+        if w.op in MEMORY_WRITES and w.acknowledged() and w.stored_at_key() and w.version:
+            newest[w.ident()] = max(w.version, newest.get(w.ident(), 0))
+    return sorted(k for k, v in newest.items() if k in readback and readback[k].version > v)
 
 
 def judge_rung(

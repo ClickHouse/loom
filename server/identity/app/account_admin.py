@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from server.auth import (
     agents,
+    authz,
     bot_flags,
     client_metadata,
     machines,
@@ -1389,23 +1390,26 @@ async def listed_bots(
     use and unmapped answers, each per-namespace field cut to the reader's org-wide view;
     a platform admin's roles are the registry's as saved. A decision or a view that cannot
     be read in one org raises (503), never a partial list."""
+    platform = authz.is_platform_admin(info)
     flags = {r["name"]: bot_flags.from_row(r) for r in rows}
     reads = await _org_reads(info, _by_org(rows), flags)
-    return [_listed_bot(info, r, flags[r["name"]], reads[r["org"]]) for r in rows]
+    return [_listed_bot(r, flags[r["name"]], reads[r["org"]], platform) for r in rows]
 
 
 async def registry_bots(
-    info: AuthInfo | None, rows: Sequence[dict[str, Any]]
+    info: AuthInfo | None, rows: Sequence[dict[str, Any]], *, platform: bool
 ) -> list[dict[str, Any]]:
     """The registry fields alone of each bot `listed_bots` lists, cut as it cuts them: each
-    org's view is the one read, and no mapping source, use or unmapped answer is. A view
-    that cannot be read in one org raises (503), never a partial list."""
+    org's view is the one read, and no mapping source, use or unmapped answer is. With
+    `platform`, each bot's roles are the registry's, as a platform admin's listing shows
+    them; else they are cut to the view. A view that cannot be read in one org raises
+    (503), never a partial list."""
     by_org = _by_org(rows)
     views = await bounded_gather(
         _ORG_READS_AT_ONCE, [bot_view.view_for(info, org) for org in by_org]
     )
     view_of = dict(zip(by_org, views, strict=True))
-    return [_registry_bot(info, r, bot_flags.from_row(r), view_of[r["org"]]) for r in rows]
+    return [_registry_bot(r, bot_flags.from_row(r), view_of[r["org"]], platform) for r in rows]
 
 
 def _by_org(rows: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -1488,10 +1492,11 @@ async def _answers_unmapped(
 
 
 def _registry_bot(
-    info: AuthInfo | None, r: dict[str, Any], flags: bot_flags.BotFlags, view: OrgWideView | None
+    r: dict[str, Any], flags: bot_flags.BotFlags, view: OrgWideView | None, platform: bool
 ) -> dict[str, Any]:
-    """One bot's registry fields, its roles cut to the reader's view."""
-    roles = bot_view.roles_in_view(info, r["ns_roles"], view)
+    """One bot's registry fields, its roles cut to the reader's view, or the registry's with
+    `platform` (`bot_view.roles_in_view`)."""
+    roles = bot_view.roles_in_view(r["ns_roles"], view, platform=platform)
     return {
         "name": r["name"],
         "org": r["org"],
@@ -1519,11 +1524,11 @@ def _registry_bot(
 
 
 def _listed_bot(
-    info: AuthInfo | None, r: dict[str, Any], flags: bot_flags.BotFlags, read: _OrgRead
+    r: dict[str, Any], flags: bot_flags.BotFlags, read: _OrgRead, platform: bool
 ) -> dict[str, Any]:
     """One listed bot: its registry fields, then what its org's reads show of it."""
     return {
-        **_registry_bot(info, r, flags, read.view),
+        **_registry_bot(r, flags, read.view, platform),
         "reads_as": read.mapped.for_labels(flags.reads_as),
         "reads_as_complete": read.mapped.complete,
         # A bot with no ledger row in the reader's view over the window used nothing.

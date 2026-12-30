@@ -450,9 +450,9 @@ async def reach(
     """Those of `namespaces` the caller may read, in order, those of them the caller may
     write to and, when `admin` asks, those of `namespaces` it administers: empty when it
     does not ask. A published revision is its namespace's readers' to read; a draft, its
-    count and its existence are a writer's. One gate answers every role of a request.
-    For a platform admin's checks at writer or above that no claim or grant covers, it
-    reads the org's repository registry once when it asks about two or more namespaces
+    count and its existence are a writer's. One gate answers every role of a request. For an
+    org admin's checks at writer or above that no claim or grant covers, it reads the org's
+    repository registry once when it asks about two or more namespaces
     (`repositories_read_once`). With sign-in off every namespace is the one user's. A
     check that could not be verified answers no and marks the request the server's, unless
     `hides_answer` is False or `unverified` names the `degraded` entry it notes instead

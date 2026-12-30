@@ -1000,7 +1000,7 @@ describe("SourceProfileSection", () => {
   });
 
   it("is drawn for the place's administrator alone", () => {
-    const reader: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+    const reader: SourceCaller = { subject: "rae", admin: false, writer: false, orgAdmin: false, closed: false };
     expect(sectionShown("content", reader)).toBe(false);
     expect(sectionShown("content", { ...reader, writer: true })).toBe(false);
     expect(sectionShown("content", { ...reader, admin: true, writer: true })).toBe(true);
