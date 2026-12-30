@@ -342,7 +342,9 @@ def wait_row(
 class Released:
     """What a release pass did: holds whose keys it deleted, erased heads it wrote, user
     erasure waits it finished, holds or namespaces it left for unread holds, and whether it
-    stopped with work left."""
+    left work a pass could do at once (`left`): a full page of holds let go, which more may
+    follow, or holds or waits past its stop time. A hold on a namespace that is not active,
+    and a failure, are left for a later pass and do not set it."""
 
     holds: int = 0
     erased: int = 0
@@ -367,8 +369,8 @@ class Released:
 async def release_holds(result: Released, stop_at: float) -> None:
     """For each hold let go, until `stop_at` (monotonic): the rule on every content
     namespace it covered, then its keys deleted. A hold whose release fails keeps its key,
-    so a later pass reads it again; it is noted on the pass, or counted `unreadable` where
-    a namespace's holds cannot be read. A pass reads one page of the holds let go from a
+    so a later pass reads it again; it is noted on the pass, or counted `unreadable` where a
+    namespace's holds cannot be read. A pass reads one page of the holds let go from a
     random start, which keeps holds that stay in place from filling every page."""
     page = int(settings.content_hold_release_page)
     async with pg.connection() as conn:
@@ -399,10 +401,10 @@ async def _covered(org: str, owner: str) -> list[Entry]:
 async def _let_go(org: str, owner: str, hold_no: int, result: Released) -> None:
     """Apply the rule on each content namespace the hold `hold_no` of `owner` covered, under
     its writer leases, then delete the hold's key and the source keys under it. A namespace
-    being moved, restored or dropped leaves the hold for a later pass."""
+    being moved, restored or dropped leaves the hold, with its key, for a later pass: no
+    pass can release it before the namespace is active, so it is not counted in `left`."""
     for entry in await _covered(org, owner):
         if entry.state != "active":
-            result.left = True
             return
         async with content_writer.operation_leases(
             org, entry.namespace, range(entry.writer_buckets), entry=entry
