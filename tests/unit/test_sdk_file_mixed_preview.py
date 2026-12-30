@@ -625,3 +625,51 @@ def test_a_javascript_body_can_contain_jsx(suffix: str) -> None:
     pytest.importorskip("tree_sitter_javascript")
     body = "    const value = <b>{item.surcharge + item.discount}</b>;\n    return value;"
     assert _script_lines(body, suffix=suffix)[0] == (f"fees.{suffix}", (2,))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "func(surcharge, discount int) int { return 0 }",
+        "struct { Surcharge, Discount, Cost int }{}",
+    ],
+)
+def test_a_go_local_named_use_cannot_hide_a_nested_signature(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setattr(file_behaviors, "_parser", lambda _: None)
+    call = "use(1, 2)" if value.startswith("func") else "use.Cost"
+    body = (
+        f"package billing\nfunc rate(item Item) int {{\n    use := {value}\n    return {call}\n}}\n"
+    )
+    files = _FILES | {_PATH: body}
+    index = _case(files, query=_QUERY, linked=False).sources
+    assert not _choice().candidate_lines(_QUERY, sources=index, texts=files, expected_commit=_HEAD)
+
+
+def test_a_go_local_named_use_can_supply_an_action(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_behaviors, "_parser", lambda _: None)
+    body = (
+        "package billing\nfunc rate(item Item) int {\n    use := item\n"
+        "    return use.Surcharge + use.Discount\n}\n"
+    )
+    files = _FILES | {_PATH: body}
+    index = _case(files, query=_QUERY, linked=False).sources
+    result = _choice().candidate_lines(_QUERY, sources=index, texts=files, expected_commit=_HEAD)
+    assert result[0] == (_PATH, (4,))
+
+
+@pytest.mark.parametrize(
+    "markup",
+    ["surcharge discount", "surcharge {item.discount}", "surcharge\n        discount"],
+)
+def test_jsx_prose_cannot_supply_an_action(markup: str) -> None:
+    pytest.importorskip("tree_sitter_javascript")
+    body = f"    const value = <b>{markup}</b>;\n    return value;"
+    assert not _script_lines(body, suffix="js")
+
+
+def test_jsx_prose_does_not_hide_an_expression_on_the_same_line() -> None:
+    pytest.importorskip("tree_sitter_javascript")
+    body = "    const value = <b>見積金額 {item.surcharge + item.discount}</b>;\n    return value;"
+    assert _script_lines(body, suffix="js")[0] == ("fees.js", (2,))

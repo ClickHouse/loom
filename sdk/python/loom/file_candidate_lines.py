@@ -122,6 +122,7 @@ def _lines(
     *,
     require_all: bool = False,
     bodies: tuple[range, ...] | None = None,
+    prose: Mapping[int, bytearray] | None = None,
 ) -> tuple[int, ...]:
     if not match.windows:
         return ()
@@ -137,10 +138,12 @@ def _lines(
         if code:
             # The code mask counts every token before trimming or skipping a line.
             tokens = list(terms._tokens(lines[i], {}))
+            mask = prose.get(i) if prose else None
             words = {
                 w
-                for k, (w, _) in enumerate(tokens, offset)
+                for k, (w, pos) in enumerate(tokens, offset)
                 if w in weights
+                and (not mask or not mask[len(lines[i][:pos].encode())])
                 and (terms._body_word(code, k) if bodies is not None else code.layout.code[k] == 1)
             }
             offset += len(tokens)

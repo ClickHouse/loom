@@ -7,7 +7,7 @@ import re
 from bisect import bisect_right
 from collections.abc import Mapping
 from pathlib import PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loom import file_behaviors, file_field_comparison, file_passage_links, file_preview_evidence
 from loom import file_passage_terms as terms
@@ -27,6 +27,9 @@ from loom.file_selection import (
 )
 from loom.file_sources import _claimed, _digest
 from loom.pointers import _TEST_PATH
+
+if TYPE_CHECKING:
+    from tree_sitter import Node
 
 
 def _sibling(request: Assessment, test: str) -> str:
@@ -116,31 +119,28 @@ def _python_owners(text: str) -> set[_Owner]:
 
 
 def _go_blocks(path: str, text: str) -> set[tuple[int, int]]:
-    # The same scan that finds nested signatures masks braces in strings,
-    # rune literals and comments. Match only outer blocks.
+    # The shared scanner treats use as an import keyword. It can be a Go
+    # variable, so use the literal mask and check scope tokens independently.
     regions = file_passage_links._Regions(text)
-    markers = [
-        line
-        for line, word, _, _ in file_passage_links._words(path, text, regions)
-        if word in ("func", "struct", "interface")
-    ]
+    for _ in file_passage_links._words(path, text, regions):
+        pass
     blocks = set()
     first = depth = 0
-    for brace in re.finditer(r"[{}]", text):
-        if regions.mask[brace.start()] != 1:
+    for token in re.finditer(r"[{}]|\b(?:func|struct|interface)\b", text):
+        if regions.mask[token.start()] != 1:
             continue
-        if brace[0] == "{":
+        if token[0] == "{":
             if not depth:
-                first = bisect_right(regions.starts, brace.start())
+                first = bisect_right(regions.starts, token.start())
             depth += 1
-            continue
-        if not depth:
-            return set()
-        depth -= 1
-        if not depth:
-            last = bisect_right(regions.starts, brace.start())
-            if bisect_right(markers, first) == bisect_right(markers, last):
-                blocks.add((first, last))
+        elif token[0] == "}":
+            if not depth:
+                return set()
+            depth -= 1
+            if not depth and first:
+                blocks.add((first, bisect_right(regions.starts, token.start())))
+        else:
+            first = 0  # A nested signature disqualifies its enclosing block.
     return set() if depth else blocks
 
 
@@ -161,7 +161,26 @@ def _go_owners(path: str, text: str, lines: list[str], rows: set[_Owner]) -> set
     return result
 
 
-def _braced_owners(path: str, text: str, lines: list[str], rows: set[_Owner]) -> set[_Owner]:
+def _mask_prose(node: Node, lines: list[str], masks: dict[int, bytearray]) -> None:
+    # JSX text and an expression can share a line. Keep the parser's byte
+    # offsets so that a multibyte label cannot hide part of the expression.
+    start, end = node.start_point, node.end_point
+    for i in range(start.row, end.row + 1):
+        if i not in masks:
+            masks[i] = bytearray(len(lines[i].encode()))
+        mask = masks[i]
+        left = start.column if i == start.row else 0
+        right = end.column if i == end.row else len(mask)
+        mask[left:right] = b"\x01" * (right - left)
+
+
+def _braced_owners(
+    path: str,
+    text: str,
+    lines: list[str],
+    rows: set[_Owner],
+    prose: dict[int, bytearray] | None = None,
+) -> set[_Owner]:
     suffix = PurePosixPath(path).suffix
     if suffix in (".js", ".mjs", ".cjs"):
         root = file_field_comparison._parse(text, go=False)
@@ -192,7 +211,7 @@ def _braced_owners(path: str, text: str, lines: list[str], rows: set[_Owner]) ->
             continue
         # A method in an object literal has no function keyword. A type
         # signature can also name parameters without executing anything.
-        nested = _nodes(
+        for node in _nodes(
             body,
             *terms._ROUTINES,
             "class_body",
@@ -202,14 +221,23 @@ def _braced_owners(path: str, text: str, lines: list[str], rows: set[_Owner]) ->
             "interface_type",
             "interface_declaration",
             "type_alias_declaration",
-        )
-        if not next(nested, None):
+            "jsx_text",
+        ):
+            if node.type != "jsx_text":
+                break
+            if prose is not None:
+                _mask_prose(node, lines, prose)
+        else:
             result.add(owner)
     return result
 
 
 def _bodies(
-    request: Assessment, doc: terms.Document, text: str, lines: list[str]
+    request: Assessment,
+    doc: terms.Document,
+    text: str,
+    lines: list[str],
+    prose: dict[int, bytearray],
 ) -> tuple[range, ...]:
     catalog = request.sources.catalog
     rows = {
@@ -227,7 +255,7 @@ def _bodies(
     if python:
         owners = _python_owners(text) if doc.header else set()
     else:
-        owners = _braced_owners(doc.path, text, lines, rows)
+        owners = _braced_owners(doc.path, text, lines, rows, prose)
     # An adjacent declaration can start on the closing brace's line.
     return tuple(range(start + 1, end + 1 if python else end) for _, start, end in rows & owners)
 
@@ -279,14 +307,9 @@ def suggest(
     if "\r" in checked[sibling].replace("\r\n", ""):
         return ()
     lines = checked[sibling].split("\n")
-    numbers = _lines(
-        match,
-        lines,
-        weights,
-        doc,
-        require_all=True,
-        bodies=_bodies(request, doc, checked[sibling], lines),
-    )
+    prose: dict[int, bytearray] = {}
+    bodies = _bodies(request, doc, checked[sibling], lines, prose)
+    numbers = _lines(match, lines, weights, doc, require_all=True, bodies=bodies, prose=prose)
     if not numbers:
         return ()
     result = [(sibling, numbers)]

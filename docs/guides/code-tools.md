@@ -446,11 +446,13 @@ enclosing routine. Python checks module functions and direct methods of
 classes. JavaScript and TypeScript need the optional parser grammars in
 the `scip` extra. This comparison supports `.js`, `.mjs`, `.cjs`, `.ts`,
 `.mts` and `.cts` implementations. The passage index excludes `.jsx` and
-`.tsx` files. For Go and scripts, the first line must contain the
-complete signature and open the body. Only lines between the opening and
-closing braces can supply evidence. Without a Go grammar, the comparison
-matches the outer braces of simple named functions and methods, including
-those with grouped results. A nested signature rules out the match.
+`.tsx` files. In a JavaScript file with JSX, an expression can supply
+evidence. The text between tags cannot. For Go and scripts, the first
+line must contain the complete signature and open the body. Only lines
+between the opening and closing braces can supply evidence. Without a Go
+grammar, the comparison matches the outer braces of simple named functions
+and methods, including those with grouped results. A nested signature
+rules out the match.
 
 The result contains up to three `(path, line_numbers)` pairs. A path can
 come from outside the preview. Show the named lines with outer whitespace
