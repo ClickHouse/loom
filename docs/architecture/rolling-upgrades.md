@@ -28414,7 +28414,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1106. **An answer files each item's read receipt by the name the item is stored under**
+1108. **An answer files each item's read receipt by the name the item is stored under**
       (no migration, no setting, no wire field; no stored row changes shape;
       `read_receipts._shares`). An answer that read no mirror and ran and noted nothing
       under private work files an item under a reserved name (a code store's, a derived
