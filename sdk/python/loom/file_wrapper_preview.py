@@ -27,7 +27,7 @@ from loom.file_selection import (
     _spelling,
 )
 from loom.file_sources import _claimed, _limit_request, _roots, _terms
-from loom.file_subjects import _module_path, absolute_import, named_import
+from loom.file_subjects import _module_path, _scope, absolute_import, named_import
 from loom.file_validators import _bindings
 
 _ROLE = r"(?:its|the) (?:helper|callee|wrapped function)\b"
@@ -123,22 +123,39 @@ def _reads(
     names = set()
     matched = False
     for step in _body(helper):
-        for node in ast.walk(step):
+        pending: list[ast.AST] = [step]
+        while pending:
+            node = pending.pop()
+            # Local annotations and deferred type aliases cannot establish a runtime read.
+            if sys.version_info >= (3, 12) and isinstance(node, ast.TypeAlias):
+                continue
+            if isinstance(node, ast.AnnAssign):
+                if node.value is not None:
+                    pending.append(node.value)
+                continue
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
                 return False
             if isinstance(node, (ast.If, ast.IfExp, ast.While)) and isinstance(
                 node.test, ast.Constant
             ):
                 return False
+            if isinstance(node, ast.BoolOp) and any(
+                isinstance(v, ast.Constant) for v in node.values[:-1]
+            ):
+                return False
+            if isinstance(node, ast.Attribute) and node.attr == "TYPE_CHECKING":
+                return False
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                 names.add(node.id)
             if isinstance(node, ast.Call) and _operand(node, subject, hidden):
                 matched = True
+            pending.extend(ast.iter_child_nodes(node))
         if isinstance(step, (ast.Return, ast.Raise)):
             break
     return (
         matched
         and option in names
+        and names.isdisjoint(_scope(module).guards)
         and bound[option] == 1
         and any(bound[key] == 1 for key in names & inputs)
     )
@@ -163,7 +180,9 @@ def _connected(
     rows = {d.qualified: d for d in (edge.caller, edge.target)}
     wrapper = next((fn for _, fn in _functions(a, origin, rows)), None)
     helper = next((fn for _, fn in _functions(b, destination, rows)), None)
-    if not wrapper or not helper or (sys.version_info >= (3, 12) and wrapper.type_params):
+    if not wrapper or not helper:
+        return False
+    if sys.version_info >= (3, 12) and (wrapper.type_params or helper.type_params):
         return False
     match _body(wrapper):
         case [ast.Return(ast.Call(ast.Name(alias)) as call)]:
@@ -209,10 +228,15 @@ def suggest(
     if len(roots) != 1 or not _locations(request.query, paths):
         return None
     init = roots.pop()
+    root = init.removesuffix("/__init__.py")
+    # Importing a child module can overwrite the package attribute implicitly.
+    child = f"{root}/{name}"
+    if child + ".py" in files or any(path.startswith(child + "/") for path in files):
+        return None
     docs = sources._passage_docs
     other = tuple(p for p in request.preview if p not in (*paths, init))
     if (
-        not absolute_import(init.removesuffix("/__init__.py").replace("/", "."), package, files)
+        not absolute_import(root.replace("/", "."), package, files)
         or not all(_module_path(path, files) for path in (*paths, init))
         or (other and not _verified(other, docs, texts, openings))
         or not (checked := verified_pair(paths, docs, texts, openings, package=init))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 import pytest
@@ -249,3 +250,55 @@ async def test_an_option_cannot_match_the_placeholder_for_a_qualified_name() -> 
 async def test_a_rebound_type_cannot_confirm_even_an_exact_name() -> None:
     files = _FILES | {_HELPER: "dict = int\n" + _FILES[_HELPER]}
     assert await _inspect(_QUERY.replace("frozendict", "dict"), files) is None
+
+
+@pytest.mark.parametrize("suffix", [".py", "/__init__.py", "/labels.py"])
+async def test_a_submodule_can_replace_the_package_export(suffix: str) -> None:
+    files = _FILES | {
+        _PUBLIC: _FILES[_PUBLIC] + "import parcels.pack_order\n",
+        "src/parcels/pack_order" + suffix: "def classify(): return False\n",
+    }
+    assert await _inspect(files=files) is None
+
+
+async def test_a_different_package_or_similar_name_cannot_replace_the_export() -> None:
+    files = _FILES | {
+        "src/cargo/pack_order.py": "def classify(): return False\n",
+        "src/parcels/pack_orders.py": "def classify(): return True\n",
+    }
+    assert await _inspect(files=files) == _PAIR
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "ordered: keep_record_order\n    return isinstance(items, dict)",
+        "ordered: isinstance(items, dict)\n    return items if keep_record_order else sorted(items)",
+        "if tags:\n        ordered: keep_record_order\n    return isinstance(items, dict)",
+        "ordered = False and keep_record_order\n    return isinstance(items, dict)",
+        "if checking:\n        ordered = keep_record_order\n    return isinstance(items, dict)",
+        "if typing.TYPE_CHECKING:\n        isinstance(items, dict)\n    return tags and keep_record_order",
+        pytest.param(
+            "type Ordered = keep_record_order\n    return isinstance(items, dict)",
+            marks=pytest.mark.skipif(sys.version_info < (3, 12), reason="type alias syntax"),
+        ),
+    ],
+)
+async def test_unevaluated_expressions_cannot_supply_runtime_evidence(body: str) -> None:
+    imports = "import typing\nfrom typing import TYPE_CHECKING as checking\n"
+    helper = imports + _FILES[_HELPER].splitlines()[0] + "\n    " + body + "\n"
+    assert await _inspect(files=_FILES | {_HELPER: helper}) is None
+
+
+async def test_the_value_of_an_annotated_assignment_is_still_evaluated() -> None:
+    helper = _FILES[_HELPER].replace("ordered =", "ordered: list =")
+    assert await _inspect(files=_FILES | {_HELPER: helper}) == _PAIR
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="type parameter syntax")
+@pytest.mark.parametrize(
+    ("path", "param"), [(_HELPER, "dict"), (_HELPER, "isinstance"), (_WRAPPER, "_pack")]
+)
+async def test_type_parameters_can_shadow_the_import_or_type_check(path: str, param: str) -> None:
+    text = _FILES[path].replace("def pack_order(", f"def pack_order[{param}](")
+    assert await _inspect(files=_FILES | {path: text}) is None
