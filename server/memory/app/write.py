@@ -119,6 +119,22 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 MEMORY_SET = "memory.set"
+# A kind's row refused a label stored apart (`_set_fetch_existing`): its typed record is
+# stored in the namespace, and a redaction pairs a record with the namespace's versions.
+_KIND_ROW_APART: Final = (
+    "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
+    "namespace, beside the typed record written with it, which a redaction pairs with the "
+    "namespace's versions of the key. This write's row would be stored under a label, its "
+    "own or that of the version of the key it replaces, that {what}. Nothing was written. "
+    "Write the key from a call that reads none of it and is served no labelled version of "
+    "the key, or save the content with memory.set under another type."
+)
+KIND_ROW_LABEL_TEXT: Final = _KIND_ROW_APART.replace(
+    "{what}", "names namespaces or a person not every reader there reads: {names}"
+)
+KIND_ROW_ITEMS_TEXT: Final = _KIND_ROW_APART.replace(
+    "{what}", "carries per-item content not every reader there reads"
+)
 
 
 # Leaf module (no internal imports) shared with memory.app.retrieval to
@@ -648,8 +664,10 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     named. The stored label adds the served version's label and items to the write's own
     (`labels.stored_label`) and settles it again over them (`labels.with_revised_items`),
     refused `label_too_wide` where that widens it past the limit
-    (`labels.held_to_width`), and, for memory.move's new text, refused where it would not
-    land under its row's user with its row's kept entries
+    (`labels.held_to_width`), and, with cause `record`, for a kind's or a decision's row
+    (`MemorySetInput._kind_row`) whose label, settled beside a kept version, is stored
+    apart. For memory.move's new text it is refused where it would not land under its
+    row's user with its row's kept entries
     (`labels.refuse_renamed_readers`). It selects the name the row lands in; the head under
     that name, whatever the label scope admits, a deleted one too, is what the row's
     version and commit are held to. One a blacklist sweep deleted has the pattern check that
@@ -698,6 +716,9 @@ async def _settled_at_key(
     ctx = _write_context(input, input._audited_as) if input._label is not None else None
     stored = await _label_over(input, ctx, input._label, pair.served)
     heads, pair, asked, stored = await _kept_beside(input, ctx, heads, pair, stored)
+    if input._kind_row and stored is not None and stored.stored_apart:
+        text = KIND_ROW_LABEL_TEXT if stored.names else KIND_ROW_ITEMS_TEXT
+        raise labels.not_carried(text, stored.names, cause="record")
     if input._renamed_user is not None:
         labels.refuse_renamed_readers(
             stored, input.user_id, input._renamed_label, input._renamed_user

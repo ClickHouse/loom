@@ -160,65 +160,77 @@ it moves labels the row with their entry and leaves it under their user, which
 row it points to as stored: the new row, or on a merge the row the write merged into. Where
 that row's label is narrower than the moved row's, the redirect takes its label columns
 and is stored where that row is (`move._redirect_source`), so it is never written under a
-label set no row was stored with. The moved row's version under the target is tombstoned
-in the same insert, as `memory.set` tombstones a key's version under the other name than
-the row it stores (`labels.SUPERSEDED_TRACE`, with no webhook), and the redirect is
-written over the identity's version of the old key in the shadow, a deleted one included.
-A reader of the moved row who does not read that label then finds the old key missing,
-with `follow` or without, as after `memory.set` of the text over it, and is sent no id;
-the row's readers follow the redirect. A row merged into with no label keeps the redirect
-under the moved row's label: every reader of the moved row reads it. Where the identity
-holds a kept version of the old key in the shadow, which `memory.set` never writes over,
-a move whose own label narrows the row is refused before its write, as `memory.set` of that
-label at the old key is: 422 `kept_beside_shared`, or `row_key_held` for a caller who does
-not read the kept version (`move._refuse_redirect_beside`). Where only the version of the
-new key the row is written over narrows it, the kept version stays, the moved row is
-deleted and the old key holds no redirect (`redirected: false`); a row locked
-`no_delete` is refused 423 `LOCKED` before the write when the new key holds such a
-version. The refusal and `redirected: false` each tell the caller that a version it may
-not read holds the old key, the one bit `row_key_held` tells after `memory.set`, which
-this design accepts. A decision, requirement,
-hypothesis or experiment of the namespace itself keeps its record only beside a row of
-that namespace, so a value whose label would store it in the shadow is refused as the
-decision and record ops refuse text drawn from restricted documents, 422
-`derived_from_mirror`, and as a typed record's label naming a namespace is, 422
-`label_too_wide` with cause `record`. The op takes no declaration, so, as an ingest op, it
-stands on an implicit `labels: []` when no run of the request recorded a read: a bot that
-read nothing is not refused `derivation_required`, and its text takes the row's label
-alone. A stored label's counters (`labels.count_stored`) name `memory.move`:
-`loom.write.label_declared_empty` for such a move, and `loom.write.token_run_excluded`
-for a bot's move whose label left out what only its token run read. A `tags` or `entities`
-override is labelled and refused as a `value` is: the mover chose them, as a `memory.set`
-writer chooses those of a write it labels whole, and they can hold what its runs read. A
-move with none of the three carries the row's label. Either way a rename that adds no
-namespace is held to its row's width, not to a lower `write_label_max_namespaces` set
-since the row was stored (`MemorySetInput._renamed_label`). A move's dry run computes the
-new key's label as the move does, storing and counting nothing, runs its redirect's
-refusals at the old key (`move._refuse_redirect_beside`), and settles the label at the new
-key as `memory.set` does (`write.refuse_as_stored`), so it answers the label and redirect
-refusals its move would give. It reads the new key's versions under both names in one
-statement and splits them by the request's label scope, as the write does, so it answers
-what the move would, `row_key_held` included.
-The move removes an edge from the old key only when no other live row there rests on it:
-another writer's, the writer's own other version (its version under the target's other
-name, a kept version beside its shared one), or a row its caller cannot read, which it
-reads with no label condition as private work (`move._old_key_held`). A kept version and
-the shared one beside it can hold one identity, so the move reads each name apart
-(`move._live_rows`): read together, the newer of the two would stand for both, and a
-hidden one would hide the other. They can hold one memory id too, so a lineage marker on
-the row's version under the other name counts only when that version was deleted by the
-write that stored the row under its own name (`labels.SUPERSEDED_TRACE`,
-`move._moved_across`). That deleted version is the row's own and keeps no edge, though a
-replica whose history lacks the deletion, or under the Postgres authority a head the
-history lacks yet, still reads it live (`move._OwnRows`). The move's answer
-(`old_edges_kept`, and `rows_sharing_edges`, counted once per writer identity, as
-`memory.list` counts a key's rows) counts only the rows the caller reads, by its label
-scope and its read scope, so it names no hidden row: it answers `old_edges_kept: false`
-when only such a row keeps the edges. The edges kept stay readable at the old key beside
-its redirect (`memory.backlinks` lists its links out), so a caller that reads
-`old_edges_kept: false` beside a live link out of the old key learns that some row it
-cannot read rests there, though not which. That residual is accepted: removing the link
-would take from that row what it rests on, which its writer did not ask.
+label set no row was stored with. Under the moved row's name, its vectors take that label
+too, or are retired where that fails. Where they can be neither relabelled nor retired,
+the move fails with its writes standing: the new row, the redirect, the moved row's chunks
+retired and its edges moved, so a retry answers 409 `ALREADY_REDIRECTED`. The moved row's
+version under the target is tombstoned in the same insert, as `memory.set` tombstones a
+key's version under the other name than the row it stores (`labels.SUPERSEDED_TRACE`, with
+no webhook), and the redirect is written over the identity's version of the old key in the
+shadow, a deleted one included. A reader of the moved row who does not read that label
+then finds the old key missing, with `follow` or without, as after `memory.set` of the
+text over it, and is sent no id; the row's readers follow the redirect. A row merged into
+with no label keeps the redirect under the moved row's label: every reader of the moved
+row reads it. Where the identity holds a kept version of the old key in the shadow, which
+`memory.set` never writes over, a move whose own label narrows the row is refused before
+its write, as `memory.set` of that label at the old key is: 422 `kept_beside_shared`, or
+`row_key_held` for a caller who does not read the kept version
+(`move._refuse_redirect_beside`). Where only the version of the new key the caller is
+served narrows it, the kept version stays, the old key holds no redirect
+(`redirected: false`), and the moved row is deleted as a move without a redirect deletes
+it, its tombstone naming the new row so what rests on the old key follows it; a row locked
+`no_delete` is then refused 423 `LOCKED` before the write, uncounted in the write outcomes
+as the move's other lock refusals are. A version of the new key the caller does not read
+narrows nothing, as `memory.set` joins only the version it serves. Each of these depends
+on a version the caller may not read: the refusal, `redirected`, and what the deletion in
+place of a redirect does, the `memory.tombstoned` webhook to the target, the vectors,
+chunks, procedure run ledger and typed record `_retire_derived` retires, the consolidated
+summaries `_retire_summaries` judges, and which statements run. Together they tell the one
+bit `row_key_held` tells after `memory.set`, which this design accepts. A decision,
+requirement, hypothesis or experiment keeps its record only beside a row of its namespace,
+so the move's `memory.set` refuses such a row, moved with or without a value, a kind row
+already in the shadow included, whose label, joined with that of the version of the new
+key the caller is served, would store it in the shadow:
+422 `label_too_wide` with cause `record` (`MemorySetInput._kind_row`), naming the label's
+namespaces, or none where restricted documents' items alone store it apart, whatever a
+kept version of the old key would answer. A move that changes such a row's type or drops
+its `decision` tag is refused the same while it keeps a redirect, which keeps the row's
+type and tags. The op takes no declaration, so, as an ingest op, it stands on an implicit
+`labels: []` when no run of the request recorded a read: a bot that read nothing is not
+refused `derivation_required`, and its text takes the row's label alone. A stored label's
+counters (`labels.count_stored`) name `memory.move`: `loom.write.label_declared_empty` for
+such a move, and `loom.write.token_run_excluded` for a bot's move whose label left out
+what only its token run read. A `tags` or `entities` override is labelled and refused as a
+`value` is: the mover chose them, as a `memory.set` writer chooses those of a write it
+labels whole, and they can hold what its runs read. A move with none of the three carries
+the row's label. Either way a rename that adds no namespace is held to its row's width,
+not to a lower `write_label_max_namespaces` set since the row was stored
+(`MemorySetInput._renamed_label`). A move's dry run computes the new key's label as the
+move does, storing and counting nothing, runs its redirect's refusals at the old key
+(`move._refuse_redirect_beside`), a `no_delete` row's 423 included, and settles the label
+at the new key as `memory.set` does (`write.refuse_as_stored`), so it answers the label
+and redirect refusals its move would give. It reads the new key's versions under both
+names in one statement and splits them by the request's label scope, as the write does, so
+it answers what the move would, `row_key_held` included. The move removes an edge from the
+old key only when no other live row there rests on it: another writer's, the writer's own
+other version (its version under the target's other name, a kept version beside its shared
+one), or a row its caller cannot read, which it reads with no label condition as private
+work (`move._old_key_held`). A kept version and the shared one beside it can hold one
+identity, so the move reads each name apart (`move._live_rows`): read together, the newer
+of the two would stand for both, and a hidden one would hide the other. They can hold one
+memory id too, so a lineage marker on the row's version under the other name counts only
+when that version was deleted by the write that stored the row under its own name
+(`labels.SUPERSEDED_TRACE`, `move._moved_across`). That deleted version is the row's own
+and keeps no edge, though a replica whose history lacks the deletion, or under the
+Postgres authority a head the history lacks yet, still reads it live (`move._OwnRows`).
+The move's answer (`old_edges_kept`, and `rows_sharing_edges`, counted once per writer
+identity, as `memory.list` counts a key's rows) counts only the rows the caller reads, by
+its label scope and its read scope, so it names no hidden row: it answers
+`old_edges_kept: false` when only such a row keeps the edges. The edges kept stay readable
+at the old key beside its redirect (`memory.backlinks` lists its links out), so a caller
+that reads `old_edges_kept: false` beside a live link out of the old key learns that some
+row it cannot read rests there, though not which. That residual is accepted: removing the
+link would take from that row what it rests on, which its writer did not ask.
 
 Under the Postgres authority every read of a record head judges it by its writer's memory
 row at the key (`pg_records._served`), and a record write's new record and field rows take
