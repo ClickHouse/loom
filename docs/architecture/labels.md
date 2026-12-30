@@ -944,25 +944,19 @@ row in its shadow, and only for the hits the legs' condition admitted. So do the
 rank or explain a hit: the pin, lock or attestation that holds its boost
 (`reads.fetch_holds`, the newest version of the row in the namespace it is stored in, never
 a row of the same identity under the other name) and its `entity_via`
-(`output._fill_entity_via`). `loom.memory_reinforcement` holds one row an agent, user and
-key of a namespace, with no session and no label column, the values of the memory the fold
-wrote last. So a row of the derived shadow takes no folded count: not in the fact leg's rank
-(`reinforcement.takes_fold`), the score order of `memory.list` and of the stack's recent
-section (`usage_counters.folded_join`), the instructions plan's order of a namespace's rules
-(`instructions_plan._read_helped`), nor a hit's `reinforcement_count` under `include_usage`.
-It ranks and is served by its write-time base, the same whether or not a copy its reader is
-not served was folded since. A kept version, which keeps the shared row's id, takes none of
-the shared row's either. A row of the namespace takes the folded row written for the memory
-it holds, which the holds read names beside its hold (for `include_usage`, the copies of the
-key the read serves), so a copy in another session lends it no count. A later fold of that
-copy can still take the row's own count away, and the row then ranks by its write-time base,
-until the fold table is keyed by memory. A folded row that names no memory, as a build
-before the fold stamped the id wrote it, counts by its identity: for a row of the namespace
-in the fact leg, and under `include_usage` only for an agent and user that wrote a copy the
-read serves. It joins no row in the score orders of `memory.list`, the stack and the
-instructions plan ([rolling upgrades](rolling-upgrades.md), rule 142). A procedure's key
-vector comes from the newest row of its key that holds one and that the whole condition
-admits within the request's read scope, named by the target
+(`output._fill_entity_via`). `loom.memory_folds` holds one row per memory, keyed by the
+memory's identity less its session and by its id, under the name the memory is stored in,
+with no session and no label column. So each row takes the folded count of the memory it
+holds under its own name, a row of the derived shadow and a kept version, which keeps the
+shared row's id, included: in the fact leg's rank (`reinforcement.own_fold`, by the memory
+the holds read names beside its hold), the score order of `memory.list` and of the stack's
+recent section (`usage_counters.folded_join`), the instructions plan's order of a
+namespace's rules (`instructions_plan._read_helped`), and a hit's `reinforcement_count`
+under `include_usage` (by the copies of the key the read serves). A copy the reader is not
+served, in another session or under another label set, neither lends a row its count nor
+takes it away. A row whose hold was not read takes no folded count and ranks by its
+write-time base. A procedure's key vector comes from the newest row of its key that holds
+one and that the whole condition admits within the request's read scope, named by the target
 (`procedure._load_key_embeddings`). Under the Postgres authority the chunk leg reads a
 chunk's parent head in the namespace the chunk is stored in
 (`pg_memory.parent_heads`) and drops the chunk when that head is not served, as ClickHouse's

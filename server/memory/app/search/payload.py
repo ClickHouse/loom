@@ -16,7 +16,7 @@ from server.core import label_scope, pg
 from server.core.ch import CHClient, get_client
 from server.core.escaped_text import escaped_len
 from server.core.hashing import hash_text
-from server.core.naming import SENTINEL, is_shadow, target_of
+from server.core.naming import SENTINEL, target_of
 from server.core.read_envelope import current_budget
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
@@ -102,8 +102,8 @@ def _usage_scope(input: Any) -> dict[str, Any]:
 # `include_usage`: the served fact keys' newest live row per key (the row recall credit
 # lands on), its pin and write-time counters, and every live row id of the key so the
 # ledger sums cover the session copies too — the copies the read may see: a user- or
-# session-scoped read sums only its own user's (session's) rows, and `writers` holds the
-# (agent, user_id) of each, the identities whose folded rows the key may take. Under
+# session-scoped read sums only its own user's (session's) rows, and `copies` holds the
+# (agent, user_id, memory id) of each, whose folded rows the key takes. Under
 # Postgres the same rows come from the heads (`pg_memory.usage_rows`). `names` is the
 # namespace condition the request reads the namespaces under (`label_scope.where`), with no
 # version an open publication request lets in: no search serves one.
@@ -116,7 +116,7 @@ def _usage_rows_sql(scope_params: dict[str, Any], names: str) -> str:
     return f"""
     SELECT namespace, memory_key,
            groupArray(toString(memory_id)) AS mids,
-           groupUniqArray((agent, user_id)) AS writers,
+           groupArray((agent, user_id, toString(memory_id))) AS copies,
            max(pinned) AS pinned,
            max(evidence_count) AS evidence_count,
            max(reinforcement_count) AS reinforcement_base
@@ -192,9 +192,9 @@ def _credit_owners(
 
 async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | None = None) -> int:
     """Under `include_usage`, every served hit carries its reliance counters —
-    `reinforcement_count` (`greatest(folded, write-time base)`, the folded count of a copy
-    the read serves as the fact leg takes it, `reinforcement.takes_fold`: none for a row of
-    the derived shadow), `used_count` (an agent's label),
+    `reinforcement_count` (`greatest(folded, write-time base)`, the greatest folded count
+    of the copies of its key the read serves, each copy's own under the name it is stored
+    in, as the fact leg takes it), `used_count` (an agent's label),
     `used_cited_count` (memory.ask's own credit), `harm_count`, `evidence_count`,
     `acted_count` and `pinned`. Three keyed statements over the served fact keys only; chunk /
     digest / derived hits read 0 / false. A hit's row is the one in the namespace it is stored
@@ -256,28 +256,19 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                 acc = counts_by_key.setdefault(owner, dict.fromkeys(_USAGE_COUNTERS, 0))
                 for name in _USAGE_COUNTERS:
                     acc[name] += int(c.get(name) or 0)
-        from server.memory.app.reinforcement import fetch_reinforcement, takes_fold
+        from server.memory.app.reinforcement import fetch_reinforcement
 
-        # A row of the derived shadow takes no folded count (`takes_fold`), so its names
-        # are not read.
-        for ns in sorted({ns for ns, _k in rows_by_key if not is_shadow(ns)}):
-            folded = await fetch_reinforcement(
-                ch,
-                org=input.org,
-                namespace=ns,
-                memory_keys=[k for n, k in rows_by_key if n == ns],
-            )
-            for (agent, uid, key), hit in folded.items():
-                if "uid" in scope_params and str(uid) != scope_params["uid"]:
-                    continue  # another user's reinforcement of the key
-                served = rows_by_key.get((ns, key)) or {}
-                writers = {(str(a), str(u)) for a, u in served.get("writers") or ()}
-                if (str(agent), str(uid)) not in writers:
-                    continue  # an identity the read serves no copy of
-                if not takes_fold(ns, hit, {str(m) for m in served.get("mids") or ()}):
-                    continue  # folded for a copy the read does not serve
-                prev = folded_by_key.get((ns, key), 0)
-                folded_by_key[(ns, key)] = max(prev, hit.score)
+        # Each served copy takes the folded row of its own memory under its own name.
+        copies = {
+            (ns, key): [(str(a), str(u), str(m)) for a, u, m in r.get("copies") or ()]
+            for (ns, key), r in rows_by_key.items()
+        }
+        held_idents = [(ns, a, u, key) for (ns, key), held in copies.items() for a, u, _m in held]
+        folded = await fetch_reinforcement(ch, org=input.org, idents=held_idents)
+        for (ns, key), held in copies.items():
+            scores = [folded[f].score for a, u, m in held if (f := (ns, a, u, key, m)) in folded]
+            if scores:
+                folded_by_key[(ns, key)] = max(scores)
     except Exception as e:  # noqa: BLE001 — counters are additive, never a failure
         degradations.partial("memory.search", "usage_unread", e)
         log.warning("memory.search: include_usage read failed: %s", e)

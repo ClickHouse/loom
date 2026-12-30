@@ -107,7 +107,7 @@ KEPT_ROWS = (
     _memory_row(SHADOW, "pat", KEPT_ID, KEPT_SET, KEPT_SHA, "kept", pinned=1, evidence=7),
     *KEPT_CREDITS,
 )
-USAGE_TABLES = (ddl("memory"), ddl("memory_usage_events"), ddl("memory_reinforcement"))
+USAGE_TABLES = (ddl("memory"), ddl("memory_usage_events"), ddl("memory_folds"))
 
 
 def fact_hit(key: str, stored: str) -> SimpleNamespace:

@@ -769,7 +769,8 @@ async def test_reinforcement_side_table_statements_pass_the_analyzer_and_round_t
     from server.memory.app import reinforcement as R
 
     sql = R.reinforcement_lookup_sql()
-    params = {"org": "ci-reinforcement", "ns": "ns", "keys": ["k1", "k2"]}
+    idents = [("ns", "bot", "-", "k1"), ("ns~derived", "bot", "-", "k2")]
+    params = {"org": "ci-reinforcement", "idents": idents}
     ch_client.query("EXPLAIN QUERY TREE " + sql, parameters=params)
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     row = R.build_reinforcement_row(
@@ -778,6 +779,7 @@ async def test_reinforcement_side_table_statements_pass_the_analyzer_and_round_t
         agent="bot",
         user_id="-",
         memory_key="k1",
+        memory_id="6b47c9b7-0000-0000-0000-000000000001",
         reinforcement_count=7,
         last_reinforced_at=now,
     )
@@ -785,7 +787,7 @@ async def test_reinforcement_side_table_statements_pass_the_analyzer_and_round_t
     got = ch_client.query(sql, parameters=params)
     rows = [dict(zip(got.column_names, r, strict=False)) for r in got.result_rows]
     assert rows and rows[0]["memory_key"] == "k1" and rows[0]["reinforcement_count"] == 7
-    ch_client.command("ALTER TABLE loom.memory_reinforcement DELETE WHERE org = 'ci-reinforcement'")
+    ch_client.command("ALTER TABLE loom.memory_folds DELETE WHERE org = 'ci-reinforcement'")
 
 
 def test_patch_part_probe_and_reemit_reads_pass_the_analyzer(ch_client) -> None:

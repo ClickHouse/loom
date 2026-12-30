@@ -169,8 +169,6 @@ A_ID = "00000000-0000-0000-0000-0000000000a5"
 B_ID = "00000000-0000-0000-0000-0000000000b6"
 COPY_A = _memory_row(NS, "-", A_ID, 0, "e" * 64, "a", session="s1")
 COPY_B = _memory_row(NS, "-", B_ID, 0, "f" * 64, "b", session="s2", removed=(REMOVAL,))
-# The id a fold row carries when a build before the fold stamped the id wrote it.
-NO_MEMORY = "00000000-0000-0000-0000-000000000000"
 # A copy of the shadow's row under a set the reader does not hold.
 HIDDEN_COPY = "00000000-0000-0000-0000-0000000000e7"
 
@@ -182,17 +180,17 @@ async def _served_count(
     monkeypatch: pytest.MonkeyPatch, hit: tuple[str, str], rows: tuple[str, ...], *folds: Fold
 ) -> int:
     """The `reinforcement_count` served on a hit of the row at `hit`, (key, stored name),
-    over the stored `rows` and the fold's rows `folds`, as `fetch_reinforcement` reads them
-    for each name it is asked."""
+    over the stored `rows` and the fold's rows `folds`, one per memory, as
+    `fetch_reinforcement` reads them for the identities it is asked."""
 
     async def fetch(
-        _ch: object, *, org: str, namespace: str, memory_keys: list[str]
-    ) -> dict[tuple[str, str, str], reinforcement.Folded]:
+        _ch: object, *, org: str, idents: list[reinforcement.FoldIdentity]
+    ) -> dict[reinforcement.FoldKey, reinforcement.Folded]:
         assert org == ORG
         return {
-            (agent, "-", key): reinforcement.Folded(count, datetime(2026, 9, 1), mid)
+            (ns, agent, "-", key, mid): reinforcement.Folded(count, datetime(2026, 9, 1))
             for ns, agent, key, mid, count in folds
-            if ns == namespace and key in memory_keys
+            if (ns, agent, "-", key) in set(idents)
         }
 
     monkeypatch.setattr(reinforcement, "fetch_reinforcement", fetch)
@@ -200,54 +198,49 @@ async def _served_count(
     return int(counters["reinforcement_count"])
 
 
-async def test_a_hit_takes_no_fold_written_for_a_copy_the_read_does_not_serve(
+async def test_a_hit_takes_the_fold_of_its_own_copy_and_no_other(
     person: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The fold keeps one row for the key in both sessions, written for the copy it folded
-    last. Fails when the hidden copy's count, folded last, is served on the person's hit of
-    the other (`50`): the read took the largest folded count of the key."""
-    assert (
-        await _served_count(monkeypatch, ("k", NS), (COPY_A, COPY_B), (NS, "bot", "k", B_ID, 50))
-        == 1
-    )
-    assert (
-        await _served_count(monkeypatch, ("k", NS), (COPY_A, COPY_B), (NS, "bot", "k", A_ID, 50))
-        == 50
-    )
+    """The fold keeps a row for each copy of the key. Fails when the hidden copy's count is
+    served on the person's hit of the other (`50`), or takes the hit's own away (`1`)."""
+    hit, rows = ("k", NS), (COPY_A, COPY_B)
+    hidden = (NS, "bot", "k", B_ID, 50)
+    assert await _served_count(monkeypatch, hit, rows, hidden) == 1
+    assert await _served_count(monkeypatch, hit, rows, (NS, "bot", "k", A_ID, 30)) == 30
+    assert await _served_count(monkeypatch, hit, rows, (NS, "bot", "k", A_ID, 30), hidden) == 30
 
 
-async def test_a_hit_takes_a_fold_row_that_names_no_memory_by_its_identity(
+async def test_a_fold_of_another_writer_counts_for_no_copy_it_did_not_write(
     person: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A row a build before the fold stamped the id wrote counts for a row of the
-    namespace, as that build serves it, until a refold names its memory."""
-    assert (
-        await _served_count(monkeypatch, ("k", NS), (COPY_A,), (NS, "bot", "k", NO_MEMORY, 50))
-        == 50
-    )
-
-
-async def test_a_fold_row_that_names_no_memory_counts_only_for_its_own_identity(
-    person: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when another agent's row of the key, which names no memory, is served on the
+    """Fails when another agent's row of the key, of the same memory id, is served on the
     hit of a copy that agent did not write (`50`)."""
-    other = (NS, "other", "k", NO_MEMORY, 50)
+    other = (NS, "other", "k", A_ID, 50)
     assert await _served_count(monkeypatch, ("k", NS), (COPY_A,), other) == 1
 
 
-async def test_a_shadow_hits_served_count_does_not_move_with_any_fold(
+async def test_a_shadow_hit_is_served_its_own_fold_and_no_other(
     reader: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A row of the derived shadow is served its write-time base: the fold's one row of its
-    identity holds whichever copy it folded last, so a count would move with a copy the
-    reader is not served. Fails when the hit takes its own fold row (`30`)."""
+    """A row of the derived shadow takes the fold of its own memory under the shadow's name.
+    Fails when the hit takes no fold (`1`), or a hidden copy's fold moves it."""
     hit, rows = ("k2", SHADOW), (OTHER,)
-    unfolded = await _served_count(monkeypatch, hit, rows)
-    own = await _served_count(monkeypatch, hit, rows, (SHADOW, "bot", "k2", Y, 30))
-    hidden = await _served_count(monkeypatch, hit, rows, (SHADOW, "bot", "k2", HIDDEN_COPY, 30))
-    no_memory = await _served_count(monkeypatch, hit, rows, (SHADOW, "bot", "k2", NO_MEMORY, 30))
-    assert unfolded == own == hidden == no_memory == 1
+    own, hidden = (SHADOW, "bot", "k2", Y, 30), (SHADOW, "bot", "k2", HIDDEN_COPY, 80)
+    assert await _served_count(monkeypatch, hit, rows) == 1
+    assert await _served_count(monkeypatch, hit, rows, hidden) == 1
+    assert await _served_count(monkeypatch, hit, rows, own) == 30
+    assert await _served_count(monkeypatch, hit, rows, own, hidden) == 30
+
+
+async def test_a_kept_hit_takes_its_own_fold_and_never_the_shared_rows(
+    person: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kept version keeps the shared row's id under the shadow's name. Fails when the
+    shared row's fold, which the person does not read, is served on the kept hit (`9`)."""
+    hit, rows = ("k", SHADOW), (SHARED, KEPT_COPY)
+    shared, kept = (NS, "bot", "k", X, 9), (SHADOW, "bot", "k", X, 5)
+    assert await _served_count(monkeypatch, hit, rows, shared) == 1
+    assert await _served_count(monkeypatch, hit, rows, shared, kept) == 5
 
 
 async def test_the_postgres_heads_take_the_fold_of_a_copy_they_serve(
@@ -262,7 +255,7 @@ async def test_the_postgres_heads_take_the_fold_of_a_copy_they_serve(
     async def heads(*_args: object, **_kwargs: object) -> list[dict[str, object]]:
         row = {"namespace": NS, "memory_key": "k", "mids": [A_ID]}
         counters = {"pinned": 0, "evidence_count": 1, "reinforcement_base": 1}
-        return [{**row, **counters, "writers": [("bot", "-")]}]
+        return [{**row, **counters, "copies": [("bot", "-", A_ID)]}]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "usage_rows", heads)
@@ -270,11 +263,11 @@ async def test_the_postgres_heads_take_the_fold_of_a_copy_they_serve(
     assert await _served_count(monkeypatch, ("k", NS), (), (NS, "bot", "k", A_ID, 50)) == 50
 
 
-async def test_the_postgres_heads_name_the_writer_of_each_copy(
+async def test_the_postgres_heads_name_the_writer_and_memory_of_each_copy(
     person: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the heads' read names no (agent, user_id) of the copies it serves: a fold
-    row that names no memory would then count for no copy, or for another writer's."""
+    """Fails when the heads' read names no (agent, user_id, memory id) of the copies it
+    serves: a copy's fold would then be matched to another copy's writer."""
     from server.core import pg
     from server.memory.store import pg_memory
 
@@ -285,4 +278,4 @@ async def test_the_postgres_heads_name_the_writer_of_each_copy(
 
     monkeypatch.setattr(pg, "fetch", fetch)
     (row,) = await pg_memory.usage_rows(ORG, [NS], ["k"])
-    assert row["writers"] == [("bot", "-"), ("other", "u1")]
+    assert row["copies"] == [("bot", "-", A_ID), ("other", "u1", B_ID)]

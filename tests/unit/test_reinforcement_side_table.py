@@ -1,5 +1,5 @@
 """The usage fold's reinforcement lives in
-loom.memory_reinforcement and the fact leg reads it after its fetch.
+loom.memory_folds and the fact leg reads it after its fetch.
 
 The builder mirrors every column of the table (the RMT rule), the
 Python boost is the SQL rank term, the post-fetch fold re-scores only the
@@ -25,7 +25,7 @@ MID = "6b47c9b7-0000-0000-0000-000000000001"
 
 
 def _ddl_columns() -> list[str]:
-    return column_names("memory_reinforcement", materialized=False)
+    return column_names("memory_folds", materialized=False)
 
 
 def test_builder_mirrors_every_column_of_the_table() -> None:
@@ -43,50 +43,64 @@ def test_builder_mirrors_every_column_of_the_table() -> None:
         R.build_reinforcement_row(memory_key="k", reinforcment_count=1)  # typo'd column
 
 
-def test_lookup_statement_is_a_keyed_group_by_over_one_namespace() -> None:
+def test_lookup_statement_is_a_keyed_group_by_per_memory() -> None:
     sql = R.reinforcement_lookup_sql()
     assert f"FROM {R.TABLE}" in sql
     for fragment in (
         "org = {org:String}",
-        "namespace = {ns:String}",
-        "memory_key IN {keys:Array(String)}",
+        "(namespace, agent, user_id, memory_key)",
+        "IN {idents:Array(Tuple(String, String, String, String))}",
+        "toString(memory_id) AS mid",
         "argMax(reinforcement_count, version)",
         "argMax(last_reinforced_at, version)",
-        "argMax(memory_id, version)",
-        "GROUP BY agent, user_id, memory_key",
+        "GROUP BY namespace, agent, user_id, memory_key, memory_id",
     ):
         assert fragment in sql
     assert "FINAL" not in sql  # argMax by version is the collapse
 
 
 @pytest.mark.asyncio
-async def test_fetch_dedups_keys_and_maps_by_fold_identity() -> None:
+async def test_fetch_dedups_identities_and_maps_by_memory() -> None:
     ch = StubCH()
     t = datetime(2026, 9, 1, 12, 0, 0)
     ch.query_all_returns.append(
         [
             {
+                "namespace": "n",
                 "agent": "bot",
                 "user_id": "-",
                 "memory_key": "k",
+                "mid": MID,
                 "reinforcement_count": 9,
                 "last_reinforced_at": t,
-                "mid": MID,
             },
             {
+                "namespace": "n",
                 "agent": "bot",
                 "user_id": "-",
                 "memory_key": "z",
+                "mid": MID,
                 "reinforcement_count": 2,
                 "last_reinforced_at": "not a datetime",
             },
         ]
     )
-    out = await R.fetch_reinforcement(ch, org="o", namespace="n", memory_keys=["k", "k", "", "z"])
-    assert out == {("bot", "-", "k"): R.Folded(9, t, MID)}
+    asked = [
+        ("n", "bot", "-", "k"),
+        ("n", "bot", "-", "k"),
+        ("n", "bot", "-", ""),
+        ("n~derived", "bot", "-", "z"),
+    ]
+    out = await R.fetch_reinforcement(ch, org="o", idents=asked)
+    assert out == {("n", "bot", "-", "k", MID): R.Folded(9, t)}
     _, params = ch.query_all_calls[0]
-    assert params == {"org": "o", "ns": "n", "keys": ["k", "z"]}
-    assert await R.fetch_reinforcement(ch, org="o", namespace="n", memory_keys=[]) == {}
+    assert params == {
+        "org": "o",
+        "idents": [("n", "bot", "-", "k"), ("n~derived", "bot", "-", "z")],
+    }
+    calls = len(ch.query_all_calls)
+    assert await R.fetch_reinforcement(ch, org="o", idents=[]) == {}
+    assert len(ch.query_all_calls) == calls  # nothing asked, no statement
 
 
 def _row(
@@ -110,10 +124,10 @@ def test_apply_takes_the_greater_of_the_fold_and_the_write_time_base() -> None:
     now = datetime(2026, 9, 14)
     rows = [_row("a", base=1), _row("b", base=1), _row("c", base=50, sql_boost=0.2)]
     folded = {
-        ("bot", "-", "a"): R.Folded(6, datetime(2026, 9, 10), MID),
+        ("n", "bot", "-", "a", MID): R.Folded(6, datetime(2026, 9, 10)),
         # below the write-time base: base wins
-        ("bot", "-", "c"): R.Folded(3, datetime(2026, 8, 1), MID),
-        ("other", "-", "b"): R.Folded(9, now, MID),  # a different agent's row: not this one
+        ("n", "bot", "-", "c", MID): R.Folded(3, datetime(2026, 8, 1)),
+        ("n", "other", "-", "b", MID): R.Folded(9, now),  # a different agent's row: not this one
     }
     holds = {hold_key(r): Hold(pinned=False, held=False, memory_id=MID) for r in rows}
     n = R.apply_folded_reinforcement(
@@ -159,12 +173,13 @@ async def test_fact_leg_selects_the_fold_identity_and_reads_the_side_table_after
     ch.query_all_returns.append(
         [  # the keyed read: b was folded to 6
             {
+                "namespace": "",
                 "agent": "bot",
                 "user_id": "-",
                 "memory_key": "b",
+                "mid": MID,
                 "reinforcement_count": 6,
                 "last_reinforced_at": datetime.now(UTC).replace(tzinfo=None),
-                "mid": MID,
             },
         ]
     )
@@ -199,7 +214,8 @@ async def test_fact_leg_selects_the_fold_identity_and_reads_the_side_table_after
     ):
         assert col in fact_sql
     side_sql, side_params = ch.query_all_calls[1]
-    assert f"FROM {R.TABLE}" in side_sql and side_params["keys"] == ["a", "b"]
+    assert f"FROM {R.TABLE}" in side_sql
+    assert side_params["idents"] == [("", "bot", "-", "a"), ("", "bot", "-", "b")]
     by_key = {h.memory_key: h for h in out}
     # pool_centred (the default): the folded row gains, the unfolded
     # row loses the same amount — the pool's net lift is zero.

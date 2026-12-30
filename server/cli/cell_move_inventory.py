@@ -371,6 +371,7 @@ _CH_FENCED = (
     "memory_record_conflicts",
     "memory_record_fields",
     "memory_refusals",
+    "memory_folds",
     "memory_reinforcement",
     "memory_schema_fields",
     "memory_schemas",

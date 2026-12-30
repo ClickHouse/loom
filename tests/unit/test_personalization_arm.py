@@ -134,9 +134,7 @@ def test_none_arm_drops_every_user_derived_term_in_every_mode():
 
 def _use_statements(ch: StubCH) -> list[str]:
     """The reads whose answer depends on how much a memory was used."""
-    return [
-        sql for sql, _ in ch.calls if "memory_reinforcement" in sql or "FROM loom.memory\n" in sql
-    ]
+    return [sql for sql, _ in ch.calls if "memory_folds" in sql or "FROM loom.memory\n" in sql]
 
 
 @pytest.fixture
@@ -202,7 +200,7 @@ def test_the_holds_are_not_read_without_a_free_pool_slot(monkeypatch, degraded):
     ch = StubCH([_row()])
     hits = asyncio.run(vector_search(_q(search_mode="hybrid"), ch=ch))
     assert [h.memory_key for h in hits] == ["k1"]
-    assert [sql for sql in _use_statements(ch) if "memory_reinforcement" not in sql] == []
+    assert [sql for sql in _use_statements(ch) if "memory_folds" not in sql] == []
     assert UNREAD in degraded
 
 

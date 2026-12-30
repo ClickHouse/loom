@@ -4982,7 +4982,7 @@ async def usage_rows(
 ) -> list[dict[str, Any]]:
     """`memory.search`'s `include_usage` rows from the heads, by (org, namespace,
     memory_key): for each (namespace, memory_key) with a live head, every live head's
-    memory_id (`mids`), each head's (agent, user_id) (`writers`) and the greatest
+    memory_id (`mids`), each head's (agent, user_id, memory_id) (`copies`) and the greatest
     `pinned`, `evidence_count` (a head's counter row's when greater) and
     `reinforcement_count` (`reinforcement_base`) over them. Only the heads of `user_id`
     and `session_id` count when given, inside the request's label scope
@@ -5018,9 +5018,10 @@ SELECT c.namespace, c.memory_key, array_agg(c.memory_id::text) AS mids,
 FROM loom.memory_current c {_COUNTERS}
 WHERE {where}
 GROUP BY c.namespace, c.memory_key"""
-    # `agents` and `users` are aggregated over the same input rows, so their positions pair.
+    # `agents`, `users` and `mids` are aggregated over the same input rows, so their
+    # positions pair.
     return [
-        {**dict(r), "writers": list(zip(r["agents"], r["users"], strict=True))}
+        {**dict(r), "copies": list(zip(r["agents"], r["users"], r["mids"], strict=True))}
         for r in await pg.fetch(sql, *args)
     ]
 

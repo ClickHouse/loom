@@ -28124,6 +28124,47 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_usage_copies.py` and `tests/unit/test_negative_escalation.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1099. **A memory's folded count is a row of its own, under the name the memory is stored
+      in** (`533_memory_folds.sql`, a new table `loom.memory_folds` filled from
+      `loom.memory_reinforcement`): N's usage fold writes one row per memory, keyed by
+      `(org, namespace, agent, user_id, memory_key, memory_id)`, into `loom.memory_folds`,
+      and each folded count N serves (the fact leg's rank, a hit's `reinforcement_count`
+      under `include_usage`, `memory.list` by score, the stack's recent section and the
+      instructions plan's order) is the row of the memory it serves, a row of the derived
+      shadow included. N-1 keeps one row per `(namespace, agent, user_id, memory_key)` in
+      `loom.memory_reinforcement`, the values of the memory it folded last, and reads and
+      writes that table alone; N writes nothing there. The migration copies each identity's
+      newest row of the old table that names a memory into the new table at its own
+      version, so from its first boot N serves a namespace's row the count N-1 serves it,
+      and a row of the shadow the count of its own memory where N-1 folded that memory
+      last. While both builds serve, either may lead the fold, and each build's reads miss
+      what the other folded since N's first boot: a memory whose usage moves while N-1
+      leads ranks on N by the count the copy or N last wrote, and one whose usage moves
+      while N leads ranks on N-1 by the count N-1 last wrote. The first pass on N that
+      finds every live replica on the migration folds the totals from the start into the
+      new table, and from then on the cursor N saves in `worker_status` ends with
+      `helped-1:memory`, so no later leader starts over; until then N saves the fifth
+      element it resumed from, so an N-1 leader that follows resumes where N stopped.
+      N-1 reads N's mark as none: after a rollback from a fleet that reached the gate, its
+      first pass folds the totals from the start into the old table and saves its own
+      mark, and N folds from the start again after the next upgrade. After a rollback
+      before that, a memory N alone folded keeps on N-1 the count N-1 last wrote until its
+      usage moves again. N-1's erasure saga, census and decision purge do not
+      know the new table, so an erasure or decision purge N-1 completes during the
+      rollout or after a rollback leaves the folded rows of its scope, which name its
+      users and keys and hold counts, no text. No read serves them: each is read only for
+      a memory row the read serves. Once N serves alone,
+      `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the
+      ones an erasure left, those whose memory has no live row and no row written since
+      the census (rule 14). N's erasure and decision purge delete from both tables, and
+      N's decision move copies the new table's rows to the target and deletes the old
+      one's at the source. To roll back for good, truncate `loom.memory_folds` once every
+      N process has exited: N-1 never reads it. No other operator step is needed.
+      `tests/unit/test_fold_per_memory.py`, `tests/unit/test_usage_fold_worker.py`,
+      `tests/unit/test_reinforcement_own_memory.py` and
+      `tests/unit/test_search_usage_copies.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

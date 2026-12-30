@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -27,7 +27,7 @@ from server.memory.api.models_instructions import InstructionsPlanInput, Instruc
 from server.memory.app import instructions, instructions_plan
 from server.memory.app.embedder_calibration import CalibrationResult
 from server.memory.app.event_ref_reads import Marked
-from server.memory.app.reinforcement import Folded, FoldKey
+from server.memory.app.reinforcement import Folded, FoldIdentity, FoldKey
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import marker_for
 from server.memory.store.instructions import LeftOutHead, Located, LocateTooBroad, RefRow
@@ -321,14 +321,18 @@ class World:
         return {i: self.served[i] for i in ids if i in self.served}
 
     async def fetch_reinforcement(
-        self, ch: Any, *, org: str, namespace: str, memory_keys: list[str]
+        self, ch: Any, *, org: str, idents: Iterable[FoldIdentity]
     ) -> dict[FoldKey, Folded]:
-        self.folded_reads.append(memory_keys)
+        """`folded` names, by key, the one memory folded under each identity asked."""
+        asked = list(idents)
+        if not asked:
+            return {}
+        self.folded_reads.append([key for _ns, _agent, _user, key in asked])
         clock = datetime(2026, 12, 9)
         return {
-            ("a", "-", k): Folded(score, clock, memory_id)
-            for k, (score, memory_id) in self.folded.items()
-            if k in memory_keys
+            (ns, agent, user, key, self.folded[key][1]): Folded(self.folded[key][0], clock)
+            for ns, agent, user, key in asked
+            if key in self.folded
         }
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:

@@ -709,30 +709,18 @@ class _Planner:
         self.scanned.truncated |= len(self.auto) > HEAD_POOL
 
     async def _read_helped(self, memories: list[_Memory]) -> dict[Key, int]:
-        """Each memory's score as last folded, by the rule of `usage_score.helped_sql`: a
-        row folded for another memory of the key, in another session, is not its own. A
-        memory of a derived shadow takes no folded score and ranks by its write's count:
-        the fold keeps one row an identity, with no session and no label column, so its
-        rank would move with a copy the caller is not served (`reinforcement.takes_fold`)."""
+        """Each memory's score as last folded, by the rule of `usage_score.helped_sql`: the
+        fold's row of that memory under the name it is stored in, never one of another copy
+        of its key, in another session, under the other name or under other labels. A
+        pinned memory ranks by its write's count."""
         helped = {m.key: m.reinforcement for m in memories}
-        by_ns: dict[str, list[_Memory]] = defaultdict(list)
-        for m in memories:
-            if not m.pinned and not is_shadow(m.namespace):
-                by_ns[m.namespace].append(m)
-        ch = get_client()
-        found = await asyncio.gather(
-            *(
-                fetch_reinforcement(
-                    ch, org=self.org, namespace=ns, memory_keys=[m.memory_key for m in of]
-                )
-                for ns, of in by_ns.items()
-            )
-        )
-        for folded, of in zip(found, by_ns.values(), strict=True):
-            for m in of:
-                hit = folded.get((m.agent, m.user_id, m.memory_key))
-                if hit is not None and hit.memory_id == m.memory_id:
-                    helped[m.key] = max(m.reinforcement, hit.score)
+        ranked = [m for m in memories if not m.pinned]
+        idents = [(m.namespace, m.agent, m.user_id, m.memory_key) for m in ranked]
+        folded = await fetch_reinforcement(get_client(), org=self.org, idents=idents)
+        for m in ranked:
+            hit = folded.get((m.namespace, m.agent, m.user_id, m.memory_key, m.memory_id))
+            if hit is not None:
+                helped[m.key] = max(m.reinforcement, hit.score)
         return helped
 
     # -- 3. the lines Loom wrote earlier
