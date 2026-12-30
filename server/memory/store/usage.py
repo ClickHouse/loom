@@ -498,10 +498,9 @@ async def newest_key_ids(
     addressed, a target, since no token names a shadow, so the credit never lands on a
     shadow copy. It can land on a target's own row that a removal hides from some reader;
     no total counts the acted kind (`memory_usage_totals_mv` maps evidence, recall, used
-    and harm alone), and only memory.search's `acted_count` reads it, over the rows its own
-    reader's labels admit. Either picks among every live row. Under
-    Postgres, from the authority's heads by key; ClickHouse sorts `loom.memory` by key
-    last, so its read scans the namespace."""
+    and harm alone), and only memory.search's `acted_count` reads it (`_fill_hit_usage`).
+    With no label, the pick reads every live row. Under Postgres, from the authority's heads
+    by key; ClickHouse sorts `loom.memory` by key last, so its read scans the namespace."""
     pairs = {(ns, k) for ns, keys in ns_keys.items() for k in keys if ns and k}
     if not pairs:
         return []

@@ -110,9 +110,8 @@ _USAGE_LEDGER = (
     "shadow, so the credit never lands on a shadow copy. It can land on a target's own row "
     "that a removal hides from some reader; no total counts the acted kind "
     "(`memory_usage_totals_mv` maps evidence, recall, used and harm alone), and only "
-    "memory.search's `acted_count` reads it, over the rows its own reader's labels admit. "
-    "A request "
-    "with a caller picks under its own condition (`usage._newest_admitted_ids`, "
+    "memory.search's `acted_count` reads it (`_fill_hit_usage`). A request with a caller "
+    "picks under its own condition (`usage._newest_admitted_ids`, "
     "`pg_memory._newest_admitted_heads`). It returns ids, never row content"
 )
 _SERVED_HEADS = (
