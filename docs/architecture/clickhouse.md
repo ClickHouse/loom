@@ -383,23 +383,33 @@ link's retry or a summary written again over the same sources writes it, would r
 deleted until a merge keeps the live row alone. Those two tables' version, `created_at`, is
 whole seconds, so a row and its tombstone can tie: a merge keeps the row written last,
 while `argMax` keeps the first one it meets and a sort leaves equal rows in no set order.
-Every read of a key's newest row in those tables therefore orders the rows by an integer
-that breaks the tie, whether it takes the flag with `argMax` or the row with `LIMIT 1 BY`
-(`memory.ask`'s deep pass and literal completion, the retries of a failed chunk or
-chunk-link write).
+Every read of a key's newest row in those tables therefore orders the rows by one of two
+integers that break the tie, whether it takes the flag with `argMax` or the row with
+`LIMIT 1 BY` or `ORDER BY … LIMIT 1`.
 
-A read that serves what it finds breaks a tie toward the tombstone, by `TIE_TO_TOMBSTONE`
-(`server/memory/domain/link_rows.py`), the integer
+A read that serves what it finds, or writes from it, breaks a tie toward the tombstone by
+`TIE_TO_TOMBSTONE` (`server/memory/domain/link_rows.py`), the integer
 `toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL)`, which orders as the pair
 `(created_at, tombstoned_at IS NOT NULL)`. A tie reads as deleted, as a merge reads it when
-the tombstone was written last; a live row written last in the same second stays hidden
-until a merge, which fails closed. A read that decides what to retire breaks a tie toward
-the live row, by `toUInt64(created_at) * 2 + (tombstoned_at IS NULL)`, because failing
-closed there means retiring. A retirement that took a tied link for deleted would skip it,
-and a merge that kept the live row would then serve a link its writer meant to retire;
-retiring it again costs one more tombstone. `tests/unit/test_link_tombstone_reads.py` fails
-on a statement that aggregates the bare column, or that takes these tables' newest row by
-`created_at` alone, with `argMax` or with `LIMIT 1 BY` after `created_at DESC`.
+the tombstone was written last. A live row written last in the same second stays hidden
+until a merge, which fails closed. For a read that serves, the gap ends at the merge. The
+retries of a failed chunk or chunk-link write (`projection_failures`) write from what they
+read, so a tied turn they skip stays out of what they write after the merge too. No writer
+tombstones a turn today.
+
+A read that decides what to retire breaks a tie toward the live row by `TIE_TO_LIVE`,
+`toUInt64(created_at) * 2 + (tombstoned_at IS NULL)`, because failing closed there means
+retiring. A retirement that took a tied link for deleted would skip it, and a merge that
+kept the live row would then serve a link its writer meant to retire. Retiring it again
+costs one more tombstone.
+
+`tests/unit/test_link_tombstone_reads.py` fails on a statement under `server/` that
+aggregates the bare column. It holds every statement that names either table to the two
+orders, and fails on an `argMax` of the tombstone flag by anything but
+`{TIE_TO_TOMBSTONE}`, `{TIE_TO_LIVE}` or an alias defined as one of them, and on an
+`ORDER BY … LIMIT 1` or `LIMIT 1 BY` whose `ORDER BY` holds anything but the `BY` keys and
+one of the two, descending. It leaves out session search's dedup, whose `LIMIT 1 BY` keys
+end in `content_sha256`, and an unordered `LIMIT 1`, which tests that a row exists.
 
 A read of several memory keys (`memory.bulk_get` and every caller of
 `get_many_by_keys`) locates the heads under `FINAL` and fetches them by

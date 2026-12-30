@@ -1,8 +1,8 @@
 """Where FINAL stays and where it does not, as a census.
 
-No read of `memory_evidence` or `memory_belief_sources` uses FINAL: each takes
-a key's newest row itself (`argMax` or `LIMIT 1 BY`, in the order of
-`link_rows.TIE_TO_TOMBSTONE`), and the query-time merge would drag the wide
+No read of `memory_evidence` or `memory_belief_sources` uses FINAL: a read that
+needs a key's newest row takes it itself (`argMax` or `LIMIT 1 BY`, in one of
+the orders of `link_rows`), and the query-time merge would drag the wide
 `content` column through for nothing (20.28 vs 2.71 MiB on the same granules).
 This census pins that, so a new reader that says FINAL on either table fails here.
 

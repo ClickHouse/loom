@@ -4,12 +4,19 @@
 tables read with no `FINAL`. A read takes a key's newest row (`argMax` or `LIMIT 1 BY`) and
 judges the key by that row's tombstone flag. `created_at` is whole seconds. Of two rows in
 one second, `argMax` keeps the first it meets, a sort leaves them in no set order, and a
-merge keeps the one written last. So the order itself has to break a tie (clickhouse.md).
+merge keeps the one written last. So the order itself breaks a tie, in one of two
+directions (clickhouse.md).
+
+A read that serves what it finds, or writes from it, takes `TIE_TO_TOMBSTONE`. A tie reads
+as deleted, and a live row written last in its tombstone's second stays hidden until a
+merge. A read that decides what to retire takes `TIE_TO_LIVE`, because failing closed there
+means retiring. A tie read as deleted would leave a link unretired, and a merge that kept
+the live row would then serve it.
 """
 
 from __future__ import annotations
 
-# A key's rows by second, with a tombstone above the live row of its second. A served read
-# hides a tie until a merge keeps one row. A read that decides what to retire breaks a tie
-# the other way, `(tombstoned_at IS NULL)`, since failing closed there means retiring.
+# A key's rows by second, the tombstone above the live row of its second.
 TIE_TO_TOMBSTONE = "toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL)"
+# A key's rows by second, the live row above the tombstone of its second.
+TIE_TO_LIVE = "toUInt64(created_at) * 2 + (tombstoned_at IS NULL)"

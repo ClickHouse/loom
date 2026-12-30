@@ -26,6 +26,7 @@ import pytest
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_lifecycle import MemoryEvidenceInput
 from server.memory.app import evidence_reads
+from server.memory.domain.link_rows import TIE_TO_LIVE
 from server.memory.store import reads
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
 from tests.unit.sql_strings import literals
@@ -149,6 +150,26 @@ async def test_the_belief_support_count_counts_a_link_by_its_newest_row(case: st
     assert found == int(LIVE[case])
 
 
+# A read that decides what to retire, by `TIE_TO_LIVE`, reads a tie as the live row until a
+# merge keeps one.
+RETIRED_LIVE = {**LIVE, "tied": True, "tied_live_last": True}
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("case", CASES)
+def test_the_retirement_order_reads_a_tie_as_live(case: str) -> None:
+    """`link_rows.TIE_TO_LIVE`, the order of a read that decides what to retire: a tie in
+    the second reads as the live row before a merge, so a retirement takes the link again
+    rather than skip it. Fails under `tied` while the order is `TIE_TO_TOMBSTONE`."""
+    [row] = run(
+        _links(case),
+        f"SELECT argMax(tombstoned_at IS NULL, {TIE_TO_LIVE}) AS live"
+        " FROM loom.memory_belief_sources",
+        settings={"max_threads": 1},
+    )
+    assert bool(row["live"]) is RETIRED_LIVE[case]
+
+
 @needs_clickhouse
 @pytest.mark.parametrize("case", CASES)
 async def test_memory_evidence_lists_a_link_by_its_newest_row(case: str) -> None:
@@ -232,14 +253,80 @@ async def test_the_deep_pass_opens_a_turn_by_its_newest_row(
 # `argMax` or `argMaxIf` whose value is the bare nullable column, under a table qualifier
 # or none.
 _BARE = re.compile(r"\bargMax(?:If)?\(\s*(?:\w+\.)?tombstoned_at\s*,")
-# A key's newest row taken by `created_at` alone, where whole seconds leave a tie to the row
-# met first: the flag by `argMax`, or the row by `LIMIT 1 BY` after `created_at DESC`.
-_UNTIED = re.compile(
-    r"\bargMax(?:If)?\(\s*(?:\w+\.)?tombstoned_at\s+IS\s+(?:NOT\s+)?NULL\s*,"
-    r"\s*(?:\w+\.)?created_at\s*[,)]"
-    r"|\b(?:\w+\.)?created_at\s+DESC\s+LIMIT\s+1\s+BY\b"
-)
 _LINK_TABLES = re.compile(r"\bloom\.memory_(?:belief_sources|evidence)\b")
+# One of the two orders of `link_rows`, as the f-string field that names it.
+_TIE = re.compile(r"\{(?:\w+\.)?TIE_TO_(?:TOMBSTONE|LIVE)\}")
+_AS = re.compile(r"\s+AS\s+(\w+)$")
+_FLAG_AGG = re.compile(r"\bargMax(?:If)?\(")
+_ROW_PICK = re.compile(r"\bLIMIT\s+1\b(?:\s+BY\s+(?P<by>[\w.]+(?:\s*,\s*[\w.]+)*))?")
+_ORDER_BY = re.compile(r"ORDER\s+BY\b")
+# Session search's dedup keeps the earliest row of each text, its tombstones filtered first.
+_DEDUP_KEY = "content_sha256"
+
+
+def _args(text: str, open_at: int) -> list[str]:
+    """The top-level arguments of the call whose `(` is at `open_at`."""
+    args: list[str] = []
+    depth, start = 0, open_at + 1
+    for i in range(open_at, len(text)):
+        if text[i] in "({[":
+            depth += 1
+        elif text[i] in ")}]":
+            depth -= 1
+            if depth == 0:
+                return [*args, text[start:i].strip()]
+        elif text[i] == "," and depth == 1:
+            args.append(text[start:i].strip())
+            start = i + 1
+    return [*args, text[start:].strip()]
+
+
+def _order_before(text: str, at: int) -> list[str] | None:
+    """The terms of the `ORDER BY` that ends at `at` in the same query, or None for none."""
+    depth = 0
+    for i in range(at - 1, -1, -1):
+        if text[i] in ")}]":
+            depth += 1
+        elif text[i] in "({[":
+            if depth == 0:
+                return None
+            depth -= 1
+        elif depth == 0 and (order_by := _ORDER_BY.match(text, i)):
+            return _args(f"({text[order_by.end() : at]})", 0)
+    return None
+
+
+def _bare_name(term: str) -> str:
+    return term.rsplit(".", 1)[-1]
+
+
+def _untied(text: str) -> list[str]:
+    """What in `text` takes a link's or turn's newest row in another order than one of
+    `link_rows`' two: an `argMax` of the tombstone flag by anything but `{TIE_TO_TOMBSTONE}`,
+    `{TIE_TO_LIVE}` or an alias of one, and a `LIMIT 1` or `LIMIT 1 BY` whose `ORDER BY`
+    holds anything but its keys and one of the two, descending. An unordered `LIMIT 1` is an
+    existence test and picks no row by age."""
+    aliases = {m.group(1) for m in re.finditer(_TIE.pattern + r"\s+AS\s+(\w+)", text)}
+    found = []
+    for call in _FLAG_AGG.finditer(text):
+        args = _args(text, call.end() - 1)
+        if len(args) < 2 or "tombstoned_at" not in args[0]:
+            continue
+        by = _AS.sub("", args[1])
+        if not (_TIE.fullmatch(by) or by in aliases):
+            found.append(f"argMax({args[0]}, {args[1]})")
+    for pick in _ROW_PICK.finditer(text):
+        keys = [k.strip() for k in (pick.group("by") or "").split(",") if k.strip()]
+        if keys and _bare_name(keys[-1]) == _DEDUP_KEY:
+            continue
+        order = _order_before(text, pick.start())
+        if order is None and not keys:
+            continue
+        rest = [term for term in order or [] if _bare_name(term) not in map(_bare_name, keys)]
+        tied = len(rest) == 1 and re.fullmatch(_TIE.pattern + r"\s+DESC", rest[0])
+        if not tied:
+            found.append(f"ORDER BY {', '.join(order or [])} {pick.group(0)}")
+    return found
 
 
 def _statements() -> list[tuple[str, str]]:
@@ -258,13 +345,18 @@ def test_no_statement_takes_the_newest_tombstone_for_the_newest_row() -> None:
     assert [where for where, text in _statements() if _BARE.search(text)] == []
 
 
-def test_no_link_or_turn_read_breaks_a_tie_toward_the_row_read_first() -> None:
-    """No statement over the link or turn table takes a key's newest row by `created_at`
-    alone: it takes it by `link_rows.TIE_TO_TOMBSTONE`, so a tie in the second goes to the
-    tombstone. Fails on a statement that takes the flag by `created_at` with `argMax`, or
-    the row by `LIMIT 1 BY` after `created_at DESC`."""
+def test_a_link_or_turn_read_takes_a_newest_row_in_one_of_the_two_orders() -> None:
+    """Every statement that names the link or turn table takes a key's newest row in one of
+    `link_rows`' two orders, so the order breaks a tie in the second, not the row read
+    first: each `argMax` of the tombstone flag is by `{TIE_TO_TOMBSTONE}`, `{TIE_TO_LIVE}` or
+    an alias of one, and each `ORDER BY … LIMIT 1` or `LIMIT 1 BY` orders by its keys and one
+    of the two, descending. Session search's dedup, whose keys end in `content_sha256`, is
+    left out. Fails on any other order, `created_at` alone included."""
     found = [
-        where for where, text in _statements() if _LINK_TABLES.search(text) and _UNTIED.search(text)
+        f"{where} {piece}"
+        for where, text in _statements()
+        if _LINK_TABLES.search(text)
+        for piece in _untied(" ".join(text.split()))
     ]
     assert found == []
 
@@ -275,18 +367,32 @@ def test_the_lints_read_each_form() -> None:
     assert _BARE.search("argMax(l.tombstoned_at, l.created_at)")
     assert not _BARE.search("argMax(tombstoned_at IS NOT NULL, created_at)")
     assert not _BARE.search("argMax(tuple(tombstoned_at), version).1")
-    assert _UNTIED.search("argMax(tombstoned_at IS NULL, created_at) AS live")
-    assert _UNTIED.search("argMax(l.tombstoned_at IS NOT NULL, l.created_at)")
-    assert not _UNTIED.search(
-        "argMax(tombstoned_at IS NULL, toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL))"
-    )
-    # A read that decides what to retire breaks a tie toward the live row (clickhouse.md).
-    assert not _UNTIED.search(
-        "argMax(tombstoned_at IS NULL, toUInt64(created_at) * 2 + (tombstoned_at IS NULL))"
-    )
-    assert _UNTIED.search("ORDER BY evidence_id, created_at DESC\n  LIMIT 1 BY evidence_id")
-    assert _UNTIED.search("ORDER BY k, l.created_at DESC LIMIT 1 BY k")
-    assert not _UNTIED.search(
-        "ORDER BY evidence_id, {TIE_TO_TOMBSTONE} DESC LIMIT 1 BY evidence_id"
-    )
-    assert not _UNTIED.search("ORDER BY created_at, idx LIMIT 1 BY session_id")
+    for untied in (
+        "argMax(tombstoned_at IS NULL, created_at) AS live",
+        "argMax(l.tombstoned_at IS NOT NULL, l.created_at)",
+        "argMax(isNull(tombstoned_at), created_at)",
+        "argMax(tombstoned_at IS NULL, toUInt64(created_at) * 2 + (tombstoned_at IS NOT NULL))",
+        "argMax(tombstoned_at IS NULL, {order})",
+        "argMax(memory_id, created_at AS stamp), argMax(tombstoned_at IS NULL, stamp)",
+        "ORDER BY evidence_id, created_at DESC LIMIT 1 BY evidence_id",
+        "ORDER BY created_at DESC, evidence_id LIMIT 1 BY evidence_id",
+        "ORDER BY k, l.created_at DESC LIMIT 1 BY k",
+        "ORDER BY evidence_id, {TIE_TO_TOMBSTONE} ASC LIMIT 1 BY evidence_id",
+        "ORDER BY evidence_id, {TIE_TO_TOMBSTONE} DESC, observed_at LIMIT 1 BY evidence_id",
+        "SELECT * FROM (SELECT evidence_id ORDER BY created_at DESC) LIMIT 1 BY evidence_id",
+        "WHERE evidence_id = {id:UUID} ORDER BY created_at DESC LIMIT 1",
+    ):
+        assert _untied(untied), untied
+    for tied in (
+        "argMax(tombstoned_at IS NULL, {TIE_TO_TOMBSTONE}) AS live",
+        "argMax(tombstoned_at IS NULL, {link_rows.TIE_TO_LIVE}) AS live",
+        "argMax(memory_id, {TIE_TO_TOMBSTONE} AS stamp), argMax(tombstoned_at IS NOT NULL, stamp)",
+        "argMax(content, created_at) AS body",
+        "ORDER BY namespace, evidence_id, {TIE_TO_TOMBSTONE} DESC LIMIT 1 BY namespace, evidence_id",
+        "ORDER BY {TIE_TO_LIVE} DESC, l.evidence_id LIMIT 1 BY evidence_id",
+        "WHERE evidence_id = {id:UUID} ORDER BY {TIE_TO_TOMBSTONE} DESC LIMIT 1",
+        "ORDER BY created_at, idx, evidence_id LIMIT 1 BY namespace, role, content_sha256",
+        "SELECT 1 FROM loom.memory_evidence WHERE org = {org:String} LIMIT 1",
+        "ORDER BY evidence_id LIMIT 10",
+    ):
+        assert _untied(tied) == [], tied

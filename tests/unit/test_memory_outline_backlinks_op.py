@@ -17,6 +17,7 @@ from server.memory.api.models_temporal import (
 from server.memory.app import curation as cur
 from server.operations.registry import ALL_OPERATIONS
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl, run
+from tests.unit.test_link_tombstone_reads import CASES, LIVE, _at, _written
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -293,53 +294,38 @@ class _LinksOnLocal(_RoutedCH):
         return await super().query_all(sql, params)
 
 
-_OLDER, _NEWER = "2026-01-01 08:00:00", "2026-01-02 08:00:00"
-# (created_at, tombstoned_at) of a link's two rows in the order they are written, whether
-# the table is merged before the read, and the count: `relinked` writes the live row after
-# the tombstone, `deleted` the tombstone after it, `tied` the tombstone after it in the
-# same second, `tied_live_last` the live row after it in the same second. A merge keeps the
-# row written last.
-_LINK_CASES = {
-    "relinked": (((_OLDER, f"'{_OLDER}'"), (_NEWER, "NULL")), False, 1),
-    "deleted": (((_OLDER, "NULL"), (_NEWER, f"'{_NEWER}'")), False, 0),
-    "tied": (((_OLDER, "NULL"), (_OLDER, f"'{_OLDER}'")), False, 0),
-    "tied_merged": (((_OLDER, "NULL"), (_OLDER, f"'{_OLDER}'")), True, 0),
-    "tied_live_last": (((_OLDER, f"'{_OLDER}'"), (_OLDER, "NULL")), False, 0),
-    "tied_live_last_merged": (((_OLDER, f"'{_OLDER}'"), (_OLDER, "NULL")), True, 1),
-}
-
-
 @needs_clickhouse
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("qualified_outline_sources", "link_ends_asked")
-@pytest.mark.parametrize("case", _LINK_CASES)
+@pytest.mark.parametrize("case", CASES)
 async def test_backlinks_counts_a_link_by_its_newest_row(
     monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    """A link's two rows, each in its own part, unmerged with merges stopped or merged: a
-    link written again after its tombstone counts, and one tombstoned after it was written
-    does not. A tie in the second counts only once a merge kept the live row. Fails under
-    `relinked` while the count takes the newest tombstone for the newest row, which an
-    aggregate that skips NULLs answers, and under `tied` while it takes the flag by
-    `created_at` alone, which keeps the row read first."""
-    rows, merged, count = _LINK_CASES[case]
+    """A link's two rows in the cases of `test_link_tombstone_reads`, each in its own part,
+    unmerged with merges stopped or merged: a link written again after its tombstone
+    counts, and one tombstoned after it was written does not. A tie in the second counts
+    only once a merge kept the live row. Fails under `relinked` while the count takes the
+    newest tombstone for the newest row, which an aggregate that skips NULLs answers, and
+    under `tied` while it takes the flag by `created_at` alone, which keeps the row read
+    first."""
     ch = _LinksOnLocal(
-        ddl("memory_belief_sources"),
-        *([] if merged else ["SYSTEM STOP MERGES loom.memory_belief_sources"]),
-        *(
-            "INSERT INTO loom.memory_belief_sources (org, namespace, memory_key, memory_id,"
-            " evidence_id, created_at, tombstoned_at) VALUES ('o', 'n', 'user_pref',"
-            " '00000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000e1',"
-            f" '{created}', {tomb})"
-            for created, tomb in rows
-        ),
-        *(["OPTIMIZE TABLE loom.memory_belief_sources FINAL"] if merged else []),
+        *_written(
+            "memory_belief_sources",
+            case,
+            [
+                "INSERT INTO loom.memory_belief_sources (org, namespace, memory_key, memory_id,"
+                " evidence_id, created_at, tombstoned_at) VALUES ('o', 'n', 'user_pref',"
+                " '00000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000e1',"
+                f" '{created}', {_at(tomb)})"
+                for created, tomb in CASES[case][0]
+            ],
+        )
     )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     out = await cur.handle_memory_backlinks(
         MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key="user_pref", limit=5)
     )
-    assert out.evidence_count == count
+    assert out.evidence_count == int(LIVE[case])
 
 
 @needs_clickhouse

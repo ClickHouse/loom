@@ -28998,8 +28998,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `evidence_count`, `memory.search`'s evidence support count, `memory.evidence`'s links
       and turns, search's source passages, `memory.ask`'s deep pass and literal completion,
       and the retries of a failed chunk or chunk-link write. A read that decides which
-      links to retire breaks a tie the other way, by
-      `toUInt64(created_at) * 2 + (tombstoned_at IS NULL)`: failing closed there means
+      links to retire breaks a tie the other way, by `link_rows.TIE_TO_LIVE`
+      (`toUInt64(created_at) * 2 + (tombstoned_at IS NULL)`): failing closed there means
       retiring the link. N-1's backlinks count, support count, `memory.evidence` and source
       passages took the newest tombstone (`argMax(tombstoned_at, created_at)`). That reads
       a tie as deleted too, but reads a link written again after its tombstone as gone
