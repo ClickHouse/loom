@@ -1076,8 +1076,8 @@ async def _merged_before_opened(
     held = (await repo.items_by_number(org, ns, [number], within_head=False)).get(number)
     if not held:
         return False
-    merged = await gitrepo.commit_time(git_dir, facts["merge_sha"])
-    return merged < to_naive_utc(held["opened_at"]).replace(tzinfo=UTC).timestamp()
+    opened: float = to_naive_utc(held["opened_at"]).replace(tzinfo=UTC).timestamp()
+    return await gitrepo.commit_time(git_dir, facts["merge_sha"]) < opened
 
 
 async def _mirror_facts(
