@@ -6795,6 +6795,9 @@ export interface CuratorFlagged {
 export interface CuratorFinding {
   memory_id: string;
   memory_key: string;
+  agent?: string | null;
+  user_id?: string | null;
+  session_id?: string | null;
   code: string;
   title: string;
   count?: number;

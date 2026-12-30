@@ -40,7 +40,7 @@ import {
   took,
 } from "../../lib/curatorWords";
 import { errorLine } from "../../lib/errorWords";
-import { fmtInt, listTimeTitle, relativeTime, utcDay } from "../../lib/format";
+import { displayAgent, fmtInt, listTimeTitle, relativeTime, utcDay } from "../../lib/format";
 import { parseChTime } from "../../lib/chTime";
 import { isModifiedClick } from "../../lib/graphLink";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -48,6 +48,7 @@ import { isOpAbsent } from "../../lib/opAbsent";
 import { navigationHref, useIdentity, useStore } from "../../lib/state";
 import { stateLabel } from "../../lib/stewardship";
 import { isTaskStatus, STATUS_META } from "../../lib/tasks";
+import { matchesMemoryId, sameMemoryOwner } from "../../lib/useMemoryById";
 import { useOpReason } from "../../lib/useOpReason";
 import { openButtonRows, useRowNav } from "../../lib/useRowNav";
 import { useShowMore } from "../../lib/useShowMore";
@@ -101,6 +102,15 @@ const ROWS = { key: rowId, rows: openButtonRows };
 interface Unopened {
   finding: CuratorFinding;
   text: string;
+  refresh?: () => void;
+}
+
+function findingWriter({ agent, user_id, session_id }: CuratorFinding) {
+  if (agent == null || user_id == null || session_id == null) return "Memory · Writer unavailable";
+  const parts = ["Memory", `Agent ${displayAgent(agent)}`];
+  if (user_id && user_id !== "-") parts.push(`User ${user_id}`);
+  if (session_id && session_id !== "-") parts.push(`Session ${session_id}`);
+  return parts.join(" · ");
 }
 
 /** The line for a fact the read by id did not answer in this namespace. */
@@ -904,6 +914,7 @@ function FindingRows({
   unopened: Unopened | null;
   corrections?: { assist: boolean; unread: boolean };
 }) {
+  const writerId = useId();
   const { shown, list, moreLabel, showMore } = useShowMore<CuratorFinding, HTMLDivElement>(items, FIRST_SHOWN, ROWS);
   const cut = cutSentence(shown.length, items.length, CURATOR_FINDINGS_MAX);
   return (
@@ -913,7 +924,7 @@ function FindingRows({
           aria-label={title}
           size="sm"
           headers={HEADERS}
-          rows={shown.map((f) => ({
+          rows={shown.map((f, index) => ({
             id: rowId(f),
             items: [
               {
@@ -924,6 +935,7 @@ function FindingRows({
                       type="button"
                       data-row-open=""
                       data-key={rowId(f)}
+                      aria-describedby={`${writerId}-${index}`}
                       size="sm"
                       weight="mono"
                       className="min-w-0 max-w-full truncate text-left"
@@ -931,6 +943,9 @@ function FindingRows({
                     >
                       {f.memory_key}
                     </Link>
+                    <div id={`${writerId}-${index}`} className="text-xs text-text-muted [overflow-wrap:anywhere]">
+                      {findingWriter(f)}
+                    </div>
                     {onServed && (
                       <div>
                         <Link
@@ -938,6 +953,7 @@ function FindingRows({
                           type="button"
                           size="sm"
                           aria-label={`Served revisions of ${f.memory_key}`}
+                          aria-describedby={`${writerId}-${index}`}
                           onClick={() => onServed(f)}
                         >
                           Served revisions
@@ -945,8 +961,13 @@ function FindingRows({
                       </div>
                     )}
                     {unopened?.finding === f && (
-                      <div role="status" className="text-xs text-text-muted">
-                        {unopened.text}
+                      <div className="text-xs text-text-muted">
+                        <div role="status">{unopened.text}</div>
+                        {unopened.refresh && (
+                          <Link component="button" type="button" size="sm" onClick={unopened.refresh}>
+                            Refresh findings
+                          </Link>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1357,23 +1378,22 @@ export function CuratorPanel() {
     (signal, live) => {
       if (!asked) return;
       const { finding, section } = asked;
-      const say = (text: string) => live() && setUnopened({ finding, text });
+      const say = (text: string, refresh?: () => void) => live() && setUnopened({ finding, text, refresh });
+      const { agent, user_id, session_id } = finding;
+      if (agent == null || user_id == null || session_id == null) {
+        say("This server did not identify the memory's writer. Check the agent, user and session in Memories.");
+        return;
+      }
       // The row is only named here, so a high-sensitivity value is not read.
       getMemoryById(identity.org, finding.memory_id, { signal: queueReadSignal(signal), omit_high_value: true })
         .then((row) => {
           if (!live()) return;
-          // A restored copy keeps the id. The read answers no row for a deleted fact and for
-          // a live one whose copy the person also reads, and the copy's row when only the
-          // copy holds it: the line names none of them as the cause.
-          if (
-            !row.found ||
-            row.namespace !== identity.namespace ||
-            row.memory_id !== finding.memory_id ||
-            row.memory_key !== finding.memory_key ||
-            !row.agent
-          )
+          // A restore can keep both the id and key but change who holds the memory.
+          if (!matchesMemoryId(row, identity.namespace, finding.memory_id, finding.memory_key)) {
             say(UNOPENED);
-          else {
+          } else if (row.agent !== agent || !sameMemoryOwner(row, { user_id, session_id })) {
+            say("The agent, user or session no longer matches this finding.", () => setReload((n) => n + 1));
+          } else {
             // The drawer unfolds the section named here and clears it.
             useStore.setState({ inspectedSection: section });
             inspect(row.memory_key, {

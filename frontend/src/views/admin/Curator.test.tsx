@@ -90,6 +90,9 @@ function seed(role: MyNamespaceEntry["role"]) {
 const finding = (key: string, code: string, title: string, over: Partial<CuratorFinding> = {}): CuratorFinding => ({
   memory_id: `id-${key}`,
   memory_key: key,
+  agent: "support",
+  user_id: "-",
+  session_id: "-",
   code,
   title,
   count: 0,
@@ -719,7 +722,12 @@ describe("CuratorPanel", () => {
     const apply = { op: "memory.update_by_id", required_role: "admin", args: { memory_id: "id-refund-window" } };
     // Two people hold a fact under `tone`, and failed runs relied on the key: a finding each.
     const tone = (who: string) =>
-      finding("tone", "graded_fails", "Relied on by runs graded fail", { memory_id: `id-tone-${who}`, count: 2 });
+      finding("tone", "graded_fails", "Relied on by runs graded fail", {
+        memory_id: `id-tone-${who}`,
+        user_id: who,
+        session_id: who === "bob" ? "s-9" : "-",
+        count: 2,
+      });
     const flagged = {
       items: [...(FULL.flagged?.items ?? []), tone("alice"), tone("bob")].map((f) => ({ ...f, apply })),
       unavailable: "",
@@ -753,6 +761,10 @@ describe("CuratorPanel", () => {
 
     // Each finding of a key two identities hold opens its own holder's fact.
     const [alice, bob] = look.getAllByRole("button", { name: "tone" });
+    expect(alice).toHaveAccessibleDescription("Memory · Agent support · User alice");
+    expect(bob).toHaveAccessibleDescription("Memory · Agent support · User bob · Session s-9");
+    const revisions = look.getAllByRole("button", { name: "Served revisions of tone" });
+    expect(revisions[1]).toHaveAccessibleDescription("Memory · Agent support · User bob · Session s-9");
     act(() => useStore.getState().inspect(null));
     await userEvent.click(alice);
     await waitFor(() =>
@@ -772,7 +784,11 @@ describe("CuratorPanel", () => {
   // another holder's fact than the key does, or when a card of another kind offers it.
   it("links a flagged fact to its served revisions", async () => {
     vi.mocked(getMemoryById).mockResolvedValue(held("id-refund-window", "refund-window", { user_id: "alice" }));
-    await show(FULL);
+    const flagged = {
+      items: [finding("refund-window", "harm_reported", "Reported harmful", { user_id: "alice" })],
+      unavailable: "",
+    };
+    await show({ ...FULL, flagged });
     const row = within(rowOf("Needs a second look", "refund-window"));
     await userEvent.click(row.getByRole("button", { name: "Served revisions of refund-window" }));
     await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("refund-window"));
@@ -789,6 +805,47 @@ describe("CuratorPanel", () => {
     for (const title of ["Out of date", "Worth pinning", "Pins to remove"]) {
       expect(within(card(title)).queryByRole("button", { name: /^Served revisions/ })).toBeNull();
     }
+  });
+
+  it.each([{ agent: "other" }, { user_id: "other" }, { session_id: "other" }, { user_id: undefined }])(
+    "keeps a restored memory with a different holder closed (%j)",
+    async (other) => {
+      vi.mocked(getMemoryById).mockResolvedValue(held("id-refund-window", "refund-window", other));
+      await show(FULL);
+      const row = within(rowOf("Needs a second look", "refund-window"));
+      await userEvent.click(row.getByRole("button", { name: "Served revisions of refund-window" }));
+      expect((await row.findByRole("status")).textContent).toContain("agent, user or session");
+      expect(useStore.getState().inspectedMemoryKey).toBeFalsy();
+      expect(useStore.getState().inspectedSection).toBeUndefined();
+      vi.mocked(curatorStatus).mockResolvedValueOnce({ ...FULL, flagged: { items: [], unavailable: "" } });
+      await userEvent.click(row.getByRole("button", { name: "Refresh findings" }));
+      await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(2));
+      expect(screen.queryByRole("button", { name: "refund-window" })).toBeNull();
+      expect(useStore.getState().inspectedMemoryKey).toBeFalsy();
+    },
+  );
+
+  it("keeps a finding without a writer on an older server closed", async () => {
+    const flagged = {
+      items: [finding("tone", "harm_reported", "Reported harmful", { agent: undefined })],
+      unavailable: "",
+    };
+    await show({ ...FULL, flagged });
+    const row = within(rowOf("Needs a second look", "tone"));
+    await userEvent.click(row.getByRole("button", { name: "tone" }));
+    expect((await row.findByRole("status")).textContent).toContain("did not identify");
+    expect(getMemoryById).not.toHaveBeenCalled();
+    expect(useStore.getState().inspectedMemoryKey).toBeFalsy();
+  });
+
+  it("opens the exact memory of an empty agent", async () => {
+    const flagged = { items: [finding("tone", "harm_reported", "Reported harmful", { agent: "" })], unavailable: "" };
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-tone", "tone", { agent: "" }));
+    await show({ ...FULL, flagged });
+    await userEvent.click(within(card("Needs a second look")).getByRole("button", { name: "tone" }));
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("tone"));
+    expect(useStore.getState().inspectedAgent).toBe("");
+    expect(useStore.getState().inspectedScope?.exact).toBe(true);
   });
 
   it("says on the row that a finding's fact did not open, and why a read of it failed", async () => {

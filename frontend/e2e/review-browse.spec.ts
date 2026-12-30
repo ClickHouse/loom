@@ -874,8 +874,8 @@ test("Curator separates live findings from the requirement blocking scheduled re
               memory_id: "first",
               memory_key: "hint:first",
               agent: "analyst",
-              user_id: "-",
-              session_id: "-",
+              user_id: "analyst-".repeat(12),
+              session_id: "run-7",
               title: "Runbook changed",
               code: "stale_link",
             },
@@ -895,6 +895,9 @@ test("Curator separates live findings from the requirement blocking scheduled re
   await expect(schedule.getByRole("button", { name: "Curator run history" })).toBeVisible();
   await expect(schedule).not.toContainText("is due");
   await expect(page.getByRole("button", { name: "hint:first" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "hint:first" })).toHaveAccessibleDescription(
+    `Memory · Agent analyst · User ${"analyst-".repeat(12)} · Session run-7`,
+  );
   expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
   expect(await violations(page)).toEqual([]);
 });
