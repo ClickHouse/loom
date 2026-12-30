@@ -191,13 +191,15 @@ class SetChunkRow(NamedTuple):
 
 
 class ChunkId(NamedTuple):
-    """A pooled set chunk: its writer, its parent key, and its own index and hash."""
+    """A pooled set chunk: its writer, its parent key, its own index and hash, and the
+    namespace it is stored in, its row's."""
 
     agent: str
     user_id: str
     memory_key: str
     chunk_index: int
     sha: str
+    namespace: str
 
 
 def fold_set_chunks(
@@ -205,10 +207,12 @@ def fold_set_chunks(
 ) -> list[SearchHit]:
     """Fold each passage onto the fact whose current value contains it.
     Only rows found by the scoped read can supply a hit. A shared key has
-    one promoted row. A private key can name several writers or sessions."""
+    one promoted row. A private key can name several writers or sessions, and one
+    identity a row in the namespace and another in its shadow (a person's kept version
+    beside the shared one): a passage folds onto the row stored where it is."""
 
-    def place(who: RowIdentity | None, key: str) -> tuple[str, ...]:
-        return (key,) if shared or who is None else (*who, key)
+    def place(where: str, who: RowIdentity | None, key: str) -> tuple[str, ...]:
+        return (key,) if shared or who is None else (where, *who, key)
 
     if not hits or not any(_is_set_chunk(h) for h in hits):
         return hits
@@ -216,11 +220,11 @@ def fold_set_chunks(
     at: dict[tuple[str, ...], int] = {}
     for pos, h in enumerate(out):
         if h.source != "chunk":
-            at.setdefault(place(h.identity, h.memory_key), pos)
+            at.setdefault(place(h.row_namespace, h.identity, h.memory_key), pos)
     for h in hits:
         if not _is_set_chunk(h) or (cid := _chunk_id(h)) is None or (row := rows.get(cid)) is None:
             continue
-        target = place(row.identity, str(h.parent_memory_key))
+        target = place(cid.namespace, row.identity, str(h.parent_memory_key))
         if target in at:
             parent = out[at[target]]
             # The fact leg and the passage read can straddle a promotion.
@@ -286,7 +290,14 @@ def _chunk_id(h: SearchHit) -> ChunkId | None:
     index = _chunk_index(h)
     if h.identity is None or index is None:
         return None
-    return ChunkId(h.identity[0], h.identity[1], str(h.parent_memory_key), index, h.chunk_sha256)
+    return ChunkId(
+        h.identity[0],
+        h.identity[1],
+        str(h.parent_memory_key),
+        index,
+        h.chunk_sha256,
+        h.row_namespace,
+    )
 
 
 type WriterKey = tuple[str, str, str]  # a memory.set row's agent, user and key
@@ -340,19 +351,22 @@ class SetRowsAhead:
 async def read_set_rows(ch: _CHClient, q: SearchQuery, keys: Iterable[WriterKey]) -> SetRows:
     """Of each writer key's served rows, those with the newest vectors
     (`memory_search_set_chunk_rows` of them; a status change re-writes a vector too), and
-    their current values. The keys past one form field are left out of the read and of its
-    `taken`. A failed read raises."""
+    their current values. A row is the one stored in its namespace, so a person's kept
+    version in the shadow and the shared row of its identity in the namespace are two. The
+    keys past one form field are left out of the read and of its `taken`. A failed read
+    raises."""
     # served whatever its vector: a row whose embedding is still pending has its chunks
     where, params = _build_where(q, ranked=False)
     taken = fitting(sorted(set(keys)))
     params["set_rows"] = taken
     params["per_key"] = int(settings.memory_search_set_chunk_rows)
-    # the names prune; the namespace condition in `where` decides each key's newest row
+    # the names prune; the namespace condition in `where` decides each row's newest version
     names = names_key_sql(q, params)
     served = await ch.query_all(
         f"""
-        SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
-               e.memory_key AS memory_key, max(e.version) AS version,
+        SELECT e.namespace AS namespace, e.agent AS agent, e.user_id AS user_id,
+               e.session_id AS session_id, e.memory_key AS memory_key,
+               max(e.version) AS version,
                argMax(e.tags, e.version) AS tags,
                argMax(e.source_class, e.version) AS source_class,
                argMax(e.verified, e.version) AS verified,
@@ -363,9 +377,9 @@ async def read_set_rows(ch: _CHClient, q: SearchQuery, keys: Iterable[WriterKey]
           AND {names}
           AND (e.agent, e.user_id, e.memory_key)
               IN {{set_rows:Array(Tuple(String, String, String))}}
-        GROUP BY e.agent, e.user_id, e.session_id, e.memory_key
+        GROUP BY e.namespace, e.agent, e.user_id, e.session_id, e.memory_key
         HAVING argMax({" AND ".join(where)}, e.version)
-        ORDER BY version DESC, agent, user_id, session_id  -- ties keep one order
+        ORDER BY version DESC, namespace, agent, user_id, session_id  -- ties keep one order
         LIMIT {{per_key:UInt32}} BY agent, user_id, memory_key
         """,
         params=params,
@@ -383,10 +397,13 @@ async def _set_chunk_rows(
     key with the newest vectors (`read_set_rows`), the first whose current value cuts that
     chunk (`set_chunk_identities`). The rows come from `set_rows`, the read stage 1 of the
     chunk leg started, and from a read after the legs of the writer keys it did not take,
-    every key when it failed. A chunk none of them cuts, or whose key that read failed to
-    take, names none. Two writers whose values cut one chunk share its `memory_chunks` row,
-    stamped with the last of them. Under shared scope only the current promoted
-    copy can name a row, even when its source has a different key."""
+    every key when it failed. Under private scope a chunk is named only by the row stored
+    in its namespace, where a row's chunks are stored with it: the row of its identity
+    under the other name (a person's kept version beside the shared one) names none of
+    them. A chunk none of them cuts, or whose key that read failed to take, names none.
+    Two writers whose values cut one chunk share its `memory_chunks` row, stamped with the
+    last of them. Under shared scope only the current promoted copy can name a row, even
+    when its source has a different key."""
     pooled = {c for h in hits if _is_set_chunk(h) and (c := _chunk_id(h)) is not None}
     if not pooled:
         return {}
@@ -433,7 +450,8 @@ async def _set_chunk_rows(
             ):
                 continue
             for c in chunks:
-                if (c.chunk_index, c.sha) in cuts:
+                stored = q.scope == "shared" or c.namespace == row.namespace
+                if stored and (c.chunk_index, c.sha) in cuts:
                     out.setdefault(
                         c,
                         SetChunkRow(
@@ -467,10 +485,11 @@ async def _row_values(
     ch: _CHClient, q: SearchQuery, rows: list[dict[str, Any]]
 ) -> dict[RowKey, tuple[str, str]]:
     """The current stored value text and memory_type of each live row the read's
-    namespace condition admits, read by `loom.memory`'s sort-key prefix a form field at a
-    time; under Postgres from the rows' heads in the namespace and in each shadow the scope
-    reads, each tested by `label_scope.admits`. `rows` name no namespace, so each value is
-    keyed by the read's, as `_set_chunk_rows` looks it up."""
+    namespace condition admits, read by `loom.memory`'s sort key a form field at a time;
+    under Postgres from the rows' heads, each tested by `label_scope.admits`. Each value is
+    keyed by its stored row (`row_key_of`: a row that names no namespace is in the read's),
+    as `_set_chunk_rows` looks it up, so a person's kept version in the shadow and the
+    shared row of its identity in the namespace each take their own."""
     if q.scope == "shared":
         copies = await shared_store.live_copies(
             q.org, q.namespace, [r["memory_key"] for r in rows], ch=ch
@@ -481,28 +500,23 @@ async def _row_values(
             if (copy := copies.get(r["memory_key"]))
             and _promoted_under_own_key(q, r["memory_key"], copy)
         }
-    keys = sorted({(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows})
+    keys = sorted({row_key_of(q.namespace, r) for r in rows})
     if pg.enabled():
         label = label_of(q)
-        names = label_scope.read_names(label, table="loom.memory")
-        heads = await pg_memory.heads_by_keys([(q.org, ns, *k) for ns in names for k in keys])
+        heads = await pg_memory.heads_by_keys([(q.org, *k) for k in keys])
         return {
-            # The read's namespace, not the head's: a head names the shadow it is stored in.
-            RowKey(q.namespace, agent, user_id, session_id, key): (
-                str(h["value"]),
-                str(h["memory_type"]),
-            )
-            for (_org, _ns, agent, user_id, session_id, key), h in heads.items()
+            RowKey(ns, agent, user_id, session_id, key): (str(h["value"]), str(h["memory_type"]))
+            for (_org, ns, agent, user_id, session_id, key), h in heads.items()
             if label_scope.admits(h, label, table="loom.memory")
         }
     params: dict[str, Any] = {"org": q.org, "rows": keys}
     sql = f"""
-        SELECT agent, user_id, session_id, memory_key, memory_type, value
+        SELECT namespace, agent, user_id, session_id, memory_key, memory_type, value
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {names_sql(q, params, alias="", table="loom.memory")}
-          AND (agent, user_id, session_id, memory_key)
-              IN {{rows:Array(Tuple(String, String, String, String))}}
+          AND (namespace, agent, user_id, session_id, memory_key)
+              IN {{rows:Array(Tuple(String, String, String, String, String))}}
           AND tombstoned_at IS NULL
     """
     found = await query_all_sliced(ch, sql, params, "rows")
