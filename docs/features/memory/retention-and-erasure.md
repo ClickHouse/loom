@@ -668,6 +668,14 @@ was derived from them: their version history, their verbatim chunks and entity v
 the graph rows extracted from them and the namespace-wide copies promoted from them. It
 deletes the cached `memory.ask` answers and precedents that quoted them too.
 
+A `user_id` erasure deletes the cached `memory.ask` answers and precedents that list one
+of the user's memory keys, the key of a summary built from them, or a current-state
+observation of either (`observation:<key>`). Each step that deletes a row an answer lists
+under the row's own key deletes those answers with it: a verbatim chunk
+(`chunk:<session>:<index>`), a session digest (`summary:<session>`), an entity summary
+(`entity_summary:<entity>`), a typed record (its memory's key, or `record:<schema>:<id>`)
+and a namespace-wide copy (its key). The match is by key within the org.
+
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
 whose window names a memory row of it or of its derived namespace, and the cached
 `memory.ask` answers asked in it. A `user_id` and a `namespace` erasure each move the
@@ -1314,7 +1322,9 @@ written by a build that keeps no census. The receipt's fields:
     show it.
   - `residue`: rows or objects left, or null when the store is not counted.
   - `rows` and `step`: the step that owns the store and, when it owns this store alone,
-    the rows it removed in this run; for `mirrors`, the mirrors reached.
+    the rows it removed in this run; the count of a step that deletes a row an answer
+    lists includes the cached `memory.ask` answers and precedents it deleted; for
+    `mirrors`, the mirrors reached.
   - `gone_by`: for a copy that expires by itself, when it is gone at the latest (UTC).
   - `note`: why the store is counted as it is: `noncurrent_days:<n>` (a lifecycle rule of
     n days expires the earlier versions), `no_noncurrent_expiry`, `not_versioned`,
@@ -1700,6 +1710,17 @@ moves a row's key, so each row held for the whole walk is exported once, and a r
 written meanwhile past the position is exported too. Every section reads in its table's
 sort key, and a page starts where the page before ended in it, so a walk reads each row
 of its range about once: a namespace's rows, or for a `user_id` scope the org's.
+
+A page of `knowledge` is refused, 403 `field_class_not_granted`, where a
+[field class](../../architecture/sharing.md#field-classes) is hidden from the request in a
+namespace that stores a chunk of the page: a chunk is exported whole and nothing in it is
+masked. The refusal names the namespace and the class and says what to do: send the call
+as an admin of the namespace alone, through no bot or trusted caller, or have the class
+added to the grant that lacks it. For a `user_id` or `namespace_list` scope the caller is
+still an org admin signed in itself, who is an admin of a restricted namespace only with
+an admin grant there, and of a shared collection only through an admin grant on it or
+above it. A walk refused on a later page goes on from the same call once the request
+reads the class, while its cursor lives.
 
 For a `user_id` scope, `audit_log` holds the rows whose subject names the user id. The
 audit log has no user column, so the export reads the rows whose stored subject holds the

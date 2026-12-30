@@ -48834,6 +48834,8 @@ pub struct CuratorCorrectionCount {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CuratorLastPass {
+    #[serde(default = "default_curator_last_pass_maintenance")]
+    pub maintenance: std::collections::HashMap<String, Integer>,
     pub run_id: String,
     pub started_at: String,
     pub status: String,
@@ -122254,6 +122256,55 @@ pub enum ProposalPolicyMode {
     Auto,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CuratorMaintenanceMode {
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "preview")]
+    Preview,
+    #[serde(rename = "apply")]
+    Apply,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CuratorMaintenanceActionsItem {
+    #[serde(rename = "episodic")]
+    Episodic,
+    #[serde(rename = "preference")]
+    Preference,
+    #[serde(rename = "direct")]
+    Direct,
+    #[serde(rename = "reject_preferences")]
+    RejectPreferences,
+    #[serde(rename = "pin")]
+    Pin,
+    #[serde(rename = "rotate")]
+    Rotate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorMaintenance {
+    #[serde(default = "default_curator_maintenance_mode")]
+    pub mode: CuratorMaintenanceMode,
+    pub key_prefix: String,
+    pub actions: Vec<CuratorMaintenanceActionsItem>,
+    #[serde(default = "default_curator_maintenance_max_changes")]
+    pub max_changes: Integer,
+    #[serde(default = "default_curator_maintenance_expiry_days")]
+    pub expiry_days: Integer,
+    #[serde(default = "default_curator_maintenance_pin_sessions")]
+    pub pin_sessions: Integer,
+    #[serde(default = "default_curator_maintenance_pin_days")]
+    pub pin_days: Integer,
+    #[serde(default = "default_curator_maintenance_pin_cap")]
+    pub pin_cap: Integer,
+    #[serde(default = "default_curator_maintenance_convert_days")]
+    pub convert_days: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TeamPromotion {
@@ -122276,6 +122327,8 @@ pub struct ProposalPolicy {
     pub max_fails: Integer,
     #[serde(default = "default_proposal_policy_reject_after_fails")]
     pub reject_after_fails: Integer,
+    #[serde(default = "default_proposal_policy_maintenance")]
+    pub maintenance: Option<CuratorMaintenance>,
     #[serde(default = "default_proposal_policy_promotion")]
     pub promotion: Option<TeamPromotion>,
 }
@@ -137898,6 +137951,129 @@ pub enum NamespaceRegisterInputProposalPolicyMode {
     Auto,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterInputCuratorMaintenanceMode {
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(rename = "preview")]
+    Preview,
+    #[serde(rename = "apply")]
+    Apply,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum NamespaceRegisterInputCuratorMaintenanceActionsItem {
+    #[serde(rename = "episodic")]
+    Episodic,
+    #[serde(rename = "preference")]
+    Preference,
+    #[serde(rename = "direct")]
+    Direct,
+    #[serde(rename = "reject_preferences")]
+    RejectPreferences,
+    #[serde(rename = "pin")]
+    Pin,
+    #[serde(rename = "rotate")]
+    Rotate,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NamespaceRegisterInputCuratorMaintenance {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mode: Option<NamespaceRegisterInputCuratorMaintenanceMode>,
+    pub key_prefix: String,
+    pub actions: Vec<NamespaceRegisterInputCuratorMaintenanceActionsItem>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_changes: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub expiry_days: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pin_sessions: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pin_days: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pin_cap: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub convert_days: Option<Integer>,
+}
+impl NamespaceRegisterInputCuratorMaintenance {
+    pub fn new(
+        key_prefix: impl Into<String>,
+        actions: Vec<NamespaceRegisterInputCuratorMaintenanceActionsItem>,
+    ) -> Self {
+        Self {
+            mode: None,
+            key_prefix: key_prefix.into(),
+            actions,
+            max_changes: None,
+            expiry_days: None,
+            pin_sessions: None,
+            pin_days: None,
+            pin_cap: None,
+            convert_days: None,
+        }
+    }
+    pub fn mode(mut self, mode: NamespaceRegisterInputCuratorMaintenanceMode) -> Self {
+        self.mode = Some(mode);
+        self
+    }
+    pub fn max_changes(mut self, max_changes: impl Into<Integer>) -> Self {
+        self.max_changes = Some(max_changes.into());
+        self
+    }
+    pub fn expiry_days(mut self, expiry_days: impl Into<Integer>) -> Self {
+        self.expiry_days = Some(expiry_days.into());
+        self
+    }
+    pub fn pin_sessions(mut self, pin_sessions: impl Into<Integer>) -> Self {
+        self.pin_sessions = Some(pin_sessions.into());
+        self
+    }
+    pub fn pin_days(mut self, pin_days: impl Into<Integer>) -> Self {
+        self.pin_days = Some(pin_days.into());
+        self
+    }
+    pub fn pin_cap(mut self, pin_cap: impl Into<Integer>) -> Self {
+        self.pin_cap = Some(pin_cap.into());
+        self
+    }
+    pub fn convert_days(mut self, convert_days: impl Into<Integer>) -> Self {
+        self.convert_days = Some(convert_days.into());
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct NamespaceRegisterInputTeamPromotion {
@@ -137967,6 +138143,12 @@ pub struct NamespaceRegisterInputProposalPolicy {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub maintenance: Option<Option<NamespaceRegisterInputCuratorMaintenance>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub promotion: Option<Option<NamespaceRegisterInputTeamPromotion>>,
 }
 impl Default for NamespaceRegisterInputProposalPolicy {
@@ -137981,6 +138163,7 @@ impl NamespaceRegisterInputProposalPolicy {
             min_passes: None,
             max_fails: None,
             reject_after_fails: None,
+            maintenance: None,
             promotion: None,
         }
     }
@@ -137998,6 +138181,14 @@ impl NamespaceRegisterInputProposalPolicy {
     }
     pub fn reject_after_fails(mut self, reject_after_fails: impl Into<Integer>) -> Self {
         self.reject_after_fails = Some(reject_after_fails.into());
+        self
+    }
+    pub fn maintenance(mut self, maintenance: NamespaceRegisterInputCuratorMaintenance) -> Self {
+        self.maintenance = Some(Some(maintenance));
+        self
+    }
+    pub fn maintenance_null(mut self) -> Self {
+        self.maintenance = Some(None);
         self
     }
     pub fn promotion(mut self, promotion: NamespaceRegisterInputTeamPromotion) -> Self {

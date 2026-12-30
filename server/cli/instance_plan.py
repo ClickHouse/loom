@@ -689,7 +689,9 @@ def _needs(d: NsDecision | None, kind: str) -> bool:
     whole, and the org-wide user erasures (namespace `''`) name their users in any case."""
     if d is None or d.action == "create":
         return True
-    return d.action == "merge" and (kind == "user" or (kind == "grant" and d.grants))
+    return d.action == "merge" and (
+        kind in {"user", "turn_writer"} or (kind == "grant" and d.grants)
+    )
 
 
 def plan(
