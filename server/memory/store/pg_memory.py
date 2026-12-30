@@ -3578,12 +3578,12 @@ async def served_key_heads(
     *,
     label: LabelScope,
     scope: ReadFilters,
-    include_tombstoned: bool,
     include_expired: bool = True,
 ) -> dict[KeyInNamespace, dict[str, Any]]:
-    """The first head of each exact key in the readable namespaces and shadows
-    inside `scope`, in `WILDCARD_KEY_ORDER`. History includes deleted heads.
-    Filter deletion and expiry before choosing the head, as `head_by_key` does."""
+    """The first live head of each exact key in the readable namespaces and shadows
+    inside `scope`, in `WILDCARD_KEY_ORDER`, under the condition rendered on
+    `loom.memory`. Filter deletion and expiry before choosing the head, as `head_by_key`
+    does."""
     args = _key_args(org, ids, label)
     if args is None:
         return {}  # no head holds what Postgres cannot store
@@ -3593,7 +3593,7 @@ async def served_key_heads(
         args,
         condition,
         scope=scope,
-        include_tombstoned=include_tombstoned,
+        include_tombstoned=False,
         include_expired=include_expired,
     )
 
@@ -3614,6 +3614,23 @@ async def first_live_heads(
     condition = label_scope.pg_namespaces_with_key(label, label_scope.binder(args))
     return await _first_key_heads(
         args, condition, scope=scope, include_tombstoned=False, include_expired=True
+    )
+
+
+async def first_heads(
+    org: str, ids: Sequence[KeyInNamespace], *, label: LabelScope, scope: ReadFilters
+) -> dict[KeyInNamespace, dict[str, Any]]:
+    """`past_time.bounds_and_heads`' heads from the authority: `first_live_heads` with the
+    deleted heads too, as the ClickHouse heads leg reads them, under the condition that
+    leg takes, which names no table. So the head the past-time check judges a key by is
+    never the reader's own row of a set read on its own rows alone, nor a version a
+    publication request lets in, which today's row of a key leaves out too."""
+    args = _key_args(org, ids, label)
+    if args is None:
+        return {}  # no head holds what Postgres cannot store
+    condition = label_scope.pg_namespaces_with_key(label, label_scope.binder(args))
+    return await _first_key_heads(
+        args, condition, scope=scope, include_tombstoned=True, include_expired=True
     )
 
 

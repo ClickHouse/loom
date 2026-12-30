@@ -505,12 +505,13 @@ async def _authority_heads(
     org: str, namespace: str, ids: Sequence[KeyId], scope: ReadFilters
 ) -> dict[KeyId, Head]:
     """The Postgres authority's heads: of each key's heads in the namespace and the
-    shadows the request reads, inside `scope`, the one a read by key serves, as the heads
-    leg keeps it (`_HEAD_BY_KEY`)."""
+    shadows the request reads, inside `scope` and under the condition the heads leg
+    takes, which names no table, the one a read by key serves, as the heads leg keeps it
+    (`_HEAD_BY_KEY`; `pg_memory.first_heads`). So it leaves out the reader's own rows of a
+    set read on those rows alone and the versions a publication request lets in, as
+    `rows_today` does: a live head it judges is the row today's read serves."""
     label = await label_scope.scope(org, [namespace])
-    found = await pg_memory.served_key_heads(
-        org, ids, label=label, scope=scope, include_tombstoned=True
-    )
+    found = await pg_memory.first_heads(org, ids, label=label, scope=scope)
     out: dict[KeyId, Head] = {}
     for key, raw in found.items():
         row = _hydrate(raw)

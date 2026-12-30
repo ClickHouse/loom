@@ -15,16 +15,18 @@ alone, under the same rule.
 A function reads one of those tables as `label_reads` finds it (the statement strings it
 builds and the module strings they name). Each call of `where`, `where_stored`, `terms`,
 `fill`, `filled`, `namespaces_sql`, `key_sql`, `read_names`, `reads_shadows`, `where_pg`,
-`pg_namespaces` or `pg_namespaces_with_key` in its own body, or in the body of a helper it calls that reads no
-labelled table itself (a condition helper, followed through helpers it calls in turn),
-passes `table` as a table the function reads, spelled out or as a module constant. Or
-the function is listed in `NO_TABLE`, or the helper in `HELPERS_NO_TABLE` with that
-function among its callers, or in `PASSED` when the caller names the table, so a new
-caller of a listed helper fails. An entry no longer found naming no table fails the
-census, so the lists only shrink. The census does not see a statement built in one
-function and run by a caller that holds no `FROM` of it either (a condition handed to a
-store function), a helper called as a method (`self._x()`, which `label_reads.callees`
-never resolves), nor a row filter (`admits`) applied to rows already fetched.
+`pg_namespaces` or `pg_namespaces_with_key` in its own body, or in the body of a helper it
+calls that reads no labelled table itself (a condition helper, followed through helpers it
+calls in turn), passes `table` as a table the function reads, spelled out or as a module
+constant. Or the function is listed in `NO_TABLE`, or the helper in `HELPERS_NO_TABLE`
+with that function among its callers, or in `PASSED` when the caller names the table, so a
+new caller of a listed helper fails. An entry no longer found naming no table fails the
+census, so the lists only shrink. A caller of a builder of the Postgres heads
+(`HEAD_BUILDERS`) reads its table, so the table the caller renders the condition it hands
+the builder for is checked. The census does not see a statement built in one function and
+run by a caller that holds no `FROM` of it otherwise (a condition handed to another store
+function), a helper called as a method (`self._x()`, which `label_reads.callees` never
+resolves), nor a row filter (`admits`) applied to rows already fetched.
 """
 
 from __future__ import annotations
@@ -41,6 +43,11 @@ from tests.unit.label_reads import Function, Module
 from tests.unit.test_label_scope_reads import BUILDERS
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# The statement builders of the Postgres heads by key: each caller renders the condition it
+# hands one, so the census reads the builder's table into the caller and checks the
+# caller's table. The other builders' callers are not followed yet.
+HEAD_BUILDERS = frozenset(b for b in BUILDERS if b.startswith("server.memory.store.pg_memory:"))
 
 # The calls that render a read's condition, or the names it reads, from the table named.
 RENDERS = frozenset(
@@ -85,6 +92,7 @@ NO_TABLE: frozenset[str] = frozenset(
         # The Postgres authority's reads of the heads, and the ClickHouse reads that pair
         # with one of them (a write's guard, a decision record's head), take their table
         # together so both authorities read the same rows.
+        "server.memory.store.pg_memory:first_heads",
         "server.memory.store.pg_memory:first_live_heads",
         "server.memory.store.pg_memory:holds_readable_fact",
         "server.memory.store.pg_memory:live_keys",
@@ -303,7 +311,7 @@ def census(modules: Iterable[Module]) -> dict[str, list[tuple[str, bool]]]:
     key: the read's own function (`module:function`), or a helper of it that reads no
     labelled table itself, by the read that calls it (`helper for function`); each call's
     place and whether it names a table the read reads."""
-    index = label_reads.analyse(modules, BUILDERS)
+    index = label_reads.analyse(modules, HEAD_BUILDERS)
     by_key: dict[tuple[str, str], list[Function]] = {}
     held: dict[int, Module] = {}
     for m in index.values():
