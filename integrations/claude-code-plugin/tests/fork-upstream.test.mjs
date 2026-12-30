@@ -34,7 +34,7 @@ import { repoIdentity, resolveRemote, resolveScope } from "../lib/loom-client.mj
 /** A temp checkout with `remotes` ([name, url] in add order) on `branch`. */
 function checkout(remotes, branch = "master") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-fork-repo-"));
-  // Pass the remote directly because shells disagree on quoting.
+  // No shell: cmd.exe and sh quote a remote in different ways.
   execFileSync("git", ["init", "-q", "-b", branch], { cwd: dir });
   for (const [name, url] of remotes) execFileSync("git", ["remote", "add", name, url], { cwd: dir });
   return fs.realpathSync(dir);

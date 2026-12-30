@@ -420,8 +420,8 @@ HAND_WRITTEN_LRU: dict[str, str] = {
 
 
 def _trees() -> Iterator[tuple[str, str, ast.Module]]:
-    """The modules of ROOTS with their text, parsed one at a time: their trees together take gigabytes, in
-    each worker of a test run."""
+    """The modules of ROOTS with their text, parsed one at a time: their trees together take
+    gigabytes, in each worker of a test run."""
     for root in ROOTS:
         for path in sorted((ROOT / root).rglob("*.py")):
             text = path.read_text()
@@ -716,7 +716,7 @@ def _census() -> _Census:
         # A walk is skipped for a text without a word every site it finds holds.
         if "clear" in text:
             found.clears.update(clear_on_full(rel, tree))
-        if "pop" in text or "del" in text:
+        if "pop" in text or "del " in text:
             found.lrus.update(hand_written_lrus(rel, tree))
         if rel.startswith("server/") and "TtlCache" in text:
             found.calls.extend(cache_calls(rel, tree))

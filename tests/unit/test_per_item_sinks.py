@@ -125,11 +125,8 @@ def test_no_export_op_marks_its_request(op: str) -> None:
     module = importlib.import_module(OPERATIONS_BY_NAME[op].handler.__module__)
     tree = ast.parse(inspect.getsource(module))
     assert not _calls_mark_mirrored(tree), f"{op} marks its request"
-    marking = _imported(tree) & _marking_modules()
-    if op in {"erasure.export", "namespace.snapshot"}:
-        # Both filter the audit rows they export through the caller's access.
-        marking = marking - {"server.core.audit_label"}
-    assert not marking, f"{op} reads through {sorted(marking)}"
+    marking = _marking_modules() - {"server.core.audit_label"}
+    assert not (_imported(tree) & marking), f"{op} reads through a mirror reader"
 
 
 def test_the_marking_modules_are_found() -> None:

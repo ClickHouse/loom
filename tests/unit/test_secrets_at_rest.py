@@ -322,15 +322,14 @@ def test_every_handle_is_short_lived_and_never_a_stored_column() -> None:
     column seals under it."""
     from server.core.sealed_columns import STORED, STORED_PG
 
-    handles: set[object] = set()
-    for path in sorted(Path("server").rglob("*.py")):
-        calls = _purposes_passed(path, "seal_handle")
-        if path == Path("server/core/cursors.py"):
-            # seal_bound passes its caller's purpose to seal_handle.
-            assert calls.pop("purpose") is None
-        handles.update(calls.values())
-        if "seal_bound" in path.read_text(encoding="utf-8"):
-            handles.update(_purposes_passed(path, "seal_bound").values())
+    handles = {
+        purpose
+        for path in sorted(Path("server").rglob("*.py"))
+        # A sealed cursor's purpose is the one its caller passes `cursors.seal_bound`.
+        for function in ("seal_handle", "seal_bound")
+        for written, purpose in _purposes_passed(path, function).items()
+        if (path.as_posix(), written) != ("server/core/cursors.py", "purpose")
+    }
     assert handles and handles <= set(SHORT_LIVED), handles - set(SHORT_LIVED)
     assert not handles & {c.purpose for c in (*STORED, *STORED_PG)}
 
@@ -600,13 +599,21 @@ SHORT_LIVED: dict[str, str] = {
         "a worker setup preview's evidence, which the caller holds and registration refuses "
         "after the 300-second evidence age"
     ),
+    "audit-page-cursor": (
+        "the position inside an audit listing's page cursor, which only the caller holds: "
+        "nothing is stored to reseal, and one that does not open is refused with "
+        "CURSOR_INVALID, so the listing is started again"
+    ),
+    "erasure-export-cursor": (
+        "the position inside an erasure export's cursor, which only the caller holds: nothing "
+        "is stored to reseal, and one that does not open is refused, so the export is started "
+        "again"
+    ),
     "memory.list position": (
         "the position inside a memory.list cursor, which only the caller holds: nothing is "
         "stored to reseal, and a cursor sealed under a root no longer configured is refused "
         "with VALIDATION_FAILED, so the list is started again"
     ),
-    "audit-page-cursor": "the caller carries the position between audit pages",
-    "erasure-export-cursor": "the caller carries the position between export pages",
     "memory.list mirror position": (
         "the position inside a memory.list mirror cursor, which only the caller holds: nothing "
         "is stored to reseal, and a cursor sealed under a root no longer configured is refused "

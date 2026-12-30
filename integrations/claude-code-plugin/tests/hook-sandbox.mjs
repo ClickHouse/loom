@@ -1,14 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 
 // A flusher job, or a payload handed to the recording launcher.
 const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d+-\d+\.json$/;
 
 /** Remove `dir`, which a detached child of a hook may still have as its working
- *  directory. Windows reports EBUSY until that child exits. Retry asynchronously
- *  so the test server can still answer it. */
+ *  directory: Windows refuses that (EBUSY) until the child exits, so the removal
+ *  is tried again for 20 s. It never blocks the event loop, where a test's server
+ *  answers that child. */
 export const removeDir = (dir) =>
   fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 
@@ -31,6 +33,9 @@ export async function removeSandbox(box, { timeoutMs = 45000 } = {}) {
   }
   await removeDir(box.dir);
 }
+
+/** The variable that gives a hook's processes 20 times their time limits (unhurried.cjs). */
+export const UNHURRIED = { NODE_OPTIONS: `--require ${fileURLToPath(new URL("unhurried.cjs", import.meta.url))}` };
 
 /** What a hook that had nothing to add leaves: no output, and no error. */
 export const QUIET = { code: 0, stdout: "", stderr: "" };

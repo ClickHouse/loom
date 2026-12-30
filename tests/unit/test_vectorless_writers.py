@@ -57,7 +57,7 @@ CLASSIFIED: dict[str, str] = {
     # memory.copy_to and memory.cross_promote embed the copy in the call; a copy rule's run
     # queues a stub for the proposal it stores.
     "memory/app/copy_ops.py": WRITES_THE_VECTOR,
-    # Team maintenance changes the pin on the existing head.
+    # The team schedule's pin of a stored key, and the unpin of the one it rotates out.
     "memory/app/curator_maintenance.py": CHANGES_NO_SEARCHABLE_ROW,
     # A row declassified in place has its vectors written again under its new label; a row
     # moved to its target is queued for the embedding worker, as a copy is.

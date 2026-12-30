@@ -21,8 +21,10 @@ const CONSUMER = "loom-code-locate";
 const LIMIT = 4096;
 const EXIT = { found: 0, unavailable: 1, usage: 2, refused: 3, unresolved: 4 };
 
-// Git before 2.44 rejects --no-lazy-fetch. Refuse all transports so a
-// missing object in a partial clone always leaves the question unresolved.
+// Every git read here stays local, even in a partial clone. Not by the
+// --no-lazy-fetch option: git before 2.44 exits on it. An older git may not
+// know GIT_NO_LAZY_FETCH either, and an empty GIT_ALLOW_PROTOCOL refuses it
+// every transport.
 process.env.GIT_NO_LAZY_FETCH = "1";
 process.env.GIT_ALLOW_PROTOCOL = "";
 

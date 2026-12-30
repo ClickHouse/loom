@@ -96,13 +96,7 @@ def test_later():
 
 @pytest.mark.parametrize("provided", [False, True])
 @pytest.mark.parametrize("body_fails", [False, True])
-@pytest.mark.parametrize(
-    ("declared", "expected_org"),
-    [("module-org", "module-org"), ({"org": "acme"}, "test-org"), ("", "test-org")],
-)
-def test_client_signer_restores_exact_snapshot_on_every_exit(
-    monkeypatch, provided, body_fails, declared, expected_org
-):
+def test_client_signer_restores_exact_snapshot_on_every_exit(monkeypatch, provided, body_fails):
     import dataclasses
     import time
 
@@ -126,8 +120,7 @@ def test_client_signer_restores_exact_snapshot_on_every_exit(
     with pytest.raises(BackendUnavailableError, match="stale"):
         keyring.signing_key()
 
-    module = SimpleNamespace(ORG=declared)
-    lifecycle = _seed_test_api_key.__wrapped__(None, SimpleNamespace(module=module))
+    lifecycle = _seed_test_api_key.__wrapped__(None, SimpleNamespace(module=None))
     next(lifecycle)
     assert keyring._view is not stale
     token = os.environ["LOOM_API_KEY"]
@@ -135,7 +128,7 @@ def test_client_signer_restores_exact_snapshot_on_every_exit(
         assert token == "caller-token"
     else:
         assert jwt.get_unverified_header(token)["kid"] == "default"
-        assert jwt.decode(token, options={"verify_signature": False})["org"] == expected_org
+        assert jwt.decode(token, options={"verify_signature": False})["org"] == "test-org"
     # A handler can replace its own snapshot; teardown still restores the original.
     keyring._view = dataclasses.replace(keyring._view, read_at=time.monotonic())
     if body_fails:

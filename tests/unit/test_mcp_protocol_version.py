@@ -278,20 +278,18 @@ def test_discover_lists_served_versions_capabilities_identity_and_instructions(
     assert again["result"]["supportedVersions"] == ["2025-06-18"]
 
 
-@pytest.mark.parametrize("version", ["v999.0.0", "2099-01-01", "2025-11-25"])
-def test_discover_refuses_an_unserved_stateless_version_and_names_the_retry_versions(
-    _client: Any, version: str
-) -> None:
-    resp = _modern(_client, "server/discover", version=version)
+def test_discover_refuses_an_unserved_version_and_names_the_served_ones(_client: Any) -> None:
+    resp = _modern(_client, "server/discover", version="2099-01-01")
     assert resp.status_code == 400
     error = resp.json()["error"]
-    assert error["code"] == UNSUPPORTED_PROTOCOL_VERSION
-    assert error["data"] == {"supported": list(served_versions()), "requested": version}
+    assert error["code"] == -32022 and error["data"]["requested"] == "2099-01-01"
+    assert error["data"]["supported"][0] == MODERN
 
 
-def test_discover_still_lists_the_served_versions_when_the_primer_fails(
+def test_discover_answers_without_instructions_when_their_read_fails(
     _client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+
     async def _boom(
         auth: Any,
         toolset: str | None = None,

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -40,7 +41,6 @@ from server.knowledge.app import mail_access, mail_guard
 from server.knowledge.domain import email_thread
 from server.knowledge.domain import mail_guard as rules
 from tests.integration import _in_process
-from tests.integration._eventually import wait_until
 from tests.integration._resources import (
     register_rows,
     require_mirrored_sources,
@@ -555,8 +555,8 @@ def test_a_mirrored_thread_is_stored_only_with_the_list_its_mailboxs_report_name
     assert _kept(base, worker, org, turn) == ["conv-1"]
     rows = ch_client.query(
         "SELECT access_json FROM loom.documents FINAL WHERE org = {org:String}"
-        " AND source_uri = {uri:String} AND superseded_at IS NULL",
-        parameters={"org": org, "uri": stored["source_uri"]},
+        " AND JSONExtractString(metadata, 'thread_key') != '' AND superseded_at IS NULL",
+        parameters={"org": org},
     ).result_rows
     assert [json.loads(row[0])["emails"] for row in rows] == [list(members)]
     _end(base, worker, org, turn)
@@ -733,33 +733,33 @@ def _mail_upload(base: str, token: str, org: str, data: bytes) -> str:
 
 
 def _documents_under(base: str, token: str, org: str, prefix: str) -> list[str]:
-    scope = {"org": org, "namespace": HOME, "limit": 200, "include_per_item": True}
-    listed = _post(base, token, "knowledge.list", scope)
+    listed = _post(base, token, "knowledge.list", {"org": org, "namespace": HOME, "limit": 200})
     assert listed.status_code == 200, listed.text[:400]
     return [r["source_uri"] for r in listed.json()["rows"] if r["source_uri"].startswith(prefix)]
 
 
 def _ended(base: str, token: str, org: str, asked: httpx.Response) -> dict[str, Any]:
-    """The status of the ingestion `asked` queued, once it stops running."""
+    """The status of the ingestion `asked` queued, once it stops running. The ingest
+    worker's pass runs here, a due job each: the server under test runs no worker."""
+    from server.knowledge.workers import ingest
+
     assert asked.status_code == 200, asked.text[:400]
     job = asked.json()["ingestion_id"]
-    from server.knowledge.app import ingest_run
-    from server.knowledge.store import ingestions
-
-    async def work() -> None:
-        queued = await ingestions.get_ingestion(org, HOME, job)
-        assert queued is not None
-        await ingest_run.take_and_run(queued)
-
-    _in_process.run(work)
-    polled = _post(
-        base,
-        token,
-        "knowledge.ingest_status",
-        {"org": org, "namespace": HOME, "ingestion_id": job},
-    )
-    assert polled.status_code == 200, polled.text[:400]
-    return dict(polled.json())
+    status: dict[str, Any] = {}
+    for _ in range(120):
+        polled = _post(
+            base,
+            token,
+            "knowledge.ingest_status",
+            {"org": org, "namespace": HOME, "ingestion_id": job},
+        )
+        assert polled.status_code == 200, polled.text[:400]
+        status = polled.json()
+        if status["state"] not in ("pending", "processing"):
+            break
+        _in_process.run(ingest.run_pass)
+        time.sleep(0.5)
+    return status
 
 
 def test_a_mail_upload_for_an_unnamed_mailbox_or_of_nobody_s_thread_writes_nothing(
@@ -895,10 +895,5 @@ def test_an_own_mail_upload_is_read_back_by_its_uploader_alone_and_again_is_unch
         status = _ended(base, kim, org, asked)
         assert status["state"] == "ready", (run, status)
         assert status["coverage"]["threads"] == 1, (run, status)
-        # The worker writes the labelled copy in a different process from the reader.
-        visible = wait_until(
-            lambda: _documents_under(base, kim, org, "mail/"),
-            description="the uploaded thread in its owner's list",
-        )
-        assert len(visible) == 1, run
+        assert len(_documents_under(base, kim, org, "mail/")) == 1, run
     assert _documents_under(base, lee, org, "mail/") == []

@@ -292,8 +292,8 @@ def _call_outcome(response: dict[str, Any]) -> str:
 def _modern_refusal(payload: dict[str, Any], headers: Mapping[str, str]) -> dict[str, Any] | None:
     """A stateless request's refusal before its bearer is read, at HTTP 400: an id no
     answer can return, a `_meta` that names no revision or capabilities, a standard header
-    that differs from the body, then a revision this endpoint does not serve statelessly.
-    Discovery names the served revisions even in its version error."""
+    that differs from the body, then a revision this endpoint does not serve statelessly,
+    on `server/discover` too: the error lists the served ones. None for one that passes."""
     if "id" in payload and invalid_request_id(payload):
         return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, REQUEST_ID_ERROR)
     refused = meta_refusal(payload) or header_refusal(payload, headers)

@@ -5,7 +5,7 @@ every group renders, and its job is `loom/loom.loom`: the job every series and e
 label in deploy/helm/loom/rules/tests/*.test.yaml carries. `promtool check rules` reads
 the rendered groups, then `promtool test rules` runs each test file against them, with the
 placeholders replaced as a release would see them. Each case evaluates every rendered rule
-over all of its simulated time, up to days, so up to four files run at once. The
+over all of its simulated time, up to days, so the files run side by side, one a core. The
 objectives' cases run a second time with the latency fast burn at critical, the severity it
 moves to once the op budgets are confirmed on a production deployment.
 
@@ -84,7 +84,7 @@ def main() -> int:
             shutil.copy(test, tmp)
         if promtool("check", "rules", RENDERED, cwd=tmp):
             return 1
-        with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        with ThreadPoolExecutor(os.cpu_count()) as pool:
             failed = list(pool.map(lambda t: promtool("test", "rules", t.name, cwd=tmp), tests))
         if any(failed):
             return 1

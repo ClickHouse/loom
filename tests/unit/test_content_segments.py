@@ -434,14 +434,14 @@ def _naming(pattern: re.Pattern[str]) -> set[str]:
     }
 
 
-def test_the_segment_users_and_the_absence_of_direct_shard_reads() -> None:
+def test_only_the_content_writer_imports_the_segments_and_nothing_their_reads() -> None:
     """ClickHouse-only and Loom Lite send no new statement: no server module imports the
     segment reads (`shard_segments`). They, the content writer and the shard reads use
     `domain.segments`, all under the Postgres authority alone: the writer seals a write's
     segments and joins their text for its index and embeddings, its batch takes only the
-    `Segment` type, a search's page, get and grep open the segments they read, and the
-    embedding drain opens the segments of the versions it embeds. The cutover seals the
-    segments of each head it copies and checks their contents."""
+    `Segment` type, a search's page, get and grep open the segments they read, the
+    embedding drain opens the segments of the versions it embeds, and the cutover copy
+    cuts and seals the segments of the documents it copies from main."""
     assert _naming(_READS) == set()
     assert _naming(_SEGMENTS) == {
         "server/knowledge/app/content_cutover.py",

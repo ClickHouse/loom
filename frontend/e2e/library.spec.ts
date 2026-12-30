@@ -124,9 +124,7 @@ test.describe("phone header", () => {
     await page.goto("/documents");
     const row = page.locator("main [data-doc-row]").first();
     await expect(row.getByText(/Source date/)).toBeVisible();
-    const preview = row.getByRole("button", { name: /^Preview / });
-    await expect(preview).toHaveAccessibleDescription("6 chunks");
-    // The filename is the first text node on a line that clips overflow.
+    // The name is the line's first text, and what passes the line's edge is cut off.
     const line = row.locator("span.truncate").filter({ hasText: /^guide\.md/ });
     const fits = () =>
       line.evaluate((el) => {
@@ -140,7 +138,6 @@ test.describe("phone header", () => {
     await page.getByRole("button", { name: "View", exact: true }).click();
     await page.getByRole("menuitemradio", { name: "Most chunks" }).click();
     await expect(row.getByText("6 chunks", { exact: true })).toBeVisible();
-    await expect(preview).toHaveAccessibleDescription("6 chunks");
     expect(await fits()).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });

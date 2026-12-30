@@ -204,18 +204,10 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "worker_account",
     "from",
     "to",
-    "passage_from",
-    "passage_to",
-    "passage_tags",
-    "passage_mode",
-    "passage_order",
-    "passage_match",
-    "passage_text",
-    "passage_whole",
-    "passage_folder",
-    "passage_source",
-    "passage_date",
-    "passage_facets",
+    // The passage search's keys, built from one prefix to keep the index chunk small.
+    ...["from", "to", "tags", "mode", "order", "match", "text", "whole", "folder", "source", "date", "facets"].map(
+      (k) => `passage_${k}`,
+    ),
     "settings_tab",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
@@ -264,10 +256,6 @@ function pageNamespace(): string {
   return s.deniedNamespace ?? s.identity?.namespace ?? "";
 }
 
-function currentParams(): URLSearchParams {
-  return new URLSearchParams(window.location.search);
-}
-
 /** `params` as a query string with `namespace` first, or without it when empty. */
 export function withNamespace(params: URLSearchParams, namespace = pageNamespace()): string {
   params.delete(NAMESPACE_KEY);
@@ -279,7 +267,7 @@ export function withNamespace(params: URLSearchParams, namespace = pageNamespace
 
 /** The current address naming `namespace`, without the query keys in `drop`. */
 function addressFor(namespace: string, drop: readonly string[] = []): string {
-  const params = currentParams();
+  const params = new URLSearchParams(window.location.search);
   for (const key of drop) params.delete(key);
   const qs = withNamespace(params, namespace);
   return `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`;
@@ -348,7 +336,7 @@ export function navigationHref(
   if (typeof window === "undefined") return want;
   const kept = new URLSearchParams(query);
   if (!query) {
-    const current = currentParams();
+    const current = new URLSearchParams(window.location.search);
     for (const key of [...(VIEW_QUERY_KEYS[v] ?? []), ...also]) {
       const value = current.get(key);
       if (value != null) kept.set(key, value);
@@ -424,7 +412,7 @@ export function sheetEntry(): boolean {
 
 export function urlParam(key: string): string | null {
   if (typeof window === "undefined") return null;
-  return currentParams().get(key);
+  return new URLSearchParams(window.location.search).get(key);
 }
 
 /** Set (or with null, drop) one query key of the current entry, without a new entry: opening
@@ -432,7 +420,7 @@ export function urlParam(key: string): string | null {
  *  entry's state. */
 export function setViewParam(key: string, value: string | null, state: Record<string, unknown> = {}): void {
   if (typeof window === "undefined") return;
-  const params = currentParams();
+  const params = new URLSearchParams(window.location.search);
   if (value === null) params.delete(key);
   else params.set(key, value);
   const qs = params.toString();
@@ -563,7 +551,7 @@ function stampFor(namespace: string | null): Record<string, unknown> {
 
 function linkedSessionHandoff(v: View) {
   return v === "sessions" && typeof window !== "undefined"
-    ? readSessionHandoff(currentParams(), pageNamespace())
+    ? readSessionHandoff(new URLSearchParams(window.location.search), pageNamespace())
     : null;
 }
 

@@ -51,13 +51,12 @@ NOT_A_MEMORY = {
 }
 # Who holds a grant on a document collection, a source or a place for documents.
 DOCUMENT_SHARING = (
-    # An own_mail upload gives the document the uploader's user label.
     "frontend/src/flows/FileIngest.tsx",
-    "sdk/python/loom/knowledge.py",
     "frontend/src/flows/MoveDocumentsDialog.tsx",
     "frontend/src/flows/WorkerSourceAdd.tsx",
     "frontend/src/views/CollectionSharing.tsx",
     "docs/features/knowledge.md",
+    "sdk/python/loom/knowledge.py",
 )
 
 

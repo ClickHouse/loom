@@ -202,7 +202,7 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
   });
 
   // Fails if a reload or a copied link of Users → Bots lands on People.
-  it("a direct link to Users keeps the selected tab on boot", () => {
+  it("Users owns ?tab=: boot keeps the open tab", () => {
     setLocation("/admin/users?tab=bots");
     useStore.getState().bootView("admin:users");
     expect(window.location.pathname + window.location.search).toBe("/admin/users?tab=bots");

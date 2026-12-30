@@ -987,6 +987,10 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         1,
         "an audit tail row's `subject` column (`namespace_tail`), no token",
     ),
+    "server/identity/app/orgs.py::_mail_receipt": (
+        1,
+        "the caller's own login email, read in the token's own org",
+    ),
     "server/identity/app/registration.py::admin_grantee": (
         1,
         "a delegated token's own subject (its creator set), which wields no platform grant "
@@ -1281,7 +1285,8 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
     ),
     "server/memory/app/copy_rules.py::_project_rule_id": (
         1,
-        "the person whose rule sends the session's project lessons",
+        "whose own rule sends a session's project lessons; an operator's `platform:` "
+        "spelling owns no rule",
     ),
     "server/memory/app/labels.py::_person_writer": (
         1,

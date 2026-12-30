@@ -74,6 +74,7 @@ def test_sigterm_ends_an_export_and_removes_what_it_wrote(tmp_path: Path) -> Non
         f"""
         import argparse
         import asyncio
+        from pathlib import Path
         from unittest import mock
 
         from server.cli import _ch, instance, instance_export
@@ -90,11 +91,12 @@ def test_sigterm_ends_an_export_and_removes_what_it_wrote(tmp_path: Path) -> Non
         def connected(run, **_):
             return run_interruptible(run(None))
 
-        parser = argparse.ArgumentParser()
-        instance.register_instance_cli(parser.add_subparsers(dest="command"))
-        args = parser.parse_args(["instance", "export", "--org", "a", "--out", "{out}"])
+        args = argparse.Namespace(
+            orgs=["a"], namespaces=None, out=Path("{out}"), with_memory_history=False,
+            with_activity=False, with_mirrored_turns=False, wait_for_erasures=0,
+        )
         with mock.patch.object(_ch, "run_connected", connected), mock.patch.object(
-            instance_export, "export", autospec=True, side_effect=export
+            instance_export, "export", export
         ):
             instance._cmd_export(args)
         """

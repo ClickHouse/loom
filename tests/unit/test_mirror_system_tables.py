@@ -94,9 +94,6 @@ SITES = {
     ),
     "server/cli/instance_absorb.py::_abandon_on": "an absorb's own clients",
     "server/cli/instance_absorb.py::_bucket_objects": "an absorb's own clients",
-    "server/erasure/store/org_scope.py::delete_content_keys": (
-        "deletes from a fixed set of Postgres tables in the org deletion transaction"
-    ),
     "server/cli/instance_absorb.py::_check_rename": "an absorb's own clients",
     "server/cli/instance_absorb.py::_directory_states": "an absorb's own clients",
     "server/cli/instance_absorb.py::_forget_move": "an absorb's own clients",
@@ -109,6 +106,7 @@ SITES = {
     "server/cli/instance_absorb.py::_refuse_other_postgres": "an absorb's own clients",
     "server/cli/instance_absorb.py::_released_since": "an absorb's own clients",
     "server/cli/instance_absorb.py::_source_deployment": "an absorb's own clients",
+    "server/cli/instance_absorb.py::_wait_for_erasures": "an absorb's own clients",
     "server/cli/instance_absorb.py::write": "an absorb's own clients",
     "server/cli/move_ch.py::_copy_keys": "a deployment move's own clients",
     "server/cli/move_ch.py::_copy_partition": "a deployment move's own clients",
@@ -175,6 +173,7 @@ SITES = {
     "server/core/schema/view_cutover.py::running_sql": "system.view_refreshes",
     "server/erasure/store/org_scope.py::_batch_sql": "a Postgres statement",
     "server/erasure/store/org_scope.py::_next_keys": "a Postgres statement",
+    "server/erasure/store/org_scope.py::delete_content_keys": "a Postgres statement",
     "server/erasure/store/org_scope.py::pg_counts": "a Postgres statement",
     "server/erasure/store/provider_copies.py::copy_residue": "embedding tables",
     "server/insights/store/admin.py::events_tail": "the agent events views",

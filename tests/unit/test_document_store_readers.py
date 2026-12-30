@@ -429,6 +429,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.inspect._Inspect.one",
     ),
     "knowledge.app.copy_freshness.kept": "bound",
+    # The copy of a namespace's documents into its content shard.
+    "knowledge.app.content_cutover._copy_page": "retirement and sync",
     "knowledge.app.consolidate._blocked": "count",
     "knowledge.app.consolidate._opened": "count",
     "knowledge.app.consolidate._repoint": "retirement and sync",
@@ -436,7 +438,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.consolidate._retiring": "count",
     # it splits a retiring copy's addresses, whose names go through `_name`'s bound
     "knowledge.app.consolidate._shown": "retirement and sync",
-    "knowledge.app.content_cutover._copy_page": "retirement and sync",
     "cli.instance_export.refuse_unpublished_documents": "offline",
     "cli.instance_import._held_uri": "offline",
     "cli.ops._Rechunk._page": "offline",
@@ -752,7 +753,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/cli/doctor_rollback.py": "offline",
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
-    # The transfer checks the destination mirror's document proof before it imports a turn.
+    # An export writes each mirrored document's address with hashes of its text and of its
+    # readers; an import checks its own copy against them, and accepts no wider reader list.
     "server/cli/instance_mirrored.py": "offline",
     # The governance journal names the tables a removal path deletes from, and its
     # inventory the table whose stamped row is a removal; neither reads one.
@@ -851,6 +853,9 @@ TABLE_MODULES: dict[str, str] = {
     # A mirror's access-set audit reads its live documents' access keys to find the copy
     # rows of one source whose set is not their document's; it serves no row.
     "server/knowledge/store/access_sets.py": "mirror, retirement and sync",
+    # The copy of a namespace's documents into its content shard, a withheld copy's too, and
+    # the counts it is checked by; it serves no row.
+    "server/knowledge/store/content_cutover.py": "retirement and sync, count",
     # `import_copies` pages the live copies one import job wrote, under the source's key
     # range of the documents table.
     "server/knowledge/store/archive_imports.py": "retirement and sync",
@@ -866,7 +871,6 @@ TABLE_MODULES: dict[str, str] = {
     # it returns no row and names no document.
     "server/knowledge/store/chunk_vector_clear.py": "count",
     "server/knowledge/store/chunks.py": "store",
-    "server/knowledge/store/content_cutover.py": "retirement and sync, count",
     # A recording source's link legs and the turn backfill read its documents' addresses,
     # a confirm and inspect count its transcripts, and inspect reads the precision of the
     # documents it lists; a recording or Drive source's copies are never withheld.

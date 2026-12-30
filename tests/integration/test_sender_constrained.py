@@ -167,10 +167,9 @@ async def test_a_bound_token_reads_only_with_a_proof_of_its_key(world: World) ->
 
 
 async def _over_mcp(w: World, token: str, scheme: str) -> httpx.Response:
-    """A `tools/call` of `memory.search` on the ordinary namespace, with `token` under
-    `scheme`, and a proof for /mcp under DPoP."""
-    search = {"org": w.org, "namespace": w.ordinary, "query": "refund"}
-    call = {"name": "loom_op", "arguments": {"op": "memory.search", "arguments": search}}
+    """A `tools/call` of `loom_search`, the search MCP serves, with `token` under `scheme`,
+    and a proof for /mcp under DPoP."""
+    call = {"name": "loom_search", "arguments": {"query": "refund"}}
     headers = {"Authorization": f"{scheme} {token}"}
     if scheme == "DPoP":
         headers["DPoP"] = _proof("POST", "/mcp", token)
