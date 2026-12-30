@@ -278,6 +278,7 @@ def test_a_commit_round_writes_an_oversize_files_tombstones_before_its_error_row
         "code_call_sites_unresolved": {"callee_name": "g", "from_symbol_id": "s1"},
         "code_test_facets": {"facet_kind": "env_var", "name": "API_TOKEN"},
         "code_contract_facets": {"facet_kind": "http_call", "name": "GET /v1/orders"},
+        "code_registrations": {"key": "T.run", "role": "table"},
     }
     for table, columns in held.items():
         row = build_row(table, org=kit.ORG, namespace=kit.NS, path=path, **columns)
