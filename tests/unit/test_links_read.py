@@ -594,24 +594,33 @@ async def test_a_page_past_the_one_that_proves_more_leaves_no_note(
     assert (without.audit, without.cut) == ([(ORG, NS)], [])
 
 
-async def test_the_page_that_proves_more_and_a_cut_before_it_keep_their_notes(
+async def test_the_page_that_proves_more_and_a_cut_or_deleted_page_before_it_keep_their_notes(
     reverse: _Reverse, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The checks of the pages read up to the one that proves more keep what they note,
-    whether a withheld page pushed a read on or not: under a limit of 2, OPEN_SRC has two
-    readable pages of `docs`, then one of `ops`, which the request's audience cuts, then
-    one of `web`, which proves more. The audience's cut of `ops` marks the reply's
-    coverage, as the page it cut would have been listed, and the `web` pair is kept for
-    the audit row and the recorded check."""
-    web = "web"
+    whether a withheld page pushed a read on or not: under a limit of 2, OPEN_SRC has a
+    page of `billing`, which the request's audience cuts, a deleted page of `cms`, two
+    readable pages of `docs`, then one of `web`, which proves more. The audience's cut of
+    `billing` marks the reply's coverage, since the page it cut sorts first and would be
+    listed if the audience read it; the deleted page's check keeps the `cms` pair and the
+    recorded check, and so does `web`'s."""
+    billing, cms, web = "billing", "cms", "web"
+    deleted = (cms, "kb/deleted.md")
     withheld = ("audit", "kb/withheld.md")
-    left = _gate(monkeypatch, withheld={withheld}, cut=frozenset({OPS}))
+    left = _gate(monkeypatch, withheld={withheld}, cut=frozenset({billing}))
+
+    async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
+        return [_title_row(a, f"Title of {a[1]}") for a in addresses if a != deleted]
+
+    monkeypatch.setattr(documents, "page_documents", page_documents)
 
     def read() -> Awaitable[Any]:
         return links_read.derived_into(ORG, [OPEN_SRC], limit=2)
 
-    reverse.edges = _dependants(OPEN_SRC, 2) + [
-        _edge("ops", OPEN_SRC, (OPS, "kb/ops.md")),
+    reverse.edges = [
+        _edge("billing", OPEN_SRC, (billing, "kb/cut.md")),
+        _edge("deleted", OPEN_SRC, deleted),
+        *_dependants(OPEN_SRC, 2),
         _edge("web", OPEN_SRC, (web, "kb/web.md")),
     ]
     without = await left(read)
@@ -620,8 +629,9 @@ async def test_the_page_that_proves_more_and_a_cut_before_it_keep_their_notes(
 
     listed, more = without.answer[OPEN_SRC]
     assert [d.namespace for d in listed] == [NS, NS] and more is True
-    assert (without.audit, without.cut) == ([(ORG, NS), (ORG, web)], [OPS])
-    assert without.checks == {(ORG, ns): ("VIEWER", int(Role.VIEWER)) for ns in (NS, web)}
+    assert (without.audit, without.cut) == ([(ORG, cms), (ORG, NS), (ORG, web)], [billing])
+    viewer = ("VIEWER", int(Role.VIEWER))
+    assert without.checks == {(ORG, ns): viewer for ns in (cms, NS, web)}
     assert (got.answer, *got.notes()) == (without.answer, *without.notes())
 
 

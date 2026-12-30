@@ -555,10 +555,8 @@ async def _derived_into(org: str, docs: Sequence[Key], limit: int) -> dict[Key, 
             upto = {k: _address(into[k][limit]) for k in part if len(into[k]) > limit}
             kept: list[Key] = []
             for e in edges:
-                doc, at = (
-                    (e["target_namespace"], e["target_uri"]),
-                    (e["namespace"], e["source_uri"]),
-                )
+                doc = (e["target_namespace"], e["target_uri"])
+                at = (e["namespace"], e["source_uri"])
                 if doc not in upto or at <= upto[doc]:
                     kept.append(at)
             held.give_back(kept)
