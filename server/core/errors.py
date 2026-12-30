@@ -1448,8 +1448,8 @@ class MemoryMovedError(LoomServerError):
 class IdempotentConflictError(LoomServerError):
     """409 — the idempotency key was sent before with another body, or with the same body
     for a person audience that resolves to another person or narrows the read otherwise:
-    the write it keyed is already recorded. Send a new key for a new write; the first call
-    sent again for the audience it was answered for replays that write's answer."""
+    the write it keyed is recorded. Send a new key for a new write; the first call sent
+    again for the audience it was answered for replays that write's answer."""
 
     code = "IDEMPOTENT_CONFLICT"
     status_code = 409

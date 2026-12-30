@@ -1244,7 +1244,7 @@ Raised in `server/tracker/app/sources.py`.
 
 #### `IDEMPOTENT_CONFLICT`
 
-HTTP 409, raised as `server.core.errors.IdempotentConflictError`. 409 — the idempotency key was sent before with another body, or with the same body for a person audience that resolves to another person or narrows the read otherwise: the write it keyed is already… Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 409, raised as `server.core.errors.IdempotentConflictError`. 409 — the idempotency key was sent before with another body, or with the same body for a person audience that resolves to another person or narrows the read otherwise: the write it keyed is recorded. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `IDEMPOTENT_IN_PROGRESS`
 

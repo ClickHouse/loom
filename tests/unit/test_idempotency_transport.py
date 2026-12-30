@@ -471,10 +471,7 @@ def test_a_person_audience_is_hashed_as_sent_with_the_person_it_resolved_to_and_
 ) -> None:
     """A person audience stands in the `audience` field as the spelling sent, the person
     it resolved to and whether the reach narrows: two calls of one key and body that
-    differ in one of the three are two requests, and two that agree in all three are one.
-    A term without the person fails this where both reaches narrow, one without the
-    narrowing where one mode narrows and the other does not, and one without the spelling
-    where an address and a handle name one person."""
+    differ in one of the three are two requests, and two that agree in all three are one."""
     reaches = {
         "own, by address": _for_person(_ADDRESS, "u1"),
         "own, the address of another person": _for_person(_ADDRESS, "u2"),
