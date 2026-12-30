@@ -926,6 +926,7 @@ class Runner:
         )
         statements, reads = await self.blocking(self.d.search_reads)
         cold_reads.judge(statements, reads, self.windows, report)
+        await self.blocking(self.d.judge_backups, report)
         marks = [t for _, _, t in self.marks]
         for line in await wl.visibility(marks, self.deleted):
             report.add("I1", "search", line)

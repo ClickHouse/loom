@@ -15,7 +15,7 @@ I3 no cross-org read: every result carries only its reader's org's sentinels.
 A document read a content shard served, during faults too, returns the revision
 acknowledged before it began or a later one, never a head a restore replayed over a later
 revision (I1), and never a revision whose readers leave out the read's audience (I2);
-cold_reads.py judges I4.
+cold_reads.py judges I4 and shard_backups.py I5.
 R the stores agree: every Postgres head is in ClickHouse at its version on every replica.
 Under ClickHouse-only, with one store: every replica holds replica 1's rows of what the
 workload wrote.
