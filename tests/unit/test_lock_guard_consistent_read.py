@@ -193,7 +193,7 @@ def test_every_write_feeding_head_read_is_strong() -> None:
         memory_apply.resolve,
         memory_move._load_source,
         memory_move._destination_id,
-        memory_dedup.handle_memory_dedup_resolve,
+        memory_dedup._checked_pair,
         memory_consolidate._summary_target,
     ]
     for fn in guarded:

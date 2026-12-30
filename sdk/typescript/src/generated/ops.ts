@@ -22039,6 +22039,7 @@ export interface DedupCluster {
   canonical_agent?: string;
   canonical_created_at?: string | null;
   bulk_revision?: string;
+  ambiguous_ids?: string[];
   dup_count: number;
   duplicates?: DedupDuplicate[];
 }
@@ -22048,6 +22049,7 @@ export interface DedupDuplicate {
   memory_key: string;
   agent: string;
   created_at?: string | null;
+  pair_revision?: string;
 }
 
 export interface MemoryDedupListOutput {
@@ -22061,6 +22063,7 @@ export interface MemoryDedupResolveInput {
   duplicate_id: string;
   decision: "keep_canonical" | "keep_duplicate" | "keep_both";
   confirm_canonical_key: string;
+  if_match_pair?: string;
   canonical_key?: string;
   duplicate_key?: string;
 }

@@ -115,7 +115,10 @@ async def test_clickhouse_serves_the_pair_where_it_is_stored_and_no_hidden_row()
     answers = []
     for rows in (_PAIR + _HIDDEN, _PAIR):
         ch = _LocalCH(rows)
-        served = await reads.served_heads_by_ids(ORG, NS, IDS, _label(), strong=True, ch=ch)  # type: ignore[arg-type]
+        served, repeated = await reads.served_heads_by_ids(
+            ORG, NS, IDS, _label(), strong=True, ch=ch
+        )  # type: ignore[arg-type]
+        assert not repeated
         answers.append(({m: (r.namespace, r.status) for m, r in served.items()}, ch.statements))
     (served, statements), absent = answers
     assert served == {CANON: (NS, "active"), DUP: (SHADOW, "duplicate")}
@@ -193,7 +196,8 @@ async def test_postgres_serves_a_pair_stored_in_the_shadow(monkeypatch: pytest.M
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(pg_memory, "heads_by_ids", heads_by_ids)
-    served = await reads.served_heads_by_ids(ORG, NS, IDS, _label(), strong=True)
+    served, repeated = await reads.served_heads_by_ids(ORG, NS, IDS, _label(), strong=True)
+    assert not repeated
     assert {m: r.namespace for m, r in served.items()} == {CANON: NS, DUP: SHADOW}
     ((_sql, args),) = calls
     # The scope it was given is the one bound: the set read, and no requested version.
