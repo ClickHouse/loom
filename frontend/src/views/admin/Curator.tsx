@@ -1082,7 +1082,7 @@ function FindingRows({
         <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
           {cut && <p className="m-0 text-xs text-text-muted">{cut}</p>}
           {moreLabel && (
-            <Link component="button" type="button" size="sm" onClick={showMore}>
+            <Link component="button" type="button" size="sm" data-finding="show-more" onClick={showMore}>
               {showOther(items.length - shown.length)}
             </Link>
           )}

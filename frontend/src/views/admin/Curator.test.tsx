@@ -953,6 +953,26 @@ describe("CuratorPanel", () => {
     },
   );
 
+  it.each([10, 12])("tracks the active finding list when its expansion control changes (%i)", async (count) => {
+    const title = "Needs a second look";
+    const report = (n: number) => ({ ...FULL, flagged: { items: many(n), unavailable: "" } });
+    vi.mocked(getMemoryById).mockImplementation(async (_org, id) => held(id, "fact-9", { user_id: "another" }));
+    await show(report(11));
+    await userEvent.click(within(card(title)).getByRole("button", { name: "fact-9" }));
+    const refresh = await screen.findByRole("button", { name: "Refresh findings" });
+    let finish!: (answer: CuratorStatus) => void;
+    vi.mocked(curatorStatus).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await userEvent.click(refresh);
+    const more = () => within(card(title)).getByRole("button", { name: SHOW_OTHER });
+    more().focus();
+    await act(async () => finish(report(count)));
+    expect(count === 10 ? card(title) : more()).toHaveFocus();
+  });
+
   it.each(["success", "failure", "moved focus"])("refreshes the selected finding in place (%s)", async (outcome) => {
     const title = "Needs a second look";
     vi.mocked(getMemoryById).mockResolvedValue(held("id-refund-window", "refund-window", { session_id: "new" }));
