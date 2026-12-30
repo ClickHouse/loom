@@ -442,6 +442,13 @@ function SkillList() {
     });
   // The namespaces a fork may go to, read once for the list: each row leaves its own out.
   const writable = forkTargets(whoami, roleRead.rows, "", identity.namespace);
+  const copyReason = (row: SkillRow) =>
+    forkReason(
+      row,
+      roleRead,
+      whoami,
+      writable.filter((n) => n !== row.namespace),
+    );
   const menu = (row: SkillRow): RowMenuItem[] => [
     {
       label: "Edit…",
@@ -452,12 +459,7 @@ function SkillList() {
     {
       label: "Copy to namespace…",
       icon: "share-network",
-      reason: forkReason(
-        row,
-        roleRead,
-        whoami,
-        writable.filter((n) => n !== row.namespace),
-      ),
+      reason: copyReason(row),
       onSelect: () => setForking({ namespace: row.namespace, name: row.name }),
     },
     {
@@ -476,6 +478,7 @@ function SkillList() {
   ];
   const builtin = shown?.skills.filter((r) => r.kind === "builtin") ?? [];
   const held = shown?.skills.filter((r) => r.kind !== "builtin") ?? [];
+  const published = held.find((row) => row.state === "published");
   const count =
     current && shown === current && current.error === null && current.total !== null && current.skills.length > 0
       ? skillCount(current.skills.length, current.total, builtin.length, !!current.nextCursor)
@@ -558,13 +561,14 @@ function SkillList() {
       )}
       {within === "all_mine" && current && current === shown && held.length > 0 && (
         <div className="mb-3 space-y-1 text-sm text-text-muted">
-          {held.some((row) => row.state === "published") && (
+          {published && (
             <p className="m-0">
-              To copy a published skill, open More actions on its row and choose Copy to namespace. The copy starts as a
-              draft. The original stays in place.
+              {held.some((row) => copyReason(row) === null)
+                ? "To copy a published skill, open More actions on its row and choose Copy to namespace. The copy starts as a draft. The original stays in place."
+                : copyReason(published)}
             </p>
           )}
-          {held.some((row) => row.state === "unpublished" || row.open_draft) && (
+          {held.some((row) => row.open_draft && writable.some((n) => n !== row.namespace)) && (
             <p className="m-0">
               For a draft, switch to the destination namespace and use Import a folder with the original files.
             </p>

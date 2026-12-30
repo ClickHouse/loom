@@ -1060,8 +1060,30 @@ describe("Skills", () => {
     expect(await screen.findByRole("menuitem", { name: "Copy to namespace…" })).not.toHaveAttribute("aria-disabled");
   });
 
-  it("explains how to bring over a draft when the list has no published skill", async () => {
+  it.each(["viewer", "writer"] as const)(
+    "explains missing targets in copy guidance for a %s on only the source",
+    async (role) => {
+      grants([grant("ns", role), grant("other", "viewer")]);
+      listed([{ ...TEAM[0], open_draft: null }]);
+      render(<Skills />);
+      await pick("Namespace", "all_mine");
+      await screen.findByRole("button", { name: "Actions for deploy-notes" });
+      expect(screen.queryByText(/open More actions on its row/)).toBeNull();
+      expect(screen.getByText(/writer or admin access in another memory namespace/)).toBeInTheDocument();
+    },
+  );
+
+  it("shows no draft instructions for a rejected revision without a draft", async () => {
     listed([TEAM[1]]);
+    render(<Skills />);
+    await pick("Namespace", "all_mine");
+    await screen.findByRole("button", { name: "Actions for oncall-handover" });
+    expect(screen.queryByText(/For a draft,.*Import a folder/)).toBeNull();
+  });
+
+  it("explains how to bring over a draft when the list has no published skill", async () => {
+    grants([grant("ns", "writer"), grant("other", "writer")]);
+    listed([{ ...TEAM[1], latest_revision: 3, open_draft: TEAM[0].open_draft }]);
     render(<Skills />);
     await pick("Namespace", "all_mine");
     expect(await screen.findByText(/For a draft,.*Import a folder/)).toBeInTheDocument();
