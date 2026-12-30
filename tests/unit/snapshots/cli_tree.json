@@ -61576,7 +61576,7 @@
                "type": null,
                "required": false,
                "help": "A sender whose messages are left out, an address or an @domain; repeatable. The exclusions given replace the stored list",
-               "metavar": "ADDRESS_OR_@DOMAIN"
+               "metavar": "EMAIL_OR_@DOMAIN"
               },
               {
                "option_strings": [
@@ -63121,7 +63121,7 @@
                "type": null,
                "required": false,
                "help": "A sender whose messages are left out, an address or an @domain; repeatable. The exclusions given replace the stored list",
-               "metavar": "ADDRESS_OR_@DOMAIN"
+               "metavar": "EMAIL_OR_@DOMAIN"
               },
               {
                "option_strings": [
