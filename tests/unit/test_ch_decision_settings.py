@@ -3264,6 +3264,9 @@ async def _rolling_stamp(client: _SettingsRecorder) -> None:
         await real(*args, **kwargs)
         return [edge]
 
+    async def none_held(_uris: Sequence[str]) -> tuple[str, ...]:
+        return ()
+
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(decision_sources, "edges_of_source", page)
         for uris in (None, [edge.source_uri]):
@@ -3273,7 +3276,7 @@ async def _rolling_stamp(client: _SettingsRecorder) -> None:
                 "notes",
                 cause=rolling_sweep.CAUSE,
                 pass_id="p1",
-                held=lambda _uri: False,
+                held=none_held,
                 uris=uris,
             )
             assert marked.marked == 0

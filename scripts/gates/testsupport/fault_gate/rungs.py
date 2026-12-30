@@ -5,7 +5,7 @@ its source.
 A rung on a cell sized for its design peak offers that peak, so the backlog after an insert
 outage, the commits queued behind a failover, admission contention and the stop time and
 lags the gate reports are those of the cell it validates; the local rung's four orgs at
-about 20 writes and 20 reads a second would leave such a cell idle. The writes are split
+about one write and one read a second would leave such a cell idle. The writes are split
 over the write ops in the local rung's proportions (schedule.WRITE_OPS), the searches and
 the gets over theirs (schedule.READ_OPS), over orgs that share names as the local four do.
 Each run names its orgs anew (`org_names`), since a cell keeps the orgs of every earlier
