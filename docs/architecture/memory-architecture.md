@@ -2023,9 +2023,11 @@ and shared duplicate selection by phrase completion.
    entities one hop over `entity_edges` and `entity_triples`, where a pair or a relation
    counts only while a live row states it (`store/graph_reads.py`). The summary legs
    (`summaries.py`, over `session_summaries` and `entity_summaries`) start as side
-   tasks. Each namespace then runs `vector_search` (`search.py`), which gathers its legs
-   concurrently. Across several unordered namespaces, private ones are searched first
-   and public ones only when no private hit clears the relevance floor.
+   tasks; a search bounded to a session or a session set starts no entity-summary leg
+   and reads no entity vector for its boost (`side_legs._session_bounded`), as neither
+   table stores a session. Each namespace then runs `vector_search` (`search.py`), which
+   gathers its legs concurrently. Across several unordered namespaces, private ones are
+   searched first and public ones only when no private hit clears the relevance floor.
 
    | Leg              | Module                       | Reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
    | ---------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
