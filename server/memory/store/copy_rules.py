@@ -323,46 +323,59 @@ async def copies(
     """What `namespace` holds of the copies the runs of `rule_id` proposed from
     `from_namespace`, in one aggregate over the identity a copy is filed under: the live
     rows whose trace, as its writer stored it (`TRACE_BODY_SQL`), names the rule and whose
-    lineage names the source namespace. `pending` counts the undecided ones. `stopped`
-    counts the accepted ones whose source memory is not in `candidate_ids`, the ids one
-    evaluation selected, and `stopped_rows` lists the first `listed` of them by key as
-    `(memory_key, memory_id, source memory id)`. A labelled copy is stored in the
-    namespace's shadow, so both names are read. Sequentially consistent: a run's bound
-    is judged from `pending`. ClickHouse's rows under either authority."""
+    lineage names the source namespace. A labelled copy is stored in the namespace's
+    shadow, so both names are read.
+
+    `undecided` counts the undecided ones under both names, whatever the caller may read:
+    the bound a run writes up to, which no answer serves. What is served counts only the
+    rows the request's label scope of `namespace` admits: `pending`, the undecided ones,
+    and `stopped`, the accepted ones whose source memory is not in `candidate_ids`, the ids
+    one evaluation selected, of which `stopped_rows` lists the first `listed` by key as
+    `(memory_key, memory_id, source memory id)`. Sequentially consistent: a run's bound is
+    judged from `undecided`. ClickHouse's rows under either authority."""
+    params: dict[str, Any] = {
+        "org": org,
+        "trace": copy_rule_trace(rule_id),
+        "source": from_namespace,
+        "candidates": list(candidate_ids),
+        "listed": listed,
+    }
+    # The bound reads every row of both names; the condition of the rows served is the
+    # request's label scope of the namespace, which admits rows of no other name.
+    every = label_scope.namespaces_sql(
+        label_scope.every_row(namespace, naming.shadow_of(namespace)), params, prefix="every"
+    )
+    served = label_scope.namespaces_sql(await label_scope.scope(org, [namespace]), params)
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
             f"""
-            SELECT countIf(status = 'proposed') AS pending,
-                   countIf(gone) AS stopped,
+            SELECT countIf(status = 'proposed') AS undecided,
+                   countIf(status = 'proposed' AND served) AS pending,
+                   countIf(gone AND served) AS stopped,
                    arraySlice(
                        arraySort(
-                           groupArrayIf((memory_key, toString(memory_id), source_id), gone)),
+                           groupArrayIf((memory_key, toString(memory_id), source_id),
+                                        gone AND served)),
                        1, {{listed:UInt32}}) AS stopped_rows
             FROM (
                 SELECT memory_key, memory_id, status,
                        ifNull(toString(cross_promoted_from_memory_id), '') AS source_id,
                        status NOT IN ('proposed', 'rejected')
-                           AND NOT has({{candidates:Array(String)}}, source_id) AS gone
+                           AND NOT has({{candidates:Array(String)}}, source_id) AS gone,
+                       {served} AS served
                 FROM loom.memory FINAL
-                WHERE org = {{org:String}} AND namespace IN ({{ns:String}}, {{shadow:String}})
+                WHERE org = {{org:String}} AND {every}
                   AND agent = '-' AND user_id = '-' AND session_id = '-'
                   AND tombstoned_at IS NULL
                   AND startsWith({TRACE_BODY_SQL}, {{trace:String}})
                   AND cross_promoted_from_namespace = {{source:String}}
             )
             """,
-            params={
-                "org": org,
-                "ns": namespace,
-                "shadow": naming.shadow_of(namespace),
-                "trace": copy_rule_trace(rule_id),
-                "source": from_namespace,
-                "candidates": list(candidate_ids),
-                "listed": listed,
-            },
+            params=params,
         )
     row = row or {}
     return {
+        "undecided": int(row.get("undecided") or 0),
         "pending": int(row.get("pending") or 0),
         "stopped": int(row.get("stopped") or 0),
         "stopped_rows": [tuple(str(v) for v in r) for r in row.get("stopped_rows") or []],

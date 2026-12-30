@@ -248,7 +248,7 @@ async def test_each_state_and_outcome_records_what_it_should(
     # A run finishes two seconds after it starts.
     monkeypatch.setattr(copy_rules, "naive_utc_now", lambda: NOW + timedelta(seconds=2))
     world.read = [_memory("a"), _memory("b")]
-    world.copies = {"pending": 4, "stopped": 0, "stopped_rows": []}
+    world.copies.update(undecided=4, pending=4)
     first = await unattended(world)
     assert (first.state, first.outcome, first.reason, first.next_due) == (
         "recorded",
@@ -312,7 +312,7 @@ async def test_each_state_and_outcome_records_what_it_should(
 
     # Each outcome inserts one row. A rule at its bound proposes nothing and waits.
     world.rules["runbooks"] = _scheduled()
-    world.copies["pending"] = MAX_PENDING
+    world.copies.update(undecided=MAX_PENDING, pending=MAX_PENDING)
     waiting = await unattended(world, now=NOW + timedelta(days=2))
     assert (waiting.outcome, waiting.reason) == ("waiting", "deferred")
     assert _recorded(world.runs[-1]) == ("waiting", "deferred", 0, 0, MAX_PENDING)
@@ -760,7 +760,9 @@ async def test_a_requester_who_does_not_read_the_source_gets_applied_rows_only(w
         _memory("b", sensitivity="high"),
         _memory("c", status="proposed"),
     ]
-    world.copies = {"pending": 2, "stopped": 1, "stopped_rows": [("z", "copy-of-z", mid("z"))]}
+    world.copies.update(
+        undecided=2, pending=2, stopped=1, stopped_rows=[("z", "copy-of-z", mid("z"))]
+    )
     out = await requested()
     answer = out.model_dump(mode="json")
     assert {name: answer[name] for name in RUN_SUBJECT_WITHHELD} == dict.fromkeys(
@@ -813,7 +815,7 @@ async def test_a_requester_who_reads_the_source_gets_the_answer_whole(world: Any
     world.rules["runbooks"] = _scheduled(schedule_consented_at=NOW)
     world.runs.clear()
     world.read = [_memory("c")]
-    world.copies["pending"] = MAX_PENDING
+    world.copies.update(undecided=MAX_PENDING, pending=MAX_PENDING)
     waiting = await requested(READER)
     assert (waiting.outcome, waiting.reason, waiting.reasons) == (
         "waiting",

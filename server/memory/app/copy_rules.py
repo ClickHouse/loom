@@ -719,10 +719,10 @@ class _Evaluation(NamedTuple):
     rows: list[Any]
     outcomes: list[Outcome]
     truncated: bool
-    # The rule's undecided proposals in the destination.
+    # The rule's undecided proposals in the destination the caller reads.
     pending: int
-    # The rule's accepted copies whose source memory is not among `rows`: how many,
-    # and the first of them as (memory_key, memory_id, source memory id).
+    # The rule's accepted copies the caller reads whose source memory is not among
+    # `rows`: how many, and the first of them as (memory_key, memory_id, source memory id).
     stopped: int
     stopped_rows: list[tuple[str, str, str]]
 
@@ -749,10 +749,11 @@ async def _evaluate(
     def still(_: Any, head: Any) -> bool:
         return head.tombstoned_at is None and matches(conditions, head, now)
 
-    # Under the Postgres authority ClickHouse holds what both namespaces committed, or
-    # the call fails: no answer comes from a projection that is behind, and a run's
-    # bound is exact for what is published.
-    async with pg_validation.published_reads(org, [source, namespace]):
+    # Under the Postgres authority ClickHouse holds what both namespaces committed, the
+    # destination's shadow included, where a labelled copy is stored, or the call fails:
+    # no answer comes from a projection that is behind, and a run's bound is exact for
+    # what is published.
+    async with pg_validation.published_reads(org, [source, namespace, naming.shadow_of(namespace)]):
         read = await repo.candidates(
             org,
             source,
@@ -793,7 +794,9 @@ async def _evaluate(
         )
     # A source past the first 1000 is not known to have stopped matching.
     stopped = (0, []) if truncated else (mine["stopped"], mine["stopped_rows"])
-    outcomes = _bounded(_outcomes(rows, excluded, held), MAX_PENDING - mine["pending"])
+    # The bound counts every undecided proposal of the rule, and the answer serves the
+    # count of those the caller reads.
+    outcomes = _bounded(_outcomes(rows, excluded, held), MAX_PENDING - mine["undecided"])
     return _Evaluation(rows, outcomes, truncated, mine["pending"], *stopped)
 
 

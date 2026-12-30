@@ -270,7 +270,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.set_chunks:_key_chunks",
             "server.memory.app.triple_follow:_rows_along_chains",
             "server.memory.store.conflicts:pair_still_held",
-            "server.memory.store.copy_rules:copies",
             "server.memory.store.decision_purge:delete_embeddings",
             "server.memory.store.decision_purge:delete_heads",
             "server.memory.store.decision_purge:identities_at",
@@ -1356,6 +1355,11 @@ PLAIN_SCOPE: dict[str, str] = {
         "matching sentences are cut, so a row it left out would reach the team; it serves none"
     ),
     "server.memory.app.copy_rules:_evaluate": _WRITE,
+    "server.memory.store.copy_rules:copies": (
+        "the bound of a rule's undecided proposals counts every one of them, under the "
+        "destination and its derived shadow, so a run never holds more than the bound; no "
+        "answer serves that count, and the counts and rows served take the request's scope"
+    ),
     "server.memory.app.user_corrections_ops:_write_team": _WRITE,
     "server.memory.app.move:_keeps_chain": _WRITE,
     "server.memory.app.ops:handle_memory_resolve_orphan_duplicates": _WRITE,

@@ -23,7 +23,6 @@ from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import SUPERSESSIONS_TABLE, live_chunk_at_sql
 from server.knowledge.store import lexical
 
-_NS = "org = {org:String} AND namespace = {ns:String}"
 # The namespace and the derived shadows its reader may read (`label_scope.read_names`).
 _NAMES = "org = {org:String} AND namespace IN {nss:Array(String)}"
 # Live at the stamp asked, under any embedding model and any of the names bound as `nss`:
@@ -396,12 +395,18 @@ async def retained_from(org: str, namespace: str, *, ch: _CHClient | None = None
 
 
 async def holds_imported(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether the namespace holds a document row of class `imported`, the class whose
-    replaced versions the retired-version purge deletes. No `FINAL`: a row of that class
-    a later write replaced counts until a merge drops it, which only adds a gap."""
+    """Whether a document row of class `imported`, the class whose replaced versions the
+    retired-version purge deletes, is stored under the names a read at a past time takes
+    chunks from: the namespace and the derived shadows the request may read
+    (`label_scope.read_names`). A labelled write stores its document in the shadow, and
+    the purge deletes a retired version under whichever name it is stored. No `FINAL`: a
+    row of that class a later write replaced counts until a merge drops it, which only adds
+    a gap."""
+    names = label_scope.read_names(await label_scope.scope(org, [namespace]))
     row = await (ch or _default_client()).query_one(
-        f"SELECT 1 AS held FROM loom.documents WHERE {_NS} AND source_class = 'imported' LIMIT 1",
-        params={"org": org, "ns": namespace},
+        f"SELECT 1 AS held FROM loom.documents WHERE {_NAMES} AND source_class = 'imported'"
+        " LIMIT 1",
+        params={"org": org, "nss": names},
     )
     return row is not None
 

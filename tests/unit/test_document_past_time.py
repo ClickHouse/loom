@@ -342,6 +342,34 @@ async def test_a_namespace_holds_imported_while_a_row_of_it_has_the_class() -> N
     assert held == {NS: False, "synced": True, "both": True, "empty": False}
 
 
+@needs_clickhouse
+async def test_an_imported_document_of_a_readable_shadow_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `knowledge.upsert` that declares `imported` and whose label names another
+    namespace stores its document in the derived shadow, where the purge deletes its
+    retired versions too. Fails when the read takes the namespace alone: a reader of the
+    shadow is answered from that document and told of no `retention_window` gap. A reader
+    who reads no set of the shadow takes no chunk from it, and the shadow's row counts for
+    none."""
+    shadow = naming.shadow_of(NS)
+    ch = LocalCH(
+        ddl("documents"),
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, version,"
+        f" source_class, label_set_id) VALUES ('{ORG}', '{shadow}', 'a.md', 'text', [], 1,"
+        " 'imported', 7)",
+    )
+    reads: dict[str, tuple[int, ...]] = {shadow: (7,)}
+
+    async def load(_org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=targets, shadows=reads)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    assert await past_store.holds_imported(ORG, NS, ch=ch) is True
+    reads.clear()
+    assert await past_store.holds_imported(ORG, NS, ch=ch) is False
+
+
 # A document stored with a label, in the namespace's derived shadow, and one of the
 # namespace that carries a removal: the record of each one's restore carries its label.
 _SHADOW, _READ_SET, _REMOVAL = naming.shadow_of(NS), 7, "finance#0:default_label"

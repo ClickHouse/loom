@@ -609,6 +609,36 @@ async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplet
 
 
 @pytest.mark.asyncio
+async def test_a_validation_waits_for_publication_in_the_shadows_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The checks read the rows of the target's derived shadow the caller's label scope
+    admits. Fails when the wait for ClickHouse names the target alone: a labelled memory
+    just committed under Postgres would be missing from the report."""
+    from server.core.naming import shadow_of
+    from server.memory.app.search import pg_validation
+
+    shadow = shadow_of("ns")
+    seen: list[str] = []
+
+    async def load(_org: str, targets: tuple[str, ...]) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    async def published(_org: str, names: list[str]) -> bool:
+        seen.extend(names)
+        return True
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(pg_validation, "admit", published)
+    ch = _CH({})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    await nv.handle_namespace_validate(_inp())
+    assert seen == ["ns", shadow]
+    # and the checks read the shadow the wait covered
+    assert any(shadow in repr(p) for p in ch.params)
+
+
+@pytest.mark.asyncio
 async def test_stale_code_links_are_named_skipped_while_the_code_registry_is_unread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

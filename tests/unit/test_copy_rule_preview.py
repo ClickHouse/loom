@@ -269,9 +269,10 @@ async def test_a_preview_names_every_selected_row_in_key_order(preview: Any) -> 
     for key in ("c/removed", "d/edited"):
         held = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{TEAM}/{key}"))
         assert by_key[key, "writer"].target_memory_id == held
-    # The source was read as a viewer, on a paused rule, inside the published reads.
+    # The source was read as a viewer, on a paused rule, inside the published reads of
+    # the source, the destination and the destination's shadow, where a labelled copy is.
     assert preview.asked == [(SOURCE, Role.VIEWER)]
-    assert preview.published == [(ORG, [SOURCE, TEAM])]
+    assert preview.published == [(ORG, [SOURCE, TEAM, naming.shadow_of(TEAM)])]
     assert [(auth, named) for auth, named in preview.restricted] == [
         (WRITER, {"op": "memory.copy_rule.run", "org": ORG, "namespace": SOURCE, "transport": "op"})
     ]
@@ -559,7 +560,7 @@ def stubbed(preview: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """The handler over reads that answer `preview.read`, `preview.held` and
     `preview.copies`."""
     preview.read, preview.held, preview.calls = [], [], []
-    preview.copies = {"pending": 0, "stopped": 0, "stopped_rows": []}
+    preview.copies = {"undecided": 0, "pending": 0, "stopped": 0, "stopped_rows": []}
 
     async def candidates(org: str, source: str, conditions: Any, **named: Any) -> list[Any]:
         preview.calls.append(("candidates", org, source, named["limit"], named["scope"].scope))

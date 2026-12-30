@@ -252,7 +252,7 @@ async def test_a_persons_run_is_stored_as_the_rules_last_run(
     recorded as an unattended run's would be; or when a row that cannot be stored fails
     the run that wrote."""
     writes.read = [_memory("a"), _memory("b")]
-    writes.copies["pending"] = 1
+    writes.copies.update(undecided=1, pending=1)
     await run(ALICE)
     assert writes.run_rows == []
     await real()
@@ -272,12 +272,12 @@ async def test_a_persons_run_is_stored_as_the_rules_last_run(
         3,
     )
     # A run the rule's bound deferred whole is recorded `waiting`.
-    writes.copies["pending"] = MAX_PENDING
+    writes.copies.update(undecided=MAX_PENDING, pending=MAX_PENDING)
     await real()
     assert [(r["outcome"], r["reason"], r["applied"]) for r in writes.run_rows[1:]] == [
         ("waiting", "deferred", 0)
     ]
-    writes.copies["pending"] = 0
+    writes.copies.update(undecided=0, pending=0)
 
     # A row that cannot be stored is logged, and the run that wrote answers as made.
     async def unstored(*_: Any, **__: Any) -> None:
@@ -302,7 +302,7 @@ async def test_a_rule_holds_at_most_its_bound_of_undecided_proposals(writes: Any
     """With 20 of the rule's proposals undecided a run writes the first five new
     matches in candidate order and defers the rest; a preview says the same."""
     writes.read = [_memory(f"k{n:02d}") for n in range(8)]
-    writes.copies = {"pending": MAX_PENDING - 5, "stopped": 0, "stopped_rows": []}
+    writes.copies.update(undecided=MAX_PENDING - 5, pending=MAX_PENDING - 5)
     seen = await run(ALICE)
     assert (seen.would_apply, seen.noop, seen.reasons) == (5, 3, {"deferred": 3})
     out = await real()
@@ -315,7 +315,8 @@ async def test_a_rule_holds_at_most_its_bound_of_undecided_proposals(writes: Any
     )
     assert [r.memory_key for r in out.rows if r.reason == "deferred"] == ["k05", "k06", "k07"]
     # A rule at its bound writes nothing.
-    writes.copies["pending"], writes.written = MAX_PENDING, []
+    writes.copies.update(undecided=MAX_PENDING, pending=MAX_PENDING)
+    writes.written = []
     full = await real()
     assert (full.applied, full.noop, writes.written) == (0, 8, [])
 
@@ -400,7 +401,7 @@ async def test_a_copy_whose_source_stopped_matching_is_reported_and_kept(writes:
     listed after the candidates, and no write is made for them."""
     writes.read = [_memory("a")]
     gone = ("z/old", "copy-of-z", mid("z/old"))
-    writes.copies = {"pending": 0, "stopped": 3, "stopped_rows": [gone]}
+    writes.copies.update(stopped=3, stopped_rows=[gone])
     out = await real()
     assert writes.written == [("a", TEAM, "copy_rule:runbooks@3")]
     assert (out.matched, out.applied, out.noop, out.reasons) == (1, 1, 3, {"stopped_matching": 3})
@@ -488,7 +489,7 @@ async def test_a_labelled_candidate_is_proposed_as_any_other(writes: Any) -> Non
         _memory("a2", reach_removed=[f"{TEAM}#2:everyone"]),
         _memory("b1"),
     ]
-    writes.copies = {"pending": MAX_PENDING - 2, "stopped": 0, "stopped_rows": []}
+    writes.copies.update(undecided=MAX_PENDING - 2, pending=MAX_PENDING - 2)
     seen = await run(ALICE)
     assert (seen.would_apply, seen.noop, seen.reasons) == (2, 1, {"deferred": 1})
     out = await real()
@@ -794,6 +795,7 @@ async def test_the_copies_read_counts_this_rules_copies_alone() -> None:
         )
 
     assert await read(100) == {
+        "undecided": 2,
         "pending": 2,
         "stopped": 3,
         "stopped_rows": [
@@ -804,6 +806,74 @@ async def test_the_copies_read_counts_this_rules_copies_alone() -> None:
     # The list is cut, the count is not.
     cut = await read(1)
     assert (cut["stopped"], [r[0] for r in cut["stopped_rows"]]) == (3, ["d/accepted-and-stopped"])
+
+
+@needs_clickhouse
+async def test_the_copies_read_serves_only_the_copies_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller reads label set 7 of the destination's shadow and not set 8. The bound
+    counts every undecided copy of the rule, under both names; the counts and rows served
+    are of the copies the caller reads alone. Fails when a copy of set 8 is counted in
+    `pending` or `stopped`, or listed, or when the bound leaves it out."""
+    from server.core import label_scope
+
+    shadow = shadow_of(TEAM)
+    columns = (
+        "org, namespace, agent, user_id, session_id, memory_key, value, version, status, "
+        "memory_id, source_trace, cross_promoted_from_memory_id, "
+        "cross_promoted_from_namespace, label_set_id"
+    )
+
+    def row(key: str, status: str, namespace: str = TEAM, label_set_id: int = 0) -> str:
+        return (
+            f"('{ORG}', '{namespace}', '-', '-', '-', '{key}', '\"v\"', 1, '{status}', "
+            f"'{mid('copy/' + key)}', 'copy_rule:runbooks@3', '{mid(key)}', '{SOURCE}', "
+            f"{label_set_id})"
+        )
+
+    rows = [
+        row("a/pending", "proposed"),
+        row("b/pending-served", "proposed", shadow, 7),
+        row("c/pending-hidden", "proposed", shadow, 8),
+        row("d/stopped-served", "active", shadow, 7),
+        row("e/stopped-hidden", "active", shadow, 8),
+    ]
+    setup = (ddl("memory"), f"INSERT INTO loom.memory ({columns}) VALUES " + ", ".join(rows))
+
+    async def load(_org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows={shadow: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    got = await copy_rules.repo.copies(
+        ORG, TEAM, "runbooks", SOURCE, [], listed=100, ch=LocalCH(*setup)
+    )
+    assert got == {
+        "undecided": 3,
+        "pending": 2,
+        "stopped": 1,
+        "stopped_rows": [
+            ("d/stopped-served", mid("copy/d/stopped-served"), mid("d/stopped-served"))
+        ],
+    }
+
+
+async def test_the_bound_counts_the_proposals_the_caller_is_not_served(writes: Any) -> None:
+    """The rule holds 24 undecided proposals and the caller reads none of them: a run
+    writes one new match and defers the other, and the answer counts none of the 24 in
+    `pending`, nor does the run row. Fails when the bound counts only the proposals the
+    caller reads, so the rule would hold more than its bound, or when `pending` counts
+    the ones it does not read."""
+    writes.read = [_memory("a"), _memory("b")]
+    writes.copies.update(undecided=MAX_PENDING - 1, pending=0)
+    seen = await run(ALICE)
+    assert (seen.would_apply, seen.noop, seen.pending, seen.reasons) == (1, 1, 0, {"deferred": 1})
+    out = await real()
+    assert [key for key, _, _ in writes.written] == ["a"]
+    assert (out.applied, out.pending) == (1, 0)
+    (row,) = writes.run_rows
+    # After the run: the proposals the caller reads, and the one it wrote.
+    assert row["pending"] == 1
 
 
 async def test_the_local_single_user_runs_its_rules(
