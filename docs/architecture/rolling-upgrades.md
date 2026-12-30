@@ -27958,17 +27958,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       record and re-derivations under the namespace's key, as N's `decision.review` does.
       N-1 lists no such decision. Its trust fields name no pending revision of it; they
       read the grants on the shadow's name, which no grant names, so N-1's `memory.get`
-      refuses a writer every review action of it; and they read its edges, active record
-      and re-derivations under the shadow's key, where none is stored, so N-1 serves such
-      a decision, a person's kept version included, no people fields, and a mined one no
+      judges a writer of the namespace as a reader below writer: it refuses them `correct`
+      and `reject` (`writer_required`), and `confirm` unless they took part in a mined
+      decision's source (`writer_required` on a recorded decision, `not_participant` or
+      `no_participant_emails` on a mined one), offers an admin no reopening of a mark
+      another person made, and still offers a person the withdrawal of their own
+      confirmation, correction or mark; and they read its edges, active record and
+      re-derivations under the shadow's key, where none is stored, so N-1 serves such a
+      decision, a person's kept version included, no people fields, and a mined one no
       source and no re-derivation. N-1's `decision.review` reads the grants there too, so
       it refuses a review that needs the writer's role, and reads the proposals, edges,
       re-derivations and active record under the shadow's key, where none is stored: it
       answers 409 `no_pending_revision` for a revision that N's queue offers, with nothing
       written, so a reviewer whose review reaches an N-1 replica sends it again; and it
-      confirms or rejects, for a person who took part in its source, a mined decision
-      stored in the shadow whose sources are being restated, which N refuses 409
-      `rederiving` until the re-derivation ends. N's marked view counts and lists a mark
+      confirms, for a person who took part in its source, and lets a person withdraw
+      their own confirmation, correction or mark of, a mined decision stored in the
+      shadow whose sources are being restated, which N refuses 409 `rederiving`
+      until the re-derivation ends. N's marked view counts and lists a mark
       only while the caller reads the rejected row it names, under the record's name and
       identity; N-1 counts every reject record of the namespace. N's queue and the
       worklist's owner count take a decision's shared version stored in the namespace
