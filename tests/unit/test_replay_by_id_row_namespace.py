@@ -496,12 +496,12 @@ def _checks_of_the_rows_namespace(op: Operation) -> list[ast.Call]:
     """Each call in the functions that find the namespace of the row `op` acts on that
     notes that namespace: of a lookup (`_FINDS_THE_NAMESPACE`), of a function the lookups
     answer through (`_NOTES_FOR_THE_LOOKUPS`), of `note_row_namespace` itself, or of a
-    check that passes `files_row` as anything but the constant `False`, which files no
-    note: one handed on from a caller, or computed, may be true. The functions, each read
-    once, are every function `_ASKS_THE_RULES` lists for the op, its handler among them,
-    and the finders `_FINDS_IT_FOR` lists for any of those, or for a finder already among
-    them. A function of `_ONLY_REFUSES_THERE` or of `_READS_THE_ROW_THERE` is left out: a
-    case of its own checks each."""
+    check that passes `files_row` as anything but the constant `False` (a check written
+    `False` files no note): one handed on from a caller, or computed, may be true. The
+    functions, each read once, are every function `_ASKS_THE_RULES` lists for the op, its
+    handler among them, and the finders `_FINDS_IT_FOR` lists for any of those, or for a
+    finder already among them. A function of `_ONLY_REFUSES_THERE` or of
+    `_READS_THE_ROW_THERE` is left out: a case of its own checks each."""
     handler = inspect.unwrap(op.handler)
     where = (inspect.getmodule(handler).__name__.replace(".", "/") + ".py", handler.__name__)  # type: ignore[union-attr]
     read = {function for function, name in _ASKS_THE_RULES.items() if name == op.name}
@@ -643,8 +643,8 @@ def test_a_check_written_files_row_false_is_not_listed(
     """Fails when `_notes_at_another_role` lists a check in the handler of
     `decision.review` that writes `files_row=False` out, at writer or with no role: such a
     check files no note of the row's namespace (`authz.row_in_scope`), so no stored answer
-    records that namespace and the case has no role to hold the check to. The same check
-    written `files_row=True` beside it is listed: the stand-in is read."""
+    records that namespace as the row's and the case has no role to hold the check to. The
+    same check written `files_row=True` beside it is listed: the stand-in is read."""
     unfiled, filed = (f"row_in_scope({arguments}, files_row={flag})" for flag in (False, True))
     planted = tmp_path / "planted.py"
     planted.write_text(
