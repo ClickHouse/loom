@@ -804,7 +804,11 @@ server only its own machine reaches ([the one user](../architecture/security.md#
 sign-in off refuses it. With sign-in on, `memory.copy_to` and `memory.cross_promote` label the copy as the caller's
 write into the target that read the source row: it carries the source namespace's [default
 label](../architecture/labels.md#default-label) and every label and removal the row carries
-([labels](../architecture/labels.md#lapsed-removals)). The Python SDK reaches it through `agent.client`:
+([labels](../architecture/labels.md#lapsed-removals)). A copy keeps the source's type and tags, so a copy of a
+decision's, requirement's, hypothesis's or experiment's row, or of one tagged a decision, whose label names a namespace
+or a person is refused 422 `label_too_wide` with `detail.cause` `record`: such a row is stored in its namespace, beside
+its typed record ([typed records](../architecture/labels.md#typed-records)). The Python SDK reaches it through
+`agent.client`:
 
 ```python
 from loom import Agent
