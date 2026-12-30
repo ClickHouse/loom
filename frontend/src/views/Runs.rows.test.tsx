@@ -348,6 +348,55 @@ describe("Runs rows", () => {
     expect(await screen.findByRole("button", { name: "closed lane" })).toBeInTheDocument();
   });
 
+  // Fails when the notice takes the filtered state's place and its actions with it: a
+  // search that found nothing keeps Clear filters, and a request-like one the way to look
+  // for the request.
+  it("keeps the filtered state's actions beside the notice of a folded search not read", async () => {
+    listRunsPage.mockImplementation(async (_id, opts) => {
+      if (opts?.memoryActivity !== "with") return { runs: [run("r-2", "closed lane", "s-1")], total: 1, paged: true };
+      return opts.q
+        ? { runs: [], total: 0, paged: true, listsUnread: true }
+        : { runs: [run("r-1", "still going", "s-1", { status: "active" })], total: 1, paged: true };
+    });
+    render(<Runs />);
+    await screen.findByRole("button", { name: "still going" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Search runs" }), { target: { value: "req-7f3a" } });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "still going" })).toBeNull());
+    expect(screen.getByText(FOLD_UNREAD)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Look for a request with this id" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show hidden runs" })).toBeInTheDocument();
+    // Clear filters clears the search and the fold, as from the filtered row.
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(await screen.findByRole("button", { name: "closed lane" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Search runs" })).toHaveValue("");
+    expect(screen.queryByText(FOLD_UNREAD)).toBeNull();
+  });
+
+  // Fails when the notice follows the toggle rather than the page on screen: folding again
+  // from an unfolded page whose lists were not read would say closed runs may not be shown
+  // over a list that shows them, until the folded read answers.
+  it("says nothing of the fold over a page read unfolded while the folded read is in flight", async () => {
+    listRunsPage.mockImplementation(async (_id, opts) =>
+      opts?.memoryActivity === "with"
+        ? { runs: [run("r-1", "still going", "s-1", { status: "active" })], total: 1, paged: true }
+        : {
+            runs: [run("r-1", "still going", "s-1", { status: "active" }), run("r-2", "closed one", "s-1")],
+            total: 2,
+            paged: true,
+            listsUnread: true,
+          },
+    );
+    render(<Runs />);
+    await screen.findByRole("button", { name: "still going" });
+    fireEvent.click(screen.getByText("Show runs with no reported memory use or writes"));
+    expect(await screen.findByRole("button", { name: "closed one" })).toBeInTheDocument();
+    listRunsPage.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(screen.getByText("Show runs with no reported memory use or writes"));
+    await waitFor(() => expect(listRunsPage.mock.calls.at(-1)?.[1]?.memoryActivity).toBe("with"));
+    expect(screen.getByRole("button", { name: "closed one" })).toBeInTheDocument();
+    expect(screen.queryByText(FOLD_UNREAD)).toBeNull();
+  });
+
   it("put each session under its own heading when grouped", async () => {
     listRunsPage.mockResolvedValue({
       runs: [run("r-1", "first", "s-1"), run("r-2", "second", "s-2"), run("r-3", "third", "s-1")],

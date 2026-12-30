@@ -440,7 +440,7 @@ export interface RunListPage {
   // True when the server did not judge the page's stored key lists: its judgment ran past
   // the op's budget, its wait for ClickHouse failed (ClickHouse behind Postgres past the
   // wait, Postgres down or its pool busy, or the wait past its time), the page stored more
-  // than 10,000 distinct keys, or the key read answered more rows than its keys' ceiling.
+  // than 5,000 distinct keys, or the key read answered more rows than its keys' ceiling.
   // `memories_used`, `memories_written` and the other lists then answer empty, unread, not
   // empty (`run.list: stored_keys_unread` in `degraded`); after a failed wait the
   // memory-activity fold also reads every run's lists as empty.
@@ -579,7 +579,7 @@ export interface RunRelianceResponse {
   degraded?: string[];
 }
 
-// The reasons of a `stored_keys_unread` note another try does not change: more than 10,000
+// The reasons of a `stored_keys_unread` note another try does not change: more than 5,000
 // items or keys (`past the bound of items`, `past the bound of keys`), or a key read past its
 // rows' ceiling.
 const UNREAD_BOUNDS = ["past the bound of", "KeyRowsPastCeiling"];
@@ -588,7 +588,7 @@ const UNREAD_BOUNDS = ["past the bound of", "KeyRowsPastCeiling"];
  *  judged their keys against the reader's labels; else no memory item and no reported key is
  *  listed (`run.reliance: stored_keys_unread` in `degraded`, and a coverage gap), and
  *  documents, skills and catch-up positions still are. "bound" when the run named more than
- *  10,000 items or keys or the key read passed its ceiling, which another try does not change;
+ *  5,000 items or keys or the key read passed its ceiling, which another try does not change;
  *  "retry" when the wait for ClickHouse failed or the judgment ran past the op's budget. */
 export function relianceMemoriesUnread(out: RunRelianceResponse): "retry" | "bound" | null {
   const notes = (out.degraded ?? []).filter((note) => note.includes(STORED_KEYS_UNREAD));

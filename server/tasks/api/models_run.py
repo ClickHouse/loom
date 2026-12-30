@@ -998,7 +998,7 @@ class RunRow(ProjectedRow):
     # namespace, else each key only while every row stored at it is one you read; on
     # run.list, empty too when the page's judgment of them did not end within the op's
     # budget, ClickHouse lagged behind Postgres past the request's wait or the wait found
-    # Postgres down or busy, or the page stored more than 10,000 keys (`degraded` names
+    # Postgres down or busy, or the page stored more than 5,000 keys (`degraded` names
     # `stored_keys_unread`); Postgres failing after the wait fails run.list with a 503.
     memories_used: list[str] = Field(default_factory=list)
     # The version the client named beside each key of `memories_used`, in the same
@@ -1576,8 +1576,8 @@ class RunRelianceOutput(AudienceEcho):
     # one never served or reported. No memory item and no reported key when ClickHouse
     # lagged behind Postgres past the request's wait or the wait found Postgres down or
     # busy, the judgment of the keys did not end within the op's budget or read more
-    # rows than its keys' ceiling, or the receipts hold more than 10,000 items or name,
-    # with the report, more than 10,000 keys (`degraded` and the coverage's gaps name
+    # rows than its keys' ceiling, or the receipts hold more than 5,000 items or name,
+    # with the report, more than 5,000 keys (`degraded` and the coverage's gaps name
     # `stored_keys_unread`).
     items: list[RunRelianceItem] = Field(default_factory=list)
     # True when the answer is cut: it keeps every reported item, then the items served
@@ -1645,7 +1645,7 @@ class RunListInput(ReplyResume, PerItemInput, AudienceInput):
 
 class RunListOutput(HoldsPrivateNotes, AudienceEcho):
     # Matching runs in `order_by` order (newest first by default), projected to `fields`
-    # when given; stored key lists not judged in time, after a failed wait, or past 10,000
+    # when given; stored key lists not judged in time, after a failed wait, or past 5,000
     # keys a page answer empty with `stored_keys_unread` in `degraded`. Those lists hold
     # only keys whose every row you read, judged in one read for the page within the op's
     # budget, after one wait for ClickHouse under the Postgres authority, which fails with

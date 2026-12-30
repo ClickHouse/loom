@@ -185,23 +185,22 @@ _STORED_LISTS: Final = (*_REPORTED_LISTS, "memories_written")
 # not a setting: the op's latency budget sets the rest
 _STORED_KEYS_MIN_S: Final = 0.1
 # What the wait for Postgres of run.list and run.reliance leaves of its time for the
-# barrier's read before the wait and, past the wait's cap, its last pause
-# (`wait_searchable`, at most 50 ms) and the read after it, so a wait past its cap ends on
-# its own, recorded in `loom.pg.search_wait_ms`, before the request's deadline cuts it. The
-# cost: lag the deadline alone would have waited out answers unread, the wait getting about
-# 115 ms of run.list's default 200 ms budget where the deadline allowed about 190.
-_STORED_KEYS_WAIT_RESERVE_S: Final = 0.075  # not a setting: the wait's pause and reads
-# The least the wait is capped at, once the reserve leaves less: enough to publish a
-# delivery and read the backlog again. The cost: at `_STORED_KEYS_MIN_S` its last pause
-# can carry it past the deadline, which cuts it unrecorded.
-_STORED_KEYS_WAIT_MIN_S: Final = 0.05  # not a setting: one delivery attempt
+# barrier's read before the wait and, past the wait's cap, the reads after it
+# (`wait_searchable` ends its last pause at the cap, then reads the backlog twice), so a wait
+# past its cap ends on its own, recorded in `loom.pg.search_wait_ms`, before the request's
+# deadline cuts it. The three statements took 1.3 ms (p99 1.7 ms) on a local Postgres; the
+# rest is room for a network's round trips. The cost: the wait gets about 165 ms of
+# run.list's default 200 ms budget where the deadline alone allowed about 190, and lag
+# between the two answers unread.
+_STORED_KEYS_WAIT_RESERVE_S: Final = 0.025  # not a setting: three statements' round trips
 # The most distinct keys a run.list page's stored lists, or a run.reliance answer's memory
 # items and stored report, are judged by, and the most items run.reliance's receipt read
 # takes for the judgment; past it they answer unread. The judgment's work on the event loop
 # grows with the keys (their encoding, the rows they answer, each row's label test, each
-# key's verdict) and runs between awaits, where no deadline cuts it: a page judges at most
-# what one page of a run's trace hits does (`key_holders.TRACE_KEYS_PAGE`).
-STORED_KEYS_JUDGED_MAX: Final = 10_000  # not a setting: a scale bound
+# key's verdict) and runs between awaits, where no deadline cuts it: its longest stall of
+# the loop was about 45 ms at 5,000 keys on a loaded machine, and 100 ms at 10,000. A page
+# judges at most what one page of a run's trace hits does (`key_holders.TRACE_KEYS_PAGE`).
+STORED_KEYS_JUDGED_MAX: Final = 5_000  # not a setting: a scale bound
 # How many namespaces of a run.reliance answer have their keys judged at once. Each
 # judgment is a few round trips (the key read, the shadow's live label sets, its rows of
 # other sets) and about 30 ms of a small namespace's work, so eight namespaces judged one
@@ -581,23 +580,18 @@ async def _stored_keys_published(
     every run it finds and every request id. It runs as private work, within what is left
     of the op's judged budget (`_judged_left`), for every such request, whatever the
     caller's labels or the keys stored: the wait is capped short of that
-    (`_STORED_KEYS_WAIT_RESERVE_S`, at least `_STORED_KEYS_WAIT_MIN_S`), and the deadline
-    is the backstop, chiefly for the barrier's read. When it fails, with Postgres down or
-    its pool busy too, or runs past that, `degraded` names `stored_keys_unread`: run.list's
-    fold then reads every run's lists as empty and its page serves none of them, and
-    run.reliance lists no memory item and no reported key."""
+    (`_STORED_KEYS_WAIT_RESERVE_S`), and the deadline is the backstop, chiefly for the
+    barrier's read. When it fails, with Postgres down or its pool busy too, or runs past
+    that, `degraded` names `stored_keys_unread`: run.list's fold then reads every run's
+    lists as empty and its page serves none of them, and run.reliance lists no memory item
+    and no reported key."""
     every = [name for namespace in namespaces for name in (namespace, shadow_of(namespace))]
     left = _judged_left(op)
+    cap = left - _STORED_KEYS_WAIT_RESERVE_S
     try:
         with private_work(logs_after=True), op_named():
             async with asyncio.timeout(left):
-                await held.enter_async_context(
-                    pg_validation.published_reads(
-                        org,
-                        every,
-                        cap_s=max(left - _STORED_KEYS_WAIT_RESERVE_S, _STORED_KEYS_WAIT_MIN_S),
-                    )
-                )
+                await held.enter_async_context(pg_validation.published_reads(org, every, cap_s=cap))
     except (TimeoutError, *pg_validation.UNPUBLISHED_ERRORS) as e:
         degradations.partial(op, "stored_keys_unread", e)
         return False
