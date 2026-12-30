@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.core import naming
 from server.core.hashing import sha256_value
 from server.memory.api.models_bulk import MemoryBulkSetInput
 from server.memory.domain.conflicts import ConflictResult
@@ -492,3 +493,34 @@ async def test_a_bulk_writes_entries_count_together_for_detection_off_the_loop(
     entries = [{"memory_key": k, "value": "x" * 10} for k in "abc"]
     await _build(monkeypatch, None, *entries)
     assert seen == [0, 10, 20]
+
+
+@pytest.mark.parametrize(
+    ("labels", "scope"),
+    [
+        ([None, None], ["n"]),
+        ([NS(stored_apart=False, reach_removed=("m",)), None], ["n", "m"]),
+        ([NS(stored_apart=True, reach_removed=("m",))], [naming.shadow_of("n")]),
+        ([None, NS(stored_apart=True, reach_removed=())], ["n", naming.shadow_of("n")]),
+    ],
+    ids=["plain", "reach_removed", "apart", "mixed"],
+)
+def test_a_bulk_embeds_under_the_namespaces_its_rows_are_stored_in(
+    labels: list[Any], scope: list[str]
+) -> None:
+    """The batch's one embedding call names where its text is stored, the target first
+    (`embedding_route.storing`): a labelled entry's row lands in the target's derived
+    shadow, and an entry kept in the target adds the namespaces its label removes."""
+    from server.memory.app.bulk_rows import _stored_scope
+
+    inp = MemoryBulkSetInput(
+        org="o",
+        namespace="n",
+        agent="a",
+        entries=[{"memory_key": f"k{i}", "value": "v"} for i in range(len(labels))],
+    )
+    state = NS(
+        pending=[(i, "v", "", "") for i in range(len(labels))],
+        entry_metas=[(NS(_label=label),) for label in labels],
+    )
+    assert _stored_scope(inp, state) == scope  # type: ignore[arg-type]

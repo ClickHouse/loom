@@ -1167,6 +1167,10 @@ Raised in `server/auth/self_signup.py`.
 
 Raised in `server/knowledge/app/conversations.py`.
 
+#### `EMBEDDING_ROUTE_HELD`
+
+HTTP 503, raised as `server.core.errors.EmbeddingRouteHeld`. 503 — an org's embedding route did not serve a call that carries its stored text, and the route's fallback to the deployment's embedding provider is off, so nothing was sent: the route is held by a… Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
+
 #### `EMBED_TIMEOUT`
 
 HTTP 503, raised as `server.core.errors.EmbedTimeoutError`. 503 — the query embedding did not answer within `memory_search_embed_bound_s` on any attempt. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing. What to do: [common errors](#common-errors-and-what-to-do).

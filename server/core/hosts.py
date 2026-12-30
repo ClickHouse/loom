@@ -464,6 +464,22 @@ async def _resolve_in_loop(host: str) -> list[str]:
     return list(dict.fromkeys(addrs))
 
 
+async def resolve_addresses(host: str) -> list[str]:
+    """The addresses `host` resolves to on the event loop (`_resolve_in_loop`), for a
+    caller that vets them against its own rules; no egress check."""
+    return await _resolve_in_loop(host)
+
+
+def is_public_address(address: str) -> bool:
+    """Whether `address` is a public, non-multicast one (an embedded IPv4 one judged)."""
+    return _is_public(address)
+
+
+def never_reached(address: str) -> bool:
+    """Whether `address` is link-local or an instance-metadata address: never reached."""
+    return _never(address)
+
+
 class DnsError(OSError):
     """A lookup no nameserver answered, within its time or at all."""
 

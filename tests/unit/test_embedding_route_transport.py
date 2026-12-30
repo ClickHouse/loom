@@ -1,0 +1,303 @@
+"""The transport of an org's embedding route (`server.clients.embedding_route`): an
+address vetted and pinned, the org's key the only credential, the deployment's model and
+dimensions sent, and anything but the vectors asked for a failure in Loom's own words."""
+
+from __future__ import annotations
+
+import asyncio
+import gzip
+import json
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import httpx
+import pytest
+
+from server.clients import embedding_route as transport
+from server.clients.embedding_route import Admission, Call, RouteFailure
+
+DIM = 4
+
+
+@pytest.fixture(autouse=True)
+def _fresh() -> Iterator[None]:
+    transport._vetted.clear()
+    transport._clients.clear()
+    transport._slots.clear()
+    yield
+    transport._vetted.clear()
+    transport._clients.clear()
+    transport._slots.clear()
+
+
+class _Endpoint:
+    """The org's endpoint: answers each request with `answer(request)`."""
+
+    def __init__(self, answer: Callable[[httpx.Request], httpx.Response] | None = None) -> None:
+        self.requests: list[httpx.Request] = []
+        self.answer = answer or self.vectors
+
+    def vectors(self, request: httpx.Request, model: str = "embed-model") -> httpx.Response:
+        sent = json.loads(request.content)
+        data = [
+            {"index": i, "embedding": [1.0 + i, 0.5, 0.25, 0.125]}
+            for i in range(len(sent["input"]))
+        ]
+        return httpx.Response(
+            200, json={"data": data, "model": model, "usage": {"total_tokens": 7}}
+        )
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return self.answer(request)
+
+
+def _install(
+    monkeypatch: pytest.MonkeyPatch, endpoint: _Endpoint, addresses: list[str] | None = None
+) -> list[dict[str, Any]]:
+    built: list[dict[str, Any]] = []
+
+    async def resolve(host: str) -> list[str]:
+        return addresses or ["93.184.216.34"]
+
+    def client(**kw: Any) -> httpx.AsyncClient:
+        built.append(kw)
+        kw.pop("verify", None)
+        return httpx.AsyncClient(transport=httpx.MockTransport(endpoint.handle), **kw)
+
+    monkeypatch.setattr(transport.hosts, "resolve_addresses", resolve)
+    monkeypatch.setattr(transport.hosts, "egress_client", client)
+    return built
+
+
+def _call(**kw: Any) -> Call:
+    values: dict[str, Any] = {
+        "org": "acme",
+        "generation": 1,
+        "base_url": "https://embed.acme.example/v1",
+        "key": "org-key",
+        "concurrency": 2,
+        "admitted": Admission(),
+        "model": "embed-model",
+        "dimensions": None,
+        "dim": DIM,
+        "timeout_s": 5.0,
+    }
+    return Call(**{**values, **kw})
+
+
+def _post(call: Call, texts: list[str]) -> tuple[list[list[float]], int]:
+    return asyncio.run(transport.post(call, texts))
+
+
+def test_route_inputs_keep_a_reply_under_three_mebibytes_and_at_most_256() -> None:
+    assert transport.route_inputs(3072) == 32
+    assert transport.route_inputs(1536) == 64
+    assert transport.route_inputs(1024) == 96
+    assert transport.route_inputs(768) == 128
+    assert transport.route_inputs(384) == 256
+    assert transport.reply_cap(32, 3072) == 32 * 3072 * 32 + 64 * 1024
+
+
+def test_a_call_goes_to_the_pinned_address_with_the_orgs_key_alone(monkeypatch) -> None:
+    endpoint = _Endpoint()
+    built = _install(monkeypatch, endpoint)
+    vectors, tokens = _post(_call(dimensions=DIM), ["a", "b"])
+    assert vectors == [[1.0, 0.5, 0.25, 0.125], [2.0, 0.5, 0.25, 0.125]]
+    assert tokens == 7
+    [request] = endpoint.requests
+    assert str(request.url) == "https://93.184.216.34/v1/embeddings"
+    assert request.headers["host"] == "embed.acme.example"
+    assert request.extensions["sni_hostname"] == "embed.acme.example"
+    assert request.headers["authorization"] == "Bearer org-key"
+    assert request.headers["accept-encoding"] == "identity"
+    sent_headers = {k.lower() for k in request.headers}
+    assert not sent_headers & {"x-loom-customer", "x-api-key", "openai-organization"}
+    assert json.loads(request.content) == {
+        "model": "embed-model",
+        "input": ["a", "b"],
+        "encoding_format": "float",
+        "dimensions": DIM,
+    }
+    assert built[0]["follow_redirects"] is False
+    assert built[0]["limits"].max_connections == 2
+
+
+def test_a_route_with_no_key_sends_no_authorization(monkeypatch) -> None:
+    endpoint = _Endpoint()
+    _install(monkeypatch, endpoint)
+    _post(_call(key=""), ["a"])
+    assert "authorization" not in endpoint.requests[0].headers
+
+
+def _failure(monkeypatch, answer, *, call: Call | None = None, texts=("a",)) -> RouteFailure:
+    _install(monkeypatch, _Endpoint(answer))
+    with pytest.raises(RouteFailure) as failed:
+        _post(call or _call(), list(texts))
+    return failed.value
+
+
+def test_a_redirect_is_refused_and_not_followed(monkeypatch) -> None:
+    answer = lambda r: httpx.Response(302, headers={"location": "https://elsewhere/"})  # noqa: E731
+    assert "redirect" in _failure(monkeypatch, answer).why
+
+
+def test_a_compressed_answer_is_refused(monkeypatch) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = gzip.compress(json.dumps({"data": [], "model": "embed-model"}).encode())
+        return httpx.Response(200, content=body, headers={"content-encoding": "gzip"})
+
+    assert "compressed" in _failure(monkeypatch, answer).why
+
+
+def test_an_answer_over_the_cap_fails(monkeypatch) -> None:
+    big = b"[" + b"1," * (transport.reply_cap(1, DIM)) + b"1]"
+    assert "more than" in _failure(monkeypatch, lambda r: httpx.Response(200, content=big)).why
+
+
+def test_a_busy_answer_asks_for_a_wait_and_is_no_failure_of_the_endpoint(monkeypatch) -> None:
+    answer = lambda r: httpx.Response(429, headers={"retry-after": "12"})  # noqa: E731
+    failed = _failure(monkeypatch, answer)
+    assert failed.busy and failed.retry_after_s == 12
+    failed = _failure(monkeypatch, lambda r: httpx.Response(503, headers={"retry-after": "900"}))
+    assert failed.busy and failed.retry_after_s == 60
+    failed = _failure(monkeypatch, lambda r: httpx.Response(503))
+    assert not failed.busy and failed.why == "answered HTTP 503"
+
+
+@pytest.mark.parametrize(
+    ("body", "why"),
+    [
+        ({"data": [], "model": "embed-model"}, "another number of vectors"),
+        (
+            {"data": [{"index": 0, "embedding": [1.0, 2.0, 3.0, 4.0]}], "model": "rogue"},
+            "another model than embed-model",
+        ),
+        (
+            {"data": [{"index": 0, "embedding": [1.0, 2.0]}], "model": "embed-model"},
+            "2 dimensions where 4",
+        ),
+        (
+            {"data": [{"index": 3, "embedding": [1.0, 2.0, 3.0, 4.0]}], "model": "embed-model"},
+            "indices",
+        ),
+        (
+            {"data": [{"index": 0, "embedding": [0.0, 0.0, 0.0, 0.0]}], "model": "embed-model"},
+            "zero or non-finite",
+        ),
+    ],
+)
+def test_anything_but_the_vectors_asked_for_fails_in_looms_words(
+    monkeypatch, body: dict[str, Any], why: str
+) -> None:
+    failed = _failure(monkeypatch, lambda r: httpx.Response(200, json=body))
+    assert why in failed.why
+    assert "rogue" not in failed.why  # never the endpoint's own text
+
+
+def test_plain_http_is_refused_unless_a_loopback_admission_allows_it(
+    monkeypatch, settings_override
+) -> None:
+    endpoint = _Endpoint()
+    _install(monkeypatch, endpoint, ["127.0.0.1"])
+    plain = _call(base_url="http://127.0.0.1:9999/v1")
+    with pytest.raises(RouteFailure, match="not https"):
+        _post(plain, ["a"])
+    admitted = Admission("127.0.0.1", True, ("127.0.0.1/32",))
+    settings_override(embedding_route_allow_loopback_http=True)
+    vectors, _ = _post(_call(base_url="http://127.0.0.1:9999/v1", admitted=admitted), ["a"])
+    assert len(vectors) == 1
+    assert str(endpoint.requests[0].url) == "http://127.0.0.1:9999/v1/embeddings"
+
+
+@pytest.mark.parametrize(
+    ("addresses", "admitted", "why"),
+    [
+        (["10.1.2.3"], Admission(), "private or local address"),
+        (["169.254.169.254"], Admission(), "link-local or metadata"),
+        (["10.9.9.9"], Admission("embed.acme.example", True, ("10.1.0.0/16",)), "outside"),
+        (["93.184.216.34", "10.1.2.3"], Admission(), "private or local address"),
+    ],
+)
+def test_an_address_the_org_may_not_reach_is_refused(
+    monkeypatch, addresses: list[str], admitted: Admission, why: str
+) -> None:
+    endpoint = _Endpoint()
+    _install(monkeypatch, endpoint, addresses)
+    with pytest.raises(RouteFailure, match=why):
+        _post(_call(admitted=admitted), ["a"])
+    assert endpoint.requests == []
+
+
+def test_a_private_host_admitted_for_the_org_is_reached_inside_its_ranges(monkeypatch) -> None:
+    endpoint = _Endpoint()
+    _install(monkeypatch, endpoint, ["10.1.2.3"])
+    admitted = Admission("embed.acme.example", True, ("10.1.0.0/16",))
+    _post(_call(admitted=admitted), ["a"])
+    assert str(endpoint.requests[0].url) == "https://10.1.2.3/v1/embeddings"
+    # Another org naming the same host has no admission for it.
+    with pytest.raises(RouteFailure, match="private or local"):
+        _post(_call(org="beta"), ["a"])
+
+
+def test_the_pinned_address_holds_until_its_time_passes(monkeypatch) -> None:
+    endpoint = _Endpoint()
+    _install(monkeypatch, endpoint, ["93.184.216.34"])
+    _post(_call(), ["a"])
+
+    async def moved(host: str) -> list[str]:
+        return ["93.184.216.35"]
+
+    monkeypatch.setattr(transport.hosts, "resolve_addresses", moved)
+    _post(_call(), ["a"])
+    assert endpoint.requests[1].url.host == "93.184.216.34"
+    transport._vetted[("acme", "embed.acme.example")] = ("93.184.216.34", 0.0)
+    _post(_call(), ["a"])
+    assert endpoint.requests[2].url.host == "93.184.216.35"
+
+
+def test_a_process_sends_a_route_at_most_its_concurrency_at_once(monkeypatch) -> None:
+    now = 0
+    most = 0
+
+    class _Slow(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            nonlocal now, most
+            now += 1
+            most = max(most, now)
+            await asyncio.sleep(0.01)
+            now -= 1
+            return _Endpoint().vectors(request)
+
+    async def resolve(host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(transport.hosts, "resolve_addresses", resolve)
+    monkeypatch.setattr(
+        transport.hosts,
+        "egress_client",
+        lambda **kw: httpx.AsyncClient(transport=_Slow(), follow_redirects=False),
+    )
+
+    async def many() -> None:
+        await asyncio.gather(*(transport.post(_call(concurrency=2), ["a"]) for _ in range(8)))
+
+    asyncio.run(many())
+    assert most == 2
+
+
+def test_no_answer_within_the_timeout_fails(monkeypatch) -> None:
+    class _Silent(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(5)
+            raise AssertionError("not reached")
+
+    async def resolve(host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(transport.hosts, "resolve_addresses", resolve)
+    monkeypatch.setattr(
+        transport.hosts, "egress_client", lambda **kw: httpx.AsyncClient(transport=_Silent())
+    )
+    with pytest.raises(RouteFailure, match="no answer within 0.05 s"):
+        _post(_call(timeout_s=0.05), ["a"])

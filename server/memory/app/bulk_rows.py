@@ -15,11 +15,12 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from fastapi import HTTPException
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.datetimes import parse_iso_dt, to_naive_utc
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.pg_lease import PublicationPending
 from server.embedding.documents import fit_inputs
+from server.llm import embedding_route
 from server.memory.api.models_bulk import (
     BLACKLISTED,
     CHECKS_REQUIRED,
@@ -1464,6 +1465,22 @@ async def _bulk_contextualize(
     return pending
 
 
+def _stored_scope(input: MemoryBulkSetInput, state: _BulkWriteState) -> list[str]:
+    """The namespaces the batch's embedded text is stored in, the target first: a labelled
+    entry's row lands in the target's derived shadow, and an unlabelled one's label
+    removals name namespaces its readers read (`embedding_route.storing`). A batch whose
+    rows land in both is one call of a mixed scope."""
+    target: list[str] = []
+    apart: list[str] = []
+    for idx, *_ in state.pending:
+        label = state.entry_metas[idx][0]._label
+        if label is not None and label.stored_apart:
+            apart = [naming.shadow_of(input.namespace)]
+        else:
+            target += [input.namespace, *(label.reach_removed if label is not None else ())]
+    return list(dict.fromkeys(target + apart))
+
+
 async def _bulk_embed_rows(
     input: MemoryBulkSetInput,
     state: _BulkWriteState,
@@ -1498,11 +1515,13 @@ async def _bulk_embed_rows(
         key_texts = [key_text for _, _, _, key_text in state.pending if key_text]
         retired_texts = [text for _, text in retired]
         clock.mark("prepare")
-        batch_vectors = await embedder.embed_many(
-            await fit_inputs(
-                embedder, value_texts + key_texts + entity_texts + retired_texts, path="memory"
+        stored_in, *also = _stored_scope(input, state)
+        with embedding_route.storing(input.org, stored_in, also):
+            batch_vectors = await embedder.embed_many(
+                await fit_inputs(
+                    embedder, value_texts + key_texts + entity_texts + retired_texts, path="memory"
+                )
             )
-        )
         clock.mark("embed")
         value_vectors = [list(v) for v in batch_vectors[: len(value_texts)]]
         _n_vk = len(value_texts) + len(key_texts)

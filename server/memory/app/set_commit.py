@@ -29,6 +29,7 @@ from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
     row_in_read_scope,
 )
+from server.llm import embedding_route
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.api.models_common import (
     SET_PEERS_MAX,
@@ -1128,7 +1129,13 @@ async def _set_embed(w: _SetWrite, embedder: Any) -> None:
     )
     retired = restates.set_retired_text(w)
     texts = [embed_text, key_text] if key_text else [embed_text]
-    with traced("embed.compute", model=embedder.model_name, excerpt_len=len(excerpt)):
+    # The text is the namespace's it lands in; a row stored in its target joins the
+    # namespaces its label's removals name to the call's scope (`embedding_route`).
+    removals = w.label.reach_removed if w.label is not None else ()
+    with (
+        traced("embed.compute", model=embedder.model_name, excerpt_len=len(excerpt)),
+        embedding_route.storing(input.org, w.stored_in, removals),
+    ):
         vectors, w.retired_embedding = await restates.embed_with_retired(embedder, texts, retired)
     w.embedder = embedder
     w.excerpt = excerpt

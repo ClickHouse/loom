@@ -1,0 +1,311 @@
+"""Which embedding calls an org's route carries (`server.llm.embedding_route`): stored text
+of the org's standard namespaces goes to a route verified for the embedder's space, a
+search's query always goes to the deployment, a mixed or unnamed call with the fallback off
+is held, and an unread copy holds stored text alone."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from server.auth import directory as directory_mod
+from server.auth import namespace_labels
+from server.core.errors import EmbeddingRouteHeld
+from server.llm import customer, embedding_route, endpoint_posture
+from server.llm.embedding_route import Route
+from server.observability import genai
+from tests.unit.switch_state import routes_read_now, routes_unread
+
+SPACE = "space-a"
+REPO = "repo-ns"
+RESTRICTED = "secret-ns"
+LABELLED = "labelled-ns"
+
+
+class _Directory:
+    def __init__(self) -> None:
+        self.repository_reads = 0
+        self.fail = False
+
+    async def restricted_set(self, org: str) -> frozenset[str]:
+        if self.fail:
+            raise RuntimeError("directory down")
+        return frozenset({RESTRICTED})
+
+    async def repositories(self, org: str) -> frozenset[str]:
+        self.repository_reads += 1
+        return frozenset({REPO})
+
+
+@pytest.fixture
+def directory(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Directory]:
+    fake = _Directory()
+
+    async def labelled(org: str) -> frozenset[str]:
+        return frozenset({LABELLED})
+
+    monkeypatch.setattr(namespace_labels, "labelled_names", labelled)
+    monkeypatch.setattr(directory_mod, "_directory", fake)
+    embedding_route._repositories.clear()
+    embedding_route._breakers.clear()
+    yield fake
+    embedding_route._repositories.clear()
+    embedding_route._breakers.clear()
+
+
+def _route(**kw: Any) -> Route:
+    values: dict[str, Any] = {
+        "org": "acme",
+        "base_url": "https://embed.acme.example/v1",
+        "key": "k",
+        "key_lost": False,
+        "fallback": False,
+        "concurrency": 4,
+        "spaces": frozenset({SPACE}),
+        "generation": 1,
+        "held": False,
+        "admitted_host": "",
+        "admitted_private": False,
+        "admitted_ranges": (),
+    }
+    return Route(**{**values, **kw})
+
+
+def _request(org: str = "acme") -> None:
+    genai.set_identity(org=org, namespace="docs", operation="memory.set")
+
+
+@pytest.fixture(autouse=True)
+def _no_identity() -> Iterator[None]:
+    genai._identity.set(None)
+    yield
+    genai._identity.set(None)
+
+
+def _choose(*, query: bool, space: str = SPACE) -> Route | None:
+    return asyncio.run(embedding_route.choose(space, query=query))
+
+
+def test_stored_text_of_a_standard_namespace_goes_to_the_verified_route(directory) -> None:
+    route = _route()
+    routes_read_now({"acme": route})
+    _request()
+    with embedding_route.storing("acme", "docs"):
+        assert _choose(query=False) == route
+        assert _choose(query=True) == route  # an embed() whose vector is stored
+
+
+def test_a_search_query_goes_to_the_deployment_and_is_never_held(directory) -> None:
+    routes_read_now({"acme": _route(held=True)})
+    _request()
+    assert _choose(query=True) is None
+    routes_unread()
+    assert _choose(query=True) is None  # an unread copy holds no query either
+
+
+def test_an_unread_copy_holds_stored_text(directory) -> None:
+    routes_unread()
+    _request("other")
+    with embedding_route.storing("other", "docs"), pytest.raises(customer.SwitchUnread):
+        _choose(query=False)
+
+
+def test_an_org_without_a_route_and_a_call_naming_no_org_go_to_the_deployment(directory):
+    routes_read_now({"acme": _route()})
+    _request("beta")
+    with embedding_route.storing("beta", "docs"):
+        assert _choose(query=False) is None
+    genai._identity.set(None)
+    assert _choose(query=False) is None
+
+
+@pytest.mark.parametrize(
+    "stored_in",
+    [RESTRICTED, LABELLED, REPO, "docs~derived", "acl-0123456789abcdef01234567", "_org"],
+)
+def test_a_namespace_outside_the_scope_goes_to_the_deployment_whatever_the_fallback(
+    directory, stored_in: str
+) -> None:
+    routes_read_now({"acme": _route(fallback=False)})
+    _request()
+    with embedding_route.storing("acme", stored_in):
+        assert _choose(query=False) is None
+
+
+def test_a_row_stored_in_a_shadow_is_the_shadows_text_whatever_its_label_names(directory):
+    routes_read_now({"acme": _route()})
+    _request()
+    with embedding_route.storing("acme", "docs~derived", ["docs"]):
+        assert _choose(query=False) is None
+
+
+def test_a_mixed_call_is_held_with_the_fallback_off_and_sent_to_the_deployment_with_it_on(
+    directory,
+) -> None:
+    routes_read_now({"acme": _route(fallback=False)})
+    _request()
+    with embedding_route.storing("acme", "docs", [RESTRICTED]):
+        with pytest.raises(EmbeddingRouteHeld) as held:
+            _choose(query=False)
+        assert "outside its scope" in held.value.message
+        routes_read_now({"acme": _route(fallback=True)})
+        assert _choose(query=False) is None
+
+
+def test_a_requests_undeclared_document_call_is_unnamed(directory) -> None:
+    routes_read_now({"acme": _route(fallback=False)})
+    _request()
+    with pytest.raises(EmbeddingRouteHeld) as held:
+        _choose(query=False)
+    assert "names no namespace" in held.value.message
+
+
+def test_carried_text_names_the_scope_of_a_call_that_declares_no_stored_text(directory):
+    routes_read_now({"acme": _route(fallback=False)})
+    _request()
+    with endpoint_posture.carrying([("acme", REPO)]):
+        assert _choose(query=False) is None
+    with endpoint_posture.carrying([("acme", "docs")]):
+        assert _choose(query=False) is not None
+
+
+def test_a_job_call_is_judged_by_its_attribution_namespace(directory) -> None:
+    routes_read_now({"acme": _route()})
+    with customer.for_org("acme", namespace="docs"):
+        assert _choose(query=False) is not None
+    with customer.for_org("acme", namespace=RESTRICTED):
+        assert _choose(query=False) is None
+    with customer.for_org("acme"), pytest.raises(EmbeddingRouteHeld):
+        _choose(query=False)  # a job naming no namespace is unnamed
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        ({"held": True}, "held by a platform admin"),
+        ({"key_lost": True}, "sealing root"),
+        ({"spaces": frozenset({"other"})}, "not verified"),
+    ],
+)
+def test_a_route_that_does_not_serve_holds_stored_text_with_the_fallback_off(
+    directory, change: dict[str, Any], why: str
+) -> None:
+    routes_read_now({"acme": _route(**change)})
+    _request()
+    with embedding_route.storing("acme", "docs"):
+        with pytest.raises(EmbeddingRouteHeld) as held:
+            _choose(query=False)
+        assert why in held.value.message
+        assert held.value.extra["retry_after_s"] == int(embedding_route.HOLD_S)
+        routes_read_now({"acme": _route(fallback=True, **change)})
+        assert _choose(query=False) is None
+
+
+def test_an_embedder_no_route_serves_holds_stored_text_with_the_fallback_off(directory):
+    routes_read_now({"acme": _route()})
+    _request()
+    with embedding_route.storing("acme", "docs"), pytest.raises(EmbeddingRouteHeld):
+        _choose(query=False, space="")
+
+
+def test_the_deployments_own_and_a_verifications_calls_are_never_judged(directory) -> None:
+    route = _route()
+    routes_read_now({"acme": route})
+    _request()
+    with embedding_route.storing("acme", "docs"), embedding_route.deployment_own():
+        assert _choose(query=False) is None
+    other = _route(base_url="https://new.acme.example/v1", spaces=frozenset())
+    with embedding_route.verifying(other):
+        assert _choose(query=False) == other
+        assert embedding_route.is_verifying()
+
+
+def test_an_unreadable_classification_is_unnamed(directory) -> None:
+    routes_read_now({"acme": _route(fallback=False)})
+    _request()
+    directory.fail = True
+    assert asyncio.run(embedding_route.in_scope("acme", "docs")) is None
+    with embedding_route.storing("acme", "docs"), pytest.raises(EmbeddingRouteHeld):
+        _choose(query=False)
+
+
+def test_the_repositories_are_read_once_a_refresh_for_every_call(directory) -> None:
+    async def many() -> None:
+        for _ in range(200):
+            assert await embedding_route.in_scope("acme", "docs") is True
+            assert await embedding_route.in_scope("acme", REPO) is False
+
+    asyncio.run(many())
+    assert directory.repository_reads == 1
+    embedding_route.drop_scope("acme")
+    asyncio.run(many())
+    assert directory.repository_reads == 2
+
+
+def test_the_breaker_opens_after_failures_in_a_row_and_lets_one_call_through_after(
+    directory, settings_override
+) -> None:
+    settings_override(embedding_route_breaker_failures=2, embedding_route_breaker_open_s=30)
+    route = _route()
+    routes_read_now({"acme": route})
+    _request()
+    embedding_route._breaker(route).logged_at = float("inf")  # no last-error write
+    embedding_route.failed(route, "answered HTTP 500")
+    assert embedding_route.open_for(route) == 0
+    embedding_route.failed(route, "answered HTTP 500")
+    assert 29 < embedding_route.open_for(route) <= 30
+    with embedding_route.storing("acme", "docs"):
+        with pytest.raises(EmbeddingRouteHeld) as held:
+            _choose(query=False)
+        assert held.value.extra["retry_after_s"] == 30
+        embedding_route._breaker(route).open_until = 1.0  # its time passed
+        assert _choose(query=False) == route  # one call tries the route
+        with pytest.raises(EmbeddingRouteHeld):
+            _choose(query=False)  # the next waits on that one
+        embedding_route.answered(route)
+        assert _choose(query=False) == route
+
+
+def test_a_new_generation_starts_with_a_closed_breaker(directory) -> None:
+    route = _route()
+    embedding_route._breaker(route).open_until = float("inf")
+    assert embedding_route.open_for(route) > 0
+    assert embedding_route.open_for(_route(generation=2)) == 0
+
+
+def test_writes_embed_before_answering_for_an_org_whose_fallback_is_off() -> None:
+    routes_read_now({"acme": _route(fallback=False), "beta": _route(org="beta", fallback=True)})
+    assert asyncio.run(embedding_route.holds_writes("acme")) is True
+    assert asyncio.run(embedding_route.holds_writes("beta")) is False
+    assert asyncio.run(embedding_route.holds_writes("gamma")) is False
+    routes_unread()
+    assert asyncio.run(embedding_route.holds_writes("gamma")) is True
+
+
+def test_the_routed_orgs_are_none_while_the_routes_are_unread() -> None:
+    routes_read_now({"acme": _route()})
+    assert asyncio.run(embedding_route.routed_orgs()) == frozenset({"acme"})
+    routes_unread()
+    assert asyncio.run(embedding_route.routed_orgs()) is None
+
+
+def test_the_cache_model_is_the_routes_own_and_moves_with_its_generation() -> None:
+    route = _route()
+    model = route.cache_model(SPACE)
+    assert model.startswith("route:")
+    assert model != _route(generation=2).cache_model(SPACE)
+    assert model != _route(org="beta").cache_model(SPACE)
+    assert model != route.cache_model("space-b")
+    assert model == _route(base_url="HTTPS://EMBED.acme.example/v1/").cache_model(SPACE)
+
+
+def test_noting_lists_the_routes_that_answered() -> None:
+    route = _route()
+    with embedding_route.noting() as answered:
+        embedding_route.answered(route)
+    assert answered == [route]
+    embedding_route.answered(route)  # outside a block: nothing kept
+    assert answered == [route]

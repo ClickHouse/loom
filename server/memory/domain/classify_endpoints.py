@@ -46,6 +46,11 @@ def _one_host(url: str) -> tuple[str, SplitResult | None, str]:
     return "", parts, host
 
 
+def one_host(url: str) -> tuple[str, SplitResult | None, str]:
+    """`_one_host`, for another endpoint a tenant names (an org's embedding route)."""
+    return _one_host(url)
+
+
 def classify_route(url: str) -> tuple[str, bool]:
     """(refusal, via gateway) for a classifier at `url`, from its one host: refusal is
     "" when it may be called (a host off the gateway's network is still vetted at the
