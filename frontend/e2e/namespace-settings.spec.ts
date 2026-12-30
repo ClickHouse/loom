@@ -142,3 +142,53 @@ test("a collection's settings on a server without collection.settings_set say so
   const { dialog } = await addOptOut(page, "collection", { absentOps: ["collection.settings_set"] });
   await expect(dialog.getByRole("alert")).toHaveText("This server does not serve collection settings yet.");
 });
+
+test("an administrator schedules a preview, enables changes and pauses the rule", async ({ page }) => {
+  await installApi(page);
+  let policy: Record<string, unknown> = {
+    mode: "manual",
+    min_passes: 3,
+    max_fails: 0,
+    reject_after_fails: 0,
+    promotion: null,
+  };
+  await page.route("**/v1/namespace.get", (route) =>
+    route.fulfill({
+      json: {
+        found: true,
+        namespace: posted(route).namespace,
+        owner_email: "e2e@example.com",
+        description: "",
+        tags: [],
+        active: true,
+        visibility: "private",
+        classification: "standard",
+        kind: "memory",
+        curator_mode: "findings",
+        proposal_policy: policy,
+        created_at: "",
+        updated_at: "",
+      },
+    }),
+  );
+  await page.route("**/v1/namespace.register", (route) => {
+    const body = posted(route);
+    policy = body.proposal_policy as Record<string, unknown>;
+    return route.fulfill({ json: { namespace: body.namespace, registered: true } });
+  });
+  const dialog = await governance(page, "namespace");
+  await dialog.getByRole("tab", { name: "General" }).click();
+  await dialog.getByText("Scheduled maintenance · Off").click();
+  await dialog.getByText("Demote episodic memories").click();
+  await dialog.getByRole("button", { name: "Schedule preview" }).click();
+  await dialog.getByText("Scheduled maintenance · Preview only").click();
+  expect(policy.maintenance).toMatchObject({ mode: "preview", key_prefix: "alerts/", actions: ["episodic"] });
+  await dialog.getByRole("checkbox", { name: /Allow automatic changes/ }).click();
+  await dialog.getByRole("button", { name: "Enable automatic maintenance" }).click();
+  await dialog.getByText("Scheduled maintenance · Automatic").click();
+  expect(policy.maintenance).toMatchObject({ mode: "apply" });
+  await dialog.getByRole("button", { name: "Pause maintenance" }).click();
+  await expect(dialog.getByText("Scheduled maintenance · Paused")).toBeVisible();
+  expect(policy.maintenance).toMatchObject({ mode: "paused", actions: ["episodic"] });
+  expect(policy.min_passes).toBe(3);
+});

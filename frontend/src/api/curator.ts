@@ -135,6 +135,7 @@ export interface CuratorFlagged extends CuratorFindings {
 
 /** The namespace's newest scheduled pass, from its row of the run ledger. */
 export interface CuratorLastPass {
+  maintenance?: Record<string, number>;
   run_id: string;
   started_at: string;
   /** The row's status: `active` while the pass runs, then `completed` or `failed`. */

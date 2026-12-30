@@ -6,8 +6,7 @@ reader of the target who does not read the restricted namespace is served no suc
 `memory.export_evidence` or `memory.search`; a reader of both is served it by each.
 
 Skips without LOOM_BASE_URL, and on a server that does not enforce auth (an auth-off server
-labels no write). The ClickHouse read of where the chunk is stored skips under the Postgres
-authority.
+labels no write).
 """
 
 from __future__ import annotations
@@ -42,11 +41,6 @@ def _ok(base: str, token: str, op: str, body: dict[str, Any], run: str = "") -> 
     r = _post(base, token, op, body, run)
     assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
     return dict(r.json())
-
-
-def _postgres(base: str) -> bool:
-    with httpx.Client(base_url=base, timeout=30.0) as c:
-        return bool(c.get("/v1/health").json().get("storage_authority") == "postgres")
 
 
 @pytest.mark.slow
@@ -87,14 +81,14 @@ def test_a_bundle_imported_from_a_restricted_read_is_served_only_to_its_readers(
     assert [c["content"] for c in bundle] == [TEXT]
     body = {"org": org, "namespace": dst, "agent": "a", "chunks": bundle}
     assert _ok(base, bot, "memory.import_evidence", body, run)["chunks_written"] == 1
-    if not _postgres(base):
-        stored = ch_client.query(
-            "SELECT namespace, label_set_id FROM loom.memory_chunks FINAL"
-            " WHERE org = {org:String} AND session_id = {s:String}"
-            " AND namespace IN ({dst:String}, {shadow:String}) AND tombstoned_at IS NULL",
-            parameters={"org": org, "s": session, "dst": dst, "shadow": f"{dst}{SHADOW}"},
-        ).result_rows
-        assert [(ns, set_id != 0) for ns, set_id in stored] == [(f"{dst}{SHADOW}", True)]
+    # The chunks are in ClickHouse under either memory authority (`insert_content_rows`).
+    stored = ch_client.query(
+        "SELECT namespace, label_set_id FROM loom.memory_chunks FINAL"
+        " WHERE org = {org:String} AND session_id = {s:String}"
+        " AND namespace IN ({dst:String}, {shadow:String}) AND tombstoned_at IS NULL",
+        parameters={"org": org, "s": session, "dst": dst, "shadow": f"{dst}{SHADOW}"},
+    ).result_rows
+    assert [(ns, set_id != 0) for ns, set_id in stored] == [(f"{dst}{SHADOW}", True)]
     # The import stored the shadow's first label set: another server process serves the
     # chunk from its next watermark poll.
     acl_change_adopted()

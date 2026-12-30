@@ -17,7 +17,15 @@ from typing import Any
 
 import pytest
 
-from server.core import content_deliveries, lease_writes, pg, pg_lease, rmt_carry, write_deadline
+from server.core import (
+    content_deliveries,
+    lease_writes,
+    naming,
+    pg,
+    pg_lease,
+    rmt_carry,
+    write_deadline,
+)
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, ValidationError
 from server.core.hashing import served_row_value, sha256_value
 from server.memory.store import (
@@ -248,6 +256,47 @@ async def test_a_send_over_two_orgs_opens_and_closes_a_row_per_pair_in_one_state
     assert [first[:2], second[:2]] == [("o", "a"), ("p", "b")] and first[2] == second[2]
     assert world.log.count("open") == 1 and world.log.count("close") == 1
     assert world.rows == {}
+
+
+async def test_a_shadow_chunk_send_opens_its_row_in_the_shadow_and_tries_both_names_locks(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A chunk stored in a derived shadow, as an evidence import stores a labelled chunk,
+    commits its delivery row under the shadow, which a namespace erasure of the target reads
+    since the scope it erases lists the shadow (`saga_steps.erased_scope`), and tries the
+    refusal locks of both names its key is held under, as every write does, so an erasure
+    page that holds either refuses it."""
+    from server.erasure.app import saga_steps
+
+    opened: list[set[tuple[str, str]]] = []
+    tried: list[set[str]] = []
+    real_insert = _CH.insert
+    real_fetchval = _Conn.fetchval
+
+    async def insert(self: _CH, table: str, rows: Any, **kw: Any) -> None:
+        opened.append({(org, ns) for org, ns, _ in world.rows})
+        await real_insert(self, table, rows, **kw)
+
+    async def fetchval(self: _Conn, sql: str, *args: Any) -> Any:
+        if sql == refusals._TRY_SHARED:
+            tried.append(set(args[0]))
+        return await real_fetchval(self, sql, *args)
+
+    async def no_mirrors(*_: Any, **__: Any) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(_CH, "insert", insert)
+    monkeypatch.setattr(_Conn, "fetchval", fetchval)
+    monkeypatch.setattr(saga_steps, "mirrors_of", no_mirrors)
+    shadow = naming.shadow_of("ns")
+    row = _row("loom.memory_chunks", namespace=shadow)
+    await refusals.insert_content_rows(_CH(world), "loom.memory_chunks", [row])
+    assert opened == [{("o", shadow)}]
+    (names,) = tried
+    assert {refusals._scope("namespace", "o", n) for n in ("ns", shadow)} <= names
+    assert world.rows == {} and world.landed[0]["namespace"] == shadow
+    async with saga_steps.erased_scope("o", "namespace", "ns") as erased:
+        assert shadow in erased
 
 
 @pytest.mark.parametrize(

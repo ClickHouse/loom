@@ -264,14 +264,23 @@ def before_import_gate(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     return asked
 
 
-async def test_a_chunk_with_no_user_waits_for_every_replica_to_erase_it_in_the_shadow(
-    bound: Bound, world: World, wired: tuple[ImportCH, list[str]], before_import_gate: list[int]
+@pytest.mark.parametrize("read", ["vault", "handbook"], ids=["shadow", "removal"])
+async def test_a_labelled_chunk_with_no_user_waits_for_every_replica_to_run_the_gate(
+    bound: Bound,
+    world: World,
+    wired: tuple[ImportCH, list[str]],
+    before_import_gate: list[int],
+    read: str,
 ) -> None:
-    """Fails when an import stores a chunk with no user in the shadow while an older replica
-    serves: that replica's user erasure matches such a chunk under the shadow's name alone,
-    so it would leave one whose parent row lies in the target and pass its census. The call
-    is refused before the blacklist, the label state or the embedder sees anything."""
-    world.records[TOKEN_RUN] = _reads("vault")
+    """Fails when an import stores a chunk with no user under a label while an older
+    replica serves. In the shadow, that replica's user erasure matches such a chunk under
+    the shadow's name alone, so it would leave one whose parent row lies in the target and
+    pass its census. In the target with a removal, it names a chunk with no user by every
+    link at its position, so the chunk the removal hides from a reader would name and hold
+    the one that reader is served. The call is refused before the blacklist, the label
+    state or the embedder sees anything."""
+    world.records[TOKEN_RUN] = _reads(read)
+    world.everyone = {"handbook"}
     with pytest.raises(OverloadedError) as refused:
         await evidence_transfer.handle_memory_import_evidence(_import())
     assert refused.value.extra == {
@@ -283,11 +292,13 @@ async def test_a_chunk_with_no_user_waits_for_every_replica_to_erase_it_in_the_s
     assert label_scope.IMPORT_CHUNKS_MIGRATION in before_import_gate
 
 
-async def test_a_chunk_bound_to_a_user_or_stored_in_the_target_does_not_wait_for_the_gate(
+async def test_a_chunk_bound_to_a_user_or_stored_unlabelled_does_not_wait_for_the_gate(
     bound: Bound, world: World, before_import_gate: list[int]
 ) -> None:
     """Every build's user erasure matches a chunk bound to its user, and one stored in the
-    target under the target's name, so neither waits for the import gate."""
+    target under the target's name; every build names a bound chunk by its own links, and
+    an unlabelled one is a row of the target for every reader of it. Neither waits for the
+    import gate."""
     await evidence_transfer.handle_memory_import_evidence(_import())
     assert _stored(bound) == _row(NS, 0, [])
     bound.ch.inserts.clear()

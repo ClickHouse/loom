@@ -778,6 +778,20 @@ id does, so a hidden row makes no key ambiguous. `memory.conflicts` and `memory.
 name no conflicting peer the caller may not read, not even by its id, under any read scope
 (`conflicts.ids_in_scope`), and `memory.conflicts` says that one was left out
 (`conflict_with_hidden`); `memory.dedup_list` names no canonical the caller may not read.
+`memory.dedup_resolve` settles a pair that list names, a pair stored in the shadow
+included. It finds both ids under the target and its shadow in one statement under the
+condition less the requested versions, reads in full only the heads that condition
+admits (`reads.served_heads_by_ids`), and writes each row under the name it is stored in,
+judging the head it lands over by the condition again. A row the caller may not read, or
+one rewritten since under a label set it does not read, answers as a missing one: nothing
+of it is cleared or tombstoned, and the call's statements, answer and audit labels are
+those of a pair without it. The exception is an id held under two keys of one name (a
+namespace restored into itself under another agent): it is read and written at that
+name's newest head of it, so a newer head the caller may not read answers as missing,
+though the other key's head is one it reads. With the label sets unread the scope serves
+no shadow row, so a pair stored there answers as missing. A kind's row tombstoned by id
+there, by this op or a blacklist sweep, retires its key's records under the target, as a
+delete does.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
 with `get_by_key_for_write`, which leaves no row out. `memory.bulk_set` lands above a head
@@ -1773,12 +1787,15 @@ again is stored for that namespace's readers alone:
   422 `label_too_wide`. A record or label state that cannot be read refuses it 503
   `derivation_pending`, and a label that names or drops a namespace while a live build does
   not store labels refuses it 503 `rollout_incomplete`, as any labelled write is refused.
-- A call that would store a chunk with no user in the shadow is refused 503
-  `rollout_incomplete`, with `retryable: true`, while a live build is older than
-  `label_scope.IMPORT_CHUNKS_MIGRATION` (`evidence_transfer._refuse_unbound_apart`,
-  `instances.fleet_at_cached`): that build's user erasure matches such a chunk under the
-  shadow's name alone and would leave it. `loom doctor --rollback-to` refuses a rollback
-  below that migration while such a chunk is stored (`rollback_import_chunks`).
+- A call that would store a chunk with no user under a label, in the shadow or in the
+  target with a removal, is refused 503 `rollout_incomplete`, with `retryable: true`,
+  while a live build is older than `label_scope.IMPORT_CHUNKS_MIGRATION`
+  (`evidence_transfer._refuse_unbound_labelled`, `instances.fleet_at_cached`): that
+  build's user erasure matches a chunk in the shadow under the shadow's name alone and
+  would leave it, and it names a chunk in the target by every link at its session and
+  index, so a chunk a removal hides would name and hold the one beside it.
+  `loom doctor --rollback-to` refuses a rollback below that migration while such a chunk
+  is stored (`rollback_import_chunks`).
 
 Nothing is stored in any of these cases.
 
@@ -4654,11 +4671,12 @@ lessons, the memory heads a hit's code links and the out-of-date marks are read 
 `code_links.served_heads` and `heads_by_identity`) reads no requested version either
 (`label_scope.without_requested`). The worklist's stale verifications and duplicates,
 and `memory.dedup_list`, report on the namespace's rows too, and list no requested
-version. The triples are read once per request (`namespace_labels.requested_rows`), and
-each open request is checked again against the holder's grants, lists and sources before
-it admits anyone (`publish_requests.still_holds`), so a holder who loses one of them stops
-reading the row while the request stays open. A caller named in no request issues no
-statement for them: the org's open requests by holder are one value of the grant cache
+version, and `memory.dedup_resolve` settles none. The triples are read once per request
+(`namespace_labels.requested_rows`), and each open request is checked again against the
+holder's grants, lists and sources before it admits anyone
+(`publish_requests.still_holds`), so a holder who loses one of them stops reading the row
+while the request stays open. A caller named in no request issues no statement for them:
+the org's open requests by holder are one value of the grant cache
 (`grant_cache.PUBLICATION_REQUESTS`), which opening or closing a request drops in its
 process and moves the watermark of for every other, with no grant map dropped and no policy
 moved. `memory.get_by_id` and the disclosure
@@ -4741,9 +4759,11 @@ lists it, once declined, as `publication_declined` to its person, whichever targ
 declined request off that list: the read keeps the newest request of each row and target
 (`publication_requests.declined_for`), so a request to another target leaves it listed. The
 cap of `publication_requested` is the cap of the read of every request naming the caller.
-`publication_declined` reads at most 200 such requests of its person, those closed last
+`publication_declined` reads at most 200 declined requests of its person, those closed last
 across every namespace (`publish_requests.DECLINED_READ_MAX`), and is `capped` when it reads
-that many.
+that many. The 200 include the requests the worklist then leaves out, whose rows' heads it
+reads after them: a request closed before those 200 is not read, even when the worklist
+lists none of them, and `publication_declined` is `capped`.
 
 ## When items leave
 

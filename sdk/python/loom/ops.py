@@ -20170,6 +20170,7 @@ class CuratorStatusOutput(TypedDict, total=False):
 class CuratorLastPass(TypedDict, total=False):
     "The namespace's newest scheduled pass, from its row of the run ledger."
 
+    maintenance: NotRequired[dict[str, int]]
     run_id: Required[str]
     started_at: Required[str]
     status: Required[str]
@@ -41856,7 +41857,24 @@ class ProposalPolicy(TypedDict, total=False):
     min_passes: NotRequired[int]
     max_fails: NotRequired[int]
     reject_after_fails: NotRequired[int]
+    maintenance: NotRequired[Optional["CuratorMaintenance"]]
     promotion: NotRequired[Optional["TeamPromotion"]]
+
+
+class CuratorMaintenance(TypedDict, total=False):
+    "A shared namespace's bounded rule for the scheduled Curator pass."
+
+    mode: NotRequired[Literal["paused", "preview", "apply"]]
+    key_prefix: Required[str]
+    actions: Required[
+        list[Literal["episodic", "preference", "direct", "reject_preferences", "pin", "rotate"]]
+    ]
+    max_changes: NotRequired[int]
+    expiry_days: NotRequired[int]
+    pin_sessions: NotRequired[int]
+    pin_days: NotRequired[int]
+    pin_cap: NotRequired[int]
+    convert_days: NotRequired[int]
 
 
 class TeamPromotion(TypedDict, total=False):
