@@ -14,8 +14,9 @@ worker, which the restore drills would verify, remove or refuse, and
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
 credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
-refuses it as contended. `as_person` runs an in-process handler call as a person's token,
-and `as_caller` awaits one as any caller's.
+refuses it as contended, and `past_pending_publication_sync` one that answered that it is
+committed and its rows have yet to land. `as_person` runs an in-process handler call as a
+person's token, and `as_caller` awaits one as any caller's.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
 sensitivity. `auth_on` tells whether the server checks bearers, and
 `require_mirrored_sources` skips a case on a server that takes no new mirrored source.
@@ -24,7 +25,8 @@ sensitivity. `auth_on` tells whether the server checks bearers, and
 builds a live grant row, which `grant_rows` writes on the caller's loop and `seed_grants`
 from a sync helper, for a subject no server has read. `granted_to_everyone` writes
 collections every reader of an org reads. `in_postgres` runs a Postgres call
-from a sync helper.
+from a sync helper. `place_org` has a cell hold a fresh org before an operator's first
+request.
 `from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
 `SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
 `add_insert_settings` adds settings to a client's inserts, such as `compatibility =
@@ -112,6 +114,36 @@ async def past_admission_contention(
             return r
         await asyncio.sleep(float(detail.get("retry_after_s") or 1))
     return await send()
+
+
+def committed_unpublished(r: httpx.Response) -> bool:
+    """Whether `r` refuses a write that is committed and whose ClickHouse rows did not land
+    while it waited: 503 `PUBLICATION_PENDING` with `committed: true`."""
+    try:
+        detail = r.json()["detail"] if r.status_code == 503 else None
+    except (ValueError, KeyError, TypeError):
+        return False
+    pending = isinstance(detail, dict) and detail.get("code") == "PUBLICATION_PENDING"
+    return pending and detail.get("committed") is True
+
+
+def past_pending_publication_sync(
+    send: Callable[[], httpx.Response], *, within: float = 60.0
+) -> httpx.Response:
+    """The answer to `send()`. A write that is committed but whose ClickHouse rows did not
+    land while it waited (503 `PUBLICATION_PENDING`, `committed: true`) is sent again each
+    second until it answers otherwise or `within` seconds have passed: for a setup write
+    that sets the same state when it is repeated. `namespace.register` and
+    `conversation.set_logging` write the row on each call, so their 200 says that it landed.
+    `collection.settings_set` finds the values stored and writes nothing, so its 200 after a
+    refusal says only that they are committed. Any other answer, another code under 503 and
+    the refusal the deadline leaves included, is returned as it came."""
+    until = time.monotonic() + within
+    while True:
+        r = send()
+        if not committed_unpublished(r) or time.monotonic() >= until:
+            return r
+        time.sleep(1)
 
 
 # What a write may declare its content derives from: any one of them is a declaration.
@@ -410,6 +442,22 @@ def _copy_to_heads(ch_client: Any, keys: set[tuple[str, str]]) -> None:
     in_postgres(lambda conn: conn.executemany(sql, heads))
 
 
+def place_org(base: str, org: str) -> None:
+    """A read of `org` with a token of its own, which a cell takes the org in for. An
+    operator's request never does, so a case whose first request is one places the org
+    before it. A server that is no cell answers the read alone."""
+    from server.auth.jwt import mint_token
+
+    token = mint_token(subject="placer", org=org, namespaces=["*"], roles=["viewer"])
+    r = httpx.post(
+        f"{base}/v1/memory.get",
+        json={"org": org, "namespace": "placed", "agent": "a", "memory_key": "none"},
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=60.0,
+    )
+    assert r.status_code == 200, r.text[:400]
+
+
 def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
     """`work(conn)` on a Postgres connection and a loop of its own, so a sync helper runs
     it from a sync or an async test alike and leaves the pool of the test's loop alone."""
@@ -418,9 +466,11 @@ def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
     async def run() -> T:
         import asyncpg
 
+        from server.core import pg
         from server.settings import settings
 
-        conn = await asyncpg.connect(settings.pg_dsn)
+        # Marked as the server marks its own sessions, or a cell refuses a seed's new org.
+        conn = await asyncpg.connect(settings.pg_dsn, server_settings=pg.marker_settings())
         try:
             return await work(conn)
         finally:

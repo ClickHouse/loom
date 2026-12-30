@@ -540,7 +540,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.app.bm25:_corpus",
             "server.knowledge.store.chunk_terms:_counts_sql",
             "server.knowledge.store.documents:highest_number",
-            "server.knowledge.store.past_time:holds_imported",
             "server.knowledge.store.vector_index:live_chunks",
             "server.knowledge.store.vector_index:written_7d",
             "server.memory.app.procedure_plane_health:procedure_plane",
