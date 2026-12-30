@@ -175,6 +175,7 @@ def _row(kind: str, n: int, *, total: int = 1, served: int = 0, **kw: Any) -> di
         "kind": kind,
         "id": _id(n),
         "memory_key": f"k{n}",
+        "namespace": "n",
         "agent": "bot",
         "user_id": "-",
         "session_id": "-",
@@ -3984,6 +3985,41 @@ def test_a_row_the_authority_no_longer_serves_is_dropped_and_stays_in_total(
     assert (by_kind["proposal"].total, by_kind["proposal"].truncated) == (1, False)
     # The usage read names only what is still listed.
     assert ch.statements(USAGE)[0].params["ids"] == [_id(2)]
+
+
+def test_a_shadow_row_is_checked_and_counted_under_the_namespace_it_is_stored_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row of the derived shadow keeps the namespace it is stored in: the Postgres
+    authority's head check looks it up there, so it stays listed, and the reply names the
+    target. Its `used` and `harm` are read from the target's ledger, where an outcome
+    addressed to the namespace records them under its id (`memory.outcome`). Fails when
+    the ranking answer names each row's namespace as the target, which drops the row."""
+    shadow = _row("proposal", 4, namespace="n~derived")
+
+    async def heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
+        assert keys == [
+            ("o", "n", "bot", "-", "-", "k1"),
+            ("o", "n~derived", "bot", "-", "-", "k4"),
+        ]
+        return {k: {"version": 7, "redacted_at": None} for k in keys}
+
+    async def admit(org: str, namespaces: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(lifecycle.pg, "enabled", lambda: True)
+    monkeypatch.setattr(lifecycle.pg_memory, "heads_by_keys", heads)
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    usage = [{"mid": _id(4), "used": 2, "harm": 1}]
+    ch = _ch([_row("conflict", 1), shadow], usage=usage).install(monkeypatch)
+    out = _run()
+    assert [(i.kind, i.memory_id, i.used_count, i.harm_count) for i in out.items] == [
+        ("conflict", _id(1), 0, 0),
+        ("proposal", _id(4), 2, 1),
+    ]
+    assert out.namespace == "n"
+    [read] = ch.statements(USAGE)
+    assert (read.params["ns"], read.params["ids"]) == ("n", [_id(1), _id(4)])
 
 
 def test_every_statement_runs_inside_the_published_barrier(

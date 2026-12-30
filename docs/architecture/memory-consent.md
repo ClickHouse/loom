@@ -154,14 +154,17 @@ An unfinished erasure blocks the new intake it may reach until it completes or i
 abandoned. A namespace erasure blocks writes to its own namespaces. A user erasure
 blocks every namespace of the organization: its refusals also bind the writers of
 derived copies, which its capture finds only as it runs. A session erasure blocks only
-intake of its own session's rows. The policy read leaves out erasures of other single
-namespaces and other namespaces' sessions; a scope it cannot parse, or a full page of 100
-of the remaining unfinished erasures, blocks the organization too. The policy read
-filters the organization and scope in `PREWHERE`, before `FINAL`, so a write reads its
-organization's ledger rows and only the `org` column of the others. A user erasure's
-`kinds.recompute` step writes past that erasure and the erasures of users other than the
-user of the rows it writes: it sets again the status of other writers' hypotheses that
-the erased user's experiments assessed, each value unchanged and still checked against
+intake of its own session's rows. A row stored in a namespace's derived shadow is judged
+as a row of the namespace (`naming.target_of`): the namespace's erasure, and its
+session's, erase the shadow's rows too ([labels](labels.md#erasure)), so a labelled write
+waits for them as a write stored in the namespace does. The policy read leaves out
+erasures of other single namespaces and other namespaces' sessions; a scope it cannot
+parse, or a full page of 100 of the remaining unfinished erasures, blocks the organization
+too. The policy read filters the organization and scope in `PREWHERE`, before `FINAL`, so a
+write reads its organization's ledger rows and only the `org` column of the others. A user
+erasure's `kinds.recompute` step writes past that erasure and the erasures of users other
+than the user of the rows it writes: it sets again the status of other writers' hypotheses
+that the erased user's experiments assessed, each value unchanged and still checked against
 the policy, so no two user erasures wait on each other. Another erasure that may reach
 those rows holds the step back: once every namespace ran, the step fails and the saga
 runs it again without counting the attempt. A failed policy read refuses

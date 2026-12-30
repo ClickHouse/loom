@@ -282,8 +282,8 @@ async def list_history(
             params[name] = int(bound)
     # A version that reads like the one before it, `entities` aside, is the entity
     # tagger's re-emit: a caller's write stamps `updated_at`, a re-emit carries it
-    # forward. It is left out before the limit, so a run of them cannot hide an
-    # older edit. Every other persisted column counts (_SAME_STATE_COLS).
+    # forward. Compare adjacent versions of the key. A consolidation can put a
+    # different memory id between two identical states of the original id.
     rows = await ch.query_all(
         f"""
         SELECT {cols}, _next
@@ -306,7 +306,7 @@ async def list_history(
                 )
                 LIMIT 1 BY memory_id, version
             )
-            WINDOW w AS (PARTITION BY memory_id ORDER BY version
+            WINDOW w AS (PARTITION BY agent, user_id, session_id ORDER BY version
                          ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
         )
         WHERE NOT (_n > 1 AND content_sha256 != '' AND _state = _prev_state)
