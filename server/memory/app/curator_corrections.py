@@ -7,7 +7,8 @@ oldest report first. It opens at most `CORRECTIONS_A_PASS` corrections; a fact i
 over opens none and uses none of them. For each fact, in order, and the first stop gives
 the fact its code:
 
-1. the row is read: gone or not served (`report_closed`), one user's or one session's
+1. the row is read: gone, not served or another row than the report's target, which
+   an id a restore kept can name (`report_closed`), one user's or one session's
    (`private_scope`), a definition or a procedure (`type_not_supported`), longer than
    `CORRECTION_FACT_MAX_CHARS` (`too_long`);
 2. the row is marked `high`, or its text or the report's reads as `high` (`sensitive`):
@@ -234,7 +235,7 @@ async def _fact(
 ) -> _Fact | str:
     """Steps 1 and 2: the fact the report is about as the step may take it up, else the
     code it is passed over with. `memory_id` is the id of the served row at the
-    target's identity, '' for none. A row of one user or one session is never read."""
+    target's identity, '' for none. A target of one user or one session is never read."""
     if not memory_id:
         return codes.CORRECTION_REPORT_CLOSED
     if (target.user_id, target.session_id) != ("-", "-"):
@@ -242,8 +243,8 @@ async def _fact(
     row = await live_row_by_id(at.org, at.namespace, memory_id)
     if row is None or pending_review(row):
         return codes.CORRECTION_REPORT_CLOSED
-    # A restored id can name a row of one user or one session. Only the reported fact may
-    # reach evidence.
+    # A restored id can name another row, one user's or one session's too. Only the
+    # reported fact may reach evidence.
     if (row.agent, row.user_id, row.session_id, row.memory_key) != (
         target.agent,
         target.user_id,
