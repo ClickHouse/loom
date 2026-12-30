@@ -20,7 +20,6 @@ from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.idents import embedded_idents
-from server.code.domain.index.test_conventions import TS_TEST_VARIANT, in_type_test_dir
 from server.code.domain.search_scope import glob_to_re2, split_globs
 from server.code.domain.units import CodeUnit
 from server.code.store.index import is_generated_path
@@ -84,23 +83,15 @@ def _dir_match(path: str, recent_dirs: list[str]) -> bool:
 # test/example/fuzzer code is indexed on purpose (agents ask "how is X tested"), but for
 # a conceptual question the implementation should outrank its tests — demote, never
 # drop.
-_NOISE_DIR_RE = re.compile(
-    r"(?:^|/)(?:tests?|examples?|fuzzers|bench|benches|benchmarks|__tests__|__mocks__)(?:/|$)"
-)
+_NOISE_DIR_RE = re.compile(r"(?:^|/)(?:tests?|examples?|fuzzers|benchmarks)(?:/|$)")
 
 
-# The test file names code.symbol ranks last (`is_noise_path`), and `x.bench.ts`. Its other
-# paths (CI tooling, vendored code, stubs) can be what a question is about.
-_NOISE_FILE_RE = re.compile(
-    r"(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:h|hpp|cpp|cc|cxx|py|go|rs|ts|js)$"
-    r"|\.(?:test|spec|servertest|clienttest|stories|bench)\.[cm]?[jt]sx?$"
-    rf"|{TS_TEST_VARIANT.pattern}"
-)
+_NOISE_FILE_RE = re.compile(r"(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:h|hpp|cpp|cc|cxx)$")
 
 
 def _noise_path(path: str) -> bool:
     """A test, example, fuzzer or benchmark path: what the noise penalty demotes."""
-    return bool(_NOISE_DIR_RE.search(path) or _NOISE_FILE_RE.search(path) or in_type_test_dir(path))
+    return bool(_NOISE_DIR_RE.search(path) or _NOISE_FILE_RE.search(path))
 
 
 # 0.35 with tests/ and ci/ in the corpus: a grid on the C++ conceptual fixture (penalty
@@ -313,90 +304,6 @@ def asks_for_docs(query: str) -> bool:
     return bool(_intent_lexemes(code_tokens(query)) & _DOC_INTENT_TOKENS)
 
 
-# Files beside the program: lockfiles, CI workflow definitions and the code of a
-# documentation package. They hold a repository's common words and implement none of it, so
-# they take the noise penalty too, unless the question asks for them.
-_LOCKFILE_RE = re.compile(
-    r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|bun\.lockb?|go\.sum"
-    r"|(?:yarn|Cargo|Gemfile|Pipfile|composer|deno|flake|mix|pdm|poetry|pubspec|uv)\.lock"
-    r"|Package\.resolved|packages\.lock\.json|gradle\.lockfile)$"
-)
-_CI_WORKFLOW_RE = re.compile(
-    r"(?:^|/)(?:\.(?:github|gitea|forgejo)/(?:workflows|actions)|\.circleci|\.buildkite)/"
-    r"|(?:^|/)(?:\.gitlab-ci\.ya?ml|\.travis\.yml|azure-pipelines\.ya?ml|Jenkinsfile)$"
-)
-_DOCS_PACKAGE_RE = re.compile(
-    r"(?:^|(?:^|/)(?:packages|apps|sites)/)(?:docs|documentation)(?:-v?\d+)?/"
-)
-
-
-# Kinds of demoted file, and the query tokens that mean the asker wants that kind. Test
-# files have `_TEST_INTENT_TOKENS`.
-_ASKED_KINDS: tuple[tuple[re.Pattern[str], frozenset[str]], ...] = (
-    (
-        re.compile(r"(?:^|/)(?:bench|benches|benchmarks)/|\.bench\.[^./]+$"),
-        frozenset({"bench", "benches", "benchmark", "benchmarks", "benchmarking"}),
-    ),
-    (re.compile(r"(?:^|/)__mocks__/"), frozenset({"mock", "mocks", "mocked", "__mocks__"})),
-    (re.compile(r"\.stories\.[^./]+$"), frozenset({"story", "stories", "storybook"})),
-    (_LOCKFILE_RE, frozenset({"lockfile", "lockfiles", "dependency", "dependencies"})),
-    (
-        _CI_WORKFLOW_RE,
-        _TEST_INTENT_TOKENS | {"github", "gitlab", "release", "releases", "deploy", "deployment"},
-    ),
-    (_DOCS_PACKAGE_RE, _DOC_INTENT_TOKENS),
-)
-
-
-def _auxiliary_path(path: str) -> bool:
-    """A lockfile, a CI workflow file, or code of a documentation package. A prose file has
-    a penalty of its own (`is_prose_path`)."""
-    return bool(
-        _LOCKFILE_RE.search(path)
-        or _CI_WORKFLOW_RE.search(path)
-        or (_DOCS_PACKAGE_RE.search(path) and not is_prose_path(path))
-    )
-
-
-def _auxiliary_penalty(*, eligible: bool) -> float:
-    """The fusion-signal multiplier for an auxiliary file on this question:
-    `_NOISE_PENALTY` unless the search is constrained to paths or is a symbol lookup (the
-    caller chose what to read), else 1.0."""
-    return _NOISE_PENALTY if eligible else 1.0
-
-
-# "lock file" as two words: a question about a lock on a file has the same two tokens.
-_LOCK_FILE_WORDS_RE = re.compile(r"\block[ -]files?\b(?!\.\w)", re.I)
-
-
-def _names_path(query: str, path: str) -> bool:
-    """True when a word of `query` is `path` or the end of it. A word with directories
-    names that file only, and not another one of the same name. A bare word without a
-    dot is a file name only when it is a workflow file's own (`Jenkinsfile`): `run` or
-    `build` in a question names no file."""
-    bare = bool(_CI_WORKFLOW_RE.search(path.rsplit("/", 1)[-1]))
-    path = path.lower()
-    for word in re.split(r"[\s\"'`,;()]+", query.lower()):
-        word = re.sub(r"(?::\d+)+$", "", word.rstrip(".:?!")).removeprefix("./")
-        named = "." in word or "/" in word or (bare and word)
-        if named and f"/{path}".endswith(f"/{word.lstrip('/')}"):
-            return True
-    return False
-
-
-def _asked_for(path: str, query: str, tokens: list[str], intent: frozenset[str]) -> bool:
-    """True when a question asks for the kind of file `path` is, or names the file. A
-    question of an issue body's length names files where the fault showed, so there only
-    the opening's words count."""
-    if any(asked & intent and kind.search(path) for kind, asked in _ASKED_KINDS):
-        return True
-    if _is_long(tokens):
-        return False
-    if _LOCKFILE_RE.search(path) and _LOCK_FILE_WORDS_RE.search(query):
-        return True
-    return _names_path(query, path)
-
-
 def _apply_fusion_signals(
     ranked: list[CodeUnit],
     query: str,
@@ -405,7 +312,6 @@ def _apply_fusion_signals(
     catalogue_penalty: float = 1.0,
     prose_penalty: float = 1.0,
     generated_penalty: float = 1.0,
-    auxiliary_penalty: float = 1.0,
 ) -> list[CodeUnit]:
     """Path-noise penalty, stem affinity, embedded-identifier boost, file coherence —
     and, when `prior_cap` > 0, the fan-in prior: x(1 + cap * log1p(fan_in) / log1p(max
@@ -428,12 +334,8 @@ def _apply_fusion_signals(
     for u in ranked:
         s = u.score
         noisy = _noise_path(u.path)
-        if noisy:
-            if not test_intent and not _asked_for(u.path, query, tokens, intent):
-                s *= _NOISE_PENALTY
-        elif auxiliary_penalty != 1.0 and _auxiliary_path(u.path):
-            if not _asked_for(u.path, query, tokens, intent):
-                s *= auxiliary_penalty
+        if not test_intent and noisy:
+            s *= _NOISE_PENALTY
         if catalogue_penalty != 1.0 and _CATALOGUE_FILE_RE.search(u.path):
             s *= catalogue_penalty
         if prose_penalty != 1.0 and is_prose_path(u.path):
