@@ -285,25 +285,45 @@ async def recheck_pointers(
 
 async def first_unshared(org: str, namespace: str, citations: Sequence[Citation]) -> int | None:
     """The place of the first citation that names another namespace's document, or a
-    document of `namespace` written for one user, under the namespace or its derived
-    shadow; None when every citation names the namespace's own shared documents or an
-    address that holds none. What a row every reader of the namespace reads may cite."""
+    document of `namespace` written for one user (`_for_one_user`); None when every
+    citation names the namespace's own shared documents or an address that holds none.
+    What a row every reader of the namespace reads may cite."""
     named = cited_namespaces(org, namespace, citations)
     keys = list(dict.fromkeys(c.ref.key for c in citations))
     served = await copy_freshness.served(org, namespace, keys)
+    names = key_names(namespace)
+    scope = await label_scope.scope(org, names[:1])
     # Every live head under both names, one the label condition hides from the writer
     # included: the row's readers may hold what the writer does not.
-    found = await asyncio.gather(
-        *(
-            documents_repo.document_heads(org, name, served, own_write=True)
-            for name in key_names(namespace)
-        )
+    own, shadow = await asyncio.gather(
+        *(documents_repo.share_heads(org, name, served) for name in names)
     )
-    unshared = {uri for heads in found for uri, head in heads.items() if head.user_id != "-"}
     for n, (citation, cited) in enumerate(zip(citations, named, strict=True)):
-        if cited != namespace or citation.ref.key in unshared:
+        key = citation.ref.key
+        if cited != namespace or _for_one_user(own.get(key), shadow.get(key), scope):
             return n
     return None
+
+
+def _for_one_user(
+    own: Mapping[str, Any] | None, shadow: Mapping[str, Any] | None, scope: label_scope.LabelScope
+) -> bool:
+    """Whether a citation of an address names one user's document: its live head under the
+    namespace was written for one user, or its live head under the derived shadow was. A
+    person's kept version under the shadow beside a shared document under the namespace
+    (`label_scope.holds_kept`) counts only when it is the head the writer is served, as
+    `knowledge.get` serves it: any other writer is served the shared document and cites
+    that, and a refusal would tell them a person keeps a version of it. A one-user head
+    that is the address's only live document is refused whoever may read it, as a write
+    at the address answers the same."""
+    if own is not None and own["user_id"] != "-":
+        return True
+    if shadow is None or shadow["user_id"] == "-":
+        return False
+    if own is None or not label_scope.holds_kept(shadow.get("input_namespaces") or ()):
+        return True
+    admitted = [row for row in (own, shadow) if label_scope.admits(row, scope)]
+    return max(admitted, key=lambda r: int(r["version"]), default=None) is shadow
 
 
 def _unchecked(answers: dict[int, CitationAnswer], reason: str, indexes: Iterable[int]) -> None:
@@ -548,8 +568,10 @@ async def served_revision_heads(
     the newest head the request's label scope admits (`source_claims.served_document_heads`),
     with the size of its text read in the same statement. An address that holds nothing,
     that the read withholds (`copy_freshness.served`) or whose every head the scope leaves
-    out is absent, with the statements `knowledge.get` sends for it. The reads see the
-    caller's own acknowledged write."""
+    out is absent. A head the scope leaves out costs, as in `knowledge.get`, the statements
+    an address that holds nothing costs under the ClickHouse authority, and under the
+    Postgres authority the confirm and purge reads sent for a head in its state. The reads
+    see the caller's own acknowledged write."""
     heads = await source_claims.served_document_heads(org, namespace, list(addresses))
     return {
         uri: ServedHead(str(head["namespace"]), int(head["revision"]), int(head[CONTENT_BYTES]))

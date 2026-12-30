@@ -890,6 +890,8 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.head_reach(ORG, NS, ["doc://a"], ch=ch)
     # A citation check's identifier read: the served head with its text's size.
     await D.head_reach(ORG, NS, ["doc://a"], sized=True, ch=ch)
+    # Whether a row every reader of a namespace reads may cite a document.
+    await D.share_heads(ORG, NS, ["doc://a"], ch=ch)
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
     # The addresses of the documents at a list of address hashes: the words-kept-out
     # list's count of the documents an entry keeps out whole.

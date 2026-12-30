@@ -952,6 +952,72 @@ async def test_a_shadow_head_whose_set_the_scope_did_not_load_reads_as_an_absent
     assert by_id == [] and noted == []
 
 
+@pytest.mark.parametrize("state", ["at_clickhouse", "published_ahead", "owed"])
+async def test_under_postgres_a_hidden_shadow_head_costs_what_knowledge_get_sends(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """Under the Postgres authority a shadow head the scope does not admit answers
+    `missing`, and its reads cost what `knowledge.get` sends for the head's state
+    (`source_claims.served_document`): the same ClickHouse statements, sequential or not,
+    and the same reads of heads and of `purged` removal records. A head at ClickHouse's
+    version costs nothing more; a published head ClickHouse lacks costs a sequential
+    read; an owed head costs a read of the records at its address, beside which
+    `knowledge.get` alone reads the head's text, which the check never reads."""
+    from server.knowledge.app import source_claims
+    from server.knowledge.store import document_removals, pg_documents
+
+    purged: list[Any] = []
+
+    async def no_record(addresses: list[Any], *, ch: Any = None) -> list[Any]:
+        purged.append(list(addresses))
+        return []
+
+    monkeypatch.setattr(document_removals, "purges", no_record)
+    _shadow_scope(monkeypatch, OTHER)
+    noted = _notes(monkeypatch)
+    _labelled(docs)
+    ch = docs.install(monkeypatch)
+    heads = _heads_of(docs)
+    if state != "at_clickhouse":
+        ahead = {**docs.texts[(SHADOW, "doc")], "version": 30, "revision": 3}
+        heads[(SHADOW, "doc")] = pg_documents.Head(ahead, owed=state == "owed")
+    postgres = _postgres(monkeypatch, heads)
+
+    def sent() -> tuple[Any, ...]:
+        cost = ([s.params["ns"] for s in ch.calls], list(docs.sequential), list(postgres))
+        ch.calls.clear(), docs.sequential.clear(), postgres.clear()
+        return (*cost, purged.copy())
+
+    assert await _check(_cite(version=2), _cite(version=3)) == [_unchecked("missing")] * 2
+    checked = sent()
+    purged.clear()
+    assert await source_claims.served_document(ORG, NS, "doc") is None
+    served = sent()
+    text = [("text", SHADOW)] if state == "owed" else []
+    assert checked[:2] == served[:2] and checked[3] == served[3]
+    assert checked[2] + text == served[2]
+    again = state == "published_ahead"
+    assert checked[:2] == ([NS, SHADOW, *[SHADOW] * again], [False, False, *[True] * again])
+    assert bool(checked[3]) is (state == "owed") and noted == []
+
+
+async def test_unreadable_label_state_serves_no_shadow_document(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """While the namespace's label state cannot be read, the scope reads no shadow, as for
+    `knowledge.get`: a document stored there answers `missing` and only the namespace is
+    read."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows_unread=True)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    _labelled(docs)
+    ch = docs.install(monkeypatch)
+    assert await _check(_cite(version=2)) == [_unchecked("missing")]
+    assert [s.params["ns"] for s in ch.calls] == [NS]
+
+
 async def test_a_newer_shadow_version_the_scope_does_not_admit_hides_the_document(
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:

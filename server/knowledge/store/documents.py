@@ -784,15 +784,37 @@ async def head_reach(
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Each live source's newest row as `get_many_by_uris` finds it with `own_write`,
-    `_HEAD_REACH` only, no text (`head_columns`); with `sized`, also the UTF-8 bytes of
-    its text (`CONTENT_BYTES`), read in the same statement as the row they measure. A
-    write's label reads the documents it cites, so each statement is a decision
-    statement."""
+    `_HEAD_REACH` only, no text (`head_columns`). Its answer decides what a request is
+    served: a write's label reads the documents it cites, and with `sized` a citation
+    check and a proposal's sources read the heads `knowledge.get` serves
+    (`source_claims.served_document_heads`), so each statement is a decision statement,
+    tagged by which of the two it serves. With `sized`, also the UTF-8 bytes of each
+    head's text (`CONTENT_BYTES`), read in the statement that reads the row they measure:
+    under the Postgres authority a head newer than ClickHouse's row answers with the
+    measure it keeps, which for text Postgres keeps in base64 (`pg.keep_text`) is of that
+    form, larger than the text."""
     columns = (*_HEAD_REACH, CONTENT_BYTES) if sized else _HEAD_REACH
-    with query_step_tag("label_heads"), decision_reads():
+    with query_step_tag("served_heads" if sized else "label_heads"), decision_reads():
         return await head_columns(
             org, namespace, source_uris, columns, deleted=False, own_write=True, ch=ch
         )
+
+
+# What decides whether a row every reader of a namespace reads may cite a document: each
+# live head's user and its label columns.
+_SHARE_HEAD = ("namespace", "user_id", "label_set_id", "input_namespaces", "reach_removed")
+
+
+async def share_heads(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """Each live source's newest row as `get_many_by_uris` finds it with `own_write`,
+    `_SHARE_HEAD` only, no text (`head_columns`), whatever the request's label scope
+    admits: what decides whether a row every reader of the namespace reads may cite it
+    (`citations.first_unshared`)."""
+    return await head_columns(
+        org, namespace, source_uris, _SHARE_HEAD, deleted=False, own_write=True, ch=ch
+    )
 
 
 _SOURCE_METADATA = (

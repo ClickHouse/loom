@@ -79,6 +79,8 @@ def _head_labels(monkeypatch: pytest.MonkeyPatch) -> None:
 # The read of the heads `knowledge.get` serves (`documents.head_reach`), and of the label
 # columns apart (`documents.label_hidden`).
 _SERVED = "superseded_at, namespace, revision"
+# The read of every head with its user and label columns (`documents.share_heads`).
+_SHARE = "superseded_at, namespace, user_id"
 _LABELS = "SELECT source_uri, version, label_set_id"
 
 
@@ -550,8 +552,10 @@ def _hashed_heads(monkeypatch: pytest.MonkeyPatch, *, user_id: str = "-") -> Rec
         "reach_removed": [ENTRY],
     }
     labels = {"source_uri": URI, "version": 3, "label_set_id": 0, "reach_removed": [ENTRY]}
+    shared = {**_served_head(), "user_id": user_id}
     ch = RecordingCH().on("content_sha256, user_id", [head])
     ch.on(_SERVED, lambda _sql, params: [_served_head()] if params["ns"] == NS else [])
+    ch.on(_SHARE, lambda _sql, params: [shared] if params["ns"] == NS else [])
     ch.on("label_set_id", lambda _sql, params: [labels] if params["ns"] == NS else [])
     ch.install(monkeypatch)
 
@@ -629,14 +633,15 @@ async def test_a_shared_write_citing_one_users_hidden_head_is_refused(
 ) -> None:
     """Whether a row every reader of the namespace reads may cite an address is decided
     on every head: one user's document is refused whether or not the writer may read it,
-    and no label read is sent."""
+    on the label columns read beside the heads, with no label read apart."""
     from server.knowledge.api.models_citations import Citation
     from server.knowledge.app import citations
 
     ch = _hashed_heads(monkeypatch, user_id="alice")
     cited = Citation.model_validate({"ref": {"key": URI, "version": 1}, "quote": "plan"})
     assert await citations.first_unshared(ORG, NS, [cited]) == 0
-    assert not ch.statements("label_set_id")
+    assert [s.params["ns"] for s in ch.statements(_SHARE)] == [NS, f"{NS}~derived"]
+    assert not ch.statements(_LABELS)
 
 
 _MODEL = "acme-embed"

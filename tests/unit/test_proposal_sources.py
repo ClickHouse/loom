@@ -423,6 +423,23 @@ async def test_a_shadow_document_the_scope_does_not_admit_reads_as_an_absent_one
     assert [params["ns"] for _, params in asked] == ["n", "n~derived"]
 
 
+async def test_unreadable_label_state_reads_no_shadow_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While the namespace's label state cannot be read, the scope reads no shadow, as for
+    `knowledge.get`: a document stored there is `unavailable` and only the namespace is
+    read."""
+    from server.core import label_scope
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows_unread=True)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    ch = _installed(monkeypatch, _labelled_documents(held=True))
+    assert await _read([_trace("document", 1)]) == [("document", (), "unavailable")]
+    assert [s.params["ns"] for s in ch.statements(_DOCUMENTS)] == ["n"]
+
+
 async def test_long_references_are_bound_in_slices(
     ch: RecordingCH, reach_reads: list[list[str]]
 ) -> None:

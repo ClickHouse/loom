@@ -27773,7 +27773,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       ClickHouse's row as `knowledge.get` does, where N-1 answers the head's revision.
       N refuses a proposal or a correction item every reader of the namespace reads, with
       422 `citation_not_shared`, when it cites a live document of one user under either
-      name; N-1 looks under the namespace alone and stores the reference. Both builds read
+      name, other than a person's kept version beside the namespace's live shared one
+      that the writer is not served; N-1 looks under the namespace alone and stores the
+      reference. Both builds read
       rows each build writes, so a rollback needs no step.
       `tests/unit/test_citation_check.py`, `tests/unit/test_citation_check_text.py`,
       `tests/unit/test_knowledge_outline.py`, `tests/unit/test_proposal_sources.py` and

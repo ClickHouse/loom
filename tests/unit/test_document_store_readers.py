@@ -120,6 +120,7 @@ READS: dict[str, frozenset[str]] = {
             "revision_heads",
             "section_slice",
             "set_members",
+            "share_heads",
             "shared_document_count",
             "shared_document_exists",
             "shared_items",

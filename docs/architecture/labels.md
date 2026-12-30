@@ -3650,8 +3650,10 @@ tombstoned one included.
   head on the label columns it selects, as `served_document` does, with no read of a label
   set by its id. An outline holds the sections of the served document's chunks under the
   name it is stored under, and a check compares the text stored there. A head the request
-  is not served there answers as an address that holds nothing, with the statements
-  `knowledge.get` sends for it.
+  is not served there answers as an address that holds nothing and costs, as in
+  `knowledge.get`, the statements such an address costs under the ClickHouse authority,
+  and under the Postgres authority the confirm and purge reads sent for a head in its
+  state.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any
@@ -3725,6 +3727,11 @@ function under `server/` that calls `pair_of` without either.
   the key's procedure run ledger, its record and the summaries built from it rest on the
   shared version and stay as they are. Served the shared version, or none, they leave the
   kept version live.
+- **Cite.** A proposal or a correction item for the whole namespace may cite a shared
+  document a person keeps a version of. `citations.first_unshared` reads the live row
+  under both names whatever the request's scope admits, passes over a kept version beside
+  the live shared one unless it is the version the writer is served, and refuses that
+  one, like any other live document of one user, with 422 `citation_not_shared`.
 - **One row key.** A table's row key holds one version, so a kept version beside a shared
   one needs another row key. A `memory.set` settled kept over a version of another user is
   filed under its person's `user_id` and reads the key there. A keyed write whose row would

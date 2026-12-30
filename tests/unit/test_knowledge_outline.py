@@ -382,3 +382,20 @@ def test_a_shadow_document_the_scope_does_not_admit_is_not_found_as_an_absent_on
     hidden = _outline()
     assert hidden.model_dump() == absent.model_dump() and not hidden.found
     assert reads == asked == [("document", "ns"), ("document", _SHADOW)]
+
+
+def test_unreadable_label_state_outlines_no_shadow_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While the namespace's label state cannot be read, the scope reads no shadow, as for
+    `knowledge.get`: a document stored there is not found and only the namespace is read."""
+    from server.core import label_scope
+
+    reads = _labelled_world(monkeypatch, _LABELLED, {_SHADOW: ("Labelled", 2, ["Scope"])})
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows_unread=True)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    assert not _outline().found
+    assert reads == [("document", "ns")]
