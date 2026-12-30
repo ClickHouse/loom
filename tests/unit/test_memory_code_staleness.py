@@ -93,7 +93,9 @@ async def test_names_moved_changed_and_removed_code(monkeypatch) -> None:
     text = note.content_excerpt
     assert "[m1]: `DB::Reader::read` is now at src/new.cpp" in text
     assert "[m2]" in text and "changed" in text and "docs/gone.md" in text
-    assert "memory [m3] is about docs/gone.md, which the code index no longer has" in text
+    assert text.split("\n- ")[3] == (
+        "memory [m3] is about docs/gone.md, which the code index no longer has"
+    )
     assert "DB::Reader::read, which the code index" not in text
     assert note.derived_from == ["m1", "m2", "m3"]
 
