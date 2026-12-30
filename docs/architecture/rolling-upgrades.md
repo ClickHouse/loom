@@ -28002,11 +28002,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       shadow, as both builds record the recall touch and the usage fold's `acted`;
       `memory.set`'s merge and `memory.outcome_run` record under the namespace's name on
       both builds, since the rows they credit are stored there. N-1 records those credits
-      under the namespace's name. N counts a credit for the row of its id stored under the
-      name it was recorded under and for no other, so on N a
-      credit N-1 recorded for a labelled row counts for the namespace's row of its id: for
-      a kept version, whose id is the shared row's, the shared row, as N-1 counts it, and
-      for any other labelled row no row, an undercount while N-1 serves and no leak.
+      under the namespace's name. N counts a credit for the row of its id stored under
+      the name it was recorded under and for no other, so on N a credit N-1 recorded for
+      a labelled row counts for the namespace's row of its id, if one holds it. A kept
+      version keeps the shared row's id, and so does a person's labelled revision of
+      their kept version, so N-1's credit of either counts on N for the shared row, as
+      N-1 counts it. A credit of any other labelled row, whose id no row of the
+      namespace holds, counts for no row: an undercount while N-1 serves, and no leak.
       N-1's reads of a credit N recorded under the shadow: a search hit's counters
       (`include_usage`) take it on the labelled row's hit and on the hit of the
       namespace's row of the same id, as N-1 takes the recall and `acted` credits there;

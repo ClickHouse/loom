@@ -230,7 +230,7 @@ async def test_a_merge_with_a_row_an_earlier_entry_rewrote_lands() -> None:
         memory_id="id0", memory_key="k0", similarity=0.99, pinned=False, canonical=""
     )
     verdicts = {
-        1: NS(verdict="merge", existing_memory_id="id0", peers=[id0]),
+        1: NS(verdict="merge", existing_memory_id="id0", existing_namespace="n", peers=[id0]),
         2: NS(verdict="duplicate", duplicate_of_id="id0", peers=[id0]),
     }
     plan = await _apply_verdicts(None, state, [], verdicts)
@@ -243,7 +243,7 @@ async def test_a_merge_with_a_row_an_earlier_entry_rewrote_lands() -> None:
     _entry(state, "k0", "id0", "n0")
     _entry(state, "k1", "id1", "n1")
     late = await _apply_verdicts(
-        None, state, [], {0: NS(verdict="merge", existing_memory_id="id1")}
+        None, state, [], {0: NS(verdict="merge", existing_memory_id="id1", existing_namespace="n")}
     )
     assert late.merged == ["k0"]
 
@@ -424,7 +424,9 @@ async def test_a_restated_merge_or_rejection_is_listed_with_its_verdict() -> Non
         state = _stored()
         _entry(state, "k", "id1", "s1")
         assert _bulk_skip_gate(_said("k"), "s1", state, None)
-        verdicts = {0: NS(verdict=verdict, existing_memory_id="M", peers=[])}
+        verdicts = {
+            0: NS(verdict=verdict, existing_memory_id="M", existing_namespace="n", peers=[])
+        }
         plan = await _apply_verdicts(None, state, [], verdicts)
         assert [r.conflict_verdict for r in state.results] == [verdict] * 2
         listed = plan.merged if verdict == "merge" else plan.rejected_pinned
@@ -464,7 +466,10 @@ async def test_a_second_restatement_after_a_landing_one_is_unchanged() -> None:
     assert _bulk_skip_gate(_said("a"), "berlin", state, None)
     assert _bulk_skip_gate(_said("a"), "berlin", state, None)
     plan = await _apply_verdicts(
-        None, state, [], {0: NS(verdict="merge", existing_memory_id="T", peers=[])}
+        None,
+        state,
+        [],
+        {0: NS(verdict="merge", existing_memory_id="T", existing_namespace="n", peers=[])},
     )
     assert [r.version for r in state.results] == [0, 1, 1, 0]
     assert [x["memory_key"] for x in plan.memory_rows] == ["a", "t"]
@@ -560,7 +565,7 @@ async def test_a_peer_rewritten_by_a_stale_merge_that_lands_is_not_marked() -> N
         _entry(state, "k2", "Y", "b2")
         _entry(state, "k3", "Z", "c2")
         verdicts = {
-            1: NS(verdict="merge", existing_memory_id="X", peers=[]),
+            1: NS(verdict="merge", existing_memory_id="X", existing_namespace="n", peers=[]),
             2: ConflictResult(verdict=verdict, peers=[peer_y], refined_peers=[peer_y]),
         }
         plan = await _apply_verdicts(None, state, [], verdicts)

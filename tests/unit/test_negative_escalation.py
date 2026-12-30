@@ -521,21 +521,17 @@ async def test_a_kept_version_is_quarantined_alone(monkeypatch):
     assert [c["ns"] for c in ch.counted] == [SHADOW]
 
 
-async def test_another_persons_kept_version_is_never_quarantined_in_its_place(monkeypatch):
-    """Two people's kept versions of one shared row both keep its id in the shadow, under
-    its identity. When the head read by that id answers the other person's version, the
-    reject leaves it and the answer says nothing was quarantined. Fails when the reject
-    compares the id alone: the other person's version is rejected for outcomes reported
-    on this one."""
-    pat = _in_shadow(
-        "-", SHARED_ID, input_namespaces=[label_scope.kept_entry("pat")], label_set_id=7
-    )
-    sam = _in_shadow(
-        "-", SHARED_ID, input_namespaces=[label_scope.kept_entry("sam")], label_set_id=8
-    )
-    ch = _wire_shadow(monkeypatch, pat, sam, pat)
+async def test_a_row_relabelled_before_the_reject_is_not_quarantined(monkeypatch):
+    """The outcome reads a labelled row under one label set, and a relabel before the
+    reject moves the row's head to another set, which the reporter was not served. The
+    reject leaves that head and the answer says nothing was quarantined. Fails when the
+    reject compares the id alone: the relabelled head is rejected for outcomes reported on
+    the version the reporter was served."""
+    served = _in_shadow("s1", "mid-l1", label_set_id=7)
+    relabelled = _in_shadow("s1", "mid-l1", label_set_id=8, version=2)
+    ch = _wire_shadow(monkeypatch, served, relabelled)
     out = await ops.handle_memory_outcome(
-        MemoryOutcomeInput(org="o", namespace="n", memory_id=SHARED_ID, outcome="negative")
+        MemoryOutcomeInput(org="o", namespace="n", memory_id="mid-l1", outcome="negative")
     )
     assert out.recorded is True and out.quarantined is False
     assert _rejected(ch) == []

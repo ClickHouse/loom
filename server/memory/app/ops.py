@@ -184,10 +184,12 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
             if rejections >= threshold and not refuses_retirement(row):
                 leaves = await protection_gate.skipper(input.org, input.namespace, "reject", ch=ch)
                 # The row resolved above, as the authority holds it, under the name it is
-                # stored in. A shadow's copies of the identity's key can carry labels the
-                # reporter does not read, and each person's kept version of a shared row
-                # keeps that row's id, so there only the served row, by its id and label
-                # set, is rejected: the outcomes counted are its own.
+                # stored in. In a shadow only that row is rejected: the shadow's other
+                # copies of the identity's key can carry labels the reporter does not read.
+                # Its label set must match too. A relabel between the read and the reject
+                # moves the row to a set the reporter was not served, and a head of the id
+                # held under another key is another row; the reject leaves either and the
+                # answer says nothing was quarantined.
                 served = (memory_id, int(row.label_set_id or 0)) if is_shadow(stored) else None
 
                 def skips(copy: Any) -> bool:
