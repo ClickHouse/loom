@@ -326,11 +326,12 @@ async def _published_then_covered(w: _SetWrite, ch: Any, model: str) -> None:
     and a stub over a hidden head's both follow: a search's gap leaves the row's delivery
     out from then, since its writer inserts its document. Every step waits for it, stub or
     none, so a step over a hidden head and one at a new key wait alike. The wait reads
-    whether the row is published from `POLL_S` after its delivery comes due, then every
-    `POLL_S` (`pg_publish.own_write_published`): ceil((T - due) / `POLL_S`) reads, at least
-    one, for a publication at T, so 1 to 5 at the defaults (a lane claims the delivery at
-    its first pass of `pg_publish_interval_ms` after it is due and sends it within one
-    `POLL_S`), all after the answer. Then the stub over a hidden head's document
+    whether the row is published from `POLL_S` after its delivery comes due, or at once
+    when that has passed, and its reads are at least `POLL_S` apart
+    (`pg_publish.own_write_published`): at most ceil((T - due) / `POLL_S`) reads, and at
+    least one, for a publication at T, so 1 to 5 at the defaults (a lane claims the
+    delivery at its first pass of `pg_publish_interval_ms` after it is due and sends it
+    within one `POLL_S`), all after the answer. Then the stub over a hidden head's document
     (`_cover_hidden_head`)."""
     if pg.enabled():
         await pg_publish.own_write_published(pg_memory.MEMORY_ROW)
@@ -341,14 +342,11 @@ async def _cover_hidden_head(w: _SetWrite, ch: Any, model: str) -> None:
     """The stub of the row's search document over the document of the head it replaces
     (`_document_stub`) when that is a head the caller is not served, whose document would
     otherwise serve its readers the replaced value until the step's, as private work: it
-    counts in no figure of the request or the step, its `degraded` note stays off every
-    answer, and its log lines are logged once it ends. A write served a live version under
-    Postgres waits for its verdict (`answers_before_verdict`). The step sends it beside its
-    embed and awaits it before it writes the row's document, so the stub lands first. With
-    the provider call taking E, the stub's send S and the publication P left at the step's
-    start (0 on ClickHouse), a step over a hidden head ends max(0, S - max(0, E - P)) later
-    than one at a new key: no later while the provider call outlasts the stub, under
-    Postgres the publication and the stub. The replaced value serves the head's readers
+    adds no statement, metric, span or note to the request or the step, and its log lines
+    are logged once it ends. A write served a live version under Postgres waits for its
+    verdict (`answers_before_verdict`). The step sends it beside its embed and awaits it
+    before it writes the row's document, so the stub lands first; what that costs the
+    step's time is in `judge_after_answer`. The replaced value serves the head's readers
     between the row and the stub, and, when the stub is not sent, until the step's
     document, or under Postgres the lanes' stub once the commit is
     `pg_memory.STAGE_MISS_AFTER_S` old."""
@@ -385,7 +383,14 @@ async def judge_after_answer(
 ) -> None:
     """Embed the row `insert_then_judge` answered for, write its search document, then reach
     its verdict and land it (the module docstring). The write's outcome is counted here,
-    unless its request failed after the insert and counted it (`counted`)."""
+    unless its request failed after the insert and counted it (`counted`).
+
+    The embed (`_embed_and_note`) runs beside the wait for the row's publication under
+    Postgres and the stub over a hidden head's document after it
+    (`_published_then_covered`). With the provider call taking E, the stub's send S and
+    the publication P left at the step's start (0 on ClickHouse), a step over a hidden
+    head ends max(0, S - max(0, E - P)) later than one at a new key: no later while the
+    provider call outlasts the stub, under Postgres the publication and the stub."""
     input = w.input
     stored = "updated" if w.had_existing_row else "created"
     outcome = stored
@@ -393,10 +398,7 @@ async def judge_after_answer(
     started = time.monotonic()
     cost_accumulator.begin_op()
     try:
-        # Beside the embed, every step under Postgres waits for the row's publication,
-        # and a step over a hidden head then sends its stub; both before the row's
-        # document. Over a hidden head the step ends no later than at a new key while the
-        # provider call outlasts the stub, under Postgres the publication and the stub.
+        # Beside the embed: under Postgres every step's wait for the row's publication.
         await after_write.await_followups(
             [_embed_and_note(w, embedder), _published_then_covered(w, ch, embedder.model_name)]
         )

@@ -2861,10 +2861,10 @@ def hidden_work(op: str, rows: int, work: Callable[[], Awaitable[Any]]) -> None:
     logged once it ends, for the operator. The caller's own write is done first; a crash
     or a failure before the removal lands leaves the rows live, which reads resolve by
     the served one. At most `_HIDDEN_SUPERSEDES_MAX` run at once on a process: past it
-    the rows are left live, with an operator's warning, and `work` is never called. The
-    bound is the process's alone, never the verdict steps'
-    (`set_after_answer.answers_before_verdict`), which a later write would then wait for
-    and answer."""
+    the rows are left live, with an operator's warning and a count by op
+    (`loom.labels.supersede_left_live`), and `work` is never called. The bound is the
+    process's alone, never the verdict steps' (`set_after_answer.answers_before_verdict`),
+    which a later write would then wait for and answer."""
     if not rows:
         return
     loop = asyncio.get_running_loop()
@@ -2879,9 +2879,11 @@ def hidden_work(op: str, rows: int, work: Callable[[], Awaitable[Any]]) -> None:
             rows,
             len(_superseding),
         )
+        metrics.count_labels_supersede_left_live(op, rows)
         return
     with request_work.bind(None):
-        task = after_write.schedule(_uncounted(work), name=f"{op}.hidden")
+        task = after_write.schedule(_uncounted(work), name=f"{op}.supersede-hidden")
+    # Only narrows the type: `schedule` returns None with no running loop, and there is one.
     if task is not None:
         _superseding.add(task)
         task.add_done_callback(_superseding.discard)
