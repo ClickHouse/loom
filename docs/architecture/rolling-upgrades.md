@@ -27402,9 +27402,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       keep a line stored `resolved` or `dismissed` as it is, so N-1 opens no report N
       resolved. Over a head at the outcome's version, and over another writer's row, the
       two builds store the same line. Both builds store an item's outcome with the
-      version its write answered, and N stores nothing N-1 does not read: after a
-      rollback N-1 serves a report N resolved on a copy's version as any resolved report
-      and keeps its line. `tests/unit/test_knowledge_reports.py` and
+      version its write answered, or with the head's version where the resume read
+      records the item as the plan's own write, and N stores nothing N-1 does not read:
+      after a rollback N-1 serves a report N resolved on a copy's version as any
+      resolved report and keeps its line. `tests/unit/test_knowledge_reports.py` and
       `tests/integration/test_corrections_apply.py` check N's side; the mixed-version
       gate does not check this rule.
 
