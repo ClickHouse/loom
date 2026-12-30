@@ -390,7 +390,10 @@ versions it may, at a time when a tenth of the keys were written, it read 30.7 m
 rows and held 466 MB in 1.8 s, where the statement without that search read 15.0 million
 rows and held 461 MB in 1.6 s. At a time after every key was written it read 39.0
 million rows and held 1.1 GB in 2.1 s, and the statement that names the keys held 2.0
-GB. Its cost without labels is measured below.
+GB. The 466 MB, 1.1 GB and 2.0 GB are of a form of these statements that aggregates
+pairs to test the deciding version. The statements compare numbers instead, which reads
+the same rows and held less memory wherever it was measured, so those three figures are
+upper bounds. Its cost without labels is measured below.
 
 Under the Postgres memory authority that statement reads ClickHouse's copy of the rows.
 A key whose first write is a parked delivery has no row there, so no page lists the key
@@ -725,9 +728,9 @@ columns, the set also reads those columns of every version, and about a world ti
 their start columns, to pick each key's newest version from the versions the caller
 may read and to test whether one of them decides. On clickhouse-local with eight
 threads, over 500,000 keys with four versions each, one key in ten hidden, it read
-303 MB, held 327 MB and took 170 ms about the record alone, where a caller with nothing
-to leave out read 281 MB, held 291 MB and took 149 ms; about a world time it read
-303 MB, held 347 MB and took 163 ms, against 262 MB, 266 MB and 121 ms. The statement
+303 MB, held 311 MB and took 216 ms about the record alone, where a caller with nothing
+to leave out read 281 MB, held 282 MB and took 188 ms; about a world time it read
+303 MB, held 346 MB and took 219 ms, against 262 MB, 290 MB and 146 ms. The statement
 that reads the rows the history holds no version of runs after the hits are judged and
 reads the rows and the version rows of the request's scope once: 1,650,896 rows, 48.7 MB
 and 40.1 MB of memory in 456 ms on a scope of 150,000 keys with ten versions each, and

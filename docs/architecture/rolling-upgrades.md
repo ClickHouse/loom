@@ -29057,7 +29057,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       readable history row keeps the judgement of a namespace without the hidden versions
       under the fence. A read by key answers the same for that key on both builds. N-1
       counts no gap for it, so `complete`, the gap counts and the coverage sentence of a
-      list page can differ between builds. On `memory.search` at a past time N takes the
+      list page can differ between builds. The statements keep their names, and a cursor
+      holds the same key position on both builds. For a caller whose labels read label
+      columns, the heads statement of a list on N binds parameters N-1's does not (the
+      head filter's `served`, `mt`, `st` and tag parameters, `w_s`, `w_days` and `now_s`),
+      runs with the query condition cache off, reads the history's range up to three times
+      and groups by key the keys holding a hidden version counted at the record time, with
+      more rows, bytes and memory than on N-1 (measured in the change). For a caller
+      whose labels read label columns, on `memory.search` at a past time N takes the
       head of each key the legs rank (`past_time_search.as_of_set`), its rows, their
       count and the key's newest delete from the versions the caller's labels admit,
       leaves out a key whose deciding version is hidden, and counts a consolidation
@@ -29066,16 +29073,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       or consolidates the key after the record time, the builds rank different keys and
       versions, so the hits, their `rank_score`, `candidates_total` and the statements a
       request counts can differ between builds. A search has no cursor, so each request
-      answers whole on the build that serves it. N's as-of set binds the world time as
-      one more parameter and reads the label columns of every version, with `as_of`
-      their start columns too, with more bytes, memory and time (measured in the
-      change). The statements keep their names, and a cursor holds the same key position
-      on both builds. For a caller whose labels read label columns, the heads statement
-      of a list on N binds parameters N-1's does not (the
-      head filter's `served`, `mt`, `st` and tag parameters, `w_s`, `w_days` and `now_s`),
-      runs with the query condition cache off, reads the history's range up to three times
-      and groups by key the keys holding a hidden version counted at the record time, with
-      more rows, bytes and memory than on N-1 (measured in the change). `memory.history`
+      answers whole on the build that serves it. For such a caller N's as-of set reads
+      the label columns of every version, and with `as_of` their start columns too, with
+      more bytes, memory and time (measured in the change), and binds `w_s` for an
+      `as_of` inside the DateTime range; for a caller with nothing to leave out it is
+      N-1's statement. `memory.history`
       on N checks a version below a hidden delete alone against every refusal, as a
       version of the key's live history, where N-1 checked it against erasures alone, so N
       can withhold a text a writer's deletion matches that N-1 serves. The change stores
