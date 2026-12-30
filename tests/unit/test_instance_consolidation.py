@@ -4137,7 +4137,7 @@ def test_a_history_bundle_requires_the_revisions_and_names_their_count(tmp_path:
         with w.section("memories") as sink:
             sink.write(_head("n", "key", revisions=[]))
             sink.write(_head("n", "bad"))
-        _finish(w, {"source": AT_THIS_VERSION, "counts": {"acme": {"n": {"memory_revisions": 2}}}})
+        _finish(w, {"source": AT_THIS_VERSION, "counts": {"acme": {"n": {"revisions": 2}}}})
         b = Bundle.open(w.out)
         rows = b.records("memories")
         if with_history:

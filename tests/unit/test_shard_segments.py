@@ -46,6 +46,8 @@ class _Shard:
     sent: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "held_keys_open" in sql:
+            return []  # no legal hold keeps a document key here
         self.sent.append((sql, params))
         ns_id, asked = params["ns_id"], set(params["versions"])
         assert params["org_id"] == ENTRY.org_id

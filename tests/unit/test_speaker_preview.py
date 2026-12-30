@@ -18,7 +18,7 @@ from server.auth import authz, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.code.app import person_rows
-from server.core import instances, keyed_hash
+from server.core import instances, keyed_hash, request_work
 from server.core.errors import AuthInsufficientError, HoldsUnreadableError, ValidationError
 from server.core.label_scope import ItemRef
 from server.core.principals import COLLECTION_PREFIX
@@ -742,7 +742,7 @@ async def test_a_view_a_failed_read_cut_refuses_the_preview_as_the_servers(
         fail_closed.note_unreadable()  # `sharing.readable` failed: the own collection alone
         return []
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(sp, "note_answered_unverified", lambda: marks.append(None))
     monkeypatch.setattr(sharing, "readable", cut)
     world.admin_of = set()
@@ -775,7 +775,7 @@ async def test_an_org_scope_a_failed_read_cut_refuses_a_star_preview_as_the_serv
         fail_closed.note_unreadable()  # a read the scope needs failed
         return auth_context.OrgScopeFilter(accessible=True, where="", params={}, hidden=())
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(sp, "note_answered_unverified", lambda: marks.append(None))
     monkeypatch.setattr(auth_context, "every_namespace_scope", cut_scope)
     world.admin_of = set()

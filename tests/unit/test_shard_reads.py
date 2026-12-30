@@ -774,6 +774,7 @@ class _Reads:
         monkeypatch.setattr(search_app, "_fresh_client", search_client)
         monkeypatch.setattr(content_directory, "search_client", search_client)
         monkeypatch.setattr(app, "_source_keys", source_keys)
+        monkeypatch.setattr(app, "_document_key", lambda head, source, held: source)
         monkeypatch.setattr(app, "_opened", opened)
 
     def placement(self, shard: int, ns: int) -> tuple[int, str]:

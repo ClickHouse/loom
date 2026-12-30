@@ -2238,6 +2238,28 @@ def test_decisions_against_the_opinion_that_were_not_computed_say_why() -> None:
     )
 
 
+def test_decisions_that_were_not_computed_say_why() -> None:
+    """Fails when decisions that were not counted print as 0, or without their code, or
+    when the queue's figures or the decisions against the model's opinion are left out
+    with them. A server that does not send the field prints the counts."""
+    cut = {
+        **DECIDED,
+        "decided_7d": 0,
+        "accepted_7d": 0,
+        "rejected_7d": 0,
+        "accepted_30d": 0,
+        "rejected_30d": 0,
+        "decided_unavailable": "too_large",
+    }
+    assert _proposal_lines(cut) == [
+        "proposals: 3 pending, oldest 12 days; 5 filed in the last 7 days",
+        "  decided: not computed (too_large); 1 against the model's opinion",
+    ]
+    assert _proposal_lines({**DECIDED, "decided_unavailable": ""})[1] == (
+        DECIDED_LINE + "; 1 against the model's opinion"
+    )
+
+
 def test_no_decided_line_from_a_server_that_sends_no_counts() -> None:
     """Fails when a server one build behind, whose answer holds `decided_7d` alone,
     gets a line of zeros."""

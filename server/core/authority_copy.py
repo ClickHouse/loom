@@ -67,6 +67,8 @@ TABLE_CLASSES: Mapping[str, str] = {
     "content_orgs": "empty by design",
     "content_source_keys": "empty by design",
     "content_speaker_keys": "empty by design",
+    "content_hold_keys": "empty by design",
+    "content_hold_source_keys": "empty by design",
     "content_shards": "empty by design",
     "content_warehouses": "empty by design",
     "content_restores": "empty by design",
