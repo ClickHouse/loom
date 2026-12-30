@@ -1319,17 +1319,19 @@ The other labelled tables follow the same placement:
   heads the history holds no row of (`past_time.heads_behind`) counts only the history
   rows the condition admits, so a key whose versions are all hidden, with a readable head
   today the history lacks, adds a `pending` gap as it does in a namespace without those
-  versions. For a list it also reads the readable heads of the keys the naming statement
-  leaves out for a hidden version that decides at the bound, where a namespace without the
-  hidden versions names the key: the readable versions alone pass the naming statement's
-  test, and the condition admits one of them that may decide (`past_time._admitted` over
-  those versions). It counts such a key as `pending` when that head is above every history
-  row the condition admits, and as `retention_window` when the window removes that head
+  versions. Under the fence such a key keeps that namespace's judgement too: a hidden
+  consolidated version does not drop it, though a read by key drops it. For a list it also
+  reads the readable heads of the keys the naming statement leaves out for a hidden
+  version that decides at the bound, where a namespace without the hidden versions names
+  the key: the readable versions alone pass the naming statement's test, and the condition
+  admits one of them that may decide (`past_time._admitted` over those versions). It
+  counts such a key as `pending` when that head is above every history row the condition
+  admits, and as `retention_window` when the window removes that head
   (`past_time._WINDOW_DUE`), whenever that head was first written, since that namespace
   names the key for its life at the bound. The head check answers before the label check,
   so a read by key answers so, and that namespace counts the key so. Under a user erasure
-  the fence drops such a key when a version of it at or below the bound, hidden or not,
-  was written by a consolidation, as a read by key drops it
+  the fence drops such a key when a consolidation wrote a version of it, hidden or not,
+  judging every version at or below the bound, where a read by key judges its 256 newest
   (`past_time.Head.consolidated`); that namespace drops it only for a readable one, so the
   page then counts the key in no gap where that namespace counts it. The statement runs
   with the query condition cache off, since it reads the rows the condition refuses to
@@ -1370,7 +1372,8 @@ The other labelled tables follow the same placement:
   guards drop it, as they drop it in a namespace without the hidden version. Whether
   any version is `high`, and the newest version an expiry anonymized, are read over
   every version: each only leaves a key out. A version tagged `consolidated` leaves
-  the key out when it is at or before the bound, hidden or not, as the guards judge it
+  the key out when it is at or before the bound, hidden or not, as the list's gap
+  statement judges it, where the guards judge the 256 newest versions
   (`app.past_time._by_meaning`), or when the condition admits it; a hidden one after
   the bound changes nothing. A key the set leaves out for a hidden deciding version,
   whose readable head today the history lacks or the retention window removes, counts

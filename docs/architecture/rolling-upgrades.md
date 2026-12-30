@@ -29051,33 +29051,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       statement that reads the heads the history lacks also counts, as `pending` or
       `retention_window`, a key the naming statement leaves out for a hidden version that
       decides at the record time, where a namespace without the hidden versions lists the
-      key, whenever its head today was first written, and drops it under a user erasure
-      when a version of it at or below the record time, hidden or not, was written by a
-      consolidation, as a read by key does. A read by key answers the same for that key on
-      both builds. N-1 counts no gap for it, so `complete`, the gap counts and the
-      coverage sentence of a list page can differ between builds. On `memory.search` at
-      a past time N takes the head of each key the legs rank
-      (`past_time_search.as_of_set`), its rows, their count and the key's newest delete
-      from the versions the caller's labels admit, leaves out a key whose deciding
-      version is hidden, and counts a consolidation after the record time only where the
-      caller may read it. N-1 takes them from every version. Where a hidden version
-      shares the head version, lies above it, or deletes or consolidates the key after
-      the record time, the builds rank different keys and versions, so the hits, their
-      `rank_score`, `candidates_total` and the statements a request counts can differ
-      between builds. A search has no cursor, so each request answers whole on the build
-      that serves it. N's as-of set binds the world time as one more parameter and reads
-      the label columns of every version, with `as_of` their start columns too, with
-      more bytes, memory and time (measured in the change). The statements keep their
-      names, and a cursor holds the same key position on both builds. For a caller
-      whose labels read label columns, the heads statement of a list on N binds parameters
-      N-1's does not (the head filter's `served`, `mt`, `st` and tag parameters, `w_s`,
-      `w_days` and `now_s`), runs with the query condition cache off, reads the history's
-      range up to three times and groups by key the keys holding a hidden version counted
-      at the record time, with more rows, bytes and memory than on N-1 (measured in the
-      change). `memory.history` on N checks a version below a hidden delete alone against
-      every refusal, as a version of the key's live history, where N-1 checked it against
-      erasures alone, so N can withhold a text a writer's deletion matches that N-1
-      serves. The change stores nothing, so a rollback needs no step.
+      key, whenever its head today was first written, and drops such a key under a user
+      erasure when a consolidation wrote a version of it, hidden or not: every version at
+      or below the record time, where a read by key judges its 256 newest. A key with no
+      readable history row keeps the judgement of a namespace without the hidden versions
+      under the fence. A read by key answers the same for that key on both builds. N-1
+      counts no gap for it, so `complete`, the gap counts and the coverage sentence of a
+      list page can differ between builds. On `memory.search` at a past time N takes the
+      head of each key the legs rank (`past_time_search.as_of_set`), its rows, their
+      count and the key's newest delete from the versions the caller's labels admit,
+      leaves out a key whose deciding version is hidden, and counts a consolidation
+      after the record time only where the caller may read it. N-1 takes them from every
+      version. Where a hidden version shares the head version, lies above it, or deletes
+      or consolidates the key after the record time, the builds rank different keys and
+      versions, so the hits, their `rank_score`, `candidates_total` and the statements a
+      request counts can differ between builds. A search has no cursor, so each request
+      answers whole on the build that serves it. N's as-of set binds the world time as
+      one more parameter and reads the label columns of every version, with `as_of`
+      their start columns too, with more bytes, memory and time (measured in the
+      change). The statements keep their names, and a cursor holds the same key position
+      on both builds. For a caller whose labels read label columns, the heads statement
+      of a list on N binds parameters N-1's does not (the
+      head filter's `served`, `mt`, `st` and tag parameters, `w_s`, `w_days` and `now_s`),
+      runs with the query condition cache off, reads the history's range up to three times
+      and groups by key the keys holding a hidden version counted at the record time, with
+      more rows, bytes and memory than on N-1 (measured in the change). `memory.history`
+      on N checks a version below a hidden delete alone against every refusal, as a
+      version of the key's live history, where N-1 checked it against erasures alone, so N
+      can withhold a text a writer's deletion matches that N-1 serves. The change stores
+      nothing, so a rollback needs no step.
       `tests/unit/test_past_time_list_hidden_keys.py` and
       `tests/unit/test_past_time_search_hidden_versions.py` check N's side; the
       mixed-version gate does not check this rule.

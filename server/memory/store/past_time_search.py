@@ -194,9 +194,10 @@ def as_of_set(
     # renders the statement with no label test.
     among = _READABLE if label.reads_labels else ""
     counted = f"{_COUNTED}{among}"
-    # The guards judge a consolidation by the versions at or before the bound, hidden
-    # ones too (`app.past_time._by_meaning`); a later one leaves the key out only where
-    # the reader may read it.
+    # A consolidation at or before the bound counts whoever may read it, as in the
+    # list's gap statement; the guards judge the 256 newest such versions
+    # (`app.past_time._by_meaning`). A later one leaves the key out only where the
+    # reader may read it.
     consolidated = "has(tags, 'consolidated')"
     if among:
         consolidated += " AND (version <= {k:UInt64} OR /*label*/)"
