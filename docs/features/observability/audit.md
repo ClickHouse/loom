@@ -778,12 +778,13 @@ field answers one document's purges alone. A mirror stores each copy at its addr
 by `#<source id>`. A value that already ends so names its source, and each address the part
 before it may name is taken with that id alone, with no read of the registry; any value that
 ends in `#` and a lower-case dashed UUID is read this way, a link whose fragment is such a
-UUID included. For any other, the server takes each address a Drive or Slack link may name
-(or the value itself) with the id of every source the registry holds for the namespace of
-the link's kind, active or removed and whatever its access now, and hashes each such form,
-and each address as it is, in each mirror. A value of no source kind's link form (an
-address, or a link on another host) takes every source. A worker source stores its copies at
-addresses the server builds from its id and the host's document id, never at a link's, so no
+UUID included. For any other, the server takes each address a link of a source kind (such
+as a Drive or Slack link) may name, or the value itself, with the id of every source the
+registry holds for the namespace of the link's kind, no worker source among them, active or
+removed and whatever its access now, and hashes each such form, and each address as it is,
+in each mirror. A value of no source kind's link form (an address, or a link on a host no
+source kind reads) takes every source. A worker source stores its copies at addresses the
+server builds from its id and the host's document id, never at a link's, so no
 link finds a worker's copy; its stored address does: with its `#<source id>`, by that id
 alone; without it, as a value of no source kind's link form, which takes every source and
 counts each one toward the bound below. A check costs one read of the source registry, a
