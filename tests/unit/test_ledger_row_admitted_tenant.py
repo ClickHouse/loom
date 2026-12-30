@@ -44,8 +44,13 @@ _UNTAKEN: dict[str, Any] = {
 _ONE_NAMESPACE = dataclasses.replace(
     contract._principal(Role.VIEWER), subject="reads-n", namespaces=("n",)
 )
+# A platform admin's token of every org, with the member role a sign-in carries beside the
+# operations role (`login.platform_roles`).
 _ORG_WIDE = dataclasses.replace(
-    contract._principal(Role.PLATFORM_ADMIN), subject="org-wide", org="*"
+    contract._principal(Role.WRITER),
+    subject="org-wide",
+    org="*",
+    roles=(Role.WRITER, Role.PLATFORM_ADMIN),
 )
 
 
@@ -213,10 +218,9 @@ def test_a_call_with_no_token_on_a_single_user_server_is_filed_in_the_installs_o
 def test_the_budget_row_of_a_call_admitted_in_the_plane_org_names_the_ledger_rows_agent(
     env: tuple[contract._Env, list[Any]], monkeypatch: pytest.MonkeyPatch, transport: str
 ) -> None:
-    """Fails when the budget row of a call by a token of every org (`*`) that names no
-    org, which the gate admitted in the code plane's org, names another agent than the
-    call's ledger row: the row is in the org the gate admitted the call in and holds
-    the agent the call sent."""
+    """Fails when the budget row of a call that names no org, which the gate admitted in the
+    code plane's org, names another agent than the call's ledger row: the row is in the org
+    the gate admitted the call in and holds the agent the call sent."""
     app_env, rows = env
     op = OPERATIONS_BY_NAME["code.search"]
     agents: list[str] = []
@@ -228,9 +232,9 @@ def test_the_budget_row_of_a_call_admitted_in_the_plane_org_names_the_ledger_row
     monkeypatch.setattr(post_rows, "post_handler_rows", _rows)
     body = {k: v for k, v in contract._body(op).items() if k != "org"} | {"agent": "a"}
     if transport == "http":
-        assert _post(app_env, op, body, "tok-org-wide").status_code == 200
+        assert _post(app_env, op, body, "tok-viewer").status_code == 200
     else:
-        assert contract._mcp(op, body, _ORG_WIDE)["result"]["isError"] is False
+        assert contract._mcp(op, body, Role.VIEWER)["result"]["isError"] is False
     (row,) = rows
     assert (_tenant(row), row.agent) == ((contract.ORG, contract.NAMESPACE), "a")
     assert agents == [row.agent]

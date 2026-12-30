@@ -505,7 +505,7 @@ test("a second administrator publishes the draft its author cannot, and a viewer
           subject: session.subject,
           org: "dev",
           namespaces: [NAMESPACE],
-          roles: [session.role === "admin" ? "PLATFORM_ADMIN" : "VIEWER"],
+          roles: [session.role === "admin" ? "ADMIN" : "VIEWER"],
           is_service_account: false,
         }),
       }),

@@ -3431,7 +3431,7 @@ async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]
     from server.auth.context import current_auth
 
     auth = current_auth()
-    if auth is None or authz.org_wide_admin(auth, org):
+    if auth is None or authz.org_reach(auth, org):
         return {"label_reach": "org"}
     plan: dict[str, list[int]] = {}
     room = settings.label_removals_max

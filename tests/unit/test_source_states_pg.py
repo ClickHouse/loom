@@ -46,7 +46,7 @@ class Cursors:
         self.written = 0  # member rows a put inserted, updated or deleted
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
-        assert "FROM loom.cursors" in sql and args == (SYNC_STATE_COPY,)
+        assert "FROM loom.cursors" in sql and args == (SYNC_STATE_COPY, "", "")
         self.statements.append("record")
         return pg_cursors.DONE if self.done else None
 

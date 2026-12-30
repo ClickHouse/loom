@@ -14,8 +14,8 @@ OPERATIONS: list[Operation] = [
         input_model=CredentialsListInput,
         output_model=CredentialsListOutput,
         handler=handle_credentials_list,
-        # A namespace's, an org's or a platform admin: the handler lists each one what
-        # its view holds.
+        # A namespace's or an org's admin: the handler lists each one what its view holds. A
+        # platform admin lists the deployment's through /v1/admin/credentials.list.
         required_role=Role.ADMIN,
         skip_namespace_authz=True,
         # A namespace admin's token names no namespace here; the handler asks the gate
