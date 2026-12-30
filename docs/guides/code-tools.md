@@ -427,6 +427,36 @@ must use the same language family. For example, a JavaScript test can
 support a TypeScript implementation. The comparison shows only
 implementation lines.
 
+For a report with two questions, a leading test can point to code in
+the same directory. The test must lead vector search and match text
+search. If both implementation hits match strings and no code in their
+strongest passages, the comparison can show a third file. Its base name
+must match the test and be unique in the catalog. The file must rank
+among the first two matches in code and ahead of both visible hits.
+
+The test name and code near a branch or return must share words from both
+questions. A conditional question such as “If a surcharge and a discount
+apply, which one takes priority?” needs a match for each alternative.
+The words must fit on the displayed lines of indexed functions or methods.
+Ordinary type annotations count as code. The excerpts suggest where to
+look. Check the implementation before deciding what executes. The
+comparison keeps both original implementation hits and leaves the choice
+open.
+
+The name and line range must match the declaration in the source. A
+nested routine can supply unrelated words, so the comparison skips the
+enclosing routine. Python checks module functions and direct methods of
+classes. JavaScript and TypeScript need the optional parser grammars in
+the `scip` extra. This comparison supports `.js`, `.mjs`, `.cjs`, `.ts`,
+`.mts` and `.cts` implementations. The passage index excludes `.jsx` and
+`.tsx` files. JavaScript expressions inside JSX and template strings can
+supply evidence. The comparison excludes comments, regular expressions
+and literal text. For Go and scripts, the first line must contain the
+complete signature and open the body. Only lines between the opening and
+closing braces can supply evidence. Without a Go grammar, the comparison
+matches the outer braces of simple named functions and methods, including
+those with grouped results. A nested signature rules out the match.
+
 The result contains up to three `(path, line_numbers)` pairs. A path can
 come from outside the preview. Show the named lines with outer whitespace
 removed. Each file contributes at most three lines and 124 bytes of trimmed
