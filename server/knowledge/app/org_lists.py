@@ -208,8 +208,8 @@ def start_check(entry: Entry) -> None:
 async def run(org: str, org_id: int) -> None:
     """One check of the org under its lease, logged when it fails: the next check tries
     again. It counts under the org's key in the pools' tenant reserve and sends no quota
-    key, as a writer's batch sends none: a content shard meters a statement with one as
-    that org's search CPU."""
+    key, as a writer's batch sends none: a content shard meters a select with one as that
+    org's search CPU."""
     ch.set_query_tag("content_org_lists")
     tenant_pool.set_key(org)
     try:

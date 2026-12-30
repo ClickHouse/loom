@@ -52,10 +52,9 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.auth import audience_label, reach
-from server.auth.context import org_quota_key
 from server.core import governance_journal, instances, leases, tenant_pool
 from server.core.background import detached_task, register_deferred_task
-from server.core.ch import query_step_tag, query_tag, sequential_reads, set_quota_key
+from server.core.ch import query_step_tag, query_tag, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import error_code, error_kind
 from server.core.evidence import MatchedBy, card_ref, ordered_matches
@@ -832,9 +831,8 @@ async def _write(
 
 
 async def _refresh_noted(org: str, namespace: str) -> None:
-    # The org's work, which no request holds: its quota key and its key in the pools'
-    # tenant reserve.
-    set_quota_key(org_quota_key(org))
+    # The org's work, which no request holds: its key in the pools' tenant reserve.
+    # `refresh_index` names the org for its quota key (`customer.for_org`).
     tenant_pool.set_key(org)
     key = (org, namespace)
     while True:
@@ -856,8 +854,8 @@ def start_refresh(org: str, namespace: str) -> None:
     one waits for it up to INDEX_LEASE_TTL_S and then reads them again: two changes in a row
     both reach the index. A process runs one such refresh per namespace: the changes that
     come while it waits or runs cost one more refresh between them, when it ends. The
-    refresh belongs to no request: it is charged to the org and counted under its key in
-    the pools' tenant reserve."""
+    refresh belongs to no request: it counts under the org's key in the pools' tenant
+    reserve."""
     key = (org, namespace)
     running = _NOTED.get(key)
     if running is not None and not running.done():

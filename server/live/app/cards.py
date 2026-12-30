@@ -54,7 +54,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Final, NamedTuple, cast
 
 from server.auth import reach as auth_reach
-from server.auth.context import current_auth, org_quota_key
+from server.auth.context import current_auth
 from server.core import instances, leases, tenant_pool
 from server.core.background import (
     bounded_gather,
@@ -62,7 +62,7 @@ from server.core.background import (
     gather_or_cancel,
     register_deferred_task,
 )
-from server.core.ch import set_query_tag, set_quota_key
+from server.core.ch import set_query_tag
 from server.core.ch_errors import error_code
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
@@ -712,32 +712,35 @@ async def run_cards(org: str, ns: str, name: str) -> bool:
 
 async def _refresh_soon(org: str, ns: str, name: str, *, catalogue: bool) -> None:
     set_query_tag("live.cards")
-    # The org's work, which no request or pass holds: its quota key and its key in the
-    # pools' tenant reserve.
-    set_quota_key(org_quota_key(org))
+    # The org's work, which no request or pass holds: its key in the pools' tenant reserve,
+    # and the org named for the whole run, so under the Postgres authority every statement
+    # of it carries the org's quota key, not only its steps' (`customer.for_org`).
     tenant_pool.set_key(org)
-    if catalogue:
-        # The source's and its operations' catalogue lines come from its head and approved
-        # spec, never from its schema cards: refreshed first, whatever the run then does.
-        publish(org, ns)
-    for tried in range(CARDS_LEASE_TRIES):
-        if tried:
-            await asyncio.sleep(CARDS_LEASE_WAIT_S)  # another run holds the claim and builds them
-        try:
-            # The try holds every claim the run takes: a step cut at its block's end raises
-            # ClaimExpired there, which is logged here, never left as a task error.
-            if await run_cards(org, ns, name):
+    with customer.for_org(org, namespace=ns):
+        if catalogue:
+            # The source's and its operations' catalogue lines come from its head and
+            # approved spec, never from its schema cards: refreshed first, whatever the run
+            # then does.
+            publish(org, ns)
+        for tried in range(CARDS_LEASE_TRIES):
+            if tried:
+                # another run holds the claim and builds them
+                await asyncio.sleep(CARDS_LEASE_WAIT_S)
+            try:
+                # The try holds every claim the run takes: a step cut at its block's end
+                # raises ClaimExpired there, which is logged here, never left as a task error.
+                if await run_cards(org, ns, name):
+                    return
+            except Exception as e:  # noqa: BLE001 — a failed or cut run leaves the rest to the next change
+                log.warning("live cards %s/%s: the run failed: %s", ns, name, type(e).__name__)
                 return
-        except Exception as e:  # noqa: BLE001 — a failed or cut run leaves the rest to the next change
-            log.warning("live cards %s/%s: the run failed: %s", ns, name, type(e).__name__)
-            return
 
 
 def schedule_refresh(org: str, ns: str, name: str, *, catalogue: bool = False) -> None:
     """A cards run for the registration, beside the caller, which does not wait. It runs
     with an empty context: no caller's token, request or worker pass reaches it, so a run
-    a worker's re-check scheduled outlives the pass that stopped. It is charged to the org
-    and counted under its key in the pools' tenant reserve. With `catalogue`, for a
+    a worker's re-check scheduled outlives the pass that stopped. It counts under the org's
+    key in the pools' tenant reserve. With `catalogue`, for a
     change of the registration's id or approved spec (an add, an approval), the run first
     refreshes the namespace's catalogue index, whose lines hold nothing else of it."""
     register_deferred_task(

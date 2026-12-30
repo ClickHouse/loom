@@ -480,14 +480,20 @@ async def test_a_refresh_publishes_the_index_first_whatever_its_run_does(
     assert world.published == [("acme", "team")]
 
 
+@pytest.mark.parametrize(
+    ("postgres", "quota_key"), [(True, "acme:"), (False, "")], ids=["postgres", "clickhouse"]
+)
 async def test_a_scheduled_run_reads_as_the_orgs_own_and_not_the_callers(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, postgres: bool, quota_key: str
 ) -> None:
-    """A cards run belongs to no request or pass, so its statements carry their own tag,
-    the org's quota key and the org's tenant key, and the caller keeps its own. Fails when
-    the run counts under the `-` tenant key: the runs of every org would then share the
-    slots the tenant reserve leaves one key."""
-    from server.core import ch, tenant_pool
+    """A cards run belongs to no request or pass, so its statements carry their own tag and
+    the org's tenant key, and the caller keeps its own. The whole run names the org
+    (`customer.for_org`), not only its steps: under the Postgres authority every statement
+    of it carries the org's quota key, and under ClickHouse alone none, as a job's do. Fails
+    when the run counts under the `-` tenant key, as the runs of every org would then share
+    the slots the tenant reserve leaves one key, or when its reads outside the steps carry
+    no quota key under the Postgres authority."""
+    from server.core import ch, pg, tenant_pool
 
     seen: list[tuple[str, str, str]] = []
 
@@ -496,6 +502,7 @@ async def test_a_scheduled_run_reads_as_the_orgs_own_and_not_the_callers(
         return True
 
     monkeypatch.setattr(live_cards, "run_cards", run_cards)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
 
     async def call() -> tuple[str, str, str]:
         ch.set_query_tag("live.sources.add req-1")
@@ -505,7 +512,7 @@ async def test_a_scheduled_run_reads_as_the_orgs_own_and_not_the_callers(
         return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
 
     assert await asyncio.create_task(call()) == ("live.sources.add req-1", "acme:alice", "-")
-    assert seen == [("live.cards", "acme:", "acme")]
+    assert seen == [("live.cards", quota_key, "acme")]
 
 
 @pytest.mark.parametrize(

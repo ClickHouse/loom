@@ -116,8 +116,8 @@ async def run(t: Trainer) -> None:
     """One training check of `t`'s slice and the trainings it starts, as a background task
     of the bucket: a failure is logged, and the next check, after a later batch, tries
     again. It counts under the org's key in the pools' tenant reserve and sends no quota
-    key, as a writer's batch sends none: a content shard meters a statement with one as
-    that org's search CPU."""
+    key, as a writer's batch sends none: a content shard meters a select with one as that
+    org's search CPU."""
     ch.set_query_tag("content_training")
     tenant_pool.set_key(t.entry.org)
     try:

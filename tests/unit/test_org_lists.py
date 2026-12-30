@@ -1362,7 +1362,7 @@ async def test_an_orgs_check_runs_as_the_orgs_own_and_not_the_writers(
 ) -> None:
     """The check belongs to no batch, so its statements carry their own tag and the org's
     tenant key, and the batch that started it keeps its own. They send no quota key: a
-    content shard meters a statement with one as that org's search CPU. Fails when the
+    content shard meters a select with one as that org's search CPU. Fails when the
     check counts under the `-` tenant key: the checks of every org would then share the
     slots the tenant reserve leaves one key."""
     from server.core import tenant_pool

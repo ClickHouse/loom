@@ -25,6 +25,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -478,15 +479,18 @@ async def test_a_failed_check_is_logged_and_a_stop_ends_it_quietly(
     assert "stopped with its lease" in caplog.text
 
 
-async def test_a_check_runs_as_the_orgs_own_and_not_the_writers(
+async def test_the_writers_check_runs_as_the_orgs_own_and_not_the_batchs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A training belongs to no batch: the writer starts its check in a task of its own,
-    whose statements carry their own tag and the org's tenant key, and the batch keeps its
-    own. They send no quota key: a content shard meters a statement with one as that org's
-    search CPU. Fails when the check counts under the `-` tenant key: the trainings of
-    every org would then share the slots the tenant reserve leaves one key."""
-    from server.core import background, ch, tenant_pool
+    """A training belongs to no batch: the writer starts its check (`_check_training`) in a
+    task of its own, whose statements carry their own tag and the org's tenant key, and the
+    batch keeps its own. They send no quota key: a content shard meters a select with one as
+    that org's search CPU, and a synchronous write's batch runs in its caller's task. Fails
+    when the check counts under the `-` tenant key, as the trainings of every org would
+    then share the slots the tenant reserve leaves one key, and when the writer starts it
+    in the batch's context, which carries the caller's quota key."""
+    from server.core import ch, tenant_pool
+    from server.knowledge.app import content_writer as cw
 
     seen: list[tuple[str, str, str]] = []
 
@@ -494,11 +498,25 @@ async def test_a_check_runs_as_the_orgs_own_and_not_the_writers(
         seen.append((ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()))
 
     monkeypatch.setattr(vt, "check", check)
+    monkeypatch.setattr(cw.org_lists, "start_check", lambda _entry: None)
+    # The fields of a writer bucket the training start reads: the lowest bucket on shard 5.
+    bucket = SimpleNamespace(
+        entry=ENTRY,
+        bucket=0,
+        name="content-writer:7:9:0",
+        lease=SimpleNamespace(nonce=NONCE, held=True),
+        stopping=False,
+        training=None,
+        training_checked=float("-inf"),
+        training_again=False,
+    )
 
     async def batch() -> tuple[str, str, str]:
         ch.set_query_tag("knowledge.write req-1")
         ch.set_quota_key("acme:alice")
-        await background.detached_task(vt.run(_trainer()), name="content-writer-training")
+        cw._check_training(bucket, _Shard())  # type: ignore[arg-type]
+        assert bucket.training is not None
+        await bucket.training
         return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
 
     assert await asyncio.create_task(batch()) == ("knowledge.write req-1", "acme:alice", "-")

@@ -1197,14 +1197,19 @@ of one org's data that no request holds, each named by its query tag:
 - the catalogue index refresh a card or source write starts (`catalog.index.refresh`);
 - the card probe a card write starts (`knowledge.catalog.probe`);
 - a live source's cards run (`live.cards`);
+- the settle of the single-valued relations a namespace's retired memory rows link
+  (`graph_settle`);
 - the content writer's read of an org's usage for its quotas (`content_quotas`);
 - a content slice's training check (`content_training`);
 - an org's content lists check (`content_org_lists`).
 
-Each of these sends the org's quota key too, so under the Postgres authority the cost
+Under the Postgres authority each of these sends the org's quota key too, so the cost
 rollup charges it to the org, except the last three: they run their statements on content
-shards and, as a writer's batch, send none, since a shard meters a statement with a quota
-key as that org's search CPU ([metering](content-shards.md#metering)).
+shards and, as a writer's batch, send none, since a shard meters a select with a quota key
+as that org's search CPU ([metering](content-shards.md#metering)). The catalogue index
+refresh, the card probe, the cards run and the graph settle name their org as a job does
+(`customer.for_org`), which sends no quota key under ClickHouse alone; the reads before
+them send it under either authority.
 
 A code index status counts against the org of its namespace, whichever call started it; a
 `curator.status` call against the org of its tenant slot; and the auth check of a token

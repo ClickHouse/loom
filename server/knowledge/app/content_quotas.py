@@ -13,9 +13,9 @@ its writers wrote in the current hour. A process reads an org's usage once every
 and a batch only starts, so no batch sends a statement for it, and an org can pass a limit
 by what other processes write in that time. The read counts under the org's key in the
 pools' tenant reserve and sends no quota key, as a writer's batch sends none: a content
-shard meters a statement with one as that org's search CPU. A read that fails is tried
-again after `content_quota_retry_seconds`, twice that after the next failure, up to the
-read interval.
+shard meters a select with one as that org's search CPU. A read that fails is tried again
+after `content_quota_retry_seconds`, twice that after the next failure, up to the read
+interval.
 """
 
 from __future__ import annotations

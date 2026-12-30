@@ -1028,7 +1028,7 @@ async def test_an_orgs_usage_is_read_as_the_orgs_own_and_not_the_batchs(
 ) -> None:
     """Every batch of the org shares the read of its usage, so its statements carry their
     own tag and the org's tenant key, and the batch keeps its own. They send no quota key:
-    a content shard meters a statement with one as that org's search CPU. Fails when the
+    a content shard meters a select with one as that org's search CPU. Fails when the
     read counts under the `-` tenant key: the reads of every org's usage would then share
     the slots the tenant reserve leaves one key."""
     from server.core import tenant_pool

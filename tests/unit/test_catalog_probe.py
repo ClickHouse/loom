@@ -404,9 +404,10 @@ async def test_the_run_a_write_starts_reads_as_the_orgs_own_and_not_the_writers(
     world: _Run, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The run a card write starts belongs to no request, so its statements carry their own
-    tag, the org's quota key and the org's tenant key, and the write keeps its own. Fails
-    when the run counts under the `-` tenant key: the runs of every org would then share
-    the slots the tenant reserve leaves one key."""
+    tag and the org's tenant key, and the write keeps its own. Its quota key is the one
+    `customer.for_org` gives a job: the org's under the Postgres authority, none here, under
+    ClickHouse alone. Fails when the run counts under the `-` tenant key: the runs of every
+    org would then share the slots the tenant reserve leaves one key."""
     from server.core import ch, tenant_pool
 
     seen: list[tuple[str, str, str]] = []
@@ -426,7 +427,7 @@ async def test_the_run_a_write_starts_reads_as_the_orgs_own_and_not_the_writers(
         return ch.current_query_tag(), ch.quota_key_var.get(), tenant_pool.current_key()
 
     assert await asyncio.create_task(write()) == ("knowledge.catalog.set req-1", "acme:alice", "-")
-    assert seen == [(catalog_probe.ROUTE, f"{ORG}:", ORG)]
+    assert seen == [(catalog_probe.ROUTE, "", ORG)]
     assert len(world.written) == 1
 
 
