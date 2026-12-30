@@ -696,13 +696,32 @@ async def label_hidden(
     `admitted_heads`: a worker that reads a shadow's heads does not call them.
     `own_write` is as in `get_many_by_uris`. `scope` is the request's scope of
     `namespace`'s target when the caller took it already."""
+    judged = await label_judged(
+        org, namespace, source_uris, own_write=own_write, ch=ch, scope=scope
+    )
+    return judged[1]
+
+
+async def label_judged(
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    own_write: bool = False,
+    ch: _CHClient | None = None,
+    scope: label_scope.LabelScope | None = None,
+) -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    """`label_hidden`'s judgement with the rows it keeps: the newest row of each source the
+    label condition keeps, by address, with its label columns, and apart from them the
+    sources it leaves out. Both empty, with no read, while the condition leaves no row of
+    the namespace out, so a derived shadow's sources always come with their rows."""
     if not source_uris:
-        return set()
+        return {}, set()
     if scope is None:
         scope = await label_scope.scope(org, [target_of(namespace)])
     if not scope.leaves_out(namespace):
-        return set()
-    return (await _by_label(org, namespace, source_uris, scope, ch, own_write))[1]
+        return {}, set()
+    return await _by_label(org, namespace, source_uris, scope, ch, own_write)
 
 
 async def label_split(

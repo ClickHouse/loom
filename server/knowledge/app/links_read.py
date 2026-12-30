@@ -19,10 +19,11 @@ import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Literal, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
-from server.core import ch_params
+from server.core import ch_params, label_scope, request_work
 from server.core.error_summary import error_summary
+from server.core.naming import is_shadow
 from server.knowledge.api.models_anchors import (
     DerivedFromIn,
     DerivedFromOut,
@@ -188,14 +189,26 @@ def _of_kind(rows: Sequence[LinkRow], kind: Kind) -> list[LinkRow]:
 class _Replacers(NamedTuple):
     """The replacers the reverse read found, as the reader may know of them: those a label
     hides from the reader, which are served as no replacer at all, and of the others the
-    ones the reader reads and the live ones, each with its title."""
+    ones the reader reads and the live ones, each with its title; apart, the row the label
+    check kept of each readable one stored in a derived shadow, with its label columns."""
 
     hidden: frozenset[Address]
     readable: set[Address]
     live: dict[Address, str]
+    shadow_rows: Mapping[Address, Mapping[str, Any]]
+
+    def note_served(self) -> None:
+        """Note each readable replacer stored in a derived shadow on the run's record of the
+        read, with the label columns of its row (`request_work.note_served_row`): the read
+        serves its address, under its target, and its title, as a links read notes a shadow
+        row it serves (`item_links_read.note_served`)."""
+        for at, row in sorted(self.shadow_rows.items()):
+            request_work.note_served_row(
+                at[0], label_set_id=row.get("label_set_id"), reach_removed=row.get("reach_removed")
+            )
 
 
-_NO_REPLACERS = _Replacers(frozenset(), set(), {})
+_NO_REPLACERS = _Replacers(frozenset(), set(), {}, {})
 
 
 async def serve(org: str, links: PageLinks) -> ServedLinks:
@@ -203,13 +216,15 @@ async def serve(org: str, links: PageLinks) -> ServedLinks:
     addresses a page stored, as counted work (`_named`), and the replacers, rows the
     reverse read found, as private work (`_replacers`), at once. A replacer a label hides
     from the reader is left out as if its edge did not exist; another must be live to be
-    a document's replacer."""
+    a document's replacer. A readable replacer stored in a derived shadow is named under
+    its target and noted on the run's record with its label columns."""
     edges = [e for rows in links.declared.values() for e in rows]
     targets = {(e["target_namespace"], e["target_uri"]) for e in edges if e["target_key"]}
     (readable, live), found = await asyncio.gather(
         _named(org, targets), _replacers(org, {_declaring(e) for e in links.naming})
     )
     naming = [e for e in links.naming if _declaring(e) not in found.hidden]
+    found.note_served()
     derived = {k: _of_kind(rows, "derived_from") for k, rows in links.declared.items()}
     by_edge = {e["edge_id"]: _served(e, readable, live) for rows in derived.values() for e in rows}
     sources = {
@@ -247,12 +262,15 @@ async def _named(org: str, targets: set[Address]) -> tuple[set[Address], dict[Ad
 async def _replacers(org: str, pages: set[Address]) -> _Replacers:
     """`pages`, the replacers the reverse read found, as the reader may know of them: those
     whose newest row, a deleted one included, a label hides from the reader
-    (`documents.label_hidden`: a derived shadow's row of a set the reader lacks, a row that
-    carries a removal it does not hold); of the others, those the reader reads
-    (`link_targets.readable_rows`) and the live ones, with their titles (`titles`). A
-    hidden one runs no reach check and no titles read, and every statement counts in no
-    part of the request (`item_links_read.uncounted`), since what each read costs follows
-    rows the reader may not read. Nothing is read for no page."""
+    (`documents.label_judged`: a derived shadow's row of a set the reader lacks, a row that
+    carries a removal it does not hold); of the others, those the reader reads and the
+    live ones, with their titles (`titles`). The reach of each is asked as a links read
+    asks it of a row its label check admitted (`item_links_read.reached`): a derived
+    shadow's row's in its target, and only for a row the label check kept, so one it found
+    no row of stays unreadable. A hidden one runs no reach check and no titles read, and
+    every statement counts in no part of the request (`item_links_read.uncounted`), since
+    what each read costs follows rows the reader may not read. Nothing is read for no
+    page."""
     if not pages:
         return _NO_REPLACERS
     # Imported here: the item links read reaches this module through its imports.
@@ -262,20 +280,30 @@ async def _replacers(org: str, pages: set[Address]) -> _Replacers:
 
 
 async def _judged_replacers(org: str, pages: set[Address]) -> _Replacers:
+    # Imported here: the item links read reaches this module through its imports.
+    from server.knowledge.app import item_links_read
+
     by_namespace = link_targets.by_namespace(pages)
     found = await asyncio.gather(
-        *(documents.label_hidden(org, ns, uris) for ns, uris in by_namespace.items())
+        *(documents.label_judged(org, ns, uris) for ns, uris in by_namespace.items())
     )
     hidden = frozenset(
-        (ns, uri) for ns, uris in zip(by_namespace, found, strict=True) for uri in uris
+        (ns, uri) for ns, (_, out) in zip(by_namespace, found, strict=True) for uri in out
     )
+    kept = {
+        (ns, uri): rows[0]
+        for ns, (held, _) in zip(by_namespace, found, strict=True)
+        for uri, rows in held.items()
+    }
     shown = pages - hidden
     if not shown:
-        return _Replacers(hidden, set(), {})
+        return _Replacers(hidden, set(), {}, {})
+    admitted = {at for at in shown if at in kept or not is_shadow(at[0])}
     readable, live = await asyncio.gather(
-        link_targets.readable_rows(org, shown), titles(org, sorted(shown))
+        item_links_read.reached(org, admitted), titles(org, sorted(shown))
     )
-    return _Replacers(hidden, readable, live)
+    shadows = {at: kept[at] for at in readable if is_shadow(at[0])}
+    return _Replacers(hidden, readable, live, shadows)
 
 
 def _replaced_by(
@@ -298,11 +326,15 @@ def _replaced_by(
 
 
 def _replacer(edge: LinkRow, readable: set[Address], live: Mapping[Address, str]) -> ServedReplacer:
+    """The replacer that declares `edge` as the reader may know of it: one stored in a
+    derived shadow named under its target (`label_scope.present`), as a reply names it."""
     at = (edge["namespace"], edge["source_uri"])
     if at not in readable:
         return ServedReplacer(False)
-    shown = rules.display(*at, edge["target_namespace"])
-    return ServedReplacer(True, at[0], at[1], shown, live.get(at, ""))
+    ns = label_scope.present(at[0])
+    return ServedReplacer(
+        True, ns, at[1], rules.display(ns, at[1], edge["target_namespace"]), live.get(at, "")
+    )
 
 
 def _replaces(

@@ -178,7 +178,7 @@ async def readable(org: str, targets: Iterable[Address], *, verified: bool = Fal
     shadow's address is refused, as the gate refuses every caller a shadow: the document
     link reads serve what this keeps with no label check, so a read that judges a
     labelled row by its label scope asks for its target's address instead
-    (`item_links_read.visible`, through `readable_rows`). Each check notes what it
+    (`item_links_read.reached`, through `readable_rows`). Each check notes what it
     admits, as the check of a namespace a caller names does, so an address that holds
     nothing and one that holds a withheld document leave the same notes. The addresses of
     rows a read found take `readable_rows`."""

@@ -4387,11 +4387,15 @@ tombstoned one included.
   (`document_links.replaced_targets_sql`). A get, a search page, a list row and a mark's
   history name no replacer a label hides from the caller, not even as `readable: false`:
   `links_read.serve` judges each replacer's newest row, a deleted one included, by the
-  label condition before anything else (`documents.label_hidden`) and leaves a hidden
-  one out with its edges, with no reach check and no titles read. It reads the replacers
-  as private work (`item_links_read.uncounted`), so the answer, `Server-Timing`, the
-  statement count and the ledger row are those of a document no hidden document
-  replaces. `knowledge.outline`, `knowledge.citations.check`
+  label condition before anything else (`documents.label_judged`) and leaves a hidden
+  one out with its edges, with no reach check and no titles read. A replacer the
+  condition keeps in a derived shadow is reached through its target, as a links read
+  reaches a shadow's row (`item_links_read.reached`), so a caller who holds its set and
+  reads the target is served its address under the target and its title, and the read
+  notes the row on the run's record with its label set. It reads the replacers as private
+  work (`item_links_read.uncounted`), so the answer, `Server-Timing`, the statement count
+  and the ledger row are those of a document no hidden document replaces.
+  `knowledge.outline`, `knowledge.citations.check`
   and a proposal's document source read the address as `knowledge.get` serves it: the
   outline through `source_claims.served_document`, the other two through
   `source_claims.served_document_heads`, which reads every address at once and judges each

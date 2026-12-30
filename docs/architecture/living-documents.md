@@ -2452,36 +2452,41 @@ serve a replacer (`marks_for(replaced_by=True)`: a get, a search page, a mark's 
 and `links_read.serve` picks each document's replacer: of the live ones
 (`page_documents`), one the reader reads first, then the newest edge version. A replacer
 whose newest row, a deleted one included, a label hides from the reader
-(`documents.label_hidden`: a derived shadow's row of a set the reader lacks, a row that
+(`documents.label_judged`: a derived shadow's row of a set the reader lacks, a row that
 carries a removal it does not hold) is left out with its edges before anything else is
 read of it: it is no document's replacer, names no `replaced` close, runs no reach check
 and is not titled. One the label condition keeps that the reader cannot read is served as
 `readable: false` alone, as an unreadable source is named by its state: a document of a
-namespace the reader holds no grant on, a copy withheld from reads, or a document stored
-in a derived shadow, whose address the gate refuses every caller. A search's `current`
-prior ranks a hit by the same replacers (`links_read.superseded`). The replacers are rows
-the reverse read found, so their label check, reach checks, withheld-copies reads and
-titles read count in no part of the request (`links_read._replacers`, through
-`item_links_read.uncounted`), and the reach checks note only for a namespace with a
-replacer kept (`link_targets.readable_rows`): a hidden replacer leaves the answer,
-`Server-Timing`, the statement count and the ledger row as no replacer does. The
-addresses a page's own edges name are checked and titled as the request's work
-(`links_read._named`). A hit with a
-replacer ranks below its peers as a demoting mark does, its note leads with the replaced
-line (`mark_notes.replaced_line`) and its guidance gives the reason `document_replaced`
-with `next_step: "recheck_source"`. `knowledge.get` answers `replaced_by`, also on
-`found: false`, and `replaces`; a list row answers `replaced_by`
-(`links_read.replacers`), and a list whose links read fails serves its rows without it
-and notes `links_unread`. A mark's history (`knowledge.inspect`) names the document whose
-link made each `replaced` close (`CloseOut.replaced_by`): with `include_ended`,
-`page_links` also reads the ended replaces edges naming the document, and `serve` maps
-each edge id to its declaring document as the reader may know of it. `exclude_replaced`
-adds S5 (`document_links.replaced_targets_sql`: a `NOT IN` over the reverse table's range
-of every name the list reads documents under, decided on `document_links FINAL`, binding
-its own org and names) to the list and folder statements and to a stale list's document
-term; a mirrored copy is never a target, so the mirror leg is unchanged. An edge counts
-only when no label hides its declaring document from the caller
-([labels](labels.md#one-current-version-per-key)).
+namespace the reader holds no grant on, or a copy withheld from reads. A replacer stored
+in a derived shadow is reached through its target, as a links read reaches a shadow's row
+(`item_links_read.reached`), since the gate refuses every caller a shadow: one whose set
+the reader holds, in a target the reader reads, is served by its address under the target
+and its title, as one stored in the target is. Its check notes the target, the namespace
+the reply names, for the `namespace.platform_access` audit row and the recorded check,
+and the read notes it on the run's record with the label set of the row the label check
+kept. A shadow address where the label check finds no row is `readable: false`, with no
+reach asked. A search's `current` prior ranks a hit by the same replacers
+(`links_read.superseded`). The replacers are rows the reverse read found, so their label
+check, reach checks, withheld-copies reads and titles read count in no part of the
+request (`links_read._replacers`, through `item_links_read.uncounted`), and the reach
+checks note only for a namespace with a replacer kept (`link_targets.readable_rows`): a
+hidden replacer leaves the answer, `Server-Timing`, the statement count and the ledger
+row as no replacer does. The addresses a page's own edges name are checked and titled as
+the request's work (`links_read._named`). A hit with a replacer ranks below its peers as
+a demoting mark does, its note leads with the replaced line (`mark_notes.replaced_line`)
+and its guidance gives the reason `document_replaced` with `next_step: "recheck_source"`.
+`knowledge.get` answers `replaced_by`, also on `found: false`, and `replaces`; a list row
+answers `replaced_by` (`links_read.replacers`), and a list whose links read fails serves
+its rows without it and notes `links_unread`. A mark's history (`knowledge.inspect`)
+names the document whose link made each `replaced` close (`CloseOut.replaced_by`): with
+`include_ended`, `page_links` also reads the ended replaces edges naming the document,
+and `serve` maps each edge id to its declaring document as the reader may know of it.
+`exclude_replaced` adds S5 (`document_links.replaced_targets_sql`: a `NOT IN` over the
+reverse table's range of every name the list reads documents under, decided on
+`document_links FINAL`, binding its own org and names) to the list and folder statements
+and to a stale list's document term; a mirrored copy is never a target, so the mirror leg
+is unchanged. An edge counts only when no label hides its declaring document from the
+caller ([labels](labels.md#one-current-version-per-key)).
 
 ## Resting on decisions
 
