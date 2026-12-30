@@ -2,8 +2,9 @@
 declares (`server.memory.domain.worklist.KINDS`) and for no other: the keys of `KINDS` in
 frontend/src/views/assistant/cards/WorklistBody.tsx are the server's kinds. A kind with no
 section shows by its words and its rows open nothing. The dashboard page names the
-card's first section by the heading of the first kind. Read as text, a regex over the
-TypeScript files; the sections of the Review queue's Other tab are held to the page in
+card's first section by the heading of the first kind, and the namespaces page's row of
+the op names that kind in words. Read as text, a regex over the TypeScript files; the
+sections of the Review queue's Other tab are held to the page in
 frontend/src/views/admin/ReviewQueue.test.tsx, which reads the tab's kinds as values."""
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 _CARD = "frontend/src/views/assistant/cards/WorklistBody.tsx"
 CARD_TSX = (ROOT / _CARD).read_text()
 PAGE = (ROOT / "docs/features/dashboard.md").read_text(encoding="utf-8")
+NAMESPACES = (ROOT / "docs/features/namespaces-and-sharing.md").read_text(encoding="utf-8")
 
 
 def _sections() -> list[str]:
@@ -63,8 +65,11 @@ def test_the_card_has_no_section_for_a_kind_the_server_does_not_declare() -> Non
     assert not unknown, f"{_CARD} has a section for: {', '.join(unknown)}"
 
 
-def test_the_dashboard_page_names_the_cards_first_section() -> None:
-    """Fails when `KINDS` is reordered and the Worklist card paragraph of the dashboard
-    page still says the sections start with another kind's."""
-    first = _heading(KINDS[0].kind)
-    assert f"in the worklist's fixed order, which starts with {first} (" in _flat(PAGE)
+def test_the_pages_name_the_first_kind_of_the_fixed_order() -> None:
+    """Fails when `KINDS` is reordered and a page still says the order starts with another
+    kind: the Worklist card paragraph of the dashboard page names the first section by its
+    heading, and the row of `namespace.worklist` on the namespaces page the kind in words."""
+    first = KINDS[0].kind
+    assert f"in the worklist's fixed order, which starts with {_heading(first)} (" in _flat(PAGE)
+    words = first.replace("_", " ")
+    assert f"by kind in a fixed order that starts with the {words}" in NAMESPACES
