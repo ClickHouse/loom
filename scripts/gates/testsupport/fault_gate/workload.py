@@ -922,7 +922,8 @@ class Workload:
         return str(row.get("status") or "")
 
     async def follow(self, e: Erasure, server: str | None = None, until: float = 3600.0) -> None:
-        """Poll erasure.status until the saga completes, is abandoned, or `until` passes."""
+        """Poll erasure.status until the saga completes, is abandoned or left to the replay of
+        `loom reconcile` (`Erasure.open`), or `until` passes."""
         end = time.monotonic() + until
         while e.open() and time.monotonic() < end:
             await asyncio.sleep(2.0)

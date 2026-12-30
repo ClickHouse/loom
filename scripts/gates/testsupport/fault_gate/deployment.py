@@ -106,9 +106,10 @@ _OWED = (
 def owed_sql(orgs: str, stopped: float | None) -> str:
     """The rows of `_OWED` of the orgs in the SQL list `orgs`. A settled memory delivery is
     published, and stays until no earlier insert of it can still land. The settled ones
-    committed after `stopped`, the Unix time from which no request of the workload can still
-    commit, are left out: the workers go on rewriting memories (the entity extractor each
-    minute), so some are always there."""
+    committed after `stopped` (Unix time) are left out, whoever wrote them: the workers go on
+    rewriting memories (the entity extractor each minute), so some are always there. Nothing
+    is missed: their rows are in ClickHouse, one not settled still counts, and a late copy has
+    the version of the first, which it collapses into."""
     late = (
         "" if stopped is None else f" AND (NOT settled OR committed_at <= to_timestamp({stopped}))"
     )

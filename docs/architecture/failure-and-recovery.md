@@ -1904,8 +1904,9 @@ The gate passes on zero violations of these checks:
   stores or the replicas hold differently is read again, up to three reads, and only a
   difference that stays fails. Before it reads, a quiesce under the Postgres authority
   waits until nothing is left to publish and no late copy of what the workload published
-  can still land; what the workers commit more than a request's timeout after the writers
-  stopped is waited for only until it is published.
+  can still land; a write committed more than 60 s after the writers stopped, by a
+  worker or by a request whose client gave up, is waited for only until it is published,
+  since a late copy of it has the same version and collapses into the first.
 - **No cold scanned read** (`content` only). No search statement on a content shard reads a
   byte of a scanned table (`vector_codes`, `vector_centres`) from the object store, loads a
   mark or a primary index, or misses the mark cache, outside the windows in which its

@@ -461,9 +461,12 @@ def test_a_quiesce_leaves_out_the_deliveries_the_workers_published_since(
     assert d.owed(("fg-a", "fg-b"), stopped) == 3
     (sql,) = asked
     assert sql.count("org IN ('fg-a', 'fg-b')") == len(_OWED)
-    since = "(NOT settled OR committed_at <= to_timestamp(1000.0))"
-    memory = f"FROM loom.memory_deliveries WHERE org IN ('fg-a', 'fg-b') AND {since})"
-    assert (memory in sql) == (stopped is not None) == (sql.count("settled") == 1)
+    memory = "FROM loom.memory_deliveries WHERE org IN ('fg-a', 'fg-b')"
+    if stopped is None:
+        assert f"{memory})" in sql and "settled" not in sql
+    else:
+        since = "(NOT settled OR committed_at <= to_timestamp(1000.0))"
+        assert f"{memory} AND {since})" in sql and sql.count("settled") == 1
 
 
 async def test_a_quiesce_asks_what_is_owed_as_of_the_writers_stop(tmp_path: Path) -> None:
