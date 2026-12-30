@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.memory.api.models_ask import MemoryAskOutput
 from server.observability import cost_accumulator as _cost
 from server.observability import ledger
 from server.observability.events import AgentEvent
@@ -53,16 +54,10 @@ def _paid_ask() -> None:
     acc.add_embed("text-embedding-3-large", 40)
 
 
-class _Result:
-    def model_dump(self) -> dict[str, Any]:
-        return {
-            "answer": "we chose an LRU",
-            "source": "synthesized",
-            "abstain": False,
-            "abstain_reason": "",
-            "route_tier": "cheap",
-            "grounding": "memory",
-        }
+def _ask_result() -> MemoryAskOutput:
+    return MemoryAskOutput(
+        answer="we chose an LRU", source="synthesized", route_tier="cheap", grounding="memory"
+    )
 
 
 def test_get_ledger_distinguishes_a_version_read_from_an_unchanged_poll(emitter: _Emitter) -> None:
@@ -139,7 +134,7 @@ def test_http_row_names_model_and_scope(emitter: _Emitter) -> None:
         success=True,
         error_code="",
         raw_args=_ASK_ARGS,
-        result=_Result(),
+        result=_ask_result(),
     )
     (ev,) = emitter.events
     assert ev.upstream_cost_usd > 0
@@ -167,7 +162,7 @@ def test_mcp_row_is_the_same_row(emitter: _Emitter) -> None:
         True,
         "",
         "mcp-r2",
-        result=_Result(),
+        result=_ask_result(),
     )
     (ev,) = emitter.events
     assert ev.operation == "memory.ask" and ev.agent == "bot"
