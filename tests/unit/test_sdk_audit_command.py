@@ -41,11 +41,13 @@ def _sentence(want: dict[str, Any]) -> str:
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_the_verdict_and_timeline_of_each_fixture(case: dict[str, Any]) -> None:
     """Fails when an exclusion call that excluded one document and let another back in
-    words both alike (the hashes `audit.list` matched tell them apart), or when a delete
-    past its restore window reads restorable."""
+    words both alike (the hashes `audit.list` matched tell them apart), when a purge row
+    takes the item type and time of another document the checked value names (the pairs
+    of `document_sha256_of` tell them apart), or when a delete past its restore window
+    reads restorable."""
     rows = _wire_rows(case["rows"])
     kinds = case.get("kinds", FIXTURES["kinds"])
-    known = frozenset(case.get("matched", ()))
+    known = cli_audit.Known(frozenset(case.get("matched", ())), case.get("sha256_of", {}))
     verdict = cli_audit._verdict(rows, kinds, known, when=lambda ts: "{when}", now=NOW)
     if case["sentence"] is None:
         assert verdict is None
@@ -56,16 +58,19 @@ def test_the_verdict_and_timeline_of_each_fixture(case: dict[str, Any]) -> None:
     assert [_entry(e) for e in entries] == case["timeline"]
 
 
-def test_the_day_groups_of_the_fixture() -> None:
-    """Fails when a purge or a release-leg row joins no transcript, or the groups come in
-    another order than their meetings."""
-    rows = _wire_rows(DAY["rows"])
-    groups = cli_audit._day_groups(rows)
-    assert [(h, t) for h, t, _ in groups] == [
-        (g["address_sha256"], g["item_time"]) for g in DAY["groups"]
-    ]
-    for (address, _, members), want in zip(groups, DAY["groups"], strict=True):
-        known = frozenset({address})
+@pytest.mark.parametrize("day", ["day", "day_earlier"])
+def test_the_day_groups_of_the_fixture(day: str) -> None:
+    """Fails when a purge or a release-leg row joins no transcript, also when it names the
+    transcript by the keyed hash and its removal or deferral row, an earlier server's, by
+    the sha256 (`document_sha256_of` pairs them), when a purge takes no item type or time
+    from a removal row of the other form, or when the groups come in another order than
+    their meetings."""
+    fixture = FIXTURES[day]
+    rows = _wire_rows(fixture["rows"])
+    groups = cli_audit._day_groups(rows, fixture.get("sha256_of"))
+    got = [(h, t) for h, t, _, _ in groups]
+    assert got == [(g["address"], g["item_time"]) for g in fixture["groups"]]
+    for (_, _, members, known), want in zip(groups, fixture["groups"], strict=True):
         verdict = cli_audit._verdict(
             members, FIXTURES["kinds"], known, when=lambda ts: "{when}", now=NOW
         )
@@ -302,7 +307,7 @@ def test_a_full_day_says_it_shows_the_first_100(
 ) -> None:
     removed = DAY["rows"][2]
     rows = [
-        {**removed, "subject": {**removed["subject"], "address_sha256": f"{i:064x}"}}
+        {**removed, "subject": {**removed["subject"], "address_hmac": f"{i:064x}"}}
         for i in range(100)
     ]
     wired(SOURCES, _page(rows))

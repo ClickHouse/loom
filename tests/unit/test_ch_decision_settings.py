@@ -3338,6 +3338,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
+    "instance export erasures": lambda c: instance_export._erasures(c, ["acme"]),
     "instance export owed deletions": lambda c: instance_export._refuse_owed_deletions(
         c, {"acme": ["team"]}
     ),
@@ -4851,6 +4852,21 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "label heads of cited documents": lambda c: documents.head_reach(
+        "acme",
+        "team",
+        ["a.md", "b.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The heads `knowledge.get` serves decide a citation check's and a proposal source's
+    # answer, and each name's live head whether a row every reader reads may cite it.
+    "served heads of cited documents": lambda c: documents.head_reach(
+        "acme",
+        "team",
+        ["a.md", "b.md"],
+        sized=True,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "share heads of cited documents": lambda c: documents.share_heads(
         "acme",
         "team",
         ["a.md", "b.md"],

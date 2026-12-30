@@ -1,0 +1,12 @@
+# Quoted term: wording. The translator loads this without a YAML library.
+"coding agent": "编程 Agent"
+"memory": "记忆"
+"self-hosted": "自托管"
+"code index": "代码索引"
+"code graph": "代码图谱"
+"knowledge base": "知识库"
+"context plane": "上下文平面"
+"context engineering": "上下文工程"
+"ontology": "本体"
+"team vocabulary": "团队术语"
+"stale memory": "过期的记忆"

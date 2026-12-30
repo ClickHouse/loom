@@ -298,7 +298,7 @@ async def candidates(
     own = label_scope.without_shadows(await label_scope.scope(org, [from_namespace]))
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(own, params),
+        label_scope.namespaces_sql(own, params, table="loom.memory"),
         "user_id = '-'",
         "tombstoned_at IS NULL",
         *conditions_where(conditions, params, now=now),

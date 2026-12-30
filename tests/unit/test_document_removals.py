@@ -16,7 +16,7 @@ from server.core.pg_lease import PublicationPending
 from server.knowledge.app import document_removals as app
 from server.knowledge.app import source_governance, source_rules
 from server.knowledge.app.document_state import HeadFacts
-from server.knowledge.app.removal_audit import DEFERRED, REMOVED, address_sha256
+from server.knowledge.app.removal_audit import DEFERRED, REMOVED, address_hmac, address_sha256
 from server.knowledge.domain.removals import NIL_DOC_ID, Decided, NoHolds, Removal, deferral_id
 from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
 from server.knowledge.domain.sources import KnowledgeSource
@@ -181,11 +181,14 @@ async def test_a_removal_records_then_tombstones_through_the_funnel(world: _Worl
     assert world.tombstoned == [(["doc://a"], app.REVIEW_ROUTE, ACTOR)]
     ((event, actor, subjects),) = [a for a in world.audits if a[0] == REMOVED]
     assert actor == ACTOR and len(subjects) == 2
-    assert {s["address_sha256"] for s in subjects} == {
-        address_sha256("doc://a"),
-        address_sha256("doc://gone"),
+    assert {s["address_hmac"] for s in subjects} == {
+        address_hmac(ORG, NS, "doc://a"),
+        address_hmac(ORG, NS, "doc://gone"),
     }
     assert all("doc://" not in str(s) for s in subjects)
+    assert not {address_sha256("doc://a"), address_sha256("doc://gone")} & {
+        v for s in subjects for v in s.values()
+    }
 
 
 async def test_a_held_document_is_deferred_and_stays(world: _World) -> None:
