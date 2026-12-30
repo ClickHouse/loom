@@ -557,22 +557,28 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr("server.observability.audit.emit", emit)
     monkeypatch.setattr("server.memory.app.labels.label_for_copy", label_for_copy)
 
+    write: dict[str, Any] = {
+        "namespace": TEAM,
+        "origin": "copy_rule:runbooks@3",
+        "selects": lambda src: "runbook" in src.tags,
+        "scope": WHOLE_NAMESPACE,
+        "actor": "human:alice",
+        "audit_actor": "sa:scheduler",
+        "trigger": "request",
+        "now": NOW,
+        "ch": None,
+    }
+
     async def copy() -> Outcome:
         with acting_as(ALICE):
-            return await copy_ops.copy_one(
-                _memory("a"),
-                namespace=TEAM,
-                origin="copy_rule:runbooks@3",
-                selects=lambda src: "runbook" in src.tags,
-                scope=WHOLE_NAMESPACE,
-                actor="human:alice",
-                audit_actor="sa:scheduler",
-                trigger="request",
-                now=NOW,
-                ch=None,
-            )
+            return await copy_ops.copy_one(_memory("a"), **write)
 
-    state.copy = copy
+    async def propose() -> Outcome:
+        """The run's outcome of the row (`copy_rules._propose`), a refusal included."""
+        with acting_as(ALICE):
+            return await copy_rules._propose(_memory("a"), Outcome("would_apply", "", ""), **write)
+
+    state.copy, state.propose = copy, propose
     return state
 
 
@@ -721,6 +727,48 @@ async def test_a_labelled_copy_supersedes_the_version_under_the_other_name(
     [(row, _, _)] = one.inserts
     assert (out.status, row["namespace"]) == ("applied", shadow_of(TEAM))
     assert tombstoned == [([one.other], SUPERSEDED_TRACE, "memory.copy_rule.run", True)]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [{"memory_type": "decision"}, {"memory_type": "experiment"}, {"tags": ["runbook", "decision"]}],
+    ids=["decision", "experiment", "tagged_decision"],
+)
+async def test_a_kind_rows_copy_stored_apart_is_refused_with_its_reason(
+    one: Any, kind: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy keeps its source's type and tags. Fails when a run writes a decision's or
+    another kind's row whose label stores its copy in the destination's shadow, beside no
+    typed record; when the refusal fails the run instead of naming its reason on the row;
+    when anything is written, audited or entered in the label state first; or when the
+    destination is read first, so the refusal could depend on what it holds."""
+    recorded: list[Any] = []
+
+    async def record_write(*args: Any, **named: Any) -> None:
+        recorded.append(args)
+
+    monkeypatch.setattr(labels, "record_write", record_write)
+    one.label = LabelSet(("k#0",), (), "person", "person")
+    one.source = _memory("a", **kind)
+    assert await one.propose() == Outcome("refused", "label_too_wide", "")
+    assert (one.inserts, one.audits, one.checked, one.head_reads, recorded) == ([],) * 5
+    # The same row is written where its label stores it in the destination itself, and a
+    # row of no kind is written in the shadow.
+    one.label = LabelSet((), (), "person", "person")
+    out = await one.propose()
+    one.label, one.source = LabelSet(("k#0",), (), "person", "person"), _memory("a")
+    apart = await one.propose()
+    (first, _, _), (second, _, _) = one.inserts
+    assert (out.status, first["namespace"], first["memory_type"]) == (
+        "applied",
+        TEAM,
+        _memory("a", **kind).memory_type,
+    )
+    assert (apart.status, second["namespace"], second["memory_type"]) == (
+        "applied",
+        shadow_of(TEAM),
+        "semantic",
+    )
 
 
 async def test_a_single_user_servers_copy_lands_in_the_destination_unlabelled(

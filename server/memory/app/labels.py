@@ -1976,7 +1976,7 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
 
 
 # Why a kind's or a decision's row is never stored apart, the first sentence of each
-# refusal of one (`write._KIND_ROW_APART`, `KIND_ROW_SHADOW_TEXT`).
+# refusal of one (`write._KIND_ROW_APART`, `KIND_ROW_SHADOW_TEXT`, `KIND_COPY_APART_TEXT`).
 KIND_ROW_STORED: Final = (
     "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
     "namespace, beside the typed record written with it, which a redaction pairs with the "
@@ -1991,6 +1991,13 @@ KIND_ROW_SHADOW_TEXT: Final = (
     "content again from a call that reads none of the label and is served no labelled "
     "version of the key, or save it with memory.set under another type."
 )
+# A copy of a kind's or a decision's row whose label stores it apart
+# (`refuse_kind_copy_apart`).
+KIND_COPY_APART_TEXT: Final = (
+    KIND_ROW_STORED + " A copy keeps its source's type and tags, and this copy's label "
+    "names namespaces or a person not every reader of the destination reads: {names}. "
+    "Nothing was copied. Save the content there with memory.set under another type."
+)
 
 
 def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
@@ -2004,11 +2011,21 @@ def refuse_kind_row_in_shadow(
 ) -> None:
     """Refuse 422 `label_too_wide`, cause `record`, a revision or a restore of a kind's or
     a decision's row stored in a derived shadow (`naming.is_shadow`): one a previous build
-    stored there, or memory.move or a copy (memory.copy_to, memory.cross_promote, a copy
-    rule's run), which set no `MemorySetInput._kind_row`. The refusal names none of its
-    label, which the caller may not read."""
+    stored there, or memory.move, which sets no `MemorySetInput._kind_row`. The refusal
+    names none of its label, which the caller may not read."""
     if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
         raise not_carried(KIND_ROW_SHADOW_TEXT.replace("{op}", op), (), cause="record")
+
+
+def refuse_kind_copy_apart(src: Any, label: LabelSet | None) -> None:
+    """Refuse 422 `label_too_wide`, cause `record`, a copy (memory.copy_to,
+    memory.cross_promote, a copy rule's run) of a kind's or a decision's row whose label
+    stores it apart (`LabelSet.stored_apart`): the copy keeps its source's type and tags,
+    so it would be such a row in the destination's derived shadow, beside no typed record.
+    Judged by the source row the caller is served and the label its copy computes, whose
+    namespaces the refusal names, so it says nothing of a row the caller is not served."""
+    if label is not None and label.stored_apart and is_kind_row(src.memory_type, src.tags):
+        raise not_carried(KIND_COPY_APART_TEXT, label.names, cause="record")
 
 
 def not_carried(text: str, names: Sequence[str], *, cause: str) -> LabelTooWideError:

@@ -292,8 +292,9 @@ A run's copy carries no label column of its source's as stored: it computes its 
 - A copy whose label names no namespace is stored in the destination with the removals it computed. A copy of an unlabelled row of a namespace with no default label, into a destination that does not label people's writes, is such a copy: it is served to the destination's readers and reviewers as any proposal there.
 - A copy whose label names a namespace is stored in the destination's derived shadow with its label columns, after its label set and removal entries are written. A reader of the destination who cannot read every namespace of the label is not served the copy, in the proposals listing or by key.
 - A label that names an access mirror, or more namespaces than `write_label_max_namespaces`, cannot be stored: the row is `refused` with `derived_from_mirror` or `label_too_wide`. A source row whose label carries restricted items is refused with `derived_from_mirror` too: a copy does not carry items ([outcomes](./labels.md#outcomes)).
+- A copy keeps its source's type and tags. A decision's, requirement's, hypothesis's or experiment's row, or one tagged a decision, is stored in its namespace beside its typed record, which a redaction pairs with the namespace's versions, so a copy of one whose label names a namespace or a person is not written: the row is `refused` with `label_too_wide` ([typed records](./labels.md#typed-records)). It is judged by the source row and the copy's label before the destination is read, so the reason says nothing of what the destination holds. A copy of such a row whose label names neither is written in the destination.
 
-`memory.copy_to` and `memory.cross_promote` compute their copy's label the same way, as the caller's write into the destination: under its writer rules and the destination's facts as its `memory.set` reads them. A person's copy leaves the source namespace itself out where the destination does not label people's writes; every other copy, a bot's among them, names it. What a reader of the row needs beside it always travels.
+`memory.copy_to` and `memory.cross_promote` compute their copy's label the same way, as the caller's write into the destination: under its writer rules and the destination's facts as its `memory.set` reads them. A person's copy leaves the source namespace itself out where the destination does not label people's writes; every other copy, a bot's among them, names it. What a reader of the row needs beside it always travels. They refuse a copy of a decision's or another kind's row whose label names a namespace or a person with 422 `label_too_wide`, `detail.cause` `record`, naming the label's namespaces, before anything is written.
 
 Each written copy leaves a `memory.copy_to` audit row with the source and copy ids, `proposed: true`, `copy_rule: <rule_id>@<revision>`, the run's `trigger`, `executed_as` (the copy's `source_trace`) and `authorized_by` (the owner). The run's own audit row lists the same copies.
 
@@ -302,7 +303,7 @@ Each written copy leaves a `memory.copy_to` audit row with the source and copy i
 A run's write is a copy, not a `memory.set`. It runs these checks of the write path:
 
 - The destination's blacklist.
-- The copy's label: one that cannot be stored is not written (`refused`, `label_too_wide` or `derived_from_mirror`).
+- The copy's label: one that cannot be stored is not written (`refused`, `label_too_wide` or `derived_from_mirror`), nor is a decision's or another kind's row whose label would store it in the destination's derived shadow (`refused`, `label_too_wide`).
 - The refusal of a deleted value: a text deleted from the destination is not written again (`refused`, `removed`).
 - The hold of an unfinished erasure of the destination, and the review fence of the insert.
 - The lock on a row the write would replace (`refused`, `held`).

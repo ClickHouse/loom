@@ -5,7 +5,8 @@ it, which the embedding worker embeds.
 
 Every copy computes its own label from the row it copies (`labels.label_for_copy`): a copy
 whose label names a namespace is stored in the destination's derived shadow, and its
-removals are entered in the destination's summary."""
+removals are entered in the destination's summary. A copy of a decision's or another kind's
+row whose label would store it there is refused (`labels.refuse_kind_copy_apart`)."""
 
 from __future__ import annotations
 
@@ -245,9 +246,10 @@ async def copy_one(
     entries first. The heads at the copy's identity under both names are read with
     sequential consistency and judged again (`destination_outcome`), and the insert holds
     the key to the head under the name it is stored in, so two runs at once write one
-    copy; a live version under the other name is superseded. The destination's blacklist,
-    a label that cannot be stored, a lock on a row the copy would replace and the fences
-    of the insert funnel refuse by raising."""
+    copy; a live version under the other name is superseded. A label that cannot be
+    stored, a label that stores a kind's or a decision's row apart
+    (`labels.refuse_kind_copy_apart`), the destination's blacklist, a lock on a row the
+    copy would replace and the fences of the insert funnel refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
@@ -273,6 +275,8 @@ async def copy_one(
     ):
         return Outcome("refused", "changed", "")
     label = await labels.label_for_copy(src.org, src, namespace, trust.subject_of(actor))
+    # Before the destination is read: the refusal says nothing of what it holds.
+    labels.refuse_kind_copy_apart(src, label)
     store = labels.store_namespace(namespace, label)
     other_name = naming.shadow_of(namespace) if store == namespace else namespace
     keys = [(src.org, n, "-", "-", "-", src.memory_key) for n in (store, other_name)]
@@ -598,11 +602,14 @@ async def _shared_label(
     copy is filed under: the person of a label's person entry, as every labelled write is
     filed (`labels.person_user`), '-' otherwise. None and '-' with auth off, where no write
     is labelled. Raises the label's refusal (422 `label_too_wide`, `derived_from_mirror`;
-    503 `derivation_pending`, `rollout_incomplete`) before anything is written."""
+    503 `derivation_pending`, `rollout_incomplete`) before anything is written, and 422
+    `label_too_wide` with cause `record` for a kind's or a decision's row the label stores
+    apart (`labels.refuse_kind_copy_apart`)."""
     if not settings.auth_actually_required():
         return None, "-"
     ctx = labels.WriteContext.current(org, namespace, op)
     label = await labels.label_for_copy(org, src, namespace, ctx)
+    labels.refuse_kind_copy_apart(src, label)
     return label, await labels.person_user(ctx, label, "-") or "-"
 
 
