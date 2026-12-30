@@ -785,8 +785,10 @@ record names: a review of a person's kept version folds for a reader of that ver
 revision they share from it, which keeps its text. A share or a relabel writes that revision with the kept version's
 attestation columns, though, and every reader of the revision folds those columns as a confirmation that names the kept
 version's confirmer. On such a decision a review record that names no version folds for no reader. The `confirmation`
-`decision.review` answers is folded the same way, and a person whose earlier confirm or mark folds for no reader has
-their next one recorded, by `decision.review`, `memory.verify` or `stewardship.review`, rather than taken as a repeat.
+`decision.review` answers is folded the same way, and a person whose earlier confirm folds for no reader has their next
+one recorded, by `decision.review`, `memory.verify` or `stewardship.review`, rather than taken as a repeat. A mark that
+folds for no reader still leaves the decision `rejected`, since the mark wrote its status: the decision reads `rejected`
+with no `marked_wrong`, its marker's withdraw finds no mark of theirs, and only a namespace admin can reopen it.
 When a decision's head has since moved to a label set the caller does not read, `memory.related` and `memory.timeline`
 serve it without them, and a fresh search, `context.pack`'s included, leaves out a fact or anchor hit whose head it
 cannot read, as one whose head is gone. A passage hit is still served with its `origin` and people fields, and its
@@ -1132,7 +1134,10 @@ names `decision_trust: confirmer_unread`.
 A writer of the namespace, who settles it, is the one shown who left. Below writer, `kind: owner_inactive` answers 403
 `writer_required` only on a namespace with no live mirror read through its items; on one with such a mirror it lists
 the per-item decisions the caller reviews, none when it holds none, and a reader's `kinds` and `review_kinds` name
-`owner_inactive` only on those. A recorded decision is listed for its people, an owner or decision maker sent with no
+`owner_inactive` only on those. A decision a labelled write stored in the namespace's derived shadow is never listed
+under `owner_inactive` or counted in `decision_owner_inactive`, and its row offers neither `correct` nor `accept`:
+`decision.review` answers either with 404 and writes nothing, so it waits for a confirm, a mark or a decline alone.
+A recorded decision is listed for its people, an owner or decision maker sent with no
 support (`people_lead`) or an owner who left, with `origin` `recorded` and no item or quote; proposed revisions belong
 to mined decisions. A mined row holds the quote the decision was mined from, the turns before and after it, its check
 flags, its confirmation and the review actions the caller may take. A viewer reads it. `total` counts the namespace's

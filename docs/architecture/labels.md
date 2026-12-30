@@ -754,6 +754,48 @@ A Postgres head read puts `where_pg` beside its other terms, the search reads of
 (`live_versions`, `chunk_heads`, `parent_heads`, `duplicate_status`, `usage_rows`)
 included; a read that loads heads by id or by key and filters them in Python
 (`heads_by_ids`, the conflict check's peer heads) applies `admits` to each head.
+`heads_by_ids` reads each id under the names `key_sql` renders for the scope, the
+namespace and each shadow the scope reads, and serves a head under the name it is stored
+in; `heads_by_ids_for_write` reads the namespace alone. So a plan of `instructions` names
+a memory given by its full id that only a shadow the request reads holds, and an upstream
+note names a successor stored there. On ClickHouse the statement that finds each id's keys
+takes the whole condition (`namespaces_sql`) beside those names, as a filter before the
+heads read judges each head, so an id held only under a set the scope does not read costs
+the statements an absent id costs. With `shared`, either read leaves out a person's kept
+version before it picks the id's newest head: the review queue serves a decision so, and
+`decision.review` reads and acts on that head (`live_head_by_id` with `shared`, which
+reads the shared head alone and notes no kept version), so a review lands on the row the
+queue lists, and a status or attestation it writes never lands on a kept version. Its
+served reads take the label scope of the namespace the decision is stored for
+(`naming.target_of`), whichever name holds the row, as its grants, its edges, its
+proposals and its decision record do; its review records and status writes go where the
+row is stored. A correction or an accepted revision rewrites the decision with no label
+beside its record, which the namespace alone keeps, so `decision.review` answers either of
+a decision stored in a shadow as for a decision with no live record, with nothing written.
+The review queue and the trust fields offer neither on such a decision, open or refused
+(`RowFacts.stored_apart`), and read the caller's grants on the namespace. Neither names
+`owner_inactive` for it, since `decision.review` corrects no decision stored there: the
+queue lists that kind, and the worklist's owner count counts it, from the namespace's own
+rows alone (`decision_owners.open_owned_sql`). The trust fields read a decision's edges,
+active record, re-derivations and proposals under the namespace's key, whichever name
+holds its row, as `decision.review` and the queue do. `memory.get`, which serves a person
+their kept version of a decision when it is newer than the shared one, offers and refuses
+no review action on it, and names no kind or pending revision on it. It serves the kept
+version the people fields of the key's active record, which the caller's label scope reads
+under the namespace's key as it does for the shared version, and the `use_guidance` reason
+`people_unconfirmed` they give (`DiscussionFacts.people_unconfirmed`), so the kept row
+shows nothing of the record the shared one does not. A caller that acts on the namespace's
+own rows reads them alone with `own_heads_by_ids`, under the scope's targets
+(`without_shadows`), so no shadow row is read or noted: the conflict mark, which flags no
+shadow row, a decision report, which reads none of the shadow's heads, the link
+suggestions and the kinds an accept writes on the namespace's own rows, and the team
+memory `memory.move_to_team` retires a note behind as one that holds its text. A change
+request reads a memory's shared heads under both names with no label check
+(`settling_heads_by_ids`), whoever may read them: it is settled by the memory's one shared
+head, and stays open while each name holds one, and it is filed, shown and decided on the
+newest shared head its caller reads, which the request notes. A person's kept version,
+which keeps the memory's id beside the shared one
+([kept versions](#kept-versions-and-sharing)), is left out of each.
 `live_heads` judges the heads of the namespaces it is given under their scope: in the
 `WHERE` of the Postgres heads, and with `admits` after ClickHouse resolves each key's head
 in the namespaces `key_sql` names. Read for every namespace, as an id's holders are, it
@@ -2464,10 +2506,13 @@ and folds for no such row. A review's own answer folds the same records
 (`decision_review._reread` with `served`), and `decision.review`, `memory.verify` and
 `stewardship.review` decide a repeat on them (`decision_review._answered`), so a record no
 answer folds leaves the caller's action to store its own. The projection a review writes
-into the row's attestation columns reads every record of the id. The trust read answers by
-id, so `conflicts.list` reads a page that lists a person's kept version beside the shared
-row, which keeps that row's id, in one call per name, side by side within the page's one
-budget. A row read without the head's columns, as a `conflicts.list` row is, has its records
+into the row's attestation columns, and the reads behind a review's own writes other than
+its repeats, read every record of the id: the upgrade record a review stores for an
+attestation no record explains, the record a withdraw takes back (`own_standing`), which can
+be the caller's own on a version they no longer read, and the next record's `at`. The
+trust read answers by id, so `conflicts.list` reads a page that lists a person's kept
+version beside the shared row, which keeps that row's id, in one call per name, side by
+side within the page's one budget. A row read without the head's columns, as a `conflicts.list` row is, has its records
 read beside its head, with its own version, and again with its head's only when the head is
 another version. `conflicts.list` fetches each row's value by its name, id and version: each
 takes its own value, review records, attestation and confirmation. Search reads its
@@ -4002,12 +4047,14 @@ tombstoned one included.
   served stays live. The guard reads every identity's facts under both names through the
   label scope, in one statement that stops at the first, so a fact the caller reads
   refuses the proposal and one carrying a removal the caller does not hold refuses
-  nothing. On ClickHouse a record write supersedes the active
-  records under both names, and one served under the shadow is superseded without
-  folding its fields into the new record; with `if_record_version` it holds the key's
-  record lock from its read to its insert. Under the Postgres authority a record write
-  reads and supersedes the key's head under the namespace it names, in one transaction:
-  no record write computes a label, so none is stored in a shadow.
+  nothing. No write stores a record in a shadow ([typed records](#typed-records)): a
+  record write and a decision write refuse a label only a shadow row carries, and a
+  decision's move copies its records between a collection and its mirror. On ClickHouse a
+  record write still reads and supersedes the key's active records under both names, so
+  one found under the shadow is superseded without folding its fields into the new record;
+  with `if_record_version` it holds the key's record lock from its read to its insert.
+  Under the Postgres authority a record write reads and supersedes the key's head under
+  the namespace it names, in one transaction.
 - **Delete.** `memory.delete` deletes the served version and then the version under the
   other name (`source_trace` `deleted:label`), inside one governance removal whose
   record names every version's id under the target; the key's run ledger and kind

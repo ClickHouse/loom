@@ -110,6 +110,7 @@ from server.memory.domain.review_copy import refusal_text
 from server.memory.domain.review_state import (
     CALLER_REVIEWS,
     MINED_ORIGINS,
+    REWRITE_ACTIONS,
     CallerReview,
     ReviewRecord,
     RowFacts,
@@ -354,7 +355,9 @@ def review_choice(
     spellings (`ids`), the item's kind and `source`, the name of the source it came from
     ('' unless the caller may read its document: `CitedFacts.source`), and the action of
     the caller's own standing review: their mark on a rejected decision, else their
-    confirmation."""
+    confirmation. A decision stored in its namespace's derived shadow (`row.stored_apart`)
+    is offered neither correct nor accept, open or refused: its rewrite refuses it as one
+    with no live record, which decision.review answers to either."""
     offer = review_offer(
         caller=caller,
         ids=ids,
@@ -366,13 +369,17 @@ def review_choice(
         records=records,
         revision=revision,
     )
+    actions, refusals = offer.actions, offer.refusals
+    if row.stored_apart:
+        actions = [a for a in actions if a not in REWRITE_ACTIONS]
+        refusals = {a: why for a, why in refusals.items() if a not in REWRITE_ACTIONS}
     mine = (
         own_reject(records, caller) if row.status == "rejected" else own_standing(records, caller)
     )
     action = mine.action if mine is not None else ""
     return ReviewChoice(
-        offer.actions,
-        offer.refusals,
+        actions,
+        refusals,
         {
             a: refusal_text(
                 a,
@@ -382,7 +389,7 @@ def review_choice(
                 emails=ids.spellings,
                 source=source,
             )
-            for a, why in offer.refusals.items()
+            for a, why in refusals.items()
         },
         offer.participant,
         action if action in CALLER_REVIEWS else "",
@@ -636,18 +643,17 @@ def _key(row: Row) -> MemoryKey:
 
 
 def _stored_key(row: Row) -> MemoryKey:
-    """The key a decision's edges, active record and re-derivations are stored under: its
-    namespace's, whichever name holds its row, since a labelled write moves the row into
-    the derived shadow and back and the extractor writes under the namespace alone
-    (`upstream.RowRef.under_target`). A live row under each name shares them."""
-    namespace, agent, user_id, session_id, memory_key = _key(row)
-    return (target_of(namespace), agent, user_id, session_id, memory_key)
+    """The key a decision's edges, active record, re-derivations and proposals are stored
+    under: its namespace's, whichever name holds its row, since a labelled write moves the
+    row into the derived shadow and back and the extractor writes under the namespace
+    alone (`decision_proposals.stored_key`). A live row under each name shares them."""
+    return decision_proposals.stored_key(_key(row))
 
 
 def _kept(row: Row) -> bool:
     """Whether `row` is a person's kept version, which keeps the decision's id beside the
-    shared version and is its person's own (`label_scope.holds_kept`): it waits for no
-    review."""
+    shared version and is its person's own (`label_scope.holds_kept`): decision.review
+    acts on the shared version alone, so a kept one waits for no review and offers none."""
     return label_scope.holds_kept(_field(row, "input_namespaces") or ())
 
 
@@ -785,12 +791,15 @@ async def _active_ids(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, st
 
 
 async def _proposal_ids(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, frozenset[str]]:
-    """key -> the ids of its stored proposals, in any state, one read per namespace."""
-    by_ns = _by_namespace(keys)
+    """key -> the ids of its stored proposals, in any state, one read per namespace, each
+    read under the key it is stored under (`decision_proposals.stored_key`)."""
+    stored = {key: decision_proposals.stored_key(key) for key in keys}
+    by_ns = _by_namespace(stored.values())
     found = await asyncio.gather(
         *(decision_proposals.ids_of(org, ns, names) for ns, names in by_ns.items())
     )
-    return {k: ids for of_ns in found for k, ids in of_ns.items()}
+    ids = {k: held for of_ns in found for k, held in of_ns.items()}
+    return {key: ids[at] for key, at in stored.items() if at in ids}
 
 
 async def _bounded[T](read: Awaitable[T], timeout_s: float | None) -> T:
@@ -1020,6 +1029,7 @@ def row_facts(row: Row, *, current_sha256: str | None = None) -> RowFacts:
         verified_via=str(_field(row, "verified_via") or ""),
         updated_at=as_aware_utc(updated_at) if updated_at is not None else None,
         rejection_reason=str(_field(row, "rejection_reason") or ""),
+        stored_apart=is_shadow(str(_field(row, "namespace") or "")),
     )
 
 
@@ -1528,10 +1538,16 @@ async def _proposal_round(
     """memory_id -> the pending proposed revision of each decision, its own identity's,
     the latest said: one read per namespace, side by side, each under `timeout_s`. A read
     that fails leaves every revision out and names `decision_trust: proposals_unread` in
-    `degraded`."""
-    by_ns: dict[str, dict[MemoryKey, str]] = {}
+    `degraded`. A live row of the identity under the namespace and one under its derived
+    shadow each take the revision stored under the namespace's key
+    (`decision_proposals.stored_key`); a person's kept version takes none, since a
+    revision is proposed over the shared version (`_kept`)."""
+    by_ns: dict[str, dict[MemoryKey, list[str]]] = {}
     for r in decisions:
-        by_ns.setdefault(str(_field(r, "namespace")), {})[_key(r)] = str(_field(r, "memory_id"))
+        if _kept(r):
+            continue
+        key = _stored_key(r)
+        by_ns.setdefault(key[0], {}).setdefault(key, []).append(str(_field(r, "memory_id")))
     names = sorted(by_ns)
     try:
         found = await asyncio.gather(
@@ -1550,9 +1566,8 @@ async def _proposal_round(
     for ns, pending in zip(names, found, strict=True):
         for proposals in pending.values():
             for p in proposals:
-                mid = by_ns[ns].get(p.key)
-                if mid is not None and mid not in out:
-                    out[mid] = p
+                for mid in by_ns[ns].get(p.key, ()):
+                    out.setdefault(mid, p)
     return out
 
 
@@ -1693,10 +1708,14 @@ async def owners_left(org: str, rows: Sequence[Row]) -> set[str]:
     """The memory ids among `rows` (MemoryRows, or head dicts with `tags`) of an open
     decision (`decision_schema.outcome_open`) whose owner's account was deactivated or
     removed: a row carrying an owner tag of a departed person's key, as the queue's
-    `owner_inactive` kind lists it. The directory is read only when an open row carries an
-    owner tag; a read that fails answers none, named in `degraded`."""
+    `owner_inactive` kind lists it. A row stored in its namespace's derived shadow is never
+    one, since decision.review corrects no decision stored there (`RowFacts.stored_apart`).
+    The directory is read only when an open row carries an owner tag; a read that fails
+    answers none, named in `degraded`."""
     owned: dict[str, set[str]] = {}
     for r in rows:
+        if is_shadow(str(_field(r, "namespace") or "")):
+            continue
         tags = {str(t) for t in _field(r, "tags") or ()}
         ends = (as_aware_utc(_field(r, "expires_at")), as_aware_utc(_field(r, "valid_to")))
         if any(t.startswith(OWNER_TAG) for t in tags) and outcome_open(tags, *ends):
@@ -1766,9 +1785,10 @@ async def _review_round(
     """The review records of every decision, the heads of the rows served without the
     columns the fold reads, with `with_reviews` or `actions` the namespaces the caller may
     write, and with `actions` the caller's spellings, side by side; a failed read is named
-    in `degraded`. A row whose head was not read is left out of the facts. A row stored in
-    a derived shadow folds only the records made on its versions the request reads, the
-    one it was served always among them (`_records_of`)."""
+    in `degraded`. A row whose head was not read is left out of the facts, and so is one
+    whose records `_records_of` read again and could not. A row stored in a derived shadow
+    folds only the records made on its versions the request reads, the one it was served
+    always among them (`_records_of`)."""
     lacking = [r for r in decisions if _lacks_facts(r)]
     namespaces = sorted({str(_field(r, "namespace")) for r in decisions})
     actor = deciding_actor() if actions else ""
@@ -1777,7 +1797,7 @@ async def _review_round(
     )
     heads, records, writable, ids = await asyncio.gather(
         heads_read,
-        _bounded(_records_of(org, decisions, heads_read), timeout_s),
+        _records_of(org, decisions, heads_read, timeout_s=timeout_s),
         _bounded(_roles(org, namespaces, admin=actions), timeout_s)
         if with_reviews or actions
         else skipped((set[str](), set[str](), True)),
@@ -1791,9 +1811,12 @@ async def _review_round(
     if isinstance(heads, BaseException):
         degradations.partial("decision_trust", "heads_unread", heads)
         heads = {}
+    unread: frozenset[str] = frozenset()
     if isinstance(records, BaseException):
         degradations.partial("decision_trust", "review_records_unread", records)
         records = None
+    else:
+        records, unread = records
     administered: set[str] = set()
     if isinstance(writable, BaseException):
         degradations.partial("decision_trust", "roles_unread", writable)
@@ -1805,6 +1828,8 @@ async def _review_round(
     unfolded = False
     for r in decisions:
         merged: Row = r
+        if str(_field(r, "memory_id")) in unread:
+            continue  # its records went unread (`_records_of` named them)
         if _lacks_facts(r):
             head = heads.get((org, *_key(r)))
             if not head:
@@ -1829,26 +1854,37 @@ async def _review_round(
 
 
 async def _records_of(
-    org: str, decisions: Sequence[Row], heads_read: asyncio.Future[dict[Any, dict[str, Any]]]
-) -> decision_reviews.RecordsRead:
+    org: str,
+    decisions: Sequence[Row],
+    heads_read: asyncio.Future[dict[Any, dict[str, Any]]],
+    *,
+    timeout_s: float | None,
+) -> tuple[decision_reviews.RecordsRead, frozenset[str]]:
     """The records of `decisions`, those of a row stored in a derived shadow read only where
     made on the version it was served or on one of its versions the request's label scope
-    admits (`decision_reviews.records_of`'s `apart`). The statement is sent at once, with
-    each row's own version. A row served without the columns the fold reads is folded on
-    its head's in their place, so once `heads_read` answers, the records of such a row
-    whose head is another version are read again with the head's; a row whose head was
-    not read keeps the first read, and the fold leaves it out (`_review_round`)."""
+    admits (`decision_reviews.records_of`'s `apart`), and the memory ids whose records went
+    unread. The statement is sent at once, with each row's own version, within `timeout_s`;
+    past it, or failing, the read fails. A row served without the columns the fold reads
+    is folded on its head's in their place, so once `heads_read` answers, the records of
+    such a row whose head is another version are read again with the head's, within what
+    is left of `timeout_s`: past it, or failing, only those rows' records go unread, named
+    in `degraded`, and the others keep the first read. A row whose head was not read keeps
+    the first read, and the fold leaves it out (`_review_round`)."""
+    deadline = None if timeout_s is None else time.monotonic() + timeout_s
     pairs = [(str(_field(r, "namespace")), str(_field(r, "memory_id"))) for r in decisions]
     shadowed = [r for r in decisions if is_shadow(_key(r)[0])]
-    read = await decision_reviews.records_of(
-        org, pairs, apart=[_apart(r, _field(r, "version")) for r in shadowed]
+    read = await _bounded(
+        decision_reviews.records_of(
+            org, pairs, apart=[_apart(r, _field(r, "version")) for r in shadowed]
+        ),
+        timeout_s,
     )
     lacking = [r for r in shadowed if _lacks_facts(r)]
     if not lacking:
-        return read
+        return read, frozenset()
     await asyncio.wait([heads_read])
     if heads_read.cancelled() or heads_read.exception() is not None:
-        return read
+        return read, frozenset()
     heads = heads_read.result()
     moved = [
         _apart(r, head.get("version"))
@@ -1857,11 +1893,22 @@ async def _records_of(
         and int(head.get("version") or 0) != int(_field(r, "version") or 0)
     ]
     if not moved:
-        return read
-    again = await decision_reviews.records_of(
-        org, [(a.namespace, a.memory_id) for a in moved], apart=moved
-    )
-    return read.with_read(again, [a.memory_id for a in moved])
+        return read, frozenset()
+    ids = [a.memory_id for a in moved]
+    left = None if deadline is None else deadline - time.monotonic()
+    try:
+        if left is not None and left <= 0:
+            raise TimeoutError("no time left to read the moved rows' records again")
+        again = await _bounded(
+            decision_reviews.records_of(
+                org, [(a.namespace, a.memory_id) for a in moved], apart=moved
+            ),
+            left,
+        )
+    except Exception as e:  # noqa: BLE001 — the moved rows go unread, never the whole page
+        degradations.partial("decision_trust", "review_records_unread", e)
+        return read, frozenset(ids)
+    return read.with_read(again, ids), frozenset()
 
 
 def _apart(row: Row, version: Any) -> decision_reviews.Apart:
@@ -1875,10 +1922,14 @@ async def _roles(
 ) -> tuple[set[str], set[str], bool]:
     """The namespaces the caller may write (a review's reason and note are theirs alone),
     with `admin` those they administer (a namespace admin reopens another person's mark),
-    and whether every grant was read. A mirror, which opens to no token, is judged by the
-    grants on its collection, whose per-item decisions it holds. A grant that cannot be
-    read answers no, named in `degraded`."""
-    homes = await asyncio.gather(*(decision_mirror.collection_of(org, ns) for ns in namespaces))
+    and whether every grant was read, by the names the decisions are stored under. A
+    mirror, which opens to no token, is judged by the grants on its collection, whose
+    per-item decisions it holds, and a derived shadow, which opens to none either, by the
+    grants on its namespace. A grant that cannot be read answers no, named in
+    `degraded`."""
+    homes = await asyncio.gather(
+        *(decision_mirror.collection_of(org, target_of(ns)) for ns in namespaces)
+    )
 
     async def reach(role: Role) -> list[bool | None]:
         return await asyncio.gather(*(row_reach(org, ns, role) for ns in homes))
@@ -1917,7 +1968,9 @@ async def _apply_reviews(
     read leaves the decision unconfirmed and offering nothing, and names itself in
     `degraded`, never read as a fact; a mined decision whose document's facts went unread
     or whose pending re-derivation rows did (`rederiving` None), or a read of the caller's
-    roles or spellings that failed, offers nothing too."""
+    roles or spellings that failed, offers nothing too. A person's kept version of a
+    decision offers nothing and refuses nothing: decision.review acts on the shared
+    version, as the review queue serves it, never on a kept one."""
     for r in decisions:
         mid = str(_field(r, "memory_id"))
         t = out.get(mid)
@@ -1950,6 +2003,7 @@ async def _apply_reviews(
         if (
             row_docs is not None
             and reviews.roles_read
+            and not _kept(r)
             and (not mined or (mid in row_docs and rederiving is not None))
         ):
             _offer(

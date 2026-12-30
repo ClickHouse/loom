@@ -19,7 +19,7 @@ from server.auth.context import set_current_auth
 from server.core import label_scope
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.core.label_scope import LabelScope
-from server.core.naming import shadow_of
+from server.core.naming import is_shadow, shadow_of
 from server.erasure.domain.scopes import ERASED
 from server.erasure.store import ledger as erasure_ledger
 from server.memory.api.models_crud import MemoryVerifyInput
@@ -84,13 +84,20 @@ class _World:
         self.audits: list[tuple[str, dict[str, Any]]] = []
         self.erasure: str | None = None
         self.rederiving: set[Any] = set()  # keys whose remaining sources state them again
+        # The review_ids of records made on a version of a shadow-stored decision the
+        # caller does not read: a read with `apart` leaves them out, as its statement does.
+        self.hidden: set[str] = set()
         world = self
 
-        async def records_of(org: str, pairs: Any, **kw: Any) -> store.RecordsRead:
+        async def records_of(
+            org: str, pairs: Any, *, apart: Any = (), **kw: Any
+        ) -> store.RecordsRead:
             world.reads.append(sorted(pairs))
             ids = {store._uuid_text(m) for _ns, m in pairs}
             by_id: dict[str, list[ReviewRecord]] = {}
             for r in world.records:
+                if apart and r.review_id in world.hidden:
+                    continue
                 if r.memory_id in ids and r.memory_id not in world.over_cap:
                     by_id.setdefault(r.memory_id, []).append(r)
             return store.RecordsRead(by_id, frozenset(world.over_cap & ids))
@@ -129,10 +136,13 @@ class _World:
             return world.erasure
 
         async def pending_of(org: str, keys: Any, **kw: Any) -> dict[Any, set[str]]:
+            # Stored under the namespace's key, whichever name holds the decision's row.
+            assert not any(is_shadow(k[0]) for k in keys), keys
             return {k: {"r1"} for k in keys if k in world.rederiving}
 
         async def heads_by_ids(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, MemoryRow]:
             assert kw.get("strong")  # the head the review writes over
+            assert kw.get("shared")  # never a person's kept version beside it
             return {i: world.heads[i] for i in ids if i in world.heads}
 
         monkeypatch.setattr(dr.store, "records_of", records_of)
@@ -1041,7 +1051,7 @@ async def test_a_ready_fleet_is_cached_and_a_fleet_behind_never(
     assert len(asked) == 3
 
 
-async def shadow_kept(
+async def shadow_decision(
     monkeypatch: pytest.MonkeyPatch, path: Path, *records: tuple[int, str, str, datetime]
 ) -> tuple[MemoryRow, KeptCH]:
     """A decision stored in its namespace's derived shadow at version 200 under the set 7,
@@ -1104,12 +1114,12 @@ async def stored_records(kept: KeptCH) -> list[tuple[str, str, int]]:
 async def test_a_review_s_answer_folds_no_record_of_a_version_its_caller_does_not_read(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Another person marked version 100 of a shadow-stored decision (`shadow_kept`) wrong,
+    """Another person marked version 100 of a shadow-stored decision (`shadow_decision`) wrong,
     and a person confirmed version 200. The review's answer folds that confirmation alone,
     on clickhouse-local. Fails when the answer reads the decision's records with no
     `apart`, which folds every record of its id and serves the other person's mark."""
     later = T0 + timedelta(hours=1)
-    head, _kept = await shadow_kept(
+    head, _kept = await shadow_decision(
         monkeypatch,
         tmp_path,
         (100, "human:mal@x", "reject", T0),
@@ -1132,13 +1142,13 @@ async def test_a_review_s_answer_folds_no_record_of_a_version_its_caller_does_no
 async def test_a_confirm_again_is_recorded_where_the_earlier_one_does_not_fold(
     world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, op: str, earlier: int
 ) -> None:
-    """Ben confirmed the content of a shadow-stored decision (`shadow_kept`) on a version
+    """Ben confirmed the content of a shadow-stored decision (`shadow_decision`) on a version
     the caller does not read, or through a build that stored no version: no answer folds
     that confirm, so memory.verify and stewardship.review of the decision by Ben record a
     new one, made on the version they act on. Fails when the repeat is decided on every
     record of the id, which finds the earlier confirm and records nothing."""
     ben = "human:ben@x"
-    head, kept = await shadow_kept(monkeypatch, tmp_path, (earlier, ben, "confirm", T0))
+    head, kept = await shadow_decision(monkeypatch, tmp_path, (earlier, ben, "confirm", T0))
     world.heads[MID] = head
     if op == "verify":
         plan = await dr.on_verify(head, actor=ben, revoke=False, sha=SHA)
@@ -1146,3 +1156,25 @@ async def test_a_confirm_again_is_recorded_where_the_earlier_one_does_not_fold(
     else:
         assert not await dr.on_stewardship(head, result="confirmed", actor=ben)
     assert await stored_records(kept) == [("confirm", ben, earlier), ("confirm", ben, 200)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("earlier", [0, 100], ids=["older_build", "unread_version"])
+async def test_a_stewards_request_for_evidence_is_recorded_where_the_earlier_one_does_not_fold(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, earlier: int
+) -> None:
+    """A steward asked for evidence on a shadow-stored decision (`shadow_decision`) on a
+    version the caller does not read, or through a build that stored no version: no read
+    folds that request, so the steward's request again is recorded, made on the version
+    they review. Fails when whether a request stands is decided on every record of the id,
+    which finds the earlier one and records nothing."""
+    steward = "human:steward@x"
+    head, kept = await shadow_decision(
+        monkeypatch, tmp_path, (earlier, steward, "needs_evidence", T0)
+    )
+    world.heads[MID] = head
+    assert not await dr.on_stewardship(head, result="needs_evidence", actor=steward)
+    assert await stored_records(kept) == [
+        ("needs_evidence", steward, earlier),
+        ("needs_evidence", steward, 200),
+    ]

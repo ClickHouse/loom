@@ -456,9 +456,10 @@ async def _erasure_reaching(
 async def _refusal(org: str, namespace: str, forbidden: str | None) -> Exception:
     """The refusal of a store on a request path: a retryable 503, or, for an actor past
     the spellings read (`past_bound`) and a caller with the admin role on the decision's
-    namespace (`authz.row_reach`), the 409 that names the bound and the accounts to
-    release, which no retry clears."""
-    if forbidden == "past_bound" and await row_reach(org, namespace, Role.ADMIN):
+    namespace (`authz.row_reach` on `target_of(namespace)`: grants name no derived
+    shadow), the 409 that names the bound and the accounts to release, which no retry
+    clears."""
+    if forbidden == "past_bound" and await row_reach(org, target_of(namespace), Role.ADMIN):
         return PreconditionFailedError(
             f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name the "
             "person whose confirmation this decision holds, more than the check for their "
@@ -571,25 +572,24 @@ async def _insert_records(
 async def on_verify(row: MemoryRow, *, actor: str, revoke: bool, sha: str) -> VerifyPlan:
     """memory.verify of a decision, under its review lease: the record the call makes, if
     any, and the projection memory.verify writes. An attestation by an actor whose
-    confirmation already stands at this content, among the records its answer folds
-    (`_answered`), writes no record and still moves `verified_at` past every record (what
-    clears an out-of-date mark), but an agent's
-    leaves a person's own confirmation as it is; a revoke writes `cleared` only when a
-    confirmation or a process check stands at this content. Under `via` the op's own
-    records stand already and none is written. `row` is the head read under the lease."""
+    confirmation already stands at this content, among the records a read of the decision
+    folds for the caller (`_answered`), writes no record and still moves `verified_at` past
+    every record (what clears an out-of-date mark), but an agent's leaves a person's own
+    confirmation as it is; a revoke writes `cleared` only when a confirmation or a process
+    check stands at this content among every record. Under `via` the op's own records
+    stand already and none is written; with `via`'s `repeat` False, no repeat is looked
+    for. `row` is the head read under the lease."""
     mark = await hold_mark()
     facts = row_facts(row, current_sha256=sha)
     records = await _adopted_stored(row, facts)
+    via_repeat = _VIA_REPEAT.get()
     repeat: ReviewRecord | None = None
-    if not revoke:
+    # Under `via` with no repeat, the confirm the op just wrote is what a repeat would find.
+    if not revoke and via_repeat is not False:
         answered = await _answered(row, facts, records)
         repeat = repeat_of(answered, actor=actor, current_sha256=sha, mark=mark)
     new: ReviewRecord | None = None
-    via_repeat = _VIA_REPEAT.get()
-    if via_repeat is not None:
-        if not via_repeat:
-            repeat = None  # the confirm the op just wrote is what `repeat_of` found
-    else:
+    if via_repeat is None:
         if revoke and stands_at(records, sha):
             new = _new_record(row, records, action="cleared", via_op=_VERIFY, actor=actor, sha=sha)
         elif repeat is None and not revoke:
@@ -622,14 +622,14 @@ def _confirming(actor: str, mark: str) -> tuple[str, tuple[str, ...]]:
 async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
     """stewardship.review of a decision, under its own review lease, released before the
     memory.verify that follows takes it: `confirmed` records a confirm (none for the
-    steward's repeat, decided on the records its answer folds, `_answered`);
-    `correction_requested` clears a standing confirmation or process check;
-    `needs_evidence` clears one and records the request unless one stands. Where no
-    verify follows (a result other than `confirmed` on `row`'s columns that attest
-    nothing) it writes the projection itself. The records fold the head read under the
-    lease; one gone or holding other content than `row`, the content the steward
-    reviewed, refuses (409) before anything is written. True for the steward's repeat of
-    a confirmation (`via`'s `repeat`)."""
+    steward's repeat, decided on the records a read of the decision folds for the caller,
+    `_answered`); `correction_requested` clears a standing confirmation or process check;
+    `needs_evidence` clears one and records the request unless one stands among those
+    same records. Where no verify follows (a result other than `confirmed` on `row`'s
+    columns that attest nothing) it writes the projection itself. The records fold the
+    head read under the lease; one gone or holding other content than `row`, the content
+    the steward reviewed, refuses (409) before anything is written. True for the steward's
+    repeat of a confirmation (`via`'s `repeat`)."""
     mark = await hold_mark()
     async with review_lease(row.org, str(row.memory_id)):
         sha = trust.row_content_sha256(row)
@@ -667,11 +667,14 @@ async def on_stewardship(row: MemoryRow, *, result: str, actor: str) -> bool:
         else:
             if stands_at(records, sha):
                 record("cleared")
-            folded = derive_confirmation(
-                [*records, *new], current_sha256=sha, head_actor=facts.head_actor
-            )
-            if result == "needs_evidence" and not folded.needs_evidence:
-                record("needs_evidence")
+            if result == "needs_evidence":
+                # A request stands only where a reader folds it: a repeat, decided so.
+                answered = await _answered(head, facts, records)
+                folded = derive_confirmation(
+                    [*answered, *new], current_sha256=sha, head_actor=facts.head_actor
+                )
+                if not folded.needs_evidence:
+                    record("needs_evidence")
         await _insert_records(head, records, new, sha)
         # `row`'s columns, as the caller's choice of whether a verify follows reads them.
         if result != "confirmed" and not trust.attests(row.verified_by, row.verified_sha256, sha):
@@ -711,13 +714,23 @@ async def reviewed_state(org: str, namespace: str, memory_id: str) -> tuple[int,
 async def _head(
     org: str, namespace: str, memory_id: str, *, for_write: bool = False
 ) -> MemoryRow | None:
-    """The decision's head, read where its last write went: under the review lease, the
-    version another review wrote while this one waited for it. A head the request's label
-    scope leaves out reads as None, unless `for_write`: a status, edge or projection write
-    goes on from the head whatever its caller may read (`heads_by_ids_for_write`)."""
-    read = heads_by_ids_for_write if for_write else heads_by_ids
+    """The decision's shared head, read where its last write went: under the review lease,
+    the version another review wrote while this one waited for it. A person's kept version,
+    which keeps the id beside the shared one, is never it (`shared`). The head is read
+    under the label scope of the namespace the decision is stored for (`target_of`), its
+    derived shadow included where the scope reads it, and one the scope leaves out reads as
+    None, unless `for_write`: a status, edge or projection write goes on from the head
+    under the name it is stored under, whatever its caller may read
+    (`heads_by_ids_for_write`)."""
     with own_write_reads():
-        heads = await read(org, namespace, [memory_id], strong=True)
+        if for_write:
+            heads = await heads_by_ids_for_write(
+                org, namespace, [memory_id], strong=True, shared=True
+            )
+        else:
+            heads = await heads_by_ids(
+                org, target_of(namespace), [memory_id], strong=True, shared=True
+            )
     return heads.get(memory_id)
 
 
@@ -919,13 +932,16 @@ async def _reviewed_row(org: str, memory_id: str) -> tuple[MemoryRow, str]:
     answers as a missing one, and a per-item decision's row is read as private work until
     its list admits the caller, so a refused one answers as an id nobody holds, its
     `Server-Timing` included. It answers nothing the row holds: the rules of the row's
-    namespace judge the call before its type is named."""
+    namespace judge the call before its type is named. The row is the shared version: a
+    person's kept version, which keeps the id beside it, is never reviewed in its place
+    (`live_head_by_id` with `shared`), so a review lands on the row the review queue
+    serves and its records count for that row."""
     ns = await namespace_for_id(org, memory_id, Role.VIEWER, strong=True)
     collection = ""
     if ns is None and (found := await decision_mirror.collection_of_id(org, memory_id)):
         collection, ns = found
     with private_work() if collection else nullcontext():
-        row = await live_head_by_id(org, ns, memory_id) if ns is not None else None
+        row = await live_head_by_id(org, ns, memory_id, shared=True) if ns is not None else None
     if row is None or (collection and not await _admitted(collection, row)):
         raise _not_found(memory_id)
     refuse_wildcard_row(row.namespace)
@@ -1164,25 +1180,26 @@ async def _unless_rederiving(org: str, head: MemoryRow) -> None:
 
 
 async def _review_reads(row: MemoryRow, collection: str = "") -> _ReviewReads:
-    """The head, the records, the edges of a mined decision under its namespace's key
-    (`_key_of`, whichever name holds its row), the cited document's facts, the caller's
-    spellings and person keys and whether they may write and administer the decision's
-    namespace, side by side, each read where the decision's last write went; then, when
-    its edges name versions, its active record and proposals, which tell the edge that
-    speaks for it (`decision_trust.edge_versions`); then, when that edge quotes another
-    document, that one's facts: the caller's part is judged on the document the decision's
-    origin comes from. A document in a namespace the caller cannot read is read for its
-    participants' emails and keys only. A grant that could not be read is no grant, and
-    marks only a refusal it decided as the server's (`_note_unread_grant`). A per-item
-    decision's grants are read on its `collection`: its mirror opens to no token."""
+    """The head, the records, the edges of a mined decision's key, the cited document's
+    facts, the caller's spellings and person keys and whether they may write and administer
+    the decision's namespace, side by side, each read where the decision's last write went;
+    then, when its edges name versions, its active record and proposals, which tell the
+    edge that speaks for it (`decision_trust.edge_versions`); then, when that edge quotes
+    another document, that one's facts: the caller's part is judged on the document the
+    decision's origin comes from. A document in a namespace the caller cannot read is read
+    for its participants' emails and keys only. A grant that could not be read is no grant,
+    and marks only a refusal it decided as the server's (`_note_unread_grant`). A per-item
+    decision's grants are read on its `collection`: its mirror opens to no token. Any
+    other decision's are read on the namespace it is stored for (`target_of`), its edges
+    under that namespace's key (`_key_of`), and its records where they were stored."""
     org, ns, mid = row.org, row.namespace, str(row.memory_id)
-    granted = collection or ns
+    granted = collection or target_of(ns)
     key = _key_of(row)
     mined = is_mined(row)
     cite = parse_citation(row.source_resource_id or "") if mined else None
     with own_write_reads():
         head, read, edges, docs, ids, (may_write, may_admin) = await asyncio.gather(
-            live_head_by_id(org, ns, mid),
+            live_head_by_id(org, ns, mid, shared=True),
             store.records_of(org, [(ns, mid)]),
             decision_sources.edges_of_decisions(org, [key]) if mined else skipped({}),
             discussion_reads.item_facts(org, cite[0], cite[1]) if cite else skipped({}),
@@ -1208,15 +1225,14 @@ async def _review_reads(row: MemoryRow, collection: str = "") -> _ReviewReads:
 
 def _key_of(row: MemoryRow) -> MemoryKey:
     """The decision `row`'s key under the namespace it is stored for, whichever name holds
-    the row: its edges and re-derivations are stored under that namespace's key, where the
-    trust read reads them (`decision_trust.rederiving_of`), and a labelled write that moves
-    the row into the derived shadow moves none of them."""
+    the row: its edges, rederivations and proposals are stored under that namespace's key,
+    and a labelled write that moves the row into the derived shadow moves none of them."""
     return (target_of(row.namespace), row.agent, row.user_id, row.session_id, row.memory_key)
 
 
 def _row_key(row: MemoryRow) -> MemoryKey:
-    """The decision `row`'s key under the name that holds it, where its versions and its
-    proposals are stored."""
+    """The decision `row`'s key under the name that holds it, where its versions are
+    stored (`_apart`)."""
     return (row.namespace, row.agent, row.user_id, row.session_id, row.memory_key)
 
 
@@ -1568,7 +1584,10 @@ async def _dry_correct(
 async def _live_writer(head: MemoryRow) -> WriterRecord:
     """The live record of the decision `head`'s own writer, which a reviewer's version
     rewrites; refused as `_correction_refused` says when none is live or another writer's
-    is."""
+    is. It is read under the name `head` is stored under: a version is rewritten there
+    with no label (`rewrite_decision`), and a decision's records are kept only beside a row
+    of the namespace itself, so a decision stored in the derived shadow has none, and a
+    correction or an accepted revision of it refuses."""
     writer = await live_writer_record(head.org, head.namespace, head.memory_key)
     if writer is None or (writer.agent, writer.user_id, writer.session_id) != (
         head.agent,
@@ -1648,9 +1667,12 @@ async def _write_reviewed(
 
 async def _active_record(head: MemoryRow) -> ActiveRecord | None:
     """The active record of the decision `head` by its own writer, read where its last
-    write went; None without one."""
+    write went, under the namespace it is stored for (`target_of`): a decision's records
+    are kept only there, never in its derived shadow; None without one."""
     with own_write_reads(), ch.decision_reads():
-        found = await active_decision_records(head.org, head.namespace, [head.memory_key])
+        found = await active_decision_records(
+            head.org, target_of(head.namespace), [head.memory_key]
+        )
     writer = (head.agent, head.user_id, head.session_id)
     return next((ActiveRecord.of(rec) for rec in found if rec.identity == writer), None)
 
@@ -1672,13 +1694,14 @@ async def _restamp_people(
     in place, over the version read: only their basis keys change, so the names, the refs,
     the people tags and the content hash stay and no memory version is written. False
     when there is none to turn, or the record moved since the read (another rewrite, such
-    as an erasure's scrub, landed first and stands)."""
+    as an erasure's scrub, landed first and stands). The record is rewritten where it is
+    kept, under the namespace the decision is stored for (`target_of`)."""
     if active is None or not fields:
         return False
     record = active.record | {f"{f}_basis": "reviewed" for f in fields}
     written = await restamp_records(
         head.org,
-        head.namespace,
+        target_of(head.namespace),
         SCHEMA_NAME,
         head.memory_key,
         {active.record_id: RecordChange(record, read_version=active.version)},
@@ -1727,7 +1750,10 @@ async def _revision_of(head: MemoryRow, proposal_id: str) -> _Revision | None:
     """The proposed revision `proposal_id` of the decision `head`, in any state, with the
     decision's active record; None when the decision holds none by that id."""
     proposal, active = await asyncio.gather(
-        decision_proposals.by_id(head.org, _row_key(head), proposal_id), _active_record(head)
+        decision_proposals.by_id(
+            head.org, decision_proposals.stored_key(_key_of(head)), proposal_id
+        ),
+        _active_record(head),
     )
     if proposal is None:
         return None
@@ -2391,7 +2417,7 @@ async def _repair_pairs(
     left: list[tuple[str, str]] = []
     for ns, ids in by_ns.items():
         heads, read = await asyncio.gather(
-            heads_by_ids_for_write(org, ns, ids, strong=True),
+            heads_by_ids_for_write(org, ns, ids, strong=True, shared=True),
             store.records_of(org, [(ns, i) for i in ids]),
         )
         edges = await _key_edges(org, heads.values())

@@ -18,6 +18,7 @@ from typing import Any, get_args
 import pytest
 
 from server.core.ifc import copied_class
+from server.core.naming import shadow_of
 from server.identity.api.models_worklist import WorklistItem
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
@@ -41,6 +42,7 @@ from server.memory.domain import lineage
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.domain.provenance import SOURCE_CLASSES, fenced_class
 from server.memory.store import decision_reviews
+from server.memory.store.decision_proposals import Proposal
 from server.observability import degradations
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -241,7 +243,9 @@ def reads(monkeypatch):
         return {k: state.head_rows[k] for k in keys if k in state.head_rows}
 
     async def active_decision_records(org, ns, keys):
-        return [r for r in state.active if r.memory_key in keys]
+        # Kept under NS alone, as a decision's records are kept under its namespace
+        # whichever name holds its row: a read under another name finds none.
+        return [r for r in state.active if ns == NS and r.memory_key in keys]
 
     async def ids_of(org, ns, keys):
         state.proposal_calls.append((ns, sorted(keys)))
@@ -254,7 +258,9 @@ def reads(monkeypatch):
         }
 
     async def pending_of(org, ns, keys):
-        return {k: list(v) for k, v in state.pending.items() if k in keys}
+        # Each proposal under the namespace its key names: a read under another finds none.
+        found = {k: [p for p in v if p.key[0] == ns] for k, v in state.pending.items() if k in keys}
+        return {k: held for k, held in found.items() if held}
 
     async def pending_rederivations(org, keys, **kw):
         state.rederiving_calls += 1
@@ -263,7 +269,7 @@ def reads(monkeypatch):
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
     monkeypatch.setattr(decision_trust.decision_reviews, "records_of", records_of)
     monkeypatch.setattr(decision_trust, "guidance_heads", guidance_heads)
-    # The active decision records, which `active` scripts: by default none is found.
+    # The active decision records, which `active` scripts under NS: by default none.
     monkeypatch.setattr(decision_trust, "active_decision_records", active_decision_records)
     # The ids of each key's stored proposals, which `proposals` scripts by key.
     monkeypatch.setattr(decision_trust.decision_proposals, "ids_of", ids_of)
@@ -1543,6 +1549,25 @@ def _versioned(
     `said` was."""
     edge = _edge(row, quotes=(said,), **kw)
     return replace(edge, record_ids=(record_id,), stance=stance, said_at=said.said_at)
+
+
+@pytest.mark.asyncio
+async def test_each_live_row_of_an_identity_is_given_its_pending_revision(reads):
+    """Fails when the proposal round keeps one memory id per stored key: a labelled write
+    whose retirement of the other version failed leaves a live row of one identity under
+    the namespace and one under its derived shadow, each with its own id, and both rest
+    on the proposal stored under the namespace's key, so each is offered it."""
+    own = _row()
+    moved = {**_row(ns=shadow_of(NS)), "memory_id": "id-moved"}
+    proposal = Proposal(
+        key=_key(own), proposal_id="p-1", base_record_id="r-beta-date", record_json="{}",
+        source_class="", said_at=SAID, doc_namespace=NS, source_uri="slack://c",
+        doc_user_id="-", quotes=(LATER,), state="pending", decided_by="", decided_at=None,
+        created_at=SAID, version=1,
+    )  # fmt: skip
+    reads.pending["beta-date"] = [proposal]
+    found = await decision_trust._proposal_round(ORG, [own, moved], timeout_s=None)
+    assert found == {"id-beta-date": proposal, "id-moved": proposal}
 
 
 @pytest.mark.asyncio
