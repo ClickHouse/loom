@@ -28571,7 +28571,84 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_knowledge_bulk_entry_labels.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1112. **A held value's decision applies only to a writer that reads the document version
+1112. **The upstream rule hands a row to the other name's alive line where a stated end
+      or expiry passes on the version it serves** (no migration, no setting, no wire
+      field; no stored row changes shape). A person's kept version in the derived shadow
+      holds the memory id of the shared version beside it. When the version the rule
+      reads for a reader of both names reaches its `valid_to`, or an `expires_at` the
+      sweep does not demote, which writes no version, N reads the row from then on as the
+      other name's newest version where that one is alive, by the rule's own liveness,
+      which drops a version past its end as search's live window does (`memory.get`, on
+      both builds, keeps serving a version past its `valid_to`), and dates the row's
+      departure by the line that left last; N-1 reads the row as lapsed at that end. So
+      on N a dependent hears `revised` at the end, with no `changed_by`, where N-1
+      answers `expired`; a later delete or end of the other line reads `retired` or
+      `expired` at its own time; the expiry sweep's anonymize marker that then takes the
+      row reads `expired` at the marker, where N-1 answers `expired` at the end or
+      `retired` at the marker; and `memory.link`, the record ops and the decision key
+      states read such a key as live, where N-1 reads it as not live
+      (`upstream_not_live`, a departed decision). On the dependent's side, N reads a row
+      whose newer kept version reached its end as live, its claim and state run dated by
+      the versions its writers stored, so neither the end nor the expiry sweep's
+      tombstone after an expiry settles a note, while its holder's delete after a stated
+      end does, as any delete of a kept version does. N-1 reads such a row as gone: it
+      lists no notes
+      for it, leaves it out of other writers' counts of open notes and answers nothing
+      for it in a still-changed check, until the sweep's tombstone of an expired version,
+      from which N-1 reads the row as live again with its claim restarted there. Each
+      build stores what it reads. A `memory.link` re-point to the successor of another
+      row at such a key re-affirms the old edge on N (`kept_old_edge` with
+      `live_rows_remain`); N-1 moves each author's live row of the old edge to every
+      replacement where that author holds no position and, once every replacement is
+      rested on, removes every author's row from the key, though the row they rest on is
+      live there. Such a removal stays, and
+      an author who still rests on the key links it again. A document's `decisions:`
+      entry N-1 resolves for such a reader reads the decision as not live and stays
+      unlinked, and N links it at the document's next write. A confirm of a document's
+      decision on N-1 stores its edge `deleted` where N stores it `live`; the
+      decision-link pass reads with no caller, under the namespace alone, so it reads no
+      kept version and plans alike on both builds, and it moves that edge back to `live`,
+      or to `revised` with a part for a decision that changed since, when it next plans
+      the key, within a day by its full sweep. Only a reader of both names of a row held
+      under both is answered differently. A rollback needs no step.
+      `tests/unit/test_upstream_name_lists.py` and `tests/unit/test_upstream.py` check
+      N's side; the mixed-version gate does not check this rule.
+
+1113. **Over MCP, the memory type and the tag a count view names are fenced whatever the
+      class of the rows counted, and a memory type Loom ships is served as written** (no
+      migration, no setting, no wire field; `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`,
+      `UNTRUSTED_ANY_CLASS_FIELDS_BESIDE`, `AS_WRITTEN_UNDER` and `AS_WRITTEN_KEYS` in
+      `server/memory/domain/prompt_fence.py`; `BUILT_IN_TYPES` in
+      `server/memory/domain/memory_types.py`; `measures` in
+      `server/knowledge/app/catalog_page.py`). In the text block of an MCP reply, and in
+      `structuredContent` for a client whose model reads it, N fences the type and tag
+      names of a `memory.inspect` view (`by_type[].name`, `top_tags[].name`), the type
+      names of `memory.health` (`by_type[].memory_type`, `top_recalled[].memory_type`), of
+      `namespace.summary` (`type_counts[].memory_type`) and of `memory.owner_report`
+      (`rows[].memory_type`), the tags and memory types of `namespace.taxonomy`
+      (`tags[].value`, `memory_types[].value`), the tags of `knowledge.catalog`'s pushed
+      sets (`pushed_sets[].tag`) and the keys of `memory.outline`'s `rows_by_type`, and
+      serves as written a memory type that is one of `BUILT_IN_TYPES`; N-1 serves each of
+      those names as written. N tells an owner report's row under `rows` by the count it
+      holds (`n`), so it also fences the `memory_type` of a `live.query` row that holds an
+      `n` column, which adds markers only. Every count is the same on both builds, and so
+      is the HTTP reply, which neither build fences; two keys of `rows_by_type` that read
+      the same once fenced are one key on N, with the later count. Under an MCP reply
+      budget N measures a pushed set with its tag fenced, so a `knowledge.catalog` page of
+      N can hold fewer pushed sets than a page of N-1 under the same budget; the cursor is
+      unchanged, so either build reads on from the other's page. Nothing is stored and no
+      field is added or removed: the fence is applied when the reply is written. So during
+      the upgrade the same MCP call holds those markers or not by the build that serves
+      it, and a client that reads `rows_by_type` by a type's name finds a type Loom ships
+      under its name on both builds and any other type under its fenced name on N. A
+      rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+      `tests/unit/test_memory_inspect.py`, `tests/unit/test_memory_health.py`,
+      `tests/unit/test_namespace_summary_served.py`, `tests/unit/test_taxonomy_memo.py`,
+      `tests/unit/test_memory_outline_backlinks_op.py`, `tests/unit/test_owner_report.py`,
+      `tests/unit/test_catalog_cards.py` and `tests/unit/test_memory_types.py` check N's
+      side; the mixed-version gate does not check this rule.
+
+1114. **A held value's decision applies only to a writer that reads the document version
       it was made on** (`533_held_item_labels.sql` and the content shards'
       `018_held_item_labels.sql`; no setting, no wire field; `held_items.decisions_for`,
       `held_items.held_by_ref`). The migrations add `label_set_id`, `reach_removed` and

@@ -14,6 +14,8 @@ versions the reader may read alone."""
 from __future__ import annotations
 
 import json
+import re
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,7 +24,7 @@ from typing import Any
 import pytest
 
 from server.core import ch as ch_module
-from server.core import label_scope, pg, request_work
+from server.core import label_scope, naming, pg, request_work
 from server.core.label_scope import LabelScope
 from server.core.past_time import record_bound_ns, resolve_instants
 from server.memory.api.models_records import (
@@ -375,25 +377,33 @@ async def test_the_history_start_is_read_under_the_label_condition() -> None:
         assert "FINAL" in lacking and "loom.memory FINAL" in lacking
 
 
-async def test_the_history_start_runs_as_private_work_named_for_its_op(
+async def test_the_history_start_is_uncounted_in_a_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The history start reads past the versions of records the reader may not read, so
-    its statement runs as private work: it counts in none of the request's work
-    (`Server-Timing`), and its `log_comment` is the op alone, with no request id
-    (`ch.op_named`). The content statement before it counts and carries the request's
-    tag. Fails when the history start runs as the request's own work."""
-    noted = _Noted(*_setup({_A: (), _B: ()}, {"agent-a": (REMOVAL,)}))
-    request_work.begin()
-    try:
-        with ch_module.query_tag("memory.record.query req-1"):
-            await _query_at(monkeypatch, noted, known_as_of=datetime(2026, 1, 1, 12, tzinfo=UTC))
-    finally:
-        request_work._current.set(None)
-    content, *_, start = noted.noted
-    assert "AS oldest" in start[0] and "AS oldest" not in content[0]
-    assert content[1:] == ("memory.record.query req-1", True)
-    assert start[1:] == ("memory.record.query", False)
+    inside an HTTP request its statement runs as private work (`ch.uncounted_in_request`):
+    it counts in none of the request's work (`Server-Timing`), and its `log_comment` is the
+    op alone, with no request id (`ch.op_named`). The content statement before it counts
+    and carries the request's tag. Outside a request, where no caller is served, it runs
+    as written and counts where its pass counts work. Fails when the history start runs as
+    the request's own work inside a request."""
+    for http in (True, False):
+        noted = _Noted(*_setup({_A: (), _B: ()}, {"agent-a": (REMOVAL,)}))
+        with request_work.http_owner({"type": "http"}) if http else nullcontext():
+            request_work.begin()
+            try:
+                with ch_module.query_tag("memory.record.query req-1"):
+                    asked = datetime(2026, 1, 1, 12, tzinfo=UTC)
+                    await _query_at(monkeypatch, noted, known_as_of=asked)
+            finally:
+                request_work._current.set(None)
+        content, *_, start = noted.noted
+        assert "AS oldest" in start[0] and "AS oldest" not in content[0]
+        assert content[1:] == ("memory.record.query req-1", True)
+        if http:
+            assert start[1:] == ("memory.record.query", False)
+        else:
+            assert start[1:] == content[1:]
 
 
 # A second removal, of another namespace's label, that a writer's row can carry beside
@@ -428,17 +438,44 @@ async def test_the_history_start_judges_a_writers_row_while_the_removals_are_unr
 
 
 async def test_the_history_start_reads_the_writers_rows_of_its_namespace_alone() -> None:
-    """The writers' memory rows are read in the request's namespace alone (its names, at
-    `/*key*/`), so a reader of one namespace never reads the org's other memory rows under
-    `FINAL`, and the writers' set goes to the primary index only up to
-    `_WRITER_INDEX_MAX_KEYS` writers. Fails when the read filters `loom.memory` by the org
-    and the writers' set alone, or keeps every set from the index."""
+    """The writers' memory rows are read in the namespace itself, never in a shadow of it the
+    scope reads, one read on the reader's own rows alone included: a writer's row at a
+    record's key is in the record's namespace. So a reader of one namespace never reads the
+    org's other memory rows, or the shadow's, under `FINAL`, and each set goes to the primary
+    index only up to `_WRITER_INDEX_MAX_KEYS` elements. Fails when the read filters
+    `loom.memory` by the org and the writers' set alone, binds a shadow, or keeps every set
+    from the index."""
+    shadow = naming.shadow_of(NS)
+    reads_shadow = replace(
+        LACKING, shadows={shadow: (7,)}, own_only={shadow: frozenset({8})}, own_actor="agent-b"
+    )
+    for scope in (LACKING, reads_shadow):
+        ch = RecordedCH(*_setup({_A: (), _B: ()}, {"agent-a": (REMOVAL,)}))
+        assert await record_query.record_history_start(ORG, NS, scope, ch=ch) == _STAMPS[1]
+        sql, params, _ = ch.answers[-1]
+        writers_read = sql.split("FROM loom.memory FINAL", 1)[1].split(" AND (", 1)[0]
+        bound = re.findall(r"\bnamespace IN \{(\w+):Array\(String\)\}", writers_read)
+        assert [params[name] for name in bound] == [[NS]]
+        assert sql.endswith("use_index_for_in_with_subqueries_max_values = 1000")
+
+
+async def test_the_history_start_judges_the_writers_rows_as_the_barrier_does() -> None:
+    """The statement reads the writers' rows exactly when `judges_writers`, the test the
+    Postgres barrier before it takes, answers yes, so the two cannot disagree: not for a
+    scope that leaves out nothing or only a removal of another namespace, and for one that
+    leaves out a removal of the namespace or reads the removals unread."""
+    scopes = (
+        PLAIN,
+        LACKING,
+        LabelScope(targets=(NS,), summary_unread=True, allowed=frozenset({"hr#3"})),
+        LabelScope(targets=(NS,), unheld={"elsewhere": (REMOVAL,)}),
+    )
     ch = RecordedCH(*_setup({_A: (), _B: ()}, {"agent-a": (REMOVAL,)}))
-    assert await record_query.record_history_start(ORG, NS, LACKING, ch=ch) == _STAMPS[1]
-    sql, params, _ = ch.answers[-1]
-    writers_read = sql.split("FROM loom.memory FINAL", 1)[1].split(" IN (", 1)[0]
-    assert "namespace IN {lk_n:Array(String)}" in writers_read and params["lk_n"] == [NS]
-    assert sql.endswith("use_index_for_in_with_subqueries_max_values = 1000")
+    for scope in scopes:
+        await record_query.record_history_start(ORG, NS, scope, ch=ch)
+    judged = [record_query.judges_writers(scope, NS) for scope in scopes]
+    assert judged == [False, True, True, False]
+    assert ["loom.memory FINAL" in sql for sql, _, _ in ch.answers] == judged
 
 
 async def test_under_postgres_the_history_start_waits_for_the_writers_rows_first(
