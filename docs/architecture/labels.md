@@ -4007,9 +4007,10 @@ tombstoned one included.
   When the version under the other name cannot be tombstoned, or its record cannot be
   written, the summaries are judged all the same, and the delete fails only when that
   version is one the caller is served, which reads serve next; one it is not served is
-  logged and stays for the next delete. A record that could not be written fails it
-  with a plain `BACKEND_UNAVAILABLE`, not `governance_outbox_unavailable`, since the
-  served version is gone.
+  logged and stays for the next delete. A record that could not be written, or a
+  refusal of that version's tombstone (a protection placed since the delete's check),
+  fails it with a plain `BACKEND_UNAVAILABLE`, not `governance_outbox_unavailable` or
+  the refusal, which say nothing changed, since the served version is gone.
   A version only a person may delete refuses an agent's delete when the agent is served it,
   and otherwise stays, in no removal's record.
   The summaries that cite the key, read under both names, are judged once, after every
