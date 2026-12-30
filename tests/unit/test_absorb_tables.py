@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -689,8 +690,9 @@ def test_a_source_that_keeps_an_org_suspends_only_the_orgs_it_gave_away() -> Non
     # The next version of a row the directory holds, a first row for an org it does not.
     assert (written["acme"]["version"], written["acme"]["origin"]) == (4, "admin")
     assert (written["initech"]["version"], written["initech"]["origin"]) == (1, "backfill")
-    # A first row writes '' to owner_email, a column that takes no Null.
-    assert written["initech"]["owner_email"] == ""
+    # A first row writes '' to the columns that take no Null.
+    for column in ("owner_email", "delete_requested_by", "delete_reason", "delete_receipt_sha256"):
+        assert written["initech"][column] == ""
     for row in written.values():
         assert row["state"] == "suspended" and row["suspended_at"] is not None
 
@@ -1911,8 +1913,11 @@ def _absorb_units(
     return {k: sorted(v) for k, v in out.items()}
 
 
-@pytest.mark.parametrize("table_name", ["memory_projection_failures", "memory_extraction_queue"])
-def test_a_rename_copies_retry_progress_even_when_only_the_payload_changed(
+@pytest.mark.parametrize(
+    "table_name",
+    ["memory_projection_failures", "memory_extraction_queue", *cc.consolidate_people.COLUMNS],
+)
+def test_a_rename_copies_progress_even_when_only_a_rewritten_field_changed(
     monkeypatch: pytest.MonkeyPatch, table_name: str
 ) -> None:
     endpoint = move_ch.Endpoint("x", "loom", lambda: None, "server")
@@ -2870,3 +2875,19 @@ def test_an_unrelated_or_unfinished_copy_cannot_fence_a_suspended_org(
         monkeypatch.setattr(cc, "begun_absorbs", lambda *args: {"absorb:d1:hooli": ["hooli"]})
     _fence(src, ["initech"], here=("hooli",))
     assert src.inserts["deployment_moves"][0]["state"] == "copied"
+
+
+def test_the_plan_says_no_document_check_here_matches_a_copied_keyed_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the absorb's plan leaves out that a copied audit row naming a document by a
+    keyed hash keeps the source's root secret's value, which no document check here
+    matches, and that the team's checks run on the source before the absorb."""
+    monkeypatch.setattr(cc, "org_tables", lambda client, database: {})
+    said: list[str] = []
+    source = SimpleNamespace(database="loom", describe="the team's ClickHouse")
+    request = SimpleNamespace(source_root="root", live=False)
+    instance_absorb._plan(None, source, ["acme"], request, False, said.append, sli=None)
+    text = " ".join(line.strip() for line in said)
+    assert "no document check here matches it" in text
+    assert "run the document checks the team needs on the source before the absorb" in text
