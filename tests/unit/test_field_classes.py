@@ -486,6 +486,8 @@ async def test_a_read_looks_for_a_value_as_stored_with_single_spaces_and_in_its_
         ),
         pytest.param("## ACME Corp", "", "", id="heading marker"),
         pytest.param("<h2>ACME Corp</h2>", "", "", id="heading tag"),
+        pytest.param("## A1 ##", "## Unit ", "Unit ", id="short heading line"),
+        pytest.param("ACME* Corp", "## Renewal for *", "Renewal for ", id="emphasis mark inside"),
         pytest.param("ACME<br>Corp", "## Renewal for ", "Renewal for ", id="lone tag"),
         pytest.param("<https://git.example/acme-70>", "## Renewal: ", "Renewal: ", id="autolink"),
         pytest.param("ACME\x00Corp", "## Renewal for ", "Renewal for ", id="NUL"),
@@ -494,13 +496,13 @@ async def test_a_read_looks_for_a_value_as_stored_with_single_spaces_and_in_its_
 async def test_a_read_looks_for_a_value_in_the_form_a_heading_is_cleaned_to(
     monkeypatch: pytest.MonkeyPatch, stored: str, line: str, title: str
 ) -> None:
-    """A section path holds headings without their marker, inline markup, closing `#` run
-    and heading id. `line` is the heading line up to the value and `title` its cleaned
-    title up to it. Fails when the path of a heading that spells a value stored with
-    any of them, or with one end of an emphasis pair or of a code span, or the heading
-    line as written, does not read `masked` in place of the value, each counted once;
-    when a cleaned form shorter than MIN_TERM_CHARS is looked for; or when a request
-    that reads the class is served a changed path or reads the item's values."""
+    """A section path holds headings without their marker, inline markup, NULs, closing
+    `#` run and heading id. `line` is the heading line up to the value and `title` its
+    cleaned title up to it. Fails when the path of a heading that spells a value stored
+    with any of them, or with one end of an emphasis pair or of a code span, or the
+    heading line as written, does not read `masked` in place of the value, each counted
+    once; when a cleaned form shorter than MIN_TERM_CHARS is looked for; or when a
+    request that reads the class is served a changed path or reads the item's values."""
     world = classed_world(
         monkeypatch,
         [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],

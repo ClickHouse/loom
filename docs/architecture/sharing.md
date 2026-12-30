@@ -649,9 +649,9 @@ hidden value:
   under the class of the value stored in that spelling rather than of a value it is a form
   of. A person value also matches its handle, an address its key. Each spelling is looked
   for as stored, with every run of whitespace read as one space, in that form without the
-  opening `#` run or `<hN>` tags, the inline markup, the closing `#` run and the heading
-  id a heading is cleaned of, in the cleaned form without any `*` or backtick, as a
-  heading spells it, and in the form a
+  inline markup, the closing `#` run and the heading id a heading is cleaned of, in it
+  also without the opening `#` run or `<hN>` tags of a spelling that is a heading line, in
+  each cleaned form without any `*` or backtick, as a heading spells it, and in the form a
   [citation check](../features/knowledge.md#checking-a-quote) compares text in, as the
   passage around a quote spells it; a form shorter than three characters is not looked
   for, and a text that holds a form longer than 1,024 characters reads `masked` whole. A
@@ -862,7 +862,7 @@ key holds the subject, the pinned end user and each party the call runs through
 Limits, each served as it stands:
 
 - a value the text words otherwise than the stored value, its form with single spaces, its
-  form as a heading is cleaned and its compared form (the three forms are not looked for
+  forms as a heading is cleaned and its compared form (none of these forms is looked for
   in a live row or an entity record), a value shorter than three characters, holding a
   line break or of the type datetime, duration or boolean (its cell is masked, its
   spellings in text are not), a person's handle or an address's key shorter than three

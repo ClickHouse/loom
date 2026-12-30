@@ -544,19 +544,24 @@ def _forms(spellings: Iterable[str]) -> Iterator[str]:
     """Each stored spelling of a value (`text_terms`) as two kinds of served text spell
     it, where that differs, each distinct form once: with every run of whitespace one
     space; for a spelling that holds markup, as a heading is cleaned (`section_split`),
-    which is the heading text of a spelling that is an ATX or `<hN>` heading line, else
-    the spelling, without the inline markup, the closing `#` run and the heading id,
-    and that cleaned form without any `*` or backtick, which one end of an emphasis pair
-    or of a code span leaves in it; and in the form quotes are compared in
+    which is the spelling, and also the heading text of one that is an ATX or `<hN>`
+    heading line, without the inline markup, the closing `#` run and the heading id, and
+    each cleaned form without any `*` or backtick, which one end of an emphasis pair or
+    of a code span leaves in it; and in the form quotes are compared in
     (`compared_text`), which the passage around a quote is cut from. A form shorter than
     MIN_TERM_CHARS is left out, as a stored spelling that short is."""
     for s in spellings:
         forms = [" ".join(s.split()), compared_text(s)]
         if not _HEADING_MARKUP.isdisjoint(s):
             atx, tagged = _atx_line(s), _HTML_H.match(s)
-            text = atx[1] if atx else tagged.group(2) if tagged else without_closing_hashes(s)
-            cleaned = _clean_title(text)
-            forms += [cleaned, " ".join(cleaned.translate(_MARKS_OUT).split())]
+            texts = [without_closing_hashes(s)]
+            if atx:
+                texts.append(atx[1])
+            elif tagged:
+                texts.append(tagged.group(2))
+            for text in texts:
+                cleaned = _clean_title(text)
+                forms += [cleaned, " ".join(cleaned.translate(_MARKS_OUT).split())]
         for form in dict.fromkeys(forms):
             if form != s and len(form) >= MIN_TERM_CHARS:
                 yield form
