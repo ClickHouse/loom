@@ -19,6 +19,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.hashing import sha256_value_json
+from server.identity.api.models_findings import ReportCoverage
 from server.identity.api.models_namespace_catalog import NamespaceAuditInput, NamespaceAuditOutput
 from server.identity.app import namespace_audit as na
 from server.identity.domain.read_scope import honours_read_scope
@@ -860,7 +861,9 @@ def _not_judged_output() -> NamespaceAuditOutput:
         update={
             "findings": [],
             "skipped": ["exact_key_store: telemetry_unavailable"],
-            "coverage": {"rules_run": [], "rules_skipped": ["exact_key_store"], "complete": False},
+            "coverage": ReportCoverage(
+                rules_run=[], rules_skipped=["exact_key_store"], complete=False
+            ),
             "healthy": False,
             "criticals": 0,
         }
