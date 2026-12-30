@@ -3,6 +3,7 @@ FULL OUTER JOIN of live heads and heads-as-of-T. CH-free."""
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
@@ -902,3 +903,87 @@ async def test_the_derived_shadow_is_rolled_back_by_its_own_history(
     assert (out.reinstate, out.remove, out.truncated) == (2, 0, True)
     assert [m["memory_key"] for m in out.sample] == ["plain", "kept"]
     assert audited[0]["reinstate"] == 2
+
+
+async def test_under_postgres_a_shadow_version_is_read_from_its_journal_and_links_retired_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the apply reads each version the shadow's plan
+    reinstates as the authority holds it, from the shadow's own journal
+    (`pg_memory.revisions_at` under the shadow's name), and writes it back under that name
+    with its label. A version without an entry its head held first retires the memory's
+    links to the turns stored beside it in the shadow, which ClickHouse holds under both
+    authorities. Fails when the links are retired after the commit, or not at all."""
+    from types import SimpleNamespace
+
+    import server.embedding as embedding
+    import server.memory.store as store
+    from server.core import pg
+    from server.core.label_scope import label_identity
+    from server.memory.app import namespace_rollback as rollback
+    from server.memory.store import apart_turns, pg_memory, protection_gate
+
+    shadow = "n~derived"
+
+    def _labelled(version: int, *entries: str) -> store.MemoryRow:
+        return _memory(
+            "fact",
+            version,
+            f"v{version}",
+            namespace=shadow,
+            input_namespaces=list(entries),
+            label_set_id=label_identity(entries, 0),
+        )
+
+    historical, head = _labelled(200, "hr#0"), _labelled(300, "hr#0", "legal#0")
+    journal: list[str] = []
+    order: list[tuple[str, object]] = []
+
+    async def _fetch(org: str, namespace: str, pairs: list, *, ch: object) -> list:
+        assert (namespace, pairs) == (shadow, [("fact", 200)])
+        return [historical]
+
+    async def _held(org: str, namespace: str, read: list) -> dict:
+        journal.append(namespace)
+        return {(str(r.memory_id), r.version): r for r in read}
+
+    async def _heads(keys: list, **_k: object) -> dict:
+        return {k: head for k in keys}
+
+    async def _retire(org: str, namespace: str, memories: list, **_k: object) -> int:
+        order.append(("retire", (namespace, memories)))
+        return 1
+
+    async def _commit(rows: list[dict], read: list, **_k: object) -> int:
+        order.append(("commit", rows))
+        return 0
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(store, "fetch_version_rows", _fetch)
+    monkeypatch.setattr(pg_memory, "revisions_at", _held)
+    monkeypatch.setattr(store, "memory_rows_by_identity_keys", _heads)
+    monkeypatch.setattr(store, "conflict_marks", AsyncMock(return_value={}))
+    monkeypatch.setattr(store, "insert_versions_over_heads", _commit)
+    monkeypatch.setattr(apart_turns, "retire_turn_links", _retire)
+    monkeypatch.setattr(protection_gate, "judges", lambda: False)
+    monkeypatch.setattr(rollback.graph_write_marks, "note_rows", lambda rows: None)
+    monkeypatch.setattr(embedding, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+
+    plan = plan_rollback([{**_r("fact", now=300, at=200)}])
+    await rollback.apply_rollback(
+        "o",
+        shadow,
+        plan,
+        applied_at=datetime(2026, 2, 1),
+        ch=object(),
+        applied=rollback.Applied(),
+        checked=Checked({}, 0),
+    )
+    assert journal == [shadow]
+    assert [step for step, _ in order] == ["retire", "commit"]
+    assert order[0][1] == (shadow, [("fact", "11111111-1111-1111-1111-111111111111")])
+    (row,) = order[1][1]  # type: ignore[misc]
+    # The version reinstated: its own memory and text, under the shadow's name.
+    assert (row["namespace"], row["memory_id"]) == (shadow, historical.memory_id)
+    assert json.loads(row["value"]) == "v200"
+    assert (row["input_namespaces"], row["label_set_id"]) == (["hr#0"], historical.label_set_id)

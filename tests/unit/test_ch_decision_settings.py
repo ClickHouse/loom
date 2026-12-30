@@ -317,6 +317,7 @@ from server.memory.store import (
     Identity,
     MemoryRow,
     WriterKey,
+    apart_turns,
     conflict_resolver,
     conflicts,
     decision_sources,
@@ -5115,6 +5116,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "connected source cover": _source_cover,
+    # Which links of a shadow's memories a rollback retires before it writes over them.
+    "rollback turn link retirement": lambda c: apart_turns.retire_turn_links(
+        "acme",
+        "team~derived",
+        [("k", "00000000-0000-4000-8000-00000000000a")],
+        ch=c,  # type: ignore[arg-type]
+    ),
 }
 
 

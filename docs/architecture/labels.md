@@ -2035,7 +2035,24 @@ label before its first write (`snapshot_rows.restore_plan`):
 
 `namespace.rollback` plans and applies the namespace and its shadow, each by its own
 history and within one `max_keys` bound, so a reinstated version carries the label it was
-stored with and nothing of the caller's reads.
+stored with and nothing of the caller's reads, under the name that stored it: no row moves
+between the two names, and each name's version of a key is reinstated or removed by that
+name's history. The shadow's history is read within the shadow's own retention window, its
+org's default, else the table's (`retention_stamp.index_ttl_days`), which a shadow row
+keeps whatever its target sets; the namespace's window bounds the namespace's history and
+the `as_of` refusal. Under the Postgres authority each version is read back from the
+journal of the name that stores it (`pg_memory.revisions_at`), whose floor, redactions and
+erasure evidence decide what comes back. The readers of a capture's turns stored apart
+follow a memory's links by its id and judge the turn by the version they read (below), so
+before a batch of the shadow is written, the rollback tombstones the links to turns stored
+in the shadow (`apart_turns.retire_turn_links`) of each memory it removes there, of each
+deletion it reinstates, of each version of another memory than the key's live one, and of
+each version whose label lacks an entry or a removal the live version holds or, where the
+live label set carries items, that label set (`rollback.keeps_turn_links`): a version from
+before a kept revision, or before a revision whose capture read more namespaces, no longer
+serves the turns read under the later label. Links to the target's turns stay, a person
+erasure still reaches the retired links' turns (`apart_turns.linked`), and a failed
+retirement refuses the batch before any of its rows is written.
 
 ## Storing a labelled write
 

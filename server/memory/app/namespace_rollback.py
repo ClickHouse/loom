@@ -5,9 +5,13 @@ removed keys tombstoned, one stub embedding row per touched key for the embeddin
 A rollback plans and applies the namespace and its derived shadow alike (`names`), each
 by its own history: a reinstated version is re-emitted with every column it carried, its
 label's entries, items and a person's kept entry included, so it is read by exactly the
-readers it was, and nothing of the caller's reads is added to it. An answer names a key of
-the shadow, or its hash, only where the caller's label scope admits its rows (`readable`):
-the row's label decides who reads it, not the caller's role on the namespace."""
+readers it was, and nothing of the caller's reads is added to it. The memory's links to
+the turns a capture stored beside it in the shadow are retired where the version written
+would serve them under another reach: a removal, a reinstated deletion, and a version
+without an entry, removal or item set its head held (`domain.rollback.keeps_turn_links`).
+An answer names a key of the shadow, or its hash, only where the caller's label scope
+admits its rows (`readable`): the row's label decides who reads it, not the caller's role
+on the namespace."""
 
 from __future__ import annotations
 
@@ -15,7 +19,7 @@ import contextlib
 import functools
 import json
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -35,7 +39,7 @@ from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.suite_gate import Held
 from server.memory.domain.webhook_events import EventType
-from server.memory.store import pg_memory, protection_gate, refusals
+from server.memory.store import apart_turns, pg_memory, protection_gate, refusals
 
 log = logging.getLogger(__name__)
 
@@ -61,17 +65,17 @@ async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
 
 
 async def earliest_version(
-    org: str, namespace: str, *, retention_days: int | None, now: datetime, ch: Any
+    org: str, namespace: str, *, windows: Mapping[str, int | None], now: datetime, ch: Any
 ) -> int:
     """Oldest version stamp the history retains for the namespace or its derived shadow;
-    0 when neither holds one. `retention_days` and `now` are those of `change_rows`: a
-    version past the window is not read."""
+    0 when neither holds one. `windows` (each name's retention window) and `now` are those
+    of `change_rows`: a version past its name's window is not read."""
     found = []
     with _history_reads():
         for name in names(namespace):
             found.append(
                 await store.earliest_version_in_namespace(
-                    org, name, retention_days=retention_days, now_s=int(now.timestamp()), ch=ch
+                    org, name, retention_days=windows.get(name), now_s=int(now.timestamp()), ch=ch
                 )
             )
     return min((v for v in found if v), default=0)
@@ -97,10 +101,11 @@ async def change_rows(
 ) -> list[dict[str, Any]]:
     """Keys whose head differs from their head as of `version_at` (up to `limit + 1`), the
     ones the namespace's protection keeps from the caller last (`plan_rollback` counts them).
-    `retention_days` is the window in force (`app.past_time.window_days`) and `now` the
-    instant the handler tested `as_of` against it: a version past the window at `now` is
-    not read, and a live key whose history it removed is not one of the keys, since the
-    plan would read it as written after `version_at` and remove it."""
+    `retention_days` is the window in force on `namespace`'s rows (`app.past_time.window_days`
+    for a namespace; for a derived shadow its org's default, else the table's) and `now` the
+    instant the handler tested `as_of` against the namespace's: a version past the window at
+    `now` is not read, and a live key whose history it removed is not one of the keys, since
+    the plan would read it as written after `version_at` and remove it."""
     guarded = bool(await protection_gate.of(org, namespace, ch=ch))
     with _history_reads():
         rows = await store.rollback_change_rows(
@@ -306,7 +311,9 @@ async def apply_rollback(
     removed again but is reinstated, unless the deletion refuses the text, and one protected
     since stays (`protection_gate.rejudged`). `checked` is what `refuse_before_writes`
     answered for a check of this plan beside the others of one rollback, so a refusal comes
-    before any of them writes."""
+    before any of them writes. In a derived shadow, each batch first retires the links its
+    rows' memories hold to turns stored beside them there, where a row would serve them
+    under another reach (`_retire_turn_links`)."""
     from server.embedding import get_embedder
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.memory_types import is_embedded
@@ -405,6 +412,7 @@ async def apply_rollback(
             source = None if h.redacted_at else (str(h.memory_id), h.version)
             batch.append(_Planned(row, head, _reinstate_event(h, head), stub, source))
         await _refuse_swept(batch, checked)
+        await _retire_turn_links(org, namespace, reinstated, ch=ch)
         await _write(batch, ch=ch, landed=applied.add_reinstated, policy=checked.policy)
         applied.reinstate_protected += len(found) - len(reinstated)
 
@@ -426,6 +434,7 @@ async def apply_rollback(
             embedded = is_embedded(head.memory_type, head.sensitivity)
             stub = _stub(head, version=new_version, tombstoned_at=applied_at) if embedded else None
             batch.append(_Planned(row, head, "memory.tombstoned", stub))
+        await _retire_turn_links(org, namespace, [(None, p.head) for p in batch], ch=ch)
         await _write(batch, ch=ch, landed=applied.add_removed)
         applied.remove_protected += len(heads) - len(batch)
 
@@ -445,6 +454,30 @@ async def apply_rollback(
         applied.reinstated,
         applied.removed,
     )
+
+
+async def _retire_turn_links(
+    org: str,
+    namespace: str,
+    pairs: Iterable[tuple[store.MemoryRow | None, store.MemoryRow]],
+    *,
+    ch: Any,
+) -> None:
+    """Retire, before a batch of a derived shadow's writes, the links of the memories it
+    writes over to the turns a capture stored beside them in the shadow
+    (`apart_turns.retire_turn_links`): of each `(historical, head)` of `pairs`, the memory of
+    a head the batch removes (`historical` None), and those of a reinstated version and of
+    its head where the version does not keep them (`svc.keeps_turn_links`). A namespace's
+    own rows retire none: every reader of the namespace reads the turns stored there. A
+    retirement that fails raises, and the batch is not written."""
+    if not naming.is_shadow(namespace):
+        return
+    memories: set[tuple[str, str]] = set()
+    for historical, head in pairs:
+        if historical is None or not svc.keeps_turn_links(historical, head):
+            rows = (head,) if historical is None else (historical, head)
+            memories |= {(r.memory_key, str(r.memory_id)) for r in rows}
+    await apart_turns.retire_turn_links(org, namespace, sorted(memories), ch=ch)
 
 
 @dataclass

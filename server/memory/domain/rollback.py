@@ -21,6 +21,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core.label_scope import label_identity
+from server.memory.domain.labels import column, row_label
+
 
 @dataclass(frozen=True)
 class RollbackAction:
@@ -102,3 +105,27 @@ def plan_rollback(rows: list[dict[str, Any]]) -> RollbackPlan:
             continue
         plan.reinstate.append(RollbackAction(*ident, "reinstate", v_now, v_at))
     return plan
+
+
+def keeps_turn_links(historical: Any, head: Any) -> bool:
+    """Whether a derived shadow's memory reinstated as `historical` over its key's `head`
+    keeps its links to the turns a capture stored beside it in the shadow. A read follows
+    a memory's links by its id and judges each turn by the version it reads, so a link a
+    later capture wrote must not be read under an earlier version that admits more
+    readers. A revision's label keeps every entry and removal of the version it replaces,
+    so the head's label holds those of every label the memory's links were written under,
+    and `historical` keeps them when its label holds every entry and removal of the head's
+    and, where the head's label carries items, its label set too. It keeps none as a deletion,
+    which no read serves but a later revision of the memory, under either name, would read
+    them under its own label, nor as another memory than the head's, whose later versions
+    are not read here."""
+    if column(historical, "tombstoned_at") is not None:
+        return False
+    if str(column(historical, "memory_id")) != str(column(head, "memory_id")):
+        return False
+    (entries, removed), (held_entries, held_removed) = row_label(historical), row_label(head)
+    if not (set(held_entries) <= set(entries) and set(held_removed) <= set(removed)):
+        return False
+    set_id = int(column(head, "label_set_id") or 0)
+    carries_items = set_id != label_identity(held_entries, 0)
+    return not carries_items or int(column(historical, "label_set_id") or 0) == set_id

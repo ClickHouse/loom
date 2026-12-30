@@ -5244,6 +5244,27 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await recent_page(replace(literal, docset=whole), ch=ch)
 
 
+async def _rollback_turn_links(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A rollback's retirement of a shadow's memories' links to the turns stored beside them
+    there: the memories' live links, then which of their turns the shadow holds."""
+    from server.memory.store import apart_turns
+
+    await apart_turns.retire_turn_links(ORG, shadow_of(NS), [("k", _UUID)], ch=ch)  # type: ignore[arg-type]
+
+
+# A live link of a memory, so the read of its turns renders.
+_ROLLBACK_LINK = {
+    "memory_key": "k",
+    "mid": _UUID,
+    "eid": _UUID,
+    "support_type": "window",
+    "char_start": 0,
+    "char_end": 0,
+    "at": _DT,
+    "tomb_latest": None,
+}
+
+
 async def _stack_recent_read(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The memory stack's recent layer: the rows it picks from the columns it filters and
     orders by, read whole."""
@@ -6265,5 +6286,14 @@ def cases() -> list[Case]:
             ),
         ),
     ]
+    out.append(
+        Case(
+            "rollback_turn_links",
+            "server.memory.store.apart_turns",
+            _rollback_turn_links,
+            {},
+            rows=rows_by_substring({"memory_belief_sources": [_ROLLBACK_LINK]}),
+        )
+    )
     out.append(Case("stack.recent", "server.memory.app.stack", _stack_recent_read, {}))
     return out
