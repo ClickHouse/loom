@@ -114,15 +114,17 @@ async def _fold_reinforcement_into_rows(
     q: SearchQuery,
     rows: list[dict[str, Any]],
 ) -> int:
-    """Read loom.memory_reinforcement for the rows' keys, beside the rows' holds, and
-    re-score them. Never raises: a replica that cannot serve the read keeps the SQL's
-    write-time base, the value an unfolded row carries."""
+    """Read loom.memory_reinforcement for the rows' keys in the namespaces the rows are
+    stored in, which the request's label scope admitted (a labelled row's derived shadow),
+    beside the rows' holds, and re-score them. Never raises: a replica that cannot serve
+    the read keeps the SQL's write-time base, the value an unfolded row carries."""
     global _reinforcement_read_failures
     from server.memory.app.reinforcement import apply_folded_reinforcement, fetch_reinforcement
 
     keys = [str(r.get("memory_key") or "") for r in rows]
+    stored_in = {str(r.get("namespace") or q.namespace) for r in rows}
     reads: tuple[Awaitable[Any], ...] = (
-        fetch_reinforcement(ch, org=q.org, namespace=q.namespace, memory_keys=keys),
+        fetch_reinforcement(ch, org=q.org, namespaces=stored_in, memory_keys=keys),
         _read_holds(ch, q, rows),
     )
     try:

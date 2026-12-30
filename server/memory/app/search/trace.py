@@ -6,6 +6,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any
 
+import server.memory.store as memory_repo
 from server.core import pg, request_work, tenant_slots
 from server.core.ch import get_client, sequential_reads
 from server.core.errors import (
@@ -189,6 +190,33 @@ async def reader_actors(org: str, me: str) -> list[str]:
     return list(dict.fromkeys([me, *(actor_for(s, is_service_account=sa) for s in spellings)]))
 
 
+async def _served_keys(org: str, namespace: str, rows: list[Any]) -> list[Any]:
+    """`rows` less each key the request's label scope does not serve in `namespace` or its
+    derived shadow (`hidden_keys`), with its score, and their counts less those keys: one
+    label read of every key the rows list, none for rows that list none. A read that
+    fails raises: no row is served from one."""
+    keys = {str(k) for r in rows for k in r.get("returned_keys") or ()}
+    if not keys:
+        return rows
+    hidden = (await memory_repo.hidden_keys(org, namespace, keys)).hidden
+    if not hidden:
+        return rows
+    out = []
+    for r in rows:
+        listed = list(r.get("returned_keys") or ())
+        scores = list(r.get("returned_scores") or ())
+        kept = [i for i, k in enumerate(listed) if str(k) not in hidden]
+        out.append(
+            {
+                **r,
+                "returned_keys": [listed[i] for i in kept],
+                "returned_scores": [scores[i] for i in kept if i < len(scores)],
+                "result_count": max(int(r.get("result_count") or 0) - (len(listed) - len(kept)), 0),
+            }
+        )
+    return out
+
+
 def _empty_reason(*, admin: bool) -> str:
     """Why an answer holds no rows. It reads the deployment's setting and the caller's
     own role, never the table: a reader gets the same reason whether or not other
@@ -205,7 +233,12 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
     namespace: query text, returned keys+scores, abstain/risk, latency. Lets a
     caller correlate recalled memories to downstream outcomes over the wire,
     without direct ClickHouse access. Rows are recorded only under
-    LOOM_SEARCH_TRACE_LOG_ENABLED; an empty answer says why in `empty_reason`."""
+    LOOM_SEARCH_TRACE_LOG_ENABLED; an empty answer says why in `empty_reason`.
+
+    A row records the keys its search served under the namespace searched, a labelled
+    row's too, whoever asked: each row lists only the keys the reader's label scope serves
+    now (`_served_keys`), so neither an admin reading another principal's searches nor a
+    reader whose label lapsed is served a key its labels hide."""
     where = [
         "org = {org:String}",
         "namespace = {ns:String}",
@@ -254,6 +287,7 @@ async def handle_memory_search_trace_log(input: SearchTraceLogInput) -> SearchTr
         """,
         params=params,
     )
+    rows = await _served_keys(input.org, input.namespace, rows)
     return SearchTraceLogOutput(
         rows=[
             _SearchTraceLogRow(

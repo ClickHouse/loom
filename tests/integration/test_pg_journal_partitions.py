@@ -789,8 +789,8 @@ async def test_a_version_the_journal_lacks_is_dropped_only_below_the_floors_revi
     )
     async with pg.dedicated() as sealing:
         await seal_as_boot(sealing)  # the rows stored plain, sealed as the boot seals them
-    versions = [(str(memory_id), "a", "u", "-", v) for v in (1, 3, 4, 5, 6)]
-    held = await pg_memory.held_revisions("o", "n", "k", versions)
+    versions = [("n", str(memory_id), "a", "u", "-", v) for v in (1, 3, 4, 5, 6)]
+    held = await pg_memory.held_revisions("o", "k", versions)
     assert held == {(str(memory_id), 1), (str(memory_id), 3), (str(memory_id), 5)}
 
     read = [pg_memory._hydrate({**row, "version": v}) for v in (1, 3, 4)]
@@ -850,8 +850,8 @@ async def test_a_lost_version_of_a_key_written_over_a_deleted_memory_leaves_its_
     )
     async with pg.dedicated() as sealing:
         await seal_as_boot(sealing)  # the rows stored plain, sealed as the boot seals them
-    page = [(str(m), "a", "u", "-", v) for m, v in ((c, 5), (b, 3), (a, 2), (a, 1))]
-    held = await pg_memory.held_revisions("o", "n", "k", page)
+    page = [("n", str(m), "a", "u", "-", v) for m, v in ((c, 5), (b, 3), (a, 2), (a, 1))]
+    held = await pg_memory.held_revisions("o", "k", page)
     assert held == {(str(a), 1), (str(a), 2), (str(c), 5)}
 
     read = [

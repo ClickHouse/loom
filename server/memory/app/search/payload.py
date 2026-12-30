@@ -235,18 +235,19 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                     acc[name] += int(c.get(name) or 0)
         from server.memory.app.reinforcement import fetch_reinforcement
 
-        for ns in sorted({ns for ns, _k in rows_by_key}):
-            folded = await fetch_reinforcement(
-                ch,
-                org=input.org,
-                namespace=ns,
-                memory_keys=[k for n, k in rows_by_key if n == ns],
-            )
-            for (_agent, uid, key), hit in folded.items():
-                if "uid" in scope_params and str(uid) != scope_params["uid"]:
-                    continue  # another user's reinforcement of the key
-                prev = folded_by_key.get((ns, key), 0)
-                folded_by_key[(ns, key)] = max(prev, hit.score)
+        folded = await fetch_reinforcement(
+            ch,
+            org=input.org,
+            namespaces={ns for ns, _k in rows_by_key},
+            memory_keys={k for _ns, k in rows_by_key},
+        )
+        for (ns, _agent, uid, key), hit in folded.items():
+            if (ns, key) not in rows_by_key:
+                continue  # a key of another row's namespace
+            if "uid" in scope_params and str(uid) != scope_params["uid"]:
+                continue  # another user's reinforcement of the key
+            prev = folded_by_key.get((ns, key), 0)
+            folded_by_key[(ns, key)] = max(prev, hit.score)
     except Exception as e:  # noqa: BLE001 — counters are additive, never a failure
         degradations.partial("memory.search", "usage_unread", e)
         log.warning("memory.search: include_usage read failed: %s", e)

@@ -1525,14 +1525,15 @@ later write of the key in another session finds it all the same: the same-key re
 (`newest_wins` supersession, the resolver's owed mark for a key held elsewhere, the guard
 that refuses a proposal over an accepted fact, and `memory.delete_version`'s check of the
 chunks the key's values serve, the deleter's own newer head included) take the authority's
-heads (`pg_memory.live_key_heads`). A bulk write's identity dedup finds a keeper of the same
-bytes under another key among those ClickHouse holds and those it is still owed
-(`pg_memory.unpublished_keepers`, read from the index of the deliveries still owed), each
-checked against its head on the authority. A write with relations waits for its own
-publication, since every edge close judges a pair by the rows in `loom.memory`; so does a
-`high` row, whose fence (`fence_high`) rechecks the head in ClickHouse, and a write of a
-profile section or over one, since `profile.render` and `loom_search`'s profile leg read
-sections from ClickHouse with no barrier.
+heads (`pg_memory.live_key_heads`), which a served read also takes under the shadows the
+request's label scope reads (`reads.kind_heads`). A bulk write's identity dedup finds a
+keeper of the same bytes under another key among those ClickHouse holds and those it is
+still owed (`pg_memory.unpublished_keepers`, read from the index of the deliveries still
+owed), each checked against its head on the authority. A write with relations waits for
+its own publication, since every edge close judges a pair by the rows in `loom.memory`; so
+does a `high` row, whose fence (`fence_high`) rechecks the head in ClickHouse, and a write
+of a profile section or over one, since `profile.render` and `loom_search`'s profile leg
+read sections from ClickHouse with no barrier.
 
 An ordinary new memory also answers before its embed and its conflict verdict: its row is
 committed owing its search document, with no vectors staged, and the step after its answer
@@ -2965,8 +2966,9 @@ from the call ledger, and are listed whatever the authority holds. `memory.get` 
 from the authority, and `memory.list` and `memory.inspect` return no row of a lost
 revision. `memory.history` lists the versions the authority's journal holds under the
 key's identity, and those it may have dropped past its horizon, in one statement for the
-page (`pg_memory.held_revisions`): a version the journal lacks is lost when it is newer than
-its key's head or than a revision of the key above the namespace's floor. It reads
+page (`pg_memory.held_revisions`), each version under the namespace it is stored in, the
+derived shadow for a labelled one: a version the journal lacks is lost when it is newer than
+its key's head or than a revision of the key above that namespace's floor. It reads
 ClickHouse again without a lost version, so the versions on either side of it are compared
 with each other and the newest one the authority holds has an open `held_for`.
 `memory.search` drops a hit whose key has no live head, and, for a key the authority still

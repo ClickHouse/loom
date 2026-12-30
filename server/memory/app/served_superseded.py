@@ -10,7 +10,8 @@ value is `memory.history`, by key.
 This module is the read-side rule, the mirror of `served_duplicates`: a
 search, ask or list carries no `superseded` row unless the call asks
 (`include_superseded`); when it does, each superseded hit names its successor
-(`superseded_by`, the key when the successor row is live, else its id) and
+(`superseded_by`, the key when the successor row is live, else its id when the caller
+may read that row, deleted or not, and '' when it may not) and
 the moment it was retired (`superseded_at`), read by key from the memory
 authority's heads (`loom.memory_current` under Postgres, `loom.memory` under
 ClickHouse). The mirror's own `status` is trusted for the predicate: the
@@ -207,9 +208,10 @@ async def annotate_pool_superseded(ctx: Any) -> None:
         r = by_row.get(hit_row_key(h, ns_default))
         if r is None:
             continue
-        # A bounded read sees the raw id only when the successor resolved inside
-        # its scope; otherwise the id may name another user's row.
-        h.superseded_by = r.successor_key or ("" if scope.narrowed else r.superseded_by)
+        # The raw id only of a successor the read resolved inside its scope and the
+        # caller's label scope, deleted or not: otherwise the id may name another user's
+        # row or one the caller's labels hide, which answers as one no row holds.
+        h.superseded_by = r.successor_key or (r.superseded_by if r.successor_read else "")
         h.superseded_at = r.superseded_at
 
 

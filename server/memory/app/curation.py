@@ -114,6 +114,7 @@ from server.memory.store import conflicts as conflicts_repo
 from server.memory.store import operator_edges as operator_edges_repo
 from server.memory.store import protection_gate
 from server.memory.store.history import HistoryTarget, HistoryVersion, key_versions
+from server.memory.store.reads import key_evidence_count
 from server.memory.store.rows import Identity, MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -423,16 +424,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         limit=lim,
         order="newest",
     )
-    # Both link tables are ReplacingMergeTree(created_at): a tombstone is a newer
-    # version of the same key, so only the latest version says whether it is live.
-    ev = await ch.query_all(
-        "SELECT count() AS c FROM ("
-        "  SELECT evidence_id, argMax(tombstoned_at, created_at) AS tomb_latest "
-        "  FROM loom.memory_belief_sources "
-        "  WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
-        "  GROUP BY evidence_id HAVING tomb_latest IS NULL)",
-        base,
-    )
+    evidence = await key_evidence_count(input.org, input.namespace, input.memory_key, ch=ch)
     from server.memory.app import graph_support
     from server.memory.store import graph_reads
 
@@ -493,7 +485,7 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         dependents_total=await dependents_total(
             input.org, input.namespace, input.memory_key, scope=request_scope()
         ),
-        evidence_count=int((ev or [{}])[0].get("c") or 0),
+        evidence_count=evidence,
         related=[
             _BacklinkRelated(
                 memory_key=str(r.get("memory_key") or ""),
@@ -689,8 +681,9 @@ async def _lost_versions(
 ) -> list[tuple[str, int]]:
     """The (memory_id, version) of each of `rows`, read from ClickHouse's history, that
     the Postgres authority lost (`pg_memory.held_revisions`): a commit a failover lost,
-    which the history lists no more than a read of the key serves it. No version is lost
-    on the ClickHouse authority."""
+    which the history lists no more than a read of the key serves it. Each version is
+    looked for under the namespace it is stored in, a labelled one's derived shadow. No
+    version is lost on the ClickHouse authority."""
     from server.core import pg
     from server.memory.store import pg_memory
 
@@ -698,9 +691,18 @@ async def _lost_versions(
         return []
     held = await pg_memory.held_revisions(
         input.org,
-        input.namespace,
         input.memory_key,
-        [(r.memory_id, r.agent, r.user_id, r.session_id, r.version) for r in rows],
+        [
+            (
+                r.namespace or input.namespace,
+                r.memory_id,
+                r.agent,
+                r.user_id,
+                r.session_id,
+                r.version,
+            )
+            for r in rows
+        ],
     )
     return [(r.memory_id, r.version) for r in rows if (r.memory_id, r.version) not in held]
 

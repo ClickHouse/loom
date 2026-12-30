@@ -50,6 +50,23 @@ class _FakeCH:
         return self.rows
 
 
+@pytest.fixture(autouse=True)
+def keys_asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, list[str]]]:
+    """The label read of the keys the rows list (`hidden_keys`), which hides none; each
+    call's org, namespace and keys."""
+    import server.memory.store as memory_repo
+    from server.memory.store import HiddenKeys
+
+    asked: list[tuple[str, str, list[str]]] = []
+
+    async def hidden_keys(org: str, namespace: str, keys, **_kw) -> HiddenKeys:
+        asked.append((org, namespace, sorted(keys)))
+        return HiddenKeys(set(), set(keys))
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    return asked
+
+
 async def test_search_trace_log_maps_rows_and_filters(monkeypatch):
     fake = _FakeCH()
     monkeypatch.setattr(ms, "get_client", lambda: fake)
@@ -115,6 +132,29 @@ def _as(monkeypatch, subject: str, *, admin: bool) -> None:
         return admin or role.value <= Role.VIEWER.value
 
     monkeypatch.setattr(authz, "row_in_scope", _row_in_scope)
+
+
+async def test_a_row_lists_no_key_the_readers_labels_hide(monkeypatch, keys_asked):
+    """A search served its caller a labelled row, which a namespace admin or the caller
+    later may not read: a row lists only the keys the reader's label scope serves, with
+    their scores, and counts those alone. The keys of the page are judged in one read."""
+    import server.memory.store as memory_repo
+    from server.memory.store import HiddenKeys
+
+    async def hidden_keys(org: str, namespace: str, keys, **_kw) -> HiddenKeys:
+        keys_asked.append((org, namespace, sorted(keys)))
+        return HiddenKeys({"k2"}, set(keys))
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    other = {**_ROW, "returned_keys": ["k2", "k3"], "returned_scores": [0.8, 0.7]}
+    fake = _FakeCH([_ROW, other])
+    monkeypatch.setattr(ms, "get_client", lambda: fake)
+    out = await ms.handle_memory_search_trace_log(SearchTraceLogInput(org="o", namespace="n"))
+    assert [(r.returned_keys, r.returned_scores, r.result_count) for r in out.rows] == [
+        (["k1"], [0.9], 1),
+        (["k3"], [0.7], 1),
+    ]
+    assert keys_asked == [("o", "n", ["k1", "k2", "k3"])]
 
 
 async def test_a_reader_sees_only_the_rows_stamped_for_it(monkeypatch):
@@ -250,7 +290,8 @@ async def test_rows_carry_no_reason(monkeypatch, log_on: bool, admin: bool):
 @pytest.mark.parametrize("rows", [[], [_ROW]])
 async def test_the_reason_adds_no_statement(monkeypatch, log_on: bool, admin: bool, rows):
     """The reason comes from the setting, the role check the handler already makes and the
-    row count: the read stays one statement, and the early return stays none."""
+    row count: the read of the rows stays one statement beside the label read of the keys
+    they list, and the early return reads nothing."""
     _, fake = await _read(monkeypatch, log_on=log_on, admin=admin, rows=rows)
     assert fake.calls == 1
     _, fake = await _read(monkeypatch, log_on=log_on, admin=False, rows=rows, subject="")

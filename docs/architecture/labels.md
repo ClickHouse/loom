@@ -732,7 +732,12 @@ leaves out every shadow's head, since an org-wide read serves no shadow row. It 
 other heads' label columns and judges each by its own namespace's scope only while the
 request's org-wide scope leaves rows out; otherwise that one scope keeps them all, so a
 caller with nothing to leave out in its org sends no label column and loads no other
-scope.
+scope. `id_liveness.live_or_merged` matches each head `live_heads` returns to the id asked
+under the head's target (`naming.target_of`), so an id whose head the derived shadow holds
+reads live while the scope admits that head. The Postgres kind heads (`reads.kind_heads`)
+read a key's heads under the namespace and the shadows `read_names` names
+(`pg_memory.live_key_heads`), and judge each with `admits`, as the ClickHouse statement
+does.
 
 The conflict check, the dedupe reads and the pinned-peer statement take the condition too,
 so a write is judged only against the rows its caller may read, and a hidden row reads as
@@ -748,6 +753,9 @@ id does, so a hidden row makes no key ambiguous. `memory.conflicts` and `memory.
 name no conflicting peer the caller may not read, not even by its id, under any read scope
 (`conflicts.ids_in_scope`), and `memory.conflicts` says that one was left out
 (`conflict_with_hidden`); `memory.dedup_list` names no canonical the caller may not read.
+A superseded hit names its successor's key while the condition admits the successor's
+live row, and its id while it admits the successor's deleted row
+(`dedup.superseded_successors`); otherwise it names none, as for a successor no row holds.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
 with `get_by_key_for_write`, which leaves no row out. `memory.bulk_set` lands above a head
@@ -963,7 +971,9 @@ caller reads, since the link names the session and its place in the chain of dig
 before those links are dropped, and the audit row of a chunk it would have held back names
 only the keys it serves. `memory.backlinks` checks the asked key before any other read,
 and when the caller is not served it, answers as for a key nothing names: `found` false,
-and nothing listed or counted.
+and nothing listed or counted. Its `evidence_count` counts the evidence of the key's
+versions the condition admits, read under the namespace and the shadows `read_names` names
+(`reads.key_evidence_count`), so a hidden version's evidence counts for nothing.
 
 A session digest is served only while its source rows are, as [derived rows](#derived-rows)
 describe: each read that serves one (the export, `memory.digests`, `memory.outline`,
@@ -2149,6 +2159,17 @@ one key merge: counts add, flags join, lists join and mappings merge; for any ot
 the target's value is kept.
 The stored rows keep the shadow, so the read's record and receipts tell a shadow row from a
 target row, and a follow-up call that names the target reads the same row.
+
+A read beside a served row reads under the namespace that row is stored in, or under its
+target for what only the target holds. A search's reinforcement, `include_usage` and the
+instructions' order read the use counts the usage fold wrote under each row's own namespace
+(`reinforcement.fetch_reinforcement`), so a shadow row and a target row of one key and
+writer each keep their own count. `with_entity_types` types a shadow row from the target's
+vote under the request's scope (`handlers._read_entity_types`): the shadow registers no
+type. A row of `memory.search_trace_log` lists only the returned keys the request's scope
+serves in the namespace or its shadow (`reads.hidden_keys`), and its `result_count` leaves
+the others out, so neither an admin reading another caller's searches nor a reader whose
+entry lapsed is served a key its labels hide.
 
 ### Audit rows of labelled rows
 

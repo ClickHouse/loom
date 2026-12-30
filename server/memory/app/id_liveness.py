@@ -9,6 +9,7 @@ from uuid import UUID
 
 import server.memory.store as memory_repo
 from server.core.datetimes import to_naive_utc_second
+from server.core.naming import target_of
 from server.memory.store import consolidation_runs
 
 # A summary merged again into a later summary is followed; a longer chain reads as gone.
@@ -30,7 +31,8 @@ def _readable(head: memory_repo.IdHead) -> bool:
 async def live_or_merged(org: str, pairs: Sequence[Pair], *, strong: bool) -> dict[Pair, bool]:
     """For each `(namespace, memory id)`, whether the memory still exists.
 
-    It exists when a head that carries the id is not deleted, rejected or redacted. A
+    It exists when a head that carries the id is not deleted, rejected or redacted, a head
+    stored in the namespace's derived shadow that the request's label scope reads included. A
     deleted head is followed through the consolidation run that names the id as a source
     at the head's tombstone second, to the summary that run wrote, which is judged the
     same way, at most `MERGE_HOPS_MAX` times. Anything else is gone: no head, a rejected
@@ -68,7 +70,9 @@ async def live_or_merged(org: str, pairs: Sequence[Pair], *, strong: bool) -> di
         )
         deleted: dict[Pair, list[datetime]] = {}
         for head in heads:
-            at = (head.namespace, head.memory_id)
+            # A labelled head is stored in its target's derived shadow and answers for the
+            # target: the pair names it, and a run that merged it is recorded under it.
+            at = (target_of(head.namespace), head.memory_id)
             if at not in standing:  # the id, held by a namespace it was not asked in
                 continue
             if _exists(head):

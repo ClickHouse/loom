@@ -1040,7 +1040,8 @@ class _MemorySearchHit(
     status: str = ""
     # On a `status='superseded'` hit served under
     # `include_superseded`, the successor's memory_key (its id when that row
-    # is gone) and the retirement instant. Off the wire otherwise. On a hit of a
+    # is gone and the caller may read it, '' otherwise) and the retirement instant. Off
+    # the wire otherwise. On a hit of a
     # search at another time, `superseded_at` is when the key's next version was
     # committed.
     superseded_by: str | None = None

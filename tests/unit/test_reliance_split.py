@@ -221,6 +221,7 @@ async def test_include_usage_fills_the_counters_and_leaves_the_default_payload_a
         ],
         folded=[
             {
+                "namespace": "n",
                 "agent": "bot",
                 "user_id": "-",
                 "memory_key": "k1",
@@ -305,6 +306,7 @@ async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> No
     }
     folded = [
         {
+            "namespace": "n",
             "agent": "bot",
             "user_id": "u2",
             "memory_key": "k1",
@@ -312,6 +314,7 @@ async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> No
             "last_reinforced_at": datetime(2026, 9, 1),
         },
         {
+            "namespace": "n",
             "agent": "bot",
             "user_id": "u1",
             "memory_key": "k1",

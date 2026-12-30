@@ -68,6 +68,7 @@ class _ClickHouse:
 _READERS = (
     "active_heads_by_ids",
     "keys_by_ids",
+    "successor_heads",
     "successor_ids",
     "superseded_heads",
     "high_entities_by_ids",
@@ -141,22 +142,36 @@ async def test_successors_under_postgres_name_the_successor_key_read_in_scope(
          "superseded_at": datetime(2026, 3, 1, 12)},
         {**RowKey("n", "a", "u", "s", "old2")._asdict(), "superseded_by": _mid(12),
          "superseded_at": datetime(2026, 2, 3, 4, 5, 6)},
+        {**RowKey("n", "a", "u", "s", "old3")._asdict(), "superseded_by": _mid(13),
+         "superseded_at": datetime(2026, 2, 3, 4, 5, 6)},
         {**RowKey("m", "a", "u", "s", "old5")._asdict(), "superseded_by": "not-an-id",
          "superseded_at": datetime(2026, 2, 3, 4, 5, 6)},
     ]  # fmt: skip
-    calls = _postgres(monkeypatch, superseded_heads=old, keys_by_ids={("n", _mid(11)): "new1"})
-    pooled = [RowKey("n", "a", "u", "s", f"old{n}") for n in (1, 2)]
+    heads = {("n", _mid(11)): ("new1", True), ("n", _mid(13)): ("gone3", False)}
+    calls = _postgres(monkeypatch, superseded_heads=old, successor_heads=heads)
+    pooled = [RowKey("n", "a", "u", "s", f"old{n}") for n in (1, 2, 3)]
     pooled += [RowKey("m", "a", "u", "s", "old5"), RowKey("n", "a", "u", "s", "")]
     got = await dedup.superseded_successors("o", pooled, scope=OWN_SESSION, ch=_NoClickHouse())
+    at = "2026-02-03 04:05:06"
     assert got == [
-        SupersededSuccessor("n", "a", "u", "s", "old1", _mid(11), "new1", "2026-03-01 12:00:00"),
-        # No live successor inside the scope: unnamed.
-        SupersededSuccessor("n", "a", "u", "s", "old2", _mid(12), "", "2026-02-03 04:05:06"),
-        SupersededSuccessor("m", "a", "u", "s", "old5", "not-an-id", "", "2026-02-03 04:05:06"),
+        SupersededSuccessor(
+            "n", "a", "u", "s", "old1", _mid(11), "new1", "2026-03-01 12:00:00", True
+        ),
+        # No successor head inside the scope: unnamed, and not read.
+        SupersededSuccessor("n", "a", "u", "s", "old2", _mid(12), "", at, False),
+        # A deleted successor inside the scope: no key, and read.
+        SupersededSuccessor("n", "a", "u", "s", "old3", _mid(13), "", at, True),
+        SupersededSuccessor("m", "a", "u", "s", "old5", "not-an-id", "", at, False),
     ]
     assert calls == [
-        ("superseded_heads", "o", sorted(pooled[:3]), ("scope", OWN_SESSION)),
-        ("keys_by_ids", "o", ["m", "n"], [_mid(11), _mid(12)], ("scope", OWN_SESSION)),
+        ("superseded_heads", "o", sorted(pooled[:4]), ("scope", OWN_SESSION)),
+        (
+            "successor_heads",
+            "o",
+            ["m", "n"],
+            [_mid(11), _mid(12), _mid(13)],
+            ("scope", OWN_SESSION),
+        ),
     ]
 
 

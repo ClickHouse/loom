@@ -1218,6 +1218,33 @@ async def count_belief_support(ch: _CHClient, org: str, keys: list[tuple[str, st
     return int(rows[0]["n"]) if rows else 0
 
 
+async def key_evidence_count(
+    org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
+) -> int:
+    """The live belief sources of `memory_key` the request may read (`memory.backlinks`):
+    those of the memories of the key's versions the request's label scope reads in
+    `namespace` and its derived shadow, each version judged by its own label columns, as
+    `history.key_versions` judges it. A source sits under the name its row is stored in, or
+    under the target, where a consolidation links a summary's sources. The link table
+    holds no label column, so the memory id says which row a source is of: none of a
+    version the scope leaves out is counted, whichever identity of the key holds it."""
+    params: dict[str, Any] = {"o": org, "k": memory_key}
+    in_label, in_names = await label_scope.terms(params, org=org, targets=[namespace])
+    # The link table is ReplacingMergeTree(created_at): a tombstone is a newer version of
+    # the same link, so only the latest version says whether it is live.
+    rows = await (ch or _default_client()).query_all(
+        "SELECT count() AS c FROM ("
+        "  SELECT evidence_id, argMax(tombstoned_at, created_at) AS tomb_latest "
+        "  FROM loom.memory_belief_sources "
+        f"  WHERE org = {{o:String}} AND {in_names} AND memory_key = {{k:String}} "
+        "    AND memory_id IN (SELECT memory_id FROM loom.memory_versions "
+        f"      WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}}) "
+        "  GROUP BY evidence_id HAVING tomb_latest IS NULL)",
+        params,
+    )
+    return int((rows or [{}])[0].get("c") or 0)
+
+
 async def evidence_turn_rows(
     ch: _CHClient, org: str, namespaces: list[str], ids: list[str], scope: ReadFilters
 ) -> list[dict[str, Any]]:
@@ -1719,7 +1746,9 @@ async def _kind_heads(
     served: bool,
 ) -> list[record_kinds.KindHead]:
     """`kind_heads`' read under `label`; `served` notes each row (`audit_label.note`), for a
-    read whose rows the request is served."""
+    read whose rows the request is served. Under the Postgres authority the heads of the
+    names `label` reads, the namespace and its readable derived shadow, each judged by
+    `label` as ClickHouse's statement judges it."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return []
@@ -1728,10 +1757,12 @@ async def _kind_heads(
     if pg.enabled():
         now = naive_utc_now()
         identity = itemgetter("agent", "user_id", "session_id")
+        shadows = [n for n in label_scope.read_names(label) if n != namespace]
+        heads = await pg_memory.live_key_heads(org, namespace, wanted, scope=scope, shadows=shadows)
         kept = sorted(
             (
                 {**r, "head_value": str(r["value"])[:chars]}
-                for r in await pg_memory.live_key_heads(org, namespace, wanted, scope=scope)
+                for r in heads
                 if r.get("status") in statuses
                 and (held or _current(r, now))
                 and label_scope.admits(r, label)

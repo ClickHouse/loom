@@ -123,6 +123,38 @@ async def test_a_successor_the_labels_hide_is_unnamed() -> None:
     assert named == [("hidden", ""), ("old", ""), ("read", "read_new")]
 
 
+async def test_a_successor_is_read_only_where_the_labels_admit_it_live_or_deleted() -> None:
+    """Whether the request may read the successor's newest version, deleted or not, says
+    whether a reply may name its id: one the labels hide, deleted or live, reads as one no
+    row holds."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=("n",), unheld={"n": (_ENTRY,)})
+
+    label_scope.install(loader)
+    versions = (
+        _version("gone", 1, by=_id(2)),
+        _version("gone_new", 2, 1),
+        _version("gone_new", 2, 2, tombstoned=True),
+        _version("hidden", 3, by=_id(4)),
+        _version("hidden_new", 4, reach_removed=(_ENTRY,)),
+        _version("hidden_gone", 5, by=_id(6)),
+        _version("hidden_gone_new", 6, 1, reach_removed=(_ENTRY,)),
+        _version("hidden_gone_new", 6, 2, tombstoned=True, reach_removed=(_ENTRY,)),
+        _version("unheld", 7, by=_id(8)),
+    )
+    pooled = [RowKey("n", "a", "-", "-", k) for k in ("gone", "hidden", "hidden_gone", "unheld")]
+    rows = await dedup.superseded_successors(
+        "o", pooled, scope=WHOLE_NAMESPACE, ch=LocalCH(*_PARTS, *versions)
+    )
+    assert {r.memory_key: (r.successor_key, r.successor_read) for r in rows} == {
+        "gone": ("", True),
+        "hidden": ("", False),
+        "hidden_gone": ("", False),
+        "unheld": ("", False),
+    }
+
+
 async def test_a_link_that_is_no_id_names_nothing() -> None:
     assert await _named(_version("old", 1, by="gone"), _version("new", 2)) == [("old", "")]
 
