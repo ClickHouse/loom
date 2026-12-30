@@ -844,11 +844,11 @@ key holds the subject, the pinned end user and each party the call runs through
 Limits, each served as it stands:
 
 - a value the text words otherwise than the stored value, its form with single spaces and
-  its compared form, a value shorter than three characters, holding a line break or of the
-  type datetime, duration or boolean (its cell is masked, its spellings in text are not),
-  a person's handle or an address's key shorter than three characters (the whole value is
-  masked in text, the handle or key alone is not), and a live leg's item hit, which names
-  no field;
+  its compared form (the two forms are not looked for in a live row or an entity record),
+  a value shorter than three characters, holding a line break or of the type datetime,
+  duration or boolean (its cell is masked, its spellings in text are not), a person's
+  handle or an address's key shorter than three characters (the whole value is masked in
+  text, the handle or key alone is not), and a live leg's item hit, which names no field;
 - an address, a link, an entity key or a report id (`knowledge.corrections.list`) that
   spells a value;
 - the item a query names a value of: a class hides the value, not that the item
