@@ -159,7 +159,11 @@ def test_a_head_is_judged_by_the_versions_under_its_own_name() -> None:
     # The target's head at 20, after the shadow's version 10, and the shadow's tombstone
     # copy at 25: the record stamped after the copy, with fields the head's row does not
     # state, is the head's.
-    copied = [Version(10, _sha("a")), Version(20, _sha("b")), Version(25, _sha("a"))]
+    copied = [
+        Version(10, _sha("a")),
+        Version(20, _sha("b")),
+        Version(25, _sha("a"), tombstoned=True),
+    ]
     records = [_record("r1", 11, "a"), _record("r2", 26, "c")]
     assert records_of_versions(copied, [10, 25], records, live=20, apart={10, 25}) == ["r1"]
 

@@ -3305,16 +3305,14 @@ after the first version of the head's unbroken run of copies. It is kept unless 
 a redacted version's text and not the head's, which makes it an overlapping write's late
 record or a copy a racing write left. A key live under both of its names, a target and its
 derived shadow, keeps the record of each head. Each head's run is read under its own name,
-where its copies are stored, and a record is the head's when the newest version at or
-before its stamp that may stamp one is of that run: under the head's name any live version
-(a write, a restatement of its text, a rewrite or a restore after a tombstone), under the
-other name a write (a version that starts a run of its own there, or a live one after a
-tombstone), which stamps a record of its own. The version stamps, each with whether it
-deletes the key, come from `loom.memory_versions` by the key; under the Postgres authority
-the journal's versions of the redacted and the live memory ids are added, their tombstones
-read from each revision's payload, so a version not yet delivered to ClickHouse still
-bounds a record. A version of a memory that is neither typed nor tagged as a decision
-reads no record table.
+where its copies are stored, and a record is the head's when the newest live version of
+the key at or before its stamp, under either name, is of that run: any live version may
+stamp a record (a write, a restatement, a rewrite or a restore after a tombstone), and a
+tombstone stamps none. The version stamps, each with whether it deletes the key, come from
+`loom.memory_versions` by the key; under the Postgres authority the journal's versions of
+the redacted and the live memory ids are added, their tombstones read from each revision's
+payload, so a version not yet delivered to ClickHouse still bounds a record. A version of
+a memory that is neither typed nor tagged as a decision reads no record table.
 
 The record is deleted, not blanked, because it is a derived copy and the redacted version
 row already is the marker of who redacted what, when and why. The alternatives cost more

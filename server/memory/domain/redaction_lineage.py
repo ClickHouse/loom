@@ -119,18 +119,18 @@ def records_of_versions(
     head's record is one first written at or after the first version of the head's unbroken
     run of copies. A copy is stored under the head's own name, so the versions of `history`
     under the key's other name (`apart`) neither extend nor break that run, whatever their
-    text. A record is the head's by its stamp only when the newest version at or before it
-    that may stamp one is of that run: under the head's name any live version (a write, a
-    restatement of its text, a rewrite or a restore after a tombstone), under the other name
-    a write (`_writes`), which stamps its own record. A pin or a touch under the head's name
-    stamps none, and a late record of the other name's write stamped after it states that
-    write's text, so the head keeps it only while it states no redacted text. The head's
-    record stays, unless it states a redacted version's text and not the head's: that one is
-    an overlapping write's late record or a copy a racing write left, never the head's own.
-    With `stated_only` the second rule alone counts: a person erasure judged each record by
-    its own texts and keeps one that states no redacted text, though stamped in a redacted
-    version's span (the other of two overlapping writes, or a record it emptied, whose
-    rewrite stamps it again). The ids come back in the order of `records`, each once."""
+    text. A record is the head's by its stamp only when the newest live version of the key
+    at or before it, under either name, is of that run: a live version may stamp a record (a
+    write, a restatement, a rewrite or a restore after a tombstone), so the records after
+    one under the other name are not the head's, and a tombstone stamps none. A pin or a
+    touch stamps none either; a late record of an earlier write stamped after one goes with
+    the pin's name. The head's record stays, unless it states a redacted version's text and
+    not the head's: that one is an overlapping write's late record or a copy a racing write
+    left, never the head's own. With `stated_only` the second rule alone counts: a person
+    erasure judged each record by its own texts and keeps one that states no redacted text,
+    though stamped in a redacted version's span (the other of two overlapping writes, or a
+    record it emptied, whose rewrite stamps it again). The ids come back in the order of
+    `records`, each once."""
     seen: dict[int, str] = {}
     gone: dict[int, bool] = {}
     for v in history:
@@ -144,9 +144,7 @@ def records_of_versions(
     live_hash = seen.get(live, "") if live is not None else ""
     own = [v for v in ordered if v not in apart]
     head_from = _run_start(own, seen, live)
-    marks = {v for v in own if not gone[v]} | set(
-        _writes([v for v in ordered if v in apart], seen, gone)
-    )
+    marks = {v for v in ordered if not gone[v]}
     if head_from is not None:
         marks.add(head_from)
     stamps = sorted(marks)
@@ -228,29 +226,6 @@ def _run_start(ordered: Sequence[int], hashes: dict[int, str], live: int | None)
                 break
             start = v
     return start
-
-
-def _writes(versions: Sequence[int], hashes: dict[int, str], gone: dict[int, bool]) -> list[int]:
-    """Of `versions`, one name's in ascending order, those taken for writes, each of which
-    stamps its record after its row: the first, one whose text is not that of the version
-    before it, one with no content hash, and a live one after a tombstone (a rewrite of
-    the same text or a restore, which the hash cannot tell apart). A tombstone holds the
-    text of the version before it and stamps no record. A live version with the text of a
-    live one before it is a pin, a touch or a restatement, which the hash cannot tell
-    apart either; it is taken for none, so a restatement's record goes to the write before
-    it. `records_of_versions` reads the name other than the head's this way."""
-    out: list[int] = []
-    before: int | None = None
-    for v in versions:
-        if (
-            before is None
-            or hashes[before] != hashes[v]
-            or not is_content_hash(hashes[v])
-            or (gone[before] and not gone[v])
-        ):
-            out.append(v)
-        before = v
-    return out
 
 
 def statement_hashes(record_json: str, schema: str) -> set[str]:

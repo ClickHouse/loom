@@ -45,6 +45,7 @@ _OLD = "00000000-0000-0000-0000-0000000000a1"
 _NEW = "00000000-0000-0000-0000-0000000000a2"
 _MID = "00000000-0000-0000-0000-0000000000a4"
 _R21 = "00000000-0000-0000-0000-0000000000b1"
+_R16 = "00000000-0000-0000-0000-0000000000b3"
 _R31 = "00000000-0000-0000-0000-0000000000b2"
 _MEMORY = "00000000-0000-0000-0000-0000000000ff"
 _KEY = "decision:storage:which-store"
@@ -378,12 +379,13 @@ async def _count_purged(
     records: list[tuple[str, int, str]],
     heads: dict[str, Any],
     *,
+    redacted: Sequence[int] = (10,),
     journal: dict[str, list[tuple[int, str, bool]]] | None = None,
 ) -> tuple[int, list[str]]:
-    """`_purge_kind_records` of the plain version 10 of the target `team`, the key's
-    `versions` by name (version, outcome, tombstoned) and its decision `records` (id,
-    stamp, outcome), with the live `heads` by name; returns the count and the ids
-    purged. With `journal`, under the Postgres authority, whose journal holds those
+    """`_purge_kind_records` of the `redacted` versions of the target `team` (its plain
+    version 10 by default), the key's `versions` by name (version, outcome, tombstoned)
+    and its decision `records` (id, stamp, outcome), with the live `heads` by name;
+    returns the count and the ids purged. With `journal`, under the Postgres authority, whose journal holds those
     versions by name, read through `pg_memory.key_versions`."""
     by_name = {
         name: [{"version": v, "sha": _sha(text), "tomb": int(tomb)} for v, text, tomb in rows]
@@ -424,7 +426,9 @@ async def _count_purged(
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(pg, "fetch", fetch)
         _postgres_records(monkeypatch, ch)
-    count = await curation._purge_kind_records("acme", _target(namespace="team"), [10], heads)
+    count = await curation._purge_kind_records(
+        "acme", _target(namespace="team"), list(redacted), heads
+    )
     ids = {tuple(s.params["ids"]) for s in ch.statements(kind="execute")}
     assert len(ids) <= 1
     return count, [*next(iter(ids), ())]
@@ -522,6 +526,32 @@ async def test_a_restatement_of_the_heads_text_keeps_its_record_beside_a_labelle
         heads.update(_live(47, "team~derived"))
     versions = {"team": team, "team~derived": shadow}
     assert await _count_purged(monkeypatch, versions, records, heads) == (1, [_OLD])
+
+
+@pytest.mark.parametrize("shadow", ["none", "unpinned", "pinned"])
+async def test_a_pin_under_the_other_name_takes_no_record_from_a_restatement_there(
+    monkeypatch: pytest.MonkeyPatch, shadow: str
+) -> None:
+    """The target holds X at version 10 (record 11), X restated at 15 (record 16) and Y at
+    20, its live head (record 21); an admin redacts version 10, and its copy 15 with it.
+    With `unpinned`, the shadow holds X at 5 (record 6) under a label the admin does not
+    read, its live head; with `pinned`, that version was pinned at 12, which stamps no
+    record and is the shadow's live head. The count and the ids purged are 2, the
+    target's records 11 and 16, with or without the shadow and its pin. Fails when a
+    restatement under the other name than a head's marks no record of its own: the pin
+    at 12 is then the newest mark before record 16, which the shadow's head keeps as its
+    own, leaving the redacted text in a record every reader of the target reads (1)."""
+    team = [(10, "x", False), (15, "x", False), (20, "y", False)]
+    records = [(_OLD, 11, "x"), (_R16, 16, "x"), (_R21, 21, "y")]
+    heads = _live(20)
+    hidden: list[tuple[int, str, bool]] = []
+    if shadow != "none":
+        hidden = [(5, "x", False), *([(12, "x", False)] if shadow == "pinned" else [])]
+        records.append((_MID, 6, "x"))
+        heads.update(_live(hidden[-1][0], "team~derived"))
+    versions = {"team": team, "team~derived": hidden}
+    purged = await _count_purged(monkeypatch, versions, records, heads, redacted=(10, 15))
+    assert purged == (2, [_OLD, _R16])
 
 
 async def test_under_postgres_a_tombstone_only_the_journal_holds_marks_the_rewrite(
