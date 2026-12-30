@@ -502,6 +502,27 @@ async def test_a_failure_after_the_insert_still_judges_the_stored_row(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sent", [{}, {"sensitivity": "high"}], ids=["embedded", "high"])
+async def test_a_write_that_waits_and_whose_receipt_fails_counts_once(
+    monkeypatch, sent: dict[str, str]
+) -> None:
+    """Fails when a stored row whose audit receipt failed counts its result beside the
+    `error` of the failed request."""
+    _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    outcomes: list[str] = []
+    for module in (set_commit, write_mod):
+        monkeypatch.setattr(module, "count_write", outcomes.append)
+
+    async def fails(*_: Any, **__: Any) -> None:
+        raise RuntimeError("the receipt failed")
+
+    monkeypatch.setattr("server.observability.audit.emit_strict", fails)
+    with pytest.raises(BackendUnavailableError):
+        await write_mod.handle_memory_set(_input(wait_for_verdict=True, **sent))
+    assert outcomes == ["error"]
+
+
+@pytest.mark.asyncio
 async def test_a_late_merge_reinforces_no_row_the_writer_cannot_read(monkeypatch) -> None:
     ch, _ = _wire(monkeypatch, _duplicate("merge"))
     _heads(monkeypatch, ch, _existing_row(user_id="someone-else"))

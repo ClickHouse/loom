@@ -432,7 +432,7 @@ async def test_a_harmed_fact_is_flagged_and_its_apply_runs(
     assert code == 0, printed.err
     assert printed.out.split("\n") == [
         # The state leads: this namespace set no curator mode.
-        "curator: off; no scheduled pass reads this namespace, and the findings are computed on every call",
+        "curator: off; scheduled reviews are off, and the findings are computed on every call",
         "proposals: 0 pending, oldest 0 days; 0 filed and 0 decided in the last 7 days",
         # No decision in 30 days, and no stored opinion a decision could go against.
         "  decided: 0 accepted, 0 rejected in the last 7 days; 0 accepted, 0 rejected in the last 30 days",

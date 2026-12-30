@@ -41,7 +41,8 @@ outside a private check or a lookup such as `memory.get_by_id` clears the row's 
 report a missing ID. Loom also omits them for `audit.list` when the filters allow
 `memory.sensitive_read`, even if the page is empty, for `memory.list` with
 `instruction_state` and for `memory.instructions_sync`, whose statements depend on
-instruction-file refs of memories the caller is not served.
+instruction-file refs of memories the caller is not served, and for
+`memory.instructions_plan`, whose statements depend on rules the caller is not served.
 A missing run in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points

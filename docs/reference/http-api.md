@@ -578,9 +578,9 @@ narrowed or marked request. A held request finds a live mirror for
 [per-item decisions](../architecture/decision-lineage.md#per-item-decisions) outside a
 private check, clears a row's namespace on a miss (as `memory.get_by_id` does), calls
 `audit.list` with filters that allow `memory.sensitive_read`, calls `memory.list` with
-`instruction_state` or calls `memory.instructions_sync`. Its row leaves out the statement
-figures too and holds `store_parts_withheld = "true"`, and `cost.summary` counts its
-compute only for an org admin
+`instruction_state`, or calls `memory.instructions_sync` or `memory.instructions_plan`.
+Its row leaves out the statement figures too and holds `store_parts_withheld = "true"`,
+and `cost.summary` counts its compute only for an org admin
 ([held rows](../guides/debugging.md#1-capture-the-requests-ids)); an operator finds its
 statements in `system.query_log` by request id.
 

@@ -8,6 +8,7 @@ on:
     paths:
       - "README.md"
       - "docs/**"
+      - "scripts/__init__.py"
       - "scripts/i18n/**"
       - ".github/workflows/i18n.yml"
   schedule:

@@ -426,10 +426,15 @@ async def test_a_busy_key_names_what_to_retry(
 
 @pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 @pytest.mark.parametrize(
-    ("if_match_sha256", "pinned"), [("v1", False), ("absent", False), ("", True)]
+    ("if_match_sha256", "pinned", "decision"),
+    [("v1", False, False), ("absent", False, False), ("", True, False), ("", False, True)],
 )
-async def test_a_conditional_set_or_pin_takes_the_lease_under_clickhouse_alone(
-    monkeypatch: pytest.MonkeyPatch, postgres: bool, if_match_sha256: str, pinned: bool
+async def test_a_conditional_set_pin_or_decision_takes_the_lease_under_clickhouse_alone(
+    monkeypatch: pytest.MonkeyPatch,
+    postgres: bool,
+    if_match_sha256: str,
+    pinned: bool,
+    decision: bool,
 ) -> None:
     """Under Postgres the commit refuses a head that moved since the read, so the write
     holds this process's lock alone and sends Keeper nothing (rolling-upgrades rule 151)."""
@@ -444,6 +449,8 @@ async def test_a_conditional_set_or_pin_takes_the_lease_under_clickhouse_alone(
 
     monkeypatch.setattr(write_mod, "_memory_set_phases", phases)
     held = _set_input("x", if_match_sha256, pinned=pinned)
+    if decision:
+        held.memory_type = "decision"
     assert await write_mod._handle_memory_set(held) == "written"
     assert seen == [1]
     assert bool(ch.sql) is not postgres

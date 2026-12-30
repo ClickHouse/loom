@@ -31,7 +31,7 @@ from server.auth import (
     pg_sso_links,
 )
 from server.auth.revocation import SCIM_PREFIX
-from server.cli.instance_bundle import BundleWriter, TransferRefused
+from server.cli.instance_bundle import BundleWriter, DestinationErasure, TransferRefused
 from server.core import label_scope, pg, pg_code_repos, pg_grants, pg_namespace_types, pg_registry
 from server.core.ch import decision_reads, decision_settings, sequential_reads
 from server.core.ch_stream import stream_rows
@@ -148,6 +148,17 @@ async def _erasures(ch: Any, orgs: Sequence[str]) -> list[dict[str, Any]]:
 
 def _listed(rows: list[dict[str, Any]]) -> str:
     return ", ".join(f"{r['id']} ({r['org']} {r['scope_type']}, {r['state']})" for r in rows)
+
+
+async def target_erasures(ch: Any, orgs: Sequence[str]) -> set[tuple[str, str]]:
+    """Accounts, grants and labels can reach beyond the landing namespace."""
+    rows = await _erasures(ch, orgs)
+    if unfinished := [r for r in rows if r["state"] != "completed"]:
+        raise DestinationErasure(
+            f"erasures have not completed on the destination: {_listed(unfinished)}. "
+            "After they complete, export again and review a fresh import plan"
+        )
+    return {(r["org"], r["id"]) for r in rows}
 
 
 def _reaches_export(row: dict[str, Any], selected: Mapping[str, Collection[str]] | None) -> bool:
