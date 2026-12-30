@@ -130,15 +130,17 @@ def _key(node: ast.expr) -> str:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else "*"
 
 
-def _mutations(tree: ast.Module) -> Iterator[tuple[ast.expr | None, str]]:
+def _mutations(
+    tree: ast.Module, *, namespace_aliases: bool = False
+) -> Iterator[tuple[ast.expr | None, str]]:
     for node in ast.walk(tree):
         match node:
             case ast.Assign(_, value) | ast.AnnAssign(_, _, value) | ast.NamedExpr(_, value) if (
                 value is not None
             ):
-                # An alias of an object's dictionary can hide later writes.
+                # An alias of an object or namespace dictionary can hide later writes.
                 for owner, field in _mapping_writes(value, "*"):
-                    if owner is not None:
+                    if owner is not None or namespace_aliases:
                         yield owner, field
             case ast.Attribute(receiver, name, ast.Store() | ast.Del()):
                 yield receiver, name
@@ -190,7 +192,11 @@ _DYNAMIC_WRITES = frozenset(
 
 
 def _writes(
-    tree: ast.Module, *, source: str | None = None, watched: frozenset[str] = frozenset()
+    tree: ast.Module,
+    *,
+    source: str | None = None,
+    watched: frozenset[str] = frozenset(),
+    namespace_aliases: bool = False,
 ) -> set[str]:
     """Unknown writes through aliases affect the whole package, unless the receiver is local."""
     # A base class can choose a metaclass for its subclasses or be replaced outright.
@@ -217,7 +223,7 @@ def _writes(
         and not n.keywords
         and names[n.name] == 1
     }
-    for receiver, name in _mutations(tree):
+    for receiver, name in _mutations(tree, namespace_aliases=namespace_aliases):
         if name in ("__class__", "__dict__"):
             name = "*"
         # Keep wildcards and qualified dictionary keys as well as exact names.

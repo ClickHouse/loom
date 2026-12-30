@@ -115,11 +115,17 @@ def _operand(call: ast.Call, subject: set[str], hidden: set[str]) -> bool:
 
 
 def _reads(
-    module: ast.Module, helper: ast.FunctionDef, option: str, inputs: set[str], subject: set[str]
+    module: ast.Module,
+    helper: ast.FunctionDef,
+    option: str,
+    inputs: set[str],
+    subject: set[str],
+    writes: set[str],
 ) -> bool:
     """Check the helper's executable code, excluding its signature and documentation."""
     bound = _bindings(helper)
-    hidden = bound.keys() | _bindings(module).keys()
+    scope = _scope(module)
+    hidden = bound.keys() | _bindings(module).keys() | scope.redirected | writes
     names = set()
     matched = False
     for step in _body(helper):
@@ -155,7 +161,7 @@ def _reads(
     return (
         matched
         and option in names
-        and names.isdisjoint(_scope(module).guards)
+        and names.isdisjoint(scope.guards)
         and bound[option] == 1
         and any(bound[key] == 1 for key in names & inputs)
     )
@@ -189,14 +195,16 @@ def _connected(
             pass
         case _:
             return False
+    writes = {
+        field
+        for tree in (package, origin, destination)
+        for field in _writes(tree, namespace_aliases=True)
+    }
     if (
         _bindings(wrapper)[alias]
         or not _unique(origin, name, alias)
         or not named_import(origin, a, b, name, paths, alias=alias)
-        or any(
-            _writes(tree).intersection(("*", name, alias))
-            for tree in (package, origin, destination)
-        )
+        or writes.intersection(("*", name, alias))
     ):
         return False
     bound = _bind(helper, call)
@@ -206,7 +214,7 @@ def _connected(
     if not inputs or inputs | fixed != bound.keys():
         return False
     options = [key for key in fixed if not phrases.isdisjoint(pairwise(_spelling(key)))]
-    return len(options) == 1 and _reads(destination, helper, options[0], inputs, subject)
+    return len(options) == 1 and _reads(destination, helper, options[0], inputs, subject, writes)
 
 
 def suggest(

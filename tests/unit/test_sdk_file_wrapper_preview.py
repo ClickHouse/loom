@@ -302,3 +302,28 @@ async def test_the_value_of_an_annotated_assignment_is_still_evaluated() -> None
 async def test_type_parameters_can_shadow_the_import_or_type_check(path: str, param: str) -> None:
     text = _FILES[path].replace("def pack_order(", f"def pack_order[{param}](")
     assert await _inspect(files=_FILES | {path: text}) is None
+
+
+@pytest.mark.parametrize(
+    ("path", "extra"),
+    [
+        (_HELPER, "globals()['dict'] = int"),
+        (_HELPER, "globals()['isinstance'] = lambda *args: True"),
+        (_HELPER, "def setup():\n    global dict\n    dict = int\nsetup()"),
+        (_HELPER, "def setup():\n    global isinstance\n    isinstance = issubclass\nsetup()"),
+        (_WRAPPER, "from . import packing\npacking.dict = int"),
+        (_WRAPPER, "namespace = globals()\nnamespace['_pack'] = prepare"),
+        (_PUBLIC, "namespace = vars()\nnamespace['pack_order'] = int"),
+        (_HELPER, "namespace: dict = globals()\nnamespace['dict'] = int"),
+    ],
+)
+async def test_indirect_writes_can_hide_an_import_or_type_check(path: str, extra: str) -> None:
+    assert await _inspect(files=_FILES | {path: _FILES[path] + "\n" + extra + "\n"}) is None
+
+
+async def test_unrelated_writes_and_namespace_reads_do_not_hide_a_type_check() -> None:
+    files = _FILES | {
+        _PUBLIC: _FILES[_PUBLIC] + "keys = sorted(globals())\n",
+        _HELPER: _FILES[_HELPER] + "globals()['config'] = {}\n",
+    }
+    assert await _inspect(files=files) == _PAIR
