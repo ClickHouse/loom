@@ -7,10 +7,12 @@ administrator of the destination to decide. What asked for the run, a service ac
 or the schedule, is named on the audit rows and is no authority for it: the run copies
 what the rule selects at the consented revision and nothing a caller names.
 
-The function reads no token and no request state. What is left of the owner's
-authority is checked at every run (`copy_rule_standing.standing`), and a run that is
-not allowed is recorded and proposes nothing. Each run that was made leaves one row in
-`loom.memory_copy_rule_runs`, written under the rule's run claim when the run ends.
+The function reads no token. A requested run reads the request's label scope, of the
+source for its candidates and of the destination for what it counts and answers; a
+scheduled run has none. What is left of the owner's authority is checked at every run
+(`copy_rule_standing.standing`), and a run that is not allowed is recorded and proposes
+nothing. Each run that was made leaves one row in `loom.memory_copy_rule_runs`, written
+under the rule's run claim when the run ends.
 
 The transport writes a requested run's `memory.copy_rule.run` audit row when the
 request ends. No request ends a scheduled run, so `run_unattended` writes that row.
