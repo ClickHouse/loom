@@ -2591,7 +2591,7 @@ Ask the people who could publish your kept memory to publish it to a namespace y
 | `org` | `str` | required | The org. |
 | `memory_id` | `str` | required | The kept row. |
 | `target` | `str \| None` | `None` | The namespace to publish it to; only a dry run may leave it out, to read the row's last request. |
-| `dry_run` | `bool` | `False` | Store nothing: answer who could publish the row to `target` and the row's request, refusing as the call would. |
+| `dry_run` | `bool` | `False` | Set true to read the request and eligible publishers without writing, even if an existing request has no eligible publisher left (default false). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

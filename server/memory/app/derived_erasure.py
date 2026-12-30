@@ -35,7 +35,6 @@ from dataclasses import dataclass
 import server.memory.store as memory_repo
 from server.core import pg
 from server.core.ch import sequential_reads
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import curation, handlers, webhooks
 from server.memory.domain.lineage import MemoryKey
 from server.memory.domain.webhook_events import memory_change
@@ -103,14 +102,10 @@ def _identity(org: str, key: MemoryKey) -> Identity:
 
 
 async def _head(org: str, key: MemoryKey) -> MemoryRow | None:
-    """The head at `key`, a deleted one too, read current from the memory authority."""
-    return await memory_repo.get_by_key(
-        _identity(org, key),
-        key[4],
-        fresh=True,
-        strong=True,
-        include_tombstoned=True,
-        scope=WHOLE_NAMESPACE,
+    """The head at `key`, a deleted one too, read current from the memory authority under
+    the name `key` is stored in, with no label condition, whatever its requester reads."""
+    return await memory_repo.get_by_key_for_write(
+        _identity(org, key), key[4], fresh=True, strong=True, include_tombstoned=True
     )
 
 

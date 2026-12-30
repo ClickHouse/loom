@@ -390,7 +390,9 @@ extract it again, which reads every row's stage afresh.
   cites the document the decision was taken from.
 - **Outcome**: `decision.outcome` keeps the row's files, source, declared class and the caller's tags, and stores
   `imported` over a row that stores no class or one Loom does not know. It drops the `decision:proposed` tag, sets
-  the `decision` tags again and works out the server's `sensitivity:` and `attribute:` labels again.
+  the `decision` tags again and works out the server's `sensitivity:` and `attribute:` labels again. It keeps the
+  record's other fields, but a value the record stores that its field refuses, such as a `confidence` that is no
+  finite number, is left out: the new version stores that field `absent`, and the version it replaces keeps it.
 
 A decision is identified by its key, not its text. The write-time conflict check never merges a decision into another
 decision's row, files it as a duplicate of one, lets one replace it or lets a pinned one refuse it, however alike they

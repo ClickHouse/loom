@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Alert } from "./ui/Alert";
 import { Button } from "@clickhouse/click-ui/Button";
 import type { MyNamespaceEntry } from "../api";
-import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError } from "./Toast";
 import { confirmAction } from "./ConfirmDialog";
 import { IconButton } from "./IconButton";
@@ -55,8 +54,6 @@ export function PendingRequestNotice({
     try {
       await withdrawRequest(org, entry.namespace);
       toast(`Withdrew ${requested} request on ${entry.namespace}`, "ok");
-      // The shared list_mine read still holds the request: a switch back would show it again.
-      invalidateShared("mine:");
       onWithdrawn();
     } catch (e) {
       toastError("Cancel failed", e);
