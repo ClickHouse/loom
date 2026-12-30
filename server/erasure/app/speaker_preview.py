@@ -771,6 +771,7 @@ async def speaker_preview(
     )
     reach, authors = await _code_reach(org, reach, logins, repositories, elsewhere)
     namespaces, past_cap = reach.split()
+    await speaker_added.refuse_hidden_classes(org, namespaces, speaker_added.PREVIEW_OP)
     _check_named(input, namespaces)
     stored, identified, cut, email_keys = await _stored_ids(org, namespaces, emails)
     # A namespace whose stored ids S8 or S10 did not read in full is left unsearched, and
@@ -959,12 +960,16 @@ async def _continue(
     `["*"]` as the first call's scope and view admit them, and send the identifiers it
     was asked for (else 422 `preview_mismatch`); the listing shows only the rows this
     caller reads. The record is read before the caller is authorized, but a missing one
-    is answered only after."""
+    is answered only after. A field class hidden from the request refuses the call
+    (`speaker_added.refuse_hidden_classes`): in a searched namespace, or in that of a
+    document this call's pages name, before a row is recorded, and in that of a document
+    the listing shows after this call's rows were recorded, which stay in the record."""
     org, preview_id = input.org, str(input.preview_id)
     record = await speaker_added.person_record(org, preview_id)
     reach = await _authorized_namespaces(
         input, caller, recorded=record.parts if record is not None else ()
     )
+    await speaker_added.refuse_hidden_classes(org, reach.namespaces, speaker_added.PREVIEW_OP)
     if record is None:
         raise PreconditionFailedError(_CONTINUE_GONE, reason="preview_stale")
     if record.digest != _digest(input) or not set(record.parts) <= set(reach.namespaces):
@@ -1218,7 +1223,11 @@ async def _derived(
     the mirrors their lines offer. A row in a mirror the request leaves is counted
     outside the reach at the confirmation. The per-item rows the caller may not see are
     counted on the mirror lines of the answered blocks, every one in reach, and each line
-    carries its figure (`derived`) for a platform admin only."""
+    carries its figure (`derived`) for a platform admin only. A field class hidden from
+    the request in the namespace of a derived document a block would list refuses the
+    preview (`speaker_added.refuse_hidden_classes`): its summary is the document's title
+    and the start of its text, unmasked. A document listed is one the caller administers,
+    in a namespace the preview may not have searched."""
     blocks = {b.namespace: b for b in answered}
     reached = set(blocks) | {m.code for b in answered for m in b.mirrors}
     picked = [f for ns, f in finders.items() if ns in blocks]
@@ -1230,6 +1239,11 @@ async def _derived(
         in_reach=lambda ns: org_reach or ns in reached,
         may_admin=ctx.may_admin,
         mirror_codes={m.code for b in answered for m in b.mirrors},
+    )
+    await speaker_added.refuse_hidden_classes(
+        ctx.input.org,
+        {r.namespace for found in rows.values() for r in found.listed if r.kind == "document"},
+        speaker_added.PREVIEW_OP,
     )
     behind: dict[str, int] = {}  # mirror code -> the rows counted on its line
     for ns, found in sorted(rows.items()):
