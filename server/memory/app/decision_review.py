@@ -161,6 +161,7 @@ from server.memory.domain.review_state import (
     REDERIVING,
     REVIEW_HISTORY_FULL,
     REVISION_ID,
+    REWRITE_ACTIONS,
     TEXT_FIELDS,
     WRITER_REQUIRED,
     Confirmation,
@@ -852,6 +853,7 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
         raise AuthInsufficientError(
             refusal_text(input.action, reason, origin="recorded"), reason=reason
         )
+    _refuse_rewrite_apart(input.action, row)
     _check_version(input, row)
     if input.action in HASHED_ACTIONS:
         _check_hash(row, input.if_match_sha256)  # refused early; decided under the lease
@@ -939,6 +941,18 @@ def _versioned(input: DecisionReviewInput) -> bool:
     return input.if_version is not None or input.if_record_version is not None
 
 
+def _refuse_rewrite_apart(action: str, row: MemoryRow) -> None:
+    """Refuse 422 `label_too_wide`, cause `record`, a correction, its dry run included, or
+    an accept of the decision `row` stored in its namespace's derived shadow, as
+    memory.update_by_id and memory.restore refuse a revision of such a row
+    (`labels.refuse_kind_row_in_shadow`): its records are kept beside the namespace's row
+    alone, and a version written from it would be stored apart too. Only a caller served
+    the row gets here; one its label leaves out is answered as for an id nobody holds
+    (`_reviewed_row`)."""
+    if action in REWRITE_ACTIONS:
+        labels.refuse_kind_row_in_shadow(_REVIEW, row.namespace, row.memory_type, row.tags)
+
+
 def _check_version(input: DecisionReviewInput, row: MemoryRow) -> None:
     """An owner, decision maker or due date can change without changing the statement."""
     if input.if_version is not None and row.version != int(input.if_version):
@@ -1012,6 +1026,7 @@ async def _review(
     if head is None or _key_of(head) != _key_of(row):
         raise _not_found(input.memory_id)
     action = input.action
+    _refuse_rewrite_apart(action, head)  # stored apart since the read before the lease
     sha, active = await _checked_inputs(input, head)
     facts = row_facts(head, current_sha256=sha)
     stored = _decision_records(reads.records, str(head.memory_id))
@@ -1575,8 +1590,8 @@ async def _live_writer(head: MemoryRow, active: ActiveRecord) -> WriterRecord:
     also sees records that a label hides from this reviewer. It is read under the name
     `head` is stored under: a version is rewritten there with no label
     (`rewrite_decision`), and a decision's records are kept only beside a row of the
-    namespace itself, so a decision stored in the derived shadow has none, and a
-    correction or an accepted revision of it refuses."""
+    namespace itself; a decision stored in the derived shadow is refused before this read
+    (`_refuse_rewrite_apart`)."""
     writer = await live_writer_record(head.org, head.namespace, head.memory_key)
     if (
         writer is None

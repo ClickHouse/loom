@@ -774,10 +774,13 @@ queue lists, and a status or attestation it writes never lands on a kept version
 served reads take the label scope of the namespace the decision is stored for
 (`naming.target_of`), whichever name holds the row, as its grants, its edges, its
 proposals and its decision record do; its review records and status writes go where the
-row is stored. A correction or an accepted revision rewrites the decision with no label
-beside its record, which the namespace alone keeps, so `decision.review` answers either of
-a decision stored in a shadow as for a decision with no live record, with nothing written.
-The review queue and the trust fields offer neither on such a decision, open or refused
+row is stored. A correction or an accepted revision rewrites the decision beside its
+record, which the namespace alone keeps, so `decision.review` refuses either of a decision
+stored in a shadow, a correction's dry run included, 422 `label_too_wide` with `cause:
+record`, naming no namespace, as `memory.update_by_id` and `memory.restore` refuse a
+revision of one (`labels.refuse_kind_row_in_shadow`), with nothing written. A caller the
+row's label leaves out is answered as for an id nobody holds, before the refusal is
+judged. The review queue and the trust fields offer neither on such a decision, open or refused
 (`RowFacts.stored_apart`), and read the caller's grants on the namespace. Neither names
 `owner_inactive` for it, since `decision.review` corrects no decision stored there: the
 queue lists that kind, and the worklist's owner count counts it, from the namespace's own
@@ -1967,7 +1970,8 @@ it, so the write stores only what such a record can carry:
   `limit: 0`, naming the label's namespaces (`write._set_fetch_existing`). So is one a
   held restatement makes a kind's row by keeping the held head's type (`_as_held`),
   judged again by its final type and tags, and a revision or a restore of one stored in
-  the shadow, naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored. This
+  the shadow, a `decision.review` correction or accept included, naming none
+  (`labels.refuse_kind_row_in_shadow`); nothing is stored. This
   change leaves writers that set no flag and still store one there, until they refuse it
   too: `memory.move`, the copies (`memory.copy_to`, `memory.cross_promote`, a copy rule's
   run) and the server's rewrites (a correction plan's `revise`, a curator's rewrite),

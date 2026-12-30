@@ -1134,9 +1134,10 @@ names `decision_trust: confirmer_unread`.
 A writer of the namespace, who settles it, is the one shown who left. Below writer, `kind: owner_inactive` answers 403
 `writer_required` only on a namespace with no live mirror read through its items; on one with such a mirror it lists
 the per-item decisions the caller reviews, none when it holds none, and a reader's `kinds` and `review_kinds` name
-`owner_inactive` only on those. A decision a labelled write stored in the namespace's derived shadow is never listed
-under `owner_inactive` or counted in `decision_owner_inactive`, and its row offers neither `correct` nor `accept`:
-`decision.review` answers either with 404 and writes nothing, so it waits for a confirm, a mark or a decline alone.
+`owner_inactive` only on those. A decision stored in the namespace's derived shadow, as `memory.move` or a copy stores
+one, is never listed under `owner_inactive` or counted in `decision_owner_inactive`, and its row offers neither `correct`
+nor `accept`: `decision.review` refuses either 422 `label_too_wide` with `cause: record` and writes nothing, so it waits
+for a confirm, a mark or a decline alone.
 A recorded decision is listed for its people, an owner or decision maker sent with no
 support (`people_lead`) or an owner who left, with `origin` `recorded` and no item or quote; proposed revisions belong
 to mined decisions. A mined row holds the quote the decision was mined from, the turns before and after it, its check

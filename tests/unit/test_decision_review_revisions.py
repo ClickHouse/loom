@@ -24,6 +24,8 @@ import pytest
 from server.core.errors import (
     AuthInsufficientError,
     DerivedFromMirrorError,
+    LabelTooWideError,
+    LoomServerError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -675,22 +677,24 @@ async def test_a_writer_accepts_the_revision_as_the_current_version(people: _Peo
 async def test_a_revision_of_a_decision_stored_in_the_shadow_is_declined_and_never_accepted(
     people: _People,
 ) -> None:
-    """A labelled write stores the decision's row in the namespace's derived shadow while
-    its proposed revision waits under the namespace (`decision_proposals.stored_key`), the
-    key the review queue serves it by, beside the decision's active record, which is kept
-    there alone. Fails when decision.review looks the revision or the active record up
-    under the name the row is stored in, so a decline answers that the decision holds no
-    such revision or that it is stale; or when an accept writes anything: a reviewer's
-    version is written with no label beside its record in the namespace itself, so the
-    accept of a decision stored in the shadow refuses as one with no live record."""
+    """A decision's row stored in the namespace's derived shadow (by memory.move or a copy,
+    which store a kind's row there under its label) while its proposed revision waits
+    under the namespace (`decision_proposals.stored_key`), the key the review queue serves
+    it by, beside the decision's active record, which is kept there alone. Fails when
+    decision.review looks the revision up under the name the row is stored in, so a
+    decline answers that the decision holds no such revision; or when an accept answers
+    anything but 422 `label_too_wide` with `cause: record`, naming no namespace, as
+    memory.update_by_id and memory.restore refuse a revision of such a row, or writes
+    anything: a version written from the shadow's row would be stored apart from the
+    record its namespace keeps."""
     head = people.m.op.head
     shadow = shadow_of("ns")
     people.m.op.held[MID] = shadow
     people.m.op.world.heads[MID] = head.model_copy(update={"namespace": shadow, "label_set_id": 21})
     people.propose(key=("ns", head.agent, head.user_id, head.session_id, head.memory_key))
-    with pytest.raises(NotFoundError) as e:
+    with pytest.raises(LabelTooWideError) as e:
         await _decide(BEN, "accept")
-    assert str(e.value) == dr._NO_RECORD
+    _assert_stored_apart(e.value)
     assert people.rewrites == [] and people.states == [] and people.m.op.world.records == []
     out = await _decide(BEN, "decline")
     assert people.states == ["declined"] and out.changed
@@ -700,12 +704,12 @@ async def test_a_revision_of_a_decision_stored_in_the_shadow_is_declined_and_nev
 async def test_a_rewrite_of_a_decision_stored_in_the_shadow_writes_nothing_and_shows_nothing(
     people: _People, monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
-    """A labelled write stores the decision's row in the namespace's derived shadow, and
-    the review queue and memory.get offer no correction or accept of it. Fails when either
-    sent anyway writes anything, a correction's dry run included, or when the answer
-    tells a caller the label leaves the row out more than it tells of an id nobody holds:
-    a caller who reads the row is answered that the decision has no live record, read
-    where the row is stored and never from a row of the namespace they may not read."""
+    """A decision's row stored in the namespace's derived shadow, of which the review queue
+    and memory.get offer no correction or accept. Fails when either sent anyway writes
+    anything, a correction's dry run included, or answers a caller who reads the row
+    anything but 422 `label_too_wide` with `cause: record`, naming no namespace; or when
+    the answer tells a caller the label leaves the row out more than it tells of an id
+    nobody holds."""
     head = people.m.op.head
     shadow = shadow_of("ns")
     people.m.op.held[MID] = shadow
@@ -725,9 +729,10 @@ async def test_a_rewrite_of_a_decision_stored_in_the_shadow_writes_nothing_and_s
 
     tries = [{}, {"dry_run": True}] if action == "correct" else [{}]
     for kw in tries:
-        with pytest.raises(NotFoundError) as e:
+        with pytest.raises(LabelTooWideError) as e:
             await send(**kw)
-        assert str(e.value) == dr._NO_RECORD and nothing_written()
+        _assert_stored_apart(e.value)
+        assert nothing_written()
 
     async def unread(org: str, ns: str, mid: str, **_: Any) -> None:
         return None  # the caller's label scope holds none of the row's label sets
@@ -739,6 +744,123 @@ async def test_a_rewrite_of_a_decision_stored_in_the_shadow_writes_nothing_and_s
     with pytest.raises(NotFoundError) as missing:
         await send()
     assert hidden.value.to_detail() == missing.value.to_detail() and nothing_written()
+
+
+@pytest.mark.parametrize("holder", ["none", "namespace"])
+@pytest.mark.parametrize("action", ["correct", "accept"])
+async def test_a_shadow_decision_is_refused_to_a_caller_it_serves_and_missing_to_others(
+    people: _People, monkeypatch: pytest.MonkeyPatch, action: str, holder: str
+) -> None:
+    """Two worlds, one caller sending a correction or an accept. In the first the
+    decision's row is stored in the namespace's derived shadow; in the second no decision
+    holds the id, the row deleted since. A caller the first world serves the row to is
+    answered 422 `label_too_wide`, `cause: record`. A caller whose label scope leaves the
+    row out finds it in no namespace (`none`), or in the namespace, as a revision that
+    moved the id leaves it under both names, with no head the caller reads there
+    (`namespace`). Fails when that caller's answer differs from the second world's under
+    the same holder: in its detail, in its `Server-Timing` store parts, which a missing
+    row's answer leaves out, or in the reads made before the refusal; or when anything
+    is written or audited in either world."""
+    from server.core import request_work
+
+    head = people.m.op.head
+    people.m.op.held[MID] = shadow_of("ns")
+    people.m.op.world.heads[MID] = head.model_copy(
+        update={"namespace": shadow_of("ns"), "label_set_id": 21}
+    )
+    people.propose(key=("ns", head.agent, head.user_id, head.session_id, head.memory_key))
+    calls: list[str] = []
+    for name in ("namespace_for_id", "live_head_by_id", "live_writer_record"):
+        held = getattr(dr, name)
+
+        async def noted(*a: Any, _held: Any = held, _name: str = name, **kw: Any) -> Any:
+            calls.append(_name)
+            return await _held(*a, **kw)
+
+        monkeypatch.setattr(dr, name, noted)
+
+    async def unread(org: str, ns: str, mid: str, **_: Any) -> None:
+        calls.append("live_head_by_id")
+        return None  # the caller's label scope holds none of the row's label sets
+
+    async def send(refused: type[LoomServerError]) -> tuple[dict[str, Any], bool, list[str]]:
+        calls.clear()
+        with request_work.bind(request_work.RequestWork()):
+            with pytest.raises(refused) as e:
+                if action == "accept":
+                    await _decide(BEN, "accept")
+                else:
+                    fixed = CorrectFields(owner="Dana")
+                    await _review(BEN, "correct", if_match_sha256=SHA, fields=fixed)
+            withheld = request_work.store_parts_withheld()
+        return e.value.to_detail(), withheld, list(calls)
+
+    served, _, _ = await send(LabelTooWideError)
+    assert (served["reason"], served["cause"], served["namespaces"]) == (
+        "label_too_wide",
+        "record",
+        [],
+    )
+    read_by_id = dr.live_head_by_id
+    if holder == "none":
+        people.m.op.held.clear()
+    else:
+        people.m.op.held[MID] = "ns"
+        monkeypatch.setattr(dr, "live_head_by_id", unread)
+    hidden = await send(NotFoundError)
+    monkeypatch.setattr(dr, "live_head_by_id", read_by_id)
+    del people.m.op.world.heads[MID]  # the second world: nothing to serve at the id
+    missing = await send(NotFoundError)
+    assert hidden == missing and hidden[1]
+    assert hidden[2] == (
+        ["namespace_for_id"] if holder == "none" else ["namespace_for_id", "live_head_by_id"]
+    )
+    assert (people.rewrites, people.states, people.restamps) == ([], [], [])
+    assert people.m.op.world.records == [] and people.m.op.world.audits == []
+
+
+@pytest.mark.parametrize("action", ["correct", "accept"])
+async def test_a_decision_stored_in_the_shadow_under_the_lease_is_refused(
+    people: _People, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """A decision's row read in the namespace before the review lease and in its derived
+    shadow under it, moved there in between. Fails when the review judges only the row
+    read before the lease, so the head read under it is answered otherwise than a row
+    read in the shadow before the lease, or anything is written."""
+    head = people.m.op.head
+    moved = head.model_copy(update={"namespace": shadow_of("ns"), "label_set_id": 21})
+    people.m.op.under_lease = [moved]
+    read = dr.live_head_by_id
+
+    async def stored_apart_since(*a: Any, **kw: Any) -> Any:
+        got = await read(*a, **kw)
+        if got is moved:
+            people.m.op.world.heads[MID] = moved  # what every later read finds
+        return got
+
+    monkeypatch.setattr(dr, "live_head_by_id", stored_apart_since)
+    people.propose(key=("ns", head.agent, head.user_id, head.session_id, head.memory_key))
+    with pytest.raises(LabelTooWideError) as e:
+        if action == "accept":
+            await _decide(BEN, "accept")
+        else:
+            await _review(BEN, "correct", if_match_sha256=SHA, fields=CorrectFields(owner="Dana"))
+    _assert_stored_apart(e.value)
+    assert people.m.op.under_lease == []  # refused on the head read under the lease
+    assert [entry.split()[0] for entry in people.m.op.world.leases] == ["take", "release"]
+    assert (people.rewrites, people.states, people.restamps) == ([], [], [])
+    assert people.m.op.world.records == [] and people.m.op.world.audits == []
+
+
+def _assert_stored_apart(refused: LabelTooWideError) -> None:
+    """The refusal of a revision of a decision's row stored in a derived shadow, as
+    memory.update_by_id and memory.restore answer one (`labels.refuse_kind_row_in_shadow`):
+    422 `label_too_wide`, `cause: record`, `limit` 0, naming no namespace."""
+    detail = refused.to_detail()
+    assert refused.status_code == 422
+    assert (detail["reason"], detail["cause"], detail["limit"]) == ("label_too_wide", "record", 0)
+    assert detail["namespaces"] == []
+    assert str(refused) == labels.KIND_ROW_SHADOW_TEXT.replace("{op}", "decision.review")
 
 
 async def test_a_persons_confirm_of_a_decision_stored_in_the_shadow_turns_its_leads_reviewed(

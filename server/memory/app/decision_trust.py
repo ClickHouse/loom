@@ -364,8 +364,8 @@ def review_choice(
     ('' unless the caller may read its document: `CitedFacts.source`), and the action of
     the caller's own standing review: their mark on a rejected decision, else their
     confirmation. A decision stored in its namespace's derived shadow (`row.stored_apart`)
-    is offered neither correct nor accept, open or refused: its rewrite refuses it as one
-    with no live record, which decision.review answers to either."""
+    is offered neither correct nor accept, open or refused: decision.review refuses
+    either there 422 `label_too_wide`, as memory.update_by_id refuses its revision."""
     offer = review_offer(
         caller=caller,
         ids=ids,
