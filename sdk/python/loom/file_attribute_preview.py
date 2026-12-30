@@ -24,7 +24,7 @@ from loom.file_selection import (
 )
 from loom.file_subjects import _module_path, _scope, absolute_import, named_import
 from loom.file_validators import _bindings
-from loom.pointers import _TEST_PATH
+from loom.pointers import _TEST_PATH, implementation_path
 
 _Lines = tuple[tuple[str, tuple[int, ...]], ...]
 # These attributes can already exist before the package initializer runs.
@@ -37,17 +37,40 @@ _IMPLICIT = frozenset(dir(ModuleType)).union(
 def _child(init: str, name: str, files: set[str]) -> bool:
     # Importing a submodule sets an attribute on its parent package.
     child = init.removesuffix("__init__.py") + name
-    return child + ".py" in files or any(p.startswith(child + "/") for p in files)
+    return (
+        not implementation_path(child + ".py")
+        or child + ".py" in files
+        or any(p.startswith(child + "/") for p in files)
+    )
 
 
-def _replaced(tree: ast.Module, watched: set[str]) -> bool:
+def _caches(fn: ast.FunctionDef, guard: ast.If) -> frozenset[ast.expr]:
+    # A getter can cache a different requested key and return from that arm.
+    # That store cannot fall through to the inspected call.
+    caches = set()
+    for step in _body(fn):
+        if step is guard:
+            break
+        if not isinstance(step, ast.If) or not isinstance(step.body[-1], ast.Return):
+            continue
+        for stmt in step.body[:-1]:
+            match stmt:
+                case ast.Assign([ast.Subscript(ast.Attribute(obj, "__dict__"), ast.Name(arg))]):
+                    if arg == fn.args.args[0].arg:
+                        caches.add(obj)
+    return frozenset(caches)
+
+
+def _replaced(
+    tree: ast.Module, watched: set[str], caches: frozenset[ast.expr] = frozenset()
+) -> bool:
     # Even a nested class can redirect its assignment to a module global.
     if watched & _scope(tree).redirected:
         return True
     for receiver, name in _mutations(tree, namespace_aliases=True):
         if name in watched or name in ("__dict__", "__class__"):
             return True
-        if name == "*" and (receiver is None or isinstance(receiver, ast.Name)):
+        if name == "*" and receiver not in caches:
             return True
     return False
 
@@ -56,7 +79,11 @@ def _getter(tree: ast.Module, edge: Link) -> tuple[ast.FunctionDef, set[str]] | 
     caller = edge.caller
     root = caller.path[:-3].replace("/", ".")
     for node in tree.body:
-        if not isinstance(node, ast.FunctionDef) or node.decorator_list:
+        if (
+            not isinstance(node, ast.FunctionDef)
+            or node.decorator_list
+            or bool(getattr(node, "type_params", ()))
+        ):
             continue
         if caller.qualified == root + "::__getattr__" and node.name == caller.name:
             return node, set()
@@ -75,7 +102,7 @@ def _getter(tree: ast.Module, edge: Link) -> tuple[ast.FunctionDef, set[str]] | 
 
 def _site(fn: ast.FunctionDef, key: str) -> tuple[ast.If, ast.Call] | None:
     params = _params(fn)
-    if len(params) != 1 or _bindings(fn)[params[0]] != 1:
+    if len(params) != 1 or _bindings(fn)[params[0]] != 1 or bool(getattr(fn, "type_params", ())):
         return None
     found = None
     for step in _body(fn):
@@ -172,7 +199,7 @@ def _compare(edge: Link, key: str, checked: dict[str, str], files: set[str]) -> 
     if not helper or guard.test.end_lineno != guard.lineno or call.end_lineno != call.lineno:
         return ()
     watched = {key, *edge.caller.qualified.split("::")[1:], *edge.target.qualified.split("::")[1:]}
-    if _replaced(origin, watched) or _replaced(target, watched):
+    if _replaced(origin, watched, _caches(fn, guard)) or _replaced(target, watched):
         return ()
     left = _lines(a, guard.lineno, call.lineno)
     right = _lines(b, helper.lineno)

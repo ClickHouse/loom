@@ -67,13 +67,15 @@ async def _inspect(
     commit: str = _REV,
 ) -> tuple[tuple[str, tuple[int, ...]], ...]:
     files = _FILES | (edits or {})
-    source = _catalog(files, links, nested=True).with_sources(files, expected_commit=_REV)
+    catalog = _catalog(files, links, nested=True)
+    visible = {p: files[p] for p in catalog.source_paths}
+    source = catalog.with_sources(visible, expected_commit=_REV)
     assert source
     choice = await _choice(query, hits or [_row(p, files[p]) for p in (_EXTRA, _NOTES)])
     kwargs: dict[str, Any] = {
         "sources": source,
         "expected_commit": commit,
-        "texts": files if texts is None else texts,
+        "texts": visible if texts is None else texts,
     }
     lines = choice.candidate_lines(query, **kwargs)
     assert choice.inspect_preview(query, **kwargs) == (None, lines)
@@ -237,6 +239,9 @@ async def test_a_replaced_class_member_is_not_the_indexed_helper(where: str, cha
         'scope = globals()\nscope["tracking"] = "done"',
         "globals().update(normalize=str)",
         "globals()[other] = str",
+        "import sys\nsys.modules[__name__].__dict__.update(normalize=str)",
+        "import sys\nvars(sys.modules[__name__]).update(normalize=str)",
+        "import sys\nsys.modules[__name__].__dict__[other] = str",
     ],
 )
 async def test_package_dictionary_writes_can_bypass_the_branch(suffix: str) -> None:
@@ -250,6 +255,33 @@ async def test_package_dictionary_writes_can_bypass_the_branch(suffix: str) -> N
 async def test_a_class_can_write_to_the_module_namespace(path: str, name: str) -> None:
     suffix = f"class Setup:\n    global {name}\n    {name} = str\n"
     assert not await _inspect(edits={path: _FILES[path] + suffix})
+
+
+@pytest.mark.parametrize("name", ["__getattr__", "make_lookup"])
+async def test_a_type_parameter_can_hide_the_import(name: str) -> None:
+    text = _FACTORY[_MODULE].replace(f"def {name}(", f"def {name}[Badge](")
+    assert not await _inspect(edits=_FACTORY | {_MODULE: text}, links=_NESTED)
+
+
+async def test_an_excluded_child_can_still_set_a_package_attribute() -> None:
+    text = _FILES[_MODULE].replace("tracking", "test_tracking") + "import cargo.test_tracking\n"
+    assert not await _inspect(
+        _QUERY.replace("tracking", "test_tracking"),
+        edits={_MODULE: text, "src/cargo/test_tracking.py": "item = 1\n"},
+    )
+
+
+async def test_a_cache_in_a_returning_branch_cannot_fall_through() -> None:
+    text = _FILES[_MODULE].replace(
+        '    if key == "tracking":',
+        '    if key == "parcel":\n'
+        "        package.__dict__[key] = current\n"
+        "        return current\n"
+        '    if key == "tracking":',
+    )
+    assert await _inspect(edits={_MODULE: text}) == ((_MODULE, (7, 8)), _MATCH[1])
+    for change in (text.replace("return current", "pass"), text.replace("[key]", "[other]")):
+        assert not await _inspect(edits={_MODULE: change})
 
 
 async def test_a_match_in_the_preview_still_needs_its_own_opening() -> None:
