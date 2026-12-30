@@ -664,9 +664,11 @@ def _sweep_stores(
     """The stores a sweep reads beside its match query: the Postgres authority (with
     `postgres` False, ClickHouse alone), level with ClickHouse and holding `parked` as its
     parked heads, a label scope that reads the namespace alone, a protection gate that
-    protects nothing, and a governance journal that keeps what it records. Each read here
-    is a statement on the request bound, as its store client counts it. Returns the
-    governance records the sweep writes, as (kind, org, namespace, filed_on, body)."""
+    protects nothing, and a governance journal that keeps what it records. Each read of
+    Postgres or of the protection rules, and each record, is a statement on the request
+    bound, as its store client counts it; the label scope is read from no store here.
+    Returns the governance records the sweep writes, as (kind, org, namespace, filed_on,
+    body)."""
     from server.core import pg
     from server.memory.app.search import pg_validation
 
@@ -903,8 +905,9 @@ async def test_matches_the_caller_cannot_read_leave_nothing_it_observes(
     counts, which `cost.summary` joins by request id, and whether its removal is recorded at
     all. They are also the labels their tombstones note on the request, which would drop
     the call's arguments from its ledger row and mark its idempotency row as one that
-    touched a labelled row, and the `degraded` notes of its response. Each entry point and authority is compared with the same sweep
-    in a store without them, and the matches are tombstoned all the same."""
+    touched a labelled row. They are also the `degraded` notes of its response. Each
+    entry point and authority is compared with the same sweep in a store without them,
+    and the matches are tombstoned all the same."""
     read = [_SERVED] if reads else []
     parked = [pg_memory.ParkedHead("a", 1, "p1", "a secret")] if postgres and reads else []
     hidden = _matched("h1", "h2", ns="a~derived", served=0)

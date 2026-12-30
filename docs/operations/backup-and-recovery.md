@@ -2085,9 +2085,9 @@ The run lists for the operator (`re-issue`):
   `blacklist.add` of the same pattern with `sweep`, or with `blacklist.sweep` where
   `blacklist.list` still shows the pattern, since the restored blacklist need not hold it.
   Under the Postgres authority after a Postgres restore, nothing removes the heads the
-  restore brought back yet, and reads serve them: a sweep matches against ClickHouse,
-  which still holds the sweep's tombstones over them, so a sweep made again matches none
-  of them;
+  restore brought back yet, and `memory.get` serves them: a sweep matches against
+  ClickHouse, which still holds the sweep's tombstones over them, so a sweep made again
+  matches none of them but those whose delivery the restore brought back parked;
 - every erasure, a session erasure apart, of an org with a legal hold that the run did not
   make again: each one that completed after the hold, by its receipt or by the erasure
   ledger under the Postgres authority, and each one with no completion, which may have
