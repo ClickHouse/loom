@@ -19,7 +19,12 @@ from server.code.app.search.preview_delegation import (
     plain_preview,
     preview_prose,
 )
-from server.code.app.search.priors import _QUERY_STOPWORDS, is_generated_file, is_prose_path
+from server.code.app.search.priors import (
+    _QUERY_STOPWORDS,
+    _TEST_SUPPORT,
+    is_generated_file,
+    is_prose_path,
+)
 from server.code.app.search.shape import is_code_word
 from server.code.app.search.state import CodeSearchResult, PreviewPair, _SearchState
 from server.code.domain.anchor import bare_name
@@ -59,10 +64,6 @@ _TRACE_EXCLUSION = re.compile(
     r"and|or|then|why|what|how|where|which|who|leave|leaving|left|"
     r"but|instead|versus|vs|(?:rather|other)\s+than)\b|n['’]t\b",
     re.I,
-)
-# Test runners can use any source extension. Also protect mirrored test modules.
-_TEST_SUPPORT = re.compile(
-    r"(?:^|/)(?:e2e|cypress|__tests__|(?:[^/]+[_-])?(?:tests?|specs?))(?:/|\.[^/]+$)", re.I
 )
 _OTHER_INTENT = re.compile(
     r"\b(?:specs?|examples?|cases?|suites?|fixtures?|assertions?|mocks?|coverage|"

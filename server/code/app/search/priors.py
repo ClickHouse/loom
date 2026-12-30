@@ -92,6 +92,10 @@ def _dir_match(path: str, recent_dirs: list[str]) -> bool:
 _NOISE_DIR_RE = re.compile(r"(?:^|/)(?:tests?|examples?|fuzzers|benchmarks)(?:/|$)")
 _NOISE_FILE_RE = re.compile(r"(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:h|hpp|cpp|cc|cxx)$")
 _PROSE_NOISE_DIR_RE = re.compile(r"(?:^|/)(?:bench|__tests__|__mocks__)(?:/|$)")
+# Test runners can use any source extension. Also protect mirrored test modules.
+_TEST_SUPPORT = re.compile(
+    r"(?:^|/)(?:e2e|cypress|__tests__|(?:[^/]+[_-])?(?:tests?|specs?))(?:/|\.[^/]+$)", re.I
+)
 _PROSE_NOISE_RE = re.compile(
     r"(?:^|/)(?:test_[^/]+|[^/]+_(?:test|fuzz))\.(?:py|go|rs|ts|js)$"
     r"|\.(?:test|spec|servertest|clienttest|stories|bench)\.(?:ts|tsx|js|jsx|mjs|cjs)$"
@@ -109,7 +113,11 @@ def _noise_path(path: str, *, prose: bool = False, preview_match: bool = False) 
     if not (_PROSE_NOISE_RE.search(path) or TS_TEST_VARIANT.search(path)):
         return False
     # A test beside the source can identify the implementation even when its name differs.
-    return not (preview_match and is_test_unit_path(path))
+    return not (
+        preview_match
+        and is_test_unit_path(path)
+        and not _TEST_SUPPORT.search(path, 0, path.rfind("/") + 1)
+    )
 
 
 _LOCKFILE_RE = re.compile(
