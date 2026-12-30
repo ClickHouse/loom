@@ -23,11 +23,11 @@ from typing import Any, TypeVar
 from scripts.gates.testsupport.fault_gate import child, cold_reads, oracle, schedule
 from scripts.gates.testsupport.fault_gate.deployment import (
     CH_PORTS,
-    ROOT,
     ContentDeployment,
     Deployment,
     GateError,
     PostgresDeployment,
+    Proc,
     ReplicatedDeployment,
     answers,
     wait_for,
@@ -59,6 +59,7 @@ class Runner:
     def __init__(self, d: Deployment, wl: Workload, seed: int) -> None:
         self.d = d
         self.wl = wl
+        self.seed = seed
         self.rng = random.Random(seed)
         self.report: dict[str, Any] = {
             "faults": {},
@@ -77,6 +78,7 @@ class Runner:
         # I4's spans in which a content shard's search service may read a scanned part cold.
         self.windows: list[cold_reads.Window] = []
         self.sender: Any = None
+        self.workers_before: dict[str, str] = {}  # the leakage file: each server's workers
         self.phase = ""
         # The ledger's erasures before this phase's.
         self.erasures_from = 0
@@ -609,21 +611,42 @@ class Runner:
 
     # -- the leakage file -------------------------------------------------------------------
 
-    async def restart_bc(self, workers: str) -> None:
-        """B and C restarted with `workers`. While no process runs workers, the mirror
-        sender holds the security mirrors' senders, as in the tenant-isolation job."""
-        if workers == "off":
-            self.sender = self.d.start_mirror_sender()
-        for name in ("B", "C"):
-            await self.blocking(lambda n=name: self.d.restart_server(n, workers=workers))
-        if workers != "off" and self.sender is not None:
+    async def restart_for_leakage(self) -> None:
+        """The servers restarted with no workers, as the tenant-isolation job runs its own,
+        so the mirror sender holds the security mirrors' senders, and with the settings the
+        file's cases need (schedule.LEAKAGE_ENV)."""
+        self.workers_before = {n: s.workers for n, s in self.d.servers.items()}
+        self.d.plan_env.update(schedule.LEAKAGE_ENV)
+        self.sender = self.d.start_mirror_sender()
+        await self._restart_all(dict.fromkeys(self.d.servers, "off"))
+
+    async def restart_after_leakage(self) -> None:
+        """The servers as they were, for the steps after: each with the workers it had, and the
+        stub, which alone embeds a sentinel as the stored rows' vectors have it."""
+        for name in schedule.LEAKAGE_ENV:
+            del self.d.plan_env[name]
+        await self._restart_all(self.workers_before)
+        if self.sender is not None:
             await self.blocking(self.sender.stop)
             self.sender = None
 
+    async def _restart_all(self, workers: Mapping[str, str]) -> None:
+        """Every server stopped, the changed embedder published, and each started again. A
+        server whose embedder is not the published one answers 503 CONFIG_DRIFT."""
+        for name in workers:
+            await self.blocking(self.d.stop_server, name)
+        await self.blocking(self.d.loom, "deployment", "publish", "--yes")
+        for name, mode in workers.items():
+            await self.blocking(lambda n=name, m=mode: self.d.start_server(n, workers=m))
+
     async def leakage(self) -> None:
-        """tests/integration/test_cross_principal_leakage.py whole against server A, where
-        a skip fails the run as a failure does."""
+        """tests/integration/test_cross_principal_leakage.py against server A, where
+        a skip fails the run as a failure does. Under the Postgres authority it leaves out
+        the cases that only ClickHouse's can run (schedule.LEAKAGE_CLICKHOUSE_ALONE)."""
         env = self._replicated().leakage_env()
+        path = "tests/integration/test_cross_principal_leakage.py"
+        on_postgres = isinstance(self.d, PostgresDeployment)
+        left_out = schedule.LEAKAGE_CLICKHOUSE_ALONE if on_postgres else ()
         argv = [
             sys.executable,
             "-m",
@@ -631,22 +654,36 @@ class Runner:
             "-q",
             "-p",
             "tests._no_skips",
-            "tests/integration/test_cross_principal_leakage.py",
+            # The order of the cases, which this seed makes the same again.
+            "-p",
+            "randomly",
+            f"--randomly-seed={self.seed}",
+            *(f"--deselect={path}::{case}" for case in left_out),
+            path,
         ]
-        log = self.d.logs / "leakage.log"
-        with log.open("w") as out:
-            code = await self.blocking(
-                lambda: (
-                    subprocess.run(
-                        argv, env=env, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, timeout=1800
-                    ).returncode
-                )
-            )
+        limit = schedule.LEAKAGE_KILL_MIN[self.d.profile]
+        proc = Proc("leakage", argv, env, self.d.logs)
+
+        def run() -> int | None:
+            """The file's exit code; None when it was killed at the limit, with the servers
+            its cases started."""
+            self.d.extras.append(proc)
+            proc.start()
+            assert proc.popen is not None
+            try:
+                return proc.popen.wait(timeout=60 * limit)
+            except subprocess.TimeoutExpired:
+                return None
+            finally:
+                proc.stop()
+
+        code = await self.blocking(run)
         self.fact("exit", code)
-        if code:
+        if code != 0:
+            ended = f"killed after {limit:g} minutes" if code is None else f"exited {code}"
             self.violations.append(
                 oracle.Violation(
-                    "I3", "test_cross_principal_leakage.py", f"exited {code}; see logs/leakage.log"
+                    "I3", "test_cross_principal_leakage.py", f"{ended}; see logs/leakage.log"
                 )
             )
 
@@ -821,7 +858,9 @@ class Runner:
 
     async def quiesce(self) -> None:
         await self.wl.stop()
-        # A request its client gave up on may commit until its own timeout.
+        # Past this, a delivery is waited for only until it is published (`owed_sql`). A
+        # server may still commit a request its client gave up on, up to
+        # server.core.write_deadline.DEADLINE_S after it admitted it.
         stopped = time.time() + TIMEOUT_S
         bound = await self.quiesce_bound()
         start = time.monotonic()

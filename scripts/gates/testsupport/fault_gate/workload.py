@@ -29,6 +29,7 @@ from loom.erasure import speaker_request_from_preview
 
 from scripts.gates.testsupport.fault_gate import oracle, schedule
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Hit, Ident, Read, ReadBack, Write
+from tests.integration._session_protection import DECLARED
 
 AGENT = "fg"
 # The person whose turns the speaker erasure removes, and the one who stays.
@@ -176,7 +177,11 @@ class Client:
         # Every connection kept open between requests, so a rung's rate is not spent on
         # handshakes.
         limits = httpx.Limits(max_connections=connections, max_keepalive_connections=connections)
-        self.http = httpx.AsyncClient(timeout=TIMEOUT_S, limits=limits, trust_env=False)
+        # The leakage phase turns mirrored sources on, and the deployment then refuses session
+        # content from a client that does not declare this, also once they are off again.
+        self.http = httpx.AsyncClient(
+            timeout=TIMEOUT_S, limits=limits, trust_env=False, headers=DECLARED
+        )
 
     async def call(
         self,
@@ -917,7 +922,8 @@ class Workload:
         return str(row.get("status") or "")
 
     async def follow(self, e: Erasure, server: str | None = None, until: float = 3600.0) -> None:
-        """Poll erasure.status until the saga completes, is abandoned, or `until` passes."""
+        """Poll erasure.status until the saga completes, is abandoned or left to the replay of
+        `loom reconcile` (`Erasure.open`), or `until` passes."""
         end = time.monotonic() + until
         while e.open() and time.monotonic() < end:
             await asyncio.sleep(2.0)
