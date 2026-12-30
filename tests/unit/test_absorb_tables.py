@@ -689,8 +689,9 @@ def test_a_source_that_keeps_an_org_suspends_only_the_orgs_it_gave_away() -> Non
     # The next version of a row the directory holds, a first row for an org it does not.
     assert (written["acme"]["version"], written["acme"]["origin"]) == (4, "admin")
     assert (written["initech"]["version"], written["initech"]["origin"]) == (1, "backfill")
-    # A first row writes '' to owner_email, a column that takes no Null.
-    assert written["initech"]["owner_email"] == ""
+    # A first row writes '' to the columns that take no Null.
+    for column in ("owner_email", "delete_requested_by", "delete_reason", "delete_receipt_sha256"):
+        assert written["initech"][column] == ""
     for row in written.values():
         assert row["state"] == "suspended" and row["suspended_at"] is not None
 
