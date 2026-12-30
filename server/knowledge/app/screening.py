@@ -530,7 +530,9 @@ async def retire_dropped(
     the head it replaced, or None): the held rows of values a document's text no longer
     holds a placeholder of go, in one statement, for each document whose head held a
     placeholder the new text drops; no statement when none does. A released or purged
-    row stays. A replace delete: the new revision supersedes what the old one held."""
+    row stays. A replace delete: the new revision supersedes what the old one held. It
+    reads no legal hold: a hold covers a document's text, and a held row follows the
+    live text."""
     kept: dict[str, tuple[str, ...]] = {}
     for uri, (s, head) in dropped.items():
         if s is None or head is None or not (before := screen.placeholders(head.content)):
