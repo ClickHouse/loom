@@ -5846,7 +5846,7 @@ PG_IN_USE_TABLES: dict[str, str] = {
     # Each document a content namespace holds on its shard is sealed under one of these
     # keys, so a name whose documents live there alone is held. The namespace's erasure
     # deletes them, leaving each address's keyless count row. Not the directory row: it
-    # outlives the name's content, since the erasure gives the name a fresh id.
+    # outlives the name's content.
     "loom.content_source_keys": " AND wrapped IS NOT NULL",
 }
 
