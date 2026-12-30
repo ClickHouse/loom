@@ -842,10 +842,10 @@ async def _tombstone_source(source: MemoryRow, dest_id: str) -> None:
     `duplicate_of`, as the redirect does, so the upstream rule follows the row
     to its new key."""
     version = version_over(source)
-    with governance_journal.not_journalled(MEMORY_MOVE):
+    with governance_journal.not_journalled("memory.move"):
         await _mem._write_tombstone_row(source, version=version, exact=True, moved_to=dest_id)
     try:
-        with governance_journal.not_journalled(MEMORY_MOVE):
+        with governance_journal.not_journalled("memory.move"):
             await _mem._retire_derived(source, version=version, op=MEMORY_MOVE)
     finally:
         if await webhooks.announce([("memory.tombstoned", memory_change(source, version))]):
