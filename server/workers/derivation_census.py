@@ -117,9 +117,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "usage_reconcile": ("no_content", "raises usage counter rows"),
         "curator": (
             "carries",
-            "publishes a proposal a rule accepts, and rejects, expires, pins and unpins rows by "
-            "the team's rules, each a version of its head, and stores finding counts and opinions "
-            "beside the rows",
+            "stores finding counts and opinions on pending proposals, beside the rows, "
+            "accepts the pending team copies a publication rule allows, and expires, rejects "
+            "or pins the rows a maintenance rule picks, each in a version that keeps its "
+            "label columns",
         ),
         "namespace_reminder": ("no_content", "writes reminder tasks"),
         "copy_rule_runs": (
