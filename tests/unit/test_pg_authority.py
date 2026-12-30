@@ -27,7 +27,12 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch_errors, content_keys, pg, pg_lease, shielded
-from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
+from server.core.errors import (
+    BackendTimeoutError,
+    BackendUnavailableError,
+    ErasureUnfinished,
+    OverloadedError,
+)
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
 from server.core.schema import pg_migrate
@@ -5881,7 +5886,7 @@ async def test_a_pass_releases_an_erased_namespaces_claims_and_goes_on(
     def _held() -> Exception:
         if by == "lock":
             return refusals.RefusalLocked("an erasure holds the namespace")
-        return refusals.ErasureUnfinished("an erasure holds the namespace", whole_namespace=True)
+        return ErasureUnfinished("an erasure holds the namespace", whole_namespace=True)
 
     async def _publish(batch: list[Any]) -> None:
         if batch[0].namespace != "a":
@@ -5927,17 +5932,16 @@ async def test_a_pass_releases_only_the_claims_an_unfinished_erasure_may_reach(
     released uncounted, and the other sessions' claims in the namespace are published in
     the same pass."""
     from server.memory.app import pg_delivery
-    from server.memory.store import refusals
     from server.settings import settings
 
     async def _publish(batch: list[Any]) -> None:
         if any(c.seq == 1 for c in batch):
-            raise refusals.ErasureUnfinished("an erasure may reach session s1")
+            raise ErasureUnfinished("an erasure may reach session s1")
 
     seen = _delivery_pass(monkeypatch, _publish)
 
     async def _stub(c: Any, run: Any) -> bool:
-        raise refusals.ErasureUnfinished("an erasure may reach session s1")
+        raise ErasureUnfinished("an erasure may reach session s1")
 
     erased = _pass_claim(1, ns="a", taken_over=where == "alone")
     if where == "stub":
@@ -5960,7 +5964,6 @@ async def test_a_failed_last_publish_counts_when_an_unfinished_erasure_refuses_i
     the limit and sends only the stub. A refusal of the whole namespace then releases the
     namespace's claims, and its other claim (2) is not sent alone."""
     from server.memory.app import pg_delivery
-    from server.memory.store import refusals
     from server.settings import settings
 
     async def _publish(batch: list[Any]) -> None:
@@ -5976,7 +5979,7 @@ async def test_a_failed_last_publish_counts_when_an_unfinished_erasure_refuses_i
         return len(batch)
 
     async def _stub(c: Any, run: Any) -> bool:
-        raise refusals.ErasureUnfinished("an erasure may reach it", whole_namespace=whole)
+        raise ErasureUnfinished("an erasure may reach it", whole_namespace=whole)
 
     monkeypatch.setattr(pg_memory, "record_failure", _record)
     monkeypatch.setattr(pg_delivery, "_publish_stub", _stub)

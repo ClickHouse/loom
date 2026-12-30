@@ -4660,8 +4660,29 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     pairs = [("k1", "a" * 64), ("k2", "b" * 64)]
     await receipt_reads.readers_by_key(ORG, NS, pairs, since=_DT, ch=ch)
     await rows_at_keys(ORG, "n2", ["k1", "k2"], label=LabelScope(targets=("n2",)), ch=ch)
+    # A copy rule's read of every row, each saying whether the caller's scope admits it:
+    # a set of the shadow it reads, and one it reads on its own rows alone.
+    every = LabelScope(targets=("n2", shadow_of("n2")))
+    caller = LabelScope(
+        targets=("n2",),
+        shadows={shadow_of("n2"): (7,)},
+        own_only={shadow_of("n2"): frozenset({8})},
+        own_actor="human:alice",
+    )
+    await rows_at_keys(ORG, "n2", ["k1"], label=every, served=caller, ch=ch)
     source_id = "00000000-0000-4000-8000-000000000001"
     await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
+
+    # The copies a caller reads under that scope.
+    async def reads_the_shadow(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(caller, targets=targets)
+
+    loader = label_scope._loader
+    label_scope._loader = reads_the_shadow
+    try:
+        await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
+    finally:
+        label_scope._loader = loader
 
 
 async def _copy_rule_runs(ch: RecordingCH, c: dict[str, Any]) -> None:

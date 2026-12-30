@@ -49,7 +49,7 @@ from server.core import label_scope
 from server.core.ch import sequential_reads
 from server.core.datetimes import end_of_second
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError, LoomServerError
+from server.core.errors import BackendUnavailableError, ErasureUnfinished, LoomServerError
 from server.memory.api.models_kinds import StatusSet
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.record_kinds import (
@@ -329,7 +329,7 @@ async def after_erased_user(org: str, user_id: str, *, actor: str) -> int:
             )
             if retry is None and isinstance(e, LoomServerError) and e.status_code == 503:
                 retry = e
-    if isinstance(retry, refusals.ErasureUnfinished):
+    if isinstance(retry, ErasureUnfinished):
         raise WaitsForErasure(str(retry)) from retry
     if retry is not None:
         raise retry

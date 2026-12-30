@@ -23,6 +23,7 @@ from server.core import governance_journal, org_quota
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
+    ErasureUnfinished,
     HoldsUnreadableError,
     LabelledCopyRefusedError,
     LegalHoldError,
@@ -80,7 +81,7 @@ from server.knowledge.domain.sources import (
     json_object,
     require_live_card_writer,
 )
-from server.knowledge.store import blobs, discussion_turns, held_items
+from server.knowledge.store import blobs, discussion_turns, erasure_hold, held_items
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
@@ -413,9 +414,11 @@ async def _move(
         reason = "busy"
     except _ServesMore:
         reason = "exists"
-    except DocumentErased:  # under the Postgres authority: an erasure removed it meanwhile
+    except (DocumentErased, ErasureUnfinished):
+        # An erasure removed it meanwhile (Postgres), or the hold refused the copy or the
+        # source's delete: the copy is taken back, and its vectors may be in the index where
+        # it went.
         reason = "erased"
-        # The copy taken back may have left its vectors in the index where it went.
         await chunk_writes.reset_after_erasure(org, dst)
     finally:
         if uri in moved:
@@ -521,6 +524,11 @@ async def _claimed(
             return "suppressed"
         if moved_map is not None:
             moved_map = result.item.turn_map
+    # Read again right before the copy, under the claims: an erasure recorded during the
+    # originals' store or the claims' wait would otherwise find the copy where it went,
+    # outside its reach, should the move stop before it takes the copy back.
+    if copying and await _erasing(doc, arrived, dst, started):
+        return "erased"
     copy = (
         await _copy(doc, dst, there, originals, admission, turn_map=moved_map, label=label)
         if copying
@@ -787,6 +795,7 @@ async def _copy(
             raise _TakenBack
     except BaseException as e:  # a cancel too: what this copy wrote must not serve
         if not writes.published_anyway(e):
+            # An erasure that held it back resets the index there (`_move`).
             await _take_back_held(copy)
         raise
     return copy
@@ -844,8 +853,12 @@ async def _delete_source(doc: DocumentRow) -> bool:
     the Postgres authority, HeadMoved when a write took the source since); its tables go
     after the claims (`_forget_tables`). False when the tombstone is committed and still
     owed to ClickHouse. The source's side alone is a removal: the copy where it went is
-    the row a restore lacks."""
+    the row a restore lacks. An unfinished erasure that may reach the source's namespace
+    refuses before the removal begins (`ErasureUnfinished`), as `knowledge.delete`'s
+    does (`writes._removal`); the store's own read refuses one recorded since, before the
+    record."""
     try:
+        await erasure_hold.hold(doc.org, doc.namespace, what="A move")
         async with governance_journal.removal(
             "knowledge.move.source",
             org=doc.org,
@@ -897,9 +910,10 @@ async def _delete_and_record(
     tombstone, once the move stands."""
     try:
         deleted = await _delete_source(doc)
-    # Refused under the Postgres authority, or by a legal hold placed, or the holds unread,
-    # since the call's check (the store refuses its tombstone): not deleted, and its copy
-    # is taken back. The call's other documents still move (`_raise_first`).
+    # Refused under the Postgres authority, or by a legal hold placed, the holds unread or
+    # an unfinished erasure of the source's namespace, since the call's check (the store
+    # refuses its tombstone): not deleted, and its copy is taken back. The call's other
+    # documents still move (`_raise_first`).
     except writes.STORE_REFUSALS:
         if copy is not None:
             await _remove_copy(copy)
