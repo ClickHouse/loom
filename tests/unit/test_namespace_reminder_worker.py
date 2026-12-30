@@ -67,6 +67,11 @@ class Field:
     # The entries of each namespace whose removal lapsed; None when the removal summary
     # cannot be read.
     lapsed: dict[str, tuple[str, ...]] | None = field(default_factory=dict)
+    # The namespace of each read of the lapsed entries, in order.
+    lapse_reads: list[str] = field(default_factory=list)
+    # The namespaces whose every waiting item's row carries a removal: a scope that leaves
+    # out each row that carries one derives none of them.
+    removals_only: set[str] = field(default_factory=set)
     # The label scope each read took, by read: `attention`, and the counts' reads that
     # record theirs.
     scopes: list[tuple[str, LabelScope]] = field(default_factory=list)
@@ -83,17 +88,21 @@ class Field:
         return rows[:limit]
 
     async def lapses(self, org: str, target: str) -> dict[str, Any]:
+        self.lapse_reads.append(target)
         if self.lapsed is None:
             raise namespace_labels.LabelStateUnavailable()
         return dict.fromkeys(self.lapsed.get(target, ()))
 
     async def derive(self, org: str, namespace: str, now: datetime) -> Attention:
         self.log.append(f"attention:{namespace}")
-        self.scopes.append(("attention", await label_scope.scope(org, [namespace])))
+        scope = await label_scope.scope(org, [namespace])
+        self.scopes.append(("attention", scope))
         self.clock.advance(self.turn_seconds)
         derived = self.attention[namespace]
         if isinstance(derived, Exception):
             raise derived
+        if namespace in self.removals_only and scope.summary_unread:
+            return Attention()
         return derived
 
     async def how_served(self, org: str, namespace: str) -> str:
@@ -329,6 +338,28 @@ async def test_an_open_reminder_is_cancelled_when_nothing_waits(land: Field) -> 
     land.log.clear()
     assert (await land.run())[0] == _outcome(namespaces=1)
     assert len(land.tasks()) == 1 and land.reads() == []
+
+
+async def test_an_unread_removal_summary_posts_and_cancels_nothing(land: Field) -> None:
+    """While the removal summary cannot be read, every count would leave out each row that
+    carries a removal, one every reader holds included. Fails when the turn acts on such
+    counts: the namespace's only waiting item carries a removal, so its open reminder would
+    be cancelled as nothing waiting, and no later pass that week reopens it; or a new
+    week's reminder would be posted from them. A later pass that reads the summary
+    decides."""
+    await land.add("team")
+    land.removals_only.add("team")
+    assert (await land.run())[0] == _outcome(namespaces=1, posted=1)
+    (task,) = land.tasks()
+    assert task["status"] != "cancelled"
+    land.lapsed = None
+    assert (await land.run())[0] == _outcome(namespaces=1, failed=1)
+    assert land.tasks() == [task] and len(land.desk.repo.events) == 1
+    week_after = NOW + timedelta(days=7)
+    assert (await land.run(week_after))[0] == _outcome(namespaces=1, failed=1)
+    assert land.tasks() == [task]
+    land.lapsed = {}
+    assert (await land.run(week_after))[0] == _outcome(namespaces=1, posted=1, cancelled=1)
 
 
 async def test_a_reminder_of_this_week_is_not_rewritten(land: Field) -> None:

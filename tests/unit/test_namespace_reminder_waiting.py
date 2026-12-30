@@ -22,7 +22,6 @@ from typing import Any
 
 import pytest
 
-from server.auth import namespace_labels
 from server.core import label_scope
 from server.core.errors import OverloadedError
 from server.core.label_scope import LabelScope
@@ -36,7 +35,7 @@ from server.memory.app import reminders as app
 from server.memory.domain import reminders as rules
 from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
 from server.memory.domain.finding_counts import Counts
-from server.memory.domain.stewardship import DUE_WINDOW_DAYS, Head
+from server.memory.domain.stewardship import ABSENT, DUE_WINDOW_DAYS, Head
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
 from tests.unit.schema_check_source_fake import ScriptedSource
@@ -101,15 +100,6 @@ class Counted:
     stale: dict[str, tuple[int, datetime | None]] = field(default_factory=dict)
     # The agents' document drafts waiting in a namespace: (count, the oldest's time).
     document_drafts: dict[str, tuple[int, datetime]] = field(default_factory=dict)
-    # The targets whose removal summary holds a lapsed entry; None when the label state
-    # cannot be read.
-    lapsed: frozenset[str] | None = frozenset()
-
-    async def lapsed_targets(self, org: str) -> frozenset[str]:
-        assert org == ORG
-        if self.lapsed is None:
-            raise namespace_labels.LabelStateUnavailable()
-        return self.lapsed
 
     def _read(self, read: str, org: str, namespace: str) -> None:
         assert org == ORG
@@ -240,7 +230,6 @@ def counted(land: Field, monkeypatch: pytest.MonkeyPatch) -> Iterator[Counted]: 
     monkeypatch.setattr(finding_counts.curator_gates, "deployment_on", held.deployment_on)
     monkeypatch.setattr(finding_counts.curator_gates, "mode_on", held.mode_on)
     monkeypatch.setattr(finding_counts.store, "stored_days", held.stored_days)
-    monkeypatch.setattr(finding_counts.namespace_labels, "lapsed_targets", held.lapsed_targets)
     # The table starts empty: a test attaches the checks it reads.
     held.checks.rows.clear()
     monkeypatch.setattr(schema_checks.store, "attached", held.attached)
@@ -523,23 +512,31 @@ async def test_a_row_older_than_two_cadences_is_not_read_and_the_task_says_findi
     assert (fresh["findings_not_stored"], fresh["audit_critical"]) == (0, 1)
 
 
-@pytest.mark.parametrize("lapsed", [frozenset({"team"}), None], ids=["lapsed", "unread"])
+# A removal entry of `team` that lapsed: a reader the gate no longer admits to its
+# namespace does not hold it, and does not read the rows that carry it.
+LAPSED = "elsewhere#1:exclude"
+
+
+@pytest.mark.parametrize(
+    "lapsed", [{"team": (LAPSED,)}, {"other": ()}], ids=["lapsed", "not-named"]
+)
 async def test_finding_counts_a_reader_may_not_read_in_full_are_not_sent(
-    counted: Counted, lapsed: frozenset[str] | None
+    counted: Counted, lapsed: dict[str, tuple[str, ...]]
 ) -> None:
     """The pass counted under the plain filter, and the reminder has no one reader. Fails
     when its audit and validation numbers are sent while the namespace's removal summary
-    holds a lapsed entry or cannot be read: they then count rows some reader does not read,
-    and differ, and post or not, by whether the namespace holds such a row."""
+    holds a lapsed entry, or while its lapsed entries are not known: they then count rows
+    some reader does not read, and differ, and post or not, by whether the namespace holds
+    such a row."""
     await counted.land.add("team", SETTLED)
     counted.worker_on = True
-    counted.lapsed = lapsed
     graded = {"audit.exact_key_store": "critical", "validate.orphan_vectors": "error"}
     answers = []
     for hidden in (True, False):
         counts = {"audit.exact_key_store": int(hidden), "validate.orphan_vectors": int(hidden)}
         counted.findings["team"] = _stored(counts, graded)
-        answers.append(await app.waiting(ORG, "team", NOW))
+        with label_scope.every_reader_reads(lapsed):
+            answers.append(await app.waiting(ORG, "team", NOW))
     assert answers[0] == answers[1] == {**ZEROS, "findings_not_stored": 0, "findings_withheld": 1}
     # The flag alone causes no post, and the objective says the counts are not shown.
     assert not rules.anything_waits({}, 0, answers[0])
@@ -547,36 +544,32 @@ async def test_finding_counts_a_reader_may_not_read_in_full_are_not_sent(
         "Waiting in team: daily finding counts are not shown here."
     )
     # Every reader reads every row once no entry lapsed: the numbers are sent.
-    counted.lapsed = frozenset({"other"})
     counted.findings["team"] = _stored(
         {"audit.exact_key_store": 1, "validate.orphan_vectors": 2}, graded
     )
-    sent = await app.waiting(ORG, "team", NOW)
+    with label_scope.every_reader_reads({"team": ()}):
+        sent = await app.waiting(ORG, "team", NOW)
     assert (sent["audit_critical"], sent["validate_errors"]) == (1, 2)
     assert "findings_withheld" not in sent
-
-
-# A removal entry of `team` that lapsed: a reader the gate no longer admits to its
-# namespace does not hold it, and does not read the rows that carry it.
-LAPSED = "elsewhere#1:exclude"
 
 
 @pytest.mark.parametrize(
     ("lapsed", "scope"),
     [
         ({"team": (LAPSED,)}, LabelScope(targets=("team",), unheld={"team": (LAPSED,)})),
-        (None, LabelScope(targets=("team",), summary_unread=True)),
         ({}, LabelScope(targets=("team",))),
     ],
-    ids=["lapsed", "unread", "none"],
+    ids=["lapsed", "none"],
 )
 async def test_the_reminder_counts_as_the_namespaces_reader_who_reads_least(
-    counted: Counted, lapsed: dict[str, tuple[str, ...]] | None, scope: LabelScope
+    counted: Counted, lapsed: dict[str, tuple[str, ...]], scope: LabelScope
 ) -> None:
     """The inbox's readers are not known. Fails when the stewardship items, the pending
-    proposals or the open reports are counted under the worker's plain filter: they then
-    count a row that carries an entry whose removal lapsed, or a removal while the summary
-    is unread, which some reader of the inbox does not read."""
+    proposals or the open reports are counted under the worker's plain filter, which
+    counts a row that carries an entry whose removal lapsed, or when the turn reads the
+    lapsed entries more than once, so that two counts of one brief could be taken under
+    two label states. The rows each count leaves out are in
+    `test_reminder_least_reader_local_ch.py`."""
     await counted.land.add("team", SETTLED)
     counted.land.lapsed = lapsed
     await counted.land.run()
@@ -585,12 +578,7 @@ async def test_the_reminder_counts_as_the_namespaces_reader_who_reads_least(
         ("proposals", scope),
         ("reports", scope),
     ]
-    # The audit numbers stay withheld while the summary is unread or holds the entry.
-    counted.worker_on = True
-    counted.lapsed = None if lapsed is None else frozenset(lapsed)
-    counted.findings["team"] = _stored({"audit.a": 1}, {"audit.a": "critical"})
-    held = await app.waiting(ORG, "team", NOW)
-    assert ("findings_withheld" in held) == (lapsed != {})
+    assert counted.land.lapse_reads == ["team"]
 
 
 async def test_a_namespace_that_stores_no_findings_gets_no_findings_key(counted: Counted) -> None:
@@ -730,6 +718,35 @@ async def test_a_drifted_check_alone_posts(counted: Counted) -> None:
     # The task holds the number alone: no key of a checked item and no source name.
     stored = json.dumps(counted.land.tasks("team"), default=str)
     assert "recipes/orders" not in stored and "warehouse" not in stored
+
+
+@pytest.mark.parametrize("hidden", [True, False], ids=["carries-the-entry", "no-row"])
+async def test_a_check_on_a_memory_some_reader_does_not_read_is_not_counted_failing(
+    counted: Counted, monkeypatch: pytest.MonkeyPatch, hidden: bool
+) -> None:
+    """The checked memory's row carries an entry whose removal lapsed, or the namespace
+    holds no row of it. A head the request's label scope hides reads as missing
+    (`stewardship_heads`), which is no failing state. Fails when the reminder reads the
+    check's head under the worker's plain filter: the drifted check then counts, while the
+    namespace without that row counts none."""
+    counted.check("recipes/orders", "drift")
+    found = counted.checks.stewardship_heads
+
+    async def heads(org: str, ns: str, targets: list[tuple[str, str]]) -> dict[Any, Any]:
+        scope = await label_scope.scope(org, [ns])
+        row = {"namespace": ns, "reach_removed": [LAPSED], "label_set_id": 0}
+        return {
+            t: head if hidden and label_scope.admits(row, scope, table="loom.memory") else ABSENT
+            for t, head in (await found(org, ns, targets)).items()
+        }
+
+    monkeypatch.setattr(schema_checks, "stewardship_heads", heads)
+    with label_scope.every_reader_reads({"team": (LAPSED,)}):
+        least = await app.waiting(ORG, "team", NOW)
+    assert least["schema_checks_failing"] == 0
+    if hidden:
+        # The worker's plain filter reads the head, and counts the check.
+        assert (await app.waiting(ORG, "team", NOW))["schema_checks_failing"] == 1
 
 
 async def test_a_passed_check_posts_nothing(counted: Counted) -> None:

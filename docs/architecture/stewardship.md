@@ -420,15 +420,21 @@ steward that can. The counts come from the derivation `stewardship.list` serves 
 the pass counts what the namespace's reader who reads least would be listed
 (`label_scope.every_reader_reads`): it leaves out an item whose memory or document is
 stored in the namespace's derived shadow, and one whose row carries an entry whose removal
-lapsed, which a reader the entry's gate no longer admits does not hold. While the
-namespace's removal summary cannot be read, it leaves out every item whose row carries a
-removal. A namespace whose only waiting item is such a row gets no reminder for it.
+lapsed, which a reader the entry's gate no longer admits does not hold. A namespace whose
+only waiting item is such a row gets no reminder for it. The lapsed entries are read once
+a turn, and every count of the turn is taken under them. While the namespace's removal
+summary cannot be read, the turn fails and posts or cancels nothing: counting without it
+would leave out every row that carries a removal, one every reader holds included, so an
+open reminder could be cancelled as nothing waiting. A later pass that reads the summary
+decides.
 
 Work that waits for a decision is counted beside the items, in the brief's `waiting`
-map, zeros included; a count of rows that carry labels counts them as that reader would
-(the pending proposals, the open reports). The pending drafts sit in
-`loom.learnings_queue`, which holds no label column and which the namespace's admins
-alone list, so their number is the same for every reader:
+map, zeros included; a count of rows that carry labels counts them as that reader would:
+the pending proposals and the open reports, the schema checks that fail (a check whose
+target that reader does not read is `missing`, no failing state), the open marks of the
+documents that reader reads, and the agents' document drafts at them. The pending drafts
+sit in `loom.learnings_queue`, which holds no label column and which the namespace's
+admins alone list, so their number is the same for every reader:
 
 | Key                           | Counts                                                                                                                    | Posts a reminder    |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------- |

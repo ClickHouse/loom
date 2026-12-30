@@ -123,7 +123,7 @@ def plan_world(monkeypatch: pytest.MonkeyPatch) -> PlanWorld:
         "store": w,
         "heads_by_ids": w.heads_by_ids,
         "memory_rows_by_identity_keys": w.rows_by_keys,
-        "served_days_readable": w.served_days_of,
+        "served_days_readable": w.served_days_readable,
         "fetch_reinforcement": w.fetch_reinforcement,
         "get_client": lambda: None,
         "marked_memories": w.marked_memories,

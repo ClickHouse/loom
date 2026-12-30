@@ -747,12 +747,17 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     counted = by_row or {}
     wide = {i for i, (readers, _) in counted.items() if readers >= codes.PIN_MIN_READERS}
     # The served-days read returns candidates alone: live, not pinned, with a served status.
-    # The others are read by the name each is stored in, where its served days are too.
-    others = await store.unpinned_ids(org, ns, sorted(wide - set(days)), statuses=SERVED_STATUSES)
+    # The others are read as the rows their readers were counted for, under the namespace's
+    # own name, where receipts are recorded: a person's kept version of the id beside the
+    # shared row is not one, nor are its days.
+    others = await store.unpinned_ids(
+        org, ns, [(ns, i) for i in sorted(wide - set(days))], statuses=SERVED_STATUSES
+    )
     candidates = set(days) | {i for _name, i in others}
     # A fact that qualifies by its readers alone was served on fewer days than the day
     # rule reads, or on none the log holds.
-    days |= await store.served_days_of(org, sorted(others), window_days=codes.PIN_WINDOW_DAYS)
+    of = await store.served_days_of(org, sorted(others), window_days=codes.PIN_WINDOW_DAYS)
+    days |= {i: n for (_name, i), n in of.items()}
     listed = []
     for i in candidates:
         readers, sessions = counted.get(i, (None, None))

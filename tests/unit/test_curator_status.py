@@ -578,13 +578,13 @@ def _store(
         }
 
     async def unpinned_ids(
-        org: str, ns: str, ids: list[str], *, statuses: tuple[str, ...], **_: Any
+        org: str, ns: str, rows: list[tuple[str, str]], *, statuses: tuple[str, ...], **_: Any
     ) -> set[tuple[str, str]]:
         held = {_id(n) for n, _ in pins}
         return {
             (NS, r["id"])
             for r in live
-            if r["id"] in ids and r["status"] in statuses and r["id"] not in held
+            if (NS, r["id"]) in rows and r["status"] in statuses and r["id"] not in held
         }
 
     async def served_days(
@@ -602,7 +602,7 @@ def _store(
         candidates = {
             i
             for _name, i in await unpinned_ids(
-                org, ns, [_id(n) for n, _ in served or []], statuses=statuses
+                org, ns, [(NS, _id(n)) for n, _ in served or []], statuses=statuses
             )
         }
         return [
@@ -613,11 +613,11 @@ def _store(
 
     async def served_days_of(
         org: str, rows: list[tuple[str, str]], *, window_days: int, **_: Any
-    ) -> dict[str, int]:
+    ) -> dict[tuple[str, str], int]:
         assert window_days == 7 and len(rows) <= store.SCAN_CAP
         assert {name for name, _ in rows} <= {NS}
         ids = {i for _, i in rows}
-        return {_id(n): d for n, d in (served or []) if _id(n) in ids and d > 0}
+        return {(NS, _id(n)): d for n, d in (served or []) if _id(n) in ids and d > 0}
 
     async def broad_readers(
         org: str,
@@ -3951,7 +3951,13 @@ async def test_served_days_of_counts_the_days_of_the_named_ids() -> None:
         _served_on(3, 0, ns="other"),
     )
     rows = [(NS, _id(1)), (NS, _id(3)), (NS, _id(4))]
-    assert await store.served_days_of(ORG, rows, window_days=7, ch=ch) == {_id(1): 2}
+    assert await store.served_days_of(ORG, rows, window_days=7, ch=ch) == {(NS, _id(1)): 2}
+    # One id under two names counts each name's days apart.
+    both = [(NS, _id(1)), ("other", _id(3)), (NS, _id(3))]
+    assert await store.served_days_of(ORG, both, window_days=7, ch=ch) == {
+        (NS, _id(1)): 2,
+        ("other", _id(3)): 1,
+    }
     assert await store.served_days_of(ORG, [], window_days=7, ch=ch) == {}
 
 
@@ -4126,11 +4132,14 @@ async def test_pins_and_pin_candidates_are_live_served_rows_of_the_namespace() -
     ]
     assert await store.shown_chars(ORG, NS, gone, ch=ch) == {}
     assert await store.shown_chars(ORG, NS, [], ch=ch) == {}
-    ids = [_id(n) for n in range(1, 10)]
-    assert await store.unpinned_ids(ORG, NS, ids, statuses=served, ch=ch) == {
+    asked = [(NS, _id(n)) for n in range(1, 10)]
+    assert await store.unpinned_ids(ORG, NS, asked, statuses=served, ch=ch) == {
         (NS, _id(5)),
         (NS, _id(6)),
     }
+    # A pair under another name is not the row of the namespace.
+    shadowed = [(f"{NS}~derived", _id(5))]
+    assert await store.unpinned_ids(ORG, NS, shadowed, statuses=served, ch=ch) == set()
     assert await store.unpinned_ids(ORG, NS, [], statuses=served, ch=ch) == set()
 
 

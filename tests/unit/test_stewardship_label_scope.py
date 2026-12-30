@@ -307,21 +307,27 @@ async def test_a_hidden_document_reads_no_marks(
     assert asked == []
 
 
-async def test_a_pass_with_no_caller_counts_no_item_stored_in_the_shadow(
-    world: _World, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("lapsed", [(ENTRY,), ()], ids=["lapsed", "holds"])
+async def test_the_reminder_pass_counts_as_the_namespaces_reader_who_reads_least(
+    world: _World, monkeypatch: pytest.MonkeyPatch, lapsed: tuple[str, ...]
 ) -> None:
-    """The reminder pass has no caller and reads the plain filter, which reads no shadow:
-    an item whose memory is stored in the shadow is left out of what it counts, never
-    counted `missing` for a live memory, and one whose row carries a removal is counted."""
+    """The reminder pass has no caller and reads as the namespace's reader who reads least
+    (`label_scope.every_reader_reads`), which reads no shadow: an item whose memory is
+    stored in the shadow is left out of what it counts, never counted `missing` for a live
+    memory. Fails when an item whose row carries an entry whose removal lapsed is counted:
+    the counts then differ from those of the namespace without that row. One whose removal
+    holds, which every reader holds, is counted."""
     _labelled(world, "shadow")
     _labelled(world, "removal", "removed")
     _reads(label=True)
     await _assign(steward=ANA, review_every_days=90)
     await _assign(("memory", "removed", AGENT), steward=ANA, review_every_days=90)
     monkeypatch.setattr(label_scope, "_loader", None)
-    derived = await app.attention(ORG, NS, naive_utc_now())
-    assert [(i.target_key, i.state) for i in derived.items] == [("removed", "never_reviewed")]
-    assert derived.by_state == {"never_reviewed": 1}
+    with label_scope.every_reader_reads({NS: lapsed}):
+        derived = await app.attention(ORG, NS, naive_utc_now())
+    counted = [] if lapsed else [("removed", "never_reviewed")]
+    assert [(i.target_key, i.state) for i in derived.items] == counted
+    assert derived.by_state == ({} if lapsed else {"never_reviewed": 1})
 
 
 @pytest.mark.parametrize("deleted", [False, True], ids=["live", "deleted"])

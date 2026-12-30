@@ -843,6 +843,24 @@ async def test_a_line_found_under_both_names_is_rewritten_from_the_shadow(
     assert (out.removed, out.added) == ([], [])
 
 
+async def test_a_moved_lines_days_are_read_under_both_names_it_was_stored_in(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled revision moved the memory into the shadow after its line's ref was
+    recorded: it was served under the namespace before the move and under the shadow
+    since. Fails when the line reads its days under the name its ref holds alone, which
+    drops every day since the move."""
+    _label_scope(monkeypatch, shadows={SHADOW: (7,)})
+    world.memory(1)
+    world.ref(1)
+    world.memory(1, NEW_RULE, ns=SHADOW, label_set_id=7, located=False)
+    world.revise(1, tombstoned_at=datetime(2026, 12, 9, tzinfo=UTC), source_trace=SUPERSEDED_TRACE)
+    world.served = {mid(1): 5}
+    out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
+    assert [(u.memory_id, u.served_days) for u in out.updated] == [(mid(1), 5)]
+    assert world.served_reads == [[("P", mid(1)), (SHADOW, mid(1))]]
+
+
 async def test_a_deleted_memory_reads_no_shadow(world: World) -> None:
     """Only a version a labelled revision deleted is followed to its shadow, and a shadow
     with no live version leaves the memory deleted."""

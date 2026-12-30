@@ -28391,39 +28391,47 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no setting, no wire field; the values of the `pin` section of `curator.status`, of
       its `last_pass`, of a curator pass row's `metadata` from `run.get` and `run.list`,
       of `namespace.findings_history`, of an instruction line's `served_days` from
-      `memory.instructions_plan`, and the `waiting` counts of the weekly reminder differ by
-      build). N counts a receipt for the one row whose version it names, by the name the
-      row is stored under and its memory id, and only for a row the caller's label
+      `memory.instructions_plan`, and the `waiting` counts of the weekly reminder differ
+      by build). N counts a receipt for the one row whose version it names, by the name
+      the row is stored under and its memory id, and only for a row the caller's label
       condition admits; its breadth read joins the receipts to those versions and is
-      refused past 10,000,000 rows read
-      ([the curator's counts](labels.md#the-curators-counts)). N's instructions plan reads
-      a line's served days under the name its row is stored in and only while the
-      caller's label condition admits that row, a deleted one included. N serves a
-      scheduled pass's counts, model work, opinions, questions and corrections, and the
-      stored finding counts, only to a caller whose label scope leaves out no row of the
-      namespace; any other caller gets the pass with no count and every section
-      `unreadable`, and the stored days with every key in `not_shown`. N's reminder sends
-      no audit or validation count while the namespace's removal summary holds a lapsed
-      entry or cannot be read, and sends `findings_withheld: 1` in their place; it counts
-      the reminder's proposals, reports and stewardship attention as the namespace's
-      reader who reads least, one who holds none of the namespace's lapsed entries. N-1 counts
-      a key's receipts for the one live row the caller reads under the key, those of a
-      row the caller's labels hide included, and for none where the caller reads several;
-      its instructions plan reads a line's days under the name its row is stored in with
-      no label condition, so a removed line of a row the caller does not read takes that
-      row's days; and it serves a pass's counts, the stored finding counts and the
-      reminder's counts to every reader. While both serve, two calls of one caller can
-      differ by the facts the `pin` section lists, their counts, the statements it sends,
-      a line's served days, and whether a pass's or a day's counts are served. N-1's
-      dashboard shows a reminder's `findings_withheld` as a count of 1 by its name, and
-      names every withheld key of the stored counts as not shown to the caller's role.
-      A rollback needs no step, and the upgrade needs no operator step.
-      `tests/unit/test_curator_pin_hidden_rows_local_ch.py`,
+      refused past 10,000,000 rows read, and it judges each candidate, and reads its days,
+      by the name and id of the row the receipts named ([the curator's
+      counts](labels.md#the-curators-counts)). N's instructions plan reads a line's served
+      days under the name its row is stored in, a moved memory's under both names it was
+      stored in, and only while the caller's label condition admits that row, a deleted
+      one included. N serves a scheduled pass's counts, model work, opinions, questions
+      and corrections, and the stored finding counts, only to a caller whose label scope
+      leaves out no row of the namespace; any other caller gets the pass with no count and
+      every section `unreadable`, and the stored days with every key in `not_shown`. N's
+      reminder reads the namespace's lapsed entries once a turn and takes every count as
+      the namespace's reader who reads least, one who holds none of them: the stewardship
+      attention, the proposals, the open reports, the failing schema checks (a check whose
+      target that reader does not read is `missing`), the open marks and the agents'
+      document drafts. It sends no audit or validation count while the namespace holds a
+      lapsed entry, and sends `findings_withheld: 1` in their place. While the removal
+      summary cannot be read, N's scope would leave out every row that carries a removal,
+      so its turn posts and cancels nothing and a later pass decides. N-1 counts a key's
+      receipts for the one live row the caller reads under the key, those of a row the
+      caller's labels hide included, and for none where the caller reads several; its
+      instructions plan reads a line's days under the name its ref holds with no label
+      condition, so a removed line of a row the caller does not read takes that row's
+      days; and it serves a pass's counts, the stored finding counts and the reminder's
+      counts to every reader, the reminder's counted under the plain filter. While both
+      serve, two calls of one caller can differ by the facts the `pin` section lists,
+      their counts, the statements it sends, a line's served days, and whether a pass's or
+      a day's counts are served, and two passes can differ by the reminder's counts and by
+      whether a turn posts. N-1's dashboard shows a reminder's `findings_withheld` as a
+      count of 1 by its name, and names every withheld key of the stored counts as not
+      shown to the caller's role. A rollback needs no step, and the upgrade needs no
+      operator step. `tests/unit/test_curator_pin_hidden_rows_local_ch.py`,
       `tests/unit/test_curator_pass_counts_readable.py`,
       `tests/unit/test_findings_history.py`,
-      `tests/unit/test_namespace_reminder_waiting.py` and
-      `tests/unit/test_curator_status.py` check N's side; the mixed-version gate does not
-      check this rule.
+      `tests/unit/test_namespace_reminder_waiting.py`,
+      `tests/unit/test_namespace_reminder_worker.py`,
+      `tests/unit/test_reminder_least_reader_local_ch.py`,
+      `tests/unit/test_instructions_plan.py` and `tests/unit/test_curator_status.py` check
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

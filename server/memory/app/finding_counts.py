@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from server.auth import namespace_labels
 from server.core import label_scope
 from server.core.datetimes import to_naive_utc
 from server.identity.api.models_namespace_catalog import (
@@ -241,19 +240,6 @@ async def history(org: str, namespace: str, *, since: date, days: int, caller: C
     return History(finding_history.codes(rows), rows, rows[0]["not_shown"] if rows else [])
 
 
-async def counted_for_all(org: str, namespace: str) -> bool:
-    """Whether every reader of the namespace reads each row a scheduled pass counted there,
-    for a post with no one reader, such as the weekly reminder: the pass counts under the
-    plain filter, and a reader's label scope leaves out only rows that carry an entry whose
-    removal lapsed and that the reader does not hold. False when the namespace's removal
-    summary holds such an entry (`namespace_labels.lapsed_targets`) or the label state
-    cannot be read. Decided by the label state alone, never by whether a row carries it."""
-    try:
-        return namespace not in await namespace_labels.lapsed_targets(org)
-    except namespace_labels.LabelStateUnavailable:
-        return False
-
-
 @dataclass(frozen=True)
 class Alert:
     """What the newest stored row of a namespace says to the weekly reminder."""
@@ -266,8 +252,8 @@ class Alert:
     validate_errors: int | None
     # The newest row is older than two cadences: its counts are not today's.
     stale: bool
-    # The pass counted rows a reader of the namespace may not read (`counted_for_all`), so
-    # neither number is sent.
+    # The pass counted rows a reader of the namespace may not read
+    # (`label_scope.leaves_out_rows`), so neither number is sent.
     withheld: bool = False
 
 
@@ -285,9 +271,11 @@ async def alert(org: str, namespace: str, now: datetime) -> Alert | None:
     stored row, as of `now`. None when counts are not meant to be stored (the table is
     not read) or when the namespace never stored one. A row older than two cadences is
     stale and its counts are not read. A warning, an info finding and a worklist kind
-    are in neither number. Neither is read where a reader of the namespace may not read
-    every row the pass counted (`counted_for_all`). A mode or a row that cannot be read
-    raises."""
+    are in neither number. Neither is read where the request's label scope leaves out
+    rows of the namespace (`label_scope.leaves_out_rows`), since the pass counted under
+    the plain filter: the reminder reads as the namespace's reader who reads least, which
+    leaves out the rows that carry an entry whose removal lapsed. A mode or a row that
+    cannot be read raises."""
     if not await scheduled(org, namespace):
         return None
     since = to_naive_utc(now).date() - timedelta(days=store.RETENTION_DAYS)
@@ -298,7 +286,7 @@ async def alert(org: str, namespace: str, now: datetime) -> Alert | None:
     oldest = to_naive_utc(now) - timedelta(seconds=2 * settings.curator_cadence_seconds)
     if to_naive_utc(row["computed_at"]) < oldest:
         return Alert(None, None, stale=True)
-    if not await counted_for_all(org, namespace):
+    if await label_scope.leaves_out_rows(org, namespace):
         return Alert(None, None, stale=False, withheld=True)
     critical = _of(_AUDIT, row, "critical")
     errors = _of(_VALIDATE, row, "error")

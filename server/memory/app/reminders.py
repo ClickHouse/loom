@@ -20,7 +20,9 @@ the counts of `waiting`: the pending proposals with the days the oldest has wait
 open problem reports, the pending drafts, from the namespace's newest stored finding
 counts its critical audit findings and validation errors, or that the counts stopped
 being stored, the schema checks that failed or went out of date, and the assigned
-sources whose copies are withheld with the earliest time a deletion is due.
+sources whose copies are withheld with the earliest time a deletion is due. Each is
+counted as the namespace's reader who reads least, since the inbox's readers are not
+known; a turn whose removal summary cannot be read raises, and posts or cancels nothing.
 `domain.reminders` holds the rule and the brief. A posted brief is never
 rewritten: its counts are those of the moment it was posted, and it holds numbers only,
 never a key, a term, a text or a source's name of what it counts.
@@ -84,15 +86,6 @@ async def reminder_inbox(org: str, namespace: str) -> str:
     return await store.reminder_inbox(org, namespace)
 
 
-async def _lapsed(org: str, namespace: str) -> dict[str, tuple[str, ...]] | None:
-    """The namespace's entries whose removal lapsed, as `label_scope.every_reader_reads`
-    takes them; None when the removal summary cannot be read."""
-    try:
-        return {namespace: tuple(await namespace_labels.lapses(org, namespace))}
-    except namespace_labels.LabelStateUnavailable:
-        return None
-
-
 async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
     """The counts, beyond stewardship, of what waits in the namespace, by key: the one
     place a count joins the reminder. The pending proposals and the whole days the
@@ -117,12 +110,10 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
     `document_drafts_pending` is the number of agents' document drafts waiting for a
     person, as the worklist counts them (none at a withheld document), zero included, and
     `document_drafts_oldest_days` the whole days the oldest has waited, present when it
-    has waited at least a day. The eight are read side by side, each as the namespace's
-    reader who reads least would read it (`label_scope.every_reader_reads`): a row that
-    carries an entry whose removal lapsed, or any removal while the removal summary cannot
-    be read, and a row of the derived shadow are in no count, since the inbox's readers
-    are not known. A count that cannot be read raises, and nothing is posted from a
-    partial read."""
+    has waited at least a day. The eight are read side by side under the request's label
+    scope: the pass reads them inside `label_scope.every_reader_reads`, as the
+    namespace's reader who reads least (`_turn`). A count that cannot be read raises, and
+    nothing is posted from a partial read."""
     drafts_read = (
         pg_learnings.quality_counts(org, [namespace], private_drafts=True)
         if pg.enabled()
@@ -130,21 +121,19 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
             _DRAFTS, {"org": org, "ns": namespace, "kinds": list(PRIVATE_CANDIDATE_KINDS)}, None
         )
     )
-    # Nested: one gather keeps the types of at most six reads. The reads start inside the
-    # block, so each takes its scope.
-    with label_scope.every_reader_reads(await _lapsed(org, namespace)):
-        (queue, reports, drafts, alert, checks, sources), stale, held = await asyncio.gather(
-            asyncio.gather(
-                curator_store.proposal_queue(org, namespace),
-                open_report_counts(org, namespace),
-                drafts_read,
-                finding_counts.alert(org, namespace, now),
-                schema_checks.failing_count(org, namespace),
-                copy_freshness.waiting_counts(org, namespace, now),
-            ),
-            marks_read.open_summary(org, namespace, now),
-            draft_reads.waiting_counts(org, [namespace]),
-        )
+    # Nested: one gather keeps the types of at most six reads.
+    (queue, reports, drafts, alert, checks, sources), stale, held = await asyncio.gather(
+        asyncio.gather(
+            curator_store.proposal_queue(org, namespace),
+            open_report_counts(org, namespace),
+            drafts_read,
+            finding_counts.alert(org, namespace, now),
+            schema_checks.failing_count(org, namespace),
+            copy_freshness.waiting_counts(org, namespace, now),
+        ),
+        marks_read.open_summary(org, namespace, now),
+        draft_reads.waiting_counts(org, [namespace]),
+    )
     held_count, held_oldest = held[namespace]
     counts = {
         "proposals_pending": queue["pending"],
@@ -246,13 +235,20 @@ async def _turn(org: str, namespace: str, inbox: str, now: datetime, done: dict[
         if served == curator_gates.RESTRICTED:
             # Raises when the row is not written: the turn ends before any read.
             await restricted_access.note_worker_access(WORKER, org=org, namespace=namespace)
-        # Counted as the namespace's reader who reads least: the inbox's readers are not
-        # known (`waiting`).
-        with label_scope.every_reader_reads(await _lapsed(org, namespace)):
+        # The inbox's readers are not known, so every count is taken as the namespace's
+        # reader who reads least, one who holds none of its entries whose removal lapsed,
+        # from one read of them. A summary that cannot be read raises: without it every
+        # count would leave out each row that carries a removal, and could cancel or post
+        # what a real reader is owed, so the turn ends with nothing posted or cancelled and
+        # a later pass decides.
+        lapsed = tuple(await namespace_labels.lapses(org, namespace))
+        with label_scope.every_reader_reads({namespace: lapsed}):
             derived = await stewardship.attention(org, namespace, now)
-        if derived.too_large:
-            raise RuntimeError(f"{namespace} holds more items under stewardship than a pass reads")
-        counts = await waiting(org, namespace, now)
+            if derived.too_large:
+                raise RuntimeError(
+                    f"{namespace} holds more items under stewardship than a pass reads"
+                )
+            counts = await waiting(org, namespace, now)
         if not rules.anything_waits(derived.by_state, derived.nobody_to_act, counts):
             for task in open_:
                 done["cancelled"] += await tasks.cancel_reminder(task, "nothing waits")

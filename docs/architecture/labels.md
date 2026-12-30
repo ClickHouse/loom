@@ -2741,16 +2741,20 @@ and every section `unreadable` (`curator.withheld_pass`), and without its model 
 opinions, questions and corrections ([the pass row](curator.md#the-pass-row)), and reads
 every stored finding key in `not_shown` ([stored findings](../features/namespaces-and-sharing.md#stored-findings)).
 The choice reads the viewer's scope alone, so a viewer reads the same form whether or not
-the namespace holds a row its labels hide. The weekly reminder has no one reader: it sends
-the critical audit findings and the validation errors only while the namespace's removal
-summary holds no lapsed entry and the label state can be read, so that every reader reads
-each row they count, and otherwise says the counts are not shown. It counts the
-stewardship items, the pending proposals and the days the oldest waited, and the open
-reports as the namespace's reader who reads least would
-(`label_scope.every_reader_reads`): no row that carries an entry whose removal lapsed, no
-row of the derived shadow, and while the removal summary cannot be read no row that
-carries a removal. Its pending drafts sit in `loom.learnings_queue`, which holds no label
-column and which the namespace's admins alone list ([reminders](stewardship.md#reminders)).
+the namespace holds a row its labels hide. The weekly reminder has no one reader, so each
+turn reads the namespace's lapsed entries once and takes every count as the namespace's
+reader who reads least would (`label_scope.every_reader_reads`): no row that carries an
+entry whose removal lapsed, and no row of the derived shadow. That covers the stewardship
+items, the pending proposals and the days the oldest waited, the open reports, the
+failing schema checks (a check whose target that reader does not read is `missing`), the
+open marks of the documents that reader reads and the agents' document drafts at them.
+The critical audit findings and the validation errors, which the pass counted under the
+plain filter, are sent only while the namespace holds no lapsed entry, and otherwise the
+reminder says the counts are not shown. A turn whose removal summary cannot be read posts
+and cancels nothing: without it every count would leave out each row that carries a
+removal, one every reader holds included. Its pending drafts sit in
+`loom.learnings_queue`, which holds no label column and which the namespace's admins alone
+list ([reminders](stewardship.md#reminders)).
 
 ### The request ledger of labelled rows
 

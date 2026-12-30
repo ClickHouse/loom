@@ -82,7 +82,8 @@ class World:
     # The calibration the plan resolves for every namespace; None: calibration is off.
     calibration: CalibrationResult | None = None
     embedded: list[list[str]] = field(default_factory=list)
-    served_reads: list[list[str]] = field(default_factory=list)
+    # The (name, memory id) pairs of each served-days read.
+    served_reads: list[list[tuple[str, str]]] = field(default_factory=list)
     # The identity keys each read of heads by key asked for, and each read of their label
     # columns alone.
     head_reads: list[list[tuple[str, ...]]] = field(default_factory=list)
@@ -313,12 +314,12 @@ class World:
             self.after_label_read.pop(0)()
         return found
 
-    async def served_days_of(
+    async def served_days_readable(
         self, org: str, rows: list[tuple[str, str]], *, window_days: int
     ) -> dict[str, int]:
         assert window_days == 14
+        self.served_reads.append(list(rows))
         ids = [i for _ns, i in rows]
-        self.served_reads.append(ids)
         return {i: self.served[i] for i in ids if i in self.served}
 
     async def fetch_reinforcement(
@@ -372,7 +373,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(plan_module, "heads_by_ids", w.heads_by_ids)
     monkeypatch.setattr(plan_module, "memory_rows_by_identity_keys", w.rows_by_keys)
     monkeypatch.setattr(plan_module, "label_heads_by_identity_keys", w.label_heads)
-    monkeypatch.setattr(plan_module, "served_days_readable", w.served_days_of)
+    monkeypatch.setattr(plan_module, "served_days_readable", w.served_days_readable)
     monkeypatch.setattr(plan_module, "fetch_reinforcement", w.fetch_reinforcement)
     monkeypatch.setattr(plan_module, "get_client", lambda: None)
     monkeypatch.setattr(plan_module, "marked_memories", w.marked_memories)

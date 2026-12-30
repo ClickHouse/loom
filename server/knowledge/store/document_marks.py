@@ -838,11 +838,27 @@ async def open_summary(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
     """How many marks are open in the namespace, and the earliest opening of an open part
-    that is not back to the text (None when no open mark alarms)."""
+    that is not back to the text (None when no open mark alarms). Read as `stale_page`
+    reads its marks: under every name the request's label scope reads documents under,
+    and, since a mark holds no label column, for a scope that leaves rows out only the
+    marks of the documents it admits, so neither number depends on a document the
+    request does not read."""
+    scope = await label_scope.scope(org, [namespace])
+    params: dict[str, Any] = {"org": org}
+    names = label_scope.key_sql(scope, params)
+    admitted = ""
+    if not scope.plain:
+        documents = label_scope.namespaces_sql(scope, params, prefix="sd")
+        admitted = (
+            " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
+            f" FINAL WHERE org = {{org:String}} AND {documents} AND (namespace, source_uri) IN"
+            f" (SELECT namespace, source_uri FROM {OPEN} FINAL WHERE org = {{org:String}}"
+            f" AND {names} AND tombstoned_at IS NULL))"
+        )
     rows = await (ch or _default_client()).query_all(
         f"SELECT count() AS marks, min(oldest_alarm_at) AS oldest FROM {OPEN} FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
-        {"org": org, "ns": namespace},
+        f" WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL{admitted}",
+        params,
     )
     if not rows:
         return 0, None

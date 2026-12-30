@@ -294,11 +294,11 @@ def kept_only(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield
 
 
-async def test_a_breadth_candidates_days_are_its_own_copys(kept_only: None) -> None:
-    """A fact listed for its readers is read under the name it is stored in, where its
-    served days are recorded. Fails when the days of the shared row the reader does not
-    read, which keeps the same id under the namespace, are counted for the kept version
-    (`{X: 4}`)."""
+async def test_a_candidates_days_are_its_own_copys(kept_only: None) -> None:
+    """A candidate is judged, and its days read, by the name and id of its row, where its
+    served days are recorded. Fails when the shared row the reader does not read, which
+    keeps the same id under the namespace, is a candidate, or its days are counted for
+    the kept version (`4`)."""
     shared = _memory_row(NS, "-", X, 0, "a" * 64, "shared", removed=(REMOVAL,))
     kept = _memory_row(SHADOW, "-", X, KEPT_SET, "b" * 64, "kept", entries=KEPT)
     served = [_served_on(X, day) for day in range(4)] + [_served_on(X, 0, SHADOW)]
@@ -306,9 +306,11 @@ async def test_a_breadth_candidates_days_are_its_own_copys(kept_only: None) -> N
     # The key's one row the reader reads is the kept version.
     rows = await curator.rows_by_key(ORG, NS, ["k"], statuses=SERVED, limit=10, ch=ch)
     assert [r["id"] for r in rows] == [X]
-    candidates = await curator.unpinned_ids(ORG, NS, [X], statuses=SERVED, ch=ch)
+    asked = [(NS, X), (SHADOW, X)]
+    candidates = await curator.unpinned_ids(ORG, NS, asked, statuses=SERVED, ch=ch)
     assert candidates == {(SHADOW, X)}
-    assert await curator.served_days_of(ORG, sorted(candidates), window_days=7, ch=ch) == {X: 1}
+    days = await curator.served_days_of(ORG, sorted(candidates), window_days=7, ch=ch)
+    assert days == {(SHADOW, X): 1}
 
 
 # A set the reader reads on the rows it wrote alone, and that writer.
@@ -353,7 +355,8 @@ async def test_the_readers_own_row_is_a_pin_and_a_candidate(own_rows: None, pinn
     )
     pins = await curator.pinned_rows(ORG, NS, statuses=SERVED, limit=10, ch=ch)
     by_key = await curator.rows_by_key(ORG, NS, ["k5", "k6"], statuses=SERVED, limit=10, ch=ch)
-    unpinned = await curator.unpinned_ids(ORG, NS, [MINE, THEIRS], statuses=SERVED, ch=ch)
+    asked = [(SHADOW, MINE), (SHADOW, THEIRS)]
+    unpinned = await curator.unpinned_ids(ORG, NS, asked, statuses=SERVED, ch=ch)
     chars = await curator.shown_chars(ORG, NS, pins, ch=ch)
     read = (
         [(r["id"], r["namespace"]) for r in pins],

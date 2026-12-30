@@ -3738,7 +3738,7 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.served_days_of(ORG, [(NS, pin)], window_days=7, ch=ch)
     await store.served_days_readable(ORG, [(NS, pin)], window_days=7, ch=ch)
-    await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
+    await store.unpinned_ids(ORG, NS, [(NS, pin)], statuses=("active",), ch=ch)
     await store.usage_labelled(ORG, NS, ch=ch)
     await store.used_since(ORG, [(NS, pin)], days=30, ch=ch)
     # The scheduled pass's selection and its read of one namespace's mode.

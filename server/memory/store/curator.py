@@ -302,26 +302,26 @@ _SERVED_DAYS_SQL = (
 )
 
 # The days of the rows named by (namespace, memory id), each under the name it is stored
-# in, which a served day is recorded under: one id can be live under both names (a
-# person's kept version beside the shared one), and the other copy's days are not this
-# row's. A range of the sort key (org, namespace, memory_id, agent, day) for each pair,
-# with the cutoff `_SERVED_DAYS_SQL` binds. The pairs are rows a read under the request's
-# label condition returned (`unpinned_ids`), so the table, which holds no label column, is
-# read by them alone.
+# in, which a served day is recorded under, and counted for each pair apart: one id can be
+# live under both names (a person's kept version beside the shared one), and the other
+# copy's days are not this row's. A range of the sort key (org, namespace, memory_id,
+# agent, day) for each pair, with the cutoff `_SERVED_DAYS_SQL` binds. The pairs are rows a
+# read under the request's label condition returned (`unpinned_ids`), so the table, which
+# holds no label column, is read by them alone.
 _SERVED_DAYS_OF_SQL = """
-    SELECT toString(memory_id) AS id, uniqExact(day) AS days
+    SELECT namespace, toString(memory_id) AS id, uniqExact(day) AS days
     FROM loom.memory_served_daily
     WHERE org = {org:String} AND (namespace, memory_id) IN {pairs:Array(Tuple(String, UUID))}
       AND day > {since:Date}
-    GROUP BY memory_id
+    GROUP BY namespace, memory_id
     LIMIT {lim:UInt32}
 """
 
-# `_SERVED_DAYS_OF_SQL` for pairs no read under the label condition returned, such as the
-# lines of an instruction file: a pair counts only when the request's label condition
-# admits the row's newest version under that name, a deleted one included, so a removed
-# line keeps the days its row was served, and a row the caller's labels hide counts none,
-# as a row never written.
+# The days of each memory id over the pairs that name it, for pairs no read under the label
+# condition returned, such as the lines of an instruction file: a pair counts only when the
+# request's label condition admits the row's newest version under that name, a deleted one
+# included, so a removed line keeps the days its row was served, and a row the caller's
+# labels hide counts none, as a row never written.
 _SERVED_DAYS_READABLE_SQL = (
     """
     SELECT toString(memory_id) AS id, uniqExact(day) AS days
@@ -692,35 +692,37 @@ async def cited_evidence(
 async def unpinned_ids(
     org: str,
     namespace: str,
-    ids: Sequence[str],
+    rows: Sequence[tuple[str, str]],
     *,
     statuses: Sequence[str],
     ch: _CHClient | None = None,
 ) -> set[tuple[str, str]]:
-    """The (namespace, id) of those of `ids` that are live rows of the namespace the
-    request reads, not pinned, with a status of `statuses`, as `served_days` keeps its
-    candidates: the derived shadow for a labelled row, the request's own rows of a set it
-    reads on those alone included, and no version an open publication request lets in.
-    A row's served days are read under its name (`served_days_of`)."""
-    if not ids:
+    """Those of `rows`, each a (name, memory id) of `namespace` or its derived shadow,
+    that are live rows the request reads, not pinned, with a status of `statuses`, as
+    `served_days` keeps its candidates: the request's own rows of a set it reads on those
+    alone included, and no version an open publication request lets in. Each pair is
+    judged apart, so an id live under both names is one candidate for each pair that
+    names it. A row's served days are read under its name (`served_days_of`)."""
+    if not rows:
         return set()
+    pairs = sorted(set(rows))
     params: dict[str, Any] = {
         "org": org,
         "statuses": list(statuses),
-        "ids": sorted(set(ids)),
-        "lim": len(ids),
+        "pairs": pairs,
+        "lim": len(pairs),
     }
     sql = await label_scope.filled(
         f"SELECT namespace, toString(memory_id) AS id {_LIVE} AND pinned = 0 "
-        "AND memory_id IN {ids:Array(UUID)} LIMIT {lim:UInt32}",
+        "AND (namespace, memory_id) IN {pairs:Array(Tuple(String, UUID))} LIMIT {lim:UInt32}",
         params,
         org=org,
         targets=[namespace],
         table="loom.memory",
         requested=False,
     )
-    rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
-    return {(str(r["namespace"]), str(r["id"])) for r in rows}
+    found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
+    return {(str(r["namespace"]), str(r["id"])) for r in found}
 
 
 async def served_days(
@@ -764,10 +766,11 @@ async def served_days_of(
     *,
     window_days: int,
     ch: _CHClient | None = None,
-) -> dict[str, int]:
+) -> dict[tuple[str, str], int]:
     """The days of the last `window_days`, today among them, each of `rows`, the
     (namespace, memory id) of a row the request read (`unpinned_ids`), was served on under
-    that name, by id: an id served on none has no entry."""
+    that name, by pair: a pair served on none has no entry, and an id named under both
+    names counts each name's days apart."""
     if not rows:
         return {}
     pairs = sorted(set(rows))
@@ -777,7 +780,7 @@ async def served_days_of(
         {"org": org, "pairs": pairs, "since": _served_since(window_days), "lim": len(pairs)},
         "pairs",
     )
-    return {str(r["id"]): int(r["days"]) for r in found}
+    return {(str(r["namespace"]), str(r["id"])): int(r["days"]) for r in found}
 
 
 async def served_days_readable(
@@ -787,11 +790,12 @@ async def served_days_readable(
     window_days: int,
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """`served_days_of` for `rows` no read under the request's label condition returned,
-    each the (namespace, memory id) of a row under the name it is stored in: a row whose
-    newest version, a deleted one included, the condition leaves out has no entry. The
-    condition is that of each name's target, the namespace a derived shadow is of
-    (`naming.target_of`)."""
+    """The days of the last `window_days`, today among them, of `rows` no read under the
+    request's label condition returned, each the (namespace, memory id) of a row under a
+    name it was stored in, by id: an id's days are those of every pair that names it the
+    condition admits. A row whose newest version under that name, a deleted one included,
+    the condition leaves out counts none. The condition is that of each name's target,
+    the namespace a derived shadow is of (`naming.target_of`)."""
     if not rows:
         return {}
     pairs = sorted(set(rows))

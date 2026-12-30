@@ -486,6 +486,34 @@ async def test_a_keyed_reads_row_tests_run_under_the_requests_scope() -> None:
     assert not await label_scope.hides("acme", "a", None) and len(asked) == 5
 
 
+async def test_every_reader_reads_answers_the_least_reader_inside_and_the_loader_after() -> None:
+    """Fails when the scope inside `every_reader_reads` is not that of a reader of each
+    target who holds none of its lapsed entries, when a target the block does not name,
+    or a scope over every namespace, reads anything but the rows that carry no removal,
+    or when the loader's scope is not answered again once the block is left, an
+    exception included."""
+    loaded = LabelScope(("a",), shadows={"a~derived": (5,)})
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(loaded, targets=targets)
+
+    label_scope.install(loader)
+    with label_scope.every_reader_reads({"a": ["r#0:public", "r#0:public"], "b": []}):
+        assert await label_scope.scope("acme", ["a"]) == LabelScope(
+            ("a",), unheld={"a": ("r#0:public",)}
+        )
+        assert await label_scope.scope("acme", ["b"]) == LabelScope(("b",))
+        assert await label_scope.scope("acme", ["a", "c"]) == LabelScope(
+            ("a", "c"), summary_unread=True
+        )
+        assert await label_scope.scope("acme", None) == LabelScope(None, summary_unread=True)
+    assert await label_scope.scope("acme", ["a"]) == loaded
+    with pytest.raises(RuntimeError), label_scope.every_reader_reads({"a": []}):
+        assert await label_scope.scope("acme", ["a"]) == LabelScope(("a",))
+        raise RuntimeError("a read inside the block failed")
+    assert await label_scope.scope("acme", ["a"]) == loaded
+
+
 def test_only_the_plain_filter_lets_one_readers_rows_serve_another() -> None:
     """Fails when a scope that hides rows or admits a shadow's is taken as plain: a result
     kept under it would serve one reader the rows of another."""

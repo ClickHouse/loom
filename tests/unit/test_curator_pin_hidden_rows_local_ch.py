@@ -191,6 +191,51 @@ async def test_a_reader_of_every_row_counts_each_row_by_its_own_receipts(
     assert _listed(section) == [(HIDDEN, 3, None, None), (SHOWN, 0, 3, 0)]
 
 
+@pytest.mark.parametrize("pinned", [False, True], ids=["unpinned", "shared-row-pinned"])
+async def test_an_id_the_reader_reads_under_both_names_counts_the_row_its_readers_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned: bool
+) -> None:
+    """The reader reads the shared row `SHOWN` and their own kept version of it in the
+    shadow, under one memory id. Three readers read the shared row; it was served on one
+    day under the namespace, and the kept version on two others under the shadow. Fails
+    when the id's candidate or days are taken by id alone: the listed fact then counts the
+    kept version's days, or, with the shared row pinned, the kept version is listed for
+    the shared row's readers."""
+    _reader(monkeypatch, LabelScope(targets=(NS,), shadows={SHADOW: (LABEL_SET,)}))
+    ch = _Sent(
+        tmp_path,
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("read_receipts"),
+        ddl("memory_served_daily"),
+    )
+    shared = _row(SHOWN, agent="a", version=11)
+    kept = _row(SHOWN, agent="a", version=12, namespace=SHADOW, label_set=LABEL_SET)
+    await ch.execute(
+        f"INSERT INTO loom.memory ({_COLUMNS}, pinned) "
+        f"VALUES {shared[:-1]}, {int(pinned)}), {kept[:-1]}, 0)"
+    )
+    await ch.execute(f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES {shared}, {kept}")
+    await ch.execute(
+        "INSERT INTO loom.read_receipts "
+        "(ts, org, namespace, kind, item_key, version, operation, actor, user_id) VALUES "
+        + ", ".join(
+            f"(now(), '{ORG}', '{NS}', 'memory', 'k', 11, 'memory.search', '{who}', '{who}')"
+            for who in ("r1", "r2", "r3")
+        )
+    )
+    served = [(NS, 0), (SHADOW, 1), (SHADOW, 2)]
+    values = ", ".join(
+        f"('{ORG}', '{name}', '{SHOWN}', 'agent', today() - {d}, 1, now())" for name, d in served
+    )
+    await ch.execute(f"INSERT INTO loom.memory_served_daily VALUES {values}")
+    monkeypatch.setattr(curator_store, "_default_client", lambda: ch)
+    monkeypatch.setattr(receipt_store, "_default_client", lambda: ch)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    section = await curator_status._pin(ORG, NS, 20)
+    assert _listed(section) == ([] if pinned else [(SHOWN, 1, 3, 0)])
+
+
 # The rows whose served days an instruction plan reads: a live row, a row deleted since it
 # was served, a row the reader's labels hide, a kept version of a hidden shared row, a
 # labelled row of a set the reader reads and one of a set it does not.
@@ -259,7 +304,7 @@ async def _plan_days(
         already_stated=[_line(KEPT, SHADOW)],
         close=[],
     )
-    planner = SimpleNamespace(org=ORG, out=out)
+    planner = SimpleNamespace(org=ORG, out=out, heads={})
     planner._label_in = MethodType(instructions_plan._Planner._label_in, planner)
     await instructions_plan._Planner._label_entries(planner)  # type: ignore[arg-type]
     entries = [*out.added, *out.removed, *out.already_stated]
@@ -314,14 +359,14 @@ async def _proposals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden:
     return ch
 
 
-@pytest.mark.parametrize("lapsed", [{NS: (ENTRY,)}, None], ids=["lapsed", "unread"])
+@pytest.mark.parametrize("lapsed", [{NS: (ENTRY,)}, {}], ids=["lapsed", "not-named"])
 async def test_the_reminders_proposal_count_holds_no_row_a_reader_may_not_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lapsed: dict[str, tuple[str, ...]] | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lapsed: dict[str, tuple[str, ...]]
 ) -> None:
     """The reminder posts to readers it cannot name. Fails when its proposal count takes a
-    proposal that carries an entry whose removal lapsed, or a removal while the removal
-    summary is unread: the count then differs, and sends another statement, by whether the
-    namespace holds a proposal some reader does not read."""
+    proposal that carries an entry whose removal lapsed, or a removal of a namespace whose
+    lapsed entries the block does not name: the count then differs, and sends another
+    statement, by whether the namespace holds a proposal some reader does not read."""
     counts = []
     for hidden in (True, False):
         ch = await _proposals(tmp_path / str(hidden), monkeypatch, hidden=hidden)

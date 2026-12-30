@@ -1318,19 +1318,29 @@ class _Planner:
         by_ns: dict[str, list[InstructionLine]] = defaultdict(list)
         for entry in entries:
             by_ns[entry.namespace].append(entry)
-        await asyncio.gather(*(self._label_in(ns, of) for ns, of in by_ns.items()))
+        # A cited memory a labelled revision moved into the shadow (`read_moved`) was
+        # served under its namespace before the move and under the shadow since.
+        moved = {
+            (key[1], row.memory_id): row.namespace
+            for key, row in self.heads.items()
+            if row.namespace != key[1]
+        }
+        await asyncio.gather(*(self._label_in(ns, of, moved) for ns, of in by_ns.items()))
 
-    async def _label_in(self, ns: str, entries: list[InstructionLine]) -> None:
+    async def _label_in(
+        self, ns: str, entries: list[InstructionLine], moved: dict[tuple[str, str], str]
+    ) -> None:
+        # A day is served under the name its row is stored in, a labelled row's and a kept
+        # version's the shadow, and a moved memory's under both names it was stored in. It
+        # counts only while the caller's labels admit that row, a deleted one included: a
+        # removed line keeps the days it was served, and a row the caller does not read
+        # counts none.
+        rows = [(ns, e.memory_id) for e in entries]
+        rows += [(moved[row], row[1]) for row in rows if row in moved]
         own, days = await asyncio.gather(
             # A derived shadow has no directory row: its target is the one a caller owns.
             namespace_is_own(self.org, target_of(ns)),
-            # A day is served under the name its row is stored in, a labelled row's and a
-            # kept version's the shadow. It counts only while the caller's labels admit
-            # that row, a deleted one included: a removed line keeps the days it was
-            # served, and a row the caller does not read counts none.
-            served_days_readable(
-                self.org, [(ns, e.memory_id) for e in entries], window_days=SERVED_WINDOW_DAYS
-            ),
+            served_days_readable(self.org, rows, window_days=SERVED_WINDOW_DAYS),
         )
         for entry in entries:
             entry.own_namespace = own
