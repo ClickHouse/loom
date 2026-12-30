@@ -1,17 +1,16 @@
 """The read side of document links: a page of documents' edges, and what one reader may
 know of the documents they name (FR-37, FR-37a, FR-39, FR-40).
 
-`page_links` reads the edges the documents declare and, when asked, the replaces edges
-naming them and a get's rests_on edges; `serve` decides, from the addresses the edges name
-(`_named`) and, as private work, the replacers (`_replacers`), what each edge says to the
-reader: a source they cannot read, or one that is no longer available, is named by its
-state alone, and so is a replacer they cannot read, while one a label hides from them is
-not named at all. A read of marks runs them beside its own two rounds
-(`read_links`, then `serve_read`), and a failed read serves the page without its sources
-and replacers. `derived_from` serves the same sources to a read without marks,
-`derived_into` lists the readable live pages built from a document, and `replacers` each
-document's live replacer.
-"""
+`page_links` reads the edges the documents declare and, when asked, the replaces
+edges naming them, as private work (`_naming`), and a get's rests_on edges; `serve`
+decides, from the addresses the edges name (`_named`) and, as private work, the
+replacers (`_replacers`), what each edge says to the reader: a source they cannot
+read, or one that is no longer available, is named by its state alone, and so is a
+replacer they cannot read, while one a label hides from them is not named at all. A
+read of marks runs them beside its own two rounds (`read_links`, then `serve_read`),
+and a failed read serves the page without its sources and replacers. `derived_from`
+serves the same sources to a read without marks, `derived_into` lists the readable
+live pages built from a document, and `replacers` each document's live replacer."""
 
 from __future__ import annotations
 
@@ -128,8 +127,17 @@ async def page_links(
 
 
 async def _naming(org: str, docs: Sequence[Key], *, include_ended: bool = False) -> list[LinkRow]:
-    return await document_links.naming(
-        org, docs, kind="replaces", limit=document_links.NAMING_MAX, include_ended=include_ended
+    """The replaces edges naming one of `docs` (`document_links.naming`), at most
+    `NAMING_MAX`, read as private work (`item_links_read.uncounted`): every reader of them
+    judges each edge's declaring document afterwards, so what the read costs follows rows
+    the reader may not read."""
+    # Imported here: the item links read reaches this module through its imports.
+    from server.knowledge.app import item_links_read
+
+    return await item_links_read.uncounted(
+        document_links.naming(
+            org, docs, kind="replaces", limit=document_links.NAMING_MAX, include_ended=include_ended
+        )
     )
 
 
@@ -242,7 +250,7 @@ async def _named(org: str, targets: set[Address]) -> tuple[set[Address], dict[Ad
     if not targets:
         return set(), {}
     readable = await link_targets.readable(org, targets)
-    return readable, (await titles(org, sorted(readable)) if readable else {})
+    return readable, await titles(org, sorted(readable))
 
 
 async def _replacers(org: str, pages: set[Address]) -> _Replacers:
@@ -258,11 +266,12 @@ async def _replacers(org: str, pages: set[Address]) -> _Replacers:
     The label check builds the label scope of each replacer's namespace, which only the
     replacer's own edge may have brought into the request, so what those scopes note stays
     with the check (`namespace_labels.judged_apart`): the shadows they let in, the platform
-    grants and the checks that admitted their builds, and the audience's marks. So does
-    what the reach checks note of a namespace with no replacer the withheld-copies read
-    keeps (`link_targets.readable_rows`), and what the read of whether the replacers the
-    reader may not read are live notes (`_live_apart`). The titles read of the replacers
-    the reader reads builds their namespaces' scopes again and notes them as any read does."""
+    grants and the checks that admitted their builds, the audience's marks, and the marks
+    of a read of a mirror and the `degraded` entries their item checks leave. So does what
+    the reach checks note of a namespace with no replacer the withheld-copies read keeps
+    (`link_targets.readable_rows`), and what the read of whether the replacers the reader
+    may not read are live notes (`_live_apart`). The titles read of the replacers the
+    reader reads builds their namespaces' scopes again and notes them as any read does."""
     if not pages:
         return _NO_REPLACERS
     # Imported here: the item links read reaches this module through its imports.
@@ -285,20 +294,15 @@ async def _judged_replacers(org: str, pages: set[Address]) -> _Replacers:
         return _Replacers(hidden, frozenset(), {})
     readable = frozenset(await link_targets.readable_rows(org, shown))
     titled, unread = await asyncio.gather(
-        _titles(org, readable), _live_apart(org, shown - readable)
+        titles(org, sorted(readable)), _live_apart(org, shown - readable)
     )
     return _Replacers(hidden, readable, {**unread, **titled})
 
 
-async def _titles(org: str, addresses: Collection[Address]) -> dict[Address, str]:
-    """`titles` of `addresses`; nothing is read for none."""
-    return await titles(org, sorted(addresses)) if addresses else {}
-
-
 async def _live_apart(org: str, addresses: Collection[Address]) -> dict[Address, str]:
-    """`titles` of `addresses`, replacers the reader may not read, of which only whether
-    each is live is served: the label scopes the read builds keep nothing on the request
-    (`namespace_labels.judged_apart`), as no row of their namespaces is served."""
+    """`titles` of `addresses`, replacers the reader may not read: nothing of them but
+    their liveness is served, so the label scopes the read builds keep nothing on the
+    request (`namespace_labels.judged_apart`)."""
     if not addresses:
         return {}
     with namespace_labels.judged_apart():
@@ -428,20 +432,35 @@ async def superseded(org: str, edges: Sequence[LinkRow]) -> frozenset[Key]:
     the replacer and whether or not it is withheld from reads, so a hit's `current`
     prior and its mark agree. One read of the live ones among the replacers, with no
     readability read: its label condition leaves out a replacer a label hides from the
-    reader, as `serve` does. None when it failed, after a degradation note."""
+    reader. Nothing of a replacer is served, so the read is private work whose label
+    scopes keep nothing on the request (`item_links_read.uncounted`,
+    `namespace_labels.judged_apart`), as `serve` reads the replacers. None when it
+    failed, after a degradation note."""
     ends = (
         ((e["namespace"], e["source_uri"]), (e["target_namespace"], e["target_uri"])) for e in edges
     )
     pairs = [(replacer, target) for replacer, target in ends if replacer != target]
     if not pairs:
         return frozenset()
+    # Imported here: the item links read reaches this module through its imports.
+    from server.knowledge.app import item_links_read
+
     try:
-        rows = await documents.page_documents(org, sorted({replacer for replacer, _ in pairs}))
+        live = await item_links_read.uncounted(
+            _live_replacers(org, sorted({replacer for replacer, _ in pairs}))
+        )
     except Exception as e:  # noqa: BLE001 — unread replacers rank no hit as replaced, never fail the search
         degradations.partial("knowledge", "replacers_unread", error_summary(e))
         return frozenset()
-    live = {(r["namespace"], r["source_uri"]) for r in rows}
     return frozenset(target for replacer, target in pairs if replacer in live)
+
+
+async def _live_replacers(org: str, replacers: Sequence[Address]) -> set[Address]:
+    """The live documents among `replacers`, read with their label scopes held apart
+    (`namespace_labels.judged_apart`)."""
+    with namespace_labels.judged_apart():
+        rows = await documents.page_documents(org, replacers)
+    return {(r["namespace"], r["source_uri"]) for r in rows}
 
 
 async def read_links(

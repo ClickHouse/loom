@@ -398,18 +398,22 @@ def bound(scope: PerItemScope, *, carries: bool = True) -> Iterator[None]:
 
 
 @contextmanager
-def deciding() -> Iterator[None]:
+def deciding(*, limits_apart: bool = False) -> Iterator[None]:
     """Inside the block, what the reads count or leave out and the limits they name carry to
     no answer: for a step that decides which of the rows it reads an answer serves, whose
     answer notes what the rows it serves need (`audit_label.answered`). A count that failed
     inside still marks the request (`note_uncounted`), so the answer names no count rather
     than one too exact. The block reads under the request's scope and the limits it read;
-    nothing changes outside a bound request."""
+    with `limits_apart` it reads a copy of those, and the reads of limits it makes stay in
+    the copy, so no later read of the request skips a statement, or fails, for one it
+    made: for reads that only rows the caller may not read bring in
+    (`namespace_labels.judged_apart`). Nothing changes outside a bound request."""
     outer = _bound.get()
     if outer is None:
         yield
         return
-    held = _Bound(outer.scope, limits=outer.limits, answers=outer.answers)
+    limits = dict(outer.limits) if limits_apart else outer.limits
+    held = _Bound(outer.scope, limits=limits, answers=outer.answers)
     token = _bound.set(held)
     try:
         yield

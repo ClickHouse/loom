@@ -119,7 +119,7 @@ from server.core.logging_config import log_value
 from server.core.per_item_scope import Items, Rows
 from server.core.principals import EVERYONE, PUBLIC, is_platform, subject_in
 from server.core.ttl_cache import TtlCache
-from server.observability import metrics
+from server.observability import degradations, metrics
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -2473,19 +2473,25 @@ def judged_apart() -> Iterator[None]:
     request: they are built in memos of their own (`_scopes_in`) and apart from it
     (`_apart_from_request`), and what a read under them notes stays in the block: the
     platform grants that admitted their checks (`request_work.platform_access_held`), the
-    rows they leave out and the limits they name (`per_item_scope.deciding`) and the marks
-    their audience cut leaves on an open count (`reach.counting_uncounted`). For a label
-    check of rows that only rows the caller may not read bring into the request, such as a
-    document's replacers (`links_read._replacers`): a later read of the request that
-    serves a row of such a namespace builds its scope again and notes what it notes. A
-    check that could not verify still marks the answer the server's, and a failed count
-    the request's count, as both fail closed."""
-    with (
+    rows they leave out, the limits they name and the reads of limits their item checks
+    make (`per_item_scope.deciding`), the marks their audience cut leaves on an open count
+    (`reach.counting_uncounted`), the mark of a read of a mirror their item checks make
+    (`request_work.mirror_marks_unnoted`) and a `degraded` entry they note
+    (`degradations.scoped`). For a read of rows that only rows the caller may not read
+    bring into the request and of which nothing but what decides that is served, such as
+    the label check of a document's replacers (`links_read._replacers`): a later read of
+    the request that serves a row of such a namespace builds its scope again and notes
+    what it notes. A check that could not verify still marks the answer the server's once
+    the block ends (`fail_closed.keeping_unverified`), and a failed count the request's
+    count, as both fail closed."""
+    with fail_closed.keeping_unverified(
         _apart_from_request(),
         _scopes_in({}, GateChecks()),
         request_work.platform_access_held(),
-        per_item_scope.deciding(),
+        per_item_scope.deciding(limits_apart=True),
         reach.counting_uncounted(_unmarked, _unnoted),
+        request_work.mirror_marks_unnoted(),
+        degradations.scoped(),
     ):
         yield
 
