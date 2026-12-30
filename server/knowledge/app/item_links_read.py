@@ -10,16 +10,17 @@ to the reader; the items a read starts from are found by address (`seed_refs`). 
 entity end resolves to its records once an answer's links are served, in one
 `entity_read.resolve_links` call per answer, as the item of the node that lists its link
 mentions it, and a node one record answers carries that record's live call, which no
-read runs (`_with_entities`). Nothing counts a dropped row: no degree, remainder, cut
-or cursor tells that an unreadable link exists. A node's degree, cut and state count the
-links its read gathered, served or not, so an answer that lists the node notes their
-rows (`counted_rows`). `knowledge.get` with `links` walks its item's links, those of
-the items it names or those of the entity record it reads, hop by hop (`read_links`,
-`read_item_links`), with `links.derived` adds the links its namespace's derived rules
-compute from the item read (`links_derived`), fits the graph to what the reply budget
-leaves (`answer_graph`, `Room`), and retains the proof of each mirrored copy its answer
-serves, so access that ends before it is sent refuses it. A search with `expand` reads
-those of every hit it serves at once, at depth 1 (`expand`).
+read runs (`_with_entities`). Nothing counts a dropped row: no degree, remainder, cut or
+cursor tells that an unreadable link exists, nor does the answer's `Server-Timing` or
+ledger row, which leave out the request's store figures (`node_links`). A node's degree,
+cut and state count the links its read gathered, served or not, so an answer that lists
+the node notes their rows (`counted_rows`). `knowledge.get` with `links` walks its
+item's links, those of the items it names or those of the entity record it reads, hop by
+hop (`read_links`, `read_item_links`), with `links.derived` adds the links its
+namespace's derived rules compute from the item read (`links_derived`), fits the graph
+to what the reply budget leaves (`answer_graph`, `Room`), and retains the proof of each
+mirrored copy its answer serves, so access that ends before it is sent refuses it. A
+search with `expand` reads those of every hit it serves at once, at depth 1 (`expand`).
 """
 
 from __future__ import annotations
@@ -51,6 +52,7 @@ from server.core import ch_params, cursor_envelope, cursors, label_scope, naming
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, plain_reads, query_step_tag, query_tag
 from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
+from server.core.diagnostics import codes_only
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
 from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
@@ -1330,7 +1332,14 @@ async def node_links(
     other end and leaves checking it to the caller: each link's `other_address` is its
     end as stored, and `resolved` is empty. No row stored under a relation `skip` names
     is read: every caller passes the derived rules' names of the registry its relations
-    resolve in (`RelationIndex.derived_names`), whose links are computed at read."""
+    resolve in (`RelationIndex.derived_names`), whose links are computed at read.
+    How many pages a seed reads, and the rows and bytes each statement reads, follow the
+    rows the checks drop, a mirror bound or not. So the request holds its store parts back
+    (`request_work.withhold_store_parts`) before the first row is read, whatever the
+    checks drop. Work run private holds nothing back, as no part of the request counts
+    its statements."""
+    if not codes_only():
+        request_work.withhold_store_parts()
     stored = ends == "stored"
     per_end = max(want, hub_degree) + 1
     owner_namespaces = scope.owner_namespaces()

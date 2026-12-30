@@ -1545,6 +1545,19 @@ or a derived rule warns of its node budget, it reads past its bounded reads in o
 each node at the last link its read kept, for a link that is no form of a kept link
 (`holds_more`), and notes the rows of the links that read found.
 
+How many pages a read sends, and the rows and bytes each statement reads, follow the rows
+the checks drop, whether or not the scope binds a mirror: a link toward an item the reader
+may not read takes a place in a page, so the read sends one more. So a request that reads
+links holds its store parts back (`request_work.withhold_store_parts`), from the start of
+its first `node_links` call, before any row is read, and whatever the checks drop. Its
+`Server-Timing` carries no `ch` or `pg` part, and its ledger row none of its statements'
+figures ([held rows](../guides/debugging.md#1-capture-the-requests-ids)). A read run as
+private work holds nothing back, as no part of the request counts its statements. Each
+read that serves links does this: `knowledge.get` with `links`, a search's link expansion
+and link filters, the decision chain, a tracker's edges over Loom's store, the code
+plane's closing changes and `code.bisect_candidates`. Their time still grows with the
+pages read.
+
 ### Resolution and visibility
 
 The other end of each row resolves at read, so an item stored after the link that names

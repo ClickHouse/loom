@@ -13,8 +13,9 @@ import pytest
 
 from server.auth.reader_identity import ReaderIdentity
 from server.code.domain import units
-from server.core import ch_params, cursor_envelope, cursors, request_tail
+from server.core import ch_params, cursor_envelope, cursors, request_tail, request_work
 from server.core.ch import current_query_tag, query_tag
+from server.core.diagnostics import private_work
 from server.core.errors import CursorFiltersChangedError, CursorInvalidError, ValidationError
 from server.core.label_scope import LabelScope
 from server.core.read_envelope import ReplyBudget, bind_budget
@@ -54,8 +55,10 @@ from server.memory.app.decision_ends import resolve as RESOLVE_DECISIONS
 from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.store.records import DecisionRecord
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
+from server.observability.event_args import request_work_columns
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from server.transport.http import server_timing_header
 from tests.fixtures.links.link_world import AT, ORG, LinkWorld, next_call
 from tests.unit.ch_fake import RecordingCH
 
@@ -566,6 +569,63 @@ async def test_invisible_rows_never_fill_a_page(
     positions = [p.after[seed.node_key] for p in world.pages[1:]]
     assert all(isinstance(a, RowPosition) for a in positions)
     assert positions == sorted(set(positions))
+
+
+def _counted(read: Any) -> Any:
+    """`read`, folding a statement's summary into the request for each call, as the
+    client does, its rows and bytes growing with the rows it answers."""
+
+    async def call(*args: Any, **kw: Any) -> Any:
+        got = await read(*args, **kw)
+        summary = {"read_rows": 10 * len(got), "read_bytes": 4096 * len(got), "elapsed_ns": 10**6}
+        request_work.note_ch_summary(summary)
+        return got
+
+    return call
+
+
+async def test_the_pages_a_refused_row_costs_show_in_no_store_part_of_the_answer(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when what a links read sends past rows its checks drop shows in the answer:
+    on a scope that binds no mirror, links toward two documents the reader may not read
+    take places in the first pages, so the read sends a third, and the request's
+    `Server-Timing` and its ledger row's figures still read as they do without those
+    links. Fails too when the read holds back the store parts of a request it runs in
+    private work for, whose statements count in no part of it."""
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 1)
+    monkeypatch.setattr(item_links_read.store, "end_rows", _counted(world.end_rows))
+    monkeypatch.setattr(item_links_read.documents, "head_columns", _counted(world.head_columns))
+    names = sorted((f"t/{i:02d}.md" for i in range(7)), key=lambda t: key(ORG, t))
+    hidden, shown = names[:2], names[2:]
+    for t in names:
+        world.doc(t)
+    for t in shown:
+        world.link(SEED, SEED, t)
+    world.withheld.update(("pub", t) for t in hidden)
+    scope, seed = await item_links_read.scope_for(ORG, "pub"), seed_ref()
+
+    async def answered() -> tuple[list[str], str, dict[str, str], int]:
+        bag, pages = request_work.RequestWork(), len(world.pages)
+        with request_work.bind(bag):
+            got = await links_of(scope, seed, 1)
+            header = server_timing_header(9, 8, narrowed=False)
+        ends = sorted(link.other_address for link in got.links)
+        return ends, header, request_work_columns(bag), len(world.pages) - pages
+
+    readable = await answered()
+    for t in hidden:
+        world.link(SEED, SEED, t)
+    refused = await answered()
+    assert (readable[3], refused[3]) == (2, 3)
+    assert readable[0] == shown[:2]
+    assert refused[:3] == readable[:3]
+    assert readable[1] == "app;dur=9, handler;dur=8"
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        with private_work():
+            await links_of(scope, seed, 1)
+        assert not request_work.store_parts_withheld()
 
 
 async def test_an_entity_end_is_unresolved_and_a_deleted_one_gone(world: LinkWorld) -> None:

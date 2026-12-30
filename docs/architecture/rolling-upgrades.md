@@ -28436,6 +28436,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_read_receipts.py` and `tests/unit/test_read_receipts_required.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1109. **A request that reads links holds its store parts back** (no migration, no
+      setting, no wire field; no stored row changes shape). On N every request whose
+      handler reads an item's links (`item_links_read.node_links`, outside private work)
+      holds its store parts back (`request_work.withhold_store_parts`) from the start of
+      the read: `knowledge.get` with `links`, a search's link expansion and link filters,
+      the decision chain, a tracker's edges over Loom's store, the code plane's closing
+      changes and `code.bisect_candidates`. Its `Server-Timing` has no `ch` and no `pg`
+      part, and its ledger row none of the statement figures rule 1101 names, as the
+      pages the read sends follow the rows its checks drop. N-1 sends both parts to such
+      a request that reads the whole namespace and is not marked, and writes every figure
+      on its row. While both serve, the header and the row carry the figures or not by
+      the build that served the request, and `erasure.export` serves the figures of a
+      row N-1 wrote until ledger retention removes it. The answer itself is the same on
+      both builds. An operator finds the request's statements in `system.query_log` by
+      its request id. A rollback needs no step. `tests/unit/test_item_links_read.py`
+      checks N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
