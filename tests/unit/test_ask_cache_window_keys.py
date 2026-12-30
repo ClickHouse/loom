@@ -77,6 +77,8 @@ async def _observation(key: str, value: str) -> Any:
         namespace="ns",
         agent="*",
         user_id="u",
+        session_id=None,
+        session_ids=[],
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["city"],

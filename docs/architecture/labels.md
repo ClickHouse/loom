@@ -2211,8 +2211,9 @@ condition and its frontmatter in a record current for a document that condition 
 match a link, a parse record or a check-off flag to its own document by namespace and
 address, never by address alone: the target and its shadow can each hold a document at one
 address, and the reader may read only one of them. The same-text read counts the documents
-holding a text by address: the target's and its shadow's at one address count once and
-take one place.
+holding a text by address: the target's and its shadow's at one address count once, and
+take one place a section key. A place carries the namespace of the record that holds it,
+the target's when both do, and the report names it from that record.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a
@@ -4607,7 +4608,13 @@ already lost an item for good is left as it is.
 ## Erasure
 
 A namespace erasure names each namespace's shadow beside it (`saga_steps.erased_scope`),
-so every namespace step and census count reaches the shadow's rows. Its first step,
+so every namespace step and census count reaches the shadow's rows. While it is unfinished,
+memory intake into the shadow waits for it ([memory consent](memory-consent.md)) as intake
+into its target does, so no labelled `loom.memory` write (the refusal policy's intake)
+lands in the shadow after the steps swept it: `scopes.may_cover_intake` judges a shadow row
+by its target. Knowledge document writes, conversation turns and working-memory blocks
+take no intake hold (a Postgres block write refuses only while an erasure page locks its
+names or its user, `refusals.lock_postgres`). The erasure's first step,
 `namespace_incarnations.bump`, records each named namespace's new incarnation: the second
 the erasure was recorded times 10^9, also the row's version, so a resumed run writes the
 same row and a replayed older erasure never takes a newer one back. A label entry of an

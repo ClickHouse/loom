@@ -97,7 +97,7 @@ To merge several installations, run the command once for each. Review
 [what moves](#what-moves) before applying the plan. Even when it lists no omitted
 rows, a merge leaves memory history on the source by default.
 
-To bring history, conversations and tasks to the central deployment, use
+To bring a whole org's history, conversations and tasks to the central deployment, use
 [`loom instance absorb`](#absorb-a-whole-installation). On ClickHouse alone,
 select the orgs whose names are free with `--org`, or give a team
 [a new org name](#keep-both-histories-when-org-names-match). With auth
@@ -134,16 +134,48 @@ When the hosts cannot reach each other's stores, run `loom instance export`
 with `--with-memory-history` on the source and use `instance import` or
 `instance merge --from-bundle` on the target. Use matching builds.
 
-The namespace must be free. A key the target holds stays untouched, including
-on a retry. Earlier revisions travel with the imported head in one restore
-batch and keep their version times. The copy stops at the first older life,
+For a shared namespace, replace the namespace entry in the map with
+`acme/team: { merge: team }`. This lets two teams combine the history of a
+revised key under the same agent, user and session. The destination's current
+value wins. If a source revision is newer, Loom records the destination
+value again above it. `memory.history` then lists that value first. A
+conflicting version at the same instant stops the import. A deleted key,
+a key held only in a derived shadow or one with no admitted live destination
+receives no history. The receipt counts these as `history_without_live_target`
+and counts expired groups as `history_outside_retention`.
+
+Earlier revisions keep their version times. The copy stops at the first older life,
 deletion, redaction, labelled version or revision hidden by the source's
 history checks. A history larger than the configured restore batch refuses
-the transfer. A namespace mapped with `merge` cannot take earlier revisions.
+the transfer. When a merge brings a key the target has never held, the
+target's normal admission rules decide whether to create it.
 If a refusal or a target deletion covers a revision, the plan stops before
-writing the group. When resuming a partial import, a missing revision of an
-imported key stops the run. The importer leaves the held key alone.
-Keep a restorable backup for excluded history, tasks and conversations.
+writing the group. A retry checks the destination head and fills missing
+history on a merge. In a fresh namespace an incomplete history stops the run.
+
+### Bring conversation turns and unclaimed tasks
+
+On ClickHouse alone, add `--with-activity` to both commands above or to
+`instance export` when sending a bundle. It works with or without
+`--with-memory-history`. Choose the options before the first import.
+A finished namespace is skipped on a retry. Stop writers and task consumers
+on the source and keep the source or a restorable backup for excluded data.
+
+- The importer opens separate threads for ordinary, unsaved conversation turns
+  with no end user, run or restricted audience. It carries the role, content,
+  message id, timestamp and token count. The source's recording and retention
+  rules apply. The destination's recording switch and retention checks can
+  decline a turn. Reasoning, metadata and the original writer stay behind.
+- An unclaimed `todo` follows its inbox's namespace, including when the poster
+  worked in a different namespace. The task lands in a separate
+  inbox with the owner agent `instance-import`. The task gets a new id and
+  can be worked on the destination. Inboxes receive no source webhooks or
+  posting permissions. Tasks with a parent, lease history or restricted
+  audience, and tasks of other kinds or states stay on the source.
+
+Check `turns_imported` and `tasks_created` in the apply receipt. A retry uses
+the same message and task keys. Use a whole-org absorb to keep task ids,
+saved messages, thread metadata and task events.
 
 ### Keep both histories when org names match
 
@@ -170,9 +202,11 @@ on the central deployment.
 The plan refuses a rename when records depend on the original name, including
 erasure and opt-out records, personal namespaces, person-scoped memories,
 directory identity hashes, pending owner claims, memory suggestions and their
-rejections, upload mining records, private drafts, assistant rule candidates,
-corrections, categories, unresolved projection failures and document link indexes. It names
-the table. Keep the original name to move those records intact.
+rejections, private drafts, assistant rule candidates, corrections and
+unresolved projection failures. Keep the original name to move those records
+intact. Loom recomputes category ids and their links, upload mining ids and
+link indexes. A missing address, an unmatched category or an unknown upload
+id stops the rename.
 To combine current data in an existing org instead, use `instance merge` and
 keep the source or a [restorable backup](backup-and-recovery.md) for its history.
 
@@ -403,11 +437,11 @@ there.
 | Memory namespaces, with their settings, per-type settings, policies, guide and identity decisions on names                                                        | Code-index and mirror namespaces, with the org's repository groups and each repository's audiences and coverage watches, and collections: the target indexes the repositories again, and their maintainers set the rest again                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | Password accounts, with their argon2id hash, so the person signs in with their old password, and single sign-on accounts with their links under `sso_same_issuer` | Tokens, signing keys and the service accounts', bots' and connected accounts' credentials: the receipt lists each for its owner to set up again                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | Live grants, under the mapped subjects, with the import as `granted_by`                                                                                           | Pending join requests, open invitations (`grants.invite` links: an admin invites again on the target), revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| Blacklist entries, before any content, each on the created namespaces it reaches                                                                                  | Conversations, session briefs, tasks, promoted shared memories, records, memory evidence with a session's verbatim chunks and digests, working memory blocks, context an agent offloaded, memory links, category assignments, entity types, a long value's chunks, the operands `memory.bulk_set` wrote from an entry's `derived` list, the relations a write stated beside its value or its extraction gave, and the entity summaries search reads, which no module writes: the manifest counts them per namespace. `memory.export_evidence` and `memory.import_evidence` move a session's chunks and digests, and the import writes a long value whole and cuts none of its chunks |
+| Blacklist entries, before any content, each on the created namespaces it reaches                                                                                  | Other turns or tasks, session briefs, promoted shared memories, records, memory evidence with a session's verbatim chunks and digests, working memory blocks, context an agent offloaded, memory links, category assignments, entity types, a long value's chunks, the operands `memory.bulk_set` wrote from an entry's `derived` list, the relations a write stated beside its value or its extraction gave, and the entity summaries search reads, which no module writes: the manifest counts them per namespace. `memory.export_evidence` and `memory.import_evidence` move a session's chunks and digests, and the import writes a long value whole and cuts none of its chunks |
 | Deletion refusals, after the content, so the target refuses what the source deleted                                                                               | Extraction policies (the org's own too), the conflict allowlist, ontology entries, profile schemas, memory webhooks, categories, record schemas, dataset approvals, copy rules, document rules other than the defaults, live and query-history sources, the org's tracker sources, its model-call switch while it is off, its public grants switch while it is on, its default retention and its outbound screen terms, task inboxes (under their owner's namespace), stewardship assignments and composite reads: the manifest counts them per namespace for the owners to set up again, and a person approves each composite read again                                            |
 | Live memories with their validity, plus `created_at` and attestation in a created namespace                                                                       | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | Documents with their originals, embedded again by the target's embedder                                                                                           | Knowledge sources with a remote, and the documents a registered source syncs again or a removed one retires, except recording transcripts: the manifest lists the sources to register again, and counts the documents                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-|                                                                                                                                                                   | Earlier versions by default, deleted memories and decision review records. Use `--with-memory-history` for eligible revisions in a fresh namespace. A decision's attestation reads as its confirmation                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Eligible conversation turns and unclaimed tasks with `--with-activity`                                                                                            | Earlier versions by default, deleted memories and decision review records. Use `--with-memory-history` for eligible revisions, including on a namespace merge. A decision's attestation reads as its confirmation                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 |                                                                                                                                                                   | Embeddings, the alias map, the rest of the entity graph, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 |                                                                                                                                                                   | Read receipts and citation credits, which record what the source served and what was cited there: the target keeps its own from the import on, so a search's `citation_prior` counts only citations made on the target                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 |                                                                                                                                                                   | The vector search methods a namespace's admins set for a class and scope (`knowledge.vector_search_set`), and the scan an upgrade kept a document namespace on: the target ranks each class by its default method, and by the scan where that default is `hnsw` or `ivf`, until its admins set one                                                                                                                                                                                                                                                                                                                                                                                   |
