@@ -252,6 +252,7 @@ _CIRCUMSTANCE = re.compile(
     r"^(?:after|before|if|when|whenever|while|once|during|since|as|with)\b",
     re.I,
 )
+_CONTINUATION = re.compile(r"^(?:and|but|or|yet|then|so|though|while|whereas|however)\b", re.I)
 _PROGRESSIVE_SKIP = re.compile(
     rf"\b(?:why|where|how) (?:is|are) (?:the|my|our) (?!(?:{_NOT_A_SYMPTOM})\b)[\w-]+ skipping\b",
     re.I,
@@ -267,23 +268,26 @@ def _limited_questions(query: str) -> bool:
     return _omits_scope(query) or bool(_LIMITED_REPORT.search(_PROGRESSIVE_SKIP.sub("", query)))
 
 
-def _qualifies_location(query: str) -> bool:
+def _qualifies_location(query: str, context: str) -> bool:
     # Ambiguous qualifications rule out introducing a new candidate.
     # They do not cancel an independently established declaration match.
     if _REPORT_TARGET.search(query):
         return True
-    for clause in re.split(r"[?!;]|\.\s", query):
-        clause = clause.strip()
-        if not _SOURCE_LOCATION.search(clause):
-            continue
-        if _QUALIFIED_SOURCE.search(clause) or _REQUEST_PREFIX.match(clause):
-            return True
-        # A separate instruction can qualify a source without a known
-        # exclusion verb. Preserve an event such as "After loading a module".
-        prefix, comma, _ = clause.partition(",")
-        if comma and _SOURCE_LOCATION.search(prefix) and not _CIRCUMSTANCE.match(prefix):
-            return True
-    return False
+    # A separate prefix may name a file by its stem alone. Accept a
+    # circumstance or a continuation of the observation.
+    prefix, comma, rest = context.partition(",")
+    if _REQUEST_PREFIX.match(context) and re.search(r"\b(?:only|just)\b", context, re.I):
+        return True
+    if comma and (
+        _REQUEST_PREFIX.match(prefix)
+        or _QUALIFIED_SOURCE.search(prefix)
+        or not (_CIRCUMSTANCE.match(prefix) or _CONTINUATION.match(rest.lstrip()))
+    ):
+        return True
+    return bool(
+        _SOURCE_LOCATION.search(context)
+        and (_QUALIFIED_SOURCE.search(context) or _REQUEST_PREFIX.match(context))
+    )
 
 
 def _location_request(question: str, observation: str) -> bool:
@@ -446,7 +450,7 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         or _limited(query)
         # A circumstance such as "outside Europe" can describe the
         # symptom in a supplied preview. It cannot justify a new read.
-        or (not preview_only and (_limited_questions(query) or _qualifies_location(query)))
+        or (not preview_only and _limited_questions(query))
         or _context_only(query)
     ):
         return None
@@ -458,6 +462,7 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         not context
         or re.search(r"[.;!](?=\s|$)", context)
         or not _observed(report)
+        or (not preview_only and _qualifies_location(query, context))
         # A named operand can guide excerpts inside an existing preview.
         # It cannot choose another file without an exact declaration check.
         or _OUTPUT_SCOPE.search(query)
@@ -465,6 +470,7 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         or any(
             not _ask(part)
             or len(part.split()) < 3
+            or (not preview_only and part.count(",") > int(part.lower().startswith("if ")))
             or (
                 not preview_only
                 and (

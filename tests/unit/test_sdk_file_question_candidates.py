@@ -261,6 +261,9 @@ async def test_input_without_a_feature_is_distinct_from_a_read_limit() -> None:
         "leaving out the ledger",
         "leaving the ledger out",
         "setting the ledger aside",
+        "keep ledger off the list",
+        "pass over ledger",
+        "review only billing code",
     ],
 )
 async def test_a_search_exclusion_cannot_add_the_excluded_file(phrase: str) -> None:
@@ -384,6 +387,14 @@ async def test_repeating_the_observation_cannot_introduce_another_file(reverse: 
         "Pass over the control module, ",
         "Steer clear of the control module, ",
         "The control module is off the table, ",
+        "Keep control off the list, ",
+        "Please review only billing code, ",
+        "Consider just the billing logic, ",
+        "Pass over control, ",
+        "Steer clear of control, ",
+        "With control omitted, ",
+        "Remove control from consideration, ",
+        "Set control to one side, ",
     ],
 )
 async def test_a_scope_before_the_observation_prevents_a_read(prefix: str) -> None:
