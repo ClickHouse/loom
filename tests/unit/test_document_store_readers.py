@@ -720,6 +720,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._duplicate_of": "writer",
     "knowledge.app.writes._head_after_removing_unserved": "writer",
     "knowledge.app.writes._heads_left_out": "writer",
+    "knowledge.app.writes._over_unserved": "writer",
     "knowledge.app.writes._prior_counts": "writer",
     "knowledge.app.writes._rebuild": "writer",
     "knowledge.app.writes._remove_document": "writer",

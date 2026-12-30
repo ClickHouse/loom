@@ -1932,8 +1932,7 @@ async def _seen_under_claim(
         await _holds_kept(body, head, head)
         return head
     kept = label_scope.holds_kept(getattr(body, "_label_columns", {}).get("input_namespaces", ()))
-    rows = await _claim_rows(body.org, body.namespace, head, kept)
-    pair = await write_labels.pair_versions(body.org, rows, scope)
+    pair = await write_labels.pair_versions(body.org, await _claim_rows(body, head, kept), scope)
     if write_labels.over_other_side(pair, head, kept=kept):
         raise HeadMoved(head.source_uri)
     seen = head if pair.admitted((head,)) else None
@@ -1941,44 +1940,18 @@ async def _seen_under_claim(
     return seen
 
 
-async def _claim_rows(org: str, namespace: str, head: DocumentRow, kept: bool) -> list[DocumentRow]:
-    """`head` and, for a write into `namespace` that is not `kept` over a live kept
-    version (`label_rules.holds_kept`), the live document under the other name of the
-    address: the write revises the caller's own kept version only when the request is
-    served that one, not a newer version there (`labels.over_other_side`)."""
+async def _claim_rows(body: KnowledgeAddInput, head: DocumentRow, kept: bool) -> list[DocumentRow]:
+    """`head` and, for a write of `body` that is not `kept` over a live kept version
+    (`label_rules.holds_kept`), the live document under the other name of the address:
+    the write revises the caller's own kept version only when the request is served
+    that one, not a newer version there (`labels.over_other_side`)."""
     if kept or not _live_id(head) or not label_rules.holds_kept(head):
         return [head]
-    target, shadow = naming.key_names(namespace)
-    other = target if namespace == shadow else shadow
+    target, shadow = naming.key_names(body.namespace)
+    other = target if body.namespace == shadow else shadow
     # not served: the version a write's kept head is compared against
-    found = await documents_repo.get_one(org, other, head.source_uri, own_write=True)
+    found = await documents_repo.get_one(body.org, other, body.source_uri, own_write=True)
     return [head] if found is None else [head, found]
-
-
-async def _seen_under_claims(
-    b: _Bulk, entries: Sequence[_KnowledgeBulkEntry], heads: Mapping[str, DocumentRow | None]
-) -> dict[str, DocumentRow]:
-    """`_seen_under_claim` of each of `entries`, a bulk write's, over its address's row
-    under the claims (`heads`, by source_uri), from one split of every address under
-    `b.scope` (`write_labels.split_versions`): an address whose row the request's scope
-    does not admit, or that holds none, is absent. A live row the write's read would have
-    refused (`labels.over_other_side`) refuses the batch HeadMoved (409) before any hold
-    check; then a hold placed since on a source tag an entry drops refuses it
-    (`_entries_holds_kept`, 423). Every row as read without a scope (a source worker's
-    batch). No entry of the batch path is kept: a kept label stores apart."""
-    org, ns = b.input.org, b.input.namespace
-    rows = {e.source_uri: head for e in entries if (head := heads[e.source_uri]) is not None}
-    if b.scope is None:
-        seen = dict(rows)
-    else:
-        groups = {uri: await _claim_rows(org, ns, head, False) for uri, head in rows.items()}
-        pairs = await write_labels.split_versions(org, groups, b.scope)
-        for uri, pair in pairs.items():
-            if write_labels.over_other_side(pair, rows[uri], kept=False):
-                raise HeadMoved(uri)
-        seen = {uri: rows[uri] for uri, pair in pairs.items() if pair.admitted((rows[uri],))}
-    await _entries_holds_kept(org, ns, entries, heads, seen)
-    return seen
 
 
 async def _head_after_removing_unserved(
@@ -4140,12 +4113,12 @@ def _marks_answer(edit: _Edit) -> tuple[list[MarkRef], list[MarkRef]]:
 def _bulk_plans(
     input: KnowledgeBulkAddInput,
     entries: list[_KnowledgeBulkEntry],
-    priors: Mapping[str, DocumentRow],
+    seen: Mapping[str, DocumentRow],
     stamp: dict[str, str],
     kind: str | None,
     past: Mapping[str, DocumentRow],
 ) -> dict[str, _Plan]:
-    """Each of `entries`' plan over its row as the call decides over it (`priors`, by
+    """Each of `entries`' plan over its row as the call decides over it (`seen`, by
     source_uri: `_Bulk.seen`), its revision numbered past the row read before the claims
     (`past`: `_Bulk.priors`), as written by a writer of author kind `kind`
     (`writer_author_kind`), once the entry passed the checks a single add makes: a
@@ -4153,7 +4126,7 @@ def _bulk_plans(
     row's key columns are storable."""
     plans = {
         e.source_uri: _plan(
-            priors.get(e.source_uri), e, stamp, kind=kind, past=past.get(e.source_uri)
+            seen.get(e.source_uri), e, stamp, kind=kind, past=past.get(e.source_uri)
         )
         for e in entries
     }
@@ -4729,7 +4702,7 @@ async def _embed_entries(
     its embedding call's length answer, Loom's or the provider's (`length_refusal`), is
     raised as EmbedderInputTooLarge, whichever window it was, the one place the batch
     reads one."""
-    org, namespace, embedder, priors = b.input.org, b.input.namespace, b.embedder, b.seen
+    org, namespace, embedder, seen = b.input.org, b.input.namespace, b.embedder, b.seen
     if windows is None:
         with key_outputs.profiles_kept():
             windows = [
@@ -4739,12 +4712,12 @@ async def _embed_entries(
                     i,
                     entry,
                     embedder,
-                    priors.get(entry.source_uri),
+                    seen.get(entry.source_uri),
                     b.plans[entry.source_uri],
                     b.carried.get(entry.source_uri),
                     b.screens.get(entry.source_uri),
                     unfurled=b.unfurled(
-                        entry.source_uri, priors.get(entry.source_uri), entry.content
+                        entry.source_uri, seen.get(entry.source_uri), entry.content
                     ),
                 )
                 for i, entry in enumerate(entries)
@@ -4752,7 +4725,7 @@ async def _embed_entries(
     cut = [w.chunks for w in windows]
     held = [w.held for w in windows]
     keys = [w.keys_digest for w in windows]
-    live = [e.source_uri for e in entries if _live_id(priors.get(e.source_uri))]
+    live = [e.source_uri for e in entries if _live_id(seen.get(e.source_uri))]
     path: ReusePath = "bulk_add" if b.source is None else "worker_put_batch"
     anew = b.source.derived_anew if b.source is not None else frozenset()
     sent: list[str] = []
@@ -4883,8 +4856,8 @@ async def _store_bulk_under_claim(
     decided to store, that head, when live, is removed unserved and the row lands above
     what the address then holds (`_over_unserved`). A legal hold on that head's source
     tags still refuses an entry that drops them, worded as for a caller who reads no hold
-    (`_entries_holds_kept`), and a head the call's read would have refused there, such as
-    a person's kept version, refuses the batch (HeadMoved, `_seen_under_claims`).
+    (`_entries_holds_kept`). No head here is a kept version: the batch reads the target
+    alone, and a kept version is stored apart.
 
     A source worker's batch (`b.source`) writes none of `writing` after the first entry
     the review refuses here, and answers the entries of a commit whose rows are in, with
@@ -4897,9 +4870,10 @@ async def _store_bulk_under_claim(
         org, ns, {e.source_uri: b.priors.get(e.source_uri) for e in every}
     )
     # `heads.rows` holds each address's row, which a version goes above; `seen` the ones
-    # the call decides over (`_seen_under_claims`, which checks the holds placed since the
-    # check before the claims).
-    seen = await _seen_under_claims(b, every, heads.rows)
+    # the call decides over (`_seen_all`).
+    seen = await _seen_all(org, heads.rows, b.scope)
+    # A hold placed since the check before the claims.
+    await _entries_holds_kept(org, ns, every, heads.rows, seen)
     judged = await _judged(b.input, every, seen, b.stamp["actor"], b.links, route=b.route)
     b.outcomes.update(judged.refused)
     if b.source is not None:
@@ -5026,16 +5000,53 @@ async def _over_unserved(
 ) -> dict[str, DocumentRow | None]:
     """The row each of `entries`, decided and about to be stored, lands above, by
     source_uri: its address's row under the claim (`heads`), or, over a live document the
-    call is not served (absent from `seen`), what the address holds once that document is
-    removed unserved (`_head_after_removing_unserved`, one at a time: one a hold keeps
-    stays), the entry's revision numbered past it, as a single write's (`commit_text`)."""
+    call is not served (absent from `seen`), what the address holds once those documents
+    are removed unserved together (`_remove_unserved_many`: one a hold keeps stays), read
+    again at once, the entry's revision numbered past it, as a single write's
+    (`commit_text`)."""
     org, ns = b.input.org, b.input.namespace
     over = {e.source_uri: heads[e.source_uri] for e in entries}
-    for uri, head in over.items():
-        if head is not None and uri not in seen and _live_id(head):
-            over[uri] = await _head_after_removing_unserved(org, ns, uri, head)
-            b.plans[uri] = replace(b.plans[uri], revision=next_revision(over[uri]))
+    hidden = [h for u, h in over.items() if h is not None and u not in seen and _live_id(h)]
+    if not hidden:
+        return over
+    await _remove_unserved_many(org, ns, hidden)
+    uris = [d.source_uri for d in hidden]
+    # not served: the rows the versions and revisions go above; the write serves no text
+    with own_write_reads():
+        now = await documents_repo.get_many_by_uris(org, ns, uris, include_superseded=True)
+    found = {d.source_uri: d for d in now}
+    for uri in uris:
+        over[uri] = found.get(uri)
+        b.plans[uri] = replace(b.plans[uri], revision=next_revision(over[uri]))
     return over
+
+
+async def _remove_unserved_many(org: str, namespace: str, docs: Sequence[DocumentRow]) -> None:
+    """`_remove_unserved` of `docs`, live documents of `namespace` a bulk write leaves
+    unserved at addresses whose claims it holds, at once: one read of the target's holds,
+    which keep each document they cover by its address or its own source tags, then one
+    commit of the others' tombstones with their effects and chunks (`_delete_stored`),
+    unjudged and named in no answer, count or audit row's label. Unread holds or a store
+    refusal leave them all, logged: the rows land above them, and reads resolve the two
+    by the served one."""
+    try:
+        held = await legal_holds.held_set(org, naming.target_of(namespace))
+    except HoldsUnreadable as e:
+        log.info("knowledge: other labels' documents were left: %s", error_summary(e))
+        return
+    gone = [d for d in docs if not held.covers(source_names_of(d.tags), d.source_uri)]
+    if not gone:
+        return
+    uris = [d.source_uri for d in gone]
+    try:
+        # No audit row of the request takes the label of a document left behind.
+        with audit_label.unnoted():
+            async with _removal("knowledge.delete", org, namespace, uris):
+                await _delete_stored(org, namespace, uris, gone, gone, route="knowledge.delete")
+    except PublicationPending:
+        pass  # committed: the lanes publish it
+    except STORE_REFUSALS as e:  # they stay, and the rows land above them
+        log.info("knowledge: other labels' documents were left: %s", error_summary(e))
 
 
 async def _insert_bulk(
@@ -5367,14 +5378,14 @@ async def _bulk_checks(b: _Bulk) -> tuple[list[_KnowledgeBulkEntry], list[_Knowl
     and the org's documents limit, the last three refusing the whole call. Answers the
     entries to write and those held as drafts. Each entry is decided over its row in
     `b.seen`; the held tags and the revision it numbers read its row as read."""
-    input, priors, stamp = b.input, b.seen, b.stamp
+    input, seen, stamp = b.input, b.seen, b.stamp
     org, ns = input.org, input.namespace
-    judged = await _judged(input, input.entries, priors, stamp["actor"], b.links)
+    judged = await _judged(input, input.entries, seen, stamp["actor"], b.links)
     kept = [e for e in input.entries if e.source_uri not in judged.refused]
-    b.plans = _bulk_plans(input, kept, priors, stamp, b.writer_kind, b.priors)
-    await _entries_holds_kept(org, ns, kept, b.priors, priors)
+    b.plans = _bulk_plans(input, kept, seen, stamp, b.writer_kind, b.priors)
+    await _entries_holds_kept(org, ns, kept, b.priors, seen)
     b.outcomes, b.admission = await _kept_back(
-        input, kept, priors, b.embedder.model_name, stamp, b.writer_kind, judged.drafts
+        input, kept, seen, b.embedder.model_name, stamp, b.writer_kind, judged.drafts
     )
     b.outcomes.update(judged.refused)
     held = [e for e in kept if e.source_uri in judged.drafts and e.source_uri not in b.outcomes]
@@ -5382,12 +5393,12 @@ async def _bulk_checks(b: _Bulk) -> tuple[list[_KnowledgeBulkEntry], list[_Knowl
         e for e in kept if e.source_uri not in b.outcomes and e.source_uri not in judged.drafts
     ]
     # Before any entry is embedded: an entry over a head the read left out is not written.
-    b.outcomes.update(await _entries_left_out(org, ns, b.committed, writing, b.priors, priors))
+    b.outcomes.update(await _entries_left_out(org, ns, b.committed, writing, b.priors, seen))
     writing = [e for e in writing if e.source_uri not in b.outcomes]
-    new_sources = sum(documents_repo.new_source(priors.get(e.source_uri)) for e in writing)
+    new_sources = sum(documents_repo.new_source(seen.get(e.source_uri)) for e in writing)
     await org_quota.refuse(org, org_quota.DOCUMENTS, new_sources)
     b.carried = await discussion_writes.carried_maps(
-        [(priors.get(e.source_uri), e.content, e.metadata) for e in writing]
+        [(seen.get(e.source_uri), e.content, e.metadata) for e in writing]
     )
     return writing, held
 
@@ -5810,14 +5821,16 @@ async def handle_knowledge_bulk_delete_op(
     the namespace and its derived shadow (`write_labels.document_pairs`): the call deletes
     the live one its caller is served, under the name it is stored under, judged by the
     namespace's rules, and counts that name's chunks; a document under the other name stays
-    as it is. An address where the caller is served no live document answers as a missing
-    one: a document there the caller is not served is neither judged, deleted nor counted,
-    and the namespace's chunks at the address are not taken for orphans when such a
-    document under the namespace holds them. The namespace's legal holds are checked before
-    the claims on the namespace's heads, read through the caller's label scope, so a hold
-    on a document the caller is not served never refuses, and again under the claims on
-    the own source tags of each served shadow document. The governance record names every
-    address and is filed under the namespace."""
+    as it is, and is served next. An address where the caller is served no live document
+    answers as a missing one: a document there the caller is not served is neither judged,
+    deleted nor counted, and the namespace's chunks at the address are not taken for
+    orphans when such a document under the namespace holds them. The namespace's legal
+    holds are checked before the claims on the namespace's heads, read through the
+    caller's label scope, so a hold on a document the caller is not served never refuses,
+    and again under the claims on the own source tags of each served shadow document. The
+    governance record names every address and is filed under the namespace. The served
+    shadow documents are deleted in a commit of their own, before the namespace's: a
+    refusal of the second leaves the first in place, so the call can partly succeed."""
     uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     org = input.org
     writer = writer_actor()
@@ -5835,9 +5848,11 @@ async def _bulk_delete_served(
 ) -> KnowledgeBulkDeleteOutput:
     """`handle_knowledge_bulk_delete_op` under its claims: each address's live documents
     under the namespace and under its derived shadow when `scope`, the caller's label scope
-    of the target, reads it, split by that scope; the served ones in the namespace and the
-    addresses served none, but for one whose namespace document the caller is not served,
-    deleted as `_bulk_delete` deletes them, then the served ones in the shadow."""
+    of the target, reads it, split by that scope; the served ones in the shadow deleted
+    first, then the served ones in the namespace and the addresses served none, as
+    `_bulk_delete` deletes them. An address whose namespace document the caller is not
+    served, with none served, is read, checked and counted as a missing one is, and the
+    figures dropped: no statement the call sends depends on that document."""
     # not served: a write's prior rows; the write serves no text
     org, ns = input.org, input.namespace
     target = naming.target_of(ns)
@@ -5851,27 +5866,30 @@ async def _bulk_delete_served(
     for d in (*latest, *shadowed):
         if d.superseded_at is None:
             groups.setdefault(d.source_uri, []).append(d)
-    pairs = await write_labels.document_pairs(org, ns, groups)
+    pairs = await write_labels.document_pairs(org, groups, scope)
     served = {uri: head for uri, p in pairs.items() if (head := p.served) is not None}
-    # An address whose namespace document the caller is not served, with none served, is
-    # left as it is: that document's chunks are no orphans.
+    # Each address served none whose namespace document the caller is not served, at that
+    # document's version: it is left as it is, and its chunks are no orphans.
     hidden = {
-        uri
+        uri: d.version
         for uri, p in pairs.items()
-        if uri not in served and any(d.namespace == ns for d in p.hidden)
+        if uri not in served
+        for d in p.hidden
+        if d.namespace == ns
     }
     apart = [served[u] for u in uris if u in served and served[u].namespace != ns]
     here = [u for u in uris if u not in hidden and (u not in served or served[u].namespace == ns)]
     if apart:  # the check before the claims read the namespace's heads alone
         names = {d.source_uri: frozenset(source_names_of(d.tags)) for d in apart}
         await legal_holds.assert_not_held(
-            org, ns, list(names), verb="delete", prior_names=names, scope=scope
+            org, ns, list(names), verb="delete", named=len(uris), prior_names=names, scope=scope
         )
     acted = set(here)
     rows = [d for d in latest if d.source_uri in acted]
     live = [d for d in rows if d.superseded_at is None]
-    # Every address the namespace's pass deletes, live ones too, as `_bulk_delete` reads.
-    read = dict.fromkeys(here, 0) | {d.source_uri: d.version for d in rows}
+    # Every address the namespace's pass deletes, live ones too, as `_bulk_delete` reads,
+    # and each hidden one at the version read.
+    read = dict.fromkeys(here, 0) | hidden | {d.source_uri: d.version for d in rows}
     if kept := await unpublished_head(org, ns, read):
         raise await head_refusal(org, ns, kept)
     stored_apart = apart[0].namespace if apart else ""
@@ -5889,11 +5907,14 @@ async def _bulk_delete_served(
     counts: dict[str, int] = {}
     # Recorded once the call is allowed, every named address found or not.
     async with _removal("knowledge.bulk_delete", org, ns, uris):
-        if here:
-            counts |= await _delete_stored(org, ns, here, rows, live)
+        # The shadow's first: a namespace pass that retires orphans writes the record
+        # before its commit, which a refused shadow commit after it would leave for a
+        # call that removed nothing.
         if apart:
             uris_apart = [d.source_uri for d in apart]
             counts |= await _delete_stored(org, stored_apart, uris_apart, apart, apart)
+        if here or hidden:
+            counts |= await _delete_stored(org, ns, here, rows, live, counted=list(hidden))
     return _bulk_delete_answer(input, counts)
 
 
@@ -5949,14 +5970,22 @@ async def _delete_stored(
     uris: list[str],
     latest: list[DocumentRow],
     existing_docs: list[DocumentRow],
+    *,
+    route: str = "knowledge.bulk_delete",
+    counted: Sequence[str] = (),
 ) -> dict[str, int]:
     """The delete of the sources `uris` of `namespace`, whose latest rows are `latest`
-    (the live ones `existing_docs`), once judged, inside its removal: the chunks each one
-    retired, by source_uri."""
+    (the live ones `existing_docs`), once judged, inside its removal, its effects under
+    `route`: the chunks each one retired, by source_uri. `counted`: addresses of
+    `namespace` the delete leaves, whose documents its caller is not served: their chunks
+    are counted with the rest's and the figures dropped, so the statements it sends do
+    not depend on those documents."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     retired = {d.source_uri: d.version for d in latest}
-    counts = await knowledge_repo.count_active_by_uri(org, namespace, uris)
+    counts = await knowledge_repo.count_active_by_uri(org, namespace, [*uris, *counted])
+    for u in counted:
+        counts.pop(u, None)
     live_uris = {d.source_uri for d in existing_docs}
     orphans = [u for u in uris if counts.get(u, 0) and u not in retired]
     # Each deleted source's leftovers, as `knowledge.delete`'s.
@@ -6002,10 +6031,7 @@ async def _delete_stored(
             raise
         actor = writer_actor()
         await document_effects.after_delete_many(
-            [
-                WriteContext.deleted(d, route="knowledge.bulk_delete", actor=actor)
-                for d in existing_docs
-            ]
+            [WriteContext.deleted(d, route=route, actor=actor) for d in existing_docs]
         )
         late = await _retire_late_chunks(org, namespace, tombstones)
         for u, n in late.items():
