@@ -977,7 +977,7 @@ async def heads_by_ids(
     admits. Each head served is noted for the request's audit rows that name it
     (`audit_label.note`)."""
     label = await label_scope.scope(org, [namespace])
-    return await _served_heads(
+    return await _heads_by_ids_in(
         org, namespace, memory_ids, label, ch=ch, strong=strong, shared=shared
     )
 
@@ -993,7 +993,7 @@ async def own_heads_by_ids(
     """`heads_by_ids` of the namespace's own rows (`label_scope.without_shadows`), for a
     read that acts on them alone: no shadow row is read, noted or served."""
     label = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
-    return await _served_heads(org, namespace, memory_ids, label, ch=ch, strong=strong)
+    return await _heads_by_ids_in(org, namespace, memory_ids, label, ch=ch, strong=strong)
 
 
 async def settling_heads_by_ids(
@@ -1034,7 +1034,7 @@ async def settling_heads_by_ids(
     return {given: heads[mid] for given, mid in canonical.items() if mid in heads}
 
 
-async def _served_heads(
+async def _heads_by_ids_in(
     org: str,
     namespace: str,
     memory_ids: Sequence[str],
