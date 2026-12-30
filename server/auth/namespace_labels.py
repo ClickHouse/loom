@@ -2055,7 +2055,8 @@ class ItemMemo:
     `LABEL_ITEM_ROWS_LOADED_MAX`, and `counted` those its loads for a count alone
     (`_counted_items`) charged to a bound of their own of that size, so a count never
     takes what a read that serves rows may load; a set either loaded costs neither again.
-    `charged` holds what each set a load took charged, and whether to `counted`.
+    `charged` holds what each set a load took charged, and whether to `counted`, so a set
+    is charged once whichever memo loaded it first (`take_newer`).
     `lock` is held across one scope's bound, load and check, so tasks of the request that
     build scopes at once load and check each item once, within those bounds. `apart` is the
     request's `ApartLoads` (`apart_loads`), which every memo its reads load in apart shares
@@ -2689,6 +2690,9 @@ async def _load_item_sets(
         # The rows it leaves out are of items no check judged: no count holds them.
         per_item_scope.note_uncounted()
         return {}, past
+    # A set the memo took from the request's while this load ran is charged already
+    # (`ItemMemo.take_newer`).
+    charged = {i: count for i, count in charged.items() if (org, i) not in memo.charged}
     if counting:
         memo.counted += sum(charged.values())
     else:

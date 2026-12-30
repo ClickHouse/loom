@@ -580,6 +580,42 @@ async def test_a_block_entered_again_takes_what_the_request_judged_since(
         running.cancel()
 
 
+async def test_a_set_a_block_loads_while_it_takes_the_request_s_is_charged_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a set a block is loading, which the request loaded meanwhile and a block
+    entered from the request took with the request's charge, is charged to the copies'
+    bound again once the block's load ends, so a later set is refused sooner after a
+    links read loaded it."""
+    item = label_scope.ItemRef("acl-" + "a" * 24, "https://docs.example.com/a")
+    started, held = asyncio.Event(), asyncio.Event()
+    calls: list[list[int]] = []
+
+    async def read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
+        calls.append(list(ids))
+        if len(calls) == 1:
+            started.set()
+            await held.wait()
+        return [(i, item.mirror, item.source_uri) for i in ids]
+
+    async def load() -> None:
+        await namespace_labels.load_item_sets(ORG, [namespace_labels.ShadowSet(7, ("t#0",), 7, 3)])
+
+    monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
+    set_current_auth(_caller())
+    request_work.begin()
+    with context.request_memos_apart("links"):
+        own = namespace_labels.items_memo.get()[1]
+        loading = asyncio.create_task(load())
+        await started.wait()
+    await load()
+    with context.request_memos_apart("links"):
+        assert (sorted(own.sets), own.loaded) == ([(ORG, 7)], 3)
+    held.set()
+    await loading
+    assert (calls, own.loaded) == ([[7], [7]], 3)
+
+
 async def test_a_block_after_the_request_renews_its_item_memo_takes_new_copies() -> None:
     """Fails when a block kept apart under a name, entered after the request starts its item
     memo again (`renew_items_memo`), reads the copies taken before, so a request that reads
