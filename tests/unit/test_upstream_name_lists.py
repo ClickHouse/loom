@@ -345,7 +345,13 @@ def _postgres(monkeypatch: pytest.MonkeyPatch, heads: list[dict[str, Any]]) -> N
 
 
 def _head(
-    namespace: str, version: int, label_set: int, *, key: str = KEY, removed: tuple[str, ...] = ()
+    namespace: str,
+    version: int,
+    label_set: int,
+    *,
+    key: str = KEY,
+    removed: tuple[str, ...] = (),
+    memory_id: str = SHARED_ID,
 ) -> dict[str, Any]:
     return {
         "namespace": namespace,
@@ -353,7 +359,7 @@ def _head(
         "user_id": "-",
         "session_id": "-",
         "memory_key": key,
-        "memory_id": SHARED_ID,
+        "memory_id": memory_id,
         "version": version,
         "label_set_id": label_set,
         "reach_removed": list(removed),
@@ -382,11 +388,9 @@ async def test_under_postgres_a_hidden_kept_head_leaves_the_shared_row_as_it_rea
     _postgres(monkeypatch, _kept_heads("newer"))
     found = await upstream_reads.pg_head_versions(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
     assert found.heads == {(NS, SHARED): (SHARED_ID, V2)}
-    # A kept set the loader reached is no head; one it did not reach stays a hidden head.
-    if KEPT_SET in label_scope.kept_unread(await label_scope.scope(ORG, [NS]), NS):
-        assert found.hidden == set() and found.kept == {SHARED: (SHARED_ID, V3)}
-    else:
-        assert found.hidden == {(SHADOW, SHARED)} and found.kept == {}
+    # The reader's scope marks no set of the shadow kept, read whole or short alike, so the
+    # kept version's head is a head under the shadow it may not read.
+    assert found.hidden == {(SHADOW, SHARED)} and found.kept == {}
     ch = _dependent(_row(NS, V1, "A"), _row(NS, V2, "A", deleted=True))
     _on(monkeypatch, ch, _INTO_KEY)
     found = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
@@ -409,6 +413,53 @@ async def test_under_postgres_a_target_head_hidden_while_the_removals_are_unread
     _on(monkeypatch, _dependent(_row(NS, V1, "A")), _INTO_KEY)
     found = await upstream.read_keys(ORG, NS, [KEY], scope=WHOLE_NAMESPACE)
     assert found.versions[KEY] == [] and found.cut == set()
+
+
+# A row at `OLD` that moved to the shared row at `KEY`.
+OLD, OLD_ID = "plan-old", "00000000-0000-0000-0000-00000000000b"
+
+
+async def test_under_postgres_a_kept_head_at_the_key_a_row_went_to_is_no_head_of_the_hop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row at `OLD` moved to the shared row at `KEY` in the shadow, over which another
+    person's kept version is the row key's newest version and its Postgres head. The hop
+    that reads the key the row went to (`upstream._read_moves`) reads the kept heads there
+    before its ladder, as the first read does at `OLD`, and answers as a namespace that
+    never held the kept version, by the same Postgres reads: the shared version listed, it
+    standing in for the kept head, nothing cut or lagging. Fails when the hop judges the
+    kept head as a hidden head, or the kept version as the newest version of the list under
+    the shadow: the row the moved one went to then has no version."""
+    kept_reader = replace(READER, kept={SHADOW: frozenset({KEPT_SET})})
+    monkeypatch.setattr(label_scope, "_loader", _loader(kept_reader))
+    moved = (
+        _row(NS, V1, "M", key=OLD, memory_id=OLD_ID),
+        _row(NS, V2, "M", key=OLD, memory_id=OLD_ID, duplicate_of=SHARED_ID),
+    )
+    went = _row(SHADOW, V2, "S", label_set=READ_SET)
+    old_head = _head(NS, V2, 0, key=OLD, memory_id=OLD_ID)
+
+    async def read(rows: tuple[str, ...], heads: list[dict[str, Any]]) -> tuple[Any, ...]:
+        _postgres(monkeypatch, heads)
+        kept_heads, asked = upstream_reads.pg_memory.kept_heads_at_keys, []
+
+        async def kept_heads_at_keys(org: str, shadow: str, keys: Any, *a: Any, **kw: Any) -> Any:
+            asked.append(list(keys))
+            return await kept_heads(org, shadow, keys, *a, **kw)
+
+        monkeypatch.setattr(upstream_reads.pg_memory, "kept_heads_at_keys", kept_heads_at_keys)
+        _on(monkeypatch, LocalCH(*_setup(*rows)), [])
+        found = await upstream.read_keys(ORG, NS, [OLD], scope=WHOLE_NAMESPACE)
+        return found, upstream.lagging_ids(found.versions, found.heads), asked
+
+    kept = await read(
+        (*moved, went, _row(SHADOW, V3, "K")), [old_head, _head(SHADOW, V3, KEPT_SET)]
+    )
+    assert kept == await read((*moved, went), [old_head, _head(SHADOW, V2, READ_SET)])
+    found, lagging, asked = kept
+    assert [v.version for v in found.versions[KEY]] == [V2] and found.cut == set()
+    assert found.heads[(SHADOW, SHARED)] == (SHARED_ID, V2) and lagging == set()
+    assert asked == [[OLD], [KEY]]
 
 
 # --- the writes ---------------------------------------------------------------------------

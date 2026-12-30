@@ -38,7 +38,8 @@ reader may not read; or a ladder that answers the identity's list under the shad
 missing on another person's kept version, cuts an identity where a namespace that never
 held it reports it as lagging, leaves an older version standing over one the history
 lacks, puts a revision parked below a version the history holds in that version's place,
-or checks one head of an identity in place of the other.
+checks one head of an identity in place of the other, or reads its history before the kept
+heads, so a revision delivered between the two reads is in neither.
 """
 
 from __future__ import annotations
@@ -61,6 +62,7 @@ from server.memory.store import upstream_reads
 from server.memory.store.past_time import HeadFilters, ScopeQuery
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
 from tests.unit.test_past_time_kept_versions import (
+    _COLUMNS,
     HOLDER,
     IDENTITY,
     KEPT,
@@ -654,11 +656,13 @@ def _pg_heads(
     monkeypatch: pytest.MonkeyPatch,
     order: str,
     undelivered: Sequence[dict[str, Any]] = (),
+    delivered: Sequence[str] = (),
 ) -> list[str]:
     """Installs the Postgres heads the ladder reads over `ch`'s `loom.memory`, by their
     names in `order`, and the shadow's heads under a kept set with the `undelivered`
     revisions of their row key, and returns the list each read names itself on when it
-    runs."""
+    runs. The `delivered` versions reach `ch`'s history as the kept heads are read, and
+    that read finds them delivered."""
     calls: list[str] = []
 
     async def heads(keys: Sequence[str]) -> list[dict[str, Any]]:
@@ -675,6 +679,9 @@ def _pg_heads(
         org: str, shadow: str, keys: Sequence[str], kept_sets: Sequence[int], *, scope: Any
     ) -> list[dict[str, Any]]:
         calls.append("kept heads")
+        ch.setup.extend(
+            f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES {row}" for row in delivered
+        )
         return [
             r | {"undelivered": list(undelivered)}
             for r in await heads(keys)
@@ -695,11 +702,12 @@ async def _pg_ladder(
     served_by: Any,
     order: str,
     undelivered: Sequence[dict[str, Any]] = (),
+    delivered: Sequence[str] = (),
 ) -> tuple[Any, ...]:
     """The ladder a reader of the shared set reads over `ch` under the Postgres authority,
     the identities it reports as lagging, the statements it sent and the Postgres reads it
     ran."""
-    calls = _pg_heads(ch, monkeypatch, order, undelivered)
+    calls = _pg_heads(ch, monkeypatch, order, undelivered, delivered)
     read, sent = await _ladder(ch, READER, served_by)
     return read, upstream.lagging_ids(read.versions, read.heads), sent, calls
 
@@ -828,6 +836,29 @@ async def test_a_kept_head_written_between_the_reads_cuts_its_identity(found: st
     ladder = upstream_reads.Ladder({KEY: []}, set(), {})
     beside = upstream_reads.heads_beside(NS, pg, seen, ladder)
     assert beside == ({(NS, KEY_ID): (MEMORY_ID, V1)}, set(), {KEY_ID})
+
+
+@ORDERS
+async def test_a_revision_delivered_as_the_kept_heads_are_read_is_in_the_ladder(
+    order: str, served_by: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority, a shared revision below the kept head is owed until the
+    kept heads are read, which find it delivered. The ladder, read after them, lists it, and
+    it stands in for the kept head: the identity reads as in a namespace whose history and
+    head are that revision, by the same statements, listed and not lagging. Fails when the
+    ladder is read before the kept heads, where the revision is in neither read and the
+    older shared version stands for the identity."""
+    shared = _row(SHADOW, V1 + 1, "S", label=LABELLED)
+    revision = _row(SHADOW, V1 + 2, "R", label=LABELLED)
+    kept = _store((LADDER[0], shared, LADDER[1]), LADDER)
+    read, lagging, sent, calls = await _pg_ladder(
+        kept, monkeypatch, served_by, order, delivered=[revision]
+    )
+    never = _store((LADDER[0], shared, revision), (LADDER[0], revision))
+    assert (read, lagging, sent, calls) == await _pg_ladder(never, monkeypatch, served_by, order)
+    assert [v.version for v in read.versions[KEY]] == [V1 + 2, V1 + 1, V1]
+    stood = {(NS, KEY_ID): (MEMORY_ID, V1), (SHADOW, KEY_ID): (MEMORY_ID, V1 + 2)}
+    assert read.heads == stood and read.cut == set() and lagging == set()
 
 
 @pytest.mark.parametrize("shadow", [True, False], ids=["shadow reader", "plain reader"])

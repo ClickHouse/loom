@@ -1069,9 +1069,7 @@ async def _authority_kept(
     heads: list[tuple[KeyId, int]] = []
     undelivered: dict[KeyId, _KeptLine] = {}
     for head in await pg_memory.heads_with_undelivered(org, shadow, ids, sorted(unread)):
-        if int(head["label_set_id"] or 0) not in unread or not row_in_read_scope(
-            scope, str(head["user_id"]), str(head["session_id"])
-        ):
+        if not row_in_read_scope(scope, str(head["user_id"]), str(head["session_id"])):
             continue
         version, revisions = int(head["version"]), head["undelivered"]
         owed = any(int(r["version"]) == version for r in revisions)

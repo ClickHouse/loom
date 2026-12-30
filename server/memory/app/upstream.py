@@ -4,13 +4,15 @@
 own rows: the watched edges out of the rows' keys (one statement; with none the read
 ends there), the versions of the rows' keys and of the upstream keys (one statement, and
 one more for the state of the requirement, hypothesis, experiment and set-aside decision
-versions among them), under the Postgres authority the heads those versions must hold,
-and, rarely, the keys moved rows came from or went to, the values of versions whose
-hashes differ and the successors of rows that left. Every statement reads plainly, inside
-a caller's sequential scope too: a note can show for the replica lag after a settle,
-where sequential statements would make every read that serves a row wait. Only a
-namespace read again once its writes are published reads sequentially, to see what the
-wait published. The reader's read scope bounds every row counted or named.
+versions among them), under the Postgres authority the heads those versions must hold
+(one statement beside the versions and, for a reader of the shadow, one before them that
+reads the shadow's kept heads and the revisions their history lacks), and, rarely, the
+keys moved rows came from or went to, the values of versions whose hashes differ and the
+successors of rows that left. Every statement reads plainly, inside a caller's
+sequential scope too: a note can show for the replica lag after a settle, where
+sequential statements would make every read that serves a row wait. Only a namespace
+read again once its writes are published reads sequentially, to see what the wait
+published. The reader's read scope bounds every row counted or named.
 
 `notes_for_rows` never raises: a read that fails or outruns its slice (`SLICE_S` times
 `latency_budget_multiplier`), a history cut below the reference time, or a Postgres head
@@ -91,9 +93,11 @@ log = logging.getLogger(__name__)
 # A row whose upstream changed takes three statements one after another (edges, versions,
 # the values whose hashes differ), about 18 ms on a local ClickHouse, four when the
 # versions hold a kind row's state (`version_states`); a page with no watched edge pays
-# one, about 3 ms. `latency_budget_multiplier` scales it, as it scales op budgets: a
-# ClickHouse across a WAN needs more than a local round trip. A write that answers the
-# notes it settles reads them without it (`key_notes`).
+# one, about 3 ms. Under the Postgres authority a reader of the shadow sends one Postgres
+# statement before the versions (`pg_memory.kept_heads_at_keys`), which plans every
+# journal partition; the 18 ms leaves it out. `latency_budget_multiplier` scales it, as it
+# scales op budgets: a ClickHouse across a WAN needs more than a local round trip. A write
+# that answers the notes it settles reads them without it (`key_notes`).
 # not a setting: the most one read of the notes takes
 SLICE_S: Final = 0.05
 # not a setting: the changes memory.get lists, newest first
@@ -292,7 +296,7 @@ async def read_ladder(
     end of the list) still holds under both names, so the key may read unknown until the
     history catches up.
 
-    For a request that may read a row of the shadow, the shadow's heads under a kept set it
+    For a request that reads a set of the shadow, the shadow's heads under a kept set it
     does not read, with the revisions of their row keys the history lacks
     (`upstream_reads.pg_kept_heads`), are read before the ladder: a revision delivered
     between the two reads is then in the ladder, where read the other way round it would be
@@ -303,7 +307,7 @@ async def read_ladder(
     if pg.enabled():
         if label is None:
             label = await label_scope.scope(org, [namespace])
-        if label_scope.reads_shadows(label, [namespace], table="loom.memory"):
+        if label_scope.reads_shadows(label, [namespace]):
             kept = await upstream_reads.pg_kept_heads(
                 org, namespace, head_keys, scope=scope, label=label
             )

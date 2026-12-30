@@ -3336,9 +3336,9 @@ async def head_versions_at_keys(
         return []
     args: list[Any] = [org, keys]
     rows = await pg.fetch(
-        "SELECT c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
-        f"c.memory_id::text AS memory_id, c.version, {_LABEL_FIELDS} "
-        "FROM loom.memory_current c WHERE c.org = $1 AND c.memory_key = ANY($2::text[]) "
+        "SELECT namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id::text AS memory_id, version, {_LABEL_FIELDS} "
+        "FROM loom.memory_current WHERE org = $1 AND memory_key = ANY($2::text[]) "
         f"AND {label_scope.pg_key(label, label_scope.binder(args))}{pg_scope_and(scope, args)}",
         *args,
     )
@@ -3359,8 +3359,10 @@ async def kept_heads_at_keys(
     whose memory row ClickHouse's history lacks (`_kept_with_undelivered`), which
     `upstream_reads.heads_beside` weighs against the history's newest version. One
     statement, so one snapshot of the heads and the deliveries, sent for every request
-    that may read a row of the shadow, whatever the shadow holds; with no such head, it
-    reads the asked keys' heads and nothing of the deliveries or the journal."""
+    that reads a set of the shadow, whatever the shadow holds. It names the journal, which
+    alone holds those revisions' rows, so Postgres plans, and locks, every journal
+    partition for it whatever it finds; with no such head it executes no read of the
+    deliveries or the journal, only of the asked keys' heads."""
     keys = sorted({k for k in memory_keys if not pg.unstorable(k)})
     if not keys or pg.unstorable(org) or pg.unstorable(shadow):
         return []
