@@ -139,9 +139,9 @@ name, a kept version beside its shared one), or a row its caller cannot read, wh
 reads with no label condition as private work (`move._old_key_held`). A kept version and
 the shared one beside it can hold one identity, so the move reads each name apart
 (`move._live_rows`): read together, the newer of the two would stand for both, and a
-hidden one would hide the other. They can hold one memory id too, so the move's lineage
-marker reads the row's history under the other name only when the version there was
-deleted by the write that stored the row under its own name (`labels.SUPERSEDED_TRACE`,
+hidden one would hide the other. They can hold one memory id too, so a lineage marker on
+the row's version under the other name counts only when that version was deleted by the
+write that stored the row under its own name (`labels.SUPERSEDED_TRACE`,
 `move._moved_across`). That deleted version is the row's own and keeps no edge, though a
 replica whose history lacks the deletion, or under the Postgres authority a head the
 history lacks yet, still reads it live (`move._OwnRows`). The move's answer
