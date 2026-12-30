@@ -3673,10 +3673,10 @@ let a reader whom the revision's label leaves out follow the row's id to the tur
 revision's capture stored apart. That open-axis read takes the head on `loom.memory`'s
 rules on either authority, as the exact read does. The source memories a derived row's
 links cite are read by id under the namespace and its shadow, on `loom.memory`'s rules with
-no requested version, and under the Postgres authority from the authority's heads
-(`pg_memory.source_heads_by_ids`), which ClickHouse may not yet hold deleted or `high`. A
-source the caller's label scope leaves out answers as one with no row, in the same
-statement. Search's source passages and
+no requested version, the newer head of an id held under both names served, and under the
+Postgres authority from the authority's heads (`pg_memory.source_heads_by_ids`), whose
+deletion or `high` mark ClickHouse may not hold yet. A source the caller's label scope
+leaves out answers as one with no row, in the same statement. Search's source passages and
 `memory.ask`'s deep pass read a hit's memory under the name it is stored in, under the
 caller's label condition, and its links under that name and, for a shadow, the target,
 whose links they follow by the memory's id alone: a fact revised under a label keeps its id

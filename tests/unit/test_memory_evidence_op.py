@@ -728,9 +728,7 @@ def _derived_under_the_authority(
     monkeypatch.setattr(evidence_reads, "apply_page_trust", untrusted)
     monkeypatch.setattr(memory_repo, "get_by_key", derived)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    monkeypatch.setattr(
-        pg_memory, "source_heads_by_ids", authority.source_heads_by_ids, raising=False
-    )
+    monkeypatch.setattr(pg_memory, "source_heads_by_ids", authority.source_heads_by_ids)
     return ch
 
 
@@ -1144,3 +1142,40 @@ async def test_the_key_read_serves_a_newer_conflicted_row_over_an_older_active_o
     )
     hit = await evidence_reads._key_head(ch, asked, WHOLE_NAMESPACE)
     assert hit is not None and hit["agent"] == "b"
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", ["ns", "ns~derived"])
+async def test_clickhouses_source_read_serves_the_newer_head_of_an_id_held_under_both_names(
+    monkeypatch: pytest.MonkeyPatch, newer: str
+) -> None:
+    """A source held live under the target and, under a label set the caller reads, its
+    shadow (a person's kept version keeps the shared row's id) answers with its newer head
+    alone, whichever name holds it, as the authority's read picks it. Fails when the read
+    returns both heads: the answer then keeps whichever came last, and the target's sorts
+    first, so a newer one there gives way to the shadow's older one."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    mid = "00000000-0000-0000-0000-0000000000a1"
+    rows = ", ".join(
+        f"('o', '{name}', 'a', '-', '-', '{mid}', 'k', 'semantic', 'text in {name}', "
+        f"{2 if name == newer else 1}, {label}, '2026-01-01 00:00:00')"
+        for name, label in (("ns", 0), ("ns~derived", 9))
+    )
+    ch = LocalCH(
+        ddl("memory"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_id, "
+        f"memory_key, memory_type, value, version, label_set_id, created_at) VALUES {rows}",
+    )
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=("ns",), org="o", shadows={"ns~derived": (9,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    asked = MemoryEvidenceInput(org="o", namespace="ns", agent="a", memory_key="digest")
+    heads = await evidence_reads._source_heads(ch, asked, [mid], WHOLE_NAMESPACE)
+    assert [(h["memory_id"], h["namespace"], h["value"]) for h in heads] == [
+        (mid, newer, f"text in {newer}")
+    ]

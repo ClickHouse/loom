@@ -4141,8 +4141,8 @@ async def source_heads_by_ids(
     publication request lets in and no `high` head, both left out before the pick
     (`_newest_in_scope`): the source memories a derived row's links cite, which
     `memory.evidence` serves as ClickHouse's read of them selects them
-    (`evidence_reads._source_memories`). An id held under both names answers with its newer
-    head."""
+    (`evidence_reads._source_heads`). An id held under both names answers with its newer
+    head, as there."""
     rows = await _newest_in_scope(
         HEAD_COLUMNS,
         org,

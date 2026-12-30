@@ -232,13 +232,14 @@ async def _key_head(
 async def _source_heads(
     ch: Any, input: MemoryEvidenceInput, src_ids: list[str], scope: ReadFilters
 ) -> list[dict[str, Any]]:
-    """The live rows of the source memories `src_ids` under the namespace and its derived
-    shadow, inside the read scope and the label scope with no requested version, whatever
-    their expiry, and none that is `high`: a cited memory that is `high` is readable by key
-    alone. Each carries its org, id, key, name and label columns, which identify it to the
-    audit rows that name it (`audit_label.note`). ClickHouse's read selects no content
-    hash: no audit row of the call names a source's, and under FINAL the read would fetch
-    the hash of every row of the namespace it merges.
+    """The newest live row of each source memory of `src_ids` under the namespace or its
+    derived shadow, inside the read scope and the label scope with no requested version,
+    whatever its expiry, the deleted and `high` rows left out before the pick: a cited
+    memory that is `high` is readable by key alone. An id held under both names, or at
+    two keys, answers with its newer row. Each carries its org, id, key, name and label
+    columns, which identify it to the audit rows that name it (`audit_label.note`).
+    ClickHouse's read selects no content hash: no audit row of the call names a source's,
+    and under FINAL the read would fetch the hash of every row of the namespace it merges.
 
     Under the Postgres authority they are the authority's heads
     (`pg_memory.source_heads_by_ids`): ClickHouse may still hold a source the authority
@@ -255,7 +256,9 @@ async def _source_heads(
         "input_namespaces, label_set_id, reach_removed "
         f"FROM loom.memory FINAL WHERE org = {{o:String}} AND {in_label} "
         "AND memory_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL "
-        "AND sensitivity != 'high'" + scope_and(scope, src_params),
+        "AND sensitivity != 'high'"
+        + scope_and(scope, src_params)
+        + " ORDER BY version DESC LIMIT 1 BY memory_id",
         src_params,
     )
     return [{**r, "memory_id": str(r["memory_id"]), "org": input.org} for r in rows]
@@ -270,14 +273,13 @@ async def _source_memories(
     as one with no row."""
     if not src_ids:
         return {}
-    served = {str(h["memory_id"]): h for h in await _source_heads(ch, input, src_ids, scope)}
     out: dict[str, dict[str, Any]] = {}
-    for mid, head in served.items():
+    for head in await _source_heads(ch, input, src_ids, scope):
         # Noted for the call's audit rows, as a read by id notes the head it serves.
         audit_label.note(head)
         val = head.get("value")
         text = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
-        out[mid] = {
+        out[head["memory_id"]] = {
             "role": "memory",
             "observed_at": head.get("created_at"),
             "content": f"[{head.get('memory_key', '')}] {text}",
