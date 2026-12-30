@@ -169,7 +169,7 @@ function LastPass({ pass }: { pass: PassFacts }) {
         : how;
   return (
     <Line>
-      Last pass <ListTime time={pass.startedAt} />
+      Last run <ListTime time={pass.startedAt} />
       {ended && `: ${ended}`}
     </Line>
   );
@@ -205,7 +205,7 @@ function ModelWork({ pass, budget }: { pass: CuratorLastPass; budget: CuratorBud
   const calls = pass.llm_calls ?? 0;
   return (
     <Line>
-      Model work of the last pass: {MODEL[pass.model] ?? pass.model}; {fmtInt(calls)} {calls === 1 ? "call" : "calls"},{" "}
+      Model work of the last run: {MODEL[pass.model] ?? pass.model}; {fmtInt(calls)} {calls === 1 ? "call" : "calls"},{" "}
       {usd(pass.spend_usd ?? 0)}. {budget && spent(budget)}
     </Line>
   );
@@ -263,7 +263,7 @@ const STATES: Record<
     badge: "Schedule off",
     tone: "neutral",
     say: () =>
-      "Only scheduled reviews are off. The findings on this page refresh whenever you open it. In namespace settings, Findings only records regular counts without using a model.",
+      "Findings refresh when you open this page. Only shared memory namespaces can schedule reviews. An admin can choose Findings only in namespace settings to save counts without a model. This also resumes any saved publication rule.",
   },
   deployment_off: {
     badge: "Not running",
@@ -271,14 +271,14 @@ const STATES: Record<
     say: () =>
       "Scheduled reviews cannot run in this namespace yet. The findings on this page refresh whenever you open it.",
   },
-  waiting: { badge: "On", tone: "info", say: (at) => `The first pass is due ${at}.` },
+  waiting: { badge: "On", tone: "info", say: (at) => `The first run is due ${at}.` },
   overdue: {
     badge: "Overdue",
     tone: "warning",
-    say: (at) => `A pass was due ${at}. The worker is behind or stopped.`,
+    say: (at) => `A run was due ${at}. The worker is behind or stopped.`,
   },
-  failed: { badge: "Failed", tone: "danger", say: (at) => `The last pass failed. The next is due ${at}.` },
-  ok: { badge: "On", tone: "success", say: (at) => `The next pass is due ${at}.` },
+  failed: { badge: "Failed", tone: "danger", say: (at) => `The last run failed. The next is due ${at}.` },
+  ok: { badge: "On", tone: "success", say: (at) => `The next run is due ${at}.` },
 };
 
 // The schedule can have a due date even when the worker cannot read the namespace.
@@ -301,7 +301,7 @@ function ScheduledPass({ status }: { status: CuratorStatus }) {
   const last = status.last_pass;
   return (
     <Card
-      title="Scheduled pass"
+      title="Scheduled reviews"
       actions={
         <Link
           component="button"
@@ -309,7 +309,7 @@ function ScheduledPass({ status }: { status: CuratorStatus }) {
           size="sm"
           onClick={() => navigate("runs", { query: { agent: PASS_AGENT } })}
         >
-          Pass history
+          Curator run history
         </Link>
       }
     >
@@ -1166,6 +1166,16 @@ function CurrentFindings({
           {missing && <Line>Some checks were incomplete or unavailable. Open the full report for details.</Line>}
         </Panel>
       </nav>
+      <div className="space-y-2">
+        {schedule && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm">Scheduled reviews</span>
+            <Badge text={schedule.badge} state={schedule.tone} size="sm" />
+          </div>
+        )}
+        {selected === "overview" && <UnmetSetup entries={blockers} />}
+        <Line>Open Full report for setup requirements, review history and checks with no findings.</Line>
+      </div>
       {!isOwnPlace(namespace) && selected === "overview" && (
         <Panel>
           <SectionHeading label="Team rules" level={2} />
@@ -1211,16 +1221,6 @@ function CurrentFindings({
           />
         </Panel>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        {schedule && (
-          <>
-            <span className="text-sm">Scheduled reviews</span>
-            <Badge text={schedule.badge} state={schedule.tone} size="sm" />
-          </>
-        )}
-        <Line>Open Full report for setup requirements, review history and checks with no findings.</Line>
-      </div>
-      {selected === "overview" && <UnmetSetup entries={blockers} />}
     </div>
   );
 }

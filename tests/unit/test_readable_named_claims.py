@@ -1,8 +1,8 @@
-"""`readable_named_claims` lists exactly the named claims the whole gate lets a
-token read: it and `authz.check_authorized(VIEWER, ns)` agree for every kind of
-token here. And the default an unaddressed call lands in is one the gate lets it
-write, whenever it may write any of its claims. A platform admin's default and the
-names it is told leave platform reach out (`test_mcp_default_namespace.py`)."""
+"""`readable_named_claims` lists exactly the named claims the whole gate lets a token read:
+it and `authz.check_authorized(VIEWER, ns)` agree for every kind of token here. And the
+default an unaddressed call lands in is one the gate lets it write, whenever it may write
+any of its claims. An org admin's default and the names it is told leave its reach out
+(`test_mcp_default_namespace.py`)."""
 
 from __future__ import annotations
 
@@ -268,12 +268,12 @@ def test_a_flat_service_account_reads_its_claims_through_its_creator(
 def test_a_platform_admins_claims_name_no_namespace_of_another_org(
     monkeypatch, postgres: bool
 ) -> None:
-    """Platform authority reaches another org's `team`; the claim's `team` is a namespace
-    of the admin's own org, so neither the named claims nor an `all_mine` fan-out there
-    takes it as the caller's. A platform grant held there, under `platform:alice`, counts,
-    as it does at the gate, and a grant of the member of that org named alice does not:
-    read on each request by a ClickHouse-only deployment, from the grant map of the org
-    asked for under Postgres."""
+    """A platform admin's sign-in reaches another org only by a platform grant there, and
+    the claim's `team` is a namespace of the admin's own org, so neither the gate, the named
+    claims nor an `all_mine` fan-out there takes it as the caller's. A platform grant held
+    there, under `platform:alice`, counts, as it does at the gate, and a grant of the member
+    of that org named alice does not: read on each request by a ClickHouse-only deployment,
+    from the grant map of the org asked for under Postgres."""
     import server.core.grant_cache as grant_cache
     from server.auth import context
     from server.core import pg
@@ -293,8 +293,8 @@ def test_a_platform_admins_claims_name_no_namespace_of_another_org(
 
     monkeypatch.setattr(context, "_granted_namespaces", _granted)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", _aliases)
-    admin = _token("alice", ("team", "home"), org="other", roles=(Role.PLATFORM_ADMIN,))
-    assert asyncio.run(_gate_reads(admin, "team"))
+    admin = _token("alice", ("team", "home"), org="other", roles=(Role.WRITER, Role.PLATFORM_ADMIN))
+    assert not asyncio.run(_gate_reads(admin, "team"))
     assert asyncio.run(readable_named_claims(admin, ORG)) == []
     assert asyncio.run(readable_named_claims(admin, "other")) == ["team", "home"]
     # The fixture's map holds alice's grants in every org; this one, only in ORG.
@@ -316,7 +316,7 @@ def test_a_platform_admins_claims_name_no_namespace_of_another_org(
 def test_a_role_only_platform_admin_reads_nothing_in_another_org(
     extra: dict[str, Any],
 ) -> None:
-    """A token holding `platform_admin` it does not wield counts it as writer: the org-wide
+    """A token holding `platform_admin` it does not wield counts it as nothing: the org-wide
     rollup reads none of another org, as the gate admits none of its namespaces by the
     names its claim shares with them."""
     from server.auth import context
@@ -396,9 +396,9 @@ def test_only_a_server_without_sign_in_takes_the_unscoped_org_filter() -> None:
     "admin",
     [
         _token("", ("*",), roles=(Role.ORG_ADMIN,)),
-        _token("", ("team",), roles=(Role.PLATFORM_ADMIN,)),
+        _token("", ("team",), roles=(Role.ORG_ADMIN,)),
     ],
-    ids=["org admin with a * claim", "platform admin"],
+    ids=["org admin with a * claim", "org admin's own token"],
 )
 def test_an_admin_context_without_a_subject_reads_the_org_by_its_role(admin: AuthInfo) -> None:
     """A bound context that reads the org whole by its role is answered

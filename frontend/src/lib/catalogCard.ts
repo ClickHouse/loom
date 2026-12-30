@@ -285,7 +285,7 @@ export function clockLines(clocks: ClocksView | null): ReturnType<typeof clockLi
 }
 
 /** What a namespace admin reads when a mirrored source's copies' spend is left out. */
-export const MIRRORED_SPEND_NOTE = "Mirrored copies' spend is shown to platform admins only.";
+export const MIRRORED_SPEND_NOTE = "Mirrored copies' spend is not counted here.";
 
 /** "Last 30 days: $0.42 embedding, $0.10 extraction". */
 export function costLine(cost: CostView): string {

@@ -61,12 +61,11 @@ export const LOCATE_STATE_WORDS = {
 } as const;
 
 /** What a match's `reason` reads as beside its state: a person erasure, a missing listing
- *  row, a stale access list, a copy no worker verified in time, a deletion clock past its
- *  bound, else the unread reason's words or the removal's cause. */
+ *  row, a copy no worker verified in time, a deletion clock past its bound, else the unread
+ *  reason's words or the removal's cause. */
 const OWN_REASON_WORDS: Record<string, string> = {
   person: "kept out by a person erasure",
   not_listed: "no listing recorded it",
-  acl_stale: "its access list is stale",
   unverified_copy: "no worker verified its source in time",
   stale_copy: "older than its source allows, due for deletion",
   deletion: "its source's deletion clock is past its bound",

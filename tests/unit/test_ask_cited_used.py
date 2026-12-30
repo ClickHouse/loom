@@ -1,6 +1,6 @@
 """An answer's citations are the used signal.
 
-memory.ask credits the memories its synthesized answer cites with a `used`
+memory.ask credits the memories its synthesized answer cites with a `used_cited`
 usage event — only the keys the answer text marks, only on a synthesized,
 non-abstained answer, each in its own namespace — through the same
 key-to-id funnel the recall auto-touch uses.
@@ -189,3 +189,63 @@ async def test_record_usage_for_keys_empty_is_a_noop() -> None:
 
 def test_flag_defaults_on() -> None:
     pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("marked", "written"), [(False, ["contradicted", "used_cited"]), (True, [])]
+)
+async def test_an_ask_whose_knowledge_read_is_marked_writes_no_used_cited_or_contradicted_event(
+    monkeypatch: pytest.MonkeyPatch,
+    credit_spy: list[dict[str, Any]],
+    marked: bool,
+    written: list[str],
+) -> None:
+    """Fails when a memory.ask whose knowledge read marks the request (`plan.marked`)
+    credits a row its answer cites (`used_cited`), marks a row `contradicted` or runs the
+    deferred consistency judge, though the rows are the namespace's own, or when an ask
+    whose knowledge read is not marked stops doing any of them."""
+    import server.memory.app.ask as ask_pkg
+    from server.knowledge.app.source_access import ReadPlan
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.ask import source_context
+    from server.memory.app.ask.result import MemoryAskResult
+    from tests.unit.memory_ask_world import ask_memory, make_env
+
+    def found(key: str, excerpt: str) -> _MemorySearchHit:
+        return _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=excerpt,
+            distance=0.2,
+            similarity=0.8,
+            rank_score=0.8,
+        )
+
+    make_env(monkeypatch)
+    plan = ReadPlan("o")
+    plan.marked = marked
+    judged: list[str] = []
+
+    async def judge() -> None:
+        judged.append("ran")
+
+    async def prepare(input: Any, question: str, **_: Any) -> Any:
+        return source_context.PreparedKnowledge(None, plan)
+
+    async def answered(search_input: Any, **_: Any) -> MemoryAskResult:
+        return MemoryAskResult(
+            answer="She met Samantha at the beach [m1].",
+            memory_keys=["m1"],
+            results=[found("m1", "met Samantha at the beach"), found("m2", "met in June")],
+            consistency="contradicted",
+            contradicted_key="m2",
+            deferred_consistency=judge,
+        )
+
+    monkeypatch.setattr(source_context, "prepare_knowledge", prepare)
+    monkeypatch.setattr(ask_pkg, "ask", answered)
+    await ask_memory(agent="bot")
+    await _drain()
+    assert sorted(c["event_type"] for c in credit_spy) == written
+    assert judged == ([] if marked else ["ran"])

@@ -91,7 +91,7 @@ def test_cli_admin_mint_reads_the_fleet_before_minting(
     monkeypatch.setattr(keyring, "load_for_connected_mint", AsyncMock())
     monkeypatch.setattr("server.cli._ch.check_acceptance", AsyncMock())
     monkeypatch.setattr(access, "run_connected", lambda run, **_declared: asyncio.run(run(None)))
-    monkeypatch.setattr(access, "_audit_platform_admin_mint", AsyncMock(return_value=True))
+    monkeypatch.setattr(access, "_audit_host_mint", AsyncMock(return_value=True))
     monkeypatch.setattr(jwt, "mint_token", mint)
     code = cli.main(
         [
@@ -167,7 +167,7 @@ def test_cli_admin_mint_refuses_an_unread_fleet(monkeypatch, capsys) -> None:
     monkeypatch.setattr(keyring, "load_for_connected_mint", AsyncMock())
     monkeypatch.setattr("server.cli._ch.check_acceptance", AsyncMock())
     monkeypatch.setattr(access, "run_connected", lambda run, **kwargs: asyncio.run(run(connected)))
-    monkeypatch.setattr(access, "_audit_platform_admin_mint", AsyncMock(return_value=True))
+    monkeypatch.setattr(access, "_audit_host_mint", AsyncMock(return_value=True))
     monkeypatch.setattr(jwt, "mint_token", mint)
     code = cli.main(
         [
