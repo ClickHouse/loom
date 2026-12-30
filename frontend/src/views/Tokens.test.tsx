@@ -1267,6 +1267,98 @@ describe("the token form", () => {
     expect(createToken).not.toHaveBeenCalled();
   });
 
+  it("does not offer token claims as grants for a new token", async () => {
+    vi.mocked(registerNamespace).mockResolvedValueOnce({
+      registered: true,
+      created: false,
+      namespace: "project",
+      updated_at: "",
+    });
+    const claim = (name: string) => row(name, { role: "jwt", token_role: "admin" });
+    vi.mocked(listMine)
+      .mockResolvedValueOnce([...ROWS, claim("sealed")])
+      .mockResolvedValueOnce([...ROWS, claim("sealed"), claim("project")]);
+    render(<Setup />);
+    await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+    await createNamespaceNamed("project");
+    await waitFor(() => expect(toast).toHaveBeenCalled(), WAIT);
+    expect(screen.queryByRole("checkbox", { name: "Read sealed" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Read project" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Search order" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+  });
+
+  it.each(["repeat", "skip", "retry", "during"])(
+    "keeps only usable choices across a delayed grant (%s)",
+    async (stage) => {
+      vi.mocked(registerNamespace).mockResolvedValueOnce({
+        registered: true,
+        created: true,
+        namespace: "weekly-review",
+        updated_at: "",
+      });
+      render(<Setup />);
+      await userEvent.click(await screen.findByRole("radio", { name: "Standard token" }, WAIT));
+      await userEvent.click(screen.getByRole("radio", { name: "Only what you choose" }));
+      const box = () => screen.getByRole("checkbox", { name: "Read ns-a" });
+      await userEvent.click(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT));
+      vi.mocked(listMine).mockResolvedValueOnce(ROWS);
+      await createNamespaceNamed("weekly-review");
+      const skip = stage === "skip";
+      const next = skip ? "Stop waiting" : "Retry loading namespaces";
+      const retry = await screen.findByRole("button", { name: next }, WAIT);
+      const change = () => userEvent.click(screen.getByRole("radio", { name: "Codex capture" }));
+      if (stage === "skip" || stage === "retry") await change();
+      let reply!: () => void;
+      vi.mocked(listMine).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            reply = () =>
+              resolve(
+                stage === "repeat"
+                  ? ROWS
+                  : skip
+                    ? [row("ns-a", { role: "viewer" }), row("other-admin")]
+                    : [...ROWS, row("weekly-review")],
+              );
+          }),
+      );
+      await userEvent.click(retry);
+      await waitFor(() => expect(listMine).toHaveBeenCalledTimes(3), WAIT);
+      if (stage === "during") await change();
+      expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+      await act(async () => reply());
+      if (stage === "repeat") {
+        expect(await screen.findByRole("button", { name: next }, WAIT)).toBeEnabled();
+        expect(box()).toBeChecked();
+        expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+        vi.mocked(listMine).mockResolvedValueOnce([...ROWS, row("weekly-review")]);
+        await userEvent.click(screen.getByRole("button", { name: next }));
+        expect(await screen.findByRole("checkbox", { name: "Read weekly-review" }, WAIT)).toBeChecked();
+        expect((await create()).namespaces).toEqual([
+          { namespace: "ns-a", role: "admin" },
+          { namespace: "weekly-review", role: "admin" },
+        ]);
+      } else {
+        if (skip) {
+          expect(screen.queryByRole("checkbox", { name: "Read ns-a" })).toBeNull();
+          expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+          await userEvent.click(screen.getByRole("checkbox", { name: "Read other-admin" }));
+        } else {
+          expect(box()).toBeChecked();
+          expect(screen.getByRole("checkbox", { name: "Read weekly-review" })).not.toBeChecked();
+        }
+        const target = skip ? "other-admin" : "ns-a";
+        expect(await create()).toMatchObject({
+          namespaces: [{ namespace: target, role: "writer" }],
+          saves_to: target,
+          capture_origin: "codex",
+        });
+      }
+      expect(registerNamespace).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("does not wait for a personal grant when the name already existed", async () => {
     vi.mocked(registerNamespace).mockResolvedValueOnce({
       registered: true,

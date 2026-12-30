@@ -108,6 +108,15 @@ function writableWhenNamed(ns: string, mine: readonly MyNamespaceEntry[] | null)
   return isMemoryNamespace(ns, mine) || isCollectionName(ns);
 }
 
+// A name in the caller's token alone cannot be delegated.
+function isTokenGrant(entry: MyNamespaceEntry): entry is MyNamespaceEntry & { role: GrantRole } {
+  return entry.status === "active" && isGrantRole(entry.role);
+}
+
+function captureGrant(entry: MyNamespaceEntry, rows: MyNamespaceEntry[]): boolean {
+  return entry.role === "admin" && entry.status === "active" && canSaveIn(entry.namespace, rows);
+}
+
 /** What the token reads: everything you belong to, or only what is ticked. */
 type Reach = "everything" | "listed";
 /** What a token is for: the person's own coding agent, a general token that writes as
@@ -664,10 +673,12 @@ function TokenForm({
   const storedMine = useStore((s) => s.myNamespaces);
   // Every membership, pending requests too; `mine` is the ones already granted.
   const [rows, setRows] = useState<MyNamespaceEntry[] | null>(null);
-  const mine = useMemo(() => rows?.filter((r) => r.status !== "pending") ?? null, [rows]);
+  const mine = useMemo(() => rows?.filter(isTokenGrant) ?? null, [rows]);
   const [reach, setReach] = useState<Reach>("everything");
   const [type, setType] = useState<CredentialType | "">(defaultType ?? "");
   const capture = isCapture(type);
+  const captureRequested = useRef(capture);
+  const [reloading, setReloading] = useState(false);
   // A "My coding agent" token searches your connected accounts live as you unless turned off.
   const [liveAccounts, setLiveAccounts] = useState(true);
   const liveAccountsHelp = useId();
@@ -715,7 +726,7 @@ function TokenForm({
   const retryMemberships = () => {
     // Both recovery buttons disappear when the read starts.
     (newNsField.current ?? formRef.current?.querySelector<HTMLElement>("#new-token-title"))?.focus();
-    setRows(null);
+    setReloading(true);
     setLoadFailure(null);
     setLoadAttempt((n) => n + 1);
   };
@@ -724,6 +735,7 @@ function TokenForm({
   const membershipError = (error: unknown) => {
     const saved = registered.current;
     const prefix = saved ? (saved.created === false ? `${existedLine(saved.ns)}. ` : `Created ${saved.ns}. `) : "";
+    setReloading(false);
     setRows(null);
     const reason = isStorageBlocked(error)
       ? "Allow site storage for Loom to read your session, then retry."
@@ -734,29 +746,22 @@ function TokenForm({
   };
   const showMemberships = (fresh: MyNamespaceEntry[]) => {
     const saved = registered.current;
-    const grant = saved && fresh.find((r) => r.namespace === saved.ns && r.status === "active");
-    // A token can name the new namespace before its grant reaches the list.
-    if (saved?.created && !isGrantRole(grant?.role)) {
-      forgetShared(`mine:${saved.org}`);
-      setLoadFailure({
-        message: `Created ${saved.ns}. Your access is not listed yet. Retry to include it or stop waiting to keep your previous choices.`,
-        missingGrant: true,
-      });
-      return;
-    }
-    setLoadFailure(null);
+    setReloading(false);
     setRows(fresh);
-    // Access may change while registering or retrying. Keep the search order
-    // and any narrower role the person picked, even after they stop waiting.
+    const grant = saved && fresh.find((r) => r.namespace === saved.ns && isTokenGrant(r));
+    // The credential type can change while the read is in flight.
+    const one = captureRequested.current;
     const available = new Map<string, GrantRole>();
     for (const entry of fresh) {
-      if (entry.status === "pending" || (isCollectionName(entry.namespace) && !offersCollection(entry))) continue;
-      available.set(entry.namespace, entry.kind !== "code" && isGrantRole(entry.role) ? entry.role : "viewer");
+      if (!isTokenGrant(entry) || (isCollectionName(entry.namespace) && !offersCollection(entry))) continue;
+      if (one && !captureGrant(entry, fresh)) continue;
+      available.set(entry.namespace, entry.kind === "code" ? "viewer" : entry.role);
     }
     const added = grant && available.has(grant.namespace) ? grant.namespace : undefined;
     setSelectedNs((prev) => {
       const kept = prev.filter((ns) => available.has(ns));
-      return added && !kept.includes(added) ? [...kept, added] : kept;
+      if (added && !kept.includes(added)) kept.push(added);
+      return one ? kept.slice(0, 1) : kept;
     });
     setNsRole((prev) => {
       const next: [string, GrantRole][] = [];
@@ -767,6 +772,16 @@ function TokenForm({
       return Object.fromEntries(next);
     });
     setMoved("");
+    // A token can name the new namespace before its grant reaches the list.
+    if (saved?.created && !grant) {
+      forgetShared(`mine:${saved.org}`);
+      setLoadFailure({
+        message: `Created ${saved.ns}. Your access is not listed yet. Retry to include it or stop waiting to keep your previous choices.`,
+        missingGrant: true,
+      });
+      return;
+    }
+    setLoadFailure(null);
     if (!saved) return;
     registered.current = null;
     setAddingNs(false);
@@ -804,10 +819,7 @@ function TokenForm({
   const eligibleNs = useMemo(
     () =>
       (mine ?? []).filter(
-        (n) =>
-          n.kind !== "code" &&
-          !isCollectionName(n.namespace) &&
-          (!capture || (n.role === "admin" && n.status === "active" && canSaveIn(n.namespace, mine))),
+        (n) => n.kind !== "code" && !isCollectionName(n.namespace) && (!capture || captureGrant(n, mine ?? [])),
       ),
     [mine, capture],
   );
@@ -938,7 +950,7 @@ function TokenForm({
   const onCreateNamespace = async () => {
     const ns = newNs.trim();
     const owner = whoami?.subject;
-    if (addingNs || !ns || !owner) return;
+    if (addingNs || reloading || !ns || !owner) return;
     setAddingNs(true);
     setNewNsTaken("");
     // Whether only the read of the name was sent: its failure cannot have saved anything.
@@ -1031,7 +1043,12 @@ function TokenForm({
     mine !== null && eligibleNs.length === 0 && eligibleCollections.length === 0 && eligibleRepos.length === 0;
   // Not before the memberships load: the form would describe a token it cannot know.
   const canCreate =
-    !addingNs && !loadFailure && rows !== null && type !== "" && (reach === "everything" || selectedNs.length > 0);
+    !addingNs &&
+    !reloading &&
+    !loadFailure &&
+    rows !== null &&
+    type !== "" &&
+    (reach === "everything" || selectedNs.length > 0);
   // What the ticked list means; how to reorder it is the list's own description (SearchOrder).
   const listHint =
     selectedNs.length === 0
@@ -1069,10 +1086,13 @@ function TokenForm({
         value={type}
         onChange={(value) => {
           setType(value);
+          captureRequested.current = isCapture(value);
           if (isCapture(value)) {
             setReach("listed");
             setSelectedNs((current) =>
-              current.filter((ns) => canSaveIn(ns, mine) && grantRoleOf(mine, ns) === "admin").slice(0, 1),
+              current
+                .filter((ns) => mine?.some((entry) => entry.namespace === ns && captureGrant(entry, mine)))
+                .slice(0, 1),
             );
           }
         }}
@@ -1115,7 +1135,7 @@ function TokenForm({
           }
         />
       ) : (
-        <fieldset className="space-y-3" aria-busy={addingNs && !loadFailure}>
+        <fieldset className="space-y-3" aria-busy={reloading || (addingNs && !loadFailure)}>
           <legend className="sr-only">What this token reads</legend>
           {nothingListed && <p className="text-sm text-text-muted">No namespaces are available for this token yet.</p>}
           {eligibleNs.length > 0 && (
@@ -1286,7 +1306,7 @@ function TokenForm({
                 htmlType="button"
                 iconLeft="plus"
                 onClick={onCreateNamespace}
-                disabled={addingNs || !newNs.trim() || !whoami?.subject}
+                disabled={addingNs || reloading || !newNs.trim() || !whoami?.subject}
                 loading={addingNs && !loadFailure}
               >
                 Create namespace
