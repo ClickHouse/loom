@@ -105,7 +105,7 @@ async def test_one_passage_per_evidence_by_rank_within_budget(monkeypatch):
     link_sql, _ = ch.sql[0]
     assert "FINAL" not in link_sql and "FINAL" not in ev_sql
     assert "argMax(content, created_at)" in ev_sql and "HAVING tomb_latest IS NULL" in ev_sql
-    # One read for every turn of the page, each keyed by the name of the memory that links it.
+    # One read for every turn of the page, each keyed by the name its link is stored in.
     assert len(ch.sql) == 2
     assert "(namespace, evidence_id) IN {pairs:Array(Tuple(String, UUID))}" in ev_sql
     assert ev_params["pairs"] == [("ns", "e1"), ("ns", "e2"), ("ns", "e3")]

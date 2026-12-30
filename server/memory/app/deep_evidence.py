@@ -557,9 +557,9 @@ async def fetch_raw_evidence(
     try:
         labels = await label_scope.scope(org, [namespace])
         readable = terms_names(labels)
-        for name, named in _by_stored_name(hits, namespace, readable).items():
+        for name, stored_hits in _by_stored_name(hits, namespace, readable).items():
             rows, citing = await _joined_under(
-                client, search_input, name, named, labels, read_scope, held_out=held_out
+                client, search_input, name, stored_hits, labels, read_scope, held_out=held_out
             )
             joined += rows
             for memory_id, keys in citing.items():
