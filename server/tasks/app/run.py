@@ -544,7 +544,9 @@ def _recalled_count(recalled: list[str] | None) -> int:
 
 async def _served_recalled(org: str, namespace: str, keys: Collection[str]) -> set[str]:
     """Of recalled `keys`, stripped, those the caller is served, each judged as a hit
-    that names no row (`_served_hits`)."""
+    that names no row (`_served_hits`): none to a caller whose labels may hide a row of the
+    namespace or its shadow, whichever rows are stored at the key; to any other caller, a
+    key while it reads every row stored there (`key_holders.trace_hits_read`)."""
     asked = {TraceHit(k.strip()) for k in keys if k.strip()}
     return {h.memory_key for h in await _served_hits(org, namespace, asked)}
 

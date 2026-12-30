@@ -1190,9 +1190,10 @@ read. The plugins send no key served with `access: "per_item"` in
 whoever searched, and a label may have lapsed since. `run.get` serves, and `run.get` and
 `run.complete` count in `recalled`, only the recalled keys whose served row your labels read
 now, as `memory.search_trace_log` lists them ([labels](../architecture/labels.md)). A key
-the log names no row for (a chunk, a digest, a summary, a key in the run's row, one an
-older build logged) is served only when your labels hide no row of the namespace, and is
-left out whatever rows are stored at it when they may hide one. A key no row holds any
+the log names no row for (a chunk, a digest, a summary, a computed figure, a hit whose row
+the search did not find, a key in the run's row, one an older build logged) is served only
+when your labels hide no row of the namespace, and is left out whatever rows are stored at
+it when they may hide one. A key no row holds any
 more is left out too. A run whose stored
 `recalled_keys` are all hidden from you answers with no `recalled_keys` in its `metadata`,
 as one that stored none does.

@@ -12,6 +12,7 @@ from functools import partial
 from typing import Any, Final, NamedTuple
 
 import server.memory.store as memory_repo
+from server.auth import namespace_labels
 from server.core import label_scope, naming
 from server.core.background import gather_or_cancel
 from server.core.ch import op_named
@@ -158,7 +159,9 @@ async def trace_hits_read(
     org: str, namespace: str, hits: Collection[TraceHit], *, live_only: Collection[str] = ()
 ) -> set[TraceHit]:
     """Of `hits`, as a search's trace row lists them, each a key with the row it came from
-    where the trace names one (`TraceHit`), those the request's label scope serves:
+    where the trace names one (`TraceHit`), those the request's label scope serves. A key
+    a caller holds with no row, such as one a run's row stores, is passed as a hit that
+    names none (`TraceHit(key)`) and judged as such:
 
     - a hit from a row of a namespace other than `namespace` and its derived shadow is
       not served;
@@ -167,10 +170,11 @@ async def trace_hits_read(
       live or deleted, and every other row of that id at the key there
       (`reads.rows_read`), whatever it reads of the other rows at the key;
     - any other hit, which names no row (a chunk, a digest, an entity summary, a computed
-      hit, a hit whose row the search's head read did not find, one a build before rows
-      were named logged, a key a run's row stores), only while the scope hides no row of
-      the namespace and its shadow (`LabelScope.hides_none_of`), so whether a request is
-      served one follows its own scope, never which rows are stored at the key. To such a
+      hit, a memory or current-state hit whose row's head the search did not find or could
+      not read, one a build before rows were named logged, a key a run's row stores), only
+      while the scope hides no row of the namespace and its shadow
+      (`LabelScope.hides_none_of`), so whether a request is served one follows its own
+      scope, never which rows are stored at the key. To such a
       request, by every row its name could mean, under the namespace the trace names for
       it, else under the namespace and its shadow, live or deleted: a memory key, or the
       key a current-state hit quotes, while a row is stored at it and the scope reads
@@ -182,9 +186,12 @@ async def trace_hits_read(
       the scope reads every row stored at the key and is served the session's latest
       digest or a live row holds the key (`link_ends.withheld_digests`); a computed hit's
       key (`COMPUTED_KEYS`) unless the rows a key of that name holds are hidden from it.
-      With nothing hidden these read whether the hit's rows are still stored; a row of a
-      label set stored since the scope's copy of the sets was cached is read as hidden,
-      and its hits are not served.
+      With nothing hidden these read whether the hit's rows are still stored. After them
+      the shadow's live label sets are read again, past the scope's cached copy
+      (`namespace_labels.live_set_ids`): a set is stored before its rows, so one stored
+      since the copy was cached, which the request does not read, or a shadow too large
+      to list, leaves every such hit unserved. That read runs whenever a hit is judged by
+      its name, which follows the hits listed and the scope alone.
 
     A hit whose key is also among `live_only` is served only while the namespace holds a
     live row at the key that the request reads, too (`keys_held`), as a per-item
@@ -250,6 +257,12 @@ async def trace_hits_read(
             read_rows: set[tuple[str, str, str]]
             held: set[str]
             parents, digests, summaries, read_rows, held = await gather_or_cancel(*reads)
+            if by_name:
+                # A set is stored before its rows: every set of a row the reads above found
+                # is live now, whatever the scope's cached copy of the sets holds.
+                stored = await namespace_labels.live_set_ids(org, shadow)
+                if stored is None or not label.hides_none_of(namespace, stored):
+                    by_name = set()
     at_pair: dict[tuple[str, int], list[ReadChunk]] = {}
     for c in found:
         at_pair.setdefault((c.session_id, c.chunk_index), []).append(c)

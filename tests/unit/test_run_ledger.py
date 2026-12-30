@@ -2829,3 +2829,15 @@ def test_truncated_metadata_keeps_the_servers_close_mark(env) -> None:
     cut = json.loads(h._metadata_json({"closed_by": "idle", "notes": "x" * h._METADATA_LIMIT}))
     assert cut.pop("_truncated") is True and cut.pop("_bytes") > h._METADATA_LIMIT
     assert cut == {"closed_by": "idle"}
+
+
+@pytest.fixture(autouse=True)
+def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shadow's live label sets, read past the scope's copy when a hit is judged by its
+    name (`namespace_labels.live_set_ids`): none, as no test here stores a set."""
+    from server.auth import namespace_labels
+
+    async def live_set_ids(org: str, shadow: str) -> frozenset[int]:
+        return frozenset()
+
+    monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)

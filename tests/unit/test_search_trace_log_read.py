@@ -788,3 +788,15 @@ async def test_a_runs_trace_keys_are_read_in_pages_from_its_start() -> None:
     # With no start every row the log keeps is read.
     whole = await run_trace_keys("o", "n", "r1", TraceHit(""), 10, ch=ch)  # type: ignore[arg-type]
     assert [h.memory_key for h in whole] == ["a", "a", "b", "c", "d", "e", "early"]
+
+
+@pytest.fixture(autouse=True)
+def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shadow's live label sets, read past the scope's copy when a hit is judged by its
+    name (`namespace_labels.live_set_ids`): none, as no test here stores a set."""
+    from server.auth import namespace_labels
+
+    async def live_set_ids(org: str, shadow: str) -> frozenset[int]:
+        return frozenset()
+
+    monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)

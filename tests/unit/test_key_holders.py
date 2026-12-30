@@ -304,13 +304,18 @@ _SH = shadow_of(NS)
         ),
     ],
 )
+@pytest.mark.parametrize("hidden", [False, True], ids=["no-hidden-row", "hidden-row"])
 def test_a_hit_that_names_no_row_is_served_only_to_a_scope_that_hides_none(
-    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, open_: bool
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, open_: bool, hidden: bool
 ) -> None:
     """Fails when a hit that names no row is judged by the rows at its key for a scope that
     may hide one: a reader who reads `k`'s own row would learn of a hidden row there from
     `k` left out. Such a scope is served none of them, and none of their reads run; a hit
-    that names its row is judged by that row whatever the scope."""
+    that names its row is judged by that row whatever the scope. Fails too when the read
+    of the shadow's live label sets, which follows the rows a hit judged by its name may
+    have come from, runs for a scope that judges none, or runs or not by the rows stored."""
+    from server.auth import namespace_labels
+
     reads: list[str] = []
 
     async def load(org: str, targets: Any) -> LabelScope:
@@ -319,19 +324,67 @@ def test_a_hit_that_names_no_row_is_served_only_to_a_scope_that_hides_none(
     async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
         if keys:  # the store sends no statement for no key
             reads.append("hidden_keys")
+        return memory_repo.HiddenKeys(set(), set(keys), {}, {(NS, k): not hidden for k in keys})
+
+    async def rows_read(org: str, namespace: str, rows: Any, **_: Any) -> set[Any]:
+        return set(rows)
+
+    async def live_set_ids(org: str, shadow: str) -> frozenset[int]:
+        reads.append("live_set_ids")
+        return scope.loaded.get(shadow, frozenset())
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    monkeypatch.setattr(memory_repo, "rows_read", rows_read)
+    monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
+    assert scope.hides_none_of(NS) is open_
+    named = TraceHit("k", NS, "id-1")
+    served = asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit("k"), named}))
+    assert served == ({TraceHit("k"), named} if open_ and not hidden else {named})
+    assert reads == (["hidden_keys", "live_set_ids"] if open_ else [])
+
+
+@pytest.mark.parametrize(
+    ("stored", "open_"),
+    [
+        (frozenset({7}), True),
+        # A set stored since the scope's copy was cached, which it does not read.
+        (frozenset({7, 9}), False),
+        # A shadow too large for one read to list.
+        (None, False),
+    ],
+    ids=["as-cached", "set-past-copy", "too-many"],
+)
+def test_a_hit_that_names_no_row_is_served_by_the_shadows_sets_stored_now(
+    monkeypatch: pytest.MonkeyPatch, stored: frozenset[int] | None, open_: bool
+) -> None:
+    """Fails when a hit that names no row is served by the label sets the scope's cached
+    copy holds, though a set the reader does not read is stored now: a row of it may stand
+    at the key. A hit that names its row is judged by that row alone."""
+    from server.auth import namespace_labels
+
+    scope = LabelScope(targets=(NS,), shadows={_SH: (7,)}, loaded={_SH: frozenset({7})})
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        return scope
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
         return memory_repo.HiddenKeys(set(), set(keys), {}, {(NS, k): True for k in keys})
 
     async def rows_read(org: str, namespace: str, rows: Any, **_: Any) -> set[Any]:
         return set(rows)
 
+    async def live_set_ids(org: str, shadow: str) -> frozenset[int] | None:
+        assert shadow == _SH
+        return stored
+
     monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
     monkeypatch.setattr(memory_repo, "rows_read", rows_read)
-    assert scope.hides_none_of(NS) is open_
+    monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
     named = TraceHit("k", NS, "id-1")
     served = asyncio.run(key_holders.trace_hits_read(ORG, NS, {TraceHit("k"), named}))
     assert served == ({TraceHit("k"), named} if open_ else {named})
-    assert reads == (["hidden_keys"] if open_ else [])
 
 
 def test_a_hit_whose_trace_names_its_namespace_is_judged_under_that_name_alone(
@@ -615,3 +668,15 @@ def test_a_runs_pages_wait_for_postgres_once(monkeypatch: pytest.MonkeyPatch) ->
     served = asyncio.run(key_holders.run_keys_served(ORG, NS, "r1", 1))
     assert served == key_holders.RunKeys(["b-served"], set(), [TraceHit("b-served")])
     assert admitted == [[NS, shadow_of(NS)]]
+
+
+@pytest.fixture(autouse=True)
+def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shadow's live label sets, read past the scope's copy when a hit is judged by its
+    name (`namespace_labels.live_set_ids`): none, as no test here stores a set."""
+    from server.auth import namespace_labels
+
+    async def live_set_ids(org: str, shadow: str) -> frozenset[int]:
+        return frozenset()
+
+    monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)

@@ -64,14 +64,16 @@ def _trace_row(
     )
 
 
-def _reader(monkeypatch: pytest.MonkeyPatch, readable: tuple[int, ...]) -> None:
-    """A namespace admin whose labels read the sets `readable` of the shadow, which holds
-    sets 7 and 9."""
+def _reader(
+    monkeypatch: pytest.MonkeyPatch, readable: tuple[int, ...], loaded: tuple[int, ...] = (7, 9)
+) -> None:
+    """A namespace admin whose labels read the sets `readable` of the shadow, whose sets
+    were `loaded` when its scope was read."""
     from server.auth import authz
 
     async def load(org: str, targets: Any) -> label_scope.LabelScope:
         return label_scope.LabelScope(
-            targets=tuple(targets), shadows={_SHADOW: readable}, loaded={_SHADOW: frozenset({7, 9})}
+            targets=tuple(targets), shadows={_SHADOW: readable}, loaded={_SHADOW: frozenset(loaded)}
         )
 
     async def admin(*_a: Any, **_kw: Any) -> bool:
@@ -81,13 +83,21 @@ def _reader(monkeypatch: pytest.MonkeyPatch, readable: tuple[int, ...]) -> None:
     monkeypatch.setattr(authz, "row_in_scope", admin)
 
 
-def _store(monkeypatch: pytest.MonkeyPatch, *rows: str) -> LocalCH:
-    """`rows` and the traces below, read through the server's client."""
+def _store(monkeypatch: pytest.MonkeyPatch, *rows: str, sets: tuple[int, ...] = (7, 9)) -> LocalCH:
+    """`rows`, the shadow's label sets `sets` and the traces below, read through the
+    server's client."""
     import server.core.ch as ch_mod
     from server.memory.app.search import trace
 
+    stored = ", ".join(f"('o', '{_SHADOW}', {s})" for s in sets)
     ch = LocalCH(
         *rows,
+        ddl("label_sets"),
+        *(
+            [f"INSERT INTO loom.label_sets (org, namespace, label_set_id) VALUES {stored}"]
+            if sets
+            else []
+        ),
         ddl("search_trace_log"),
         # Its hits came from the hidden row, then from the namespace's row, at `k1`.
         _trace_row(
@@ -180,6 +190,24 @@ def test_a_reader_whose_labels_hide_no_row_is_listed_a_hit_that_names_none(
     local = _store(monkeypatch, *_MEMORY)
     assert _listed("r3") == (["k1", "k2"], [0.4, 0.3], 2)
     assert _run_keys(local, "r3") == ["k1", "k2"]
+
+
+@pytest.mark.parametrize("stored", [(7,), (7, 9)], ids=["set-in-copy", "set-past-copy"])
+def test_a_hit_that_names_no_row_is_judged_by_the_sets_stored_now_not_by_the_scopes_copy(
+    monkeypatch: pytest.MonkeyPatch, stored: tuple[int, ...]
+) -> None:
+    """Fails when a hit that names no row is served by the label sets the reader's scope
+    loaded when set 9 was stored after that copy, on another replica: a row of set 9 may
+    stand at the key, and the reader does not read set 9. A set is stored before its rows,
+    so reading the shadow's sets after the trace closes the window."""
+    _reader(monkeypatch, (7,), loaded=(7,))
+    # A set is stored before its rows: the hidden row stands only once set 9 does.
+    rows = _MEMORY if 9 in stored else tuple(r for r in _MEMORY if HIDDEN not in r)
+    local = _store(monkeypatch, *rows, sets=stored)
+    served = (["k1", "k2"], [0.4, 0.3], 2) if stored == (7,) else ([], [], 0)
+    assert _listed("r3") == served
+    assert _run_keys(local, "r3") == served[0]
+    assert _listed("r5") == (["k1"], [0.1], 1)
 
 
 def _run_keys(local: LocalCH, run_id: str) -> list[str]:

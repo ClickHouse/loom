@@ -498,3 +498,15 @@ def test_an_outcome_of_a_runs_keys_gives_no_place_in_the_cut_to_a_hit_that_names
     assert [e["memory_id"] for e in events] == [i for _, i in credited]
     # Only the hits that can take credit are judged, each by its row.
     assert judged == [sorted(("n", i, k) for k, i in credited)]
+
+
+@pytest.fixture(autouse=True)
+def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shadow's live label sets, read past the scope's copy when a hit is judged by its
+    name (`namespace_labels.live_set_ids`): none, as no test here stores a set."""
+    from server.auth import namespace_labels
+
+    async def live_set_ids(org: str, shadow: str) -> frozenset[int]:
+        return frozenset()
+
+    monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)

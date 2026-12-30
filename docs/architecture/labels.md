@@ -2405,9 +2405,9 @@ for a memory the rows read serves, so another label set's writer of the key rais
 
 The search trace log records the hits each search served, whoever asked: each key of
 `returned_keys` and, at the same place of `returned_rows`, the row its hit came from, the
-namespace that row is stored in (a labelled row's derived shadow) and the memory's id, each
-'' where the search read none (`search_types.trace_row`: the id is the one the search's head
-read found). Each read of the log judges the hits through one rule
+namespace that row is stored in (a labelled row's derived shadow) and the memory's id, the
+id '' where the hit names no memory row and the namespace '' where the search read none
+(`search_types.trace_row`). Each read of the log judges the hits through one rule
 (`key_holders.trace_hits_read`) that `memory.search_trace_log`, `run.get`, `run.complete`
 and `memory.outcome_run` share:
 
@@ -2419,8 +2419,8 @@ and `memory.outcome_run` share:
   every other row of that id at the key there (`reads.rows_read`), whatever it reads of the
   other rows at the key;
 - any other hit names no row: a chunk, a session digest, an entity summary, a computed hit
-  (`derived_aggregate`, `temporal_diff`), a hit whose row the search's head read did not
-  find, each hit of a trace row logged before `returned_rows` existed or whose rows do not
+  (`derived_aggregate`, `temporal_diff`), a memory or current-state hit whose row's head
+  the search did not find or could not read, each hit of a trace row logged before `returned_rows` existed or whose rows do not
   match its keys one for one ([rolling upgrades](rolling-upgrades.md)), and each recalled
   key a run's row stores. Such a hit is served only to a request whose scope hides no row
   of the namespace and its shadow (`LabelScope.hides_none_of`): no removal it does not
@@ -2445,9 +2445,15 @@ and `memory.outcome_run` share:
     row, a transcript's, is judged by its own label columns;
   - a computed hit's key: no row a key of that name holds is hidden.
 
-  With nothing hidden, these reads tell only whether the hit is still stored. A row of a
-  label set stored since the scope's copy of the sets was cached is read as hidden, and
-  its hits are not served.
+  With nothing hidden, these reads tell only whether the hit is still stored. The scope
+  judges the shadow's sets by the copy this replica cached, which may predate a set
+  another replica stored since, whose rows the scope reads as hidden. So after those reads
+  the shadow's live sets are read again, past the copy and sequentially consistent
+  (`namespace_labels.live_set_ids`): a set is stored before its rows, so the sets read then
+  hold the set of every row the reads found, and when the scope does not read each of
+  them, or the shadow holds more sets than one read lists, no such hit is served. That
+  read runs whenever a hit is judged by its name, which follows the hits the row lists and
+  the request's scope alone, never the rows stored.
 
 A key names no row on its own: one key holds a row for each writer and session, and a
 labelled version of it in the shadow, so the name alone cannot tell which of them a hit came
@@ -2455,11 +2461,17 @@ from. Judged by the rows at its name, a hit that names no row would tell a reade
 rows hidden from it: served while the reader reads any row there, a key would be listed
 with the score a hidden row took; served only while it reads every row, a key whose own row
 the reader reads would be left out because a hidden row is stored there. So whether such a
-hit is served follows the reader's own scope alone. The trace names the row of a memory or
-current-state hit by the id the search's head read found. It names no row for the other
-kinds, only the namespace the leg read each in: a chunk's row is told apart by its content
-hash and import user, and an entity summary's by its writer and user, which
-`returned_rows` does not hold, and a digest is served by the rows it repeats.
+hit is served follows the reader's own scope alone. The trace names the row of a memory hit
+by the id the search's head read found, before the answer. A current-state hit's leg reads
+`loom.memory_embeddings`, which holds no id: the search names the row it quotes by the
+head of that row, read by its identity in one statement for all such hits of the search,
+after the answer and before the trace row is stored (`telemetry._name_current_state`), so
+the read adds nothing to the answer's latency. A memory or current-state hit whose head
+neither read found, or whose read failed, names no row. Nor do the other kinds, only the
+namespace the leg read each in: a chunk's row is told apart by its content hash and import
+user, and an entity summary's by its writer and user, which `returned_rows` does not hold;
+a digest is served by the rows it repeats; and a computed hit is figured from several
+rows.
 
 It fails closed: a hit no row holds now, such as one whose row retention or an erasure
 removed, is not served, since nothing tells whether that row was labelled, and a read that
