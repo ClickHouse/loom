@@ -490,6 +490,51 @@ async def test_a_revision_of_a_decision_stored_in_the_shadow_is_declined_and_nev
     assert people.states == ["declined"] and out.changed
 
 
+@pytest.mark.parametrize("action", ["correct", "accept"])
+async def test_a_rewrite_of_a_decision_stored_in_the_shadow_writes_nothing_and_shows_nothing(
+    people: _People, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """A labelled write stores the decision's row in the namespace's derived shadow, and
+    the review queue and memory.get offer no correction or accept of it. Fails when either
+    sent anyway writes anything, a correction's dry run included, or when the answer
+    tells a caller the label leaves the row out more than it tells of an id nobody holds:
+    a caller who reads the row is answered that the decision has no live record, read
+    where the row is stored and never from a row of the namespace they may not read."""
+    head = people.m.op.head
+    shadow = shadow_of("ns")
+    people.m.op.held[MID] = shadow
+    people.m.op.world.heads[MID] = head.model_copy(update={"namespace": shadow, "label_set_id": 21})
+    people.propose(key=("ns", head.agent, head.user_id, head.session_id, head.memory_key))
+    fixed = CorrectFields(owner="Dana")
+
+    async def send(**kw: Any) -> Any:
+        if action == "accept":
+            return await _decide(BEN, "accept", **kw)
+        return await _review(BEN, "correct", if_match_sha256=SHA, fields=fixed, **kw)
+
+    def nothing_written() -> bool:
+        return (people.rewrites, people.states, people.restamps) == ([], [], []) and (
+            people.m.op.world.records == []
+        )
+
+    tries = [{}, {"dry_run": True}] if action == "correct" else [{}]
+    for kw in tries:
+        with pytest.raises(NotFoundError) as e:
+            await send(**kw)
+        assert str(e.value) == dr._NO_RECORD and nothing_written()
+
+    async def unread(org: str, ns: str, mid: str, **_: Any) -> None:
+        return None  # the caller's label scope holds none of the row's label sets
+
+    monkeypatch.setattr(dr, "live_head_by_id", unread)
+    with pytest.raises(NotFoundError) as hidden:
+        await send()
+    people.m.op.held.clear()
+    with pytest.raises(NotFoundError) as missing:
+        await send()
+    assert hidden.value.to_detail() == missing.value.to_detail() and nothing_written()
+
+
 async def test_a_persons_confirm_of_a_decision_stored_in_the_shadow_turns_its_leads_reviewed(
     people: _People,
 ) -> None:

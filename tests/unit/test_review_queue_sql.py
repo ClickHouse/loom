@@ -8,9 +8,10 @@ proposal's.
 
 A defect these fail on: a page that keeps or drops such a decision by the proposal's
 edge, so `has_check_flags` and `participant_mine` judge a source the served row never
-shows. Each kind read from a decision row lists a row of the namespace's derived shadow
-the request's label condition admits, as the worklist counts it. Skips without the
-`clickhouse` binary."""
+shows. A version stated again lists a row of the namespace's derived shadow the request's
+label condition admits, as the worklist counts it; an owner who left never lists one,
+since only a correction sets a new owner and a decision stored there is never rewritten.
+Skips without the `clickhouse` binary."""
 
 from __future__ import annotations
 
@@ -119,15 +120,10 @@ def test_a_decision_is_paged_by_its_own_source_never_its_proposals(kind: str) ->
 SHADOW = naming.shadow_of(NS)
 READ_SET = 7
 OWNER = "decision:owner:k-ana"
-# A writer's recorded decision whose row a labelled write stored in the shadow, its owner
-# tag carried; its record stays in the namespace, and a narrowing stated it again.
-SHADOW_SETUP = [
-    *TABLES,
+# The record of a writer's decision:9, kept in the namespace, which a narrowing stated
+# again.
+RESTATED = [
     ddl("memory_records"),
-    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-    " memory_type, value, version, memory_id, status, tags, label_set_id, input_namespaces)"
-    f" VALUES ('{ORG}', '{SHADOW}', 'writer', '-', '-', 'decision:9', 'decision',"
-    f" 'Decided.', 1, '{_id(9)}', 'active', ['{OWNER}'], {READ_SET}, ['r1#0'])",
     "INSERT INTO loom.memory_records (record_id, org, namespace, schema_id, schema_name,"
     " memory_key, identity_agent, status, version) VALUES"
     f" ('{_id(90)}', '{ORG}', '{NS}', '{_id(91)}', 'decision', 'decision:9', 'writer',"
@@ -136,6 +132,15 @@ SHADOW_SETUP = [
     " removal_id, cause, due_at, state, on_fail, next_at, version) VALUES"
     f" ('{ORG}', '{NS}', 'writer', 'decision:9', '{_id(90)}', 'r', 'removed', now64(3),"
     " 'done', 'move', now64(3), 1)",
+]
+# That decision's row, which a labelled write stored in the shadow, its owner tag carried.
+SHADOW_SETUP = [
+    *TABLES,
+    *RESTATED,
+    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+    " memory_type, value, version, memory_id, status, tags, label_set_id, input_namespaces)"
+    f" VALUES ('{ORG}', '{SHADOW}', 'writer', '-', '-', 'decision:9', 'decision',"
+    f" 'Decided.', 1, '{_id(9)}', 'active', ['{OWNER}'], {READ_SET}, ['r1#0'])",
 ]
 
 
@@ -161,15 +166,14 @@ READS = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (READ_SET,)})
 # `owner_unadmitted` is read on a collection's mirror alone (`_unadmitted_leg`), a reserved
 # name whose derived shadow the label loader never reads: its arm's statement is checked in
 # tests/unit/test_review_queue_kinds.py.
-@pytest.mark.parametrize("kind", ["returned", "owner_inactive"])
-def test_a_decision_row_in_the_shadow_the_request_reads_is_listed(kind: str) -> None:
+def test_a_decision_row_in_the_shadow_the_request_reads_is_listed() -> None:
     """Fails when a kind read from decision rows keeps only the namespace's own rows
     beside the label condition, which lets in the shadow's rows the request reads: the
     queue misses a decision the worklist counts."""
-    (listed,) = _shadow_page(kind, READS)
-    assert (listed[0], listed[2]) == (_id(9), [kind])
+    (listed,) = _shadow_page("returned", READS)
+    assert (listed[0], listed[2]) == (_id(9), ["returned"])
     # A request that reads no set of the shadow lists nothing.
-    assert _shadow_page(kind, label_scope.LabelScope(targets=(NS,))) == []
+    assert _shadow_page("returned", label_scope.LabelScope(targets=(NS,))) == []
 
 
 def _owned(namespace: str, n: int, said: str, label_set: int) -> str:
@@ -181,20 +185,34 @@ def _owned(namespace: str, n: int, said: str, label_set: int) -> str:
     )
 
 
+# The namespace and its shadow each hold a live row of one decision's identity, as a
+# labelled write leaves them when retiring the other version fails; the request reads both.
+BOTH_NAMES = [
+    *TABLES,
+    _owned(NS, 31, "2026-01-02 00:00:00", 0),
+    _owned(SHADOW, 32, "2026-01-05 00:00:00", READ_SET),
+]
+
+
 def test_each_row_of_an_identity_live_under_both_names_is_listed_at_its_own_time() -> None:
-    """The namespace and its shadow each hold a live row of one decision's identity, as a
-    labelled write leaves them when retiring the other version fails. Fails when a kind
-    read from a decision row pairs with every row of its identity, so each row is listed
-    at whichever row's time the grouping meets first, and the order and the cursor move
-    between reads."""
-    setup = [
-        *TABLES,
-        _owned(NS, 31, "2026-01-02 00:00:00", 0),
-        _owned(SHADOW, 32, "2026-01-05 00:00:00", READ_SET),
+    """Fails when a kind read from a decision row pairs with every row of its identity, so
+    each row is listed at whichever row's time the grouping meets first, and the order and
+    the cursor move between reads."""
+    assert _shadow_page("returned", READS, [*BOTH_NAMES, *RESTATED]) == [
+        (_id(32), "2026-01-05 00:00:00.000", ["returned"]),
+        (_id(31), "2026-01-02 00:00:00.000", ["returned"]),
     ]
-    assert _shadow_page("owner_inactive", READS, setup) == [
-        (_id(32), "2026-01-05 00:00:00.000", ["owner_inactive"]),
-        (_id(31), "2026-01-02 00:00:00.000", ["owner_inactive"]),
+
+
+def test_a_decision_row_in_the_shadow_never_waits_for_a_new_owner() -> None:
+    """A decision whose owner left, stored in the shadow under a set the request reads.
+    Fails when the owner_inactive arm, whose predicate the worklist count shares
+    (`open_owned_sql`), lists the shadow's row: only a correction sets a new owner, and
+    decision.review refuses one of a decision stored there, so the row would wait for an
+    action no reviewer can take. The row of the namespace is listed."""
+    assert _shadow_page("owner_inactive", READS) == []
+    assert _shadow_page("owner_inactive", READS, BOTH_NAMES) == [
+        (_id(31), "2026-01-02 00:00:00.000", ["owner_inactive"])
     ]
 
 

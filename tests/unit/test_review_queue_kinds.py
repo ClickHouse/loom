@@ -3,7 +3,9 @@ every kind its decision waits for, whatever `kind` listed it, a pending proposed
 with its changes and source, a mined decision no person confirmed, or an owner no person
 confirmed, and to a writer alone an owner who left; a recorded decision is listed under no
 item; a row whose reads no longer find a kind it was listed for is dropped; a `kind` asks
-the page for that kind alone; and `owner_inactive` is refused below writer."""
+the page for that kind alone; `owner_inactive` is refused below writer; and a decision
+stored in the namespace's derived shadow is offered no correct or accept and never waits
+for a new owner, since decision.review never rewrites it."""
 
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope, naming
 from server.core.errors import AuthInsufficientError
 from server.core.hashing import served_content_sha256
 from server.memory.app import decision_trust
@@ -28,9 +31,12 @@ from server.memory.store.records import DecisionRecord
 from tests.unit.test_review_queue import (
     _KEY_NAMES,
     _NAMES,
+    ANA,
     CY,
     NOW,
     NS,
+    READ_SET,
+    SHADOW,
     _edge,
     _facts,
     _list,
@@ -242,6 +248,51 @@ async def test_a_row_names_every_kind_whatever_kind_listed_it(
     queue.writer = False
     (served,) = (await _list(kind="people_lead")).rows
     assert served.kinds == ["proposed_revision", "people_lead"]
+
+
+@pytest.mark.parametrize("stored", [NS, SHADOW], ids=["namespace", "shadow"])
+async def test_a_decision_stored_in_the_shadow_waits_for_no_rewrite(
+    queue: _Queue, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """A decision listed for its people, with a pending proposed revision kept under the
+    namespace and an owner whose account left, served to an admin. Stored in the
+    namespace's derived shadow by a labelled write, it fails when its row offers or
+    refuses correct or accept, or names owner_inactive, which only a correction settles:
+    a reviewer's version is written with no label beside the decision's records, which
+    the namespace alone keeps, so decision.review refuses both as for a decision with no
+    live record. Confirm, reject and decline stay offered, and withdraw once the admin's
+    own confirmation stands, as on the decision stored in the namespace."""
+
+    async def inactive_keys(org: str) -> Any:
+        return type("Left", (), {"owner_tags": {"decision:owner:k1": 1}})()
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = {naming.shadow_of(t): (READ_SET,) for t in targets or ()}
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
+
+    monkeypatch.setattr(rq.decision_owners, "inactive_keys", inactive_keys)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    row = _confirmed(queue, 1, ("people_lead",), tags=["decision:owner:k1"])
+    queue.decisions.append(
+        _decision(row, {"outcome": "Ship on Friday", "owner": "Ann", "owner_basis": "field"})
+    )
+    queue.proposals[row.memory_key] = [_proposal(row)]
+    queue.heads[str(row.memory_id)] = row.model_copy(
+        update={"namespace": stored, "label_set_id": READ_SET if stored == SHADOW else 0}
+    )
+    queue.writer = queue.admin = True  # Cy's confirmation stands: a mark needs an admin
+    rewrites = stored == NS
+    (served,) = (await _list(kind="people_lead")).rows
+    kinds = ["proposed_revision", "people_lead"]
+    assert served.kinds == ([*kinds, "owner_inactive"] if rewrites else kinds)
+    offered = ["confirm", "correct", "reject", "accept", "decline"]
+    assert served.review_actions == (offered if rewrites else ["confirm", "reject", "decline"])
+    assert served.review_refusals == {} and served.review_refusal_text == {}
+    sha = served_content_sha256(row.value)
+    queue.records.append(_record(str(row.memory_id), "confirm", f"human:{ANA}", 2, sha))
+    (served,) = (await _list(kind="people_lead")).rows
+    offered = ["correct", "reject", "withdraw", "accept", "decline"]
+    assert served.review_actions == (offered if rewrites else ["reject", "withdraw", "decline"])
 
 
 async def test_an_item_filter_lists_no_recorded_decision(queue: _Queue) -> None:

@@ -38,6 +38,9 @@ PROPOSAL_ACTIONS = ("accept", "decline")
 REVIEW_ACTIONS = (*BASE_ACTIONS, *PROPOSAL_ACTIONS)
 # The actions taken only over the content the caller read (`if_match_sha256`).
 HASHED_ACTIONS = ("confirm", "correct", "reject", "accept")
+# The actions that write a reviewer's version of the decision, which no read offers on a
+# decision stored in its namespace's derived shadow (`RowFacts.stored_apart`).
+REWRITE_ACTIONS = ("correct", "accept")
 # The actions a review record holds: an accept is recorded as the reviewer's `correct` (the
 # version they wrote, confirmed in the same review), and a decline as the proposal's own
 # state, so a build that knows neither folds every record the same.
@@ -189,6 +192,10 @@ class RowFacts:
     # A per-item decision no one its item's list admits may review
     # (`decision_review_rights`).
     no_reviewer: bool = False
+    # Stored in its namespace's derived shadow: a reviewer's version is written with no
+    # label beside the decision's records, which the namespace alone keeps, so it has no
+    # live record to rewrite (`decision_review._live_writer`).
+    stored_apart: bool = False
 
 
 # Whether a person stands behind a decision at its current content.
@@ -868,6 +875,7 @@ __all__ = [
     "REVIEW_HISTORY_FULL",
     "REVIEW_KINDS",
     "REVISION_ID",
+    "REWRITE_ACTIONS",
     "SENSITIVE",
     "TEXT_FIELDS",
     "UNDATED_KINDS",

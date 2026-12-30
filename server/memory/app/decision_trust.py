@@ -46,7 +46,7 @@ from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
 from server.core import request_work
 from server.core.datetimes import as_aware_utc
-from server.core.naming import is_mirror_name, target_of
+from server.core.naming import is_mirror_name, is_shadow, target_of
 from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app import discussion_reads, field_masking
 from server.knowledge.app.discussion_reads import ItemFacts
@@ -110,6 +110,7 @@ from server.memory.domain.review_copy import refusal_text
 from server.memory.domain.review_state import (
     CALLER_REVIEWS,
     MINED_ORIGINS,
+    REWRITE_ACTIONS,
     CallerReview,
     ReviewRecord,
     RowFacts,
@@ -353,7 +354,9 @@ def review_choice(
     spellings (`ids`), the item's kind and `source`, the name of the source it came from
     ('' unless the caller may read its document: `CitedFacts.source`), and the action of
     the caller's own standing review: their mark on a rejected decision, else their
-    confirmation."""
+    confirmation. A decision stored in its namespace's derived shadow (`row.stored_apart`)
+    is offered neither correct nor accept, open or refused: its rewrite refuses it as one
+    with no live record, which decision.review answers to either."""
     offer = review_offer(
         caller=caller,
         ids=ids,
@@ -365,13 +368,17 @@ def review_choice(
         records=records,
         revision=revision,
     )
+    actions, refusals = offer.actions, offer.refusals
+    if row.stored_apart:
+        actions = [a for a in actions if a not in REWRITE_ACTIONS]
+        refusals = {a: why for a, why in refusals.items() if a not in REWRITE_ACTIONS}
     mine = (
         own_reject(records, caller) if row.status == "rejected" else own_standing(records, caller)
     )
     action = mine.action if mine is not None else ""
     return ReviewChoice(
-        offer.actions,
-        offer.refusals,
+        actions,
+        refusals,
         {
             a: refusal_text(
                 a,
@@ -381,7 +388,7 @@ def review_choice(
                 emails=ids.spellings,
                 source=source,
             )
-            for a, why in offer.refusals.items()
+            for a, why in refusals.items()
         },
         offer.participant,
         action if action in CALLER_REVIEWS else "",
@@ -1004,6 +1011,7 @@ def row_facts(row: Row, *, current_sha256: str | None = None) -> RowFacts:
         verified_via=str(_field(row, "verified_via") or ""),
         updated_at=as_aware_utc(updated_at) if updated_at is not None else None,
         rejection_reason=str(_field(row, "rejection_reason") or ""),
+        stored_apart=is_shadow(str(_field(row, "namespace") or "")),
     )
 
 
@@ -1668,10 +1676,14 @@ async def owners_left(org: str, rows: Sequence[Row]) -> set[str]:
     """The memory ids among `rows` (MemoryRows, or head dicts with `tags`) of an open
     decision (`decision_schema.outcome_open`) whose owner's account was deactivated or
     removed: a row carrying an owner tag of a departed person's key, as the queue's
-    `owner_inactive` kind lists it. The directory is read only when an open row carries an
+    `owner_inactive` kind lists it. A row stored in its namespace's derived shadow is never
+    one: only a correction sets a new owner, which its rewrite refuses
+    (`RowFacts.stored_apart`). The directory is read only when an open row carries an
     owner tag; a read that fails answers none, named in `degraded`."""
     owned: dict[str, set[str]] = {}
     for r in rows:
+        if is_shadow(str(_field(r, "namespace") or "")):
+            continue
         tags = {str(t) for t in _field(r, "tags") or ()}
         ends = (as_aware_utc(_field(r, "expires_at")), as_aware_utc(_field(r, "valid_to")))
         if any(t.startswith(OWNER_TAG) for t in tags) and outcome_open(tags, *ends):
@@ -1803,10 +1815,14 @@ async def _roles(
 ) -> tuple[set[str], set[str], bool]:
     """The namespaces the caller may write (a review's reason and note are theirs alone),
     with `admin` those they administer (a namespace admin reopens another person's mark),
-    and whether every grant was read. A mirror, which opens to no token, is judged by the
-    grants on its collection, whose per-item decisions it holds. A grant that cannot be
-    read answers no, named in `degraded`."""
-    homes = await asyncio.gather(*(decision_mirror.collection_of(org, ns) for ns in namespaces))
+    and whether every grant was read, by the names the decisions are stored under. A
+    mirror, which opens to no token, is judged by the grants on its collection, whose
+    per-item decisions it holds, and a derived shadow, which opens to none either, by the
+    grants on its namespace. A grant that cannot be read answers no, named in
+    `degraded`."""
+    homes = await asyncio.gather(
+        *(decision_mirror.collection_of(org, target_of(ns)) for ns in namespaces)
+    )
 
     async def reach(role: Role) -> list[bool | None]:
         return await asyncio.gather(*(row_reach(org, ns, role) for ns in homes))

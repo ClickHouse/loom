@@ -740,12 +740,19 @@ queue lists, and a status or attestation it writes never lands on a kept version
 served reads take the label scope of the namespace the decision is stored for
 (`naming.target_of`), whichever name holds the row, as its grants, its edges, its
 proposals and its decision record do; its review records and status writes go where the
-row is stored. A caller that acts on the
-namespace's own rows reads them alone with `own_heads_by_ids`, under the scope's targets
-(`without_shadows`), so no shadow row is read or noted: the conflict mark, which flags no
-shadow row, a decision report, which reads none of the shadow's heads, the link
-suggestions and the kinds an accept writes on the namespace's own rows, and the team
-memory `memory.move_to_team` retires a note behind as one that holds its text. A change
+row is stored. A correction or an accepted revision rewrites the decision with no label
+beside its record, which the namespace alone keeps, so `decision.review` answers either of
+a decision stored in a shadow as for a decision with no live record, with nothing written.
+The review queue and the trust fields offer neither on such a decision, open or refused
+(`RowFacts.stored_apart`), and read the caller's grants on the namespace. Neither names
+`owner_inactive` for it, since only a correction sets a new owner: the queue lists that
+kind, and the worklist's owner count counts it, from the namespace's own rows alone
+(`decision_owners.open_owned_sql`). A caller that acts on the namespace's own rows reads
+them alone with `own_heads_by_ids`, under the scope's targets (`without_shadows`), so no
+shadow row is read or noted: the conflict mark, which flags no shadow row, a decision
+report, which reads none of the shadow's heads, the link suggestions and the kinds an
+accept writes on the namespace's own rows, and the team memory `memory.move_to_team`
+retires a note behind as one that holds its text. A change
 request reads a memory's shared heads under both names with no label check
 (`settling_heads_by_ids`), whoever may read them: it is settled by the memory's one shared
 head, and stays open while each name holds one, and it is filed, shown and decided on the

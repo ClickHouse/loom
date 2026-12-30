@@ -985,6 +985,38 @@ async def test_an_owner_who_left_is_named_to_a_writer_alone(reads, ana, monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["team", naming.shadow_of("team")], ids=["namespace", "shadow"])
+async def test_a_decision_stored_in_the_shadow_offers_no_rewrite(reads, ana, monkeypatch, stored):
+    """A writer reads a decision with a pending revision kept under the namespace and an
+    owner whose account left. Stored in the namespace's derived shadow by a labelled write,
+    it fails when the read offers or refuses correct or accept, which decision.review
+    refuses for want of a live record, or names owner_inactive, which only a correction
+    settles; or when the caller's grants are read on the shadow, which opens to no token,
+    so the namespace's writer is refused every action."""
+    from server.memory.app import decision_owners
+
+    async def inactive_keys(org):
+        return decision_owners.InactiveOwners(owner_tags={"decision:owner:k1": 1})
+
+    async def row_reach(org, ns, role):
+        return not naming.is_reserved_name(ns)  # a derived shadow opens to no token
+
+    monkeypatch.setattr(decision_owners, "inactive_keys", inactive_keys)
+    monkeypatch.setattr(decision_trust, "row_reach", row_reach)
+    row = _decision(tags=["decision:owner:k1"])
+    reads.active = [_active(row, {"outcome": "Ship on Monday"})]
+    reads.pending = {row["memory_key"]: [_proposal(row)]}
+    t = await _one({**row, "namespace": stored}, with_actions=True)
+    if stored == "team":
+        assert t.review_actions == ["confirm", "correct", "reject", "accept", "decline"]
+        assert t.review_kinds == ["proposed_revision", "owner_inactive"]
+    else:
+        assert t.review_actions == ["confirm", "reject", "decline"]
+        assert t.review_kinds == ["proposed_revision"]
+    assert t.review_refusals == {}
+
+
+@pytest.mark.asyncio
 async def test_a_decision_whose_owner_left_is_named_and_a_failed_directory_read_names_none(
     monkeypatch,
 ):

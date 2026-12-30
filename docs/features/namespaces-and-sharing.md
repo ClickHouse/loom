@@ -1945,7 +1945,9 @@ stops counting once its own row names another owner, as when a correction or the
 that recorded it records it again with its new owner as the same agent, user and session,
 or once it is superseded, rejected, conflicted, deleted, expired or past its stated
 validity, or has a known outcome; a decision of the same key another writer records is a
-row of its own and leaves it counted. When the directory cannot be read the kind is in
+row of its own and leaves it counted. A decision a labelled write stored in the namespace's
+derived shadow is not counted, since `decision.review` corrects no decision stored there.
+When the directory cannot be read the kind is in
 `not_listed` with `cause: unavailable`. After each `decision_cascade` pass, the gauge
 `loom.decision.owners_inactive` counts the open
 decisions whose owner left longer than `memory_decision_owner_inactive_alert_days` ago
