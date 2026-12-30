@@ -101,12 +101,14 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   const linked = pageNamespace();
   let reached: MyNamespaceEntry | null = null;
   let denied = false;
+  let covered = false;
   if (linked && readsOrg(now)) {
     try {
       const reach = await import("./ownReach");
       if (!pending()) return;
       if (storedToken() !== token) return restart();
       reached = await reach.reachRow(org, linked);
+      covered = !!reached && reach.claimCoversMemory(org, now, reached);
     } catch {
       if (!pending()) return;
       return storedToken() === token ? retryLater() : restart();
@@ -124,9 +126,7 @@ async function checkSignIn(token: string | null, lost: string | null, changes: n
   // A successful read of a restricted namespace confirms access, not an
   // org-wide admin role. Keep actions unavailable until its own grant arrives.
   if (reached?.restricted) limited.add(linked);
-  // A standard memory namespace is covered by the new org admin's own reach.
-  else if (reached?.restricted === false && (reached.kind ?? "memory") === "memory" && hasOwnReach(now))
-    limited.delete(linked);
+  else if (covered) limited.delete(linked);
   if (limited.size) {
     s().setMyNamespaces(
       Object.assign([], {

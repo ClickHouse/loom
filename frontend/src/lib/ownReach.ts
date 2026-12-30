@@ -5,11 +5,28 @@ import {
   type MineRows,
   type MyNamespaceEntry,
   type OrgNamespace,
+  type WhoAmI,
 } from "../api";
 import { isCollectionName, landableClaims, reachableNamespaces, sameAnswer } from "./namespace";
-import { hasOwnReach, readsOrg } from "./role";
+import { hasOwnReach, readsOrg, rolePerRow, rowRole } from "./role";
 import { shared } from "./sharedReads";
 import { useStore } from "./state";
+
+/** A fresh namespace.get can replace an older role limit. A flat wildcard
+ *  reaches standard memory in its own org unless a named grant caps it. */
+export function claimCoversMemory(org: string, who: WhoAmI, row: MyNamespaceEntry): boolean {
+  if (
+    !readsOrg(who) ||
+    rolePerRow(who) ||
+    row.restricted !== false ||
+    (row.kind ?? "memory") !== "memory" ||
+    isCollectionName(row.namespace)
+  )
+    return false;
+  // A row added by reachRow has no direct grant. Its only other source
+  // of authority is a flat wildcard claim in the token's own org.
+  return hasOwnReach(who) || (who.org === org && !!row.added && rowRole(who, row, []) !== null);
+}
 
 /** namespace.get's answer for `namespace` as a token row (`reachedNamespaces` in the store),
  *  marked as one list_mine did not answer (`added`); null when not found, deleted or refused

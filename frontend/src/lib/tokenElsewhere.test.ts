@@ -223,6 +223,84 @@ describe("tokenChangedElsewhere", () => {
     },
   );
 
+  it.each([
+    ["admin", "admin"],
+    ["writer", "writer"],
+    ["viewer", "viewer"],
+    ["mixed", "admin"],
+    ["named", "none"],
+    ["restricted", "none"],
+    ["unclassified", "none"],
+    ["repository", "none"],
+    ["limited", "viewer"],
+    ["delegated", "none"],
+    ["scoped", "none"],
+    ["platform", "none"],
+    ["retry", "admin"],
+    ["retry named", "viewer"],
+    ["retry restricted", "viewer"],
+  ] as const)("checks the renewed wildcard role on the linked namespace (%s)", async (mode, expected) => {
+    const saved = useStore.getState();
+    const prior = { authenticated: true, subject: "ada", org: "dev", roles: ["VIEWER"], namespaces: ["team"] };
+    const next: WhoAmI = {
+      ...prior,
+      roles: [
+        mode === "platform" ? "PLATFORM_ADMIN" : mode === "writer" ? "WRITER" : mode === "viewer" ? "VIEWER" : "ADMIN",
+      ],
+      namespaces: mode === "mixed" ? ["*", "other"] : mode.endsWith("named") ? ["*", "team"] : ["*"],
+      reads_org: true,
+      ...(mode === "delegated" ? { delegated: true } : {}),
+      ...(mode === "scoped" ? { ns_roles: { other: "viewer" } } : {}),
+    };
+    const verify = vi.mocked(whoamiWhenReady).mockResolvedValue(next);
+    const get = vi.mocked(getNamespace).mockResolvedValue({
+      active: true,
+      kind: mode === "repository" ? "code" : "memory",
+      classification: mode === "unclassified" ? undefined : mode.endsWith("restricted") ? "restricted" : "standard",
+    } as NonNullable<Awaited<ReturnType<typeof getNamespace>>>);
+    const earlier = { ...row("team", "jwt"), token_role: "viewer" as const };
+    const rows = Object.assign(
+      mode === "limited"
+        ? [{ ...row("team", "admin"), token_role: "viewer" as const }]
+        : mode.startsWith("retry")
+          ? [row("team", "viewer")]
+          : [],
+      {
+        token_roles_read: true,
+      },
+    );
+    const mine = vi.mocked(listMine).mockResolvedValue(rows);
+    try {
+      invalidateShared();
+      useStore.setState({
+        identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+        whoami: prior,
+        sessionExpired: false,
+        deniedNamespace: null,
+        reachRefused: null,
+        reachedNamespaces: [],
+        orgNamespaces: [],
+        myNamespaces: Object.assign([earlier], { token_roles_read: true }),
+      });
+      if (mode.startsWith("retry")) {
+        useStore.setState({ whoami: next, reachRefused: "team" });
+        await recoverMemberships("dev");
+      } else {
+        await tokenChangedElsewhere("same-person", null);
+      }
+      expect(get).toHaveBeenCalledWith({ org: "dev", namespace: "team" });
+      expect(heldRole(next, useStore.getState().myNamespaces, "team")).toBe(expected);
+      await recoverMemberships("dev");
+      expect(heldRole(next, useStore.getState().myNamespaces, "team")).toBe(expected);
+    } finally {
+      invalidateShared();
+      verify.mockReset();
+      mine.mockReset();
+      get.mockReset();
+      useStore.setState(saved);
+    }
+  });
+
   it.each(["named", "linked"] as const)(
     "uses the confirmed standard namespace and its current list (%s)",
     async (mode) => {

@@ -2,7 +2,7 @@ import type { MyNamespaceEntry } from "../api";
 import { hasOwnReach, rolePerRow } from "./role";
 import { sameAnswer } from "./namespace";
 import { keepRoleLimits } from "./namespaceRole";
-import { reachRow } from "./ownReach";
+import { claimCoversMemory, reachRow } from "./ownReach";
 import { currentMine, forgetShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
 
@@ -70,9 +70,8 @@ export async function recoverMemberships(org: string): Promise<MyNamespaceEntry[
       for (const row of now.orgNamespaces) {
         if (row.restricted === false && row.namespace !== reachRefused) standard.add(row.namespace);
       }
-      if (confirmed?.restricted === false && (confirmed.kind ?? "memory") === "memory")
-        standard.add(confirmed.namespace);
     }
+    if (confirmed && claimCoversMemory(org, whoami, confirmed)) standard.add(confirmed.namespace);
     keepRoleLimits(org, whoami, checked, confirmed?.namespace, standard);
     // A missing or refused row returns null. A failed check can be retried.
     if (confirmed === undefined && reachRefused) checked.reachUnread = reachRefused;
