@@ -28414,7 +28414,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
       does not check this rule.
 
-1107. **A document read at a past time leaves out another person's kept revision** (no
+1108. **A document read at a past time leaves out another person's kept revision** (no
       migration, no setting, no wire field; `label_scope.unkept_and`). A person's kept
       revision of a shared document lies in the namespace's derived shadow at the
       document's address, live beside the shared one. `knowledge.get` with `known_as_of`
