@@ -123,7 +123,13 @@ async def test_preview_never_writes_and_incomplete_scans_stop(
     rule = {**RULE, "actions": ["reject_preferences"]}
     monkeypatch.setattr(maintenance, "handle_memory_list", AsyncMock(return_value=page))
     monkeypatch.setattr(maintenance, "_head", AsyncMock(return_value=True))
-    monkeypatch.setattr(maintenance._Pass, "current", AsyncMock(return_value=True))
+    from server.core.ch import sequential_reads_var
+
+    async def current(self: Any) -> bool:
+        assert sequential_reads_var.get()
+        return True
+
+    monkeypatch.setattr(maintenance._Pass, "current", current)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     policy = parse_policy({"maintenance": rule})
     monkeypatch.setattr(maintenance.proposals, "policy_for", AsyncMock(return_value=policy))

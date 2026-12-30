@@ -50,16 +50,19 @@ export function CuratorMaintenance({
   const id = useId();
   const [prefix, setPrefix] = useState(saved?.key_prefix ?? "alerts/");
   const [actions, setActions] = useState<MaintenanceAction[]>(saved?.actions ?? []);
-  const [counts, setCounts] = useState<Record<string, string>>(() =>
-    Object.fromEntries(
-      Object.entries(LIMITS).map(([key, [, , , initial]]) => [
-        key,
-        String(saved && key !== "gap_count" ? (saved[key as keyof MaintenanceRule] ?? initial) : initial),
-      ]),
-    ),
-  );
+  const [counts, setCounts] = useState<Record<string, string>>({});
   const limits = Object.entries(LIMITS).filter(([name]) => !schedule || name !== "gap_count");
-  const params = Object.fromEntries(limits.map(([name, [, , , value]]) => [name, Number(counts[name] ?? value)]));
+  const visible = (name: string) => {
+    if (!schedule || name === "max_changes") return true;
+    if (name === "expiry_days") return actions.some((a) => ["episodic", "preference", "direct"].includes(a));
+    return actions.includes(name === "convert_days" ? "rotate" : "pin");
+  };
+  const params = Object.fromEntries(
+    limits.map(([name, [, , , initial]]) => {
+      const stored = saved?.[name as keyof MaintenanceRule] ?? initial;
+      return [name, Number(visible(name) ? (counts[name] ?? stored) : stored)];
+    }),
+  );
   const valid =
     (!schedule || /^[a-zA-Z0-9][a-zA-Z0-9._/-]*\/$/.test(prefix)) &&
     prefix.endsWith("/") &&
@@ -161,17 +164,8 @@ export function CuratorMaintenance({
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {limits
-            .filter(
-              ([name]) =>
-                !schedule ||
-                name === "max_changes" ||
-                (name === "expiry_days"
-                  ? actions.some((a) => ["episodic", "preference", "direct"].includes(a))
-                  : name === "convert_days"
-                    ? actions.includes("rotate")
-                    : actions.includes("pin")),
-            )
-            .map(([name, [label, min, max, value]]) => (
+            .filter(([name]) => visible(name))
+            .map(([name, [label, min, max]]) => (
               <NumberField
                 key={name}
                 id={id + name}
@@ -179,7 +173,7 @@ export function CuratorMaintenance({
                 min={min}
                 max={max}
                 step={1}
-                value={counts[name] ?? String(value)}
+                value={counts[name] ?? String(params[name])}
                 onChange={(v) => {
                   setConfirmation("");
                   setCounts((was) => ({ ...was, [name]: v }));

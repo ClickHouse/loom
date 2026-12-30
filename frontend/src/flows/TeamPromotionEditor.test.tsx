@@ -170,3 +170,17 @@ it("pauses the saved rule even when the current edit is invalid", async () => {
   await user.click(screen.getByRole("button", { name: "Pause maintenance" }));
   expect(save).toHaveBeenCalledWith({ ...rule, mode: "paused" });
 });
+
+it("leaves a hidden invalid pin limit out of the scheduled rule", async () => {
+  const user = userEvent.setup();
+  const save = vi.fn().mockResolvedValue(undefined);
+  render(<CuratorMaintenance org="o" namespace="team" schedule={{ locked: false, hold: null, save }} />);
+  await user.click(screen.getByText(/Scheduled maintenance/));
+  await user.click(screen.getByText("Reject preference proposals"));
+  const pin = screen.getByText("Pin frequently served, verified facts");
+  await user.click(pin);
+  await user.clear(screen.getByLabelText("Distinct sessions"));
+  await user.click(pin);
+  await user.click(screen.getByRole("button", { name: "Schedule preview" }));
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ actions: ["reject_preferences"], pin_sessions: 3 }));
+});

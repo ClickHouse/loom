@@ -10,11 +10,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import server.memory.store as store
 from server.core import audit_label
+from server.core.ch import sequential_reads
 from server.identity.app import namespace_classification, registration
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app.sources import is_personal_namespace
-from server.memory import store
 from server.memory.api.models_apply import MemoryApplyInput
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_temporal import MemoryHistoryInput
@@ -426,7 +427,7 @@ async def maintain(
     if not rule or rule.mode == "paused":
         return {}
     work = _Pass(org, ns, rule, check_stop)
-    with acting_as(_ACTOR), protection_gate.judged_as_agent():
+    with sequential_reads(), acting_as(_ACTOR), protection_gate.judged_as_agent():
         try:
             async with asyncio.timeout(seconds):
                 await work.scan()
