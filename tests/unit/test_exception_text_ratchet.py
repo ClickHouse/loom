@@ -184,7 +184,7 @@ BASELINE = {
     "server/knowledge/app/ingest.py": 1,
     # A transcriber's refusal of a code Loom names no text for, bounded by the client as
     # the document path's; a transcript check's path and rule, which quote no value; a mail
-    # job's cancel, one fixed text (`mail_ingest.CANCELLED_TEXT`).
+    # job's cancel, one fixed text (`mail_rules.CANCELLED_TEXT`).
     "server/knowledge/app/ingest_run.py": 7,
     # `MailUploadInvalid`: Loom-written, a message's place in the file and what the reader
     # refused of it, with none of the file's words.

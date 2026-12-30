@@ -459,6 +459,24 @@ async def test_import_system_turn_reports_role(store, embedder) -> None:
 
 
 @pytest.mark.asyncio
+async def test_instance_import_saves_once_and_respects_a_later_unsave(store, embedder) -> None:
+    from server.knowledge.app import conversations as h
+
+    turn = _import().model_copy(update={"user_id": "reader"})
+    saved = _NOW - timedelta(days=1)
+    out = await h.import_turn(turn, saved_at=saved, mapped_writer="human:reader")
+    assert out.stored
+    [row] = store.messages
+    assert row.writer == "human:reader" and row.user_id == "reader"
+    assert row.is_saved and row.saved_at == saved
+    store.messages[0] = row.model_copy(update={"is_saved": False, "saved_at": None})
+    retry = await h.import_turn(turn, saved_at=saved, mapped_writer="human:reader")
+    assert retry.reason == "duplicate"
+    [existing] = store.messages
+    assert not existing.is_saved
+
+
+@pytest.mark.asyncio
 async def test_replayed_import_reembeds_and_reports_indexed(store, embedder) -> None:
     """Re-sending an import whose embed failed embeds the stored turn again; a later
     re-send finds that vector and embeds nothing."""
