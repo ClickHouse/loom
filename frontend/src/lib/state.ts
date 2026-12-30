@@ -204,6 +204,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "worker_account",
     "from",
     "to",
+    // The passage search's keys, built from one prefix to keep the index chunk small.
     ...["from", "to", "tags", "mode", "order", "match", "text", "whole", "folder", "source", "date", "facets"].map(
       (k) => `passage_${k}`,
     ),

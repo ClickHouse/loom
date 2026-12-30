@@ -1,7 +1,7 @@
 """The curator writes review candidates and correction records, and changes no fact but
 where a namespace's administrators set a maintenance rule: the module of that rule
-(`curator_maintenance.py`) expires a memory, rejects a proposal and moves an automatic
-pin, and names the functions of `MAINTENANCE` alone.
+(`curator_maintenance.py`) expires a memory, rejects a proposal, pins a verified memory
+and unpins an automatic pin it rotates out, and names the functions of `MAINTENANCE` alone.
 
 The other modules reach the write path of facts only to ask what a write would do: they name
 no handler of an operation but those of two reports, and define those of the two
@@ -340,10 +340,11 @@ def test_the_curator_writes_only_drafts_and_corrections() -> None:
     assert corrected == CORRECTION_CALLS
 
 
-def test_a_maintenance_rule_only_expires_and_rejects() -> None:
+def test_a_maintenance_rule_only_expires_rejects_and_pins() -> None:
     """Fails when the module of a namespace's rule sends `memory.apply` another action than
-    `expire`, or decides a proposal otherwise than by rejecting it: only a person's review
-    makes a proposal a fact."""
+    `expire`, decides a proposal otherwise than by rejecting it, or writes a version that
+    changes more of a stored memory than its pin: only a person's review makes a proposal
+    a fact."""
     tree = ast.parse((SERVER / RULES).read_text(encoding="utf-8"))
     dicts = [n for n in ast.walk(tree) if isinstance(n, ast.Dict)]
     actions = [
@@ -356,6 +357,10 @@ def test_a_maintenance_rule_only_expires_and_rejects() -> None:
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
     decided = [ast.unparse(call.args[3]) for call in calls if _name_of(call.func) == "decide"]
     assert decided == ["'reject'"]
+    built = [call for call in calls if _name_of(call.func) == "build_memory_version_row"]
+    assert [{k.arg for k in call.keywords} for call in built] == [
+        {"version", "updated_at", "pinned", "pinned_by"}
+    ]
 
 
 # What `_write_uses` answers for a call on a source's second line that is no dry run,

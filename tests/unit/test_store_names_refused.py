@@ -804,6 +804,9 @@ _MIRROR_ONLY = {
     "server/memory/app/decision_extract.py",
     "server/memory/app/labels.py",  # a write made from a mirror's items is refused: each item has its own readers, which no label holds
     "server/memory/app/read_receipts.py",  # a mirrored document a read holds is noted as a served item, by its mirror and address
+    # a mirror's leg ranks its decisions before the caller's access list filters them, so the
+    # warnings of that leg stay out of the answer; a code store holds no decision
+    "server/memory/app/search/handler.py",
     "server/memory/app/run_reads.py",  # a run's read of a mirror is kept with the run that read it, for a write label's item evidence
     "server/observability/events.py",  # `write_private_event`
     "server/observability/otel_probes.py",  # only a recheck files a live leg under a mirror

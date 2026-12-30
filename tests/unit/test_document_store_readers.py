@@ -753,8 +753,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/cli/doctor_rollback.py": "offline",
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
-    # The proof that the two sides of a transfer hold one mirrored document with one reader
-    # list: a hash of the document's stored row, which names no document.
+    # An export writes each mirrored document's address with hashes of its text and of its
+    # readers; an import checks its own copy against them, and accepts no wider reader list.
     "server/cli/instance_mirrored.py": "offline",
     # The governance journal names the tables a removal path deletes from, and its
     # inventory the table whose stamped row is a removal; neither reads one.

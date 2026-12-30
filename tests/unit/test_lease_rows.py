@@ -465,7 +465,7 @@ _DIRECT_USERS = {
     "server/core/schema/migrate_lease.py": "the boot migrator's key, and under ClickHouse-only "
     "the supervisor's",
     "server/erasure/store/org_scope.py": "an org deletion counts the content writer leases "
-    "its shards still name, and takes none",
+    "left under its content id, and takes none",
     "server/erasure/store/steps_pg.py": "the erasure census classifies loom.leases",
     "server/knowledge/store/mirror_latch.py": "the document mirror's latch",
     "server/observability/problems.py": "a problem's text names the KeeperMap table",
