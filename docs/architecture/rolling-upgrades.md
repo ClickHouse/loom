@@ -28801,7 +28801,61 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_history_start_readable.py` checks N's side; the
       mixed-version gate does not check this rule.
 
-1119. **A link written again after its tombstone is live before a merge** (no migration, no
+1119. **A document, a working-memory block, a context offload and a conversation turn wait
+      for an unfinished erasure that may reach them, on N only** (no migration, no stored
+      form, no wire field; a write N-1 stores, N may answer 503). N reads the erasure
+      ledger right before it stores a document's row (under the Postgres authority its
+      head, on the commit's transaction), a working-memory block or its ClickHouse
+      tombstone, a context offload, and a conversation turn, its vector or its save's
+      head, and refuses the write with the retryable 503 `BACKEND_UNAVAILABLE`
+      (`ErasureUnfinished`) while an erasure of the target of the namespace it stores
+      under, of a list that names that target, of a scope type N cannot read, or of the
+      turn's own session is unfinished ([memory consent](memory-consent.md)). N's document
+      delete, bulk delete and move, and its ClickHouse working-memory delete, read the
+      ledger before they record a removal, and N's move reads it again under its claims
+      before it copies. A source sync file N holds back keeps the wait reason
+      `erasure_unfinished`, which N reads as class `dependency` and N-1 as `item`, so a
+      retry of dependency failures that N-1 serves leaves it given up until the next full
+      listing. N's save takes the namespace's conversation heads lock shared, and N's
+      erasure page of a namespace's or a session's heads takes it alone. Under the
+      Postgres authority N reads the ledger for a context offload, a turn and its vector
+      on a pooled connection, which no lock orders with the erasure's step, so such a
+      write whose read came before the erasure was recorded can land after that step, as
+      any write can on ClickHouse. N-1 reads no ledger on those paths and its save takes
+      no heads lock, so a write an N-1 replica admits while an erasure runs can land after
+      the step that erases its table too. The residue census counts such a row and the
+      saga does not complete while one is left, as beside every build. An N-1 erasure page
+      takes no heads lock, so an N save it does not wait for may commit a first head after
+      that page; the census counts it the same way. An N speaker run whose rewrite N's
+      funnel holds back gives its attempt back. No row changes shape, so a rollback needs
+      no step and no operator step is needed.
+      `tests/unit/test_erasure_hold_stored_rows.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1120. **A repository's instruction-file refs are read by the names each caller reads, up
+      to 5,000 a name** (no migration, no wire field, no stored row changes;
+      `instructions.refs_for_repo`). N's sync, plan and hide bind the names they read in
+      the refs read and keep at most 5,000 refs under each; N's plan binds the request's
+      read scope too. When it names at least one id, N's sync also reads the refs of those
+      ids in every namespace, first within each name, and every namespace's watermark row;
+      a sync that names no id reads its own names alone. N-1 reads the first 5,000 refs of
+      the repository across the org in sort-key order. The builds answer alike while the
+      repository holds at most 5,000 refs in all. Past that, refs of namespaces that sort
+      first push the caller's out of N-1's read: N-1's hide serves a memory whose ref was
+      cut, its sync locates the marker of such a ref again and writes it `present`, which
+      drops a decline or keep, and its plan can propose a declined line again. N reads the
+      caller's namespaces whole; past 5,000 under one name its sync leaves that namespace
+      out of the call, its plan proposes nothing of that namespace's memories and its hide
+      hides none of them, each noting a partial answer (`refs_over_cap`,
+      `instruction_refs_over_cap`). A ref N-1 rewrote stays as written: a line declined
+      before such a rewrite is proposed again until a review declines it again, and a line
+      kept before a rewrite from `kept` to `present` can be proposed for removal again
+      until a review keeps it again. A rollback needs no step.
+      `tests/unit/test_instruction_refs_store.py`, `tests/unit/test_instruction_hide.py`,
+      `tests/unit/test_instructions_sync.py` and `tests/unit/test_instructions_plan.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1121. **A link written again after its tombstone is live before a merge** (no migration, no
       setting, no wire field; no stored row changes shape). The reads that take a
       `memory_belief_sources` link's or a `memory_evidence` turn's newest row without
       `FINAL` (`memory.backlinks`' `evidence_count`, `memory.evidence`'s links and turns,

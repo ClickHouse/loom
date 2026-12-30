@@ -15680,7 +15680,7 @@ export interface ProbeOut {
 export interface FailedCountsOut {
   /** Items given up for their own failure. */
   item?: number;
-  /** Items given up while a dependency (the embedder, an extractor, the store, the upstream) did not answer. */
+  /** Items given up while a dependency (the embedder, an extractor, the store, the upstream) did not answer, or while an unfinished erasure held back their write. */
   dependency?: number;
   /** Items waiting for another try, those a retry or a recovery re-queued included. */
   queued?: number;

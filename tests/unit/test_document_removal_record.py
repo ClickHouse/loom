@@ -12,13 +12,13 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import HoldsUnreadableError, LegalHoldError
+from server.core.errors import ErasureUnfinished, HoldsUnreadableError, LegalHoldError
 from server.core.store import governance_outbox
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import move, writes
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.legal_holds import HeldSet
-from server.knowledge.store import chunks, documents
+from server.knowledge.store import chunks, documents, erasure_hold
 from server.knowledge.store import legal_holds as holds_store
 from server.knowledge.store.documents import DocumentRow
 from server.settings import settings
@@ -133,6 +133,35 @@ async def test_a_tombstone_the_store_refuses_leaves_no_record(
     with pytest.raises(REFUSALS[refusal]):
         await PATHS[path](monkeypatch)
     assert log == []
+
+
+class _ErasureSince:
+    """The ClickHouse ledger, where an unfinished erasure of the namespace is recorded
+    after the caller's read: only the document store's read finds it."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+        self.reads += 1
+        return [] if self.reads == 1 else [{"scope_type": "namespace", "scope_value": NS}]
+
+
+@pytest.mark.erasure_hold
+@pytest.mark.parametrize("path", list(PATHS))
+async def test_a_tombstone_an_erasure_recorded_since_holds_back_leaves_no_record(
+    log: list[tuple[str, Any]], monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Fails when the document store writes a removal's record before its read of the
+    erasure ledger: an erasure recorded after the caller's read refuses the tombstone, the
+    document stays for the erasure to take, and the record would list a removal the call
+    did not make."""
+    ledger = _ErasureSince()
+    monkeypatch.setattr(erasure_hold, "_default_client", lambda: ledger)
+    _holds(monkeypatch, "")
+    with pytest.raises(ErasureUnfinished):
+        await PATHS[path](monkeypatch)
+    assert log == [] and ledger.reads == 2
 
 
 @pytest.mark.parametrize("path", list(PATHS))

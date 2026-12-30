@@ -119,7 +119,8 @@ def claim_keys(
     return _holding(frozenset(claim_name(org, ns, u) for ns, u in keys), wait_s)
 
 
-def _busy(what: str) -> OverloadedError:
+def busy(what: str) -> OverloadedError:
+    """The 503 of a source another writer holds past the wait."""
     return OverloadedError(
         f"another write of {what} holds it; nothing was written. Retry in {BUSY_RETRY_AFTER_S} s.",
         retry_after_s=BUSY_RETRY_AFTER_S,
@@ -135,7 +136,7 @@ async def holding_source(
     2) when another holder keeps it past `wait_s`; nothing is written then."""
     async with claim_source(org, namespace, source_uri, wait_s=wait_s) as held:
         if not held:
-            raise _busy(source_uri)
+            raise busy(source_uri)
         yield
 
 
@@ -146,7 +147,7 @@ async def holding_sources(
     """`claim_sources`, raising as `holding_source` does."""
     async with claim_sources(org, namespace, source_uris, wait_s=wait_s) as held:
         if not held:
-            raise _busy(f"{len(set(source_uris))} documents")
+            raise busy(f"{len(set(source_uris))} documents")
         yield
 
 

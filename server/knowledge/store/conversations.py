@@ -40,7 +40,7 @@ from server.knowledge.domain.conversations import (
     without_title_refused,
 )
 from server.knowledge.domain.session_reach import Reach, reach_sql
-from server.knowledge.store import pg_conversation_states, pg_threads, thread_turns
+from server.knowledge.store import erasure_hold, pg_conversation_states, pg_threads, thread_turns
 from server.settings import settings
 
 # The projection's rows a statement over one message, one thread or a list of threads reads
@@ -267,8 +267,14 @@ async def append(
     token is still in the window; a block whose rows were since deleted still
     drops a new one, which the caller re-reads to detect. A turn in a derived shadow
     adds its label set to the identity: the shadow holds one copy of a msg_id per label
-    set, and one reader's copy must not drop another's."""
+    set, and one reader's copy must not drop another's.
+
+    Refused first, writing nothing, while an unfinished erasure of the namespace's target
+    or of the turn's thread may reach it (`erasure_hold`)."""
     ch = ch or _default_client()
+    await erasure_hold.hold(
+        msg.org, msg.namespace, what="A conversation turn", sessions=(msg.thread_id,), ch=ch
+    )
     row: dict[str, Any] = {
         "org": msg.org,
         "namespace": msg.namespace,
@@ -1321,8 +1327,16 @@ async def insert_embedding(
     ch: _CHClient | None = None,
 ) -> None:
     """Insert one loom.conversation_embeddings row: a turn conversation.append
-    embeds, or the summary conversation.compact writes."""
+    embeds, or the summary conversation.compact writes. Refused first, as `append` is,
+    while an unfinished erasure may reach the turn."""
     ch = ch or _default_client()
+    await erasure_hold.hold(
+        row["org"],
+        row["namespace"],
+        what="A conversation turn's vector",
+        sessions=(row["thread_id"],),
+        ch=ch,
+    )
     await class_index.write_rows("conversation_embeddings", [cast(dict[str, Any], row)], ch=ch)
     insert_settings = embedding_insert_settings(row["embedding"])
     batched = insert_settings.get("async_insert") == 1
