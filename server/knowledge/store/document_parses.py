@@ -89,10 +89,12 @@ def current_semi_join(
 ) -> str:
     """`is_current` as a term of a statement over the documents: those of `org`'s
     `namespaces` whose current record also holds `where` (a predicate over the record's
-    columns, its values already in `params`). It binds the org and namespaces it reads, so
-    it needs no parameter of the statement it is nested in. Matching the text's hash keeps
-    a document after a metadata-only write, which moves its version but leaves its hash; a
-    document stored without a hash matches by version."""
+    columns, its values already in `params`). `namespaces` is every name the statement
+    reads documents under, a readable shadow included (`label_scope.read_names`): a
+    labelled document's record is stored under the shadow. It binds the org and namespaces
+    it reads, so it needs no parameter of the statement it is nested in. Matching the
+    text's hash keeps a document after a metadata-only write, which moves its version but
+    leaves its hash; a document stored without a hash matches by version."""
     params["parsed_org"], params["parsed_ns"] = org, list(namespaces)
     records = (
         f"FROM {TABLE} FINAL WHERE org = {{parsed_org:String}}"
