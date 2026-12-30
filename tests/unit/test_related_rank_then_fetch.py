@@ -9,6 +9,7 @@ by their exact `(memory_id, version)` without FINAL.
 
 from __future__ import annotations
 
+import functools
 import re
 from typing import Any
 
@@ -147,14 +148,16 @@ async def test_the_source_and_each_hit_carry_their_stored_namespace_and_label_co
 
 @pytest.mark.asyncio
 async def test_the_source_is_the_row_a_keyed_read_answers() -> None:
-    """The source read orders as a keyed read does. A guard for a machine without the
-    clickhouse binary, where the case that runs the read
-    (`test_the_source_read_picks_the_row_memory_get_answers`) skips."""
+    """The source read hides expired rows and orders as a keyed read does. A guard for a
+    machine without the clickhouse binary, where the cases that run the read
+    (`test_the_source_read_picks_the_row_memory_get_answers` and
+    `test_an_expired_target_head_leaves_the_source_to_its_shadow_row`) skip."""
     ch: Any = _CH()  # answers the reads the statements make
     await memory_repo.find_related_by_entities(
         _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
     )
     source = " ".join(ch.sqls[0].split())
+    assert "AND (expires_at IS NULL OR expires_at > now())" in source
     assert f"ORDER BY {' '.join(WILDCARD_KEY_ORDER.split())} LIMIT 1" in source
 
 
@@ -300,50 +303,206 @@ async def test_related_leaves_high_rows_out() -> None:
     assert "sensitivity != 'high'" in scan
 
 
-def _stored(*rows: tuple[str, str, int, str, list[str], int]) -> str:
-    """One insert of `rows`, each (key, namespace, version, status, entities, label set)."""
+def _stored(*rows: tuple[str, str, int, str, list[str], int, str]) -> str:
+    """One insert of `rows`, each (key, namespace, version, status, entities, label set,
+    expires_at as SQL)."""
     values = ", ".join(
         f"('o', '{ns}', 'a', '-', '-', '{key}', '0000000{i}-0000-0000-0000-000000000000',"
-        f" 'semantic', '{key}', {version}, '{status}', {entities!r}, {set_id})"
-        for i, (key, ns, version, status, entities, set_id) in enumerate(rows, 1)
+        f" 'semantic', '{key}', {version}, '{status}', {entities!r}, {set_id}, {expires})"
+        for i, (key, ns, version, status, entities, set_id, expires) in enumerate(rows, 1)
     )
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-        f" memory_id, memory_type, value, version, status, entities, label_set_id) VALUES {values}"
+        " memory_id, memory_type, value, version, status, entities, label_set_id, expires_at)"
+        f" VALUES {values}"
     )
+
+
+_SHADOW = shadow_of("n")
+# Past on any day the test runs.
+_EXPIRED = "toDateTime('2001-01-01 00:00:00')"
+
+
+@pytest.fixture
+def shadow_set_7(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loader whose scope of `n` reads its shadow's rows of the set 7."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={_SHADOW: (7,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+async def _source_and_get(ch: Any) -> tuple[list[str], list[dict[str, Any]], Any, Any]:
+    """The related read of `src` and what `memory.get`'s read, which hides expired rows,
+    answers for that key."""
+    entities, hits, source = await memory_repo.find_related_by_entities(
+        _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
+    )
+    got = await memory_repo.get_by_key(
+        _IDENT, "src", scope=WHOLE_NAMESPACE, ch=ch, include_expired=False
+    )
+    return entities, hits, source, got
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
-async def test_the_source_read_picks_the_row_memory_get_answers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_the_source_read_picks_the_row_memory_get_answers(shadow_set_7: None) -> None:
     """The target and its shadow both hold the source's key: the read takes the row
     `memory.get` answers, a served row before any other, then the newest. A read that
     leaves the pick to the order rows come in takes the target's superseded row and fails
     on `('n', 0) != ('n~derived', 7)`."""
-    shadow = shadow_of("n")
-
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return LabelScope(targets=targets, shadows={shadow: (7,)})
-
-    monkeypatch.setattr(label_scope, "_loader", load)
     ch: Any = LocalCH(
         ddl("memory"),
         # One key superseded in the target at the higher version and active in its shadow,
         # in one part, where the target's row comes first in sort-key order.
         _stored(
-            ("src", "n", 5, "superseded", ["old"], 0),
-            ("src", shadow, 3, "active", ["acme"], 7),
-            ("shares-acme", "n", 1, "active", ["acme"], 0),
-            ("shares-old", "n", 1, "active", ["old"], 0),
+            ("src", "n", 5, "superseded", ["old"], 0, "NULL"),
+            ("src", _SHADOW, 3, "active", ["acme"], 7, "NULL"),
+            ("shares-acme", "n", 1, "active", ["acme"], 0, "NULL"),
+            ("shares-old", "n", 1, "active", ["old"], 0, "NULL"),
         ),
     )
-    entities, hits, source = await memory_repo.find_related_by_entities(
-        _IDENT, "src", top_k=5, min_overlap=1, ch=ch, scope=WHOLE_NAMESPACE
-    )
-    got = await memory_repo.get_by_key(_IDENT, "src", scope=WHOLE_NAMESPACE, ch=ch)
-    assert got is not None and (got.namespace, got.label_set_id) == (shadow, 7)
+    entities, hits, source, got = await _source_and_get(ch)
+    assert got is not None and (got.namespace, got.label_set_id) == (_SHADOW, 7)
     assert (source["namespace"], source["label_set_id"]) == (got.namespace, got.label_set_id)
     assert entities == ["acme"]
     assert [h["memory_key"] for h in hits] == ["shares-acme"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_an_expired_target_head_leaves_the_source_to_its_shadow_row(
+    shadow_set_7: None,
+) -> None:
+    """An active target head past its `expires_at`, at the higher version, beside an
+    unexpired shadow row of the key: `memory.get` answers the shadow row, and so does the
+    source read. A read that keeps expired rows takes the target's and fails on
+    `('n', 0) != ('n~derived', 7)`. With the shadow row gone too, the key answers as
+    missing."""
+    ch: Any = LocalCH(
+        ddl("memory"),
+        _stored(
+            ("src", "n", 5, "active", ["old"], 0, _EXPIRED),
+            ("src", _SHADOW, 3, "active", ["acme"], 7, "NULL"),
+            ("shares-acme", "n", 1, "active", ["acme"], 0, "NULL"),
+        ),
+    )
+    entities, hits, source, got = await _source_and_get(ch)
+    assert got is not None and (got.namespace, got.label_set_id) == (_SHADOW, 7)
+    assert (source["namespace"], source["label_set_id"]) == (got.namespace, got.label_set_id)
+    assert entities == ["acme"]
+    assert [h["memory_key"] for h in hits] == ["shares-acme"]
+    alone: Any = LocalCH(ddl("memory"), _stored(("src", "n", 5, "active", ["old"], 0, _EXPIRED)))
+    assert await _source_and_get(alone) == ([], [], {}, None)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_source_past_its_expiry_answers_as_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The source read leaves out an expired row, and so does the probe that tells a
+    missing source from one without entities. A probe that keeps expired rows fails on
+    `'source_has_no_entities' == 'source_not_found'`."""
+    from server.memory.api.models_graph import MemoryRelatedInput
+    from server.memory.app.dedup import handle_memory_related
+
+    ch: Any = LocalCH(ddl("memory"), _stored(("src", "n", 5, "active", ["old"], 0, _EXPIRED)))
+    find, get = memory_repo.find_related_by_entities, memory_repo.get_by_key
+    monkeypatch.setattr(memory_repo, "find_related_by_entities", functools.partial(find, ch=ch))
+    monkeypatch.setattr(memory_repo, "get_by_key", functools.partial(get, ch=ch))
+    out = await handle_memory_related(
+        MemoryRelatedInput(org="o", namespace="n", agent="a", memory_key="src")
+    )
+    assert (out.results, out.source_entities, out.reason) == ([], [], "source_not_found")
+
+
+def _decision(version: int, set_id: int, verified_by: str) -> str:
+    """A version of the decision `d1` in `n`'s shadow, sharing `acme` with `src`."""
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_id, memory_type, value, version, status, entities, label_set_id,"
+        f" verified_by) VALUES ('o', '{_SHADOW}', 'a', '-', '-', 'd1',"
+        f" '00000009-0000-0000-0000-000000000000', 'decision', 'd1', {version}, 'active',"
+        f" ['acme'], {set_id}, '{verified_by}')"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_decision_written_since_the_scan_under_an_unread_set_lends_no_trust(
+    monkeypatch: pytest.MonkeyPatch, shadow_set_7: None
+) -> None:
+    """memory.related reads a matched decision's head for its trust fields after the scan.
+    A version written between the two under a label set the request does not read is the
+    key's head then: it is not read, and the decision is served without trust fields. A
+    head read with no label condition passes that version on and fails on
+    `[('d1', 2, 'human:other')] == []`."""
+    from server.memory.api.models_graph import MemoryRelatedInput
+    from server.memory.app import decision_trust
+    from server.memory.app.dedup import handle_memory_related
+    from server.memory.store import reads
+
+    ch: Any = LocalCH(
+        ddl("memory"),
+        _stored(("src", "n", 1, "active", ["acme"], 0, "NULL")),
+        _decision(1, 7, ""),
+    )
+    find = memory_repo.find_related_by_entities
+    written: list[str] = []
+
+    async def scan_then_write(*args: Any, **kwargs: Any) -> Any:
+        kwargs.pop("groups", None)
+        found = await find(*args, **kwargs, ch=ch)
+        ch.setup += written
+        return found
+
+    trusted: list[tuple[str, int, str]] = []
+
+    async def apply_page_trust(org: str, rows: Any, **_: Any) -> None:
+        trusted.extend((r["memory_key"], int(r["version"]), r["verified_by"]) for _m, r in rows)
+
+    monkeypatch.setattr(memory_repo, "find_related_by_entities", scan_then_write)
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(decision_trust, "apply_page_trust", apply_page_trust)
+    asked = MemoryRelatedInput(org="o", namespace="n", agent="a", memory_key="src")
+    out = await handle_memory_related(asked)
+    # The head read under the request's scope finds the version the scan served.
+    assert [h.memory_key for h in out.results] == ["d1"]
+    assert trusted == [("d1", 1, "")]
+    trusted.clear()
+    written.append(_decision(2, 9, "human:other"))
+    out = await handle_memory_related(asked)
+    assert [h.memory_key for h in out.results] == ["d1"]
+    assert trusted == []
+
+
+@pytest.mark.asyncio
+async def test_the_postgres_head_read_takes_the_scope_it_is_given(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a head read given the request's scope adds its
+    condition after the six key arrays, and one given none adds nothing."""
+    from server.core import pg
+    from server.memory.store import reads
+
+    sent: list[tuple[str, list[Any]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, list(args)))
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    key = ("o", _SHADOW, "a", "-", "-", "d1")
+    scope = LabelScope(targets=("n",), shadows={_SHADOW: (7,)})
+    assert await reads.guidance_heads([key], label=scope) == {}
+    assert await reads.guidance_heads([key]) == {}
+    (scoped, scoped_args), (plain, plain_args) = sent
+    arrays: list[Any] = [[part] for part in key]
+    bound = list(arrays)
+    where = label_scope.pg_namespaces(scope, label_scope.binder(bound), alias="c")
+    assert "label_set_id" in where
+    assert (scoped, scoped_args) == (f"{plain}WHERE {where}", bound)
+    assert plain_args == arrays

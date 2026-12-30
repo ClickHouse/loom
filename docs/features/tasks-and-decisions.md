@@ -764,7 +764,8 @@ Every read that serves a decision row says where the decision came from in `orig
 entries of `context.pack`, each decision `decision.precedents` and `run.get` serve, `memory.chain`'s `seed_decision`,
 the decisions of the runs `code.why` and `code.review_brief` list, and the precedents `question.ask` finds (a poll
 serves the stored references, without them). A read that serves rows of every type answers these fields on its
-decision rows only.
+decision rows only. `memory.related` reads them from the decision's head under the caller's label scope, so a decision
+whose head has since moved to a label set the caller does not read is served without them.
 
 | `origin`   | The decision                                                                                  |
 | ---------- | --------------------------------------------------------------------------------------------- |

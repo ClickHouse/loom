@@ -593,8 +593,11 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         )
 
     if not source_entities:
-        # Distinguish "row missing" from "row exists but no entities".
-        src = await memory_repo.get_by_key(identity, input.memory_key, fresh=True, scope=scope)
+        # Distinguish "row missing" from "row exists but no entities"; an expired source
+        # is missing, as the source read has it.
+        src = await memory_repo.get_by_key(
+            identity, input.memory_key, fresh=True, scope=scope, include_expired=False
+        )
         reason = "source_not_found" if src is None else "source_has_no_entities"
         return MemoryRelatedOutput(results=[], source_entities=[], reason=reason)
 
@@ -617,7 +620,10 @@ async def handle_memory_related(input: MemoryRelatedInput) -> MemoryRelatedOutpu
         )
         hit._row_namespace = str(r["namespace"])
         hits.append(hit)
-    await apply_head_trust(input.org, list(zip(hits, rows, strict=True)))
+    # A decision's head is read under the scope the scan read it in: a version written
+    # since under a set the request lacks lends it no trust field.
+    label = await label_scope.scope(input.org, [input.namespace])
+    await apply_head_trust(input.org, list(zip(hits, rows, strict=True)), label=label)
     matched = {n for h in hits for n in h.shared_entities}
     block = resolved[0].block(scope=scope, matched=matched) if resolved else []
     return MemoryRelatedOutput(

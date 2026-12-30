@@ -1242,8 +1242,14 @@ async def evidence_turn_rows(
     )
 
 
-async def _head_columns(keys: Sequence[IdentityKey], columns: str) -> list[dict[str, Any]]:
-    """`columns` of each key's head in ClickHouse, the identity tuple first."""
+async def _head_columns(
+    keys: Sequence[IdentityKey],
+    columns: str,
+    where: str = "",
+    params: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """`columns` of each key's head in ClickHouse, the identity tuple first; with `where`,
+    a condition bound in `params`, only a head it keeps, tested after the merge."""
     return await query_all_sliced(
         _default_client(),
         f"""
@@ -1252,22 +1258,31 @@ async def _head_columns(keys: Sequence[IdentityKey], columns: str) -> list[dict[
         FROM loom.memory FINAL
         PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
                  IN {{keys:{_IDENTITY_KEY_TUPLE}}}
+        {f"WHERE {where}" if where else ""}
         {_SEQUENTIAL if read_your_writes_enabled() else ""}
         """,
-        {"keys": sorted(set(keys))},
+        {**(params or {}), "keys": sorted(set(keys))},
         "keys",
     )
 
 
-async def guidance_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+async def guidance_heads(
+    keys: Sequence[IdentityKey], *, label: LabelScope | None = None
+) -> dict[IdentityKey, dict[str, Any]]:
     """Current guidance metadata. The heads Postgres serves also carry the procedure
     lifecycle fields; from ClickHouse a reader that decides a procedure's guidance reads
-    them apart (`procedure_fields`)."""
+    them apart (`procedure_fields`). With `label`, the request's label scope, a head it
+    leaves out is not read: a reader that found its rows under that scope reads their heads
+    under it too, so a version written since under a set the request lacks lends nothing."""
     if not keys:
         return {}
     if pg.enabled():
-        return await pg_memory.guidance_heads(keys, _GUIDANCE_COLUMNS)
-    rows = await _head_columns(keys, ", ".join(_GUIDANCE_COLUMNS))
+        if label is None:
+            return await pg_memory.guidance_heads(keys, _GUIDANCE_COLUMNS)
+        return await pg_memory.guidance_heads_in(keys, _GUIDANCE_COLUMNS, label)
+    params: dict[str, Any] = {}
+    where = "" if label is None else label_scope.namespaces_sql(label, params)
+    rows = await _head_columns(keys, ", ".join(_GUIDANCE_COLUMNS), where, params)
     return {identity_key(r): r for r in rows}
 
 
@@ -2714,7 +2729,7 @@ async def find_related_by_entities(
         user_id, session_id, namespace, label_set_id, reach_removed, source_class,
         content_excerpt, overlap_count, shared_entities} for matches. Self is excluded.
       - source: the source row's entities, sensitivity, class, namespace and label
-        columns as stored; {} when it is missing or `high`.
+        columns as stored; {} when it is missing, past its `expires_at` or `high`.
 
     If source_entities is empty, related_rows is also empty (no query).
     Both statements stay inside `scope`. The scan and the excerpt fetch are not one
@@ -2722,8 +2737,8 @@ async def find_related_by_entities(
     the request may not read (`label_scope`) is neither the source nor a match. The source
     and each match carry the namespace they are stored under, a derived shadow's included,
     and their label columns, which the run's record takes (`note_served_row`). Of a key
-    the target and its shadow both hold, the source is the row a keyed read answers
-    (`WILDCARD_KEY_ORDER`).
+    the target and its shadow both hold, the source is the row a keyed read that hides
+    expired rows answers (`get_by_key` with `include_expired=False`, `WILDCARD_KEY_ORDER`).
     """
     ch = ch or _default_client()
     label = await label_scope.scope(identity.org, [identity.namespace])
@@ -2746,6 +2761,7 @@ async def find_related_by_entities(
           AND session_id = {{sid:String}}
           AND memory_key = {{key:String}}
           AND tombstoned_at IS NULL
+          AND (expires_at IS NULL OR expires_at > now())
           {source_scope}
         -- a key the target and its shadow both hold: the row a keyed read answers
         ORDER BY {WILDCARD_KEY_ORDER}

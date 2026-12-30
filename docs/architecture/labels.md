@@ -2132,10 +2132,10 @@ read through a read that names its target. A keyed memory read over a key the ta
 its shadow both hold answers one row, a served one before a retired or proposed one and
 then the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get` and
 `memory.bulk_get` pick the same row, under either authority, and `memory.related` picks
-its source row the same way. A past-time read by key, `memory.history` and
-`memory.changes` judge the key by that row too (`past_time._HEAD_BY_KEY`, and
-`pg_memory.served_key_heads` under the Postgres authority), so `memory.changes` lists and
-counts the key once.
+its source row the same way, leaving out a row past its `expires_at` as `memory.get` does.
+A past-time read by key, `memory.history` and `memory.changes` judge the key by that row
+too (`past_time._HEAD_BY_KEY`, and `pg_memory.served_key_heads` under the Postgres
+authority), so `memory.changes` lists and counts the key once.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a
@@ -2474,15 +2474,19 @@ brief it finds, whose fields every answer of it carries, a deleted brief's and a
 revision's too, and the revision it serves, and `profile.render` each section it serves,
 with their label columns: a profile reads every section the caller's check admits under a
 wider scope than the request's rows, whose sets the record would otherwise take. Each such
-fallback is counted once per namespace and reply (`loom.run.reads_label_fallback{kind}`,
-`shadow` or `target`), so a read path outside the receipts wrapper that does not select
-the columns shows there ([monitoring](../operations/monitoring.md#watch)). Every op whose
-answer lists its items for receipts (`records_receipts` with an item reader) also notes
-each item by namespace alone, without label columns (`read_receipts._note_items`), so its
-reply takes the fallback for each namespace it serves a row from, beside the sets its read
-noted. The counter counts it on each reply a run's record takes (`run_reads.recording`). A
-set or summary that cannot be read refuses the record, which fails closed as any record
-does.
+fallback is counted once per namespace on each reply a run's record takes, a person's run
+as well as a bot's (`run_reads.recording`), by kind (`shadow` or `target`) and by the op
+that served it (`loom.run.reads_label_fallback{kind,op}`). Every op whose answer lists its
+items for receipts (`records_receipts` with an item reader) notes each item by namespace
+alone, without label columns (`read_receipts._note_items`), so its reply takes the
+fallback for each namespace an item names, beside the sets its read noted, and those
+counts keep the rate above zero. Three causes count past them, and `op` names the op to
+look at ([monitoring](../operations/monitoring.md#watch)): a read outside the receipts
+wrapper that serves rows without selecting the columns; a receipted handler that notes a
+served row without them in a namespace no item of its answer names; and a replayed stored
+answer, which keeps no label columns of its rows and records the target's fallback for
+every namespace it names, and the shadow's where the request reads sets there. A set or
+summary that cannot be read refuses the record, which fails closed as any record does.
 
 MCP lists `labels` on the memory and working-memory writes and hides `derived_from`,
 `derived_from_run` and `derived_from_complete`; the coding listing, at its ceiling, leaves

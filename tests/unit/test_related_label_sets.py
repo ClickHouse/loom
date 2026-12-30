@@ -95,7 +95,7 @@ def _finds(
 
     trusted: list[list[tuple[str, str]]] = []
 
-    async def trust(org: str, pairs: Any) -> None:
+    async def trust(org: str, pairs: Any, **_: Any) -> None:
         trusted.append([(str(r["namespace"]), str(r["memory_key"])) for _m, r in pairs])
 
     monkeypatch.setattr(memory_repo, "find_related_by_entities", find)
