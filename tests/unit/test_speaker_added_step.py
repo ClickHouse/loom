@@ -457,7 +457,7 @@ async def test_a_memory_whose_key_was_written_again_is_left_to_the_new_memory(
     columns = ("namespace", "agent", "user_id", "session_id", "memory_key")
     at = dict(zip(columns, ("ops", *MKEY), strict=True))
 
-    async def get_by_key(identity: Any, memory_key: str, **kw: Any) -> Any:
+    async def head_at_key(identity: Any, memory_key: str, **kw: Any) -> Any:
         return SimpleNamespace(memory_id=REWRITTEN, tombstoned_at=None, version=3)
 
     async def write_tombstone_row(head: Any, **kw: Any) -> None:
@@ -494,7 +494,7 @@ async def test_a_memory_whose_key_was_written_again_is_left_to_the_new_memory(
         return 0
 
     monkeypatch.setattr(derived_erasure, "tombstone_id", _TOMBSTONE)
-    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "get_by_key_for_write", head_at_key)
     monkeypatch.setattr(handlers, "_write_tombstone_row", write_tombstone_row)
     monkeypatch.setattr(derived_erasure, "redact", redact)
     monkeypatch.setattr(derived_rows, "unredacted_versions_by_ids", _UNREDACTED)

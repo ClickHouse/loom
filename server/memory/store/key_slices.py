@@ -6,6 +6,7 @@ resumed walk goes on from) and the range predicate every slice statement carries
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from server.core.key_range import key_range_where
@@ -62,6 +63,7 @@ def slice_end_sql(
     params: dict[str, Any],
     *,
     namespace_filter: str | None = None,
+    memory_keys: Sequence[str] | None = None,
 ) -> str:
     """The read of `slice_end`, its values added to `params`: for a caller that holds a
     client of its own (the integrity census reads through the gauges' sync client)."""
@@ -70,6 +72,9 @@ def slice_end_sql(
     if namespace_filter is not None:
         where += " AND namespace = {ns_filter:String}"
         params["ns_filter"] = namespace_filter
+    if memory_keys:
+        where += " AND memory_key IN {slice_keys:Array(String)}"
+        params["slice_keys"] = list(memory_keys)
     columns = ", ".join(SLICE_COLUMNS)
     return f"""
         SELECT {columns}
@@ -86,14 +91,18 @@ async def slice_end(
     *,
     rows: int,
     namespace_filter: str | None = None,
+    memory_keys: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> Key | None:
     """The key `rows` rows past `after` in `org`, the last of the slice that starts there;
-    None when the org has fewer, so the slice runs to its end. Without FINAL: a version
-    not merged yet counts as a row, which only shortens the slice."""
+    None when the org has fewer, so the slice runs to its end. With `memory_keys`, of the
+    rows of those keys alone. Without FINAL: a version not merged yet counts as a row,
+    which only shortens the slice."""
     ch = ch or _default_client()
     params: dict[str, Any] = {}
-    sql = slice_end_sql(org, after, rows, params, namespace_filter=namespace_filter)
+    sql = slice_end_sql(
+        org, after, rows, params, namespace_filter=namespace_filter, memory_keys=memory_keys
+    )
     row = await ch.query_one(sql, params=params)
     return key_of(row) if row else None
 

@@ -2761,14 +2761,13 @@ async def _strong_head(row: Any, *, as_caller: bool = False) -> Any:
         session_id=row.session_id,
     )
     read: dict[str, Any] = {
-        "fresh": True,
         "strong": True,
         "include_tombstoned": True,
         "scope": WHOLE_NAMESPACE,
     }
     if current_auth() is None or not naming.is_shadow(row.namespace):
-        return await memory_repo.get_by_key(identity, row.memory_key, **read)
-    head = await memory_repo.get_by_key_for_write(identity, row.memory_key, **read)
+        return await memory_repo.get_by_key(identity, row.memory_key, fresh=True, **read)
+    head = await memory_repo.get_by_key_for_write(identity, row.memory_key, fresh=True, **read)
     if head is None:
         return None
     if await _caller_served(head):

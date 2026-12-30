@@ -1,11 +1,12 @@
 """memory.set over a key whose only live version is one its caller is not served: a version
 under the name the row lands in that carries a removal entry the caller does not hold. The
-write answers as a write at a new key does, field for field but the version it is drawn
-above that one, with the same statements counted for the request and the same audit rows,
-and its step takes as long, whichever store holds the memory: no answer, count, audit row or
-timing tells the caller that a hidden version exists. The stub that keeps the hidden
+write answers as a write at a new key does, field for field except its version, drawn above
+that one, with the same statements counted for the request and the same audit rows and
+`degraded` notes, whichever store holds the memory. The stub that keeps the hidden
 version's search document from serving its readers the replaced value is still written, by
-the step beside its embed, as private work (`set_after_answer._cover_hidden_head`). The
+the step beside its embed, as private work (`set_after_answer._cover_hidden_head`), so the
+step takes as long as at a new key while the provider call outlasts the stub (under
+Postgres the publication and the stub), and at most the stub's send longer otherwise. The
 fakes are the ones `test_memory_set_after_answer.py` writes through."""
 
 from __future__ import annotations
@@ -19,11 +20,12 @@ import pytest
 
 from server.core import label_scope, request_work
 from server.core.datetimes import naive_utc_now
-from server.memory.app import set_after_answer
+from server.memory.app import set_after_answer, set_commit
 from server.memory.app import write as write_mod
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.store import MemoryRow, pg_publish
 from server.memory.store.rows import build_memory_version_row, identity_key
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.memory_store import pair_read_from
@@ -39,7 +41,8 @@ _DRAWN = {"memory_id", "version"}
 class _World:
     """What one write sent and answered: the statements it ran, each with whether the
     request counted it (`request_work.current`, which private work hides), the stubs it
-    inserted, its audit rows, its answer and its version."""
+    inserted, its audit rows, its answer and its version, and the request's `degraded`
+    notes once its step ended, which the transport adds to the response it builds."""
 
     def __init__(self) -> None:
         self.sent: list[tuple[str, str, bool]] = []
@@ -47,6 +50,7 @@ class _World:
         self.audit: list[dict[str, Any]] = []
         self.answer: dict[str, Any] = {}
         self.version = 0
+        self.notes: list[str] = []
         # The tables the request inserted into before it answered.
         self.answered_before: list[str] = []
 
@@ -121,10 +125,14 @@ async def _write(world: _World, calls: Any) -> None:
     """One memory.set, in a request of its own whose work bag counts its statements, and
     the step that follows its answer."""
     with request_work.bind(request_work.RequestWork()):
+        degradations.begin()
         out = await write_mod.handle_memory_set(_new())
         world.answer, world.version = out.model_dump(exclude=_DRAWN), out.version
         world.answered_before = [what for kind, what, _ in world.sent if kind == "insert"]
         await _steps_ran()
+        # The step shares the request's note list: the transport, which may build the
+        # response once the step ran, lists every note in it.
+        world.notes = degradations.current()
     world.audit = [
         {**row, "subject": {k: v for k, v in row["subject"].items() if k != "memory_id"}}
         for row in calls.audit
@@ -208,7 +216,9 @@ async def test_a_stub_over_a_hidden_head_that_fails_names_nothing_in_the_answer(
     """Fails when a stub over a hidden head's document that is not written names
     `memory.set: replaced_value_served` in the answer's `degraded`, as one over a served
     head does: a write at a new key, which has no stub, names nothing, so the note would
-    tell the caller the key held a version it cannot read."""
+    tell the caller the key held a version it cannot read. The step runs in a copy of the
+    request's context, which shares the request's note list, and may run before the
+    transport builds the response from that list: the step's note has to stay off it."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     insert = ch.insert
 
@@ -220,6 +230,7 @@ async def test_a_stub_over_a_hidden_head_that_fails_names_nothing_in_the_answer(
     monkeypatch.setattr(ch, "insert", no_stub)
     hidden, new, _ = await _both_worlds(monkeypatch, ch, calls)
     assert hidden.answer == new.answer and new.answer["degraded"] == []
+    assert hidden.notes == new.notes == []
     assert hidden.counted() == new.counted()
     assert hidden.documents()[0] == ("loom.memory_embeddings:stub", False)
 
@@ -295,39 +306,71 @@ async def test_under_postgres_a_write_over_a_hidden_head_answers_pending_as_at_a
     assert hidden.audit == new.audit
     assert new_sent["documents"] == [("document", True)]
     assert hidden_sent["documents"] == [("stub", False), ("document", True)]
-    # The stub goes in once the lanes published the row, as the step's document does.
+    # Each step waits for the row's publication beside its embed; the stub goes in after
+    # it, and the step's document after both.
     assert new_sent["order"] == ["published", "document"]
-    assert hidden_sent["order"] == ["published", "document", "published", "document"]
+    assert hidden_sent["order"] == ["published", "document", "document"]
     [stub] = stubs
     _assert_covers(stub, head, hidden)
 
 
+# The stub's send. With the provider call E and the publication P left at the step's start
+# (0 on ClickHouse), the step over a hidden head ends max(0, S - max(0, E - P)) later.
+_S = 0.05
+# The step's first read of the row's head, after the embed, which both steps make.
+_D = 0.02
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
-async def test_the_step_takes_as_long_over_a_hidden_head_as_at_a_new_key(
-    monkeypatch: pytest.MonkeyPatch, store: str
+@pytest.mark.parametrize(
+    ("store", "provider_s", "at_new_key", "later"),
+    [
+        ("clickhouse", 0.5, 0.5 + _D, 0.0),
+        ("postgres", 0.5, 0.5 + _D, 0.0),
+        # A provider faster than the stub: the stub's send past it.
+        ("clickhouse", 0.01, 0.01 + _D, _S - 0.01),
+        # Faster than the lanes: the stub's send after the publication, no more.
+        ("postgres", 0.01, 0.1 + _D, _S),
+        # Past the publication but not the stub: the stub's send past the provider call.
+        ("postgres", 0.12, 0.12 + _D, _S - 0.02),
+    ],
+)
+async def test_the_step_over_a_hidden_head_ends_no_later_than_the_stub_allows(
+    monkeypatch: pytest.MonkeyPatch,
+    store: str,
+    provider_s: float,
+    at_new_key: float,
+    later: float,
 ) -> None:
     """Fails when the step over a hidden head sends its stub, and under Postgres waits for
-    the row's publication, before it embeds the row rather than beside the embed: the row
-    would be searchable later than at a new key, a graph walk that waits for the step
-    would wait longer, and the step's `worker.set_verdict` ledger row and its write trace
-    would carry a longer `latency_ms`. The provider answers in 0.5 s, the lanes publish in
-    0.1 s and a stub's send takes 0.05 s, on a clock that moves only while every task
-    waits."""
+    the row's publication, before it embeds the row rather than beside the embed, or when
+    only that step waits for the publication beside its embed: the row would be searchable
+    later than at a new key, a graph walk that waits for the step would wait longer, and
+    the step's `worker.set_verdict` ledger row and its write trace would carry a longer
+    `latency_ms`, by more than the stub's send past the provider call (and under Postgres
+    past the publication). The lanes publish the row 0.1 s after its commit, a stub's send
+    takes 0.05 s and the step's first read of the row's head 0.02 s, on a clock that moves
+    only while every task waits."""
+    clock = ManualClock(t=1000.0)
     if store == "postgres":
         ch, calls, _, _, each = _postgres_worlds(monkeypatch)
-        published = pg_publish.own_write_published
+        commit, published = set_commit.commit_set_rows, pg_publish.own_write_published
+        due: list[float] = []
+
+        async def committed(*a: Any, **kw: Any) -> Any:
+            due[:] = [clock.monotonic() + 0.1]
+            return await commit(*a, **kw)
 
         async def lanes(*a: Any, **kw: Any) -> None:
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(max(0.0, due[0] - clock.monotonic()))
             await published(*a, **kw)
 
+        monkeypatch.setattr(set_commit, "commit_set_rows", committed)
         monkeypatch.setattr(pg_publish, "own_write_published", lanes)
         before: Callable[[dict[str, Any] | None], None] | None = each
     else:
         ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
         before = None
-    clock = ManualClock(t=1000.0)
     monkeypatch.setattr(set_after_answer, "time", clock)
     taken: list[float] = []
 
@@ -338,17 +381,27 @@ async def test_the_step_takes_as_long_over_a_hidden_head_as_at_a_new_key(
     embed = set_after_answer._set_embed
 
     async def provider(w: Any, embedder: Any) -> None:
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(provider_s)
         await embed(w, embedder)
 
     monkeypatch.setattr(set_after_answer, "_set_embed", provider)
+    head_of = set_after_answer._document_head
+    read: set[str] = set()
+
+    async def head_read(w: Any, *a: Any, **kw: Any) -> Any:
+        if w.memory_id not in read:
+            read.add(w.memory_id)
+            await asyncio.sleep(_D)
+        return await head_of(w, *a, **kw)
+
+    monkeypatch.setattr(set_after_answer, "_document_head", head_read)
     insert = set_after_answer.memory_repo.insert_embedding_rows
     stubs: list[float] = []
 
     async def sent(rows: list[dict[str, Any]], **kw: Any) -> Any:
         if rows[0]["embedding_dim"] == 0:
             stubs.append(clock.monotonic())
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(_S)
         return await insert(rows, **kw)
 
     monkeypatch.setattr(set_after_answer.memory_repo, "insert_embedding_rows", sent)
@@ -356,5 +409,5 @@ async def test_the_step_takes_as_long_over_a_hidden_head_as_at_a_new_key(
         await _both_worlds(monkeypatch, ch, calls, before=before)
     _, over_hidden, at_new = taken
     assert len(stubs) == 1  # the hidden world's
-    assert over_hidden == pytest.approx(at_new)
-    assert at_new == pytest.approx(0.6 if store == "postgres" else 0.5)
+    assert at_new == pytest.approx(at_new_key, abs=1e-6)
+    assert over_hidden - at_new == pytest.approx(later, abs=1e-6)
