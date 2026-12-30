@@ -313,12 +313,15 @@ async def checked_text(
 
 
 async def set_kind_row(input: MemorySetInput) -> MemorySetOutput | None:
-    """memory.set for a decision or kind row. Returns None when it raised
-    PublicationPending: the row is committed but not yet published (under Postgres only a
-    'high' row waits for publication), so the caller still writes the record and the rest of
-    the call, then raises the pending."""
+    """memory.set for a decision or kind row, refused 422 `label_too_wide` (cause `record`)
+    when the label it stores, joined with that of the version it is served, is stored
+    apart: its record is stored in the namespace (`write._set_fetch_existing`). Returns
+    None when it raised PublicationPending: the row is committed but not yet published
+    (under Postgres only a 'high' row waits for publication), so the caller still writes
+    the record and the rest of the call, then raises the pending."""
     from server.memory.app.write import handle_memory_set
 
+    input._kind_row = True
     try:
         return await handle_memory_set(input)
     except pg_lease.PublicationPending:

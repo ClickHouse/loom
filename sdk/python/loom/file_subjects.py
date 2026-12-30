@@ -554,9 +554,15 @@ def _direct_import(tree: ast.Module, link: Link, sources: Mapping[str, str]) -> 
 
 
 def named_import(
-    tree: ast.Module, caller: str, target: str, name: str, sources: Collection[str]
+    tree: ast.Module,
+    caller: str,
+    target: str,
+    name: str,
+    sources: Collection[str],
+    *,
+    alias: str | None = None,
 ) -> bool:
-    """Check a direct, unaliased import against possible source roots."""
+    """Check a direct import and its local spelling against possible source roots."""
     # A package at the same path wins over its sibling .py file.
     if target[:-3] + "/__init__.py" in sources:
         return False
@@ -565,20 +571,24 @@ def named_import(
     for node in tree.body:
         if not isinstance(node, ast.ImportFrom) or not node.module:
             continue
-        if not any(a.name == name and not a.asname for a in node.names):
+        if not any(a.name == name and a.asname == alias for a in node.names):
             continue
         if node.level:
             return node.level == 1 and module == package + "." + node.module
-        # Either the repository or its source directory can be the import root.
-        root = node.module.partition(".")[0]
-        if module == node.module:
-            other = "src/" + root
-        elif module == "src." + node.module:
-            other = root
-        else:
-            return False
-        return other + ".py" not in sources and not any(p.startswith(other + "/") for p in sources)
+        return absolute_import(module, node.module, sources)
     return False
+
+
+def absolute_import(module: str, name: str, sources: Collection[str]) -> bool:
+    """Either the repository or its source directory can be the import root."""
+    root = name.partition(".")[0]
+    if module == name:
+        other = "src/" + root
+    elif module == "src." + name:
+        other = root
+    else:
+        return False
+    return other + ".py" not in sources and not any(p.startswith(other + "/") for p in sources)
 
 
 class Constructor(NamedTuple):

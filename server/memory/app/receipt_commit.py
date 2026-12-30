@@ -2,13 +2,14 @@
 
 Under `bots` a bot's read, or a read a bot makes for a person (`agents.bot_of`), waits
 until its receipts are stored; under `all` every read with a caller's token does. Each
-such read sends its rows as one waited async insert under a majority quorum
-(`store.insert_committed`): ClickHouse's async-insert buffer on each server groups every
-process's covered reads into one part per table within `audit_receipt_commit_ms`, so the
-part rate does not grow with the read rate or the process count. A read whose receipts
-cannot be committed is refused with 503 `read_receipts_unavailable` and serves nothing;
-nothing sends its rows again, and none join the read batch. Every other read queues its
-receipts on the read batch after the answer (`read_batch`).
+such read sends each store's share of its rows as one waited async insert under a
+majority quorum (`store.insert_committed`): ClickHouse's async-insert buffer on each
+server groups every process's covered reads into one part per table within
+`audit_receipt_commit_ms`, so the part rate does not grow with the read rate or the
+process count. A read whose receipts cannot be committed is refused with 503
+`read_receipts_unavailable` and serves nothing; nothing sends its rows again, and none
+join the read batch. Every other read queues its receipts on the read batch after the
+answer (`read_batch`).
 """
 
 from __future__ import annotations

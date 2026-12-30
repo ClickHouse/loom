@@ -255,13 +255,20 @@ async def test_the_history_of_an_erased_user_starts_no_coverage(
         return [v for user, v in versions if user.lower() not in fenced_users]
 
     async def _before(
-        _org: str, _ns: str, record_ns: int, *, scope: Any, fenced_users: Any = (), ch: Any = None
+        _org: str,
+        _ns: str,
+        record_ns: int,
+        *,
+        label: Any,
+        scope: Any,
+        fenced_users: Any = (),
+        ch: Any = None,
     ) -> bool:
         held = _readable(fenced_users)
         return bool(held) and all(v > record_ns for v in held)
 
     async def _oldest(
-        _org: str, _ns: str, *, scope: Any, fenced_users: Any = (), ch: Any = None
+        _org: str, _ns: str, *, label: Any, scope: Any, fenced_users: Any = (), ch: Any = None
     ) -> int:
         return min(_readable(fenced_users), default=0)
 
@@ -269,7 +276,7 @@ async def test_the_history_of_an_erased_user_starts_no_coverage(
         _Store(monkeypatch, held, erasures=[fence])
         monkeypatch.setattr(changes, "_history_start", _history_start)
         monkeypatch.setattr(past_time.store, "before_retained_history", _before)
-        monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+        monkeypatch.setattr(past_time.store, "oldest_version", _oldest)
         monkeypatch.setattr(past_time.settings, "past_time_retained_from", retained_from)
 
     _stubbed([_key("carol", "k2")], Fence())
@@ -818,16 +825,16 @@ async def test_the_history_start_statements_leave_out_what_the_fence_drops() -> 
     the users. Fails when one of them drops the predicate: a namespace that holds only
     such versions then answers with a history start, beside a list that names none."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.memory.store import history
     from server.memory.store import past_time as store
     from tests.unit.ch_fake import RecordingCH
 
     ch = RecordingCH().on("min(version)", [{"v": 7}]).on("SELECT 1 AS held", [])
+    read = {"label": LabelScope(targets=("ns",)), "scope": WHOLE_NAMESPACE}
     for fenced in (["alice"], []):
         ch.calls.clear()
-        oldest = await history.earliest_version_in_namespace("o", "ns", fenced_users=fenced, ch=ch)
+        oldest = await store.oldest_version("o", "ns", **read, fenced_users=fenced, ch=ch)
         before = await store.before_retained_history(
-            "o", "ns", 5, scope=WHOLE_NAMESPACE, fenced_users=fenced, ch=ch
+            "o", "ns", 5, **read, fenced_users=fenced, ch=ch
         )
         assert (oldest, before) == (7, False)
         # The oldest stamp, a version by the bound, and any version at all.
@@ -836,7 +843,9 @@ async def test_the_history_start_statements_leave_out_what_the_fence_drops() -> 
             assert ("lower(user_id) NOT IN {fenced:Array(String)}" in sent.sql) is bool(fenced)
             assert ("has(tags, 'consolidated')" in sent.sql) is bool(fenced)
             assert sent.params.get("fenced") == (fenced or None)
-            assert (sent.params["org"], sent.params["lk_n"]) == ("o", ["ns"])
+            # The versions under the label condition; the fence's keys by the names alone.
+            assert (sent.params["org"], sent.params["ls_t0"]) == ("o", "ns")
+            assert sent.params.get("lk_n") == (["ns"] if fenced else None)
 
 
 def _page_rows(names: list[str], kind: str = "added") -> list[dict[str, Any]]:

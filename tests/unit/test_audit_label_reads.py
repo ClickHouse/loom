@@ -416,45 +416,44 @@ class _Stop(Exception):
 
 
 @pytest.mark.parametrize("admitted", [True, False], ids=["admitted", "left_out"])
-async def test_a_restore_notes_the_head_it_routes_by_when_its_scope_admits_it(
+async def test_a_restore_routes_by_the_head_its_scope_serves_and_notes_it(
     bag: request_work.RequestWork, monkeypatch: pytest.MonkeyPatch, admitted: bool
 ) -> None:
-    """`memory.restore` reads the key's head with no label condition under ClickHouse
-    (`_key_head`): a head the scope admits is noted before the call acts on it, an
-    already-live row's answer included, and one the scope leaves out is noted for none,
-    so the caller's own audit row stays listed to it."""
-    from server.memory.api.models_crud import MemoryRestoreInput
+    """`memory.restore` routes by the key's head as the request's label scope serves it
+    under the target and its shadow (`get_by_key`, which notes it): a head the scope
+    admits is noted before the call acts on it, an already-live row's answer included,
+    and one the scope leaves out is not served, so the call answers as for a key with no
+    version and notes nothing, and the caller's own audit row stays listed to it."""
+    from server.memory.api.models_crud import MemoryRestoreInput, MemoryRestoreOutput
     from server.memory.app import restore
 
-    head = {
-        "org": ORG,
-        "namespace": TARGET,
-        "memory_key": "plan",
-        "memory_id": MEMORY_ID,
-        "version": 3,
-        "status": "active",
-        "tombstoned_at": None,
-        "input_namespaces": [],
-        "label_set_id": 0,
-        "reach_removed": [REMOVAL],
-    }
+    head = _memory(namespace=TARGET, input_namespaces=[], label_set_id=0, reach_removed=[REMOVAL])
+    asked: list[tuple[str, bool]] = []
 
-    async def key_head(*_: Any) -> dict[str, Any]:
-        return head
+    async def served(identity: Any, key: str, **kw: Any) -> memory_repo.MemoryRow | None:
+        # The statement's label condition: the scope leaves out a row carrying a removal
+        # the request does not hold.
+        asked.append((identity.namespace, kw["for_write"]))
+        return head if admitted else None
 
     async def stop(*_: Any, **__: Any) -> bool:
         raise _Stop
 
-    monkeypatch.setattr(restore, "_key_head", key_head)
+    monkeypatch.setattr(reads, "_get_by_key", served)
     monkeypatch.setattr(restore, "_plain_restore_finishes_an_undo", stop)
     monkeypatch.setattr(restore, "get_client", lambda: object())
-    if not admitted:
-        _scope(monkeypatch, HIDES_REMOVAL)
-    with pytest.raises(_Stop):
-        await restore.handle_memory_restore(
-            MemoryRestoreInput(org=ORG, namespace=TARGET, memory_key="plan", **WHO)
-        )
-    noted = {(ORG, TARGET, "plan"): [REMOVED], (ORG, TARGET, MEMORY_ID): [REMOVED]}
+    body = MemoryRestoreInput(org=ORG, namespace=TARGET, memory_key="plan", **WHO)
+    if admitted:
+        with pytest.raises(_Stop):
+            await restore.handle_memory_restore(body)
+    else:
+        assert await restore.handle_memory_restore(body) == MemoryRestoreOutput(restored=False)
+    assert asked == [(TARGET, False)]
+    noted = {
+        (ORG, TARGET, "plan"): [REMOVED],
+        (ORG, TARGET, MEMORY_ID): [REMOVED],
+        (ORG, TARGET, "h1"): [REMOVED],
+    }
     assert bag.row_labels == (noted if admitted else {})
 
 
@@ -540,9 +539,10 @@ async def test_a_redact_notes_the_version_it_scrubs_when_its_scope_admits_it(
     read with no label condition (`find_history_target`) unnoted: its audit rows, filed
     under the row's namespace, then name the memory id to every reader there. The version
     is noted once the caller may redact it, when the scope admits it, and noted for none
-    when the scope leaves it out."""
+    when the scope leaves it out, whose call answers as for a missing version whatever
+    stops it at its gate."""
     from server.auth import authz
-    from server.memory.api.models_crud import MemoryRedactInput
+    from server.memory.api.models_crud import MemoryRedactInput, MemoryRedactOutput
     from server.memory.app import curation
     from server.memory.store import history
 
@@ -560,8 +560,11 @@ async def test_a_redact_notes_the_version_it_scrubs_when_its_scope_admits_it(
     if not admitted:
         _scope(monkeypatch, HIDES_REMOVAL)
     body = MemoryRedactInput(org=ORG, memory_id=MEMORY_ID, version=2)
-    with pytest.raises(_Stop):
-        await curation.handle_memory_redact(body)
+    if admitted:
+        with pytest.raises(_Stop):
+            await curation.handle_memory_redact(body)
+    else:
+        assert await curation.handle_memory_redact(body) == MemoryRedactOutput(redacted=False)
     assert "label_set_id" in client.sql and "reach_removed" in client.sql
     noted = {
         (ORG, TARGET, "plan"): [REMOVED],

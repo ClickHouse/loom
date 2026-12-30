@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import date_window, type_check
+from server.memory.app.search.graph import graph_stages_open
 from server.memory.app.search.query_plan import (
     _enrichment_parser_gate_active,
     _is_lean_read,
@@ -15,6 +16,7 @@ from server.memory.app.search.query_plan import (
     _should_run_query_enrichment,
 )
 from server.memory.app.search.scope import _SearchRun
+from server.memory.app.search.side_legs import _session_bounded
 from server.memory.domain import set_expansion as _set_expansion
 from server.memory.domain.rerank_names import BUILTIN_OPENAI
 
@@ -206,14 +208,18 @@ def _size_candidate_pool(
     pool_top_k = _quality_pool(input, pool_top_k, _settings)  # the cap; quality-filter widening
     actual_work["pool_top_k"] = int(pool_top_k)
     llm_free = _is_llm_free(input)
+    # The estimate follows the legs that open: a read bounded to a session or a session
+    # set reads no entity vector, and a read the graph stages do not open for runs neither.
+    stages_open = graph_stages_open(input)
     retrieval_cost_estimate = estimate_memory_search_work(
         search_plan,
         namespace_count=len(namespaces),
         top_k=int(input.top_k),
         pool_top_k=int(pool_top_k),
         sub_query_count=len(sub_queries),
-        entity_count=len(effective_entity_filter),
-        graph_triples_enabled=input.search_mode == "graph" and not llm_free,
+        entity_count=0 if _session_bounded(input) else len(effective_entity_filter),
+        graph_stages_open=stages_open,
+        graph_triples_enabled=input.search_mode == "graph" and not llm_free and stages_open,
         external_rerank_enabled=external_rerank_enabled,
         llm_rerank=endpoint.startswith(BUILTIN_OPENAI),
     )

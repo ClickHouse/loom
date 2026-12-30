@@ -18,7 +18,7 @@ import httpx
 import pydantic
 import pytest
 
-from server.core import idempotency, pg
+from server.core import idempotency, pg, rmt_carry
 from server.core.errors import (
     BackendUnavailableError,
     LegalHoldError,
@@ -77,6 +77,7 @@ from tests.unit import test_keep_out_content as kept
 from tests.unit import test_source_worker_mirrored as mirrored
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.principals import acting_as
+from tests.unit.source_claims_fake import FakeLeases
 from tests.unit.test_bulk_screening import CLOUD
 from tests.unit.test_bulk_screening import reads as reads  # the fixture
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
@@ -1244,9 +1245,11 @@ def test_a_write_whose_rows_are_in_answers_its_entries_stored(
 ) -> None:
     """Fails when a documents commit answered PUBLICATION_PENDING, or a retirement of the
     older versions that did not finish (OlderNotRetired), fails the batch: the rows are
-    in, and a worker told otherwise sends them again."""
+    in, and a worker told otherwise sends them again; or when the pending commit's effects
+    do not run."""
     src = world.assign()
     claim = ops._claim().claim
+    derived = _derives(monkeypatch)
     if where == "commit":
 
         async def pending(batch: Any, **kw: Any) -> int:
@@ -1264,6 +1267,34 @@ def test_a_write_whose_rows_are_in_answers_its_entries_stored(
     uris = [assigned_uri(src.source_id, f"page-{n}") for n in (1, 2)]
     assert [(r.status, r.source_uri) for r in answer.results] == [("stored", u) for u in uris]
     assert lane.copies(src.source_id) == sorted(uris)
+    assert derived == uris
+
+
+def test_a_pending_batch_whose_effects_outlast_the_claim_answers_its_entries_stored(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the claim's own cut fails entries whose rows are committed: the worker
+    sends them again."""
+    src = world.assign()
+    claim = ops._claim().claim
+    monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.0)
+    monkeypatch.setattr(writes, "_CLAIM_RESERVE_S", 0.1)
+    FakeLeases.install(monkeypatch).real_ttl_s = 1.0
+
+    async def pending(batch: Any, **kw: Any) -> int:
+        await lane.insert_many(batch, **kw)
+        raise PublicationPending()
+
+    async def stuck(_: Any) -> None:
+        for held in rmt_carry._claim_writes.get():
+            held.pending.add("an insert")
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(documents_repo, "insert_many", pending)
+    monkeypatch.setattr(writes.document_effects, "after_publish_many", stuck)
+    answer = _batch(claim, _entry("page-1"), _entry("page-2"))
+    assert _statuses(answer) == ["stored", "stored"]
+    assert lane.copies(src.source_id) == [assigned_uri(src.source_id, f"page-{n}") for n in (1, 2)]
 
 
 def test_a_failed_commit_writes_no_entry_and_keeps_no_chunk(

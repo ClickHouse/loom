@@ -1188,12 +1188,14 @@ class FilesMixin(CodeRepoBase):
         paths: list[str],
         *,
         per_path: int = 2,
+        source_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Up to `per_path` live chunk rows per path in the shape the fusion
         consumes (unit_from_chunk), skeleton-level units first — the file
         header / class skeleton is the unit a file-level vote stands for,
         then by line; the chunk id decides between chunks that start on one
-        line. No vector column."""
+        line. Source reads skip skeletons before the limit so long lists
+        of declarations cannot crowd out every body. No vector column."""
         if not paths:
             return []
         return await self._ch.query_all(
@@ -1204,6 +1206,7 @@ class FilesMixin(CodeRepoBase):
             WHERE org = {org:String} AND namespace = {ns:String}
               AND embedding_model = {model:String} AND tombstoned_at IS NULL
               AND path IN {paths:Array(String)}
+              AND (NOT {source_only:Bool} OR kind != 'class_skeleton')
             ORDER BY path, kind = 'class_skeleton' DESC, start_line, chunk_id
             LIMIT {per_path:UInt32} BY path
             """,
@@ -1212,6 +1215,7 @@ class FilesMixin(CodeRepoBase):
                 "ns": ns,
                 "model": model,
                 "paths": paths[:50],
+                "source_only": source_only,
                 "per_path": max(1, int(per_path)),
             },
         )

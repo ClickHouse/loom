@@ -402,6 +402,29 @@ async def test_head_by_id_answers_none_for_an_id_it_cannot_hold(fake: _PG) -> No
     assert args == (uuid.UUID(mid), "o", ["n"], "u")
 
 
+@pytest.mark.asyncio
+async def test_an_id_read_for_a_key_matches_both_the_key_and_the_callers_scope(fake: _PG) -> None:
+    mid = str(uuid.uuid4())
+    key = ("bot", "u", "session-1", "runbook")
+    assert (
+        await pg_memory.head_by_id(mid, scope=OWN_USER, org="o", namespace="n", at_key=key) is None
+    )
+    sql, args = fake.only()
+    assert args == (uuid.UUID(mid), "o", ["n"], "n", *key, "u")
+    for i, column in enumerate(
+        ("namespace", "agent", "user_id", "session_id", "memory_key"), start=4
+    ):
+        assert f"{column} = ${i}" in sql
+    assert "memory_id = $1" in sql and "tombstoned_at" in sql
+    assert (
+        await pg_memory.head_by_id(
+            mid, scope=OWN_USER, org="o", namespace="n", at_key=("bot", "u", "-", NUL)
+        )
+        is None
+    )
+    assert len(fake.calls) == 1
+
+
 def _whole_head(mid: str) -> dict[str, Any]:
     """A head with every column a `MemoryRow` needs."""
     return _head(
@@ -434,6 +457,30 @@ async def test_heads_by_ids_reads_every_id_in_one_statement(
     assert "DISTINCT ON (memory_id)" in sql and "ORDER BY memory_id, version DESC" in sql
     assert "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3" in sql
     assert "tombstoned_at' IS NULL" in sql and "expires_at" not in sql
+
+
+@pytest.mark.asyncio
+async def test_head_keys_by_ids_fold_every_key_an_id_has_a_head_at(fake: _PG) -> None:
+    """Every key of each id, tombstoned and expired heads included, as a delete by
+    (namespace, id) takes them: no pick of one head per id, which would hide a second key
+    of the same id."""
+    a, b = str(uuid.uuid4()), str(uuid.uuid4())
+    assert await pg_memory.head_keys_by_ids(NUL, "n", [a]) == {}
+    assert await pg_memory.head_keys_by_ids("o", NUL, [a]) == {}
+    assert await pg_memory.head_keys_by_ids("o", "n", []) == {}
+    assert fake.calls == []
+    fake.rows = [
+        {"memory_id": uuid.UUID(a), "memory_key": "k1"},
+        {"memory_id": uuid.UUID(a), "memory_key": "k2"},
+        {"memory_id": uuid.UUID(b), "memory_key": "k1"},
+    ]
+    assert await pg_memory.head_keys_by_ids("o", "n", [a, b]) == {a: {"k1", "k2"}, b: {"k1"}}
+    sql, args = fake.only()
+    assert args == ("o", [uuid.UUID(a), uuid.UUID(b)], "n")
+    assert sql == (
+        "SELECT memory_id, memory_key FROM loom.memory_current "
+        "WHERE org = $1 AND memory_id = ANY($2::uuid[]) AND namespace = $3"
+    )
 
 
 @pytest.mark.asyncio

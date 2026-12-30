@@ -74,6 +74,41 @@ async def test_document_text_is_read_only_at_admitted_metadata_identity(world):
     ]
 
 
+async def test_each_read_tags_its_own_statements_and_leaves_the_callers_tag(world):
+    """Fails when a get or an admission of a mirrored copy leaves the tag it sets for its
+    own statements on the caller's later statements: a per-item check runs only where the
+    mirror holds something to check, so the caller's statements would carry another tag
+    where a list refused a decision; or when a content read carries the discovery's tag."""
+    from server.core.ch import current_query_tag, query_tag
+
+    app, plan, row, _phases = world
+    tags = []
+    discover = app.evidence.metadata.side_effect
+    contents = app.store.contents.side_effect
+
+    async def metadata(*args):
+        tags.append(("discover", current_query_tag()))
+        return await discover(*args)
+
+    async def content(*args):
+        tags.append(("contents", current_query_tag()))
+        return await contents(*args)
+
+    app.evidence.metadata.side_effect = metadata
+    app.store.contents.side_effect = content
+    with query_tag("decision.precedents r1"):
+        assert await app.get(plan, "team", "gdrive:file#native") is not None
+        assert current_query_tag() == "decision.precedents r1"
+        found = await app.admitted_copies(plan, "team", [(MIRROR, row.source_uri)])
+        assert len(found) == 1
+        assert current_query_tag() == "decision.precedents r1"
+    assert tags == [
+        ("discover", "knowledge.mirror.document_discovery"),
+        ("contents", "knowledge.mirror.document"),
+        ("discover", "knowledge.mirror.document_discovery"),
+    ]
+
+
 @pytest.mark.parametrize("state", ["failed", "unread", "other_namespace"])
 async def test_failed_plan_keeps_selected_discovery_but_never_reads_content(world, state):
     app, plan, _row, phases = world

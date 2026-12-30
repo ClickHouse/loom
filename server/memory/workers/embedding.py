@@ -42,7 +42,7 @@ from server.clients._http_errors import CredentialsRefused, refused_credentials,
 from server.core import label_scope, org_registry
 from server.core.background import gather_or_cancel
 from server.core.datetimes import utc_now
-from server.core.errors import ProviderUnavailableError
+from server.core.errors import ErasureUnfinished, ProviderUnavailableError
 from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
 from server.embedding import get_embedder
@@ -829,13 +829,13 @@ def _record_fill_outcomes(
 async def _insert(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """`insert_embedding_rows` of a pass's rows, sent together. When an erasure holds one of
     their scopes, by its refusal lock (`refusals.RefusalLocked`) or its unfinished ledger
-    row (`refusals.ErasureUnfinished`), they are sent again a namespace at a time, and a
+    row (`errors.ErasureUnfinished`), they are sent again a namespace at a time, and a
     namespace that only session erasures refuse is sent a session at a time, since those
     hold back only their own sessions' rows: the vectors already paid for land for every
     other scope, and the held one's stubs wait for the next pass."""
     try:
         return await memory_repo.insert_embedding_rows(rows)
-    except (refusals.RefusalLocked, refusals.ErasureUnfinished):
+    except (refusals.RefusalLocked, ErasureUnfinished):
         log.info("embedding worker: an erasure holds a scope; one namespace at a time")
     inserted: list[dict[str, Any]] = []
     for (org, namespace), group in _split(rows, "org", "namespace").items():
@@ -843,7 +843,7 @@ async def _insert(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             inserted += await memory_repo.insert_embedding_rows(group)
         except refusals.RefusalLocked:
             log.info("embedding worker: an erasure holds %s/%s; its stubs wait", org, namespace)
-        except refusals.ErasureUnfinished as e:
+        except ErasureUnfinished as e:
             if e.whole_namespace:
                 log.info("embedding worker: an erasure holds %s/%s; its stubs wait", org, namespace)
             else:
@@ -865,7 +865,7 @@ async def _insert_sessions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         except refusals.RefusalLocked:
             # A page holds the namespace, or a user of these rows, not the session.
             log.info("embedding worker: an erasure lock holds session %s's stubs", session)
-        except refusals.ErasureUnfinished as e:
+        except ErasureUnfinished as e:
             log.info("embedding worker: an erasure holds session %s; its stubs wait", session)
             if e.whole_namespace:
                 break
