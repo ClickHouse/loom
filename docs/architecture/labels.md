@@ -3076,13 +3076,18 @@ table prunes a shadow that only those rows, or a requested version, are read in;
 writer (`/*newest_writer*/`) beside its label columns. A read of one of those tables that
 names none reads fewer rows than the caller may read, never more.
 `tests/unit/test_memory_label_table.py` checks each condition rendered in the function that
-holds the read's `FROM`, or in a helper of it that reads no labelled table itself, and lists
-each one that still names none with why (the history and as-of reads, the Postgres heads
-and the reads paired with them, a write's reads of its peers, and the rest still to
-convert); a helper is listed with each read that calls it, so a new caller is checked. It
-does not see a condition rendered in a function that the read's own function does not
-call, such as one a handler renders and passes to a store function, nor a helper called as
-a method (`self._x()`), which its call graph does not resolve. An answer
+holds the read's `FROM`, or in a helper of it that reads no labelled table itself. It sees
+the table a call names, not the `FROM` a condition is rendered in, so a read that also
+renders a condition over a table with no writer column names that table only where the
+check lists the read with it (`BESIDE`): the record history start names
+`loom.memory_record_versions` for its record tables and `loom.memory` for its writers'
+rows. The check lists each condition that still names none with why (the history and
+as-of reads, the Postgres heads and the reads paired with them, a write's reads of its
+peers, and the rest still to convert); a helper is listed with each read that calls it,
+so a new caller is checked. It does not see a condition rendered in a function that the
+read's own function does not call, such as one a handler renders and passes to a store
+function, nor a helper called as a method (`self._x()`), which its call graph does not
+resolve. An answer
 that could not be verified, a check that fails and a process with no check installed admit
 nothing, and an unverified answer marks the reply the server's. A request loads at most
 `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for the rows it serves, and checks only
