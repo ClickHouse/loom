@@ -29338,7 +29338,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the upgrade needs no operator step. `tests/unit/test_delete_version_hidden_head.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1124. **A labelled document write removes a hidden document under the other name of its
+1132. **A labelled document write removes a hidden document under the other name of its
       address under its own claim, before its row, and stores no row when it cannot**
       (no migration, no setting, no wire field; no stored row changes shape;
       `writes._labelled`, `writes._other_name_held`, `writes._claim_rows`,
