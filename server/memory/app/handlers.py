@@ -1529,8 +1529,8 @@ async def handle_memory_delete(
     A delete served a person's kept version removes that version alone. While a version of
     its key stays live, whoever reads it, only the kept version's own vectors and chunks go:
     the key's run ledger and record are that version's, and so are its summaries while the
-    caller is served it. Else the summaries that carry the person's kept entry are judged by
-    the versions she is served (`_judge_kept_summaries`).
+    caller is served it. Else the summaries the caller reads that carry the person's kept
+    entry are judged by the versions it is served (`_judge_kept_summaries`).
 
     With `reach_own_kept` (the memory.delete op), a caller that reads as a person also
     deletes its own row of the key that a write kept for that person under the same agent
@@ -1550,6 +1550,11 @@ async def handle_memory_delete(
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
+    # The read takes the key's versions under every label set, and what a removal retires
+    # depends on whether a version the caller is not served keeps the key live: what the
+    # call's statements count and read would tell a hidden version from none. Every
+    # answer holds them back, whichever path it takes.
+    request_work.withhold_store_parts()
     identity = memory_repo.Identity(
         org=input.org,
         namespace=input.namespace,
@@ -1567,10 +1572,6 @@ async def handle_memory_delete(
     # only a read that carries `own_kept` serves (`per_item_scope._reads_back_own_saves`,
     # `_own_kept_row`): the row is that caller's own write.
     own = writer_actor() or ""
-    # The read takes the key's versions under every label set, and a kept version's removal
-    # retires the key's state only when no version, served or not, keeps the key live: what
-    # the call's statements count and read would tell a hidden version from none.
-    request_work.withhold_store_parts()
     with traced("ch.query.memory.precheck", op="tombstone_lookup"):
         # A strong read: a delete right after a set must not no-op on a replica lag miss.
         pair = await labels.key_pair(identity, input.memory_key, scope=delete_scope, own_actor=own)
@@ -1713,8 +1714,9 @@ async def _tombstone_key(
     async with _removal("memory.delete", existing, {"ids": [str(existing.memory_id)]}):
         with _no_record_unless_sent():
             await _write_tombstone_row(existing, version=version, refuse_value=True)
-        # A kept version deleted beside a live version of its key leaves the key's own
-        # state, its run ledger, its record and the summaries built from it, to that one.
+        # A kept version deleted beside a live version of its key leaves the key's run
+        # ledger and its record to that one; its summaries are judged below
+        # (`_judge_kept_summaries`).
         key_live = kept and await _key_still_live(existing)
         try:
             await _retire_followers(
@@ -1742,11 +1744,12 @@ async def _judge_kept_summaries(existing: Any, *, key_live: bool) -> tuple[int, 
     """Judge the summaries that cite the key of `existing`, a person's kept version just
     tombstoned, and count those the caller reads. While a version the caller is served
     keeps the key live, the key's summaries rest on it and none is judged. Otherwise
-    those that carry the person's kept entry, which only she reads, are judged by the
-    versions of their sources she is served (`ReaderSummaries`), so neither they nor the
-    counts depend on a version she is not served; the rest are judged on every live
-    version, once no version of the key stays live (`key_live`). A failed read of the
-    served version leaves every summary as it is."""
+    those the caller reads that carry the person's kept entry are judged by the versions
+    of their sources the caller is served (`ReaderSummaries`), so neither they nor their
+    counts depend on a version it is not served. The rest are judged on every live
+    version once no version of the key stays live (`key_live`), and left as they are while
+    one does: a summary the caller reads among them is the one-bit cost `labels.md`
+    names. A failed read of the served versions leaves every summary as it is."""
     import server.memory.store as memory_repo
 
     scope = await label_scope.scope(existing.org, [naming.target_of(existing.namespace)])

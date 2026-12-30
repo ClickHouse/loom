@@ -403,6 +403,152 @@ async def _deleted_under_postgres(m: pytest.MonkeyPatch, *, hidden: bool) -> dic
     }
 
 
+# The ids of a requirement's version in the shadow and of its version under the namespace
+# itself.
+LABELLED_ID = "44444444-4444-4444-4444-444444444444"
+TARGET_ID = "55555555-5555-5555-5555-555555555555"
+
+
+async def test_under_postgres_a_kind_record_stays_with_the_target_version_a_delete_leaves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, under the Postgres authority, a delete of a requirement's version in the
+    shadow that its caller is served, beside the key's version under the namespace itself
+    that carries a removal the caller does not hold, commits or owes anything for that
+    version, or when the retirement its publication owes judges the key's record by
+    another row than its writer's under the target: the record, which only a row of the
+    namespace itself is written beside, is that version's, and stays while it is live.
+    Without that version the same delete retires the record. The retirement
+    (`pg_records.retire`) is faked as its statement judges a head (`_HEAD_WRITER_LIVE`)."""
+    seen = {}
+    for world in ("hidden", "none"):
+        with monkeypatch.context() as m:
+            seen[world] = await _kind_record_under_postgres(m, hidden=world == "hidden")
+    hidden_world, none_world = seen["hidden"], seen["none"]
+    assert hidden_world["answer"] == none_world["answer"]
+    assert hidden_world["commits"] == none_world["commits"]
+    assert hidden_world["commits"] == [([(SHADOW, LABELLED_ID, True)], [True])]
+    assert hidden_world["retired"] == none_world["retired"] == [(NS, "requirement", [KEY])]
+    assert (hidden_world["record_kept"], none_world["record_kept"]) == (True, False)
+
+
+async def _kind_record_under_postgres(m: pytest.MonkeyPatch, *, hidden: bool) -> dict[str, Any]:
+    """memory.delete under the Postgres authority of a requirement's version in the shadow
+    that the caller is served, beside, when `hidden`, the key's version under the namespace
+    itself carrying a removal the caller does not hold, whose writer's record the key
+    holds. The commit and its publication are recorded in place of Postgres, and the
+    record retirement the commit owes runs (`pg_publish.retire_kind_records`) over a
+    retirement that keeps the record while its writer has a live row of the kind under the
+    name it is asked about. What the call answered and committed, the retirements asked
+    for, and whether the record stays."""
+    from server.core import pg
+    from server.memory.store import pg_memory, pg_publish, pg_records, review_gate
+
+    store = MemoryStore()
+    wire_memory_store(m, store)
+    m.setattr(write.labels, "record_write", _nothing)
+    m.setattr(write.labels, "items_of_set", _no_items)
+    _scope(m, served=True)
+    await mem.handle_memory_set(_procedure("check the logs", label=LABELLED))
+    stored = _live(store)[SHADOW]
+    served = {**stored, "memory_type": "requirement", "memory_id": LABELLED_ID}
+    target = {
+        **served,
+        "memory_id": TARGET_ID,
+        "namespace": NS,
+        "version": int(served["version"]) - 1,
+        "label_set_id": 0,
+        "input_namespaces": [],
+        "reach_removed": ["r9#0"],
+    }
+    store.versions.clear()
+    store.embeddings.clear()
+    store.insert("loom.memory", [served, *([target] if hidden else [])])
+    before = {k: dict(r) for k, r in _live(store).items()}
+
+    async def unheld(org: str, targets: tuple[str, ...] | None) -> Any:
+        # The shadow's label set is read; the removal the target version carries is not.
+        return label_scope.LabelScope(
+            targets=targets,
+            unheld={NS: ("r9#0",)},
+            shadows={SHADOW: (LABELLED.label_set_id,)},
+            loaded={SHADOW: frozenset({LABELLED.label_set_id})},
+        )
+
+    owing: list[Any] = []
+    commits: list[tuple[list[tuple[str, str, bool]], list[bool]]] = []
+
+    async def commit_versions(
+        rows: Any, audits: Any, *, targets: Any, **_kw: Any
+    ) -> pg_memory.Committed:
+        rows = list(rows)
+        commits.append(
+            (
+                [
+                    (r["namespace"], str(r["memory_id"]), r["tombstoned_at"] is not None)
+                    for r in rows
+                ],
+                [pg_memory.deleted_kind_record(r) for r in rows],
+            )
+        )
+        store.insert("loom.memory", [dict(r) for r in rows])
+        seqs = [(str(r["org"]), str(r["namespace"]), i) for i, r in enumerate(rows)]
+        owing.extend(
+            pg_publish.OwedRecord(r, seq, 9)
+            for r, seq in zip(rows, seqs, strict=True)
+            if pg_memory.deleted_kind_record(r)
+        )
+        return pg_memory.Committed(rows, list(audits), seqs, [targets] * len(rows))
+
+    async def no_rules(*_a: Any, **_kw: Any) -> Any:
+        return review_gate.CommitRules(review=None, protection=None)  # type: ignore[arg-type]
+
+    retired: list[tuple[str, str, list[str]]] = []
+    record = {"agent": target["agent"], "user_id": "-", "session_id": "-", "kept": True}
+
+    async def retire(
+        org: str, namespace: str, *, kind: str, schema_name: str, keys: list[str], then: Any
+    ) -> None:
+        # The record's writer has a live row of the kind at its key under `namespace`.
+        retired.append((namespace, schema_name, keys))
+        record["kept"] = any(
+            r["namespace"] == namespace
+            and r["memory_key"] in keys
+            and r["memory_type"] == kind
+            and r["tombstoned_at"] is None
+            and (r["agent"], r["user_id"], r["session_id"])
+            == (record["agent"], record["user_id"], record["session_id"])
+            for r in store.final().values()
+        )
+        await then("conn")
+
+    async def cleared(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    m.setattr(label_scope, "_loader", unheld)
+    _retired(m)
+    m.setattr(pg, "enabled", lambda: True)
+    m.setattr(pg_memory, "commit_versions", commit_versions)
+    m.setattr(pg_memory, "complete_in", cleared)
+    m.setattr(pg_publish, "publish", _nothing)
+    m.setattr(pg_publish, "_writer", lambda: "human:test")
+    m.setattr(pg_records, "retire", retire)
+    m.setattr(review_gate, "orgs_asked", lambda rows: [])
+    m.setattr(review_gate, "rules_for", no_rules)
+    out = await mem.handle_memory_delete(
+        MemoryDeleteInput(org=ORG, namespace=NS, memory_key=KEY, **WHO)
+    )
+    assert await pg_publish.retire_kind_records(owing, send=_nothing) is None
+    if hidden:
+        assert _live(store) == {NS: before[NS]}
+    return {
+        "answer": out.model_dump(exclude={"version"}),
+        "commits": commits,
+        "retired": retired,
+        "record_kept": record["kept"],
+    }
+
+
 async def _nothing(*_a: Any, **_kw: Any) -> None:
     return None
 

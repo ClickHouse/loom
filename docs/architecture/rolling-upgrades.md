@@ -28938,11 +28938,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       Beside a version the caller is not served, N keeps the key's run ledger, which N-1
       deletes with the versions it removes; both builds judge the kind record by its
       writer's row under the target. A person's delete of her kept version on N judges
-      the summaries that carry her kept entry by the versions she is served, where N-1
-      leaves every summary while a version she cannot read keeps the key live, and judges
-      them on every version once none does. N holds the store figures back on every
-      answer: its `Server-Timing` and its ledger row carry no statement count, rows or
-      bytes read, which N-1 sends. So during the upgrade the same delete leaves or
+      the summaries its caller reads that carry her kept entry by the versions the caller
+      is served, where N-1 leaves every summary while a version the caller cannot read
+      keeps the key live, and judges them on every version once none does. N writes a
+      summary the caller does not read with no audit row of the request taking its label,
+      which N-1 notes. N holds the store figures back on every answer: its
+      `Server-Timing` and its ledger row carry no statement count, rows or bytes read,
+      which N-1 sends. So during the upgrade the same delete leaves or
       removes a version its caller is not served, and its run ledger, by the build that
       serves it. A version or ledger N-1 removed stays removed, with its record in the
       governance journal, and a version N left goes with a later delete by a caller it is

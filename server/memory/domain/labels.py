@@ -912,7 +912,9 @@ class Pair[R]:
         return _among(row, self.kept_side)
 
     def unserved(self) -> tuple[R, ...]:
-        """The hidden versions a delete served none removes: never a kept-side one."""
+        """The hidden versions, never a kept-side one: what keeps a key's run ledger
+        through a `memory.delete`, which leaves them live, and what a `knowledge.delete`
+        served none removes."""
         return tuple(r for r in self.hidden if not _among(r, self.kept_side))
 
     def admitted(self, rows: Sequence[R]) -> tuple[R, ...]:

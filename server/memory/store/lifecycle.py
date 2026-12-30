@@ -17,14 +17,14 @@ import asyncio
 import functools
 import logging
 import math
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
 from concurrent.futures import Executor
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from datetime import datetime
 from typing import Any, Final, NamedTuple, Protocol
 
-from server.core import jobs, label_scope, pg, pg_lease
+from server.core import audit_label, jobs, label_scope, pg, pg_lease
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.ch_writes import partition_blocks
 from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc_second
@@ -1224,14 +1224,18 @@ async def served_source_keys(
     """Which of `keys` have a live head under `namespace`'s target or the target's derived
     shadow that `label`, a request's label scope of that target, admits: the sources whose
     versions that request is served (`live_source_keys` reads every version). The scope's
-    condition names the target and its shadow alone."""
+    condition names the target and its shadow alone, and renders as a key's read does
+    (`labels.key_pair`): a version an open publication request lets in, or one of a set
+    read on the request's own rows that its writer wrote, is served."""
     if not keys:
         return set()
     if pg.enabled():
-        return await pg_memory.live_keys(org, key_names(namespace), keys, label=label)
+        return await pg_memory.live_keys(
+            org, key_names(namespace), keys, label=label, table="loom.memory"
+        )
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "keys": keys}
-    served = label_scope.namespaces_sql(label, params)
+    served = label_scope.namespaces_sql(label, params, table="loom.memory")
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key FROM loom.memory FINAL
@@ -1245,10 +1249,11 @@ async def served_source_keys(
 
 
 class ReaderSummaries(NamedTuple):
-    """The summaries a person's delete of her kept version judges by the versions she is
-    served: those whose label holds one of `entries`, her kept entries, which no one else
-    reads, so no other reader's evidence is at stake. `label` is her request's label scope
-    of the target. With `alone`, every other summary is left as it is."""
+    """The summaries a person's delete of her kept version judges by the versions its
+    caller is served: those the caller reads (`served`) whose label holds one of
+    `entries`, her kept entries, so only her own readers read them. `label` is the
+    request's label scope of the target. With `alone`, every other summary is left as it
+    is."""
 
     entries: frozenset[str]
     label: label_scope.LabelScope
@@ -1288,8 +1293,9 @@ async def downgrade_consolidated_dependents(
     summaries counted: those it keeps. With `leave_served` those are left as they are, so
     the removal of a version that reads for nobody (`handlers.delete_unread_row`) changes
     no row its caller reads. With `reader`, a person's delete of her kept version, the
-    summaries that carry her kept entry are judged by the versions of their sources she is
-    served instead, and with `reader.alone` no other summary is judged.
+    summaries the caller reads that carry her kept entry are judged by the versions of
+    their sources the caller is served instead, and with `reader.alone` no other summary
+    is judged.
     Returns (tombstoned, downgraded), the rows written (with `served`, those it keeps).
     Best effort; the caller never fails on it."""
     ch = ch or _default_client()
@@ -1333,7 +1339,13 @@ async def _judge_dependents(
     by its key: a namespace restored into itself holds one memory id under two keys."""
     found = await consolidated_dependents_of(org, namespace, source_key, ch=ch)
     counted = {k for k, row in found.items() if served is None or served(row)}
-    theirs = set() if reader is None else {k for k, row in found.items() if reader.holds(row)}
+    # A person's own summaries the caller reads; one it does not read is judged as any
+    # other, so its outcome is never decided by what the caller is served.
+    theirs = (
+        set()
+        if reader is None
+        else {k for k, row in found.items() if k in counted and reader.holds(row)}
+    )
     judged = {
         k: _sources(row["tags"])
         for k, row in found.items()
@@ -1370,11 +1382,15 @@ async def _judge_dependents(
 
     now = naive_utc_now()
     stale_tag = f"stale-source:{source_key}"
+    # A summary the caller does not read is not answered about: no audit row of the
+    # request takes its label.
+    quiet = frozenset(judged) - counted
     gone, moved = await _write_dependents(
         orphaned,
         lambda row: {"tombstoned_at": now, "invalid_at": now},
         skip=stays,
         ch=ch,
+        quiet=quiet,
     )
     flagged, moved_too = await _write_dependents(
         [*stale, *kept],
@@ -1384,6 +1400,7 @@ async def _judge_dependents(
         },
         skip=rebuilt,
         ch=ch,
+        quiet=quiet,
     )
     return gone, flagged, counted, moved or moved_too
 
@@ -1394,10 +1411,12 @@ async def _write_dependents(
     *,
     skip: Callable[[MemoryRow], bool],
     ch: _CHClient,
+    quiet: Collection[IdentityKey] = frozenset(),
 ) -> tuple[set[IdentityKey], bool]:
     """Write `change` over each summary's head, read by its key, and onto its vectors at
     the same version, under Postgres within the commit's lease (none for a redacted head,
-    whose purge is their only writer). A tombstone retires the vectors with no text and a
+    whose purge is their only writer). A row of `quiet` is written unnoted
+    (`audit_label.unnoted`). A tombstone retires the vectors with no text and a
     downgrade copies only those of its head's own hash (none for a head written before
     hashes), so neither carries text a redaction of another version may be purging.
     Under Postgres an embedded downgrade owes its search document until ClickHouse holds
@@ -1434,7 +1453,8 @@ async def _write_dependents(
             if head is None or skip(head):
                 continue
             delta = {**change(head), "version": version_over(head)}
-            row = build_memory_version_row(head, **delta)
+            with audit_label.unnoted() if k in quiet else nullcontext():
+                row = build_memory_version_row(head, **delta)
             rows.append(row)
             read.append(head)
             written.add(k)
@@ -1467,7 +1487,7 @@ async def _write_dependents(
         if not apart:
             return set(), True
         rest = [k for k in keys if k not in apart]
-        return await _write_dependents(rest, change, skip=skip, ch=ch)
+        return await _write_dependents(rest, change, skip=skip, ch=ch, quiet=quiet)
     except Exception as e:  # noqa: BLE001 — a source's delete never fails on its summaries
         if not committed:
             _log.warning("summaries of a deleted source not written: %s", error_summary(e))

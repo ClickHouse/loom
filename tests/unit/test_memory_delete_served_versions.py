@@ -28,6 +28,7 @@ from server.core.label_scope import LabelScope
 from server.core.per_item_scope import Rows
 from server.memory.api.models_crud import MemoryDeleteInput
 from server.memory.app import labels
+from server.memory.app.provenance import writer_actor
 from server.memory.store.refusals import check_clickhouse as check_consent
 from server.memory.store.rows import build_first_version_row
 from server.observability import degradations
@@ -43,15 +44,21 @@ SHADOW = naming.shadow_of(NS)
 MEMORY_ID = "00000000-0000-0000-0000-00000000000a"
 OTHER_ID = "00000000-0000-0000-0000-00000000000b"
 SUMMARY_ID = "00000000-0000-0000-0000-00000000000c"
+SOURCE_ID = "00000000-0000-0000-0000-00000000000e"
 RECORD_ID = "00000000-0000-0000-0000-0000000000d1"
 WHO = {"agent": "a", "user_id": "-", "session_id": "-"}
-# The label sets of the shadow: the caller reads SEEN and KEPT, and not UNSEEN.
-SEEN, UNSEEN, KEPT = 11, 22, 33
+# The label sets of the shadow: the caller reads SEEN and KEPT, and not UNSEEN, OUTSIDE,
+# a set of a namespace outside its reach, or WIDE, the person's kept set joined with it.
+# MINE is read on the caller's own rows alone, when a case's scope says so.
+SEEN, UNSEEN, KEPT, OUTSIDE, WIDE, MINE = 11, 22, 33, 44, 55, 66
 PERSON = "x@example.com"
 _ENTRIES = {
     SEEN: ["r1#0"],
     UNSEEN: ["r2#0"],
     KEPT: ["r1#0", label_scope.kept_entry(PERSON)],
+    OUTSIDE: ["r3#0"],
+    WIDE: ["r1#0", "r3#0", label_scope.kept_entry(PERSON)],
+    MINE: ["r1#0"],
 }
 # A removal the caller does not hold: a row of the namespace itself that carries it is
 # hidden from the caller.
@@ -65,6 +72,8 @@ _TOMBSTONE_WRITES = frozenset(
 )
 # What the tombstone of a summary none of whose sources lives writes over it.
 _SUMMARY_TOMBSTONE_WRITES = frozenset({"version", "updated_at", "tombstoned_at", "invalid_at"})
+# What the downgrade of a summary a source of which lives writes over it.
+_SUMMARY_DOWNGRADE_WRITES = frozenset({"version", "updated_at", "status", "tags"})
 
 
 class _LoggedCH(KeptCH):
@@ -117,27 +126,35 @@ def _world(monkeypatch: pytest.MonkeyPatch, path: Path) -> _LoggedCH:
     return ch
 
 
-@pytest.fixture(autouse=True)
-def _wired(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("server.memory.store.refusals.check_clickhouse", check_consent)
+def _loader(*, own_only: bool = False) -> Callable[..., Awaitable[LabelScope]]:
+    """The caller's label scope loader. Its scope of the target reads the SEEN and KEPT
+    sets of its shadow, and knows every set the shadow holds, as a loader that read the
+    shadow whole does; it does not hold the removal GONE. With `own_only` it reads MINE on
+    the rows its request's writer wrote."""
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        # The caller's scope of the target reads the SEEN and KEPT sets of its shadow, and
-        # knows every set the shadow holds, as a loader that read the shadow whole does; it
-        # does not hold the removal GONE.
         shadows = {naming.shadow_of(t): (SEEN, KEPT) for t in targets or ()}
         return LabelScope(
             targets=targets,
             unheld={t: (GONE,) for t in targets or ()},
             shadows=shadows,
-            loaded={s: frozenset({SEEN, UNSEEN, KEPT}) for s in shadows},
-            kept={s: frozenset({KEPT}) for s in shadows},
+            loaded={s: frozenset(_ENTRIES) for s in shadows},
+            kept={s: frozenset({KEPT, WIDE}) for s in shadows},
+            own_only={s: frozenset({MINE}) for s in shadows} if own_only else {},
+            own_actor=writer_actor() if own_only else "",
         )
+
+    return load
+
+
+@pytest.fixture(autouse=True)
+def _wired(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("server.memory.store.refusals.check_clickhouse", check_consent)
 
     async def nothing_announced(*_a: Any, **_kw: Any) -> bool:
         return False
 
-    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(label_scope, "_loader", _loader())
     monkeypatch.setattr(hm.webhooks, "announce", nothing_announced)
 
 
@@ -151,10 +168,11 @@ def _row(
     memory_type: str = "procedural",
     removed: tuple[str, ...] = (),
     tags: tuple[str, ...] = (),
+    actor: str = "process:writer",
 ) -> dict[str, Any]:
     """A version of the key under the shadow, stored with label set `label`, or under the
     namespace itself with none (`label` 0), carrying the removals `removed`, under
-    `agent`."""
+    `agent`, written by `actor`."""
     value = f"steps of {label}"
     return build_first_version_row(
         {
@@ -168,7 +186,7 @@ def _row(
             "value": json.dumps(value),
             "value_json": "{}",
             "content_sha256": sha256_value(value),
-            "actor": "process:writer",
+            "actor": actor,
             "source_class": "imported",
             "confidence": 1.0,
             "version": version,
@@ -449,6 +467,122 @@ async def test_a_kept_delete_beside_a_hidden_version_judges_the_persons_summary_
     hidden.kept_whole((SHADOW, "b", KEY))
     assert hidden.live() == {(SHADOW, "b", KEY): _OLD} and none.live() == {}
     assert (hidden.runs, none.runs) == (1, 0)
+
+
+def _summary(label: int, *sources: str) -> dict[str, Any]:
+    """A live summary under the shadow, stored with label set `label`, built from the key
+    and the keys `sources`."""
+    return _row(
+        label=label,
+        version=_NEW,
+        memory_id=SUMMARY_ID,
+        memory_key="summary",
+        memory_type="semantic",
+        tags=("consolidated", f"src:{KEY}", *(f"src:{s}" for s in sources)),
+    )
+
+
+def _source(label: int, key: str, *, actor: str = "process:writer") -> dict[str, Any]:
+    """A live source of a summary under the shadow, stored with label set `label`."""
+    return _row(
+        label=label,
+        version=_NEW,
+        memory_id=SOURCE_ID,
+        memory_key=key,
+        memory_type="semantic",
+        actor=actor,
+    )
+
+
+def _downgraded(run: _Run, at: tuple[str, str, str]) -> None:
+    """The summary at `at` is downgraded: drawn above the row it read before, held for
+    review with the key's stale-source tag, every other column as stored."""
+    head = run.rewritten(at, _SUMMARY_DOWNGRADE_WRITES)
+    assert head["tombstoned_at"] is None and head["status"] == "conflicted"
+    assert head["tags"] == [*run.before[at]["tags"], f"stale-source:{KEY}"]
+
+
+async def test_a_kept_delete_leaves_a_summary_its_caller_does_not_read_to_every_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a person's delete of her kept version judges a summary that carries her
+    kept entry by what its caller is served although the caller does not read it: a bot
+    that reads as her outside one of her namespaces deletes the version, and the summary
+    she built from it and from a source of that namespace, which she reads and the bot
+    does not, would go for a source only the bot is not served. Uncounted, it is judged
+    as every other summary: downgraded once no version of the key lives, since its other
+    source does, and left as it is while one the caller is not served keeps the key live.
+    The answer is the same in both worlds."""
+    monkeypatch.setattr(labels, "_reader", lambda: (PERSON, Rows.ADMITTED))
+    kept = _row(label=KEPT, version=_NEW)
+    beside = _row(label=UNSEEN, version=_OLD, agent="b", memory_id=OTHER_ID)
+    rows = [kept, _source(OUTSIDE, "outside"), _summary(WIDE, "outside")]
+    runs = {}
+    for world, stored in (("hidden", [beside, *rows]), ("none", rows)):
+        with monkeypatch.context() as m:
+            runs[world] = await _deleted(m, tmp_path / world, stored)
+    hidden, none = runs["hidden"], runs["none"]
+    _same_answers(hidden, none)
+    assert (hidden.out.dependents_tombstoned, hidden.out.dependents_downgraded) == (0, 0)
+    summary, source = (SHADOW, "a", "summary"), (SHADOW, "a", "outside")
+    for run in (hidden, none):
+        run.tombstoned((SHADOW, "a", KEY))
+        run.kept_whole(source)
+    hidden.kept_whole((SHADOW, "b", KEY))
+    hidden.kept_whole(summary)
+    _downgraded(none, summary)
+
+
+async def test_a_kept_delete_counts_a_source_of_the_callers_own_rows_as_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a person's delete of her kept version judges her summary as if a source
+    of a set she reads on her own rows alone, a version she wrote, were not served: a
+    read of the key serves it (`labels.key_pair`), so the summary still has a source she
+    is served and is downgraded, not tombstoned."""
+    monkeypatch.setattr(labels, "_reader", lambda: (PERSON, Rows.ADMITTED))
+    monkeypatch.setattr(label_scope, "_loader", _loader(own_only=True))
+
+    async def own() -> str:
+        return writer_actor()
+
+    mine = _source(MINE, "mine", actor=await _as(CALLER, own))
+    run = await _deleted(
+        monkeypatch,
+        tmp_path / "run",
+        [_row(label=KEPT, version=_NEW), mine, _summary(KEPT, "mine")],
+    )
+    assert (run.out.dependents_tombstoned, run.out.dependents_downgraded) == (0, 1)
+    run.tombstoned((SHADOW, "a", KEY))
+    run.kept_whole((SHADOW, "a", "mine"))
+    _downgraded(run, (SHADOW, "a", "summary"))
+
+
+@pytest.mark.parametrize("world", ["hidden", "none"])
+async def test_a_kept_delete_whose_served_read_fails_leaves_the_summaries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, world: str
+) -> None:
+    """Fails when a person's delete of her kept version judges her summary although the
+    read of the versions she is served failed, the read that tells whether a version she
+    is served keeps the key live, or the one that judges her summary: unread, nothing
+    says the summary lost its evidence, and it stays as stored. The tombstone stands and
+    the answer counts no summary."""
+    from server.memory import store as memory_repo
+    from server.memory.store import lifecycle
+
+    async def unread(*_a: Any, **_kw: Any) -> set[str]:
+        raise RuntimeError("the served versions could not be read")
+
+    monkeypatch.setattr(lifecycle, "served_source_keys", unread)
+    monkeypatch.setattr(memory_repo, "served_source_keys", unread)
+    monkeypatch.setattr(labels, "_reader", lambda: (PERSON, Rows.ADMITTED))
+    beside = [_row(label=UNSEEN, version=_OLD, agent="b", memory_id=OTHER_ID)]
+    rows = [_row(label=KEPT, version=_NEW), *(beside if world == "hidden" else []), _summary(KEPT)]
+    run = await _deleted(monkeypatch, tmp_path / "run", rows)
+    assert run.out.tombstoned is True
+    assert (run.out.dependents_tombstoned, run.out.dependents_downgraded) == (0, 0)
+    run.tombstoned((SHADOW, "a", KEY))
+    run.kept_whole((SHADOW, "a", "summary"))
 
 
 async def test_the_versions_a_delete_is_served_go_together(
