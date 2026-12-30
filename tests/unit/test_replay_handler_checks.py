@@ -2215,6 +2215,7 @@ _UNNOTED_CALLERS = {
     ("server/identity/app/label_settings.py", "_require_org_admin"): _OWN_ROLE,
     ("server/identity/app/org_owner.py", "_setter"): _OWN_ROLE,
     ("server/identity/app/org_public_grants.py", "handle_org_set_public_grants"): _OWN_ROLE,
+    ("server/identity/app/orgs.py", "_deleter"): _OWN_ROLE,
     ("server/identity/app/public_grant.py", "handle_public_grant"): _OWN_ROLE,
     ("server/insights/app/cost.py", "_org_admin"): _OWN_ROLE,
     ("server/knowledge/app/consolidate.py", "_require_admin"): _OWN_ROLE,
@@ -2224,6 +2225,7 @@ _UNNOTED_CALLERS = {
     ("server/knowledge/app/sources.py", "_require_registrant_or_org_admin"): _OWN_ROLE,
     ("server/live/app/sources.py", "_org_admin"): _OWN_ROLE,
     ("server/memory/app/labels.py", "reach_plan"): _OWN_ROLE,
+    ("server/transport/gates.py", "_admits_own_org_admin"): _OWN_ROLE,
 }
 
 
