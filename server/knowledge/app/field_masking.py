@@ -3,9 +3,11 @@
 A facet field a source's profile declares with a class is classed in the namespace the
 source is registered in. To a caller whose access there does not include the class
 (`field_access.held`), its cells read `masked`, and so does every spelling of a value the
-item holds under it (as stored, with every run of whitespace one space, and in the form
-quotes are compared in), at any revision, in every content field of the answer
-(`server.operations.content`). A model nested in an answer that names another item (a
+item holds under it (as stored, with every run of whitespace one space, in that form as a
+heading is cleaned, and in the form quotes are compared in), at any revision, in every
+content field of the answer (`server.operations.content`). A whole word is read in the
+text served; the passage around a quote is also read in the stored words it was cut from
+(`ItemMasking.as_cut`). A model nested in an answer that names another item (a
 link's node, a replacing document) is masked by that item's values, a link's edge by the
 values of the items it records, its two ends, every other item the link found at the
 address of either end and every item that asserts the link, taken together, and a derived
@@ -85,11 +87,12 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.api.models_links import GraphEdge
 from server.knowledge.domain import doc_lines
 from server.knowledge.domain.catalogue_declaration import CatalogueColumns
-from server.knowledge.domain.citations import compared_text
+from server.knowledge.domain.citations import CutFrom, compared_text
 from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.entity_catalog import catalogue_of
 from server.knowledge.domain.facets import INPUT_TEXT, INPUT_TITLE
 from server.knowledge.domain.grep_match import CUT, LINE_CHARS_MAX
+from server.knowledge.domain.section_split import _clean_title, without_closing_hashes
 from server.knowledge.store import field_classes as store
 from server.knowledge.store import mirrors
 from server.knowledge.store import sources as sources_store
@@ -124,6 +127,9 @@ _ITEM_TEXT: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     DiscussionParticipant: frozenset({"email"}),
     _SearchHit: frozenset({"glossary_name"}),
 }
+# What a heading is cleaned of holds one of these (`section_split._clean_title`, with the
+# closing `#` run and the heading id): a spelling without any is its own cleaned form.
+_HEADING_MARKUP: Final = frozenset("<`*#\x00")
 # Texts cut out of a longer one, which may begin or end inside a value (`Terms.mask`).
 _WINDOWS: Final[Mapping[type[BaseModel], frozenset[str]]] = {
     DocumentPassage: frozenset({"content"}),
@@ -288,6 +294,34 @@ class ItemMasking:
         if counted:
             self.counts.update(m.classes)
         return m
+
+    def as_cut(self, text: str, cut_from: Sequence[CutFrom]) -> MaskedText:
+        """`text`, compared text cut on both sides, masked and counted once, with the
+        word edges of each passage of `cut_from` read in the stored words it was cut
+        from: the compared form can put a word character beside a value where the
+        stored text has none. A passage that is its own stored words is masked in the
+        text alone. Any other is served only where its part of the masked text stands
+        in its stored words masked, compared and masked again; where it does not, or its
+        stored words are not known, the whole text reads MASKED, under the classes the
+        three masks found, else the classes of the item's values. A text that names no
+        passage is read as one whose stored words are not known. An empty text, and the
+        text of an item with no spelling, is masked as `masked` does."""
+        served = self.terms.mask(text, cut=Cut.BOTH)
+        unknown: Sequence[CutFrom] = [(0, len(text), None)]
+        for start, end, source in (cut_from or unknown) if text and self.terms.spellings else ():
+            if source == text[start:end]:
+                continue
+            classes = self.value_classes
+            if source is not None:
+                stored = self.terms.mask(source, cut=Cut.BOTH)
+                again = self.terms.mask(compared_text(stored.text), cut=Cut.BOTH)
+                if served.text[served.at(start) : served.at(end, end=True)] in again.text:
+                    continue
+                classes = (served.classes | stored.classes | again.classes) or classes
+            served = MaskedText(MASKED, ((0, len(text)),), frozenset(classes))
+            break
+        self.counts.update(served.classes)
+        return served
 
     def text(self, text: str, *, cut: Cut = Cut.NONE) -> str:
         return self.masked(text, cut=cut).text
@@ -497,12 +531,16 @@ def _ref(v: Any, out: set[Item], placed: set[Item]) -> None:
 
 def _forms(spellings: Iterable[str]) -> Iterator[str]:
     """Each stored spelling of a value (`text_terms`) as two kinds of served text spell
-    it, where that differs: with every run of whitespace one space, as a heading is
-    cleaned (`section_split`), and in the form quotes are compared in (`compared_text`),
-    which the passage around a quote is cut from. A form shorter than MIN_TERM_CHARS is
-    left out, as a stored spelling that short is."""
+    it, where that differs: with every run of whitespace one space and, for a spelling
+    that holds markup, also without the inline markup, the closing `#` run and the
+    heading id, as a heading is cleaned (`section_split`), and in the form quotes are
+    compared in (`compared_text`), which the passage around a quote is cut from. A form
+    shorter than MIN_TERM_CHARS is left out, as a stored spelling that short is."""
     for s in spellings:
-        for form in (" ".join(s.split()), compared_text(s)):
+        forms = [" ".join(s.split()), compared_text(s)]
+        if not _HEADING_MARKUP.isdisjoint(s):
+            forms.append(_clean_title(without_closing_hashes(s)))
+        for form in forms:
             if form != s and len(form) >= MIN_TERM_CHARS:
                 yield form
 
@@ -1157,11 +1195,15 @@ async def masked_texts(
     *,
     cut: Cut = Cut.NONE,
     written: bool = False,
+    cut_from: Sequence[Sequence[CutFrom]] | None = None,
 ) -> list[MaskedText]:
     """Each text masked under the item it names, with the ranges the masking replaced, so
     an offset into a text moves into its masked one (`MaskedText.at`); `cut` as
     `mask_texts` takes it. `written` for texts a write that is stored answers with: a
-    masking that cannot be read masks each whole (`mask_written`)."""
+    masking that cannot be read masks each whole (`mask_written`). `cut_from` for
+    passages of compared text, one entry per text: each text is cut on both sides, and
+    its word edges are also read in the stored words its entry names
+    (`ItemMasking.as_cut`), whatever `cut` says."""
     if not texts:
         return []
     counts: Counter[str] = Counter()
@@ -1173,7 +1215,15 @@ async def masked_texts(
         if not written:
             raise
         walk = _unread(e)
-    out = [item.masked(t, cut=cut) if (item := walk.at(key)) else MaskedText(t) for key, t in texts]
+    out = []
+    for n, (key, t) in enumerate(texts):
+        item = walk.at(key)
+        if item is None:
+            out.append(MaskedText(t))
+        elif cut_from is None:
+            out.append(item.masked(t, cut=cut))
+        else:
+            out.append(item.as_cut(t, cut_from[n]))
     _record(walk.counts, surface)
     return out
 
