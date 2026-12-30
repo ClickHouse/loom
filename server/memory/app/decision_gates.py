@@ -23,8 +23,12 @@ server holds the re-derivation table and serves a stripped version as one being 
 (`rederive_ready`); before, such a version is purged. A per-item document is mined into
 its namespace's mirror only once every live server reads a decision there through its
 item's list, and keeps one record per mined decision with its people fields
-(`per_item_ready`), since an older build reads no decision in a mirror. Each answer is the
-cached fleet read (`instances.fleet_at_cached`): an unread fleet answers no.
+(`per_item_ready`), since an older build reads no decision in a mirror. A narrowing moves
+a decision into the mirror under its part's list origin key, and copies a part under the
+decision's base key, only once every live server does (`narrowing_keys_ready`), since an
+older build reads such a move as a part's copy and copies a part after the decision's
+whole key. Each answer is the cached fleet read (`instances.fleet_at_cached`): an unread
+fleet answers no.
 """
 
 from __future__ import annotations
@@ -39,7 +43,10 @@ from server.memory.domain.decision_schema import (
     DECISION_REMOVALS_MIGRATION,
     DECISION_REVISION_MIGRATION,
 )
-from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
+from server.memory.domain.decision_scope import (
+    DECISION_NARROWING_KEYS_MIGRATION,
+    DECISION_SCOPE_MIGRATION,
+)
 from server.memory.domain.decision_versions import DECISION_VERSIONS_MIGRATION
 
 
@@ -105,3 +112,10 @@ async def scope_ready() -> bool:
     """Whether every live server reads a decision key that carries a scope (an item's or a
     disambiguated one) and the scope fields of its record: the scope mark."""
     return await instances.fleet_at_cached(DECISION_SCOPE_MIGRATION)
+
+
+async def narrowing_keys_ready() -> bool:
+    """Whether every live server moves a narrowed decision under its part's list origin
+    key and copies a part under the decision's base key with that digest, so a narrowing
+    may write those keys: the narrowing keys mark."""
+    return await instances.fleet_at_cached(DECISION_NARROWING_KEYS_MIGRATION)
