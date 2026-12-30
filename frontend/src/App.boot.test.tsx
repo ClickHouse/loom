@@ -22,7 +22,7 @@ vi.mock("./views/registry", async (importOriginal) => ({
 vi.mock("./lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
 
 import App from "./App";
-import type { MyNamespaceEntry } from "./api";
+import { storedToken, type MyNamespaceEntry } from "./api";
 import { goToSso, reloadPage } from "./lib/navigation";
 import { confirmAction } from "./components/ConfirmDialog";
 import { useStore } from "./lib/state";
@@ -140,6 +140,34 @@ describe("boot order", () => {
     vi.restoreAllMocks();
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
     window.history.replaceState(null, "", "/");
+  });
+
+  it("keeps a password session in memory when a late anonymous whoami answers", async () => {
+    localStorage.clear();
+    useStore.setState({ authed: false });
+    vi.stubGlobal("indexedDB", undefined);
+    const anonymous = deferred();
+    const token = jwt({ sub: "alice", org: ORG, namespaces: [NS], sid: "session" });
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).split("?")[0];
+      if (path === "/v1/auth/login") return json({ token, refresh_token: "refresh" });
+      if (path === "/v1/whoami") {
+        if (!new Headers(init?.headers).has("Authorization")) return anonymous.promise;
+        return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+      }
+      return json(GENERIC);
+    });
+    render(<App />);
+    const name = await screen.findByLabelText("Email or namespace", {}, { timeout: 8000 });
+    fireEvent.change(name, { target: { value: "alice" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "a-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await until(() => useStore.getState().whoami?.subject === "alice");
+    anonymous.resolve(json({ authenticated: false }));
+    await settle();
+    expect(reloadPage).not.toHaveBeenCalled();
+    expect(useStore.getState().authed).toBe(true);
+    expect(storedToken()).toBe(token);
   });
 
   it("starts list_mine beside whoami, preloads the URL's view, and reads the page before list_mine answers", async () => {
@@ -1553,7 +1581,7 @@ describe("a link's namespace", () => {
       serve(MINE);
       render(<App />);
       await until(() => useStore.getState().identity !== null && useStore.getState().view === "memories");
-      expect(localStorage.getItem("loom_token_v1")).toBe(token);
+      expect(storedToken()).toBe(token);
       expect(window.location.href).not.toContain("token=");
       // No way back to the page the sign-in started on: the bare root's landing instead.
       expect(address()).toBe(`/memories?namespace=${NS}`);
@@ -1650,7 +1678,7 @@ describe("a link's namespace", () => {
       expect(address()).toBe("/memories?namespace=joined");
       expect(window.location.hash).toBe("");
       expect(sessionStorage.getItem("loom_sign_in_from_v1")).toBeNull();
-      expect(localStorage.getItem("loom_token_v1")).not.toBeNull();
+      expect(storedToken()).not.toBeNull();
     });
   }
 });
@@ -1685,7 +1713,7 @@ describe("login link", () => {
     stored = [];
     const setItem = Storage.prototype.setItem;
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
-      if (k === "loom_token_v1") stored.push(v);
+      if (k === "loom_session_v1" || k === "loom_token_v1") stored.push(v);
       setItem.call(this, k, v);
     });
   });
@@ -1706,11 +1734,16 @@ describe("login link", () => {
   });
 
   it("stores a #token= fragment from a sign-in this tab started, without asking, and scrubs it", async () => {
-    window.history.replaceState(null, "", `/memories${markSignIn()}#token=frag.jwt.value`);
+    const fragment = "frag.jwt.value";
+    window.history.replaceState(null, "", `/memories${markSignIn()}#token=${fragment}`);
     render(<App />);
     await settle();
-    expect(stored).toEqual(["frag.jwt.value"]);
-    expect(window.location.href).not.toContain("frag.jwt.value");
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).not.toContain(fragment);
+    // This fixture has no claims. Whoami sees the stored bearer once and refuses it.
+    const asks = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/v1/whoami"));
+    expect(asks.map(([, init]) => new Headers(init?.headers).get("Authorization"))).toEqual([`Bearer ${fragment}`]);
+    expect(window.location.href).not.toContain(fragment);
     expect(window.location.search).toBe("");
     expect(sessionStorage.getItem("loom_sign_in_pending_v1")).toBeNull();
     expect(screen.queryByText(/Sign in from a link/)).toBeNull();
@@ -1735,7 +1768,7 @@ describe("login link", () => {
     await screen.findByRole("button", { name: "Sign in as mallory@server" });
     expect(screen.getByText("server-org")).toBeTruthy();
     expect(stored).toEqual([]);
-    expect(localStorage.getItem("loom_token_v1")).toBe(alice);
+    expect(storedToken()).toBe(alice);
     expect(window.location.href).not.toContain("token=");
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(mallory);
   });
@@ -1747,7 +1780,9 @@ describe("login link", () => {
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Sign in as mallory" }));
     await settle();
-    expect(stored).toEqual([mallory]);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).not.toContain(mallory);
+    expect(storedToken()).toBe(mallory);
     expect(screen.queryByRole("button", { name: "Sign in as mallory" })).toBeNull();
   });
 
@@ -1768,7 +1803,7 @@ describe("login link", () => {
     // The link's token was only asked about; boot went on with the token the browser held.
     const sent = vi.mocked(fetch).mock.calls.map(([, init]) => new Headers(init?.headers).get("Authorization"));
     expect(sent).toContain(`Bearer ${alice}`);
-    expect(localStorage.getItem("loom_token_v1")).toBe(alice);
+    expect(storedToken()).toBe(alice);
   });
 
   it("drops a link token the server refuses without asking, storing nothing", async () => {
@@ -1780,7 +1815,7 @@ describe("login link", () => {
     await until(() => useStore.getState().whoami !== null);
     expect(screen.queryByText(/Sign in from a link/)).toBeNull();
     expect(stored).toEqual([]);
-    expect(localStorage.getItem("loom_token_v1")).toBe(alice);
+    expect(storedToken()).toBe(alice);
     expect(window.location.href).not.toContain("token=");
   });
 
@@ -1821,7 +1856,7 @@ describe("login link", () => {
     await until(() => useStore.getState().gateReason !== null);
     expect(useStore.getState().gateReason).toBe("refused");
     expect(useStore.getState().authed).toBe(false);
-    expect(localStorage.getItem("loom_token_v1")).toBeNull();
+    expect(storedToken()).toBeNull();
   });
 
   it("a refused link with no sign-in mark and no held token shows the gate saying so", async () => {
@@ -1841,7 +1876,9 @@ describe("login link", () => {
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Sign in as mallory" }));
     await settle();
-    expect(stored).toEqual([mallory]);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).not.toContain(mallory);
+    expect(storedToken()).toBe(mallory);
   });
 
   it("asks again when another tab stores a token while the screen is up", async () => {
@@ -1860,7 +1897,9 @@ describe("login link", () => {
     expect(stored).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "Sign in as mallory" }));
     await settle();
-    expect(stored).toEqual([mallory]);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).not.toContain(mallory);
+    expect(storedToken()).toBe(mallory);
   });
 
   it("a cancel stands though another tab stores a token while the screen is up", async () => {
@@ -1980,7 +2019,7 @@ describe("login link", () => {
       expect(seen).toEqual([0]);
       // Nothing written, so no other tab hears of the link's token either.
       expect(stored).toEqual([]);
-      expect(localStorage.getItem("loom_token_v1")).toBe(alice);
+      expect(storedToken()).toBe(alice);
       expect(useStore.getState().gateReason).toBeNull();
       expect(screen.queryByText(/Sign in from a link/)).toBeNull();
     });
@@ -1997,8 +2036,9 @@ describe("login link", () => {
     await until(() => useStore.getState().whoami !== null, 10_000);
     expect(seen.length).toBeGreaterThanOrEqual(2);
     expect(seen.slice(0, 2)).toEqual([0, 0]); // both asks before anything was stored
-    expect(stored).toEqual([again]);
-    expect(localStorage.getItem("loom_token_v1")).toBe(again);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).not.toContain(again);
+    expect(storedToken()).toBe(again);
   });
 
   it("asks about a link's token again after a 503 though another tab clears the stored token meanwhile", async () => {
@@ -2039,8 +2079,9 @@ describe("login link", () => {
     // Asked about once, with its own header before anything was stored; boot takes that
     // answer instead of asking again.
     expect(seen).toEqual([0]);
-    expect(stored).toEqual([again]);
-    expect(localStorage.getItem("loom_token_v1")).toBe(again);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).not.toContain(again);
+    expect(storedToken()).toBe(again);
     expect(screen.queryByText(/Sign in from a link/)).toBeNull();
   });
 });
@@ -2160,7 +2201,7 @@ describe("a refused token", () => {
     // In the toasts' viewport: over every dialog, and a press on it dismisses none.
     expect(card.closest("[data-toast-viewport]")).not.toBeNull();
     expect(screen.getByRole("button", { name: "Sign in in a new tab" })).toBeInTheDocument();
-    expect(localStorage.getItem("loom_token_v1")).toBeNull();
+    expect(storedToken()).toBeNull();
     expect(document.getElementById("main")).not.toBeNull();
     expect(useStore.getState().authed).toBe(true);
   });
@@ -2270,7 +2311,7 @@ describe("a refused token", () => {
       storeElsewhere(fresh);
     });
     await settle(3);
-    expect(localStorage.getItem("loom_token_v1")).toBe(fresh);
+    expect(storedToken()).toBe(fresh);
   });
 
   it("ends this tab's session too when another tab clears the whole storage", async () => {
@@ -2380,7 +2421,7 @@ describe("a refused token", () => {
     // whoami's yes did not bring the app up without a token.
     expect(useStore.getState().whoami).toBeNull();
     expect(document.getElementById("main")).toBeNull();
-    expect(localStorage.getItem("loom_token_v1")).toBeNull();
+    expect(storedToken()).toBeNull();
   });
 
   it("signing out after the session ended reloads to a plain sign-in, which starts no SSO", async () => {
@@ -2409,7 +2450,7 @@ describe("a refused token", () => {
     await screen.findByRole("link", { name: "Sign in with SSO" }, { timeout: 8000 });
     expect(useStore.getState().gateReason).toBe("refused");
     expect(goToSso).not.toHaveBeenCalled();
-    expect(localStorage.getItem("loom_token_v1")).toBeNull();
+    expect(storedToken()).toBeNull();
     delete window.__LOOM_SSO;
   });
 
@@ -2460,7 +2501,7 @@ describe("a refused token", () => {
     render(<App />);
     await until(() => useStore.getState().whoami !== null, 8000);
     expect(whoamiCalls).toBe(2);
-    expect(localStorage.getItem("loom_token_v1")).not.toBeNull();
+    expect(storedToken()).not.toBeNull();
     expect(useStore.getState().authed).toBe(true);
   });
 });

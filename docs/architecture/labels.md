@@ -824,7 +824,12 @@ scope was never loaded raises while the loader is installed, so a caller that sk
 another namespace raises too. The chunk leg's first stage reads `memory_chunks` without
 `FINAL` and carries the condition; its second stage re-reads each candidate under `FINAL`
 with it, so a chunk whose newest version is hidden is not served. A chunk whose parent
-memory the condition hides is left out with the parent. The query-spelling roll-up counts
+memory the condition hides is left out with the parent. The parent is the row of the
+chunk's identity in the namespace the chunk is stored in, where a labelled row's chunks
+are stored with it: a row of the same identity under the other name, such as a person's
+kept version beside the shared one, decides nothing about the chunks of the row a reader
+is served. An imported chunk (`memory.import_evidence`) is stored in the namespace it was
+imported into and judged by its parent there. The query-spelling roll-up counts
 every row of a namespace, so a search reads it only while its scope leaves no row of the
 namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
 
@@ -881,12 +886,24 @@ addressed one while every reader of each reads the same rows (`LabelScope.plain`
 each scope whole. An answer whose window holds a row of a namespace the key does not read,
 or a labelled row those scopes leave out, is not stored. Its evidence names a labelled row
 by the shadow it is stored in, read again under its target's scope, so it never shares an
-identity with the target's row of the same key. A search document carries its memory row's
-label set and removals, which the search legs test on the document. Each leg also reads the
-namespace its row is in, which the hit keeps off the wire beside the target its
+identity with the target's row of the same key. That read names `loom.memory`, as the legs
+read the row: under per-item `own`, and for a set read on its own rows alone
+(`LabelScope.own_only`), it reads the caller's own rows, and it reads no version an open
+publication request lets in, which no search serves. A search document carries its memory
+row's label set and removals, which the search legs test on the document. Each leg also
+reads the namespace its row is in, which the hit keeps off the wire beside the target its
 reply names (`search_types.stored_namespace`). Every later read of the row by its key (the
 guidance and review heads, the date window, the Postgres authority's check) reads a labelled
-row in its shadow, and only for the hits the legs' condition admitted. A `bodies="source"`
+row in its shadow, and only for the hits the legs' condition admitted. So do the reads that
+rank or explain a hit: the pin, lock or attestation that holds its boost
+(`reads.fetch_holds`, the newest version of the row in the namespace it is stored in, never
+a row of the same identity under the other name) and its `entity_via`
+(`output._fill_entity_via`). A procedure's key vector comes from the newest row of its key
+that holds one and that the whole condition admits within the request's read scope, named
+by the target (`procedure._load_key_embeddings`). Under the Postgres authority the chunk
+leg reads a chunk's parent head in the namespace the chunk is stored in
+(`pg_memory.parent_heads`) and drops the chunk when that head is not served, as ClickHouse's
+`NOT IN loom.memory FINAL` keyed by the chunk's namespace does. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against
@@ -4413,14 +4430,16 @@ that leaves per-item rows out serves it. A read that reports on a namespace's ro
 beside a code answer (`namespace.validate`'s checks, a finding's evidence, a code answer's
 lessons, the memory heads a hit's code links and the out-of-date marks are read from,
 `code_links.served_heads` and `heads_by_identity`) reads no requested version either
-(`label_scope.without_requested`). The triples are read once per request
-(`namespace_labels.requested_rows`), and each open request is checked again against the
-holder's grants, lists and sources before it admits anyone (`publish_requests.
-still_holds`), so a holder who loses one of them stops reading the row while the request
-stays open. A caller named in no request issues no statement for them: the org's open
-requests by holder are one value of the grant cache (`grant_cache.PUBLICATION_REQUESTS`),
-which opening or closing a request drops in its process and moves the watermark of for every
-other, with no grant map dropped and no policy moved. `memory.get_by_id` and the disclosure
+(`label_scope.without_requested`). The worklist's stale verifications and duplicates,
+and `memory.dedup_list`, report on the namespace's rows too, and list no requested
+version. The triples are read once per request (`namespace_labels.requested_rows`), and
+each open request is checked again against the holder's grants, lists and sources before
+it admits anyone (`publish_requests.still_holds`), so a holder who loses one of them stops
+reading the row while the request stays open. A caller named in no request issues no
+statement for them: the org's open requests by holder are one value of the grant cache
+(`grant_cache.PUBLICATION_REQUESTS`), which opening or closing a request drops in its
+process and moves the watermark of for every other, with no grant map dropped and no policy
+moved. `memory.get_by_id` and the disclosure
 read of `memory.update_by_id` find the row by its id through the request
 (`namespace_for_id(..., via_request=True)`), then serve it only when a grant of the caller
 reaches its namespace or it is the requested version (`id_namespace.requested_only`); every
