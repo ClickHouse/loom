@@ -885,9 +885,9 @@ identity with the target's row of the same key. That read names `loom.memory`, a
 read the row: under per-item `own` it reads the caller's own rows of a set that carries
 items, and it reads no version an open publication request lets in, which no search
 serves. A search document carries its memory row's label set and removals, which the
-search legs test on the document. Each leg also reads the
-namespace its row is in, which the hit keeps off the wire beside the target its
-reply names (`search_types.stored_namespace`). Every later read of the row by its key (the
+search legs test on the document. Each leg also reads the namespace its row is in, which
+the hit keeps off the wire beside the target its reply names
+(`search_types.stored_namespace`). Every later read of the row by its key (the
 guidance and review heads, the date window, the Postgres authority's check) reads a labelled
 row in its shadow, and only for the hits the legs' condition admitted. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target

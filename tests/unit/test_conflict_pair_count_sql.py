@@ -125,33 +125,88 @@ async def test_a_peer_outside_the_read_scope_leaves_its_row_a_conflict_of_its_ow
     assert await _counts(*rows, scope=pinned) == (1, 0, 1)
 
 
-def _shadow_proposal(name: str, actor: str) -> str:
-    """A proposal stored in the derived shadow under label set 7, written by `actor`."""
+# A content hash a requested version names.
+_SHA = "c" * 64
+
+
+def _shadow_proposal(name: str, actor: str, label: int = 7, sha: str = "") -> str:
+    """A proposal stored in the derived shadow under label set `label`, written by `actor`
+    with the content hash `sha`."""
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_id, version, status, actor, label_set_id, input_namespaces) VALUES "
-        f"('o', 'n~derived', 'a', '-', '-', 'k-{name}', '{_id(name)}', 1, 'proposed', "
-        f"'{actor}', 7, ['r1#0'])"
+        "memory_id, version, status, actor, label_set_id, input_namespaces, content_sha256) "
+        f"VALUES ('o', 'n~derived', 'a', '-', '-', 'k-{name}', '{_id(name)}', 1, 'proposed', "
+        f"'{actor}', {label}, ['r1#0'], '{sha}')"
     )
 
 
+def _own_and_requested(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bind a label scope that reads set 7 of the shadow on `sa:x`'s own rows alone
+    (`LabelScope.own_only`) and is named by an open publication request for the version
+    of `q1` stored under set 9 with the content `_SHA`."""
+    from server.core import label_scope
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=("n",),
+            org="o",
+            own_only={"n~derived": frozenset({7})},
+            own_actor="sa:x",
+            loaded={"n~derived": frozenset({7, 9})},
+            requested={"n~derived": (label_scope.RequestedRow(_id("q1"), 9, _SHA, "n"),)},
+        )
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+
+
+# Of the shadow's proposals the scope reads the caller's own of set 7 and the requested
+# version of set 9, never another writer's of either set.
+_SHADOW_PROPOSALS = (
+    _shadow_proposal("p1", "sa:x"),
+    _shadow_proposal("p2", "sa:y"),
+    _shadow_proposal("q1", "sa:y", 9, _SHA),
+    _shadow_proposal("q2", "sa:y", 9, _SHA),
+)
+
+
 @pytest.mark.asyncio
-async def test_the_callers_own_proposal_of_a_set_read_on_its_own_rows_counts(
+async def test_the_callers_own_proposal_and_a_requested_version_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Proposals in the derived shadow under a scope that reads set 7 there on the caller's
-    own rows alone (`LabelScope.own_only`): the caller's own proposal counts, as the
-    proposals listing serves it (`proposals._pending`), and another writer's proposal of
-    that set does not. Fails when the count names no table, which leaves the caller's own
-    proposal out too."""
-    from server.core import label_scope
+    own rows alone (`LabelScope.own_only`) and lets in the one version of set 9 an open
+    publication request names: the caller's own proposal and the requested one count, as
+    the proposals listing serves them (`proposals._pending`), and another writer's of
+    either set does not. Fails when the count names no table, which counts neither."""
+    _own_and_requested(monkeypatch)
+    rows = (_row("a1", ["b1"]), _row("b1", ["a1"]), _row("p0", [], status="proposed"))
+    assert await _counts(*rows, *_SHADOW_PROPOSALS) == (2, 3, 1)
 
-    own = {"n~derived": frozenset({7})}
 
-    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
-        return label_scope.LabelScope(targets=("n",), own_only=own, own_actor="sa:x", loaded=own)
+@pytest.mark.asyncio
+async def test_the_worklist_counts_the_proposals_and_conflicts_the_review_count_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The worklist's proposal and conflict kinds take the Review count's predicates
+    (`worklist.KIND_SQL`), and under the same scope its totals are the count's: the
+    caller's own shadow proposal and the requested version wait in it too. Fails when the
+    worklist's read names no table, which lists neither."""
+    from datetime import date
 
-    monkeypatch.setattr(label_scope, "scope", scope)
-    rows = (_row("a1", ["b1"]), _row("b1", ["a1"]))
-    mine, theirs = _shadow_proposal("p1", "sa:x"), _shadow_proposal("p2", "sa:y")
-    assert await _counts(*rows, mine, theirs) == (2, 1, 1)
+    from server.memory.store import worklist
+
+    _own_and_requested(monkeypatch)
+    rows = (_row("a1", ["b1"]), _row("b1", ["a1"]), _row("p0", [], status="proposed"))
+    setup = (ddl("memory"), ddl("memory_served_daily"), *rows, *_SHADOW_PROPOSALS)
+    conflicted, proposed, _ = await _counts(*rows, *_SHADOW_PROPOSALS)
+    ranked = await worklist.ranked(
+        "o",
+        "n",
+        date(2026, 1, 1),
+        10,
+        scope=WHOLE_NAMESPACE,
+        ch=_LocalCH(*setup),  # type: ignore[arg-type]
+    )
+    totals = {r["kind"]: int(r["total"]) for r in ranked}
+    assert (totals["conflict"], totals["proposal"]) == (conflicted, proposed) == (2, 3)
+    assert {r["memory_key"] for r in ranked if r["kind"] == "proposal"} == {"k-p0", "k-p1", "k-q1"}

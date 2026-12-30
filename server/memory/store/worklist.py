@@ -5,8 +5,10 @@ One statement per call. It reads `loom.memory` under FINAL without the value col
 tags each row with the kinds whose predicate it meets, joins the key's served reads over
 the window (`served.by_key_sql`) and keeps `lim` rows of each kind after the order, with
 the kind's whole count beside every row. Both reads of `loom.memory` take the request's
-namespace condition (`label_scope`) after the merge. The rows of the changed-evidence kind
-are those the caller names by id.
+namespace condition (`label_scope`) on that table after the merge, as the Review queue's
+count does (`conflicts.count_review`), so the caller's own rows of a set read on its own
+rows, and a version an open publication request names, wait there too. The rows of the
+changed-evidence kind are those the caller names by id.
 """
 
 from __future__ import annotations
@@ -66,7 +68,7 @@ def _statement(
     kinds = ", ".join(f"if({predicate}, '{kind}', '')" for kind, predicate in predicates.items())
     # Each predicate in its own parentheses: one may hold an OR of its own.
     waiting = " OR ".join(f"({predicate})" for predicate in predicates.values())
-    names = label_scope.namespaces_sql(label, params)
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
     served = by_key_sql(label, params, scope_sql)
     # The limit binds as `lim`: the oldest supported native client refuses a parameter
     # named `limit`. The id is selected as `id`: an alias named memory_id would shadow the

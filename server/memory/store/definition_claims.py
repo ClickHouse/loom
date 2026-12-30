@@ -1,9 +1,9 @@
 """The locate of memory.definitions.disputes: a namespace's live namespace-wide
 definitions (`definition_heads`) and the names each one writes, with no other part of a
-value (`definition_claims`). Both take the whole label condition (`label_scope`) on
-`loom.memory`, which names the writer, so the caller's own definition of a set read on
-its own rows is located as the read of the claims' heads serves it: the heads after
-FINAL, the located versions on each row."""
+value (`definition_claims`). Both take the whole label condition on `loom.memory`
+(`label_scope`): the heads after FINAL, the located versions on each row. The table names
+the writer, so the caller's own definition of a set read on its own rows is located, as
+`definition_disputes._claim_heads` serves it."""
 
 from __future__ import annotations
 

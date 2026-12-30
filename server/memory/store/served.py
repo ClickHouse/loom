@@ -108,10 +108,12 @@ def by_key_sql(label: LabelScope, params: dict[str, Any], scope: str) -> str:
     namespace condition keeps inside `scope`, a `scope_and` term (a read lands on one copy
     only, the newest inside its reader's scope); the condition's values are bound in
     `params`. The ledger holds no label column, so it takes the namespace names alone. The
-    inner id list keeps the FINAL read to the rows served in the window."""
-    names = label_scope.namespaces_sql(label, params)
-    keys = label_scope.key_sql(label, params)
-    served_keys = label_scope.key_sql(label, params, alias="d")
+    inner id list keeps the FINAL read to the rows served in the window. Each is rendered
+    on `loom.memory`, as the worklist's waiting rows are, so the served reads of each copy
+    the worklist lists are summed."""
+    names = label_scope.namespaces_sql(label, params, table="loom.memory")
+    keys = label_scope.key_sql(label, params, table="loom.memory")
+    served_keys = label_scope.key_sql(label, params, alias="d", table="loom.memory")
     return f"""
     SELECT c.memory_key AS memory_key, sum(d.served) AS served,
            uniqExact(d.agent) AS agents, CAST(max(d.last_at) AS DateTime) AS last_at
