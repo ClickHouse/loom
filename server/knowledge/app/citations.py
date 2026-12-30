@@ -28,7 +28,7 @@ from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core import label_scope, quotes
 from server.core.errors import ValidationError
-from server.core.naming import is_reserved_name, key_names
+from server.core.naming import is_reserved_name, key_names, target_of
 from server.identity.app.restricted_access import reads_named_namespace
 from server.knowledge.api.models_citations import (
     MAX_DOCUMENT_BYTES,
@@ -292,9 +292,10 @@ async def first_unshared(org: str, namespace: str, citations: Sequence[Citation]
     keys = list(dict.fromkeys(c.ref.key for c in citations))
     served = await copy_freshness.served(org, namespace, keys)
     names = key_names(namespace)
-    scope = await label_scope.scope(org, names[:1])
-    # Every live head under both names, one the label condition hides from the writer
-    # included: the row's readers may hold what the writer does not.
+    scope = await label_scope.scope(org, [target_of(namespace)])
+    # Each name's live head whatever the writer may read: `_for_one_user` judges a head
+    # under the namespace on its user alone, and one under the shadow on whether the
+    # writer is served it.
     own, shadow = await asyncio.gather(
         *(documents_repo.share_heads(org, name, served) for name in names)
     )
@@ -309,20 +310,18 @@ def _for_one_user(
     own: Mapping[str, Any] | None, shadow: Mapping[str, Any] | None, scope: label_scope.LabelScope
 ) -> bool:
     """Whether a citation of an address names one user's document: its live head under the
-    namespace was written for one user, or its live head under the derived shadow was. A
-    person's kept version under the shadow beside a shared document under the namespace
-    (`label_scope.holds_kept`) counts only when it is the head the writer is served, as
-    `knowledge.get` serves it: any other writer is served the shared document and cites
-    that, and a refusal would tell them a person keeps a version of it. A one-user head
-    that is the address's only live document is refused whoever may read it, as a write
-    at the address answers the same."""
+    namespace was written for one user, or the head the writer is served, as
+    `source_claims.served_document_heads` serves it (the newest the request's label scope
+    admits, a tie to the namespace), is one user's head under the derived shadow. A
+    one-user head under the shadow the writer is not served, a person's kept version
+    beside the shared document or a labelled document alone, answers as no document: the
+    writer cites the shared document or an address that holds none, and a refusal would
+    tell them a document they do not read is there."""
     if own is not None and own["user_id"] != "-":
         return True
     if shadow is None or shadow["user_id"] == "-":
         return False
-    if own is None or not label_scope.holds_kept(shadow.get("input_namespaces") or ()):
-        return True
-    admitted = [row for row in (own, shadow) if label_scope.admits(row, scope)]
+    admitted = [r for r in (own, shadow) if r is not None and label_scope.admits(r, scope)]
     return max(admitted, key=lambda r: int(r["version"]), default=None) is shadow
 
 

@@ -889,6 +889,27 @@ async def test_a_labelled_document_stored_in_the_shadow_is_checked_there(
     assert [(r["namespace"], r["label_set_id"]) for r in noted] == [(SHADOW, LABELLED)]
 
 
+@pytest.mark.parametrize("readable", [LABELLED, OTHER], ids=["served", "hidden"])
+async def test_a_served_shadow_document_leaves_its_set_on_the_runs_record(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch, readable: int
+) -> None:
+    """Fails when the check serves a labelled document from the shadow and the run's record
+    of its reads (`request_work.note_served_row`) does not take the document's set, so a
+    write drawn from the answer would carry none of its label. A document the scope hides
+    leaves nothing."""
+    _labelled(docs)
+    _shadow_scope(monkeypatch, readable)
+    docs.install(monkeypatch)
+    with request_work.collect_served() as served:
+        answers = await _check(_cite(version=2))
+    if readable == LABELLED:
+        assert answers == [FOUND]
+        assert served.label_sets == {(SHADOW, LABELLED)} and served.namespaces == {NS}
+    else:
+        assert answers == [_unchecked("missing")]
+        assert served.label_sets == set() and served.namespaces == set()
+
+
 @pytest.mark.parametrize("oversized", [False, True], ids=["fits", "oversized"])
 async def test_a_shadow_document_the_scope_does_not_admit_reads_as_an_absent_one(
     docs: Documents, monkeypatch: pytest.MonkeyPatch, oversized: bool

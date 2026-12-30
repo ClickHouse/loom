@@ -27770,8 +27770,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1090. **A citation check, an outline and a proposal's document source read a labelled
       document where `knowledge.get` serves it, and a proposal for the whole namespace
-      may not cite one user's document stored in the derived shadow** (no migration, no
-      wire field, no stored form; `citations.served_revision_heads`,
+      may not cite a document of one user the writer is served from the derived shadow**
+      (no migration, no wire field, no stored form; `citations.served_revision_heads`,
       `citations.first_unshared`, `handle_knowledge_outline`,
       `proposal_sources._documents`). N reads each address under the namespace and, when
       the request's label scope may read a row there, its derived shadow, and keeps the
@@ -27781,16 +27781,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       is outlined by `knowledge.outline` and is a `readable` source of a proposal for a
       reader whose labels admit it. N-1 reads the namespace alone and answers the same
       document `missing`, `found: false` or `unavailable`. A shadow document the scope
-      leaves out answers as an absent one on both builds. Under the Postgres authority
-      N's citation check confirms a published head whose version ClickHouse does not
-      hold, as after a restore of ClickHouse before the reconcile, and answers from
-      ClickHouse's row as `knowledge.get` does, where N-1 answers the head's revision.
-      N refuses a proposal or a correction item every reader of the namespace reads, with
-      422 `citation_not_shared`, when it cites a live document of one user under either
-      name, other than a person's kept version beside the namespace's live shared one
-      that the writer is not served; N-1 looks under the namespace alone and stores the
-      reference. Both builds read
-      rows each build writes, so a rollback needs no step.
+      leaves out answers as an absent one on both builds. Under the Postgres authority N
+      confirms a published head whose version ClickHouse does not hold, as after a
+      restore of ClickHouse before the reconcile, and answers from ClickHouse's row as
+      `knowledge.get` does: N-1's citation check answers the head's revision, and N-1's
+      proposal source answers such a head `readable` where N answers `unavailable` when
+      ClickHouse holds no row of the document. N notes the document an outline, a
+      citation check or a proposal's source serves on the run's record with its label
+      columns, as `knowledge.get` notes its own; N-1 notes none, and its reply that notes
+      no other row records every set the request's scope admits in each shadow it lets
+      in. N refuses a proposal or a correction item every reader of the namespace reads,
+      with 422 `citation_not_shared`, when it cites a live document of one user under the
+      namespace, or under the shadow when that is the head the writer is served; a
+      one-user head under the shadow the writer is not served answers as no document. N-1
+      looks under the namespace alone and stores a reference to a document under the
+      shadow. Both builds read rows each build writes, so a rollback needs no step.
       `tests/unit/test_citation_check.py`, `tests/unit/test_citation_check_text.py`,
       `tests/unit/test_knowledge_outline.py`, `tests/unit/test_proposal_sources.py` and
       `tests/unit/test_proposal_citations_write.py` check N's side; the mixed-version gate

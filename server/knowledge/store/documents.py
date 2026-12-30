@@ -811,10 +811,11 @@ async def share_heads(
     """Each live source's newest row as `get_many_by_uris` finds it with `own_write`,
     `_SHARE_HEAD` only, no text (`head_columns`), whatever the request's label scope
     admits: what decides whether a row every reader of the namespace reads may cite it
-    (`citations.first_unshared`)."""
-    return await head_columns(
-        org, namespace, source_uris, _SHARE_HEAD, deleted=False, own_write=True, ch=ch
-    )
+    (`citations.first_unshared`), so each statement is a decision statement."""
+    with query_step_tag("share_heads"), decision_reads():
+        return await head_columns(
+            org, namespace, source_uris, _SHARE_HEAD, deleted=False, own_write=True, ch=ch
+        )
 
 
 _SOURCE_METADATA = (

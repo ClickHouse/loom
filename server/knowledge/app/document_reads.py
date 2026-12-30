@@ -132,7 +132,7 @@ from server.knowledge.domain.text_owner import as_noted, text_owner
 from server.knowledge.store import document_parses
 from server.knowledge.store import sources as source_store
 from server.memory.app import labels as write_labels
-from server.memory.app.read_receipts import note_document, row_label
+from server.memory.app.read_receipts import note_document, note_served_rows, row_label
 from server.memory.domain import prompt_fence
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.read_receipts import ReceiptedDocument
@@ -1085,7 +1085,8 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     chunks whose text the original hid are left out unless a person asked for them. The
     document is the one `knowledge.get` serves at the address, under the namespace or its
     derived shadow (`source_claims.served_document`), and its sections are those of its
-    chunks under the name it is stored under."""
+    chunks under the name it is stored under. The document is noted on the run's record
+    with its label columns, as `knowledge.get` notes it (`note_served_rows`)."""
     # served: hidden_text.served
     from server.knowledge.app import source_access, source_claims, source_documents
     from server.knowledge.store import chunks as knowledge_repo
@@ -1099,6 +1100,7 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         doc = await source_claims.served_document(input.org, input.namespace, input.source_uri)
     if doc is not None:
+        note_served_rows([doc])
         listed, anchors, marks = await asyncio.gather(
             # Under the namespace's label condition, which reads its readable shadow.
             knowledge_repo.list_for_doc(

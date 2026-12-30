@@ -27,6 +27,7 @@ from server.knowledge.app import copy_freshness
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import labels as write_labels
+from server.memory.app.read_receipts import note_served_rows
 from server.memory.domain.labels import Pair
 from server.observability.otel import traced
 
@@ -319,7 +320,10 @@ async def served_document_heads(
     `namespace` does not withhold (`copy_freshness.served`), the names read at once; each
     head is judged on the columns it carries, as `served_document` judges it, so no label
     set is read by its id. An address with no served document is absent. Each one served
-    is noted for the request's audit rows that name its address (`audit_label.note`)."""
+    is noted for the request's audit rows that name its address (`audit_label.note`), and
+    on the run's record with its label columns (`read_receipts.note_served_rows`), as
+    `knowledge.get` notes the document it serves: a reply that notes any row, such as a
+    draft check's memory citation, records the sets of the rows it noted alone."""
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
     uris = await copy_freshness.served(org, namespace, list(dict.fromkeys(source_uris)))
@@ -338,4 +342,5 @@ async def served_document_heads(
                 out[uri] = row
     for uri, row in out.items():
         audit_label.note({**row, "org": org, "source_uri": uri})
+    note_served_rows(out.values())
     return out

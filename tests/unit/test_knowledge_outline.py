@@ -357,6 +357,27 @@ def test_a_labelled_document_stored_in_the_shadow_is_outlined(
     assert reads == [("document", "ns"), ("document", _SHADOW), ("chunks", "ns")]
 
 
+@pytest.mark.parametrize("readable", [_LABELLED, _OTHER], ids=["served", "hidden"])
+def test_a_served_shadow_document_leaves_its_set_on_the_runs_record(
+    monkeypatch: pytest.MonkeyPatch, readable: int
+) -> None:
+    """Fails when the outline serves a labelled document's sections from the shadow and the
+    run's record of its reads (`request_work.note_served_row`) does not take the
+    document's set, so a write drawn from the outline would carry none of its label. A
+    document the scope hides leaves nothing."""
+    from server.core import request_work
+
+    _labelled_world(monkeypatch, readable, {_SHADOW: ("Labelled", 2, ["Scope"])})
+    with request_work.collect_served() as served:
+        out = _outline()
+    if readable == _LABELLED:
+        assert out.found
+        assert served.label_sets == {(_SHADOW, _LABELLED)} and served.namespaces == {"ns"}
+    else:
+        assert not out.found
+        assert served.label_sets == set() and served.namespaces == set()
+
+
 def test_the_outline_holds_the_chunks_of_the_document_served_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -2209,11 +2209,10 @@ serve, a writer's own shadow row (`own_actor`) among them: the memory store's `g
 `get_by_id`, `heads_by_ids` and `kind_heads`, under either authority, the version a key
 pair serves (`labels.split_key`), the documents `document_pair`, `served_document`,
 `served_documents` and `served_document_heads` serve, and the chunk read
-`knowledge.synthesize` serves. So an op that
-acts on a row it read there and writes nothing files an audit row that carries the row's
-entry: `memory.unlock` of a row with no lock, `memory.unpin` of one with no pin, a
-repeated `memory.set_aside`, a `memory.verify` revoke with nothing to revoke, a
-`memory.change_request_decide` reject. A write's read that leaves no row out
+`knowledge.synthesize` serves. So an op that acts on a row it read there and writes
+nothing files an audit row that carries the row's entry: `memory.unlock` of a row with no
+lock, `memory.unpin` of one with no pin, a repeated `memory.set_aside`, a `memory.verify`
+revoke with nothing to revoke, a `memory.change_request_decide` reject. A write's read that leaves no row out
 (`get_by_key_for_write`, `heads_by_ids_for_write`, `kind_heads_for_write`) notes nothing.
 The ops that read a row with no label condition note it only when the request's label
 scope admits it (`audit_label.note_admitted`): `memory.outcome_run`, `memory.restore`
@@ -3649,11 +3648,13 @@ tombstoned one included.
   `source_claims.served_document_heads`, which reads every address at once and judges each
   head on the label columns it selects, as `served_document` does, with no read of a label
   set by its id. An outline holds the sections of the served document's chunks under the
-  name it is stored under, and a check compares the text stored there. A head the request
-  is not served there answers as an address that holds nothing and costs, as in
-  `knowledge.get`, the statements such an address costs under the ClickHouse authority,
-  and under the Postgres authority the confirm and purge reads sent for a head in its
-  state.
+  name it is stored under, and a check compares the text stored there. Each notes the
+  document it serves on the run's record with its label columns, as `knowledge.get` does,
+  so a reply that notes another row too, such as a draft check's memory citation, still
+  records the document's set. A head the request is not served there answers as an
+  address that holds nothing and costs, as in `knowledge.get`, the statements such an
+  address costs under the ClickHouse authority, and under the Postgres authority the
+  confirm and purge reads sent for a head in its state.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any
@@ -3729,9 +3730,13 @@ function under `server/` that calls `pair_of` without either.
   kept version live.
 - **Cite.** A proposal or a correction item for the whole namespace may cite a shared
   document a person keeps a version of. `citations.first_unshared` reads the live row
-  under both names whatever the request's scope admits, passes over a kept version beside
-  the live shared one unless it is the version the writer is served, and refuses that
-  one, like any other live document of one user, with 422 `citation_not_shared`.
+  under both names whatever the request's scope admits, and refuses with 422
+  `citation_not_shared` a document of one user under the namespace, or one under the
+  shadow that is the head the writer is served (the newer of the two the scope admits, a
+  tie to the namespace). A one-user head under the shadow the writer is not served, a
+  person's kept version beside the shared document or a labelled document alone, answers
+  as no document: a citation of the shared document is stored, and one of an address
+  that holds nothing else is counted as missed.
 - **One row key.** A table's row key holds one version, so a kept version beside a shared
   one needs another row key. A `memory.set` settled kept over a version of another user is
   filed under its person's `user_id` and reads the key there. A keyed write whose row would

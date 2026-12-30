@@ -719,6 +719,33 @@ async def test_a_labelled_document_stored_in_the_shadow_resolves(
     assert {s.params["ns"] for s in ch.statements(TEXT_SQL)} == {SHADOW}
 
 
+async def test_a_draft_that_reads_a_memory_records_the_shadow_documents_set(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a draft that resolves a labelled document from the shadow and reads a
+    memory leaves the document's set off the run's record: the memory read notes its row,
+    so the record takes the sets of the noted rows alone (`run_reads`), and the document
+    must be noted with its own."""
+    _labelled(docs)
+    _shadow_scope(monkeypatch, LABELLED)
+    docs.install(monkeypatch)
+    held = MemoryGetOutput(found=True, verdict="value", since="current", value=QUOTE)
+    remembered = _memory([], {"k": held})
+
+    async def get(input: MemoryGetInput) -> MemoryGetOutput:
+        # As memory.get notes the row it serves (`read_receipts.note_row`).
+        request_work.note_served_row(NS, label_set_id=0, reach_removed=[])
+        return await remembered(input)
+
+    monkeypatch.setattr(checker, "_memory_get", get)
+    with request_work.collect_served() as served:
+        assert await _check("[doc:doc, revision 2] [memory:k@v1]") == [
+            ("doc", "resolved", ""),
+            ("k", "resolved", ""),
+        ]
+    assert served.label_sets == {(SHADOW, LABELLED)}
+
+
 async def test_a_shadow_document_the_scope_does_not_admit_is_missing_as_an_absent_one(
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
