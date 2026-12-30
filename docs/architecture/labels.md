@@ -2391,7 +2391,7 @@ for a memory the rows read serves, so another label set's writer of the key rais
 
 The search trace log records the keys each search served, whoever asked, so each read of
 it judges them, through one rule (`key_holders.keys_read`) that `memory.search_trace_log`,
-`run.get`, `run.list`, `run.complete` and `memory.outcome_run` share. A key is served while
+`run.get`, `run.complete` and `memory.outcome_run` share. A key is served while
 the request's scope reads what its hit was read from, in the namespace or its shadow:
 
 - a memory key, a row at the key (`reads.hidden_keys`, its `read`: a live row, else the
@@ -2423,28 +2423,33 @@ trace row is filed under, so a key of another namespace (one an `all_mine` searc
 under the namespace it addressed, or a promoted copy's) is held by no row there and drops
 out. The row's `abstain`, `retrieval_risk` and `latency_ms` still reflect every hit the
 search took, those a later reader cannot read included. The label scope is read as the
-request's own work, and the rule's reads then run as private work: their statements count
-in no part of `Server-Timing` or of the request's ledger row, so a read costs the same
-whatever kinds of hidden keys a row lists. The page is ordered and cut before any key is
+request's own work, with or without a key to judge, and the rule's reads then run as
+private work: their statements count in no part of `Server-Timing` or of the request's
+ledger row, so a read costs the same whatever kinds of hidden keys a row lists. They still
+carry the op in their `log_comment` (`ch.op_named`), and their log records are kept. The page is ordered and cut before any key is
 judged, by its columns other than the keys, their scores and their count, then by a hash of
 the keys and scores, which orders only rows equal in every other column.
 
 `run.get` judges the run's trace keys and the recalled keys its row stores in one read, and
 leaves the keys not served out of `recalled_keys`, its `recalled` count and the row's
-metadata; `run.list` leaves them out of each row's metadata. `run.complete` leaves them out
-of its `recalled` count, which it counts under a narrowed request too, as it names no key.
-A client's close counts before it writes anything, so a count that fails writes nothing and
-its retry starts clean; a close the server makes (an idle run's sweep, a session's end)
-counts none. The per-item decision check these reads add for a decision's key
-(`keys_held`) runs as private work too, after the label scope is read as the request's own.
+metadata. `run.list` leaves `recalled_keys` out of each row's metadata and judges none: a
+`memory_key IN` list cannot use `loom.memory`'s primary key, so judging a page's stored
+keys would read up to every row the namespace holds, on each page. `run.complete` leaves
+them out of its `recalled` count, which it counts under a narrowed request too, as it names
+no key. A client's close counts before it writes anything, so a count that fails writes
+nothing and its retry starts clean; a close the server makes (an idle run's sweep, a
+session's end) counts none. The per-item decision check these reads add for a decision's
+key (`keys_held`, the rule's `live_only`) runs in the same private work and behind the same
+wait for Postgres.
 `run.get`, `run.complete` and `memory.outcome_run` read a run's distinct trace keys in key
 order, 10,000 a page (`key_holders.run_keys_served`), judge each page and read the next
 until the served keys fill the cut or the keys run out, so a key left out takes no place in
-the cut. A page past the first is read only because hidden keys left the cut short, so it
-and its judgment are private work. The log is sorted by namespace and time, with no index
+the cut. The label scope is read first, whether or not the log lists a key. A page past the
+first is read only because hidden keys left the cut short, so it and its judgment are
+private work. The log is sorted by namespace and time, with no index
 on the run: `run.get` and `run.complete` read it from a minute before the run's start, which
-skips the rows logged earlier, so a search labelled with the run's id before its
-`run.begin` is not counted; `memory.outcome_run` holds no run row, so each page it reads
+skips the rows logged earlier, so a search labelled with the run's id more than a minute
+before its `run.begin` is not counted; `memory.outcome_run` holds no run row, so each page it reads
 scans every row the namespace's log keeps. `memory.outcome_run` neither credits nor counts in
 `keys_matched` a key not served, and credits, and counts in `applied`, only the
 namespace's own rows at the run's keys the scope reads: it records the outcome under the

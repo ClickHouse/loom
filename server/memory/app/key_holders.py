@@ -15,6 +15,7 @@ from typing import Any, Final, NamedTuple
 import server.memory.store as memory_repo
 from server.core import label_scope, naming
 from server.core.background import gather_or_cancel
+from server.core.ch import op_named
 from server.core.diagnostics import private_work
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import link_ends
@@ -86,7 +87,9 @@ async def chunk_parents(
     return ChunkParents(judged, withheld)
 
 
-async def keys_read(org: str, namespace: str, keys: Collection[str]) -> set[str]:
+async def keys_read(
+    org: str, namespace: str, keys: Collection[str], *, live_only: Collection[str] = ()
+) -> set[str]:
     """Of `keys`, as a search's hits name them, those the request's label scope serves:
 
     - a memory key while it reads a row there in the namespace or its derived shadow
@@ -102,6 +105,9 @@ async def keys_read(org: str, namespace: str, keys: Collection[str]) -> set[str]
     - a computed hit's key (`COMPUTED_KEYS`), which names no row, unless the rows a key of
       that name holds are hidden from it.
 
+    A key also among `live_only` is served only while the namespace holds a live row at it
+    that the request reads, too (`keys_held`), as a per-item decision's key is.
+
     A key is judged by its name, not by the row its hit was read from: one at which the
     request reads any row is served. It fails closed: a key no row holds now is not
     served, since nothing tells whether the row retention or an erasure removed was
@@ -110,10 +116,14 @@ async def keys_read(org: str, namespace: str, keys: Collection[str]) -> set[str]
     or fail (`published_reads`). A session's digest is proved over the whole namespace
     (`WHOLE_NAMESPACE`): every op that lists the keys refuses a request bound below it, and
     run.complete names none. The chunks are read first, then the rest side by side,
-    as private work (`diagnostics.private_work`): which reads run, and what they read,
-    follow the kinds of key listed and the rows hidden from the request, so none of it
-    reaches the request's `Server-Timing`. The label scope is taken before, where its
-    notes reach the request. No key, no statement."""
+    as private work (`diagnostics.private_work`), with the op in each statement's
+    `log_comment` (`ch.op_named`) and its log records kept: which reads run, and what they
+    read, follow the kinds of key listed and the rows hidden from the request, so none of it
+    reaches the request's `Server-Timing`. The label scope is taken first, with or without
+    a key, where its notes reach the request, so that they do not tell a list of keys all
+    hidden from it from an empty one. No key, no other statement."""
+    # The scope is taken here, where its notes reach the request; the reads use it.
+    await label_scope.scope(org, [namespace])
     asked = {k for k in keys if k}
     if not asked:
         return set()
@@ -128,10 +138,9 @@ async def keys_read(org: str, namespace: str, keys: Collection[str]) -> set[str]
     }
     named = asked - chunk_at.keys() - observed.keys() - entity_of.keys()
     pairs = {(sid, idx) for sid, idx in chunk_at.values() if idx is not None}
-    # The scope is taken here, where its notes reach the request; the reads use it.
-    await label_scope.scope(org, [namespace])
+    live = asked.intersection(live_only)
     shadow = naming.shadow_of(namespace)
-    with private_work():
+    with private_work(logs_after=True), op_named():
         async with pg_validation.published_reads(org, [namespace, shadow]):
             found = await memory_repo.read_chunks(org, namespace, pairs)
             # `gather_or_cancel` takes awaitables of one type: the results are typed here.
@@ -141,11 +150,13 @@ async def keys_read(org: str, namespace: str, keys: Collection[str]) -> set[str]
                 ),
                 link_ends.withheld_digests(org, namespace, named, scope=WHOLE_NAMESPACE),
                 memory_repo.read_entity_summaries(org, namespace, set(entity_of.values())),
+                keys_held(org, namespace, sorted(live)),
             )
             parents: ChunkParents
             digests: set[str]
             summarised: set[str]
-            parents, digests, summarised = await gather_or_cancel(*reads)
+            held: set[str]
+            parents, digests, summarised, held = await gather_or_cancel(*reads)
     judged = parents.keys
     unserved = link_ends.unserved_of(judged, digests)
     chunks = {(c.session_id, c.chunk_index) for c in found if parents.follows(c.parent)}
@@ -156,7 +167,7 @@ async def keys_read(org: str, namespace: str, keys: Collection[str]) -> set[str]
     served |= {k for k, at in observed.items() if at in judged.read}
     served |= {k for k, entity in entity_of.items() if entity in summarised}
     served |= {k for k, pair in chunk_at.items() if pair in chunks}
-    return served
+    return served - (live - held)
 
 
 async def run_keys_served(
@@ -177,15 +188,20 @@ async def run_keys_served(
     are served or a page comes back short, so a key left out takes no place in the cut,
     and no bound but the keys' own decides which served keys are read. A page past the
     first is read only because hidden keys left the cut short, so it and its judgment are
-    private work. `since`, a time before the run began, lets each read skip the rows
-    logged before it; with none, each page reads every row the namespace's log keeps."""
+    private work, with the op in each statement's `log_comment` and its log records kept
+    (`ch.op_named`, `private_work`'s `logs_after`). The label scope is taken first, whether
+    or not the log lists a key, so that its notes on the request do not tell a run whose
+    keys are all hidden from one that recalled none. `since`, a time before the run began,
+    lets each read skip the rows logged before it; with none, each page reads every row the
+    namespace's log keeps."""
     judged_by = judge or partial(keys_read, org, namespace)
+    await label_scope.scope(org, [namespace])
     served: list[str] = []
     pending = {k for k in also if k}
     held: set[str] = set()
     after = ""
     while True:
-        with private_work() if after else nullcontext():
+        with private_work(logs_after=True) if after else nullcontext(), op_named():
             page = await memory_repo.run_trace_keys(
                 org, namespace, run_id, after, TRACE_KEYS_PAGE, since=since, ch=ch
             )

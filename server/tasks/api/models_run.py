@@ -1005,6 +1005,8 @@ class RunRow(ProjectedRow):
     # The memory_keys written under the run's id, read live from `loom.memory` by run.get;
     # a run.list row has those the run's close counted, none while the run is active.
     memories_written: list[str] = Field(default_factory=list)
+    # A run.list row leaves out `recalled_keys`, which run.get serves judged against the
+    # caller's labels.
     metadata: Annotated[dict[str, Any], CONTENT] = Field(default_factory=dict)
     # The budget run.begin set; 0 = none.
     budget_usd: float = 0.0

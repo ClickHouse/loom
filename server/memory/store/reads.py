@@ -2908,7 +2908,7 @@ async def _judged[K](
     authority, as memory.keys does. It reads only the rows inside the read `scope` its
     caller names: `hidden_keys` and `withheld_writer_keys` name the whole namespace, since
     every op that reads through them (memory.export_evidence, memory.backlinks,
-    memory.search_trace_log, memory.outcome_run, run.get and run.list) refuses a request
+    memory.search_trace_log, memory.outcome_run and run.get) refuses a request
     bound below it, as the transports do first, but run.complete, which takes only how many
     keys the searches under the caller's own run were served, and names none;
     memory.provenance keeps for one only the link ends a live row inside its read scope

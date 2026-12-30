@@ -31,7 +31,6 @@ from server.auth.fail_closed import note_answered_unverified, noting_unverified
 from server.code.app.coding_session_reach import session_reach
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
 from server.core import audit_label, label_scope, org_registry, turn_labels
-from server.core.background import gather_or_cancel
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import UNIX_EPOCH, iso_utc_ms, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
@@ -540,43 +539,29 @@ async def _served_recalled(org: str, namespace: str, keys: Collection[str]) -> s
     """Of recalled `keys`, stripped, those the caller is served: a key whose rows, chunks,
     digests or summaries the caller's label scope reads now (`key_holders.keys_read`), and
     a per-item decision's key (`decision_schema.is_item_key`) only while the namespace
-    holds a live row at it the caller reads (`keys_held`), since such a decision is in the
-    namespace's mirror, served only to the people its item's list admits. A trace row
-    lists every key its search served, whoever searched, a client's list what its session
-    was served, and a label may have lapsed since. One judgment of every key; no key, no
-    read."""
+    holds a live row at it the caller reads as well (its `live_only`), since such a
+    decision is in the namespace's mirror, served only to the people its item's list
+    admits. A trace row lists every key its search served, whoever searched, a client's
+    list what its session was served, and a label may have lapsed since. One judgment of
+    every key; no key, no read."""
     asked = {k.strip() for k in keys if k.strip()}
-    if not asked:
-        return set()
-    items = sorted(k for k in asked if is_item_key(k))
-    if not items:
-        return await key_holders.keys_read(org, namespace, asked)
-    # The scope is taken here, where its notes reach the request. The item check then runs
-    # as private work, as `keys_read`'s reads do: whether it runs follows the keys a search
-    # listed, whoever searched, so it would tell of a key hidden from the caller.
-    await label_scope.scope(org, [namespace])
-    with private_work():
-        served, held = await gather_or_cancel(
-            key_holders.keys_read(org, namespace, asked),
-            key_holders.keys_held(org, namespace, items),
-        )
-    return served - (set(items) - held)
+    items = [k for k in asked if is_item_key(k)]
+    return await key_holders.keys_read(org, namespace, asked, live_only=items)
 
 
-def _stored_recalled(runs: list[RunRow]) -> set[str]:
-    """The recalled keys `runs` store, stripped."""
-    return {k.strip() for run in runs for k in _key_list(run.metadata, RECALLED) if k.strip()}
+def _stored_recalled(run: RunRow) -> set[str]:
+    """The recalled keys `run` stores, stripped."""
+    return {k.strip() for k in _key_list(run.metadata, RECALLED) if k.strip()}
 
 
-def _keep_served(runs: list[RunRow], served: AbstractSet[str]) -> None:
-    """Drop from the recalled keys each of `runs` stores every key not among `served`
+def _keep_served(run: RunRow, served: AbstractSet[str]) -> None:
+    """Drop from the recalled keys `run` stores every key not among `served`
     (`_served_recalled`). A begin and a close leave a private note's key out
     (`private_notes.split_keys`); a read holds to the caller's labels whatever a row
     holds."""
-    for run in runs:
-        keys = _key_list(run.metadata, RECALLED)
-        if any(k.strip() not in served for k in keys):
-            run.metadata[RECALLED] = [k for k in keys if k.strip() in served]
+    keys = _key_list(run.metadata, RECALLED)
+    if any(k.strip() not in served for k in keys):
+        run.metadata[RECALLED] = [k for k in keys if k.strip() in served]
 
 
 def _run_in_scope(run: RunLedgerRow) -> bool:
@@ -2408,11 +2393,11 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         runs_store.observation_count(
             ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
         ),
-        _recalled(ch, input.org, input.namespace, existing, also=_stored_recalled([run])),
+        _recalled(ch, input.org, input.namespace, existing, also=_stored_recalled(run)),
         run_progress.run_story(ch, existing, input),
         _private_signals("run.get", input.org, input.namespace, [input.run_id]),
     )
-    _keep_served([run], served)
+    _keep_served(run, served)
     # The keys the plugin's hooks saw served under this session join the trace-derived
     # set (MCP reads are ledgered under the connection's own run and never reach the
     # trace query above).
@@ -2702,9 +2687,10 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     read = await per_item.lines_as_read(input.org, rows, per_item.RUN_TEXT, shown=shown)
     runs = [_row_to_model(r) for r in read]
     await hide_store_writes(runs, input.org, input.namespace)
-    if shown is None or "metadata" in shown:
-        stored = _stored_recalled(runs)
-        _keep_served(runs, await _served_recalled(input.org, input.namespace, stored))
+    # A row leaves out its recalled keys: judging them against the caller's labels reads
+    # the namespace's rows at every key a page stores. run.get serves a run's, judged.
+    for run in runs:
+        run.metadata.pop(RECALLED, None)
     project_rows(runs, RunRow, input.fields, always=_RUN_LIST_ALWAYS)
     out = RunListOutput(runs=runs, total=total, coverage=coverage)
     await _list_private_signals(input, out)
