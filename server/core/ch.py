@@ -69,6 +69,8 @@ from server.core.ch_errors import (
     is_throw_if_refusal,
     is_transient_network_error,
     opened_no_connection,
+    own_throw_if_refusal,
+    refused_at_admission,
     refused_before_it_ran,
 )
 from server.core.ch_names import NamedClient, qualify, split_table
@@ -929,13 +931,15 @@ def _count_nothing_written() -> None:
 
 
 @contextmanager
-def _unsent() -> Iterator[None]:
-    """The checks an attempt makes of its own before its send: an attempt one of them
-    ends sent nothing, and counts as having written nothing."""
+def _unsent(cls: str) -> Iterator[None]:
+    """The checks an attempt of class `cls` makes of its own before its send: an attempt
+    one of them ends sent nothing, and counts as having written nothing where its start
+    counted (`_count_attempt`, which leaves reads out)."""
     try:
         yield
     except Exception:
-        _count_nothing_written()
+        if cls != "read":
+            _count_nothing_written()
         raise
 
 
@@ -1042,18 +1046,22 @@ def _sent_once(resent: int) -> bool:
 def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
     """One attempt of a guarded insert into `table` failed with `answer` to its batch,
     which the driver had sent again `resent` times: counted as having written nothing
-    only when the driver had not sent the batch again and nothing of it could run:
-    ClickHouse refused it before the statement ran (`refused_before_it_ran`), the guard's
-    own `throwIf` refused it as its query started (`FENCE_MESSAGE`, `DEADLINE_MESSAGE`,
-    judged before any row is read), or the driver opened no connection to send it on
-    (`opened_no_connection`). After a resend, the answer says nothing of the sends
-    before it."""
+    only when the driver had not sent the batch again and nothing of it could run.
+    ClickHouse refused it before the statement ran (`refused_before_it_ran`) or was too
+    busy to admit it (`refused_at_admission`). Or the guard's own `throwIf` refused it
+    (`FENCE_MESSAGE`, `DEADLINE_MESSAGE`): the guard reads only `now64(3)`, one value per
+    query, and scalar subqueries, so every row of every block gets the same verdict, and
+    the first block is refused before any reaches the table. Each is read from the
+    server's own answer with its exception-code header. Or the driver opened no
+    connection to send it on (`opened_no_connection`), which is no answer at all. After a
+    resend, the answer says nothing of the sends before it."""
     if not _sent_once(resent):
         return
     if (
         refused_before_it_ran(answer, insert_into=qualify(table))
-        or is_throw_if_refusal(answer, FENCE_MESSAGE)
-        or is_throw_if_refusal(answer, DEADLINE_MESSAGE)
+        or refused_at_admission(answer)
+        or own_throw_if_refusal(answer, FENCE_MESSAGE)
+        or own_throw_if_refusal(answer, DEADLINE_MESSAGE)
         or opened_no_connection(answer)
     ):
         _count_nothing_written()
@@ -2709,7 +2717,7 @@ class CHClient:
             extra = dedup_settings(token, extra)
 
         async def _q() -> int:
-            with _unsent():
+            with _unsent(cls):
                 _check_attempt()
                 if inserts:
                     write_deadline.check("a ClickHouse insert")
@@ -2844,7 +2852,7 @@ class CHClient:
         settings = await _guard_statement(sql, table, wanted) or {}
 
         async def _q() -> int:
-            with _unsent():
+            with _unsent("write"):
                 _check_attempt()
             summary = await self._statement_client().raw_insert(
                 table,
@@ -3042,7 +3050,7 @@ class CHClient:
             from server.core import retention_stamps
 
             # Every attempt, a retry's included: a plain insert has no start fence.
-            with _unsent():
+            with _unsent("write"):
                 _check_attempt()
                 write_deadline.check("a ClickHouse insert")
                 # No attempt starts with stamps older than a writer may keep them.
@@ -3077,7 +3085,7 @@ class CHClient:
                 fenced["query_id"] = rmt_carry.carry_query_id(
                     str(fenced.get("query_id") or uuid.uuid4().hex)
                 )
-                with _unsent():  # a clock not measured yet refuses the send
+                with _unsent("write"):  # a clock not measured yet refuses the send
                     deadline = (
                         rmt_carry.clock_send_deadline(send_clock)
                         if send_clock is not None

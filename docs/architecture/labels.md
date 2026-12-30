@@ -4335,12 +4335,14 @@ tombstoned one included.
   landed with its head unmoved, writes those `derived_from` edges back live, as private
   work too and under the claim to its end (`EndedLineage.take_back`), so a restore of that
   document observes them again. Under the ClickHouse authority a document insert that may
-  have landed counts as not landed once the read that settles it finds no row at its
-  version ([concurrent edits](../features/knowledge.md#concurrent-edits)). A store that
-  may have landed leaves them ended: under the ClickHouse authority one that read finds,
-  or that the read failed for, under the Postgres authority a commit whose answer was
-  lost, and a row in that is still to publish or whose older chunks were not retired. So
-  does a store a moved head refused, since another version then holds the address.
+  have landed, one a cancel cut included, counts as not landed once the read that settles
+  it finds no row at its version
+  ([concurrent edits](../features/knowledge.md#concurrent-edits)). A store that may have
+  landed leaves them ended: under the ClickHouse authority one that read finds, one the
+  read failed for, and one whose verdict could not come within the claim; under the
+  Postgres authority a commit whose answer was lost; and a row in that is still to publish
+  or whose older chunks were not retired. So does a store a moved head refused, since
+  another version then holds the address.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any

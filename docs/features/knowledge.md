@@ -10788,8 +10788,8 @@ to where the document goes; a held value whose placeholder the text no longer ho
 deleted with its sealed copy and preview, under a
 [legal hold](../architecture/legal-holds.md#held-values) too: a hold covers the document's
 text and keeps no sealed copy apart from it.
-The held rows of a write whose document row did not land are taken back with its chunks
-([concurrent edits](#concurrent-edits)).
+The held rows of a write whose document row is known not to have landed are taken back
+with its chunks ([concurrent edits](#concurrent-edits)).
 
 `knowledge_secret_policy_default` (default `redact`, changed at runtime) is the policy of
 every write that names no source. A namespace admin sets one source's policy with
@@ -12507,20 +12507,27 @@ op is idempotent, so sending it again is safe. A write whose claim cannot be rea
 answers 503 `BACKEND_UNAVAILABLE` and stores nothing.
 
 A text write whose store fails retires the chunks it inserted and takes back the held
-rows it put in when its document row did not land. A row is known not to have landed when
-no commit may have and no attempt of its insert may have written (`ch.write_attempts`):
-one its own checks stopped before the send, one ClickHouse refused before the statement
-ran or was too busy to admit, one the insert's guard refused as it started, or one with
-no connection opened to send it on. Under the ClickHouse authority a row that may have
-landed is settled first: the write waits until the insert's sends the server left
-unanswered no longer run on any replica, at most as long as a send can still run
-(`rmt_carry.unanswered_over`), then reads the row at its version with sequential
-consistency and cleans up when it finds none. The cleanup and the settle run to their
-end, the claim held, however often the request is cancelled. A row that is in, or may
-be, keeps both: one the read finds, a commit whose answer was lost under the Postgres
-authority, or a row still to publish. When the settle's read itself fails, the write
-logs it and keeps the chunks of a row that may not have landed, and search can serve
-them until the source is written again. Sending the write again stores a new version and
+rows it put in when its document row is known not to have landed. That is so when no
+commit may have and no attempt of its insert may have written (`ch.write_attempts`): one
+its own checks stopped before the send, one ClickHouse refused before the statement ran
+or was too busy to admit, one the insert's guard refused, or one with no connection
+opened to send it on. Under the ClickHouse authority a row that may have landed is
+settled first, a row whose insert a cancel cut (a client gone) included. The write waits
+until the insert's sends the server left unanswered can no longer run: none of them is in
+any replica's `system.processes` once their start deadline (15 s) has passed, or their
+bound has (`rmt_carry.unanswered_over`). It then reads the row at its version with
+sequential consistency and cleans up when it finds none. That verdict must come by the
+latest a send under the claim can start, less one statement's bound for the read and the
+cleanup: the cleanup's own inserts are sent under the claim, and their guard refuses one
+that starts later. A row whose verdict cannot come by then keeps both, logged as soon as
+that is known. The cleanup and the
+settle run to their end, the claim held, however often the request is cancelled.
+
+A row that is in, or may be, keeps both: one the read finds, a commit whose answer was
+lost under the Postgres authority, a row still to publish, or a row in whose older chunks
+were not retired. A row that may not have landed keeps them too when the settle cannot
+read, or cannot have its verdict within the claim: search can then serve its chunks
+until the source is written again. Sending the write again stores a new version and
 retires the older chunks.
 
 Every answer says what the call did:

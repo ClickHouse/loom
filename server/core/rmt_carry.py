@@ -472,19 +472,41 @@ def unanswered_claim_writes() -> bool:
     return any(claim.pending for claim in _claim_writes.get())
 
 
-async def unanswered_over(ch: Any, ids: list[str], noticed: float) -> bool:
+async def unanswered_over(
+    ch: Any, ids: list[str], noticed: float, *, by: float | None = None
+) -> bool | None:
     """Whether the sends `ids`, found unanswered at `noticed` (monotonic), can no longer
     run: past their release time (`send_bound_s` on), or past their start deadline, which
     their start guard refuses them after, with none of them running on the server. A
-    content writer runs nothing else in their bucket until then."""
+    content writer runs nothing else in their bucket until then. With `by` (monotonic),
+    None once that cannot be known by then while their release time falls after it: now
+    is past `by`, their start deadline falls after it, or the server's processes cannot
+    be read."""
     now = time.monotonic()
-    if now >= noticed + send_bound_s():
+    released = noticed + send_bound_s()
+    if now >= released:
         return True
-    return now >= noticed + _TRANSIT_S and await _still_running(ch, ids) == 0
+    late = by is not None and released > by
+    if by is not None and late and (now >= by or noticed + _TRANSIT_S > by):
+        return None
+    if now < noticed + _TRANSIT_S:
+        return False
+    running = await _still_running(ch, ids)
+    if running is None:
+        return None if late else False
+    return running == 0
 
 
 def sent_under_lease() -> bool:
     return bool(_lease_ends.get())
+
+
+def lease_last_start() -> float | None:
+    """When (monotonic) a send made under the current lease can start on the server at
+    the latest: the lease's end plus the transit allowance, past which its start guard
+    refuses it (`_deadline_at`); None outside a lease."""
+    end = lease_end()
+    return None if end is None else end + _TRANSIT_S
 
 
 def lease_writes_end() -> float | None:

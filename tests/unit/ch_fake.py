@@ -52,18 +52,25 @@ def server_error(
     with_header: bool = True,
     detail: ShowClickHouseErrors = True,
     retried: bool = False,
+    status: int = 500,
 ) -> DatabaseError:
     """A ClickHouse server error as the HTTP driver raises it: `message` after the
     server's `Code: <n>. DB::Exception: `, the code also in the exception-code header
-    unless `with_header` is false. `detail` is the driver's `show_clickhouse_errors`."""
-    # The driver's private builder, imported here so that a driver release moving it
+    unless `with_header` is false. `detail` is the driver's `show_clickhouse_errors`.
+    `status` is the HTTP status the server answered with: one the driver retries (429,
+    503, 504) is raised as `OperationalError`, as `retried` asks for any status."""
+    # The driver's private builders, imported here so that a driver release moving them
     # breaks only the tests that build a server error.
-    from clickhouse_connect.driver._backend.httpcommon import build_http_error
+    from clickhouse_connect.driver._backend.httpcommon import (
+        build_http_error,
+        retryable_http_statuses,
+    )
 
     body = f"Code: {code if body_code is None else body_code}. DB::Exception: {message}"
     header = str(code) if with_header else None
+    retried = retried or status in retryable_http_statuses
     return build_http_error(
-        500, header, body, show_clickhouse_errors=detail, url=SERVER_URL, retried=retried
+        status, header, body, show_clickhouse_errors=detail, url=SERVER_URL, retried=retried
     )
 
 

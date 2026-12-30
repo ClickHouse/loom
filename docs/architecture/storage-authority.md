@@ -1472,43 +1472,55 @@ attempt the client starts of its inserts and statements, reads aside (`ch.write_
 and releases when it failed having started no attempt, or with every attempt it started
 known to have written nothing. An attempt that a check of its own ended before the send
 (the write deadline, a block's attempt check, retention stamps too old to send, a server
-clock not yet measured for a guarded batch) sent nothing. Of the attempts that reach the
-driver, only one of a guarded batch can be known to have written nothing. One that ends at
-the driver's read of the column types, which the driver makes first for a batch handed
-none, sent no batch, whatever that read was answered. One whose batch the driver sent once
-wrote nothing when nothing of the batch could run. ClickHouse refused the batch before the
-statement ran (`ch_errors.refused_before_it_ran`): a read-only user (164 `READONLY`), a
-sign-in it does not accept (516 `AUTHENTICATION_FAILED`), the missing `INSERT` grant on the
-table the batch is inserted into (a 497 `ACCESS_DENIED` that names that grant), which
-ClickHouse checks before it builds the insert's pipeline, or a server too busy to admit the
-statement (202 `TOO_MANY_SIMULTANEOUS_QUERIES`, raised only as its process list takes a
-statement in). The batch's own guard refused it (the `throwIf` of its column fence or its
-start deadline): ClickHouse folds that condition to a constant as the query starts, so no
-row passes it. Or the driver opened no connection to send the batch on
-(`ch_errors.opened_no_connection`: the transport's `ClientConnectorError`, a refused
-connection or a failed handshake); a connection that dropped or timed out once open may
-have carried it. A read-only refusal and a refused sign-in are read on the sentence a server
-gives before the statement, as the missing grant is: the same codes raised while a statement
-runs, in another sentence or with words between the sentence and the code's name, keep the
-fences. Every other attempt keeps the fences, whatever a later attempt was answered.
+clock not yet measured for a guarded batch) sent nothing; a read's is neither counted as
+started nor as having written nothing. Of the attempts that reach the driver, only one of a
+guarded batch can be known to have written nothing. One that ends at the driver's read of
+the column types, which the driver makes first for a batch handed none, sent no batch,
+whatever that read was answered. One whose batch the driver sent once wrote nothing when
+nothing of the batch could run:
+
+- ClickHouse refused the batch before the statement ran (`ch_errors.refused_before_it_ran`):
+  a read-only user (164 `READONLY`), a sign-in it does not accept (516
+  `AUTHENTICATION_FAILED`), or the missing `INSERT` grant on the table the batch is inserted
+  into (a 497 `ACCESS_DENIED` that names that grant), which ClickHouse checks before it
+  builds the insert's pipeline. A read-only refusal and a refused sign-in are read on the
+  sentence a server gives before the statement, as the missing grant is: the same codes
+  raised while a statement runs, in another sentence or with words between the sentence
+  and the code's name, keep the fences.
+- ClickHouse was too busy to admit the statement (`ch_errors.refused_at_admission`: 202
+  `TOO_MANY_SIMULTANEOUS_QUERIES`, raised only as its process list takes a statement in).
+  ClickHouse sends it with HTTP 503, which the driver raises as `OperationalError` without
+  sending the batch again, since an insert allows it no retry.
+- The batch's own guard refused it (`ch_errors.own_throw_if_refusal`: the `throwIf` of its
+  column fence or its start deadline). The guard reads only `now64(3)`, one value per
+  query, and scalar subqueries, so every row of every block gets the same verdict, and the
+  first block is refused before any reaches the table.
+- The driver opened no connection to send the batch on (`ch_errors.opened_no_connection`:
+  the transport's `ClientConnectorError`, a refused connection or a failed handshake). That
+  is no answer at all; a connection that dropped or timed out once open may have carried
+  the batch.
+
+Every other attempt keeps the fences, whatever a later attempt was answered.
 
 A refusal is read only from the driver's relay of the connected server's own answer, which
 carries the exception code in a header. An error that quotes such an answer, a status with
-no exception code, and an answer the server relays from another server keep the fences. So
-does a 497 that names another grant or another table, or whose wording Loom does not
-recognise, since it may follow the write: a view of the table reads the inserted block under
-the writer's grants once the row is in the table, so a writer who holds `INSERT` and not
-`SELECT` is refused after the row landed. A refusal that answers a send the driver made
-again by itself (after a peer close or a connection that timed out), or a reconnect, says
-nothing of the earlier send, which got no answer. The count sees such a send only as the
-driver release Loom is tested with makes it: on any other release no refused batch counts as
-having written nothing. An attempt cut by a cancellation or by the client's deadline counts
-as started and not as having written nothing. A refused insert sent without the guard, or a
-refused statement, never counts as having written nothing: the driver can send those again
-without the count seeing it. The process's carry acknowledgement (`loom.carry_acks`),
-which a write renews first when it finds it stale, is not counted: it is no send of the
-write's rows. The count sees the sends of Loom and its driver alone, so nothing between Loom
-and ClickHouse may send a request again by itself ([deployment](../operations/deployment.md#clickhouse-requirements)).
+no exception code, an answer the server relays from another server, and one under a status
+the driver retries (`OperationalError`) keep the fences, but for the 202 above, which
+ClickHouse sends under such a status. So does a 497 that names another grant or another
+table, or whose wording Loom does not recognise, since it may follow the write: a view of
+the table reads the inserted block under the writer's grants once the row is in the table,
+so a writer who holds `INSERT` and not `SELECT` is refused after the row landed. A refusal
+that answers a send the driver made again by itself (after a peer close or a connection
+that timed out), or a reconnect, says nothing of the earlier send, which got no answer. The
+count sees such a send only as the driver release Loom is tested with makes it: on any
+other release no refused batch counts as having written nothing. An attempt cut by a
+cancellation or by the client's deadline counts as started and not as having written
+nothing. A refused insert sent without the guard, or a refused statement, never counts as
+having written nothing: the driver can send those again without the count seeing it. The
+process's carry acknowledgement (`loom.carry_acks`), which a write renews first when it
+finds it stale, is not counted: it is no send of the write's rows. The count sees the sends
+of Loom and its driver alone, so nothing between Loom and ClickHouse may send a request
+again by itself ([deployment](../operations/deployment.md#clickhouse-requirements)).
 
 A write that meets a stripe left to expire takes another stripe of that scope. A deletion of
 that scope that meets one waits for it as for a write in flight until the stripe has gone

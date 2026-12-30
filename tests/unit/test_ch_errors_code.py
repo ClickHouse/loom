@@ -12,8 +12,11 @@ from clickhouse_connect.driver.exceptions import DatabaseError, DataError, Opera
 from server.core.ch_errors import (
     error_code,
     error_name,
+    is_throw_if_refusal,
     opened_no_connection,
+    own_throw_if_refusal,
     refused_a_row,
+    refused_at_admission,
     refused_before_it_ran,
     timed_out,
 )
@@ -113,21 +116,53 @@ def test_a_read_only_user_or_a_refused_sign_in_is_refused_before_the_statement_r
 _TOO_BUSY = "Too many simultaneous queries. Maximum: 100. (TOO_MANY_SIMULTANEOUS_QUERIES)"
 
 
+# ClickHouse answers 202 with HTTP 503 (`exceptionCodeToHTTPStatus`), a status the driver
+# raises as `OperationalError`.
+_BUSY_STATUS = 503
+
+
 def test_a_server_too_busy_to_admit_the_statement_refused_it_before_it_ran() -> None:
-    """Fails when a 202 the connected server answered does not read as a refusal before
-    the statement ran, in whatever sentence: a server raises it only as its process list
-    takes the statement in. One relayed from another server, or under a status the
-    driver retries, says nothing of this attempt's statement."""
-    assert _before_it_ran(server_error(_TOO_BUSY + _VERSION, 202))
-    assert _before_it_ran(server_error(_TOO_BUSY, 202, detail="scrub"))
+    """Fails when a 202 the connected server answered, under the 503 it is sent with, does
+    not read as a refusal at admission, in whatever sentence: a server raises it only as
+    its process list takes the statement in. Fails too when one relayed from another
+    server, a 503 with no exception code (a proxy's) or an answer with no server text
+    reads as one, or when the refusals before the statement take it in."""
+    busy = server_error(_TOO_BUSY + _VERSION, 202, status=_BUSY_STATUS)
+    assert isinstance(busy, OperationalError) and refused_at_admission(busy)
+    assert refused_at_admission(server_error(_TOO_BUSY, 202, status=_BUSY_STATUS, detail="scrub"))
     insert_queries = (
         "Too many simultaneous insert queries. Maximum: 10. (TOO_MANY_SIMULTANEOUS_QUERIES)"
     )
-    assert _before_it_ran(server_error(insert_queries, 202))
+    assert refused_at_admission(server_error(insert_queries, 202, status=_BUSY_STATUS))
+    assert refused_at_admission(server_error(_TOO_BUSY, 202))  # under another status
     relayed = f"Received from replica-2:9000. DB::Exception: {_TOO_BUSY}"
-    assert not _before_it_ran(server_error(relayed, 202))
-    assert not _before_it_ran(server_error(_TOO_BUSY, 202, retried=True))
-    assert not _before_it_ran(server_error(_TOO_BUSY, 202, detail=False))
+    assert not refused_at_admission(server_error(relayed, 202, status=_BUSY_STATUS))
+    proxy = server_error(_TOO_BUSY, 202, status=_BUSY_STATUS, with_header=False)
+    assert not refused_at_admission(proxy)
+    assert not refused_at_admission(server_error(_TOO_BUSY, 202, status=503, detail=False))
+    assert not refused_at_admission(server_error("Memory limit exceeded", 241, status=503))
+    assert not _before_it_ran(busy) and not _before_it_ran(server_error(_TOO_BUSY, 202))
+
+
+_FENCE = "rmt carry fence"
+
+
+def test_a_guards_throw_if_counts_only_as_the_servers_own_answer() -> None:
+    """Fails when the guard's `throwIf` reads as the connected server's own refusal in a
+    form other than the driver's relay with the exception-code header: a status with no
+    exception code, one the driver raises as `OperationalError`, or an answer relayed
+    from another server. Any of those keeps a write's fences."""
+    own = server_error(f"{_FENCE}: while executing 'FUNCTION throwIf'. ")
+    assert own_throw_if_refusal(own, _FENCE)
+    assert not own_throw_if_refusal(own, "rmt carry deadline")
+    bare = server_error(f"{_FENCE}. ", with_header=False)
+    assert is_throw_if_refusal(bare, _FENCE) and not own_throw_if_refusal(bare, _FENCE)
+    for other in (
+        server_error(f"{_FENCE}. ", status=503),
+        server_error(f"Received from replica-2:9000. DB::Exception: {_FENCE}. "),
+        server_error(f"{_FENCE}. ", detail=False),
+    ):
+        assert not own_throw_if_refusal(other, _FENCE), other
 
 
 def _raised_from(cause: BaseException) -> OperationalError:

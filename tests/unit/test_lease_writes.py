@@ -1601,6 +1601,27 @@ async def test_a_memory_write_refused_at_one_table_counts_the_sends_of_its_own_r
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sql", ["SELECT 1", "GRANT SELECT ON loom.memory TO reader"])
+async def test_a_read_its_own_check_refused_counts_in_no_write_tally(monkeypatch, sql) -> None:
+    """Fails when a statement of the read class sent through `execute`, whose attempt its
+    own check refused before the send, counts as an attempt that wrote nothing. Its start
+    is not counted, so the count would pass the attempts started and offset a write
+    attempt of the block that may have landed: the write would release its fences."""
+    driver = _Answers(None)
+    client = _client(monkeypatch, driver)
+
+    def refuse() -> None:
+        raise RuntimeError("the attempt's check refused it")
+
+    with ch_mod.write_attempts() as attempts:
+        ch_mod._count_attempt("write")  # an attempt of the block that may have landed
+        with ch_mod.checked_attempts(refuse), pytest.raises(RuntimeError):
+            await client.execute(sql)
+    assert (attempts.started, attempts.wrote_nothing) == (1, 0)
+    assert not attempts.none_may_land()
+
+
+@pytest.mark.asyncio
 async def test_a_write_its_own_check_refused_before_the_send_releases_its_fences(
     monkeypatch, caplog, memory_insert_keeper, no_cached_column_types
 ) -> None:
@@ -1708,8 +1729,9 @@ async def test_an_insert_refused_for_its_grant_reads_as_refused_only_behind_its_
     ("answer", "ran_none"),
     [
         pytest.param(
+            # ClickHouse answers 202 with HTTP 503, raised as `OperationalError`.
             lambda: server_error(
-                "Too many simultaneous queries. (TOO_MANY_SIMULTANEOUS_QUERIES)", 202
+                "Too many simultaneous queries. (TOO_MANY_SIMULTANEOUS_QUERIES)", 202, status=503
             ),
             True,
             id="too busy to admit it",
@@ -1727,6 +1749,16 @@ async def test_an_insert_refused_for_its_grant_reads_as_refused_only_behind_its_
             id="its deadline",
         ),
         pytest.param(no_connection, True, id="no connection"),
+        pytest.param(
+            lambda: server_error(f"{ch_mod.FENCE_MESSAGE}. ", with_header=False),
+            False,
+            id="its fence, no exception code",
+        ),
+        pytest.param(
+            lambda: server_error(f"{ch_mod.FENCE_MESSAGE}. ", status=503),
+            False,
+            id="its fence, a status the driver retries",
+        ),
         pytest.param(_no_answer, False, id="no answer"),
         pytest.param(
             lambda: server_error("Timeout exceeded: elapsed 30 s. (TIMEOUT_EXCEEDED)", 159),
@@ -1739,9 +1771,11 @@ async def test_a_guarded_insert_none_of_which_could_run_reads_as_having_written_
     monkeypatch, answer, ran_none
 ) -> None:
     """Fails when an attempt of a guarded insert that nothing of could run does not count
-    as having written nothing: the server too busy to admit it, its guard's `throwIf`,
-    judged before any row is read, or a connection never opened to send it on. Fails too
-    when an attempt that was sent and may have run counts so."""
+    as having written nothing: the server too busy to admit it, its guard's `throwIf`
+    (which gives every block the same verdict, so the first is refused before any reaches
+    the table), or a connection never opened to send it on. Fails too when an attempt
+    that was sent and may have run counts so, and when a refusal counts from any form but
+    the server's own answer with its exception-code header."""
     driver = _Answers(answer())
     client = _client(monkeypatch, driver)
     lease = writes.rmt_carry.under_lease(time.monotonic() + 60)

@@ -56,6 +56,7 @@ from server.core.ch import (
     own_write_reads,
     sequential_reads,
     write_attempts,
+    write_limit_s,
 )
 from server.core.datetimes import naive_utc_now_ms
 from server.core.error_summary import error_summary
@@ -341,6 +342,15 @@ def published_anyway(e: BaseException) -> bool:
 _SETTLE_POLL_S = 1.0  # not a setting: the send's own bound ends the wait
 
 
+def _settle_by() -> float | None:
+    """When (monotonic) a settle must have its verdict by, under a lease (a source claim):
+    the latest a send of the cleanup can start (`rmt_carry.lease_last_start`), less one
+    statement's bound (`ch.write_limit_s`) for the read and the cleanup's first sends. A
+    cleanup send that starts later is refused by its guard. None outside a lease."""
+    last = rmt_carry.lease_last_start()
+    return None if last is None else last - write_limit_s()
+
+
 @dataclass
 class _RowSent:
     """What the store of a text write's document rows sent: the client's attempts at the
@@ -371,13 +381,17 @@ class _RowSent:
             return True
         return not published_anyway(e) and (self.attempts is None or self.attempts.none_may_land())
 
-    def settles(self, e: BaseException) -> bool:
-        """Whether rows that may have landed once their store raised `e` are settled by a
-        read-back (`unlanded`): under the ClickHouse authority, rows an attempt of whose
-        insert may have written, and that are not known to be in (`published_anyway`).
-        Under the Postgres authority ClickHouse is sent nothing before the commit, and what
-        may have committed `published_anyway` says."""
-        return not pg.enabled() and not published_anyway(e) and not self.none_landed(e)
+    def judged(self, e: BaseException) -> bool:
+        """Whether the cleanup after `e` has rows to judge (`unlanded`): rows known not to
+        have landed, or, under the ClickHouse authority, rows not known to be in or still
+        to publish. There a cancel marked in flight (`pg.mark_commit_in_flight`) is an
+        insert that may have landed, judged as any other. Under the Postgres authority
+        ClickHouse is sent nothing before the commit, and what may have committed
+        `published_anyway` says."""
+        if self.none_landed(e):
+            return True
+        known_in = isinstance(e, PublicationPending | documents_repo.OlderNotRetired)
+        return not pg.enabled() and not known_in
 
     async def unlanded(
         self,
@@ -390,21 +404,32 @@ class _RowSent:
         ch: _CHClient | None = None,
     ) -> list[tuple[str, int]]:
         """Of `own` (each source and version the store wrote), those whose rows did not
-        land: every one when they are known not to have (`none_landed`). Else, once each
+        land: every one when they are known not to have (`none_landed`). Else those that a
+        read with sequential consistency finds no live row of at their version, once each
         send the server left unanswered when the store raised `e` at `at` (monotonic) can
         no longer run (`rmt_carry.unanswered_over`: in no replica's `system.processes`, or
-        past the send's own bound), those that a read with sequential consistency finds no
-        live row of at their version. None when a read fails: a row that may be live keeps
-        its chunks."""
+        past the send's own bound). Under a lease that verdict must come by `_settle_by`:
+        when it cannot, the rows are kept at once, and so they are when the read fails. A
+        row kept so keeps its chunks, and the result is empty."""
         if self.none_landed(e):
             return own
         client = ch or get_client()
+        by = _settle_by()
         try:
             ids = sorted(self.unanswered)
-            while ids:
-                if await rmt_carry.unanswered_over(client, ids, at):
-                    break
-                await asyncio.sleep(_SETTLE_POLL_S)
+            over: bool | None = not ids
+            while over is False:
+                over = await rmt_carry.unanswered_over(client, ids, at, by=by)
+                if over is False:
+                    left = _SETTLE_POLL_S if by is None else by - time.monotonic()
+                    await asyncio.sleep(max(0.0, min(_SETTLE_POLL_S, left)))
+            if over is None or (by is not None and time.monotonic() >= by):
+                log.warning(
+                    "knowledge write: the rows of %d sources may have landed, and keep "
+                    "their chunks: no verdict is due before their claim's last send",
+                    len(own),
+                )
+                return []
             with decision_reads(), sequential_reads():
                 live = await documents_repo.live_versions(
                     org, namespace, [uri for uri, _ in own], ch=client
@@ -472,7 +497,7 @@ async def _undo_unlanded(
     """For each row of `own` that did not land (`_RowSent.unlanded`), its chunks dropped
     and the `held` rows of its source taken back, in one cleanup that a repeated cancel
     does not cut (`finish_cleanup`). A row that is in, or may be, keeps both."""
-    if not (row.none_landed(refusal) or row.settles(refusal)):
+    if not row.judged(refusal):
         return
     at = time.monotonic()
 

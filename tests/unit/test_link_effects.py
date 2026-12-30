@@ -32,7 +32,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch, label_scope, leases, naming
+from server.core import ch, label_scope, leases, naming, pg
 from server.core.ch import sequential_reads_active
 from server.core.diagnostics import codes_only
 from server.knowledge.api.models_anchors import MarkRef
@@ -1538,6 +1538,7 @@ def _store_failure(how: str) -> BaseException:
         "sent": RuntimeError("the insert's answer was lost"),
         "sent-absent": RuntimeError("the insert's answer was lost"),
         "sent-unread": RuntimeError("the insert's answer was lost"),
+        "cancelled-absent": asyncio.CancelledError(),
         "commit-unanswered": PostgresUnavailableError(
             "the commit's answer was lost", outcome_unknown=True
         ),
@@ -1557,6 +1558,7 @@ def _store_failure(how: str) -> BaseException:
         ("sent", False, False),
         ("sent-absent", False, True),
         ("sent-unread", False, False),
+        ("cancelled-absent", False, True),
         ("commit-unanswered", True, False),
         ("head-moved", True, False),
         ("publication-pending", True, False),
@@ -1571,8 +1573,9 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
     restore of that document would come back with no sources, though nothing was written
     over it. They come back live under their own identity, a version above the end's, as
     private work, and a restore observes them; so they do after an insert sent under the
-    ClickHouse authority and answered by a failure whose row the read that settles it
-    finds absent. Fails too when they come back after a store that may have landed or
+    ClickHouse authority and answered by a failure, or cut by a cancel the store marks in
+    flight, whose row the read that settles it finds absent. Fails too when they come
+    back after a store that may have landed or
     did: such an insert whose row that read finds, or that the read failed for, a commit
     whose answer was lost, a row in that is still to publish or whose older chunks were
     not retired; or after a moved head, whose version holds the address: the new document
@@ -1589,9 +1592,11 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
     sent: dict[str, Any] = {}
 
     async def fails(row: Any, **_: Any) -> None:
-        if how.startswith("sent"):
+        if how.startswith(("sent", "cancelled")):
             sent.update(row)
             with write_attempt():
+                if isinstance(failure, asyncio.CancelledError):  # as `insert_many` marks it
+                    pg.mark_commit_in_flight(failure)
                 raise failure
         raise failure
 

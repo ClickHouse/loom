@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import re
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -24,7 +25,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.core import ch, ifc, instances, rmt_carry, shielded
+from server.core import ch, ifc, instances, pg, rmt_carry, shielded
 from server.core.errors import LoomServerError, OverloadedError, SecretRefusedError
 from server.core.pg_lease import PublicationPending
 from server.insights.app import provider_rebuild_batch
@@ -43,6 +44,7 @@ from server.knowledge.store.pg_documents import HeadMoved
 from server.settings import settings
 from tests.unit._fleet import lowest_live
 from tests.unit.ch_fake import no_connection, server_error
+from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.embedder_tokens import set_windows
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_assigned_source import _row as _worker_source
@@ -542,16 +544,20 @@ def _attempt(refusal: BaseException, how: str) -> None:
     """Raise `refusal` from the document insert as the client ends an attempt `how`:
     `none` before its first attempt (the regression suites' refusal), `wrote-nothing`
     after an attempt the tally counts as having written nothing, `refused` after an
-    attempt whose answer the tally reads (`ch._count_refusal`), or `sent` after a send
-    the server left unanswered, which may have landed."""
+    attempt whose answer the tally reads (`ch._count_refusal`), `sent` after a send the
+    server left unanswered, which may have landed, or `cancelled` as that send is cut by
+    a cancel, which the store marks in flight as `documents.insert_many` does."""
     if how != "none":
         ch._count_attempt("write")
     if how == "wrote-nothing":
         ch._count_nothing_written()
     elif how == "refused":
         ch._count_refusal(refusal, "loom.documents", resent=0)
-    elif how == "sent":
+    elif how in ("sent", "cancelled"):
         rmt_carry.note_send("loom-carry/a-send")
+    if how == "cancelled":
+        assert isinstance(refusal, asyncio.CancelledError)
+        pg.mark_commit_in_flight(refusal)
     raise refusal
 
 
@@ -585,7 +591,7 @@ def _storing(
     async def insert(*_: Any, **__: Any) -> None:
         _attempt(refusal, attempt)
 
-    async def over(_ch: Any, ids: list[str], _at: float) -> bool:
+    async def over(_ch: Any, ids: list[str], _at: float, **_: Any) -> bool:
         seen.append(("wait", ids))
         return True
 
@@ -675,7 +681,8 @@ def _denied() -> BaseException:
         pytest.param(lambda: RuntimeError("a write deadline"), "wrote-nothing", id="unsent"),
         pytest.param(_denied, "refused", id="grant refused"),
         pytest.param(
-            lambda: server_error("Too many simultaneous queries. Maximum: 100", 202),
+            # The 503 ClickHouse answers 202 with, which the driver raises as it is.
+            lambda: server_error("Too many simultaneous queries. Maximum: 100", 202, status=503),
             "refused",
             id="too busy to admit it",
         ),
@@ -804,6 +811,109 @@ async def test_a_bulk_write_settles_on_its_last_insert_alone(
         )
     assert sends == [{_URI, _OTHER}, {_OTHER}]
     assert seen == [("insert", ["h1", "h2"]), _DROPPED, _TAKEN_BACK]
+
+
+@pytest.mark.parametrize("how", ["single", "bulk"])
+@pytest.mark.parametrize("room", [True, False], ids=["room in its window", "no room"])
+async def test_a_store_cancelled_at_its_insert_is_settled_within_its_claims_window(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, how: str, room: bool
+) -> None:
+    """Fails when a store cancelled as its insert was sent (a client gone, which the store
+    marks in flight) keeps its chunks unread under the ClickHouse authority, though its row
+    may not have landed: it is settled as any unanswered send. Fails too when one whose
+    claim leaves no room for the read and the cleanup before the claim's last send waits,
+    reads or drops: it keeps its chunks and held rows, logged at once."""
+    seen, store = _storing(monkeypatch, asyncio.CancelledError(), attempt="cancelled", live={})
+    if not room:  # the real wait, which answers at once
+        monkeypatch.setattr(rmt_carry, "unanswered_over", _UNANSWERED_OVER)
+    end = time.monotonic() + (60 if room else -60)
+    with (
+        ch.statement_timeout(9.0),  # the source claim's statement bound
+        rmt_carry.under_lease(end),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await store(how)
+    settled = [("wait", ["loom-carry/a-send"]), ("read", ([_URI], True, True))]
+    expected = [*settled, _DROPPED, _TAKEN_BACK] if room else []
+    assert seen == [*_STORED, *expected]
+    kept = [r for r in caplog.records if "no verdict is due" in r.getMessage()]
+    assert len(kept) == (0 if room else 1)
+
+
+_UNANSWERED_OVER = rmt_carry.unanswered_over
+_AT = 1000.0  # when the store fails, on the test's clock
+
+
+def _window(*, verdict_by: float) -> float:
+    """The lease end whose settle must have its verdict `verdict_by` seconds after the
+    store failed (`writes._settle_by`)."""
+    return _AT + verdict_by - rmt_carry._TRANSIT_S + ch.write_limit_s()
+
+
+@pytest.mark.asyncio(loop_scope="function")  # its clock drives the loop
+@pytest.mark.parametrize(
+    ("window", "running", "verdict", "reads", "at"),
+    [
+        # Due past the sends' bound (29 s): the processes say when they ended, or the bound.
+        pytest.param(40.0, [1, 0], "read", 2, 16.0, id="ended, seen on the processes"),
+        pytest.param(40.0, [None], "read", 14, 29.0, id="unread processes, to its bound"),
+        # Due between the start deadline (15 s) and the bound.
+        pytest.param(17.0, [None], "kept", 1, 15.0, id="unread processes, past the window"),
+        pytest.param(17.0, [1], "kept", 2, 17.0, id="still running at the window's end"),
+        pytest.param(17.0, [0], "read", 1, 15.0, id="ended before the window's end"),
+        # Due before the start deadline: nothing to wait for.
+        pytest.param(10.0, [0], "kept", 0, 0.0, id="no room for the start deadline"),
+    ],
+)
+async def test_a_settle_waits_for_its_sends_only_within_its_claims_window(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    window: float,
+    running: list[int | None],
+    verdict: str,
+    reads: int,
+    at: float,
+) -> None:
+    """Fails when a settle under a claim waits past the claim's last send less the read
+    and the cleanup's room, so its cleanup's guarded sends would be refused and its chunks
+    stay anyway, or gives up before it must: the real `unanswered_over` from the store's
+    failure, its sends' start deadline (`_TRANSIT_S`) and release time (`send_bound_s`),
+    and the processes it reads (`_still_running`, None when unread). A settle that cannot
+    have its verdict in time keeps the chunks and held rows, logged once it is known."""
+    clock = ManualClock(t=_AT)
+    seen, store = _storing(
+        monkeypatch, RuntimeError("the answer was lost"), attempt="sent", live={}
+    )
+    monkeypatch.setattr(rmt_carry, "unanswered_over", _UNANSWERED_OVER)
+    monkeypatch.setattr(rmt_carry, "time", clock)
+    monkeypatch.setattr(writes, "time", clock)
+    asked: list[float] = []
+    told = iter(running)
+
+    async def still_running(_ch: Any, ids: list[str]) -> int | None:
+        assert ids == ["loom-carry/a-send"]
+        asked.append(clock.t)
+        return next(told, running[-1])
+
+    monkeypatch.setattr(rmt_carry, "_still_running", still_running)
+    with (
+        idle_time(asyncio.get_running_loop(), clock),
+        ch.statement_timeout(9.0),  # the source claim's statement bound
+        rmt_carry.under_lease(_window(verdict_by=window)),
+    ):
+        assert (rmt_carry._TRANSIT_S, rmt_carry.send_bound_s()) == (15.0, 29.0)
+        with pytest.raises(RuntimeError, match="answer was lost"):
+            await store("single")
+    # The processes are read only between the start deadline and the bound.
+    assert len(asked) == reads and all(_AT + 15.0 <= t < _AT + 29.0 for t in asked)
+    # The verdict comes when it is known, and the store waits no longer.
+    assert clock.t == _AT + at <= _AT + window
+    kept = [r for r in caplog.records if "no verdict is due" in r.getMessage()]
+    settled = [("read", ([_URI], True, True)), _DROPPED, _TAKEN_BACK]
+    if verdict == "kept":
+        assert (seen, len(kept)) == (_STORED, 1)
+    else:
+        assert (seen, kept) == ([*_STORED, *settled], [])
 
 
 @pytest.mark.parametrize("how", ["single", "bulk", "bulk-guarded"])
