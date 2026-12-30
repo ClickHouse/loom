@@ -1815,3 +1815,80 @@ def test_an_exit_needs_an_independent_runtime_condition(
         point, f"{condition}: raise RuntimeError\n    {point}"
     )
     _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize("location", ["wrapper", "direct", "both"])
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        (
+            'if order.state != "pending": raise RuntimeError',
+            'if order.state != "approved": raise RuntimeError',
+        ),
+        ("if order.active: raise RuntimeError", "if not order.active: raise RuntimeError"),
+        (
+            "ok = order.active\n    if ok: raise RuntimeError",
+            "if not order.active: raise RuntimeError",
+        ),
+        ("if order.active: raise RuntimeError", "if order.approved: raise RuntimeError"),
+    ],
+)
+def test_multiple_unresolved_input_exits_cannot_prove_reachability(
+    location: str, first: str, second: str
+) -> None:
+    source = _SOURCE
+    for step, point in (
+        (first, "if verify:" if location == "direct" else "return ship_order"),
+        (second, "return ship_order" if location == "wrapper" else "if verify:"),
+    ):
+        source = source.replace(point, step + "\n    " + point)
+    _check_bindings(source)
+
+
+@pytest.mark.parametrize("point", ["if verify:", "return ship_order"])
+@pytest.mark.parametrize(
+    "step",
+    [
+        "if not ENABLED: raise RuntimeError",
+        "if ENABLED is False: raise RuntimeError",
+        "enabled = ENABLED\n    if not enabled: raise RuntimeError",
+        "enabled = ENABLED\n    allowed = enabled\n    if not allowed: raise RuntimeError",
+        "enabled = ENABLED\n    if not enabled: raise RuntimeError\n    enabled = order.active",
+        "if not ENABLED or order.active: raise RuntimeError",
+        "if not settings.enabled: raise RuntimeError",
+    ],
+)
+def test_a_global_cannot_supply_the_live_part_of_an_exit(point: str, step: str) -> None:
+    source = _SOURCE.replace(point, step + "\n    " + point)
+    _check_bindings(source + "\nENABLED = False\nclass settings:\n    enabled = False\n")
+
+
+@pytest.mark.parametrize("alias", ["ENABLED", "settings.enabled"])
+def test_a_global_cannot_supply_a_forwarded_parameter_used_for_an_exit(alias: str) -> None:
+    source = (
+        _SOURCE.replace("verify=verify)", f"verify=verify, enabled={alias})")
+        .replace("verify=False", "verify=False, *, enabled")
+        .replace("if verify:", "if not enabled: raise RuntimeError\n    if verify:")
+    )
+    _check_bindings(source + "\nENABLED = False\nclass settings:\n    enabled = False\n")
+
+
+@pytest.mark.parametrize(
+    "second,expected",
+    [
+        ("item = prepare(raw)\n    if not item.valid()", _PAIR),
+        ("item = raw\n    if not item.valid()", ()),
+        ("if not raw.valid()", ()),
+        ("item = prepare(OTHER)\n    if not item.valid()", ()),
+    ],
+)
+def test_only_separate_local_results_can_support_several_exit_checks(
+    second: str, expected: tuple[str, ...]
+) -> None:
+    source = _SOURCE.replace("verify=True", "reference, verify=True").replace(
+        "return ship_order",
+        "raw = lookup(reference)\n    if raw is None: raise RuntimeError\n    "
+        + second
+        + ": raise RuntimeError\n    return ship_order",
+    )
+    _check_bindings(source, expected=expected)

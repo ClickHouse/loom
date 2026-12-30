@@ -174,6 +174,7 @@ class _ExitReads(NamedTuple):
     names: set[str]
     known: dict[str, object]
     assignments: list[tuple[str, ast.expr]]
+    exits: list[tuple[ast.expr, bool]]
 
     def include(self, value: ast.expr) -> None:
         for node in ast.walk(value):
@@ -187,6 +188,81 @@ class _ExitReads(NamedTuple):
         for name, value in self.assignments:
             if name in self.names:
                 self.include(value)
+
+
+def _inputs(value: ast.expr) -> Iterator[str]:
+    """Follow the inputs to a conversion, excluding the callable itself."""
+    pending: list[ast.AST] = [value]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Name):
+            yield node.id
+        elif isinstance(node, ast.Call) and node.args:
+            pending.extend(node.args)
+        else:
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _exit_inputs(reads: _ExitReads, needed: set[str], multiple: bool) -> set[str] | None:
+    # Several tests on an input can contradict one another. Only allow checks
+    # on separate operation results when more than one exit is unresolved.
+    results: dict[str, bool] = {}
+    for test, raises in reads.exits:
+        if not multiple:
+            needed.update(_inputs(test))
+            continue
+        if not raises:
+            return None
+        match test:
+            case ast.Compare(ast.Name(name), [ast.Is()], [ast.Constant(None)]):
+                missing = True
+            case ast.UnaryOp(ast.Not(), ast.Call(ast.Attribute(ast.Name(name), _), [], [])):
+                missing = False
+            case _:
+                return None
+        if name in results:
+            return None
+        results[name] = missing
+        needed.add(name)
+    bound: set[str] = set()
+    for name, value in reads.assignments:
+        if name not in needed:
+            continue
+        if name in results:
+            if name in bound:
+                return None
+            # A lookup can supply a value before its fallback is evaluated.
+            if results[name] and isinstance(value, ast.BoolOp) and isinstance(value.op, ast.Or):
+                value = value.values[0]
+            if isinstance(value, ast.Subscript):
+                value = value.value
+            if not isinstance(value, ast.Call):
+                return None
+        bound.add(name)
+        needed.update(_inputs(value))
+    return needed - bound if results.keys() <= bound else None
+
+
+def _local_exits(
+    before: _ExitReads,
+    setup: _ExitReads,
+    passed: Mapping[str, ast.expr],
+    wrapper: _Function,
+    direct: _Function,
+) -> bool:
+    count = len(before.exits) + len(setup.exits)
+    if not count:
+        return True
+    inner = _exit_inputs(setup, set(), count > 1)
+    if inner is None or not inner <= {a.arg for a in direct.args.args + direct.args.kwonlyargs}:
+        return False
+    forwarded = {name for key in inner & passed.keys() for name in _inputs(passed[key])}
+    outer = _exit_inputs(before, forwarded, count > 1)
+    return (
+        outer is not None
+        and bool(outer)
+        and outer <= {a.arg for a in wrapper.args.args + wrapper.args.kwonlyargs}
+    )
 
 
 def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool:
@@ -272,6 +348,7 @@ def _blocked(
             earlier.include(step.test)
             if not _runtime_expression(step.test, known):
                 return True
+            earlier.exits.append((step.test, left))
             known.clear()
             known.update(no if left else yes)
             continue
@@ -317,7 +394,7 @@ def _setup(
         methods += isinstance(node, ast.Attribute) and node.attr == method
     # A fixed default outside the supported literal forms cannot stand for live input.
     known = {k: v for k, v in values.items() if v is not _RUNTIME_INPUT}
-    earlier = _ExitReads(set(), set(), known, [])
+    earlier = _ExitReads(set(), set(), known, [], [])
     body = _body(fn)[: -2 if receiver else -1]
     if (
         fn.decorator_list
@@ -632,6 +709,7 @@ def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _
             )
             if (
                 setup is None
+                or not _local_exits(before, setup, passed, wrapper, direct)
                 or source
                 and not _constructor_only_alias(direct, passed, obj, source, expr)
             ):
