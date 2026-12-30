@@ -158,8 +158,9 @@ def _shadow_page(
 READS = label_scope.LabelScope(targets=(NS,), shadows={SHADOW: (READ_SET,)})
 
 
-# `owner_unadmitted` is read on a mirror alone, which has no shadow: its arm's statement is
-# checked in tests/unit/test_review_queue_kinds.py.
+# `owner_unadmitted` is read on a collection's mirror alone (`_unadmitted_leg`), a reserved
+# name whose derived shadow the label loader never reads: its arm's statement is checked in
+# tests/unit/test_review_queue_kinds.py.
 @pytest.mark.parametrize("kind", ["returned", "owner_inactive"])
 def test_a_decision_row_in_the_shadow_the_request_reads_is_listed(kind: str) -> None:
     """Fails when a kind read from decision rows keeps only the namespace's own rows

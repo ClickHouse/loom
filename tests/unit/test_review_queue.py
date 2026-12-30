@@ -581,6 +581,10 @@ def test_the_marked_statement_lists_marks_newest_first(key: bool, after: bool) -
         # A mark counts while the request reads its rejected row, under the record's name.
         "AND (namespace, memory_id) IN (",
         f"FROM loom.memory FINAL\n      WHERE org = {{org:String}} AND {_NAMES}\n",
+        # Those rows are read by the identities the records name, a sort key prefix.
+        "AND (agent, user_id, session_id, memory_key)\n"
+        "            IN (SELECT agent, user_id, session_id, memory_key FROM loom.decision_reviews\n"
+        f"                WHERE org = {{org:String}} AND {_KEYS} AND action = 'reject')\n",
         "AND status = 'rejected'",
         "GROUP BY memory_id",
         "max(at) AS marked_at",

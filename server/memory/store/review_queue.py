@@ -576,7 +576,8 @@ def marked_keys_sql(names: str, keys: str, *, memory_key: bool, after: bool) -> 
     and the derived shadow the request reads, `label_scope.key_sql`) whose rejected row the
     namespace condition `names` keeps under the record's name, newest mark first, but
     those whose remaining sources are stating a version again (`_SETTLED`) unless the
-    `memory_key` filter names one. A superset: a withdrawn mark is dropped by the
+    `memory_key` filter names one. The rows are read by the identities the records name, a
+    prefix of `loom.memory`'s sort key. A superset: a withdrawn mark is dropped by the
     handler."""
     key = _KEY if memory_key else _SETTLED
     rejects = f"org = {{org:String}} AND {keys} AND action = 'reject'"
@@ -587,7 +588,9 @@ WHERE {rejects}{key}
   AND (namespace, memory_id) IN (
       SELECT namespace, memory_id FROM loom.memory FINAL
       WHERE org = {{org:String}} AND {names}
-        AND memory_id IN (SELECT memory_id FROM loom.decision_reviews WHERE {rejects})
+        AND (agent, user_id, session_id, memory_key)
+            IN (SELECT agent, user_id, session_id, memory_key FROM loom.decision_reviews
+                WHERE {rejects})
         AND memory_type = 'decision' AND tombstoned_at IS NULL AND status = 'rejected'
   )
 GROUP BY memory_id
