@@ -2548,7 +2548,9 @@ class OverloadedError(LoomServerError):
     or purge while a live replica runs a build whose purge of a document's older versions
     deletes the decision (the same reason, retry and text; nothing was written); a
     `knowledge.source.held` call on a mirrored source whose readers could not be checked
-    (`retry_after_s` 30; nothing was listed or written); a `knowledge.source.add`,
+    (`retry_after_s` 30; nothing was listed or written), or could not be checked again
+    for the legal hold refusal of a purge that stored its decision (the same retry; the
+    refusal is not sent, and what the call stored stands); a `knowledge.source.add`,
     `.update` or `.worker_assign` turning `discover_org_wide` on while a live replica runs
     a build that does not read it (`reason: "rollout_incomplete"`, `retry_after_s` 30;
     nothing was written); a `knowledge.source.add` whose profile declares

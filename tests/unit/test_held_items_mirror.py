@@ -41,14 +41,15 @@ LATER = "kb://acme/later.md"
 STALE = "kb://acme/stale.md"
 
 
-def _copy(mirror: str, uri: str) -> Admitted:
-    """An admitted copy as the plan's check answers it, with the fields a proof reads."""
+def _copy(mirror: str, uri: str, rewrites: int = 0) -> Admitted:
+    """An admitted copy as the plan's check answers it, with the fields a proof reads: its
+    head as stored after `rewrites` rewrites, each a new version and the next revision."""
     document = {
         "namespace": mirror,
         "source_uri": uri,
         "tags": [],
-        "version": 50,
-        "revision": 2,
+        "version": 50 + rewrites,
+        "revision": 2 + rewrites,
         "ingested_at": HELD_AT,
     }
     return Admitted(mirror, {"namespace": mirror, "source_uri": uri}, document)
@@ -69,7 +70,7 @@ def world(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Wo
 
     async def admitted(plan: ReadPlan, namespace: str, copies: list[tuple[str, str]]) -> Any:
         w.log.append(("admitted", (namespace, copies)))
-        return [_copy(m, u) for m, u in copies if u in w.readable]
+        return [_copy(m, u, len(w.events("upsert"))) for m, u in copies if u in w.readable]
 
     monkeypatch.setattr(app.source_access, "prepare", prepare)
     monkeypatch.setattr(app.source_documents, "admitted_copies", admitted)
@@ -207,7 +208,7 @@ def _proving(world: World) -> Any:
     async def check(candidates: list[dict[str, str]]) -> list[Admitted]:
         proved.append([c["source_uri"] for c in candidates])
         return [
-            _copy(c["namespace"], c["source_uri"])
+            _copy(c["namespace"], c["source_uri"], len(world.events("upsert")))
             for c in candidates
             if c["source_uri"] in world.readable
         ]
@@ -404,10 +405,11 @@ async def test_a_purge_refused_before_its_delete_keeps_the_proof_of_the_copy_its
     world: World, ended: bool
 ) -> None:
     """A purge reads the mirror's holds again after its rewrite. A hold that covers the
-    copy there refuses the call naming the copy's address, so the call retains the copy's
-    proof again: the refusal is sent while the caller may read the copy, and refused with
-    nothing sent once the copy's access list no longer admits the caller. The decision
-    and the masked head are stored and audited, and no version is deleted."""
+    copy there refuses the call naming the copy's address, so the call admits the copy
+    again, at the head the purge rewrote, and retains that proof: the refusal is sent
+    while the caller may read the copy, and refused with nothing sent once the copy's
+    access list no longer admits the caller. The decision and the masked head are stored
+    and audited, and no version is deleted."""
     world.plan = _proving(world)
     held = row(1, namespace=MIRROR)
     world.rows = {held["item_id"]: held}
@@ -445,3 +447,52 @@ async def test_a_purge_refused_before_its_delete_keeps_the_proof_of_the_copy_its
     assert decision["state"] == "purged" and len(world.events("upsert")) == 1
     assert world.events("removal") == world.events("purge") == world.events("drop") == []
     assert len(world.events("audit")) == 1
+
+
+@pytest.mark.parametrize("second", ["ended", "unchecked"])
+async def test_a_purge_refused_before_its_delete_names_no_copy_it_cannot_admit_again(
+    world: World, monkeypatch: pytest.MonkeyPatch, second: str
+) -> None:
+    """The copy a purge's second refusal names is admitted again once the head is
+    rewritten. A caller whose access to the copy ended before that is answered as for an
+    unknown id, and a check that cannot run there answers 503 with a retry time and says
+    that what the call stored stands. Neither names the copy or keeps a proof. The
+    decision and the masked head are stored and audited, and no version is deleted."""
+    held = row(1, namespace=MIRROR)
+    world.rows = {held["item_id"]: held}
+    world.heads = {URI: head(f"use {PLACEHOLDER} here")}
+    world.hold_after_rewrite = True
+    admitted = app.source_documents.admitted_copies
+
+    async def after_the_rewrite(plan: Any, namespace: str, copies: Any) -> Any:
+        if world.events("upsert") and second == "ended":
+            world.readable.clear()
+        if world.events("upsert") and second == "unchecked":
+            plan.unread = True
+        return await admitted(plan, namespace, copies)
+
+    monkeypatch.setattr(app.source_documents, "admitted_copies", after_the_rewrite)
+    refused: list[NotFoundError | OverloadedError] = []
+
+    async def purged() -> None:
+        with pytest.raises((NotFoundError, OverloadedError)) as caught:
+            await call(action="purge", item_id=held["item_id"], confirm=held["item_id"])
+        refused.append(caught.value)
+
+    assert not await _kept_a_proof(purged)
+    detail = refused[0].to_detail()
+    assert URI not in str(detail)
+    assert world.events("holds") == [("acme", MIRROR, [URI], "delete")] * 2
+    assert len(world.events("admitted")) == 2
+    ((decision,),) = world.events("insert")
+    assert decision["state"] == "purged" and len(world.events("upsert")) == 1
+    assert world.events("removal") == world.events("purge") == world.events("drop") == []
+    assert len(world.events("audit")) == 1
+    if second == "unchecked":
+        assert isinstance(refused[0], OverloadedError)
+        assert detail["retry_after_s"] == 30 and "stored stands" in detail["message"]
+        return
+    world.rows = {}
+    with pytest.raises(NotFoundError) as unknown:
+        await call(action="purge", item_id=held["item_id"], confirm=held["item_id"])
+    assert isinstance(refused[0], NotFoundError) and detail == unknown.value.to_detail()
