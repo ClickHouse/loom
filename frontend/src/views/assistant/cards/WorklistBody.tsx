@@ -38,12 +38,15 @@ import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
 import {
   ASKED_TO_PUBLISH,
   ASKS_TO_PUBLISH,
+  CHANGES_ASKED,
+  COUNT_HOLDS_NOT_SHOWN,
   DECLINED,
   ITEMS_GONE,
   KEPT_FOR_PEOPLE_WHO_LEFT,
   keptCount,
   LIST_ALL,
   listAllName,
+  LOOM_SUGGESTED,
   NOTHING_IN_WHAT_WAS_READ,
   openSuiteName,
   PERSON_LEFT,
@@ -70,7 +73,8 @@ import { useCardSection } from "./section";
  * memory row names its key, its writer and its steward, and says how often its key was
  * served and how the runs it was served to were graded; an entry, which is not a memory
  * row, names its label, its state and since when it waits. Every number is a field of the
- * answer: the card adds, subtracts and compares none, and shows a null as words, never 0.
+ * answer: the card adds and subtracts none, compares only the suggestions' count with that
+ * kind's rows (below), and shows a null as words, never 0.
  * Neither carries a value. A conflict, a fact whose evidence changed or a stale
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
@@ -91,7 +95,8 @@ import { useCardSection } from "./section";
  * never reads as empty. A kind that holds more than the card read says how many of it show
  * and offers List all, one read of that kind alone at the op's largest limit: its answer
  * replaces the section's rows and is kept in the section, never with the conversation, whose
- * stored card is bounded.
+ * stored card is bounded. The suggestions' count holds some no list shows the caller: read
+ * whole with fewer rows than its count, that kind says what the rest are, with no number.
  */
 
 /** Where an entry opens: the page, its query and the link's accessible name, and the
@@ -108,8 +113,9 @@ interface EntryLink {
  *  its label, an entry's label in words when the label is a wire word, its state in words
  *  and a fact shown before the state. An entry named otherwise shows its label after the
  *  state. A question is named by its text (`questionText`), which the section reads once
- *  per inbox. A kind added later shows by its words, with rows that open nothing, until it
- *  is named here. `namespace` is the one the worklist was read in. */
+ *  per inbox. A kind whose count holds what no list shows the caller says what that is
+ *  (`unlisted`). A kind added later shows by its words, with rows that open nothing, until
+ *  it is named here. `namespace` is the one the worklist was read in. */
 interface KindSpec {
   label: string;
   opens?: "drawer" | "proposal" | "duplicate";
@@ -119,6 +125,7 @@ interface KindSpec {
   labelWords?: (label: string) => string;
   stateWords?: (state: string) => string;
   fact?: (entry: WorklistEntry) => string | null;
+  unlisted?: string;
 }
 
 /** A dispute's state in words. `suspected` reads as the Definitions tab's badge for a name
@@ -204,7 +211,7 @@ const KINDS: Record<string, KindSpec> = {
   // for after its state: the Review queue's Suggestions tab, where a writer accepts or
   // rejects each change. The tab has no address for one memory.
   change_request: {
-    label: "Change requests",
+    label: CHANGES_ASKED,
     link: (e) => ({
       view: "admin:review_queue",
       query: { tab: "suggestions" },
@@ -402,8 +409,10 @@ const KINDS: Record<string, KindSpec> = {
   // A kind or a link Loom suggested for a memory, named by the memory's key, with what is
   // suggested after its state: the Review queue's Suggestions tab, where a writer accepts
   // or rejects it. The tab lists a memory's suggestions together and has no address for one.
+  // The count holds every pending suggestion and the rows those whose memories the caller
+  // reads as they were when suggested, so a kind read whole can count more than it lists.
   link_suggestion: {
-    label: "Link suggestions",
+    label: LOOM_SUGGESTED,
     link: (e) => ({
       view: "admin:review_queue",
       query: { tab: "suggestions" },
@@ -411,6 +420,7 @@ const KINDS: Record<string, KindSpec> = {
     }),
     name: (e) => e.target_key,
     stateWords: () => WAITING_FOR_REVIEW,
+    unlisted: COUNT_HOLDS_NOT_SHOWN,
   },
   live_operation: {
     label: "Proposed operations",
@@ -671,13 +681,15 @@ function rowsOf(answer: NamespaceWorklist, kind: string): KindRow[] {
   return listOf(answer.entries)
     .filter((e) => e.kind === kind)
     .map((entry) => ({
-      // An `upstream_changed` row has an entry per upstream and relation it rests on.
+      // An `upstream_changed` row has an entry per upstream and relation it rests on, and a
+      // bot's bindings on one source an entry per group, which the label alone names.
       key: JSON.stringify([
         entry.kind,
         entry.target_kind,
         entry.ref,
         entry.agent,
         entry.target_key,
+        entry.label,
         entry.upstream?.key,
         entry.upstream?.relation,
       ]),
@@ -1057,6 +1069,12 @@ export function KindSection({
         <Link component="button" type="button" size="sm" onClick={more.showMore}>
           Show the other {rows.length - shown.length} listed
         </Link>
+      )}
+      {/* A kind read whole lists every row the caller may be shown: its count holds more. */}
+      {spec?.unlisted && !k.truncated && k.total > rows.length && (
+        <p className="text-xs text-text-muted" data-unlisted>
+          {spec.unlisted}
+        </p>
       )}
       {k.truncated && (
         <div className="flex flex-wrap items-center gap-x-3 text-xs text-text-muted" data-cut>

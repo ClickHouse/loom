@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core import naming
 from server.core.errors import SecretRefusedError
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
@@ -143,6 +144,27 @@ async def test_a_rewrite_takes_its_sources_policy_and_patterns_and_masks_where_i
     screening._owner_policies.clear()
     pol = await screening.owner_policy(ORG, NS, ["source:zoom"])
     assert (pol.policy, pol.allow, pol.source_name) == ("redact", (), "zoom")
+
+
+async def test_a_document_stored_in_a_derived_shadow_screens_under_its_targets_source(
+    stores: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No source is registered under a shadow's name: fails when a labelled document's
+    rewrite or metadata edit looks its source up there, and so screens with the default
+    and none of the source's allow patterns."""
+    read: list[str] = []
+
+    async def get_source(org: str, ns: str, name: str, **_: Any) -> Any:
+        read.append(ns)
+        if (ns, name) != (NS, "zoom"):
+            return None
+        return SimpleNamespace(org=org, namespace=ns, name=name, kind="zoom", source_id="s-zoom")
+
+    monkeypatch.setattr(sources_store, "get_source", get_source)
+    screening._owner_policies.clear()
+    pol = await screening.owner_policy(ORG, naming.shadow_of(NS), ["source:zoom"])
+    assert (pol.policy, pol.source_name, read) == ("redact", "zoom", [NS])
+    assert pol.allow[0].fullmatch(CLOUD)
 
 
 class _Stop(Exception):

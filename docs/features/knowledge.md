@@ -2831,7 +2831,11 @@ names.
   `reason` `card_alone`. A namespace admin sets them; a source owner who holds only
   writer does not. The answer carries the card, and the items, `include`, `config` and
   `recording_links` of a shared source; for a connected, crawl or worker source, whose
-  details are its owner's, operator's or worker's, those stay empty.
+  details are its owner's, operator's or worker's, those stay empty. On a request
+  narrowed to an audience the card leaves out what goes to a namespace admin, as
+  `knowledge.source.inspect` does for any other reader: the item maps, the owner webhook
+  and `card_lint`, so no advice
+  ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
 - `knowledge.source.add` of a shared source can start with a card. A connected or crawl
   add answers `card_after_add`: set its card with `knowledge.source.update` once it is
   added.
@@ -2942,8 +2946,8 @@ stand for an operation name or a `loom_` word, so `call <op>` refuses "call
 knowledge.search" and leaves "call the support desk". The default is `you must`,
 `agents must`, `ignore previous`, `call <op>` and `run <tool>`.
 
-The lint also advises, and an advisory finding stores the text as it is and comes back in
-`card_lint`:
+The lint also advises, and an advisory finding stores the text as it is and comes back to
+a namespace admin in `card_lint`:
 
 | Rule                   | Advises when                                                                |
 | ---------------------- | --------------------------------------------------------------------------- |
@@ -10777,7 +10781,9 @@ document, so no placeholder links two documents' values. A later revision whose 
 keeps the placeholder, such as a speaker erasure's rewrite or a rechunk, keeps the held
 value, its preview cut again from the new text, and `knowledge.move` takes the held values
 to where the document goes; a held value whose placeholder the text no longer holds is
-deleted with its sealed copy and preview.
+deleted with its sealed copy and preview, under a
+[legal hold](../architecture/legal-holds.md#held-values) too: a hold covers the document's
+text and keeps no sealed copy apart from it.
 The held rows of a write whose document row does not land are taken back with it.
 
 `knowledge_secret_policy_default` (default `redact`, changed at runtime) is the policy of
@@ -10837,17 +10843,21 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   as any other, so a search finds its words, and a later copy of the same value in the
   same document stays released.
 - `action: "purge"` with `item_id` stores the decision and empties the sealed value,
-  rewrites the head with `[secret removed: <kind>]` in place of each placeholder, then
-  deletes every version of the document below that rewrite (its chunks, postings,
-  parses, turns and originals) and the older versions of the value's row. The purge is a
-  removal the governance journal records first. A later copy of the same value in the
-  same document is masked. A purge of a document a legal hold covers is refused before
-  its confirm, with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and 503
-  `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. The purge reads
-  the holds again after it rewrote the head and before it deletes: it answers the same
-  codes there, the decision and the rewritten head stand, no version of the document is
-  deleted, and the same call sent again after the release, or once the holds can be
-  read, deletes them. A release makes neither read, since it deletes nothing.
+  rewrites the head with `[secret removed: <kind>]` in place of each placeholder, a
+  write that deletes the versions of the value's row that hold it sealed, as any write
+  that drops a placeholder deletes a held value's row, then deletes every version of the
+  document below that rewrite (its chunks, postings, parses, turns and originals) and
+  what is left of the older versions of the value's row. The deletes that follow the
+  rewrite are a removal the governance journal records first. A later copy of the same
+  value in the same document is masked. A purge of a document a legal hold covers is
+  refused before its confirm, with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and
+  503 `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. The purge
+  reads the holds again after it rewrote the head and before it deletes the document's
+  versions: it answers the same codes there, the decision and the rewritten head stand,
+  no version of the document is deleted, and the same call sent again after the release,
+  or once the holds can be read, deletes them. A hold placed between the two reads keeps
+  those versions and no sealed copy. A release makes neither read, since it deletes
+  nothing.
 
 A decision outlives every purge of the document's older versions, a purge's own, an
 erasure's or an attribution opt-out's included: its row moves up to the oldest revision
@@ -12261,9 +12271,15 @@ default 20) bounds the listed documents and every finding's samples.
   model, distinct versions, characters per chunk) and its decisions. A person's kept
   document in the namespace's derived shadow beside the shared one at its address is
   listed as a document of its own, with its own chunks, retired versions, `revisions` and
-  change notes. A document a write moved between the namespace and its shadow keeps the
-  retired versions and revisions it left under the other name. A kept document neither
-  takes the history of a deleted shared one nor lends its own to the shared one.
+  change notes, the anchors, open marks and edges (`derived_from`, `derived_into`) stored
+  under its name ([labels](../architecture/labels.md#reading-a-shadow)), and on a report
+  of that one document a `stale_history`, which for a document stored in the shadow holds
+  its open marks alone. A document a write moved between the namespace and its
+  shadow keeps the retired versions and revisions it left under the other name, and a
+  document moved into the shadow the mark episodes it left in the namespace. A kept
+  document neither takes the history of a deleted shared one nor lends its own to the
+  shared one. A caller whose labels do not admit the kept document is served the shared
+  one, with the shared one's sections alone.
   `listed_complete` says whether the list holds every live document (under the Postgres authority, also
   that every commit was published and the listed rows were checked). Under the Postgres
   authority the document sections read ClickHouse, which can trail what Postgres

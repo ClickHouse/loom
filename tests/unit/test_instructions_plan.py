@@ -26,12 +26,12 @@ from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_instructions import InstructionsPlanInput
-from server.memory.app import event_ref_reads, instructions_plan
+from server.memory.app import event_ref_reads, instructions, instructions_plan
 from server.memory.app.code_link_reads import memory_inputs
 from server.memory.app.embedder_calibration import CalibrationResult, derive_thresholds
-from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.instruction_lines import id12
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as ref_store
 from server.memory.store import reads
@@ -484,9 +484,10 @@ async def test_label_read_of_a_plan_binds_one_field_of_keys_a_statement(
             "FROM loom.memory FINAL", lambda sql, params: answer([tuple(k) for k in params["keys"]])
         )
         statements.install(monkeypatch)
-    monkeypatch.setattr(
-        instructions_plan, "label_heads_by_identity_keys", reads.label_heads_by_identity_keys
-    )
+    for module in (instructions_plan, instructions):
+        monkeypatch.setattr(
+            module, "label_heads_by_identity_keys", reads.label_heads_by_identity_keys
+        )
     out = await plan()
     assert len(bound) > 1 and all(ch_params.fits(part) for part in bound)
     assert sorted(key for part in bound for key in part) == sorted(world.heads)
@@ -841,6 +842,27 @@ async def test_a_line_found_under_both_names_is_rewritten_from_the_shadow(
     out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
     assert [(u.memory_id, u.text) for u in out.updated] == [(mid(1), NEW_RULE)]
     assert (out.removed, out.added) == ([], [])
+
+
+async def test_a_live_head_with_a_moves_trace_is_judged_where_it_lives(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `memory.restore` of the version a move deleted under the namespace leaves a live
+    head there that keeps the move's trace, beside the live version in the shadow. The
+    memory lives under the namespace again, so the line is judged by that head: it is
+    not rewritten from the shadow's version, and no label of the shadow is read. Fails
+    when the plan follows a head to the shadow by its trace alone, which
+    `labels.left_by_a_move` refuses for a live head."""
+    _label_scope(monkeypatch, shadows={SHADOW: (7,)})
+    world.memory(1)
+    world.ref(1)
+    world.memory(1, NEW_RULE, ns=SHADOW, label_set_id=7, located=False)
+    world.revise(1, source_trace=SUPERSEDED_TRACE)
+    out = await plan({"AGENTS.md": f"# App\n{line(1, RULE)}\n"})
+    assert (out.updated, out.removed, out.added) == ([], [], [])
+    assert NEW_RULE not in (out.new_text or "")
+    shadow_key = (ORG, SHADOW, "a", "-", "-", "rules/k1")
+    assert not any(shadow_key in keys for keys in [*world.label_reads, *world.head_reads])
 
 
 async def test_a_deleted_memory_reads_no_shadow(world: World) -> None:
