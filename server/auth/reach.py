@@ -788,7 +788,8 @@ def withheld_held() -> Iterator[dict[str, WithheldReason]]:
     """Keep the cuts noted inside (`note_withheld`) in the dict it yields rather than for
     the bound request, in this task and the tasks it starts: for a check whose cut is
     noted only where a row a read found stands behind it (`link_targets.readable_rows`).
-    Everything else the block notes stays the request's."""
+    A `noted_apart` block inside keeps its cuts to itself. Everything else the block notes
+    stays the request's."""
     kept: dict[str, WithheldReason] = {}
     token = _WITHHELD_HELD.set(kept)
     try:
