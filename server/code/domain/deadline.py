@@ -32,7 +32,7 @@ BROKE_AT = 0.9
 @dataclass
 class Budget:
     """`ms` from `started` (monotonic seconds). `cut` names what the budget
-    dropped, in the order it happened."""
+    dropped, in the order it was recorded."""
 
     ms: int
     started: float = field(default_factory=time.monotonic)
