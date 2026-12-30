@@ -3587,13 +3587,15 @@ tombstoned one included.
   (409, [storage authority](storage-authority.md#knowledge-documents)) and a failure
   removing it. `knowledge.update_metadata` edits the served document under the name it is
   stored under, judged by the target's rules and held by the target's required suites,
-  and answers a document the caller is not served as missing; an edit of one stored in
-  the shadow that sends `replaces` is refused 422, as a labelled write is.
+  and answers a document the caller is not served, before the claim or under it, as
+  missing; an edit of one stored in the shadow that names a document in `replaces` is
+  refused 422, as a labelled write is, and an empty `replaces` there changes nothing.
   `knowledge.dedup_resolve` retires the served document under the name it is stored
   under, and leaves a live document the caller is not served as it is. A list reads the
   parse records and open marks of its documents, which hold no label column, under
   `label_scope.read_names`, keeps a mark only when the condition admits its document, and
-  matches protection rules and `protected_prefix` by the document's target. A document
+  matches protection rules, `protected_prefix` and the items under stewardship of a
+  stale or `mine` list by the document's target. A document
   write's prior and compare read the head under the name the write lands in, under the
   claim: that head also carries the document's sticky columns, original, marks and
   reusable chunks, which a write under the other name does not inherit. A head there the

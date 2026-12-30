@@ -277,12 +277,15 @@ async def _mine(org: str, attention: Mapping[str, Attention | None]) -> frozense
     from server.memory.app import stewardship
 
     spellings = await stewardship.caller_spellings(org)
+    # An item of a namespace names its document under either name; the list's label
+    # condition decides which one it serves.
     return frozenset(
-        (ns, item.target_key)
+        (name, item.target_key)
         for ns, derived in attention.items()
         if derived is not None
         for item in derived.items
         if item.target_kind == "document" and stewardship.is_mine(item, spellings)
+        for name in (ns, naming.shadow_of(ns))
     )
 
 
@@ -460,8 +463,9 @@ def _stewards(
     stewards: Mapping[str, Mapping[str, tuple[str, str]] | None], key: Key
 ) -> tuple[str | None, str | None]:
     """The steward and the account that should act on the document at `key`: '' for a
-    document no item names; None when its namespace's items were not read."""
-    by_uri = stewards.get(key[0])
+    document no item names; None when its namespace's items were not read. A document
+    stored in a derived shadow is named by an item of its target."""
+    by_uri = stewards.get(naming.target_of(key[0]))
     if by_uri is None:
         return None, None
     return by_uri.get(key[1], ("", ""))
@@ -535,13 +539,15 @@ async def _page_attention(
     org: str, rows: Sequence[DocumentListRow], selection: Selection
 ) -> Mapping[str, Attention | None]:
     """The items under stewardship of the rows' namespaces: `mine`'s, read before the
-    rows; for a stale list, derived now for the namespaces on the page alone; none on
+    rows; for a stale list, derived now for the namespaces on the page alone, a row
+    stored in a derived shadow under its target, which files the items of both; none on
     another list."""
     if selection.attention is not None:
         return selection.attention
     if not selection.stale:
         return {}
-    return await _attention(org, sorted({r["namespace"] for r in rows}), listed=False)
+    targets = sorted({naming.target_of(r["namespace"]) for r in rows})
+    return await _attention(org, targets, listed=False)
 
 
 def _selection_repos(selection: Selection) -> set[str]:

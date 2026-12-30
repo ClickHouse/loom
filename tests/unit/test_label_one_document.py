@@ -55,6 +55,7 @@ from tests.unit.source_claims_fake import claims as claims  # the fixture
 # replaces them.
 _ASSERT_NOT_HELD = legal_holds.assert_not_held
 _DELETE_FOUND = writes._delete_found
+_HEADS_UNDER_CLAIM = source_claims.heads_under_claim
 
 ORG, NS, URI = "acme", "c", "docs://plan.md"
 SHADOW = naming.shadow_of(NS)
@@ -902,15 +903,96 @@ async def test_a_metadata_edit_of_a_hidden_document_answers_as_for_a_missing_one
     assert (edits.stored, edits.reindexed) == ([], [])
 
 
-@pytest.mark.parametrize("replaces", [["docs://old.md"], []], ids=["one", "none"])
-async def test_a_metadata_edit_of_a_shadow_document_refuses_replaces(
-    world: World, edits: Edits, monkeypatch: pytest.MonkeyPatch, replaces: list[str]
+async def test_a_metadata_edit_of_a_shadow_document_refuses_a_replaces_entry(
+    world: World, edits: Edits, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A document stored apart from the target replaces none of the target's, as a labelled
-    write's `replaces` is refused: fails when the edit links it, or runs the effects of a
-    relink under the target's name over the shadow's row."""
+    write's `replaces` is refused: fails when the edit links it."""
     world.put(_doc(SHADOW, 2))
     _scope(monkeypatch, served=True)
     with pytest.raises(ValidationError):
-        await _edit(replaces=replaces)
+        await _edit(replaces=["docs://old.md"])
     assert edits.stored == []
+
+
+async def test_an_empty_replaces_on_a_shadow_document_changes_nothing(
+    world: World, edits: Edits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shadow document holds no `replaces` link, so an empty list clears none, as a
+    labelled write's empty list is taken: fails when the edit refuses it, or plans a
+    relink, whose effects would run under the target's name over the shadow's row."""
+    world.put(_doc(SHADOW, 2))
+    _scope(monkeypatch, served=True)
+    sent: list[Any] = []
+
+    async def resolve(*_: Any, replaces: Any = None, **__: Any) -> None:
+        sent.append(replaces)
+
+    monkeypatch.setattr(writes.link_targets, "resolve", resolve)
+    out = await _edit(replaces=[])
+    assert (out.outcome, out.updated, edits.stored, sent) == ("unchanged", False, [], [None])
+
+
+def _moved_by_another_writer(monkeypatch: pytest.MonkeyPatch, world: World) -> DocumentRow:
+    """The head another writer stores at the address in the shadow, under a label set the
+    caller does not read, once the edit has read the served document and before it takes
+    the source's claim. The head under the claim is read as written (`heads_under_claim`),
+    from what `world` holds then."""
+    hidden = _doc(SHADOW, 3).model_copy(
+        update={"label_set_id": LABELLED + 1, "description": "hidden"}
+    )
+    take = source_claims.holding_source
+
+    @asynccontextmanager
+    async def holding(org: str, namespace: str, uri: str, **kw: Any) -> Any:
+        world.put(hidden)
+        async with take(org, namespace, uri, **kw):
+            yield
+
+    async def many(org: str, namespace: str, uris: Any, **_: Any) -> list[DocumentRow]:
+        doc = world.live.get(namespace)
+        return [doc] if doc is not None and doc.source_uri in uris else []
+
+    monkeypatch.setattr(source_claims, "holding_source", holding)
+    monkeypatch.setattr(source_claims, "heads_under_claim", _HEADS_UNDER_CLAIM)
+    monkeypatch.setattr(documents_repo, "get_many_by_uris", many)
+    return hidden
+
+
+@pytest.mark.parametrize("expected_revision", [None, 2])
+async def test_a_metadata_edit_whose_head_moved_to_a_hidden_label_answers_as_for_a_missing_one(
+    world: World, edits: Edits, monkeypatch: pytest.MonkeyPatch, expected_revision: int | None
+) -> None:
+    """The edit's label check before the claim does not cover the head read under it: fails
+    when the edit is judged and stored over a head of a label set the caller does not read,
+    or answers that head's fields, or its revision as a conflict, in place of the 404 of an
+    address with no document."""
+    _scope(monkeypatch, served=True)
+    with pytest.raises(HTTPException) as missing:
+        await _edit(title="New")
+    world.put(_doc(SHADOW, 2))
+    _moved_by_another_writer(monkeypatch, world)
+    with pytest.raises(HTTPException) as hidden:
+        await _edit(title="New", expected_revision=expected_revision)
+    assert (hidden.value.status_code, hidden.value.detail) == (404, missing.value.detail)
+    assert (edits.stored, world.rules_read) == ([], [])
+
+
+async def test_a_conflict_after_the_head_moved_names_no_head_the_caller_does_not_read(
+    world: World, edits: Edits, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A commit refused over a head that moved (`HeadMoved`) answers a guarded edit's
+    conflict with the head read now: fails when it names the revision of a head stored
+    since under a label set the caller does not read."""
+    world.put(_doc(SHADOW, 2))
+    _scope(monkeypatch, served=True)
+    hidden = _doc(SHADOW, 3).model_copy(update={"label_set_id": LABELLED + 1})
+
+    async def refused(live: DocumentRow, row: dict[str, Any], *_: Any, **__: Any) -> None:
+        world.put(hidden)
+        raise HeadMoved(URI)
+
+    monkeypatch.setattr(writes, "_store_edit", refused)
+    out = await _edit(title="New", expected_revision=2)
+    assert out.conflict and out.current is not None
+    assert (out.current.revision, out.current.content_sha256) == (0, "")

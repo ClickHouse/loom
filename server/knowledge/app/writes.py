@@ -3624,10 +3624,14 @@ async def _edit_under_claim(
     the suites' answer for the edit of `existing`, read again when the document moved
     since. `links`: the resolved `replaces`, applied to the live row when nothing else
     changed. The edit's row is stored under the name `existing` is, the namespace or its
-    derived shadow, judged by the namespace's rules."""
+    derived shadow, judged by the namespace's rules. The head read there is one the
+    request's label scope admits (`_seen`): one another writer stored since under a label
+    the caller does not read answers as a missing document, and a conflict names no such
+    head."""
     org, ns, uri = input.org, input.namespace, input.source_uri
+    scope = await label_scope.scope(org, [ns])
     heads = await source_claims.heads_under_claim(org, existing.namespace, {uri: existing})
-    live = heads.rows[uri]
+    live = _seen(heads.rows[uri], scope)
     if live is None or live.superseded_at is not None:
         raise _not_found(input)
     _refuse_ingested_reindex(input, live)
@@ -3688,7 +3692,7 @@ async def _edit_under_claim(
     except HeadMoved:  # neither the row nor the confirm is written
         if input.expected_revision is None:
             raise
-        settled = await _settled_after_head_moved(org, live.namespace, uri)
+        settled = await _settled_after_head_moved(org, live.namespace, uri, scope=scope)
         return _Edit(live, edited, changed, live.version, settled=settled)
     await marks_confirm.apply(confirmed)  # before the effects, which read the marks it closes
     # The change is stored: its audit rows come before any effect can fail.
@@ -3898,9 +3902,13 @@ async def _update_metadata(input: KnowledgeUpdateMetadataInput) -> KnowledgeUpda
     existing = pair.served
     if existing is None:
         raise _not_found(input)
-    if input.replaces is not None and existing.namespace != input.namespace:
-        # Stored apart from the target, it replaces none of the target's documents.
-        raise ValidationError(_REPLACES_APART)
+    replaces = input.replaces
+    if existing.namespace != input.namespace:
+        # Stored apart from the target, it replaces none of the target's documents and
+        # holds no `replaces` link: an empty list, as a labelled write's, changes nothing.
+        if replaces:
+            raise ValidationError(_REPLACES_APART)
+        replaces = None
     _refuse_ingested_reindex(input, existing)
     masked_heads = await _masked_heads(input, existing)
     edited, changed = _edits(input, existing, masked_heads)
@@ -3912,7 +3920,7 @@ async def _update_metadata(input: KnowledgeUpdateMetadataInput) -> KnowledgeUpda
         input.namespace,
         input.source_uri,
         derived_from=None,
-        replaces=input.replaces,
+        replaces=replaces,
         tags=edited["tags"],
     )
     # Held before the claim, the datasets' carry and the row.

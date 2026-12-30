@@ -729,11 +729,14 @@ async def stale_page(
     """The documents of `namespaces` with an open mark (in `repo_id` when set, of `cause`
     when set), after the keyset `after` (sorts last, since, namespace, source_uri), in
     that order, at most `limit`. `uri_prefixes` and `documents_term` (a term over the two
-    key columns, its values set in the parameters) narrow the documents. The marks are
-    read under every name the request's label scope reads documents under, a readable
-    shadow included (`label_scope.key_sql`), and, since a mark holds no label column, for
-    a scope that leaves rows out only those of the documents it admits: no page, cursor or
-    count depends on a document the caller cannot read."""
+    key columns that reads `loom.documents` under the request's label condition, its
+    values set in the parameters) narrow the documents. The marks are read under every
+    name the request's label scope reads documents under, a readable shadow included
+    (`label_scope.key_sql`), and, since a mark holds no label column, for a scope that
+    leaves rows out only those of the documents it admits: no page, cursor or count
+    depends on a document the caller cannot read. `documents_term` keeps only such
+    documents already; with none, the label condition is read over the documents that
+    hold an open mark alone, whose addresses bound its read of `loom.documents`."""
     scope = await label_scope.scope(org, namespaces)
     params: dict[str, Any] = {
         "org": org,
@@ -747,11 +750,14 @@ async def stale_page(
     where += prefixes_sql(params, uri_prefixes, contains=uri_contains)
     where += excluded_sql(params, documents_term)
     names = label_scope.key_sql(scope, params)
-    if not scope.plain:
+    if not scope.plain and documents_term is None:
         admitted = label_scope.namespaces_sql(scope, params, prefix="sd")
+        marked = _repo_term(params, repo_id) + _cause_term(params, cause)
         where += (
             " AND (namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents"
-            f" FINAL WHERE org = {{org:String}} AND {admitted})"
+            f" FINAL WHERE org = {{org:String}} AND {admitted} AND (namespace, source_uri) IN"
+            f" (SELECT namespace, source_uri FROM {OPEN} FINAL WHERE org = {{org:String}}"
+            f" AND {names} AND tombstoned_at IS NULL{marked}))"
         )
     rows = await (ch or _default_client()).query_all(
         f"""

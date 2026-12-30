@@ -26,7 +26,9 @@ from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import document_marks
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentListRow
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from server.memory.api.models_stewardship import StewardshipItem
+from server.memory.app import stewardship
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, ddl
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -35,6 +37,7 @@ SHADOW = naming.shadow_of(NS)
 READ, HIDDEN = 7, 9  # the shadow's label set the caller reads, and one it does not
 REMOVAL = "fin#0:default_label"  # a removal entry of the target the caller does not hold
 MODEL = "m"
+DANA = "human:dana"  # the caller, steward of the items
 AT = datetime(2026, 5, 17, 12, 0, 0)
 
 # (namespace, source_uri, label set, removal entries): one served document under each name,
@@ -189,6 +192,38 @@ async def test_the_stale_since_page_holds_the_served_documents_and_no_hidden_one
 
 
 @needs_clickhouse
+async def test_a_stale_since_page_with_a_document_filter_reads_the_documents_once() -> None:
+    """A document filter's term reads the documents under the request's label condition,
+    so the page leaves the condition to it: fails when the page keeps a document the scope
+    hides or drops a served one stored in the shadow, or reads `loom.documents` a second
+    time for the condition."""
+    term = await documents_repo.documents_term(
+        ORG,
+        [NS],
+        include_superseded=False,
+        tag_filter=None,
+        tags_none=["draft"],
+        dated=None,
+        property_equals=None,
+        exclude_replaced=False,
+        exclude=None,
+    )
+    ch = RecordedCH(*_local(*_every_document()).setup)
+    page = await document_marks.stale_page(
+        ORG,
+        [NS],
+        repo_id="",
+        after=document_marks.STALE_START,
+        limit=10,
+        documents_term=term,
+        ch=ch,
+    )
+    assert {(k.namespace, k.source_uri) for k in page} == SERVED
+    [(sql, _, _)] = ch.answers
+    assert sql.count("FROM loom.documents") == 1
+
+
+@needs_clickhouse
 async def test_a_page_read_at_shadow_addresses_serves_only_what_the_scope_admits() -> None:
     """The stale_since order reads its page's rows at the addresses it found (`list_rows_at`):
     fails when a shadow's address is read under a scope that names the shadow as its target,
@@ -265,6 +300,55 @@ def test_a_shadow_rows_write_mode_is_judged_by_its_targets_rules(
     assert list_living._mode(row, owner, RULES) == "protected"
     target = cast(Any, {**_list_row(NS, "rfc/1.md"), "protected_by": ""})
     assert list_living._mode(target, owner, RULES) == "protected"
+
+
+def _steward(uri: str) -> StewardshipItem:
+    """A document item of the target, its steward the caller."""
+    return StewardshipItem(target_kind="document", target_key=uri, steward=DANA, responsible=DANA)
+
+
+async def test_a_stale_pages_stewards_are_read_from_the_rows_targets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A document stored in a shadow is named by an item of its target: fails when the
+    page derives the items under the shadow's name, which holds none and costs a read
+    whose failure marks the list's stewards unread, or looks a shadow row's steward up
+    there."""
+    derived: list[str] = []
+
+    async def attention(org: str, namespace: str, now: datetime) -> stewardship.Attention:
+        derived.append(namespace)
+        return stewardship.Attention(items=(_steward("b.md"),))
+
+    monkeypatch.setattr(stewardship, "attention", attention)
+    rows = [_list_row(SHADOW, "b.md"), _list_row(NS, "a.md"), _list_row(SHADOW, "x.md")]
+    found = await list_living._page_attention(ORG, rows, list_living.Selection(stale=True))
+    assert derived == [NS]
+    stewards = list_living._document_stewards(found)
+    assert list_living._stewards(stewards, (SHADOW, "b.md")) == (DANA, DANA)
+    assert list_living._stewards(stewards, (NS, "a.md")) == ("", "")
+
+
+@needs_clickhouse
+async def test_mine_keeps_a_document_the_caller_stewards_stored_in_the_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An item of the target names its document under either name, and the list's label
+    condition decides which it serves: fails when `mine` keys the item by the target's
+    name alone (a labelled document the caller stewards drops out), or serves a stewarded
+    document the scope hides."""
+
+    async def spellings(org: str) -> frozenset[str]:
+        return frozenset({DANA})
+
+    monkeypatch.setattr(stewardship, "caller_spellings", spellings)
+    items = (_steward("b.md"), _steward("c.md"), _steward("a.md"))
+    mine = await list_living._mine(ORG, {NS: stewardship.Attention(items=items)})
+    term = list_living.Selection(mine=mine)._mine_term()
+    rows = await documents_repo.list_with_chunk_counts(
+        ORG, [NS], exclude=term, ch=_local(*_every_document())
+    )
+    assert _listed(rows) == SERVED
 
 
 def _chunk(
