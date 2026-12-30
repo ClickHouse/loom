@@ -855,9 +855,11 @@ def test_a_copy_a_write_there_since_keeps_is_refused_never_purged(
     collection's head is no older write, and a head under an earlier incarnation is the
     copy's only at a version the collection holds), or when the removal reads as done or
     as one to wait for, which would leave the narrowing asking again for ever, rather
-    than `refused`."""
+    than `refused`. The copy's rows are there too, so its edges stay with them, untouched:
+    no edge reads `deleted` while a row of its decision is readable."""
     left_copy.incarnations = {ID, EARLIER_INCARNATION}
     left_copy.there = there
+    left_copy.edges = [_edge(_row(NEW_KEY), "page-1")]
     got = _remove_moved()
     assert left_copy.log == [("lease", ID)]
     assert got == "refused"
@@ -874,15 +876,18 @@ def test_edges_a_removal_left_where_another_decision_took_the_key_are_written_de
     leave the decision in the collection and its edges in the mirror for every later run;
     when it purges the key, which would delete the mined decision; or when it writes any
     edge but the decision's live and kept ones (`retired` and `deleted` are left as they
-    are) or reads as done while one is not written."""
+    are), under its memory id or an earlier incarnation's of the collection's key, whose
+    edges a move copies as they are, or reads as done while one is not written."""
     copy = _row(NEW_KEY)
     mined = _row(NEW_KEY, memory_id=OTHER_ID, version=3)
     left_copy.there, left_copy.copied, left_copy.landed = mined, False, landed
+    left_copy.incarnations = {ID, EARLIER_INCARNATION}
     left_copy.edges = [
         _edge(copy, "page-1"),
         _edge(copy, "page-2", state="kept"),
         _edge(copy, "page-3", state="retired"),
         _edge(copy, "", state="deleted"),
+        _edge(_row(NEW_KEY, memory_id=EARLIER_INCARNATION), "page-5"),
         _edge(mined, "page-4"),
     ]
     assert _remove_moved() == ("busy" if landed else "")
@@ -890,7 +895,7 @@ def test_edges_a_removal_left_where_another_decision_took_the_key_are_written_de
         ("lease", ID),
         (
             "edges",
-            [(ID, "live"), (ID, "kept")],
+            [(ID, "live"), (ID, "kept"), (EARLIER_INCARNATION, "live")],
             {"state": "deleted", "cause": "moved", "pass_id": "decision.move"},
         ),
     ]

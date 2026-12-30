@@ -6,4 +6,6 @@
 -- the key the newer build moves a plain-key decision to, and moves a decision under its
 -- own key, so a narrowing writes the newer key forms only once every live process runs
 -- this version (machines.fleet_at): before then an older build would read a move the
--- newer one stopped as a part's copy, or copy a part the newer one copied again.
+-- newer one stopped as a part's copy, or copy a part the newer one copied again. A move
+-- or a split the newer build began once every live process ran this version goes on at
+-- the newer key forms if an older process comes back.

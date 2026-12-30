@@ -901,9 +901,11 @@ async def _keeper_key(change: _Change, read: _Read, keeper: str) -> tuple[str, l
     copied part, while another decision holds the key (`_key_free`). The decision's own key
     until every live server moves a decision under its part's list origin key
     (`decision_gates.narrowing_keys_ready`), as an older build moves it (rolling-upgrade
-    rule 1094). A move an earlier run began goes on where it wrote, whatever the mark: at
-    the decision's own key, as one begun before the mark, at the key under the list origin
-    while no other decision holds it, or beside that key."""
+    rule 1094). A move an earlier run began goes on where it wrote, whatever the mark,
+    while no other decision holds that key: at the decision's own key, as one begun before
+    the mark, at the key under the list origin, or beside it. A key another decision holds
+    too is named for removal, where only the decision's edges go (`_remove_moved`), and
+    never moved to but as the last choice beside a key that is taken."""
     own = read.memory_key
     key, beside = _move_forms(change, own, keeper)
     forms = list(dict.fromkeys((own, key, beside)))
@@ -917,7 +919,7 @@ async def _keeper_key(change: _Change, read: _Read, keeper: str) -> tuple[str, l
 
     to = None
     for at in forms:
-        if at in held and (at != key or await key_free()):
+        if at in held and at not in other and (at != key or await key_free()):
             to = at
             break
     if to is None:
@@ -925,7 +927,7 @@ async def _keeper_key(change: _Change, read: _Read, keeper: str) -> tuple[str, l
             to = own
         else:
             to = key if await key_free() else beside
-    return to, [at for at in forms if at in held and at != to]
+    return to, [at for at in forms if at in held and (at != to or at in other)]
 
 
 def _move_forms(change: _Change, memory_key: str, origin: str) -> tuple[str, str]:
@@ -939,10 +941,10 @@ def _move_forms(change: _Change, memory_key: str, origin: str) -> tuple[str, str
 
 
 async def _key_free(change: _Change, own: str, key: str, *, taken: bool) -> bool:
-    """Whether no decision but the one at `own` holds `key`: none in the mirror (`taken`
-    says whether one does, `_rows_at`), as the decision the mirror mined from the item's
-    copy may, and none in the collection, as a per-item decision a widening moved there
-    may."""
+    """Whether no decision but the one at `own` holds `key`: none in the mirror by its rows
+    or its edges (`taken` says whether one does, `_rows_at`), as the decision the mirror
+    mined from the item's copy may, and none in the collection, as a per-item decision a
+    widening moved there may."""
     if taken:
         return False
     if key == own:
@@ -960,10 +962,12 @@ async def _rows_at(
     """Of `keys`, those at which the mirror holds rows of the decision's own, and those at
     which it holds rows of another decision: a memory id or a record id there that the
     collection's key holds, in any version or state, or one it does not
-    (`purge_store.incarnations`, `purge_store.record_ids`). A live or kept edge there under
-    a memory id the collection's key holds is the decision's own too: a removal whose rows
-    went and whose edges are not yet written `deleted` leaves it. As `decision_moves` finds
-    a move's strays (`_strays`)."""
+    (`purge_store.incarnations`, `purge_store.record_ids`), and a live or kept edge there
+    under a memory id the collection's key holds, or one it does not. Such an edge with no
+    row beside it is what a removal whose rows went leaves until its edges are written
+    `deleted`: another decision's keeps its key from this one, whose copied edges would
+    share their sort key at a document both cite, and one under FINAL would hide the
+    other. As `decision_moves` finds a move's strays (`_strays`)."""
     org, mirror, collection = change.org, change.mirror, change.collection
     own = read.memory_key
     at = sorted(set(keys))
@@ -979,13 +983,14 @@ async def _rows_at(
         )
     mine = own_ids.get(own, set()) | {str(read.head.memory_id)}
     ours = own_recs.get(own, set())
-    edged = {
-        key[4]
+    supporting = {
+        key[4]: {str(e.memory_id) for e in of_key if e.state in SUPPORTING_STATES}
         for key, of_key in edges.items()
-        if any(e.state in SUPPORTING_STATES and str(e.memory_id) in mine for e in of_key)
     }
-    held = edged | {k for k in at if ids.get(k, set()) & mine or recs.get(k, set()) & ours}
+    held = {k for k in at if ids.get(k, set()) & mine or recs.get(k, set()) & ours}
     other = {k for k in at if ids.get(k, set()) - mine or recs.get(k, set()) - ours}
+    held |= {k for k, of_key in supporting.items() if of_key & mine}
+    other |= {k for k, of_key in supporting.items() if of_key - mine}
     return held, other
 
 

@@ -382,7 +382,7 @@ class _Copied:
 
 
 @dataclass(frozen=True, slots=True)
-class _Found:
+class _CopyLeft:
     """What a stopped move copied that its target still holds, by the source's key: the
     keys holding its rows (`rows`), and the live or kept edges of the decision the target
     holds at each key that has any (`edges`)."""
@@ -755,7 +755,7 @@ async def _strays(
     from_store: str,
     to_store: str,
     renamed: Mapping[str, str],
-) -> _Found:
+) -> _CopyLeft:
     """What the target holds, at the key a move writes each of `memory_ids` (key -> the
     memory id of its head at the source) at (`_at`), of rows a move copied from the
     source, whole or in part: a row under a memory id the source's versions of the key
@@ -765,7 +765,7 @@ async def _strays(
     every other write, so no other decision's rows match."""
     keys = sorted(memory_ids)
     if not keys:
-        return _Found()
+        return _CopyLeft()
     of_target = {_at(renamed, k): k for k in keys}
     with decision_reads(), own_write_reads():
         edges = await decision_sources.edges_of_decisions(
@@ -776,7 +776,7 @@ async def _strays(
     records_there = await purge_store.record_ids(org, to_store, sorted(of_target))
     found = sorted(of_target[t] for t in set(ids_there) | set(records_there) | set(edges_at))
     if not found:
-        return _Found()
+        return _CopyLeft()
     ids = await purge_store.incarnations(org, from_store, found)
     held_records = await purge_store.record_ids(org, from_store, found)
     mine = {k: ids.get(k, set()) | {memory_ids[k]} for k in found}
@@ -788,7 +788,7 @@ async def _strays(
         ]
         for k in found
     }
-    return _Found(
+    return _CopyLeft(
         {
             k
             for k in found
