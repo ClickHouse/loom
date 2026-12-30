@@ -54,7 +54,7 @@ export interface ReviewResult {
   dry_run?: boolean;
 }
 
-/** The row and its assignment can change independently. Both use decimal strings. */
+/** The row version is decimal text. The assignment version is an opaque value. */
 export interface EditVersions {
   ifVersion: string;
   ifRecordVersion: string;
