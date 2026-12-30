@@ -6186,6 +6186,7 @@ type ConflictRow struct {
 	ContentSHA256      *string                  `json:"content_sha256,omitempty"`
 	Sensitivity        *string                  `json:"sensitivity,omitempty"`
 	CaptureOrigin      *string                  `json:"capture_origin,omitempty"`
+	SourceClass        *string                  `json:"source_class,omitempty"`
 }
 
 // ConflictSourceCounts is a model used by Loom operations.
