@@ -1906,22 +1906,27 @@ async def _seen_under_claim(
     body: KnowledgeAddInput, head: DocumentRow | None, scope: LabelScope | None
 ) -> DocumentRow | None:
     """`_seen` of `head`, the row at the address a write of `body` read under its claim,
-    in the order the steps run. The address is split once under `scope`
-    (`write_labels.pair_versions`, which reads by its id a label set the loader did not
-    read, once). A live `head` stored since the write read the address that its read
-    would have refused (`labels.over_other_side`) then refuses the write HeadMoved (409),
-    before any hold check, as `_labelled` refuses before `prepare_text`'s: a person's kept
-    version the request is not served, any version but the caller's own kept one under a
-    kept write, and the caller's own kept version under a write that is not kept while
-    the request is served a newer version under the other name (`_claim_rows`). No write
-    removes or rewrites such a version in passing; the retry's read of the address
-    refuses the write (422 `row_key_held` or `kept_beside_shared`). Last, a hold placed
-    since on a source tag the write drops refuses it (`_holds_kept`, 423)."""
+    in the order the steps run. The head is split under `scope`
+    (`write_labels.pair_versions`, whose read by id of a label set the loader did not read
+    runs uncounted in the request), and split again beside the document under the other
+    name of the address when the write reads that one (`_beside_own_kept`). A live `head`
+    stored since the write read the address that its read would have refused
+    (`labels.over_other_side`) then refuses the write HeadMoved (409), before any hold
+    check, as `_labelled` refuses before `prepare_text`'s: a person's kept version the
+    request is not served, any version but the caller's own kept one under a kept write,
+    and the caller's own kept version under a write that is not kept while the request is
+    served a newer version under the other name. No write removes or rewrites such a
+    version in passing; the retry's read of the address refuses the write (422
+    `row_key_held` or `kept_beside_shared`). Last, a hold placed since on a source tag the
+    write drops refuses it (`_holds_kept`, 423). A head the request is not served adds no
+    statement to the request's counted work here."""
     if head is None or scope is None:
         await _holds_kept(body, head, head)
         return head
     kept = label_scope.holds_kept(getattr(body, "_label_columns", {}).get("input_namespaces", ()))
-    pair = await write_labels.pair_versions(body.org, await _claim_rows(body, head, kept), scope)
+    pair = await write_labels.pair_versions(body.org, [head], scope)
+    if (beside := await _beside_own_kept(body, head, pair, kept=kept)) is not None:
+        pair = await write_labels.pair_versions(body.org, [head, beside], scope)
     if write_labels.over_other_side(pair, head, kept=kept):
         raise HeadMoved(head.source_uri)
     seen = head if pair.admitted((head,)) else None
@@ -1929,18 +1934,22 @@ async def _seen_under_claim(
     return seen
 
 
-async def _claim_rows(body: KnowledgeAddInput, head: DocumentRow, kept: bool) -> list[DocumentRow]:
-    """`head` and, for a write of `body` that is not `kept` over a live kept version
-    (`label_rules.holds_kept`), the live document under the other name of the address:
-    the write revises the caller's own kept version only when the request is served
-    that one, not a newer version there (`labels.over_other_side`)."""
-    if kept or not _live_id(head) or not label_rules.holds_kept(head):
-        return [head]
+async def _beside_own_kept(
+    body: KnowledgeAddInput, head: DocumentRow, pair: Pair[DocumentRow], *, kept: bool
+) -> DocumentRow | None:
+    """For a write of `body` that is not `kept` over `head`, a live kept version the
+    request is served (`pair.kept`, the caller's own), the live document under the other
+    name of the address, or None: the write revises its own kept version only when the
+    request is served that one, not a newer version there (`labels.over_other_side`).
+    Nothing is read over any other head: a kept version the request is not served refuses
+    such a write whatever the other name holds, and a read there would count a statement,
+    for a head its caller cannot read, that a write at an empty address does not."""
+    if kept or not _live_id(head) or pair.kept is not head:
+        return None
     target, shadow = naming.key_names(body.namespace)
     other = target if body.namespace == shadow else shadow
     # not served: the version a write's kept head is compared against
-    found = await documents_repo.get_one(body.org, other, body.source_uri, own_write=True)
-    return [head] if found is None else [head, found]
+    return await documents_repo.get_one(body.org, other, body.source_uri, own_write=True)
 
 
 async def _head_after_removing_unserved(

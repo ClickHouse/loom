@@ -4170,22 +4170,27 @@ tombstoned one included.
   So, but for that live document, a read of the legal holds that document's source tags
   call for and, under the Postgres authority, the confirm reads sent for a head in its
   state, the statements the request counts are those of a write at an address that holds
-  nothing. The `Server-Timing` of every `knowledge.upsert` and `knowledge.bulk_add`
-  carries no store part, decided by the request alone
-  (`request_work.withhold_store_parts`): the bytes their reads read follow the documents
-  at the address, read before any refusal. The request's ledger row leaves out its statement
-  figures too, as that of any request that holds its store parts back, while
-  `cost.summary` still sums the compute of its counted statements, which it joins by
-  request id (`insights.store.usage_measures`), and so still follows those documents. The unserved head's revision still numbers the write's, as the side tables of
-  a document are keyed by revision, and a legal hold on its source tags still refuses a
-  write that changes them. A head stored there
-  since the write read the address is judged under the claim as that read judges a head
-  (`labels.over_other_side`), and one it refuses is never removed or written over in
-  passing: a person's kept version the caller is not served, a shared version under a kept
-  write, and the caller's own kept version under a write that is not kept while the caller
-  is served a newer version under the other name. A write of the text the head holds, which
-  applies its links to that head, judges it so too. The write is refused 409, and its
-  retry's read of the address refuses it (422 `row_key_held` or `kept_beside_shared`).
+  nothing. The `Server-Timing` of every `knowledge.upsert` and `knowledge.bulk_add` carries
+  no store part, decided by the request alone (`request_work.withhold_store_parts`): the
+  bytes their reads read follow the documents at the address, read before any refusal. The
+  request's ledger row leaves out its statement figures too, as that of any request that
+  holds its store parts back, while `cost.summary` still sums the compute of its counted
+  statements, which it joins by request id (`insights.store.usage_measures`), and so still
+  follows those documents. The unserved head's revision still numbers the write's, as the
+  side tables of a document are keyed by revision, and a legal hold on its source tags
+  still refuses a write that changes them. A head stored there since the write read the
+  address is judged under the claim as that read judges a head (`labels.over_other_side`),
+  and one it refuses is never removed or written over in passing: a person's kept version
+  the caller is not served, a shared version under a kept write, and the caller's own kept
+  version under a write that is not kept while the caller is served a newer version under
+  the other name. A write of the text the head holds, which applies its links to that head,
+  judges it so too. The write is refused 409, and its retry's read of the address refuses
+  it (422 `row_key_held` or `kept_beside_shared`). That judgement counts no statement for a
+  head the caller is not served: the read by id of its label set runs uncounted
+  (`labels.with_capped_kept`), and the write reads the address under the other name, to
+  compare against, only beside the caller's own kept version it is served
+  (`writes._beside_own_kept`). A kept version the caller is not served refuses the write
+  whatever that name holds, so nothing is read there.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any

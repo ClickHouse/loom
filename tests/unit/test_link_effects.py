@@ -1332,9 +1332,7 @@ async def test_a_bulk_of_150_closes_the_marks_of_a_document_its_second_wave_repl
 HIDDEN = (naming.shadow_of(NS), "kb/hidden.md")  # another label's document's address
 # A scope that reads the target and no set of its shadow, whose sets (the hidden
 # document's, 7) its loader read.
-_UNSERVED = label_scope.LabelScope(
-    targets=(NS,), shadows={}, loaded={HIDDEN[0]: frozenset({7})}
-)
+_UNSERVED = label_scope.LabelScope(targets=(NS,), shadows={}, loaded={HIDDEN[0]: frozenset({7})})
 
 
 def _anchoring_reads(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1506,9 +1504,7 @@ async def test_a_write_that_cannot_end_what_a_hidden_document_left_stores_nothin
         org=ORG, namespace=HIDDEN[0], source_uri=HIDDEN[1], title="Mine", content="# Mine\n"
     )
     with pytest.raises(RuntimeError, match="cut off"):
-        await writes.handle_knowledge_upsert(
-            body, scope=_UNSERVED
-        )
+        await writes.handle_knowledge_upsert(body, scope=_UNSERVED)
     assert (docs.documents[HIDDEN[1]], docs.chunks) == (hidden, [])
     assert [e["edge_id"] for e in store.edges if e["tombstoned_at"] is None] == ["h1"]
 
@@ -1528,7 +1524,6 @@ def _mine(uri: str = HIDDEN[1]) -> KnowledgeUpsertInput:
     return KnowledgeUpsertInput(
         org=ORG, namespace=HIDDEN[0], source_uri=uri, title="Mine", content="# Mine\n"
     )
-
 
 
 def _store_failure(how: str) -> BaseException:
@@ -1771,9 +1766,7 @@ async def test_a_same_text_write_over_a_hidden_document_parses_its_own_record(
         docs.documents[doc.source_uri] = doc.model_copy(update=gone)
 
     monkeypatch.setattr(writes, "_remove_unserved", deferred)
-    await writes.handle_knowledge_upsert(
-        body("own-agent"), scope=_UNSERVED
-    )
+    await writes.handle_knowledge_upsert(body("own-agent"), scope=_UNSERVED)
     mine, rec = docs.documents[HIDDEN[1]], parses[HIDDEN[1]]
     assert mine.content_sha256 == hidden.content_sha256 and mine.version > hidden.version + 1
     assert (rec["agent"], rec["doc_version"], rec["tombstoned_at"]) == (
