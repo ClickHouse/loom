@@ -134,6 +134,93 @@ def test_headers_share_the_byte_limit_without_displacing_short_source_lines() ->
     assert _selected(sources, "Where is the total?") == {p: set(range(1, 33)) for p in sources}
 
 
+def test_a_named_routine_keeps_a_second_check_of_the_same_field() -> None:
+    source = (
+        "# Ship this package under the terms of the default license.\n"
+        + "import calendar\n" * 30
+        + "def prepare_batch(batch):\n"
+        "    if batch.deadline is None:\n"
+        "        batch.deadline = default_deadline()\n"
+        + "    inspect(batch)\n"
+        * 52
+        + "    for item in batch:\n"
+        "        if item.deadline is None:\n"
+        "            item.deadline = batch.deadline\n"
+        "        enqueue(item)\n"
+        "\ndef ship_package():\n    return terms.deadline\n"
+    )
+    question = (
+        "What default deadline does prepare_batch set? Under what terms is the deadline copied?"
+    )
+    selected = _selected({"jobs.py": source}, question)["jobs.py"]
+    assert {32, 33, 34, 88, 89} <= selected
+    assert selected <= set(range(32, 91))
+
+
+def test_overlapping_matches_leave_room_for_the_later_branch_body() -> None:
+    source = (
+        "def archive(entries):\n"
+        + "    prepare()\n" * 18
+        + "    if entries.expired:\n"
+        + "        release_expired()\n" * 6
+        + "    if entries.pending:\n"
+        + "        archive_pending()\n" * 13
+        + "    flush()\n" * 17
+        + "    receipt = issue()\n"
+        "    if not receipt.label:\n"
+        "        receipt.label = derive(\n"
+        "            receipt.serial,\n"
+        "            clock(),\n"
+        "        )\n"
+        "    return receipt\n"
+        '\ndef format_label():\n    return "Could not get receipt label"\n'
+    )
+    question = "How are expired and pending entries archived? What label does a receipt get?"
+    selected = _selected({"archive.py": source}, question)["archive.py"]
+    assert {20, 21, 27, 28, 59, 60, 61, 62, 63} <= selected
+    assert max(selected) == 64
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How are expired and pending items processed? What happens with an empty receipt?",
+        "How does process handle expired and pending items? How does notify use an empty receipt?",
+    ],
+)
+def test_separate_routines_with_distinct_checks_keep_both_bodies(question: str) -> None:
+    source = (
+        "def process(items):\n"
+        "    if items.expired:\n        discard(items)\n"
+        + "    prepare()\n"
+        * 48
+        + "    if items.pending:\n        enqueue(items)\n"
+        "\ndef notify(receipt):\n    if receipt.empty:\n        cancel()\n"
+    )
+    selected = _selected({"jobs.py": source}, question)["jobs.py"]
+    assert {1, 2, 3, 52, 53, 55, 56, 57} <= selected
+
+
+@pytest.mark.parametrize(
+    "middle",
+    [
+        "    step()\n" * 96,
+        "    step()\n" * 24 + "    label = '" + "文" * 1600 + "'\n" + "    step()\n" * 24,
+    ],
+)
+def test_a_focused_routine_that_exceeds_either_limit_still_uses_windows(middle: str) -> None:
+    source = (
+        "def apply_rules(order):\n"
+        "    if order.expired:\n        discard(order)\n"
+        + middle
+        + "    if order.pending:\n        defer(order)\n"
+    )
+    question = "How does apply_rules handle an expired or pending order?"
+    selected = _selected({"orders.py": source}, question)["orders.py"]
+    last = source.count("\n")
+    assert {1, 2, 3, last - 1, last} <= selected
+
+
 def test_separated_actions_keep_their_own_code() -> None:
     noise = "    pending = pending.next\n" * 130
     text = (

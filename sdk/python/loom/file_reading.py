@@ -9,7 +9,7 @@ from itertools import groupby
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_options import _nodes, _text
-from loom.file_passage_terms import _ROUTINES, _invocation, _root, _tokens
+from loom.file_passage_terms import _ROUTINES, _WORD, _invocation, _root, _tokens
 from loom.file_selection import repository_path
 from loom.file_sources import _FILE_BYTES
 
@@ -34,6 +34,7 @@ class _Window(NamedTuple):
     weights: dict[str, float]
     anchor: int
     declaration: int | None = None
+    routine: Node | None = None
 
 
 def _ranges(path: str, numbers: set[int]) -> Iterator[ReadingRange]:
@@ -70,6 +71,7 @@ class _Section(NamedTuple):
     end: int
     declaration: int | None = None
     omit: range = range(0)
+    routine: Node | None = None
 
 
 def _sections(path: str, root: Node | None, lines: list[str]) -> Iterator[_Section]:
@@ -95,7 +97,11 @@ def _sections(path: str, root: Node | None, lines: list[str]) -> Iterator[_Secti
             if cursor < start:
                 yield _Section(cursor, start)
             yield _Section(
-                start, b, a, _docstring(node, lines) if path.endswith(".py") else range(0)
+                start,
+                b,
+                a,
+                _docstring(node, lines) if path.endswith(".py") else range(0),
+                node,
             )
             cursor = b
     if cursor < len(lines):
@@ -156,7 +162,7 @@ def _windows(
             max(range(len(lines)), key=lambda n: len(matches[n])),
         )
         return
-    for first, end, declaration, omit in _sections(path, root, lines):
+    for first, end, declaration, omit, routine in _sections(path, root, lines):
         indexes = [i for i in range(first, end) if i not in omit]
         if not indexes:
             continue
@@ -176,9 +182,48 @@ def _windows(
                 peak = max(ns, key=lambda n: len(matches[n]))
                 if declaration is not None and declaration not in ns:
                     ns = [declaration, *ns]
-                yield _Window(path, tuple(ns), hits, peak, declaration)
+                yield _Window(path, tuple(ns), hits, peak, declaration, routine)
             if ns[-1] == indexes[-1]:
                 break
+
+
+def _checks(routine: Node) -> set[int]:
+    """Find conditions in the routine, excluding nested routines."""
+    checks = set()
+    stack = list(routine.named_children)
+    while stack:
+        node = stack.pop()
+        if node.type in _ROUTINES:
+            continue
+        if (condition := node.child_by_field_name("condition")) is not None:
+            checks.add(condition.start_point.row)
+        stack.extend(node.named_children)
+    return checks
+
+
+def _focus(windows: list[_Window], matches: list[set[str]], names: set[str]) -> Node | None:
+    """Narrow only if one routine explains checks that no single window covers."""
+    routines = {w.routine for w in windows if w.routine is not None}
+    named = [r for r in routines if _text(r.child_by_field_name("name")).lstrip("_") in names]
+    if len(named) > 1:
+        return None
+    checks = {r: {i for i in _checks(r) if matches[i]} for r in routines}
+    if named and not any(checks[named[0]].issubset(w.lines) for w in windows):
+        return named[0]
+
+    # A common word in many conditions cannot identify a routine.
+    owners: dict[str, set[Node]] = defaultdict(set)
+    for routine, rows in checks.items():
+        for i in rows:
+            for word in matches[i]:
+                if word[0].isalpha():
+                    owners[word].add(routine)
+    distinct = {term: next(iter(rs)) for term, rs in owners.items() if len(rs) == 1}
+    if len(distinct) < 2 or len(set(distinct.values())) != 1:
+        return None
+    only = next(iter(distinct.values()))
+    rows = {i for i in checks[only] if matches[i] & distinct.keys()}
+    return None if any(rows.issubset(w.lines) for w in windows) else only
 
 
 def _score(w: _Window, values: dict[str, float], seen: dict[str, set[str]]) -> float:
@@ -219,8 +264,24 @@ def _fit(window: _Window, sizes: list[int], chosen: set[int], space: int, count:
     return set()
 
 
+def _routine_lines(
+    windows: list[_Window], question: str, lines: list[str], matches: list[set[str]]
+) -> set[int]:
+    names = {word for word in _WORD.findall(question) if _words(word)}
+    routine = _focus(windows, matches, names)
+    if routine is None:
+        return set()
+    first = next(w for w in windows if w.routine == routine)
+    omit = _docstring(routine, lines) if first.path.endswith(".py") else range(0)
+    body = range(first.lines[0], routine.end_point.row + 1)
+    return set(body) - set(omit) if len(body) - len(omit) <= _LINES else set()
+
+
 def _plan(
-    roots: dict[str, Node | None], lines: dict[str, list[str]], matches: dict[str, list[set[str]]]
+    roots: dict[str, Node | None],
+    lines: dict[str, list[str]],
+    matches: dict[str, list[set[str]]],
+    question: str,
 ) -> tuple[ReadingRange, ...]:
     sizes = {
         p: [len(s.encode()) + len(str(i + 1)) + 2 for i, s in enumerate(src)]
@@ -236,6 +297,10 @@ def _plan(
             lines
         )
         windows.extend(_windows(p, roots[p], src, matches[p], whole=whole))
+        if len(lines) == 1 and not whole and roots[p] is not None:
+            body = _routine_lines(windows, question, src, matches[p])
+            if body and _size(p, body, sizes[p]) <= space:
+                return tuple(_ranges(p, body))
     freqs = Counter(w for part in windows for w in part.weights)
     values = {
         w: math.log1p(len(windows) / n)
@@ -311,4 +376,4 @@ def reading_ranges(question: str, sources: Mapping[str, str]) -> tuple[ReadingRa
     matches = {p: [_words(line) & terms for line in lines] for p, lines in rows.items()}
     if len(trees) > 1:
         _related(trees, matches)
-    return _plan(trees, rows, matches)
+    return _plan(trees, rows, matches, question)
