@@ -579,12 +579,16 @@ narrowed or marked request. A held request finds a live mirror for
 private check, clears a row's namespace on a miss (as `memory.get_by_id` does), calls
 `audit.list` with filters that allow `memory.sensitive_read`, calls `memory.list` with
 `instruction_state`, calls `memory.instructions_sync` or `memory.instructions_plan`,
-calls `memory.delete_version` on a key that moved on after the caller's read or whose
-recovery reads the key's head, or calls `cost.summary` with `compute` among its
-`measures`. Its row leaves out the statement figures too and holds
-`store_parts_withheld = "true"`, and `cost.summary` counts its compute only for an org
-admin ([held rows](../guides/debugging.md#1-capture-the-requests-ids)); an operator
-finds its statements in `system.query_log` by request id.
+calls `memory.delete_version` on a key that moved on after the caller's read, whose
+recovery reads the key's head or that holds no head the caller is served, deletes one
+version of a key of a searchable type (`memory.delete_version`, and the deletes
+`memory.apply` and `memory.set_from_messages` make at the version they read), whose
+put-back of the chunks that version shares reads rows the caller may not be served, or
+calls `cost.summary` with `compute` among its `measures`. Its row leaves out the
+statement figures too and holds `store_parts_withheld = "true"`, and `cost.summary`
+counts its compute only for an org admin
+([held rows](../guides/debugging.md#1-capture-the-requests-ids)); an operator finds its
+statements in `system.query_log` by request id.
 
 A browser client on another origin sees only the response headers the CORS
 policy exposes when `LOOM_CORS_ORIGINS` is set: `X-Request-Id`,
