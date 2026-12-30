@@ -9503,6 +9503,38 @@ async def test_a_copy_passes_its_sources_to_the_commit(monkeypatch: pytest.Monke
     assert asked == [[("11111111-1111-1111-1111-111111111111", 1)]]
 
 
+@pytest.mark.parametrize("operation", ["memory.bulk_set", "memory.import"])
+@pytest.mark.parametrize("own", [True, False])
+async def test_a_commit_under_the_requests_key_is_noted(
+    monkeypatch: pytest.MonkeyPatch, operation: str, own: bool
+) -> None:
+    """Fails when a commit that marks the request's key is not noted (`committed`), or one
+    that does not mark it is: another row the op writes, or an op that replays none."""
+    from server.core import idempotency
+    from server.memory.store import pg_publish
+
+    marked: list[Any] = []
+
+    async def _commit_versions(rows: Any, _audits: Any, **kw: Any) -> pg_memory.Committed:
+        marked.append(kw["idempotency"])
+        return pg_memory.Committed(rows=list(rows), audits=[], seqs=[], targets=[])
+
+    monkeypatch.setattr(pg_memory, "policy_generations", AsyncMock(return_value={}))
+    monkeypatch.setattr(pg_memory, "commit_versions", _commit_versions)
+    idempotency._bound.set(("o", "key", 1))
+    idempotency._bound_op.set(operation)
+    idempotency._committed.set({})
+    row = {"org": "o", "namespace": "n", "memory_key": "k", "memory_id": "m", "version": 2}
+    row |= {"tombstoned_at": datetime(2026, 1, 1)}
+    await pg_publish.commit([row], idempotent=own)
+    replays = own and operation == "memory.bulk_set"
+    assert marked == [("o", "key", 1) if replays else None]
+    noted = {"k": idempotency.CommittedRow("m", 2, "active")} if replays else {}
+    assert dict(idempotency.committed()) == noted
+    idempotency.unbind()
+    assert not idempotency.committed()
+
+
 @pytest.mark.parametrize(
     ("caller", "actor"),
     [

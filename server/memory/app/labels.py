@@ -3218,9 +3218,9 @@ def refusal_text(e: LoomServerError) -> str:
 
 def refused_detail(e: HTTPException | LoomServerError) -> dict[str, Any]:
     """The wire detail of the 4xx `e` that refused a bulk entry, for its label or its write
-    alone, with a code and a message: a Loom error's message as the request's transport
-    words it (`refusal_text`), a detail that is text as the message, and the status as the
-    code of a detail that names none."""
+    alone, or of the 5xx that left it unwritten, with a code and a message: a Loom error's
+    message as the request's transport words it (`refusal_text`), a detail that is text as
+    the message, and the status as the code of a detail that names none."""
     if isinstance(e, LoomServerError):
         detail = {**e.to_detail(), "message": refusal_text(e)}
     elif isinstance(e.detail, Mapping):

@@ -5389,7 +5389,9 @@ async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> Knowledg
         return_exceptions=True,
     )
     unapplied = unpublished.unapplied if unpublished is not None else None
-    unpublished = _first_failure([unapplied, *ended]) or unpublished
+    _raise_failed([unapplied, *ended])
+    pending = (got for got in ended if isinstance(got, PublicationPending))
+    unpublished = next(pending, unpublished)
     held = list(out.skipped_checks_required)
     for (e, _), got in zip(apart, ended, strict=True):
         if isinstance(got, BaseException):
@@ -5444,15 +5446,13 @@ async def _write_batch(
     return out, unpublished
 
 
-def _first_failure(ended: Sequence[object]) -> PublicationPending | None:
-    """The refusal of the first write alone in `ended` that is committed but not yet
-    published, None for none. Any other failure is raised first: its entry is not stored, or
-    its links are not applied, and the refusal forbids the retry that does it."""
-    failed = [got for got in ended if isinstance(got, BaseException)]
-    for e in failed:
-        if not isinstance(e, PublicationPending):
-            raise e
-    return next((e for e in failed if isinstance(e, PublicationPending)), None)
+def _raise_failed(ended: Sequence[object]) -> None:
+    """Raise the first failure in `ended` that is no refusal of a write committed but not yet
+    published: its entry is not stored, or its links are not applied, and that refusal, which
+    the call would answer instead, forbids the retry that does it."""
+    for got in ended:
+        if isinstance(got, BaseException) and not isinstance(got, PublicationPending):
+            raise got
 
 
 def _naming_refused(

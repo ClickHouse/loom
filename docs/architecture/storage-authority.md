@@ -1364,11 +1364,18 @@ entries are written first, and a repeat applies the links. Until ClickHouse hold
 committed rows, a repeat is refused with 409 `head_unpublished`.
 
 A `memory.bulk_set` call with an idempotency key does not run again once it has committed a
-row, published or not: a repeat answers what was committed ([idempotency](#idempotency)). So
-it answers no 5xx for an entry written alone. That entry, and the later ones of its key,
-which it did not try, are `write_refused` with the code of the 5xx, in the results or, beside
-a write not yet published, in `refused_entries`. The caller sends those again under another
-key.
+row, published or not: a repeat answers what was committed ([idempotency](#idempotency)). The
+commit notes its rows on the request (`idempotency.committed`), and once there is one the
+call answers no 5xx for an entry written alone:
+
+- An entry that failed before its commit, and the later ones of its key, which the call did
+  not try, are `write_refused` with the code of the 5xx, in the results or, beside a write
+  not yet published, in `refused_entries`. The caller sends those again under another key.
+- An entry whose row is in and that failed in a later step is answered with the version and
+  id of that row, `next` naming the code.
+- When a later step of the batch itself fails, the entries written alone are written first.
+  The call then answers that error, whose repeat answers every committed row, or, when one of
+  those entries failed, `PUBLICATION_PENDING` naming it.
 
 The refusal of these three ops lists in `refused_entries` the entries the call did not store
 and the delivery will not bring, empty for none: each entry's `index` in the request, its

@@ -58,9 +58,11 @@ from server.observability import metrics
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.item_link_rows import insert_sql
+from tests.unit.test_experiment_liveness import bulk_write_stubs
 
 PLAIN = LabelSet((), (), "bot", "service_account")
 R1 = LabelSet(("r1#0",), (), "bot", "service_account")
+BULK_SET = bulk_set.handle_memory_bulk_set  # as written, for a case that runs it
 BOT = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 
 
@@ -339,17 +341,24 @@ async def test_a_5xx_fails_the_call_once_the_other_keys_writes_have_ended(
 class _KeyRow:
     """A `memory.bulk_set` caller that resends on a 5xx under one idempotency key, and the
     key's row under the Postgres authority: each commit marks it `committed`, a 200 is
-    stored, and a repeat gets the stored answer, else what was committed, else runs."""
+    stored, and a repeat gets the stored answer, else what was committed, else runs.
+    `pending` and `late` say how a write (its memory key, or "batch") ends once committed:
+    not yet published, with its answer known or not, or in the error of a later step."""
 
     def __init__(self, calls: Calls, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.committed: list[str] = []
+        self.committed: dict[str, idempotency.CommittedRow] = {}
         self.stored: Any = None
-        self.pending: dict[str, Any] = {}  # memory key, or "batch" -> the answer is known
+        self.pending: dict[str, bool] = {}
+        self.late: dict[str, Exception] = {}
         batch, alone = bulk_set.handle_memory_bulk_set, write.handle_memory_set
 
         def commit(name: str, keys: list[str], answer: Any) -> Any:
-            if idempotency.bound_key() is not None:
-                self.committed += keys
+            idempotency.note_committed(
+                {"memory_key": k, "memory_id": f"id-{k}", "version": 7 + len(self.committed)}
+                for k in keys
+            )
+            if name in self.late:
+                raise self.late[name]
             if name not in self.pending:
                 return answer
             return answered(answer if self.pending[name] else None, PublicationPending())
@@ -363,13 +372,13 @@ class _KeyRow:
 
         monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch_commits)
         monkeypatch.setattr(write, "handle_memory_set", alone_commits)
-        monkeypatch.setattr(idempotency, "bound_key", lambda: ("acme", "k", 1))
 
     async def send(self, body: MemoryBulkSetInput) -> dict[str, Any]:
         if self.stored is not None:
             return self.stored
         if self.committed:
-            return {"written": self.committed, "idempotent_replay": "committed"}
+            return {"written": list(self.committed), "idempotent_replay": "committed"}
+        idempotency._committed.set(self.committed)  # as `check_owned` claims the key
         self.stored = (await bulk_labels.handle_memory_bulk_set_op(body)).model_dump()
         return self.stored
 
@@ -430,6 +439,91 @@ async def test_a_keyed_call_not_yet_published_names_the_entries_a_5xx_left_out(
     )
     assert detail.get("code") == "PUBLICATION_PENDING"
     assert detail["refused_entries"] == [{"index": 2, "key": "down", "reason": "REQUEST_DEADLINE"}]
+
+
+async def test_an_entry_a_later_step_failed_is_answered_as_stored(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write alone that is committed and then fails in a later step is named as
+    not stored, holds back the later entry of its key, or ends the call in a 5xx whose resend
+    loses the entry that failed before its commit."""
+    calls.raises = {"down": BackendUnavailableError("down")}
+    key = _KeyRow(calls, monkeypatch)
+    key.late = {"late": RuntimeError("SELECT x")}
+    out = await key.call(
+        _input(
+            {"memory_key": "late", "value": "0", "labels": ["r1"]},
+            {"memory_key": "down", "value": "1", "labels": ["r1"]},
+            {"memory_key": "late", "value": "2", "labels": ["r1"]},
+        )
+    )
+    first, down, second = out["written"]
+    assert (down["memory_key"], down["conflict_verdict"]) == ("down", "write_refused")
+    for row in (first, second):
+        assert (row["memory_id"], row["conflict_verdict"]) == ("id-late", "")
+        assert row["next"] == "stored; a step after the write failed: INTERNAL_ERROR"
+        assert row["input_namespaces"] == ["r1"]
+    assert (first["version"], second["version"]) == (7, 8)
+
+
+@pytest.mark.parametrize("fails", [True, False])
+async def test_a_batch_a_later_step_failed_writes_the_labelled_entries_first(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """Fails when the error of a step after the batch's commit leaves the labelled entries
+    unwritten, or one that a 5xx left out unnamed: the resend answers the committed rows
+    alone, which are all of them only when each labelled entry is in."""
+    calls.raises = {"down": BackendUnavailableError("down")} if fails else {}
+    key = _KeyRow(calls, monkeypatch)
+    key.late = {"batch": BackendUnavailableError("graph")}
+    out = await key.call(
+        _input(
+            {"memory_key": "plain", "value": "0"},
+            {"memory_key": "kept", "value": "1", "labels": ["r1"]},
+            {"memory_key": "down", "value": "2", "labels": ["r1"]},
+        )
+    )
+    if fails:
+        assert out["code"] == "PUBLICATION_PENDING"
+        assert out["refused_entries"] == [
+            {"index": 2, "key": "down", "reason": "BACKEND_UNAVAILABLE"}
+        ]
+        assert list(key.committed) == ["plain", "kept"]
+    else:
+        assert out == {
+            "written": ["plain", "kept", "down"],
+            "idempotent_replay": "committed",
+        }
+
+
+async def test_a_follow_up_of_a_published_batch_that_fails_leaves_no_labelled_entry_out(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The batch's own path raises the error of `_bulk_follow_ups` after its commit. Fails
+    when that ends the call before the labelled entry is written."""
+    insert = bulk_set._bulk_insert
+
+    async def committed(ch: Any, state: Any) -> None:
+        await insert(ch, state)
+        idempotency.note_committed(state.memory_rows)
+
+    async def follow_ups(*_: Any) -> None:
+        raise BackendUnavailableError("graph")
+
+    bulk_write_stubs(monkeypatch)
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", BULK_SET)
+    monkeypatch.setattr(bulk_set, "_bulk_insert", committed)
+    monkeypatch.setattr(bulk_set, "_bulk_follow_ups", follow_ups)
+    idempotency._committed.set({})
+    with pytest.raises(BackendUnavailableError, match="graph"):
+        await bulk_labels.handle_memory_bulk_set_op(
+            _input(
+                {"memory_key": "plain", "value": "Deploys run on Friday"},
+                {"memory_key": "labelled", "value": "1", "labels": ["r1"]},
+            )
+        )
+    assert list(idempotency.committed()) == ["plain"]
+    assert [b.memory_key for b in calls.alone] == ["labelled"]
 
 
 async def test_a_keyed_call_that_committed_nothing_answers_the_5xx(
