@@ -100,6 +100,38 @@ def test_ddl_read_back_names_the_aliases_again() -> None:
         ("TO x.t AS WITH c AS (SELECT k FROM {db}.keys) SELECT k FROM x.s WHERE k IN (c)", True),
         ("TO x.t AS SELECT k FROM x.s WHERE k NOT IN ({db}.keys)", True),
         ("TO x.t AS SELECT k FROM x.s WHERE in(k, {db}.keys)", True),
+        # The name is given in another query than the one that holds the `IN`.
+        (
+            "TO x.t AS SELECT k FROM x.s WHERE k IN (SELECT {db}.k FROM x.s AS {db}) "
+            "AND k IN ({db}.keys)",
+            True,
+        ),
+        (
+            "TO x.t AS SELECT {db}.k FROM x.s AS {db} WHERE k IN (SELECT k FROM x.u WHERE "
+            "k IN ({db}.keys))",
+            True,
+        ),
+        (
+            "TO x.t AS SELECT {db}.k FROM x.s AS {db} UNION ALL SELECT k FROM x.s WHERE "
+            "k IN ({db}.keys)",
+            True,
+        ),
+        (
+            "TO x.t AS WITH c AS (SELECT {db}.k FROM x.s AS {db}) SELECT k FROM c WHERE "
+            "k IN ({db}.keys)",
+            True,
+        ),
+        ("TO x.{db} AS SELECT k FROM x.s WHERE k IN ({db}.keys)", True),
+        (
+            "TO x.t AS SELECT a.k FROM x.s AS a INNER JOIN x.u AS b ON a.{db} = b.k WHERE "
+            "a.k IN ({db}.keys)",
+            True,
+        ),
+        (
+            "TO x.t (`{db}` String) DEFINER = {db} SQL SECURITY DEFINER AS SELECT k FROM x.s "
+            "WHERE k IN ({db}.keys)",
+            True,
+        ),
         # The name is an alias, a table or a query of the view's own, and qualifies a column.
         ("TO x.t AS SELECT {db}.k FROM x.s AS {db}", False),
         ("TO x.t AS SELECT n, {db}.k FROM x.s AS {db}", False),
@@ -109,6 +141,17 @@ def test_ddl_read_back_names_the_aliases_again() -> None:
         ("TO x.t AS SELECT v FROM x.s AS {db} ARRAY JOIN a AS w, {db}.a AS v", False),
         ("TO x.t AS SELECT {db}.k FROM x.s AS {db} WHERE k IS DISTINCT FROM {db}.k", False),
         ("TO x.t AS SELECT {db}.k FROM x.s AS {db} WHERE k IN ({db}.k)", False),
+        ("TO x.t AS SELECT k FROM x.{db} WHERE k IN ({db}.k)", False),
+        (
+            "TO x.t AS SELECT a.k FROM x.s AS a INNER JOIN x.u AS b ON a.k = b.k, x.{db} "
+            "WHERE a.k IN ({db}.k)",
+            False,
+        ),
+        (
+            "TO x.t AS SELECT k FROM x.s WHERE k IN (SELECT k FROM x.s AS {db} WHERE "
+            "k IN ({db}.k))",
+            False,
+        ),
         ("TO x.t AS SELECT {db}.k FROM x.s AS {db} GROUP BY k, {db}.k", False),
         # Another database, and a string.
         ("TO x.t AS SELECT k FROM {db}_damaged.memory", False),
@@ -120,7 +163,10 @@ def test_a_view_names_the_schema_only_by_a_table_of_it(
     monkeypatch: pytest.MonkeyPatch, db: str, ddl: str, names: bool
 ) -> None:
     monkeypatch.setattr(settings, "ch_database", db)
-    assert ch_names.names_schema(f"CREATE MATERIALIZED VIEW x.v {ddl.format(db=db)}") is names
+    # The view's own name changes nothing, also when it is the database's.
+    for view in ("v", db):
+        sql = f"CREATE MATERIALIZED VIEW x.{view} {ddl.format(db=db)}"
+        assert ch_names.names_schema(sql) is names
 
 
 def test_ddl_names_the_configured_schema(renamed: None) -> None:

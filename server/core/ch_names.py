@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import functools
 import re
-from itertools import pairwise
 from typing import Any
 
 from server.settings import settings
@@ -151,6 +150,9 @@ _CLAUSES = dict.fromkeys(("TO", "FROM", "JOIN"), True) | dict.fromkeys(
     + ("LIMIT", "SETTINGS"),
     False,
 )
+# What a query's first word, SELECT or WITH, follows; a WITH of a clause (`WITH FILL`)
+# follows none of them.
+_QUERY_STARTS = frozenset(("AS", "(", "UNION", "INTERSECT", "EXCEPT", "ALL", "DISTINCT"))
 _IN = re.compile(r"(?:global)?(?:not)?(?:null)?in(?:ignoreset)?", re.IGNORECASE)
 
 
@@ -159,29 +161,45 @@ def names_schema(ddl: str) -> bool:
     the schema's configured database: as its `TO` table, in a `FROM` or a join, or as the
     set of an `IN`. A column qualified by an alias or a table spelled as the database is
     (`SELECT loom.org FROM reports.source AS loom`) names none. `IN (loom.x)` can be
-    either; it is a column where the view gives that name to something itself."""
+    either; it is read as a column only in a query that itself gives that name to one of
+    its tables or expressions. An alias of an enclosing query does not reach it, and the
+    view's own name and its definer are no alias. The DDL does not list the columns of a
+    source: where such a query has no column `x`, ClickHouse reads the table `x`, and this
+    misses it."""
     db = database()
     spelled = {db, f"`{db}`", f'"{db}"'}
     words = [w for w in _LEXEMES.findall(ddl) if not w.startswith(("--", "/*"))]
     words = ["", *words, ""]
-    given = any(w in spelled and after != "." for w, after in pairwise(words))
-    # For each open parenthesis, the word before it and whether its clause lists tables.
-    within: list[tuple[str, bool]] = [("", False)]
+    bound: set[int] = set()  # the queries that give the name to something of their own
+    sets: set[int] = set()  # the queries with an `IN` of a name the database qualifies
+    queries = 0
+    # For each open parenthesis: the word before it, its query, and whether the clause it
+    # is in lists tables.
+    within: list[tuple[str, int, bool]] = [("", 0, False)]
     for i, w in enumerate(words[1:-1], 1):
-        before = words[i - 1]
-        opener, tables = within[-1]
+        before, after = words[i - 1], words[i + 1]
+        opener, query, tables = within[-1]
         if w == "(":
-            within.append((before, False))
+            within.append((before, query, False))
         elif w == ")" and len(within) > 1:
             within.pop()
+        elif w in ("SELECT", "WITH") and before in _QUERY_STARTS:
+            queries += 1
+            within[-1] = (opener, queries, False)
         elif w in _CLAUSES and before != "DISTINCT":  # not `IS DISTINCT FROM`
-            within[-1] = (opener, _CLAUSES[w] and before != "ARRAY")
-        elif w in spelled and words[i + 1] == ".":
-            if tables and (before in _CLAUSES or before == ","):
+            within[-1] = (opener, query, _CLAUSES[w] and before != "ARRAY")
+        elif w in spelled:
+            listed = tables and (before in _CLAUSES or before == ",")
+            if after == "." and listed:
                 return True
-            if before in ("(", ",") and _IN.fullmatch(opener) and not given:
-                return True
-    return False
+            if after == "." and before in ("(", ",") and _IN.fullmatch(opener):
+                sets.add(query)
+            # An alias, a query of a WITH, or a table of another database.
+            # `ON a.loom = b.k` has a column there, so the word before the database counts.
+            other = tables and before == "." and (words[i - 3] in _CLAUSES or words[i - 3] == ",")
+            if after != "." and (before == "AS" or listed or other):
+                bound.add(query)
+    return not sets <= bound
 
 
 # The driver methods that take a statement first, positionally or by name.
