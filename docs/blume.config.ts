@@ -56,6 +56,8 @@ export default defineConfig({
     },
     mcp: {
       enabled: true,
+      // The docs search server. The self-hosted server is a separate catalog entry.
+      name: "ClickHouse Loom docs search",
     },
   },
   i18n: {
