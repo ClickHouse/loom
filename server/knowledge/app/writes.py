@@ -697,14 +697,14 @@ async def _holds_kept(
     replaces at its address, under the holds of its target: a document stored in a shadow
     is held as one of the target's. A document the request's label scope does not admit
     (`seen` is not `stored`, `_seen`) is replaced too, so its tags are kept as well, and
-    the refusal is worded as for a caller who reads no hold: it names nothing of that
-    document."""
+    the refusal is worded as for a caller who reads no hold (`unserved`): it names nothing
+    of that document."""
     await legal_holds.assert_tags_kept(
         body.org,
         body.namespace,
         {body.source_uri: (stored, body.tags)},
-        caller_is_admin=None if seen is stored else False,
         holds_of=naming.target_of(body.namespace),
+        unserved={body.source_uri} if seen is not stored else frozenset(),
     )
 
 
@@ -719,11 +719,10 @@ async def _entries_holds_kept(
     addresses by source_uri, of which `seen` holds the ones the call decides over
     (`_seen_all`): a document the request is not served is replaced too, so its tags are
     kept as well, from the same read of the holds as the rest, and a refusal that holds
-    only such documents is worded as for a caller who reads no hold (`unserved`). The
-    refusal names every entry of the call."""
+    only such documents is worded as for a caller who reads no hold (`unserved`)."""
     writes = {e.source_uri: (stored.get(e.source_uri), e.tags) for e in entries}
     unserved = {uri for uri, (row, _) in writes.items() if seen.get(uri) is not row}
-    await legal_holds.assert_tags_kept(org, namespace, writes, named=len(writes), unserved=unserved)
+    await legal_holds.assert_tags_kept(org, namespace, writes, unserved=unserved)
 
 
 def _original_names(
@@ -5034,7 +5033,7 @@ async def _remove_unserved_many(org: str, namespace: str, docs: Sequence[Documen
         # No audit row of the request takes the label of a document left behind.
         with audit_label.unnoted():
             async with _removal("knowledge.delete", org, namespace, uris):
-                await _delete_stored(org, namespace, uris, gone, gone, route="knowledge.delete")
+                await _delete_stored(org, namespace, uris, gone, route="knowledge.delete")
     except PublicationPending:
         pass  # committed: the lanes publish it
     except STORE_REFUSALS as e:  # they stay, and the rows land above them
@@ -5824,9 +5823,9 @@ async def handle_knowledge_bulk_delete_op(
     shadow documents are deleted in a commit of their own, before the namespace's: a
     refusal of the second leaves the first in place, so the call can partly succeed, and
     a resend of it then deletes the namespace's document at an address whose shadow
-    document went, which that address now serves (`knowledge.delete` leaves it, served
-    next). A shadow commit whose publication is owed (PublicationPending) still lets the
-    namespace's pass run, then is raised."""
+    document went, which `knowledge.delete` removes in its first call. A shadow commit
+    whose publication is owed (PublicationPending) still lets the namespace's pass run,
+    then is raised; a refused namespace pass answers its own refusal instead."""
     uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     org = input.org
     writer = writer_actor()
@@ -5882,7 +5881,6 @@ async def _bulk_delete_served(
         )
     acted = set(here)
     rows = [d for d in latest if d.source_uri in acted]
-    live = [d for d in rows if d.superseded_at is None]
     # Every address the namespace's pass deletes, live ones too, as `_bulk_delete` reads,
     # and each hidden one at the version read.
     read = dict.fromkeys(here, 0) | hidden | {d.source_uri: d.version for d in rows}
@@ -5912,11 +5910,11 @@ async def _bulk_delete_served(
         if apart:
             uris_apart = [d.source_uri for d in apart]
             try:
-                counts |= await _delete_stored(org, stored_apart, uris_apart, apart, apart)
+                counts |= await _delete_stored(org, stored_apart, uris_apart, apart)
             except PublicationPending as e:  # committed: the lanes publish it
                 pending = e
         if here or hidden:
-            counts |= await _delete_stored(org, ns, here, rows, live, counted=list(hidden))
+            counts |= await _delete_stored(org, ns, here, rows, counted=list(hidden))
     if pending is not None:
         raise pending
     return _bulk_delete_answer(input, counts)
@@ -5950,7 +5948,7 @@ async def _bulk_delete(
     # Recorded once the call is allowed, every named source found or not: a refused
     # call writes no record.
     async with _removal("knowledge.bulk_delete", input.org, input.namespace, uris):
-        counts = await _delete_stored(input.org, input.namespace, uris, latest, existing_docs)
+        counts = await _delete_stored(input.org, input.namespace, uris, latest)
     return _bulk_delete_answer(input, counts)
 
 
@@ -5973,19 +5971,19 @@ async def _delete_stored(
     namespace: str,
     uris: list[str],
     latest: list[DocumentRow],
-    existing_docs: list[DocumentRow],
     *,
     route: str = "knowledge.bulk_delete",
     counted: Sequence[str] = (),
 ) -> dict[str, int]:
-    """The delete of the sources `uris` of `namespace`, whose latest rows are `latest`
-    (the live ones `existing_docs`), once judged, inside its removal, its effects under
-    `route`: the chunks each one retired, by source_uri. `counted`: addresses of
-    `namespace` the delete leaves, whose documents its caller is not served: their chunks
-    are counted with the rest's and the figures dropped, so the statements it sends do
-    not depend on those documents."""
+    """The delete of the sources `uris` of `namespace`, whose latest rows are `latest`,
+    the live ones tombstoned, once judged, inside its removal, its effects under `route`:
+    the chunks each one retired, by source_uri. `counted`: addresses of `namespace` the
+    delete leaves, whose documents its caller is not served: their chunks are counted
+    with the rest's and the figures dropped, so the statements it sends do not depend on
+    those documents."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
+    existing_docs = [d for d in latest if d.superseded_at is None]
     retired = {d.source_uri: d.version for d in latest}
     counts = await knowledge_repo.count_active_by_uri(org, namespace, [*uris, *counted])
     for u in counted:

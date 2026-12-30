@@ -15,6 +15,7 @@ set."""
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -24,14 +25,16 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core import governance_journal, label_scope, naming
+from server.core import ch, governance_journal, label_scope, naming
 from server.core.errors import DocumentLockedError, LegalHoldError
 from server.core.pg_lease import PublicationPending
+from server.core.store import governance_outbox
 from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput, KnowledgeBulkDeleteInput
 from server.knowledge.api.ops_knowledge import knowledge_bulk_delete
 from server.knowledge.app import document_effects, document_rules, legal_holds
 from server.knowledge.app import writes as kh
-from server.knowledge.domain.legal_holds import Hold, HoldsUnreadable, Target
+from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain.legal_holds import Hold, HoldsUnreadable, Target, hold_label
 from server.knowledge.domain.review_rules import review_rules_of
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
@@ -39,6 +42,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved, HeadUnpublished
 from server.memory.app import labels as write_labels
+from server.settings import settings
 from tests.unit.document_store_fake import DocumentWrites
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 
@@ -51,6 +55,7 @@ REMOVAL = "fin#0:default_label"  # a removal entry of the target the caller does
 AGENT = "sa:writer"
 PERSON = "human:ada@example.com"
 SET_AT = datetime(2030, 1, 1)
+JOURNAL_REMOVAL = governance_journal.removal  # the journal's, which the fixtures stub
 
 
 def _lacks_the_removal(monkeypatch: pytest.MonkeyPatch, *, shadow_served: bool = False) -> None:
@@ -100,6 +105,8 @@ class Removed:
     commits: int = 0  # the commits sent that carried tombstones, refused ones too
     holds_read: int = 0  # the reads of the target's holds, failed ones too
     filed: list[tuple[str, str]] = field(default_factory=list)  # each record's path, name
+    # Whether each read of the holds read with sequential consistency.
+    sequential: list[bool] = field(default_factory=list)
 
     def of(self) -> list[tuple[str, str, int]]:
         """Each tombstone's address, document and revision."""
@@ -132,6 +139,7 @@ def _removing(
     async def held_set(org: str, namespace: str) -> Any:
         assert namespace == NS, "the target's holds"
         r.holds_read += 1
+        r.sequential.append(ch.sequential_reads_active())
         if holds_unread:
             raise HoldsUnreadable("the read was cut off")
         return SimpleNamespace(covers=lambda names, uri: uri in held)
@@ -302,6 +310,39 @@ def test_a_batch_removes_the_heads_its_caller_is_not_served_at_once_and_a_hold_k
     assert store.documents[OTHER].version > removed.tombstones[0].version
 
 
+def test_a_batch_reads_after_its_own_removal_with_sequential_consistency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The batch removes a head its caller is not served, then reads what the address
+    holds to number the entry's row past it. Fails when the holds read or that read goes
+    without sequential consistency (`own_write_reads`): a replica behind the removal's
+    commit answers the head the tombstone went over, and the entry's row, numbered past
+    that head, lands below the tombstone, so the address reads as deleted."""
+    store = DocumentWrites(monkeypatch)
+    _bulk(URI)
+    _hide(store)
+    removed = _removing(monkeypatch, store)
+    _lacks_the_removal(monkeypatch)
+    get_many_by_uris = documents_repo.get_many_by_uris
+    after: list[tuple[list[str], bool]] = []  # each read of heads once the removal committed
+
+    async def noted(org: str, namespace: str, uris: list[str], **kw: Any) -> list[DocumentRow]:
+        if removed.tombstones:
+            after.append((list(uris), ch.sequential_reads_active()))
+        return await get_many_by_uris(org, namespace, uris, **kw)
+
+    monkeypatch.setattr(documents_repo, "get_many_by_uris", noted)
+    entries = [{"source_uri": URI, "content": "new text", "title": "T"}]
+    asyncio.run(
+        kh.handle_knowledge_bulk_add(
+            KnowledgeBulkAddInput.model_validate({"org": ORG, "namespace": NS, "entries": entries})
+        )
+    )
+    assert len(removed.tombstones) == 1 and removed.sequential == [True]
+    assert after[0] == ([URI], True)
+    assert store.documents[URI].version > removed.tombstones[0].version
+
+
 @pytest.mark.parametrize("failure", ["holds unread", "commit refused"])
 def test_a_batch_whose_removal_fails_leaves_every_head_its_caller_is_not_served(
     monkeypatch: pytest.MonkeyPatch, failure: str
@@ -335,15 +376,15 @@ def test_a_batch_whose_removal_fails_leaves_every_head_its_caller_is_not_served(
     assert all(store.documents[h.source_uri].version > h.version for h in hidden)
 
 
-def _wiki_hold() -> Hold:
-    """An active hold of the target on the source named wiki."""
+def _source_hold(hold_no: int, source: str) -> Hold:
+    """An active hold of the target on the source named `source`, for "Matter <hold_no>"."""
     return Hold(
         org=ORG,
         namespace=NS,
-        hold_no=9,
+        hold_no=hold_no,
         state="active",
-        reason="Matter 9",
-        targets=(Target("source", "wiki", "id-wiki"),),
+        reason=f"Matter {hold_no}",
+        targets=(Target("source", source, f"id-{source}"),),
         placed_by=PERSON,
         placed_at=SET_AT,
         updated_by=PERSON,
@@ -383,7 +424,7 @@ def test_a_hold_on_a_head_its_caller_is_not_served_is_worded_for_a_reader_of_no_
 
     async def active_holds(org: str, namespace: str) -> list[Hold]:
         reads.append("holds")
-        return [_wiki_hold()] if hold_on[0] else []
+        return [_source_hold(9, "wiki")] if hold_on[0] else []
 
     async def presence(org: str, namespace: str, uris: Any, **_: Any) -> dict[str, Any]:
         reads.append("names")
@@ -403,6 +444,55 @@ def test_a_hold_on_a_head_its_caller_is_not_served_is_worded_for_a_reader_of_no_
     # One read of the holds per check, and of the heads' names once one is held.
     checks = ["holds", "names"] if placed == "before the call" else ["holds", "holds", "names"]
     assert reads == checks
+    assert (store.documents[URI], store.documents[OTHER]) == (hidden, served)
+
+
+@pytest.mark.parametrize("placed", ["before the call", "while it embeds"])
+def test_an_admins_refusal_names_the_holds_of_the_served_documents_alone(
+    monkeypatch: pytest.MonkeyPatch, placed: str
+) -> None:
+    """An entry drops a source tag held by Matter 1 of a head its caller, a namespace
+    admin, is served; another drops a tag held by Matter 9 of a head under a removal the
+    caller does not hold. Fails when the refusal names the document the caller is not
+    served or its hold: its address among the held ones, or Matter 9's id among the hold
+    ids or in the message. The refusal reads as the one the served entry alone would get,
+    worded for an admin."""
+    store = DocumentWrites(monkeypatch)
+    _bulk(URI, OTHER)
+    hidden = _hide(store, tags=["source:wiki"])
+    served = store.documents[OTHER] = store.documents[OTHER].model_copy(
+        update={"tags": ["source:other"]}
+    )
+    _lacks_the_removal(monkeypatch)
+    hold_on = [placed == "before the call"]
+    embed_many = store.embedder.embed_many
+
+    async def placed_while_embedding(texts: list[str]) -> list[list[float]]:
+        hold_on[0] = True
+        return await embed_many(texts)
+
+    async def active_holds(org: str, namespace: str) -> list[Hold]:
+        return [_source_hold(1, "other"), _source_hold(9, "wiki")] if hold_on[0] else []
+
+    async def presence(org: str, namespace: str, uris: Any, **_: Any) -> dict[str, Any]:
+        return {}  # the names come from the rows the write read
+
+    async def an_admin(*_: Any, **__: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(legal_holds, "_active_holds", active_holds)
+    monkeypatch.setattr(legal_holds, "_presence", presence)
+    monkeypatch.setattr(authz, "row_reach", an_admin)
+    store.embedder.embed_many = placed_while_embedding  # type: ignore[method-assign]
+    with pytest.raises(LegalHoldError) as e:
+        _bulk(URI, OTHER)
+    extra = e.value.extra
+    assert (extra["held"], extra["held_count"]) == ([OTHER], 1)
+    assert extra["hold_ids"] == [hold_label(1)] and "Matter 9" not in e.value.message
+    assert e.value.message == (
+        f"1 of these 2 documents is on legal hold ({hold_label(1)}), so nothing was "
+        "written. Keep their source tags in the write."
+    )
     assert (store.documents[URI], store.documents[OTHER]) == (hidden, served)
 
 
@@ -478,6 +568,9 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
         namespace = rows[0]["namespace"]
         if namespace == s.refuse_in:
             raise HeadMoved(rows[0]["source_uri"])
+        # As the store under the ClickHouse authority: a removal's record goes once the
+        # refusals passed, right before the first write.
+        await governance_journal.record_pending()
         s.inserted.append(namespace)
         for r in rows:
             key = (r["namespace"], r["source_uri"])
@@ -670,6 +763,54 @@ def test_a_shadow_commit_whose_publication_is_owed_still_lets_the_target_pass_ru
         _bulk_delete(URI, OTHER)
     assert not shelf.live(SHADOW, URI) and not shelf.live(NS, OTHER)
     assert shelf.inserted == [SHADOW, NS] and shelf.effects == [(NS, OTHER)]
+
+
+def test_an_owed_shadow_publication_then_a_refused_target_commit_answers_the_refusal(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shadow's commit is in with its publication owed, and the target's is refused
+    (HeadMoved). Fails when the call answers PublicationPending: a committed answer tells
+    the caller the target document went, and a client never resends it. The call answers
+    the refusal, the shadow document gone and the target one live with its chunks."""
+    shelf.put(_doc(SHADOW, URI), chunks=2)
+    shelf.put(_doc(NS, OTHER), chunks=3)
+    shelf.pending_in, shelf.refuse_in = SHADOW, NS
+    _lacks_the_removal(monkeypatch, shadow_served=True)
+    with pytest.raises(HeadMoved):
+        _bulk_delete(URI, OTHER)
+    assert not shelf.live(SHADOW, URI) and shelf.live(NS, OTHER)
+    assert shelf.chunks[(NS, OTHER)] == 3 and shelf.inserted == [SHADOW]
+
+
+def test_a_bulk_delete_that_partly_succeeds_leaves_one_record_of_every_address(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The journal's removal, under the ClickHouse authority with a journal store: the
+    shadow's commit goes in and the target's is refused (HeadMoved). Fails when the call
+    leaves no governance record, though it removed the shadow document (the target's
+    refusal dropping the record the shadow's commit carried), more than one, one written
+    after a commit, or one that names fewer addresses than the call or is filed under the
+    shadow: a restore past the record would not take the shadow document out again."""
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    monkeypatch.setattr(settings, "document_object_store", "s3")
+    monkeypatch.setattr(settings, "governance_journal_store", "")
+    monkeypatch.setattr(governance_journal, "removal", JOURNAL_REMOVAL)
+    records: list[tuple[dict[str, Any], list[str]]] = []  # each row, the commits before it
+
+    async def insert_ch(rows: list[dict[str, Any]], **_: Any) -> None:
+        records.extend((dict(r), list(shelf.inserted)) for r in rows)
+
+    monkeypatch.setattr(governance_outbox, "insert_ch", insert_ch)
+    shelf.put(_doc(SHADOW, URI), chunks=2)
+    shelf.put(_doc(NS, OTHER), chunks=3)
+    shelf.refuse_in = NS
+    _lacks_the_removal(monkeypatch, shadow_served=True)
+    with pytest.raises(HeadMoved):
+        _bulk_delete(URI, OTHER)
+    assert not shelf.live(SHADOW, URI) and shelf.live(NS, OTHER)
+    [(record, before)] = records
+    assert (record["kind"], record["namespace"], before) == ("knowledge.bulk_delete", NS, [])
+    assert json.loads(record["body"])["addresses"] == [address_sha256(URI), address_sha256(OTHER)]
 
 
 def test_a_bulk_delete_leaves_a_hidden_target_document_beside_a_served_shadow_one(

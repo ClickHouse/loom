@@ -14,7 +14,6 @@ import pytest
 
 from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.store import governance_outbox
-from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import move, writes
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.legal_holds import HeldSet
@@ -103,10 +102,8 @@ async def _bulk_delete(monkeypatch: pytest.MonkeyPatch) -> None:
         return {URI: 1}
 
     monkeypatch.setattr(chunks, "count_active_by_uri", counts)
-    doc = _doc()
-    body = KnowledgeBulkDeleteInput(org=ORG, namespace=NS, source_uris=[URI])
     async with writes._removal("knowledge.bulk_delete", ORG, NS, [URI]):
-        await writes._bulk_delete_judged(body, [URI], [doc], [doc])
+        await writes._delete_stored(ORG, NS, [URI], [_doc()])
 
 
 async def _move_source(monkeypatch: pytest.MonkeyPatch) -> None:

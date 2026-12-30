@@ -4098,10 +4098,11 @@ tombstoned one included.
   served shadow document it deletes, and deletes the served shadow documents in a commit
   of their own before the target's, so a refusal of the second leaves the first in place:
   the call can partly succeed, and a resend of it then deletes the target's document at
-  an address whose shadow document went, which that address now serves, where
-  `knowledge.delete` leaves it to be served next. A shadow commit whose publication is
-  still owed lets the target's pass run before the call answers 503
-  `PUBLICATION_PENDING`. Its governance record is filed under the target. The
+  an address whose shadow document went, which `knowledge.delete` removes in its first
+  call. A shadow commit whose publication is still owed lets the target's pass run, and
+  the call then answers 503 `PUBLICATION_PENDING`; a refused target pass answers its own
+  refusal instead, since a committed 503 would tell the caller the target's documents
+  went. Its governance record is filed under the target. The
   in-process removals that call it (a privacy removal's tombstones, a source's retirement,
   a released hold's deletes) delete the target's documents whatever a reader may see.
   `knowledge.update_metadata` edits the served document under the name it is
@@ -4167,16 +4168,16 @@ tombstoned one included.
   too. The write is refused 409, and its retry's read of the address refuses it (422
   `row_key_held` or `kept_beside_shared`). A `knowledge.bulk_add` entry written by the
   batch path is written over a head under the target it is not served as a single write
-  is, from one split of every entry's head, and its conflict, `unchanged` under
-  `replace`, refusal and inherited columns name no such head. The batch needs no such check of a kept version under its
-  claims: it writes the target, which holds none, since a kept label stores apart. Under
-  its claims it removes every such head it stores over at once, with one read of the
-  target's holds, which keep each one they cover, and one commit of the others'
-  tombstones; each row lands above what its address then holds, its revision numbered
-  past it, so the entry answers that revision and its call sends the removal's
-  statements, as a single write over such a head does. The holds on the source tags of
-  every entry's head are checked from one read. A source worker's batch decides over each
-  head as read.
+  is, from one split of every entry's head, and its conflict, `unchanged` under `replace`,
+  refusal and inherited columns name no such head. Unlike a single write, the batch judges
+  no head stored since its read (`labels.over_other_side`): it writes only the target,
+  which holds no kept version, since a kept label stores apart. Under its claims it
+  removes every such head it stores over at once, with one read of the target's holds,
+  which keep each one they cover, and one commit of the others' tombstones; each row lands
+  above what its address then holds, its revision numbered past it, so the entry answers
+  that revision and its call sends the removal's statements, as a single write over such a
+  head does. The holds on the source tags of every entry's head are checked from one read.
+  A source worker's batch decides over each head as read.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any

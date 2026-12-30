@@ -514,13 +514,13 @@ async def test_a_held_document_the_caller_is_not_served_keeps_its_source_tags(
     checked: list[tuple[Any, Any]] = []
 
     async def kept(org: str, namespace: str, writes: Any, **kw: Any) -> None:
-        checked.append((writes["a.md"][0], kw["caller_is_admin"]))
+        checked.append((writes["a.md"][0], set(kw["unserved"])))
 
     monkeypatch.setattr(legal_holds, "assert_tags_kept", kept)
     body = KnowledgeUpsertInput(org="acme", namespace="c~derived", source_uri="a.md", content="t")
     stored = SimpleNamespace(label_set_id=OTHER.label_set_id, tags=["source:crm"])
     await knowledge_writes._holds_kept(body, stored, stored if own else None)
-    assert checked == [(stored, None if own else False)]
+    assert checked == [(stored, set() if own else {"a.md"})]
 
 
 async def test_an_upsert_over_a_document_it_is_not_served_counts_none_of_its_chunks(
