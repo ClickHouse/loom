@@ -367,7 +367,9 @@ async def held_by_copied_turns(
     class the same session's other requests wrote at its indexes, under any writer, and
     those cut again for requests of no session share the session `-`. That only adds
     holds, and the second read is theirs too: a link another writer's request stored
-    names a turn that is not under the row's own. A chunk whose row stores a class has
+    names a turn that is not under the row's own, and the link of an import with no user
+    names its chunk (`chunk_links.chunk_link_id`), which no turn's id is, so it holds
+    nothing. A chunk whose row stores a class has
     neither limit: its hold reads no link. A key whose last field is no `UInt32`, the
     type of a chunk's index, names no chunk: its row is a memory row keyed as a chunk
     is, which copies no turn and is held as a fact is, when it stores `external` and

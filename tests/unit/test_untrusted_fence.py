@@ -9630,6 +9630,9 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            # The chunks the caller admits at the page's positions (`_links_of`).
+            if "AS sha" in sql:
+                return []
             return [
                 {
                     "namespace": "n",

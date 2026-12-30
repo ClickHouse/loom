@@ -1,10 +1,11 @@
 """A labelled memory.import_evidence as real SQL on clickhouse-local: the chunk a label
 stores in the derived shadow, with its link to a memory key beside it there, is exported
-again with that link. Of two chunks imported at one session and index, those in the target
-are each named with every link there and those in the shadow with their own, a key a newer
-copy shares landing on it alone; a link of a chunk the caller admits there holds both, one
-of a chunk it does not admit holds nothing, and an audit row of a chunk released on request
-names a key that held it only when the caller reads its row. A user erasure of a key's
+again with that link. Of chunks imported at one session and index, each is named and held
+by the links of every chunk there the caller admits, in the target or the shadow: a key
+two copies share stays on both, a chunk the caller does not admit takes no key off one it
+admits and adds none, and in the target a link that names no chunk, as an older build wrote
+it, still names the chunk there. An audit row of a chunk released on request names a key
+that held it only when the caller reads its row. A user erasure of a key's
 writer deletes a chunk stored with no user, and its link, when the writer's row of the key
 lies under the same target, in the target or the shadow, as the erasure census counts them;
 the chunks of another target and of another user stay. A capture's chunk a label stores in
@@ -45,6 +46,9 @@ ORG, NS, SHADOW = "acme", "ns", "ns~derived"
 VAULT = LabelSet(("vault#0",), (), "bot", "service_account")
 ATTIC = LabelSet(("attic#0",), (), "bot", "service_account")
 UNLABELLED = LabelSet((), (), "bot", "agent", declaration="implicit")
+# A removal the reader of `_export` does not hold: a chunk under it stays in the target.
+GATE = "gate#0:everyone"
+GATED = LabelSet((), (GATE,), "bot", "agent", declaration="implicit")
 TEXT = "the vault opens at the north door"
 OTHER_TEXT = "the attic stays locked all winter"
 
@@ -99,6 +103,15 @@ async def stored(
     return await _imported(tmp_path, wired, monkeypatch, (VAULT, [chunk]))
 
 
+@pytest.fixture
+async def stored_in_target(
+    tmp_path: Path, wired: tuple[ImportCH, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> KeptCH:
+    """An unlabelled import of one chunk with no user, linked to `vault_door`."""
+    chunk = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["vault_door"])
+    return await _imported(tmp_path, wired, monkeypatch, (UNLABELLED, [chunk]))
+
+
 async def _export(
     ch: KeptCH,
     monkeypatch: pytest.MonkeyPatch,
@@ -106,11 +119,13 @@ async def _export(
     include_high: bool = False,
 ) -> MemoryExportEvidenceOutput:
     """Session s1's chunks exported from `ch` to a reader of the target and of `VAULT` in
-    the shadow, with the keys of `high` held home."""
+    the shadow who does not hold `GATE`, with the keys of `high` held home."""
 
     async def scope_of(_org: str, targets: Any) -> LabelScope:
         assert list(targets) == [NS]
-        return LabelScope(targets=(NS,), shadows={SHADOW: (VAULT.label_set_id,)}, org=ORG)
+        return LabelScope(
+            targets=(NS,), unheld={NS: (GATE,)}, shadows={SHADOW: (VAULT.label_set_id,)}, org=ORG
+        )
 
     async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
         return memory_repo.EvidenceMarks(set(high) & set(keys), set(keys))
@@ -133,60 +148,85 @@ async def test_a_labelled_chunk_is_exported_again_with_its_link_from_the_shadow(
     assert [(c.content, c.memory_keys) for c in page.chunks] == [(TEXT, ["vault_door"])]
 
 
-@pytest.mark.parametrize(
-    ("label", "older", "newer"),
-    [
-        (UNLABELLED, {"vault_door", "attic_key", "shared"}, {"vault_door", "attic_key", "shared"}),
-        (VAULT, {"vault_door"}, {"attic_key", "shared"}),
-    ],
-    ids=["target", "shadow"],
-)
-async def test_an_edited_reimport_names_each_copy_by_the_name_it_is_stored_in(
+@pytest.mark.parametrize("label", [UNLABELLED, VAULT], ids=["target", "shadow"])
+async def test_an_edited_reimport_names_and_holds_both_copies_by_the_keys_of_each(
     tmp_path: Path,
     wired: tuple[ImportCH, list[str]],
     every_row_read: None,
     monkeypatch: pytest.MonkeyPatch,
     label: LabelSet,
-    older: set[str],
-    newer: set[str],
 ) -> None:
     """An import, then an edited one at the same session and index sharing the key
-    `shared`: both copies stay live. Fails when a copy in the target is named with less
-    than every link at its position, as before labels, or a copy in the shadow with links
-    of another chunk there, which can be under a label set the caller does not admit. The
-    link table keeps one row per position and key, with the newer copy's hash, so in the
-    shadow `shared` names the newer copy alone. `vault_door`, linked to the older copy
-    alone, holds both either way."""
+    `shared`: both copies stay live, and the caller admits both. Fails when a copy loses a
+    key the other links, `shared` above all, which the link table would keep once at the
+    position, with the newer copy's hash, were each link not to name its chunk. `vault_door`,
+    linked to the older copy alone, holds both."""
     first = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["vault_door", "shared"])
     edited = EvidenceChunk(session_id="s1", content=OTHER_TEXT, memory_keys=["attic_key", "shared"])
     ch = await _imported(tmp_path, wired, monkeypatch, (label, [first]), (label, [edited]))
     page = await _export(ch, monkeypatch)
-    named = {c.content: set(c.memory_keys) for c in page.chunks}
-    assert named == {TEXT: older, OTHER_TEXT: newer}
+    every = {"vault_door", "attic_key", "shared"}
+    assert {c.content: set(c.memory_keys) for c in page.chunks} == {TEXT: every, OTHER_TEXT: every}
     held = await _export(ch, monkeypatch, high={"vault_door"})
     assert (held.chunks, held.held_high) == ([], 2)
 
 
-async def test_a_link_of_a_chunk_the_caller_does_not_admit_holds_nothing(
+@pytest.mark.parametrize(
+    ("mine", "theirs"), [(VAULT, ATTIC), (UNLABELLED, GATED)], ids=["shadow", "target"]
+)
+async def test_a_chunk_the_caller_does_not_admit_takes_no_key_off_one_it_admits(
     tmp_path: Path,
     wired: tuple[ImportCH, list[str]],
     every_row_read: None,
     monkeypatch: pytest.MonkeyPatch,
+    mine: LabelSet,
+    theirs: LabelSet,
 ) -> None:
-    """Fails when a chunk in the shadow is held back by a link of another chunk at its
-    position whose label the caller's read does not admit: `held_high` would tell the
-    caller that such a chunk is linked to a key held home."""
-    mine = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["vault_door"])
-    theirs = EvidenceChunk(session_id="s1", content=OTHER_TEXT, memory_keys=["attic_key"])
-    ch = await _imported(tmp_path, wired, monkeypatch, (VAULT, [mine]), (ATTIC, [theirs]))
+    """My chunk, then another at its session and index that the caller does not admit: one
+    under a label set it does not read, in the shadow, or one carrying a removal it does
+    not hold, in the target. Both link `shared`. Fails when `shared`, linked last by the
+    other chunk, leaves mine: mine would be exported without its key held home, and
+    `held_high` would tell whether a chunk the caller cannot read shares the key. Fails too
+    when mine is named with `attic_key`, the other chunk's own key."""
+    own = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["vault_door", "shared"])
+    other = EvidenceChunk(session_id="s1", content=OTHER_TEXT, memory_keys=["attic_key", "shared"])
+    ch = await _imported(tmp_path, wired, monkeypatch, (mine, [own]), (theirs, [other]))
     page = await _export(ch, monkeypatch, high={"attic_key"})
-    assert ([c.content for c in page.chunks], page.held_high) == ([TEXT], 0)
+    assert [(c.content, set(c.memory_keys)) for c in page.chunks] == [
+        (TEXT, {"vault_door", "shared"})
+    ]
+    assert page.held_high == 0
+    held = await _export(ch, monkeypatch, high={"shared"})
+    assert (held.chunks, held.held_high) == ([], 1)
+
+
+async def test_a_link_that_names_no_chunk_names_the_target_chunk_at_its_position(
+    stored_in_target: KeptCH,
+    wired: tuple[ImportCH, list[str]],
+    every_row_read: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A link an older build wrote names no chunk (no `evidence_id`) and carries the hash of
+    its last writer, here a chunk no longer stored. Fails when the chunk in the target at
+    its position is no longer named with it, and held by it."""
+    await _copy(
+        stored_in_target,
+        wired[0],
+        link={"memory_key": "ledger", "evidence_id": None, "content_sha256": "f" * 64},
+    )
+    page = await _export(stored_in_target, monkeypatch)
+    assert [set(c.memory_keys) for c in page.chunks] == [{"vault_door", "ledger"}]
+    held = await _export(stored_in_target, monkeypatch, high={"ledger"})
+    assert (held.chunks, held.held_high) == ([], 1)
 
 
 @pytest.mark.parametrize(
     ("readable", "audited"),
     [
-        (True, [["attic_key", "attic_key"], ["vault_door", "vault_door", "attic_key"]]),
+        (
+            True,
+            [["attic_key", "attic_key", "vault_door"], ["vault_door", "attic_key", "vault_door"]],
+        ),
         # The sibling's own parent key is hidden too: it is left out, and audited with nothing.
         (False, [["vault_door", "vault_door"]]),
     ],
@@ -203,7 +243,8 @@ async def test_an_audit_row_names_a_key_that_held_its_chunk_only_when_the_caller
     """A chunk in the shadow held back by `attic_key`, the link of another chunk the caller
     admits at its position, and released on request (`include_high`). Fails when its
     `memory.sensitive_read` row leaves out that key while the caller reads a row of it, or
-    names it while the caller reads none (`hidden_keys`)."""
+    names it while the caller reads none (`hidden_keys`). Each row names the chunk's parent
+    key, then the keys it is exported with."""
     mine = EvidenceChunk(session_id="s1", content=TEXT, memory_keys=["vault_door"])
     sibling = EvidenceChunk(session_id="s1", content=OTHER_TEXT, memory_keys=["attic_key"])
     ch = await _imported(tmp_path, wired, monkeypatch, (VAULT, [mine]), (VAULT, [sibling]))

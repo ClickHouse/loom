@@ -1680,17 +1680,16 @@ again is stored for that namespace's readers alone:
   ledger rows before it is sent (`audit_label.note`). A chunk's links to memory keys are
   stored under the chunk's own name, the shadow for a labelled one, with the chunk's hash,
   and an export reads a served chunk's links under the name the chunk is stored in
-  (`chunk_links.chunk_memory_keys`). Which links name a chunk depends on that name alone
-  (`evidence_transfer._link_at`): a chunk with no user in the target is named with every
-  link at its session and index, each one of the namespace's own rows; one in the shadow
-  is named by its hash, since a position there can hold the links of chunks under label
-  sets the caller's read does not admit. The link table keeps one row per position and key
-  for a chunk with no user, carrying the hash of its last writer, so a chunk in the shadow
-  is exported without the keys a newer chunk at its position shares: an edited
-  re-import's older copy loses the keys its newer copy shares. Such a chunk is held back
-  by its own links and by those of each chunk with no user the caller admits at its
-  position (`evidence_transfer._held_at`): a key its newer copy shares still holds it, and
-  a link of a chunk the caller does not admit holds nothing.
+  (`chunk_links.chunk_memory_keys`). The link table's sort key holds the hash only for a
+  bound importer, so the link of a chunk with no user names its chunk in place of a turn
+  (`chunk_links.chunk_link_id`), and FINAL keeps each chunk's links apart. A chunk with no
+  user is named and held back by the links of each chunk with no user the caller admits at
+  its session and index, its own among them (`evidence_transfer._links_of`): a key an
+  edited re-import's newer copy shares still names and holds the older copy, and a chunk
+  the caller does not admit takes no key off one it admits and adds none. In the target,
+  the links there that name no chunk count too: an older build wrote an import's links so,
+  and a capture writes one for a chunk that copies no turn. Each carries the hash of its
+  last writer alone, and only writes with no label columns store such links in the target.
 - A chunk stored in the shadow is checked against the refusals of the shadow and of the
   target (`refusals.raw_content_policy_rows`), before the embedder and in the insert's
   fence: a text its writer deleted in the target is left out and named in
