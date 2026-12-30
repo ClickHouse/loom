@@ -175,7 +175,9 @@ async def test_a_run_reports_what_still_counts_and_a_retraction_takes_it_back(
     )
 
     async def reported(*ids: str) -> dict[str, set[str]]:
-        return await usage_credit.reported_kinds("o", "n", "r1", list(ids), ch=kept)
+        rows = [("n", i, False) for i in ids]
+        kinds = await usage_credit.reported_kinds("o", "r1", rows, ch=kept)
+        return {mid: k for (_ns, mid), k in kinds.items()}
 
     m1 = {"used", "evidence", "harm", "likely_used"}
     m2 = {"used", "evidence", "harm", "misled"}

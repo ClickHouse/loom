@@ -1552,11 +1552,11 @@ read starts from (`seed_refs`) reads a hidden item's head, and the reader's reac
 namespace, before the check refuses it. The read that places a search's hits (`_placed`)
 does the same for the document a hit's namespace stores at its address. So does the read
 of the keys of an address no check admitted an item at (`address_keys`), the issue a
-closure or a bisect reads the links at, for the item stored there. That item's aliases
-key the read only when the reader may read it live; an item it may not read, a deleted
-one or none adds no key, so no readable link toward such an item's alias counts as a link
-to the issue. So inside an HTTP request each `node_links` call and the head reads and
-checks of `seed_refs`, `_placed` and `address_keys` run as private work
+closure or a bisect reads the links at, for the item stored there. That item's aliases key
+the read only when the reader may read it live; an item it may not read, a deleted one or
+none adds no key, so no readable link toward such an item's alias counts as a link to the
+issue. So inside an HTTP request each `node_links` call and the head reads and checks of
+`seed_refs`, `_placed` and `address_keys` run as private work
 (`item_links_read.uncounted`, through `ch.uncounted_in_request`). Their statements count
 in no `ch` or `pg` part of `Server-Timing` and in none of the ledger row's statement
 figures, and they carry no request id in `log_comment` (`ch.op_named`), so
@@ -1566,12 +1566,14 @@ request's memos and of those bound to its principal (`request_work.memos_apart`,
 fact they learned, such as the label scope of a namespace that a dropped row's decision
 end made them build. The links reads of a request share one set of those copies, since
 none of them counts: a label scope one builds serves the next. Their label scopes start
-empty, and their gate checks and item loads start from copies of what the request had
-judged (`GateChecks.seeded`, `ItemMemo.seeded`): a scope they build again for a dropped
-row's decision end loads and checks no item set the request's own scopes judged, so no
-check that fails only then marks the request, notes it degraded or leaves its per-item
-entry with no count, and no set is charged twice to the bound of item rows. A scope whose
-plan binds a mirror marks the request as one that read a mirror when it is prepared
+empty, and their gate checks and item loads start from copies of what the request judged
+(`GateChecks.seeded`, `ItemMemo.seeded`), to which each links read adds what the request
+judged since the last (`GateChecks.take_answered`, `ItemMemo.take_newer`), never the other
+way: a scope they build again for a dropped row's decision end loads and checks no item
+set the request's own scopes judged, before the first links read or after it, so no check
+that fails only then marks the request, notes it degraded or leaves its per-item entry
+with no count, and no set is charged twice to the bound of item rows. A scope whose plan
+binds a mirror marks the request as one that read a mirror when it is prepared
 (`source_access.prepare`), before any of its reads runs, so no row its checks drop changes
 the mark. The rest of the request stays counted: a `code.search` whose history route reads
 the links that close an issue counts its ledger and index reads, and a read of the aliases
