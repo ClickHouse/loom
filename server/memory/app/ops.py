@@ -72,6 +72,31 @@ from server.observability.run_context import current_ledger_run, ledger_run_for
 log = logging.getLogger(__name__)
 
 
+async def _outcome_row(input: MemoryOutcomeInput) -> Any:
+    """The row `memory.outcome` names, by id or by key, read fresh in the request's
+    namespace and scope; None when it names none or the caller is not served it."""
+    import server.memory.store as memory_repo
+
+    if input.memory_id:
+        return await memory_repo.get_by_id(
+            input.memory_id,
+            org=input.org,
+            namespace=input.namespace,
+            fresh=True,
+            scope=request_scope(),
+        )
+    if not input.memory_key:
+        return None
+    ident = memory_repo.Identity(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent or "*",
+        user_id=input.user_id,
+        session_id="-",
+    )
+    return await memory_repo.get_by_key(ident, input.memory_key, fresh=True, scope=request_scope())
+
+
 async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutput:
     """Record an outcome callback against a memory row.
 
@@ -89,27 +114,7 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
     ch = get_client()
     # Resolve the row first, by key or by id, in the request's namespace and scope: a
     # row outside them answers like a missing one, before any counter is read or written.
-    if input.memory_id:
-        row = await memory_repo.get_by_id(
-            input.memory_id,
-            org=input.org,
-            namespace=input.namespace,
-            fresh=True,
-            scope=request_scope(),
-        )
-    elif input.memory_key:
-        ident = memory_repo.Identity(
-            org=input.org,
-            namespace=input.namespace,
-            agent=input.agent or "*",
-            user_id=input.user_id,
-            session_id="-",
-        )
-        row = await memory_repo.get_by_key(
-            ident, input.memory_key, fresh=True, scope=request_scope()
-        )
-    else:
-        row = None
+    row = await _outcome_row(input)
     if row is None:
         return MemoryOutcomeOutput(recorded=False, evidence_count_after=0)
     memory_id = str(row.memory_id)
