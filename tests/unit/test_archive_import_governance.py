@@ -351,20 +351,29 @@ def test_a_preview_plans_whole_a_thread_a_hold_covers_by_a_source_name_of_its_he
 def test_an_import_reads_the_holds_once_for_a_thread_its_cut_off_leaves_a_part_of(
     world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A thread wholly before the cut-off and one that started at or after it cost no read
-    of the holds: the judge reads by address for the one thread the cut-off would leave a
-    part of, once in the preview's walk and once in the import's."""
+    """The judge reads the holds by address once for each thread the cut-off would leave a
+    part of, in a preview and in an import alike; a thread wholly before the cut-off and
+    one that started at or after it cost no read."""
     src, uri = _cut_thread(world)
     now = world.now[0]
+    second = _thread(world, DESIGN, now - timedelta(days=35), [now - timedelta(days=9)])
     gone = _thread(world, DESIGN, now - timedelta(days=45), [now - timedelta(days=40)])
     recent = _thread(world, DESIGN, now - timedelta(days=20), [now - timedelta(days=19)])
     asked = _holds_now(monkeypatch, world.held)
-    job = _run(world, leg, src, monkeypatch)
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+    preview = leg.row(job).counts
+    assert asked == [(src.org, home(src)[0])] * 2  # the preview: one for each of the two
+    leg.confirm(job)
+    _turn(world, src, monkeypatch)
 
-    assert asked == [(src.org, home(src)[0])] * 2
-    assert sorted(_imported_addresses(docs, job)) == sorted([uri, _thread_at(recent)])
-    # The thread before the cut-off whole, and the two older messages of the one cut.
-    assert leg.run_counts(job).skipped == {"retention": 4}
+    assert asked == [(src.org, home(src)[0])] * 4  # and the import the same
+    assert leg.row(job).state == "done" and leg.run_counts(job).to_json() == preview
+    imported = [uri, _thread_at(second), _thread_at(recent)]
+    assert sorted(_imported_addresses(docs, job)) == sorted(imported)
+    # The thread before the cut-off whole, the two older messages of the first thread cut
+    # and the root of the second.
+    assert leg.run_counts(job).skipped == {"retention": 5}
     assert _thread_at(gone) not in docs.written()
 
 
