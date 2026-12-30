@@ -3,6 +3,7 @@ the field's type, and the constraints a value must meet."""
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Final
 
@@ -47,19 +48,22 @@ def _coerce_bool(value: Any, field_name: str) -> bool:
 
 
 def _coerce_number(value: Any, field_name: str, *, integer: bool) -> float:
+    """`value` as the float a number or integer field stores. A number no float holds is
+    refused: an integer past a float's range, an infinity or a NaN, sent as a number or as
+    its text. JSON has no token for the last two, so a record that stored one would hold a
+    text ClickHouse reads no field of."""
     if isinstance(value, bool):
         _bad_value(field_name, "expected number, got boolean")
-    if isinstance(value, (int, float)):
-        n = float(value)
-    else:
-        try:
-            n = float(str(value).strip())
-        except (TypeError, ValueError):
-            _bad_value(
-                field_name,
-                f"expected {'integer' if integer else 'number'}, got {quoted_value(value)}",
-            )
-            return 0.0  # unreachable
+    kind = "integer" if integer else "number"
+    try:
+        n = float(value if isinstance(value, (int, float)) else str(value).strip())
+    except OverflowError:  # an integer past a float's range
+        n = math.inf
+    except (TypeError, ValueError):
+        _bad_value(field_name, f"expected {kind}, got {quoted_value(value)}")
+        return 0.0  # unreachable
+    if not math.isfinite(n):
+        _bad_value(field_name, f"expected a finite {kind}, got {quoted_value(value)}")
     if integer and n != int(n):
         _bad_value(field_name, f"expected integer, got {quoted_value(value)}")
     return n
