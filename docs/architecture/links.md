@@ -1626,9 +1626,13 @@ mirrored copy is noted as an item read. A finding's record and a decision are no
 their namespace with no label columns, which records what any row of it could carry. So
 a write drawn from a links answer carries the label of each labelled document the
 answer served. `knowledge.get` notes the rows of the links its fitted graph keeps
-(`LinkWalk.note`), and a search with `expand` those of each hit's served links. A read
-that keeps each other end as stored notes the rows of the items asserting a link whose
-end it serves (`asserting_rows`): the code plane's closure, each link that adds a change
+(`LinkWalk.note`), and a search with `expand` those of each hit's served links. A node's
+degree, the remainder of its cut and its state count links the answer need not serve,
+which tell what links exist, so for each node a graph lists with them it notes the rows
+of every link the node's read gathered (`counted_rows`), and an expansion its limit cuts
+those of every link its hit's read gathered. A read that keeps each other end as stored
+notes the rows of the items asserting a link whose end it serves (`asserting_rows`): the
+code plane's closure, each link that adds a change
 or issue to it ([closure](#closure-in-the-code-plane)), and the bisect's causes, each
 link that names a cause it keeps ([cause ranking](#authority-in-cause-ranking)). A
 decision chain notes each item asserting a link it keeps that is no decision

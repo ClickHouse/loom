@@ -11,13 +11,15 @@ entity end resolves to its records once an answer's links are served, in one
 `entity_read.resolve_links` call per answer, as the item of the node that lists its link
 mentions it, and a node one record answers carries that record's live call, which no
 read runs (`_with_entities`). Nothing counts a dropped row: no degree, remainder, cut
-or cursor tells that an unreadable link exists. `knowledge.get` with `links` walks its
-item's links, those of the items it names or those of the entity record it reads, hop
-by hop (`read_links`, `read_item_links`), with `links.derived` adds the links its
-namespace's derived rules compute from the item read (`links_derived`), fits the graph
-to what the reply budget leaves (`answer_graph`, `Room`), and retains the proof of each
-mirrored copy its answer serves, so access that ends before it is sent refuses it. A
-search with `expand` reads those of every hit it serves at once, at depth 1 (`expand`).
+or cursor tells that an unreadable link exists. A node's degree, cut and state count the
+links its read gathered, served or not, so an answer that lists the node notes their
+rows (`counted_rows`). `knowledge.get` with `links` walks its item's links, those of
+the items it names or those of the entity record it reads, hop by hop (`read_links`,
+`read_item_links`), with `links.derived` adds the links its namespace's derived rules
+compute from the item read (`links_derived`), fits the graph to what the reply budget
+leaves (`answer_graph`, `Room`), and retains the proof of each mirrored copy its answer
+serves, so access that ends before it is sent refuses it. A search with `expand` reads
+those of every hit it serves at once, at depth 1 (`expand`).
 """
 
 from __future__ import annotations
@@ -224,6 +226,13 @@ class LinkScope:
     def owner_namespaces(self) -> list[str]:
         """The namespaces a link row may be asserted in for this reader to read it."""
         return _owner_namespaces(self.namespaces, self.mirrors, self.labels)
+
+    def label_targets(self) -> list[str]:
+        """The namespaces a read of link rows takes the request's label condition over
+        (`label_scope.filled`): the ordinary namespaces and the mirrors, to which the
+        condition adds the rows of each readable shadow's sets the reader reads, so a row
+        of a set it lacks never fills the read's limit."""
+        return sorted({*self.namespaces, *self.mirrors})
 
     def reads_shadow(self, shadow: str) -> bool:
         """Whether the label scope may admit a row of the derived shadow `shadow`
@@ -1542,7 +1551,8 @@ def widest_continuations(graph: Graph) -> Graph:
 class _Served:
     """One link a page serves, as the answer lists it: where the walk served it, its edge,
     the node it reaches first, listed with it, the admissions of the mirrored copies it
-    rests on (`link_proofs`) and the rows it draws on (`served_rows`)."""
+    rests on (`link_proofs`) and the rows it draws on (`served_rows`), with those of each
+    link the node's state, degree and cut count (`counted_rows`)."""
 
     point: WalkPoint
     edge: GraphEdge
@@ -1575,10 +1585,11 @@ class LinkWalk:
     by the reply budget names; `start` is the point the page started from. `plan` and
     `proofs` hold the admissions of the mirrored copies the items read rest on, which an
     answer that lists them retains, and `rows` the rows of the items read that their op
-    did not note itself (`SeedRef.row`). `seconds` is how long the read took, None for one
-    that read no link table. `seeded` is where a read of one item started, for its
-    derived rules; `derived` holds the links they computed (`links_derived.add`), which
-    every graph of the walk serves whole, None when the read serves none."""
+    did not note itself (`SeedRef.row`) and those their degree and cut count
+    (`counted_rows`). `seconds` is how long the read took, None for one that read no
+    link table. `seeded` is where a read of one item started, for its derived rules;
+    `derived` holds the links they computed (`links_derived.add`), which every graph of
+    the walk serves whole, None when the read serves none."""
 
     seeds: list[GraphNode]
     served: list[_Served] = field(default_factory=list)
@@ -1638,8 +1649,10 @@ class LinkWalk:
     def note(self, n: int) -> None:
         """Note the rows an answer of the first `n` links serves on the run's record of its
         reads (`note_served`): the items read, the rows each of those links draws on
-        (`served_rows`) and those each derived link's path draws on. A write drawn from
-        the answer then carries the label of each labelled item it serves."""
+        (`served_rows`), those each node listed counts in its state, degree and cut
+        (`_Served.rows`, `counted_rows`) and those each derived link's path draws on. A
+        write drawn from the answer then carries the label of each labelled item it
+        serves or counts."""
         held = [*self.rows, *(r for s in self.served[:n] for r in s.rows)]
         if self.derived is not None:
             held += self.derived.rows
@@ -2016,6 +2029,13 @@ def served_rows(seed: SeedRef, nl: NodeLinks, link: LogicalLink) -> tuple[Served
     return (*(r for r in held if r is not None), *asserting_rows(nl, link))
 
 
+def counted_rows(seed: SeedRef, nl: NodeLinks, links: Iterable[LogicalLink]) -> list[ServedRow]:
+    """The rows `links`, read from the node of `seed` that `nl` read, draw on
+    (`served_rows`): what a node listed notes for the links its state, degree or cut
+    counts, served or not, which tell what links exist."""
+    return [r for link in links for r in served_rows(seed, nl, link)]
+
+
 def asserting_rows(nl: NodeLinks, link: LogicalLink) -> tuple[ServedRow, ...]:
     """The row of each item asserting `link` that the read of `nl` checked
     (`NodeLinks.owner_rows`), which stored the link and its attributes: what a reader of
@@ -2026,13 +2046,13 @@ def asserting_rows(nl: NodeLinks, link: LogicalLink) -> tuple[ServedRow, ...]:
 
 def _finding(
     steps: Iterable[WalkStep], end_at: Mapping[WalkPoint, Resolved]
-) -> dict[str, list[LogicalLink]]:
-    """The links of `steps` that found each node's item, by the node's address: not one
-    that stands in for an item another link found."""
-    found: dict[str, list[LogicalLink]] = {}
+) -> dict[str, list[WalkStep]]:
+    """The steps whose links found each node's item, by the node's address: not one that
+    stands in for an item another link found."""
+    found: dict[str, list[WalkStep]] = {}
     for s in steps:
         if not end_at[s.point].stands_in:
-            found.setdefault(s.other, []).append(s.link)
+            found.setdefault(s.other, []).append(s)
     return found
 
 
@@ -2050,12 +2070,14 @@ def _admitted(page: Iterable[LogicalLink], nl: NodeLinks) -> dict[Address, Admit
 class _Hop:
     """The nodes one hop expands (`_Walk.items_read`, `_Walk.look_ahead`): its frontier in
     the order its read takes them, each node's links read and the links it serves, and
-    the degree and cut each node read shows, by address."""
+    the degree and cut each node read shows and the rows they count (`counted_rows`), by
+    address."""
 
     frontier: Sequence[SeedRef] = ()
     reads: Mapping[SeedRef, NodeLinks] = field(default_factory=dict)
     expand: Mapping[SeedRef, list[LogicalLink]] = field(default_factory=dict)
     updates: Mapping[str, dict[str, Any]] = field(default_factory=dict)
+    counted: Mapping[str, list[ServedRow]] = field(default_factory=dict)
 
     def node(self, ref: SeedRef) -> FrontierNode:
         """`ref` as the hop expands it: the links it serves and the address each names."""
@@ -2201,13 +2223,15 @@ class _Walk:
         frontier: list[SeedRef] = []
         expand: dict[SeedRef, list[LogicalLink]] = {}
         updates: dict[str, dict[str, Any]] = {}
+        counted: dict[str, list[ServedRow]] = {}
         for ref in refs.values():
             links, update = self.expansion(ref, reads[ref], seed=False, hop=hop)
             updates[ref.address] = update
+            counted[ref.address] = counted_rows(ref, reads[ref], reads[ref].links)
             if not update.get("hub"):
                 expand[ref] = links
                 frontier.append(ref)
-        return _Hop(frontier, reads, expand, updates)
+        return _Hop(frontier, reads, expand, updates, counted)
 
     async def items_read(self, seeds: Sequence[SeedRef]) -> _Hop:
         """Read the items a walk starts from as the first hop's nodes: each item an
@@ -2216,11 +2240,13 @@ class _Walk:
         reads = await self.read(frontier, SEED_ORDER_MAX)
         expand: dict[SeedRef, list[LogicalLink]] = {}
         updates: dict[str, dict[str, Any]] = {}
+        counted: dict[str, list[ServedRow]] = {}
         for seed in frontier:
             expand[seed], updates[seed.address] = self.expansion(
                 seed, reads[seed], seed=True, hop=0
             )
-        return _Hop(frontier, reads, expand, updates)
+            counted[seed.address] = counted_rows(seed, reads[seed], reads[seed].links)
+        return _Hop(frontier, reads, expand, updates, counted)
 
     def own_page(self, items: _Hop, after: WalkPoint | None) -> tuple[SeedRef, WalkCursor] | None:
         """The item read, and the `limit` cursor that serves its own links past `after`,
@@ -2254,6 +2280,7 @@ class _Walk:
             seed, cursor = own
             return await self.node_page(seed, cursor, ahead.reads[seed])
         nodes = [_seed_node(s).model_copy(update=ahead.updates.get(s.address)) for s in seeds]
+        counted = tuple(r for rows in ahead.counted.values() for r in rows)
         kinds = [(node, _at(seed), seed.tags) for node, seed in zip(nodes, seeds, strict=True)]
         reached: set[str] = {seed.address for seed in seeds}
         walked: set[int] = {seed.node_key for seed in ahead.frontier}
@@ -2282,20 +2309,21 @@ class _Walk:
             found = _finding(steps, end_at)
             for s in kept:
                 end = end_at[s.point]
+                ref = ref_at[s.point.node]
+                nl = read_at[s.point.node]
+                rows = list(served_rows(ref, nl, s.link))
                 node = None
                 if s.reaches:
-                    node = _node(end, found.get(s.other, ()), hop)
+                    finding = found.get(s.other, [])
+                    node = _node(end, [f.link for f in finding], hop)
+                    for f in finding:  # the node's state reads each link that found it
+                        rows += served_rows(ref_at[f.point.node], read_at[f.point.node], f.link)
                     if s.other in ahead.updates:
                         node = node.model_copy(update=ahead.updates[s.other])
+                        rows += ahead.counted[s.other]
                     kinds.append((node, (end.namespace, end.source_uri), end.tags))
-                ref = ref_at[s.point.node]
                 edge = _edge(ref, s.link, end, hop, self.ix)
-                nl = read_at[s.point.node]
-                served.append(
-                    _Served(
-                        s.point, edge, node, link_proofs(nl, s.link), served_rows(ref, nl, s.link)
-                    )
-                )
+                served.append(_Served(s.point, edge, node, link_proofs(nl, s.link), tuple(rows)))
                 served_ends.append(_ServedEnd(s.link, _at(ref), end, edge, node))
             if capped:
                 last = served[-1].point if served else after
@@ -2315,6 +2343,7 @@ class _Walk:
             start=after or start,
             resume=self.resume,
             plan=self.scope.plan,
+            rows=counted,
         )
 
     async def node_page(
@@ -2336,9 +2365,11 @@ class _Walk:
         if read is not None and block:
             past = [x for x in read.links if position_of(x, sorted_block=True) > after]
             nl = replace(read, links=past)
+            gathered = read.links  # its degree counts them all
         else:
             want = SEED_ORDER_MAX if block else (self.req.limit or self.lim.max_nodes)
             nl = (await self.read([seed], want, after))[seed]
+            gathered = nl.links
         page, stop = _page(nl.links, nl.resolved, self.req.limit, self.lim.max_nodes)
         last: LinkPosition | None = None
         if stop is not None:  # more in this order
@@ -2398,6 +2429,7 @@ class _Walk:
             start=WalkPoint(1, seed.node_key, after),
             resume=resume,
             plan=self.scope.plan,
+            rows=tuple(counted_rows(seed, nl, gathered)),
         )
 
 
@@ -2433,7 +2465,7 @@ async def _neighbours(
     page reads at one time, the request's `as_of` or the first page's, so a link asserted
     or retracted between pages moves nothing. `proofs` are the admissions of the copies
     the items read rest on, which the answer retains with what it serves, and it notes
-    the row each seed holds (`SeedRef.row`)."""
+    the row each seed holds (`SeedRef.row`) with those its degree and cut count."""
     if cursor is not None and (cursor.mode == "limit" or cursor.after.rank == 2):
         if len(seeds) != 1:
             raise CursorInvalidError(_NOT_THIS_READ)
@@ -2447,7 +2479,7 @@ async def _neighbours(
                 )
             after = WalkPoint(cursor.hop, int(cursor.node, 16), cursor.after)
         page = await walk.run(seeds, after)
-    rows = tuple(seed.row for seed in seeds if seed.row is not None)
+    rows = (*page.rows, *(seed.row for seed in seeds if seed.row is not None))
     return dataclasses.replace(page, proofs=proofs, rows=rows)
 
 
@@ -2780,8 +2812,10 @@ async def expand(
     stored, its other end, every other item its link found at the address of either end
     and every item that asserts its link, taken together. The answer retains the proof
     of every mirrored copy the expansion rests on: each seed's and those its served
-    links rest on (`_admitted`), and notes the rows each served link draws on
-    (`served_rows`): the hit's item, its other end and each item that asserts it."""
+    links rest on (`_admitted`), and notes the rows each link the read gathered draws on
+    (`served_rows`): the hit's item, its other end and each item that asserts it. Those
+    are the links served and, for a cut expansion, those its remainder counts and its
+    nodes' state reads."""
     followed = [i for i, hit in enumerate(hits) if hit.namespace in follows]
     if not followed:
         return [_UNEXPANDED] * len(hits)
@@ -2841,10 +2875,7 @@ async def expand(
     # no row.
     source_publication.retain(Proofs(scope.plan, tuple(admitted.values())))
     note_served(
-        row
-        for seed in seeds.values()
-        for link in read[seed].links[:limit]
-        for row in served_rows(seed, read[seed], link)
+        row for seed in seeds.values() for row in counted_rows(seed, read[seed], read[seed].links)
     )
     return [built.get(at, _UNEXPANDED) if at is not None else _UNEXPANDED for at in placed]
 

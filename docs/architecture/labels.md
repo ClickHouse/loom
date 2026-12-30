@@ -2466,13 +2466,14 @@ names the user who holds the key records that row as served, since its hint is r
 it. An evidence export notes each chunk it serves with the label columns of its row, and a
 digest or a typed link as a row of its namespace, a link with the rows read at its ends
 (`link_ends.judged_ends`), whose writer may have drawn its explanation from them. A
-links answer notes each document it serves with the label columns of its head, and a
-link with the rows of the node that lists it, of its other end and of each item that
-asserts it ([links](links.md#resolution-and-visibility)); the code plane's closure, the
+links answer notes each document it serves with the label columns of its head, a link
+with the rows of the node that lists it, of its other end and of each item that asserts
+it, and a node it lists with the rows of each link its degree, cut and state count
+([links](links.md#resolution-and-visibility)); the code plane's closure, the
 bisect's causes and a decision chain note the rows of the items asserting each link
 they serve, a search's link filters the rows they keep or leave out documents by
 ([filters](links.md#filters)), an entity suggestion page each mentioning item it shows,
-and a decision's dry run each mentioning item it lists or counts.
+and a decision's dry run each mentioning item it read that the caller may read.
 `session.brief_get` notes the head of the brief it finds, whose fields every answer of it
 carries, a deleted brief's and a missing revision's too, and the revision it serves, and
 `profile.render` each section it serves, with their label columns: a profile reads every

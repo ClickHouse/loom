@@ -1058,7 +1058,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.item_links:_arm",
-            "server.knowledge.store.item_links:mention_ends",
             "server.knowledge.store.link_audits:_arm",
             "server.knowledge.store.link_audits:live_samples",
         ),

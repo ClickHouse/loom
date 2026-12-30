@@ -1454,13 +1454,12 @@ async def entity_alias_targets(
 # --- The mentions of entity addresses ----------------------------------------------------
 
 _MENTION_COLUMNS: Final = "namespace, owner_uri, end_key"
-# The live `mentions` links asserted in the readable namespaces, in `item_link_ends`' key
-# order: ClickHouse reads in that order, and a row of a namespace the reader cannot read
-# never fills a limit.
-_MENTIONS_WHERE: Final = (
-    "relation = 'mentions' AND direction = 'in' AND removed = 0 "
-    "AND namespace IN {readable:Array(String)}"
-)
+# The live `mentions` links the request's label condition admits (`/*label*/`, filled by
+# `label_scope.filled`), in `item_link_ends`' key order: ClickHouse reads in that order,
+# and a row of a namespace the reader cannot read, or of a label set it lacks or under a
+# removal it does not hold, which each link copies from its owner head, never fills a
+# limit.
+_MENTIONS_WHERE: Final = "relation = 'mentions' AND direction = 'in' AND removed = 0 AND /*label*/"
 # A read in key order stops near its LIMIT only in blocks of one granule of
 # `item_link_ends` (index_granularity 1024) and without buffering: by default each part's
 # first block runs to max_block_size rows, about 65,000.
@@ -1479,44 +1478,42 @@ def _mentions(rows: Sequence[Mapping[str, Any]]) -> list[tuple[str, str, int]]:
 async def mention_ends(
     org: str,
     keys: Sequence[int],
-    readable: Sequence[str],
+    targets: Sequence[str],
     *,
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, int]]:
-    """`(namespace, owner_uri, end_key)` of the live `mentions` links into `keys` asserted
-    in `readable`, in key order, at most `limit`: one read, none for no key or no
-    namespace."""
-    if not keys or not readable:
+    """`(namespace, owner_uri, end_key)` of the live `mentions` links into `keys` that the
+    request's label condition over `targets` admits (their readable shadows' rows of the
+    sets it reads among them), in key order, at most `limit`: one read, none for no key or
+    no namespace."""
+    if not keys or not targets:
         return []
-    params = {
-        "org": org,
-        "keys": sorted(set(keys)),
-        "readable": sorted(set(readable)),
-        "limit": limit,
-    }
-    return _mentions(await (ch or _default_client()).query_all(MENTION_ENDS, params=params))
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys)), "limit": limit}
+    sql = await label_scope.filled(MENTION_ENDS, params, org=org, targets=targets)
+    return _mentions(await (ch or _default_client()).query_all(sql, params=params))
 
 
 async def mention_examples(
     org: str,
     keys: Sequence[int],
-    readable: Sequence[str],
+    targets: Sequence[str],
     *,
     per_key: int,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, int]]:
     """The same rows, at most `per_key` of each of `keys`: one `_arm` a key, so a key many
     items mention is read only to its own LIMIT; none for no key or no namespace."""
-    if not keys or not readable:
+    if not keys or not targets:
         return []
-    params = {"org": org, "readable": sorted(set(readable)), "per_end": per_key}
+    params: dict[str, Any] = {"org": org, "per_end": per_key}
+    filters = await label_scope.filled(f" AND {_MENTIONS_WHERE}", params, org=org, targets=targets)
     rows = await _arm_rows(
         ch or _default_client(),
         sorted(set(keys)),
         {},
         _MENTION_COLUMNS,
-        f" AND {_MENTIONS_WHERE}",
+        filters,
         params,
         _ENDS_IN_ORDER,
     )

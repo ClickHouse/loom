@@ -6,6 +6,9 @@ the reader is served."""
 
 from __future__ import annotations
 
+import itertools
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,12 +16,18 @@ import pytest
 from server.auth.namespace_labels import ShadowSet, ShadowSets
 from server.core import label_scope, naming, request_work
 from server.core.label_scope import LabelScope
+from server.identity.domain import relations
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
-from server.knowledge.app import entity_link_reads, item_links_read, link_targets
-from server.knowledge.domain.addresses import key
+from server.knowledge.api.models_links import ExpandLinks
+from server.knowledge.app import item_links_read, link_targets
+from server.knowledge.domain.addresses import canonical, key
+from server.knowledge.store import item_links as link_store
 from server.memory.app import entity_address_decide, entity_suggestions, run_reads
 from server.memory.app.entity_read import Resolution
+from server.settings import settings
 from tests.fixtures.links.link_world import ORG, LinkWorld
+from tests.unit import item_link_rows
+from tests.unit.clickhouse_local import CLICKHOUSE
 
 SHADOW = naming.shadow_of("pub")
 OPEN, HIDDEN = 7, 8  # the reader may read the first label set, not the second
@@ -26,6 +35,7 @@ SEED = "docs/seed.md"
 Q = "docs/q.md"
 X = "docs/x.md"  # labelled under OPEN
 H = "docs/h.md"  # labelled under HIDDEN
+P = "docs/p.md"
 
 
 @pytest.fixture
@@ -192,9 +202,11 @@ async def test_a_links_answer_notes_the_labelled_rows_it_serves_for_the_next_wri
 async def test_a_links_answer_notes_only_the_rows_its_fitted_graph_serves(
     world: LinkWorld,
 ) -> None:
-    """A graph the reply budget cuts to the items read notes none of the links it leaves
-    out, and a read of a labelled document's address alone, which reads no document, notes
-    that document's row as it serves its node."""
+    """A graph the reply budget cuts to the items read serves no link, yet SEED's degree
+    counts its link to X, which a reader without X's set is served as 0: the answer notes
+    the rows of that link and of none it neither serves nor counts (X's own link to Q).
+    A read of a labelled document's address alone, which reads no document, notes that
+    document's row as it serves its node."""
     world.link(SEED, SEED, X)
     world.link(X, X, Q, ns=SHADOW)
     cut = item_links_read.Room(0, lambda g: len(g.edges), "reply_budget")
@@ -203,7 +215,9 @@ async def test_a_links_answer_notes_only_the_rows_its_fitted_graph_serves(
         graph = await world.get(SEED, room=cut)
 
     assert edges(graph) == [] and graph["cut"] is not None
-    assert served.label_sets == set() and served.namespaces == set()
+    [node] = graph["nodes"]
+    assert (node["address"], node["degree"]) == (SEED, 1)
+    assert served.label_sets == {(SHADOW, OPEN)}
 
     inp = KnowledgeGetInput(org=ORG, namespace="pub", source_uri=X, links={})
     with request_work.collect_served() as served:
@@ -213,6 +227,79 @@ async def test_a_links_answer_notes_only_the_rows_its_fitted_graph_serves(
     assert edges(graph) == [(SEED, X), (X, Q)]
     assert served.label_sets == {(SHADOW, OPEN)}
     assert await _recorded(served) == {"vault#2"}
+
+
+@pytest.mark.usefixtures("label_sets")
+async def test_a_node_s_degree_and_cuts_note_the_labelled_link_they_count_and_do_not_serve(
+    world: LinkWorld,
+) -> None:
+    """Fails when an answer notes only the links it serves: SEED's degree and its cut's
+    remainder count its link to X past `limit`, Q's degree, listed at hop 1 of a deeper
+    walk the reply budget cuts after Q, counts Q's link to X, and a search expansion's cut
+    counts SEED's link to X past its own limit. None of them serves X, yet each answer
+    moves with X's set, so the run's record holds it."""
+    world.link(SEED, SEED, Q, relation="mentions")  # served first
+    world.link(SEED, SEED, X)
+
+    with request_work.collect_served() as served:
+        graph = await world.get(SEED, limit=1)
+    assert edges(graph) == [(SEED, Q)]
+    [seed] = [n for n in graph["nodes"] if n["address"] == SEED]
+    assert (seed["degree"], seed["cut"]["remaining"]) == (2, 1)
+    assert served.label_sets == {(SHADOW, OPEN)}
+
+    scope = await item_links_read.scope_for(ORG, "pub")
+    follows = {"pub": item_links_read.Following(relations.index(()))}
+    with request_work.collect_served() as served:
+        [got] = await item_links_read.expand(
+            scope, [item_links_read.HitAt("pub", SEED)], ExpandLinks(), 1, follows
+        )
+    assert [item.node.address for item in got.linked] == [Q]
+    assert got.cut is not None and got.cut.remaining == 1
+    assert served.label_sets == {(SHADOW, OPEN)}
+
+    world.doc(P, title="P")
+    world.link(P, P, Q)
+    world.link(Q, Q, X)
+    one = item_links_read.Room(1, lambda g: len(g.edges), "reply_budget")
+    with request_work.collect_served() as served:
+        graph = await world.get(P, depth=2, room=one)
+    assert edges(graph) == [(P, Q)]
+    [q] = [n for n in graph["nodes"] if n["address"] == Q]
+    assert q["degree"] == 3
+    assert served.label_sets == {(SHADOW, OPEN)}
+
+
+@pytest.mark.usefixtures("label_sets")
+async def test_a_replayed_page_notes_the_labelled_assertion_its_node_s_state_reads(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a node's state reads a link the page neither serves nor counts: the node
+    cap stops the first page after hop 1, the second replays the walk past SEED's links
+    and, cut by the reply budget to A's link, lists E as `revised` past the revision X's
+    assertion of B's link names. That page lists neither B nor its link, yet E's state
+    moves with X's set, so the run's record holds it."""
+    monkeypatch.setattr(settings, "knowledge_links_traverse_max_nodes", 3)
+    # hop 2 walks its nodes by address key: A's link to E first
+    a, b = sorted(["docs/a.md", "docs/b.md"], key=lambda uri: key(ORG, uri))
+    e = "docs/e.md"
+    world.doc(a)
+    world.doc(b)
+    world.doc(e, revision=2)
+    world.link(SEED, SEED, a)
+    world.link(SEED, SEED, b)
+    world.link(a, a, e)
+    world.link(X, b, e, ns=SHADOW, attributes={"revision": "1"})
+
+    first = await world.get(SEED, depth=2)
+    assert edges(first) == sorted([(SEED, a), (SEED, b)]) and first["cut"]["reason"] == "nodes"
+    one = item_links_read.Room(1, lambda g: len(g.edges), "reply_budget")
+    with request_work.collect_served() as served:
+        graph = await world.call(first["cut"]["next"]["arguments"], room=one)
+
+    assert edges(graph) == [(a, e)]
+    assert {n["address"]: n["state"] for n in graph["nodes"]} == {SEED: "live", e: "revised"}
+    assert served.label_sets == {(SHADOW, OPEN)}
 
 
 async def test_a_capped_shadow_s_row_is_judged_by_its_entries_in_a_links_read(
@@ -244,48 +331,72 @@ async def test_a_capped_shadow_s_row_is_judged_by_its_entries_in_a_links_read(
 # --- mentions of an entity address ----------------------------------------------------
 
 ENTITY = "entity:service/billing"
+Mention = Callable[..., Awaitable[None]]
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 
-def _mentioned_by(monkeypatch: pytest.MonkeyPatch, *owners: tuple[str, str]) -> list[list[str]]:
-    """The mention reads answer each of `owners`' mentions of ENTITY, in order, wherever
-    the read binds its namespace; the namespaces each read bound."""
-    bound: list[list[str]] = []
-    ends = [entity_link_reads.MentionEnd(*owner, key(ORG, ENTITY)) for owner in owners]
+@pytest.fixture
+def mentioned(world: LinkWorld, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Mention:
+    """Store a mention of ENTITY by each of the world's documents named, `(namespace,
+    address)`, in a clickhouse-local link table the mention reads run on, each link with
+    its owner head's label set, as a write copies it."""
+    kept = item_link_rows.kept(tmp_path)
+    monkeypatch.setattr(link_store, "_default_client", lambda: kept)
 
-    def read(keys: Any, readable: Any) -> list[Any]:
-        bound.append(list(readable))
-        return [e for e in ends if e.namespace in readable and e.end_key in keys]
+    async def mention(*owners: tuple[str, str]) -> None:
+        rows = [
+            item_link_rows.link(
+                uri, ENTITY, ns=ns, label_set_id=world.heads[(ns, uri)].label_set_id
+            )
+            for ns, uri in owners
+        ]
+        for batch in itertools.batched(rows, 200):  # within one statement's size bound
+            await item_link_rows.insert(kept, "loom.item_links", list(batch))
 
-    async def mention_examples(org: str, keys: Any, readable: Any) -> dict[int, list[Any]]:
-        rows = read(keys, readable)
-        return {rows[0].end_key: rows[:3]} if rows else {}
-
-    async def mention_ends(org: str, keys: Any, readable: Any, *, limit: int) -> Any:
-        rows = read(keys, readable)[:limit]
-        return rows, len(rows)
-
-    monkeypatch.setattr(entity_link_reads, "mention_examples", mention_examples)
-    monkeypatch.setattr(entity_link_reads, "mention_ends", mention_ends)
-    return bound
+    return mention
 
 
+def _sorting_before(uri: str, n: int, form: str) -> list[str]:
+    """`n` addresses of `form` whose mentions the link table holds before `uri`'s, in its
+    key order: by the mentioning item's address key."""
+    at = key(ORG, canonical(uri))
+    found = (form.format(i) for i in itertools.count())
+    return list(itertools.islice((u for u in found if key(ORG, canonical(u)) < at), n))
+
+
+@needs_clickhouse
 async def test_an_entity_suggestion_s_example_is_a_labelled_mention_for_a_reader_of_its_set(
-    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+    world: LinkWorld, mentioned: Mention
 ) -> None:
     """Fails when the example of a name-only end, the first item the caller may read that
     mentions it, is a labelled document for a reader of another set, or is shown under
     its shadow, or is served with no row on the run's record, so a write drawn from the
     page carries no label. A reader of another set is shown no example."""
-    bound = _mentioned_by(monkeypatch, (SHADOW, X))
+    await mentioned((SHADOW, X))
 
     with request_work.collect_served() as served:
         assert await entity_suggestions._examples(ORG, "pub", [ENTITY]) == {ENTITY: ("pub", X)}
-    assert SHADOW in bound[-1]
     assert served.label_sets == {(SHADOW, OPEN)}
     world.shadows[SHADOW] = (HIDDEN,)
     with request_work.collect_served() as served:
         assert await entity_suggestions._examples(ORG, "pub", [ENTITY]) == {}
     assert served.label_sets == set()
+
+
+@needs_clickhouse
+async def test_mentions_of_a_set_the_reader_lacks_take_no_place_in_the_example_read(
+    world: LinkWorld, mentioned: Mention
+) -> None:
+    """Fails when the example read takes rows of a label set the reader lacks: three
+    documents of HIDDEN that sort before X fill the read's three places, the visibility
+    check drops all three and the end is shown no example, where a world without them
+    shows X."""
+    hidden = _sorting_before(X, 3, "docs/h{}.md")
+    for uri in hidden:
+        world.doc(uri, ns=SHADOW, label_set_id=HIDDEN)
+    await mentioned(*((SHADOW, uri) for uri in hidden), (SHADOW, X))
+
+    assert await entity_suggestions._examples(ORG, "pub", [ENTITY]) == {ENTITY: ("pub", X)}
 
 
 def _moving(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -299,14 +410,15 @@ def _moving(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(entity_address_decide.entity_read, "preview_links", preview_links)
 
 
+@needs_clickhouse
 async def test_an_address_decision_s_dry_run_lists_a_labelled_mention_for_a_reader_of_its_set(
-    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+    world: LinkWorld, mentioned: Mention, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a decision's dry run lists a labelled document's mention it resolves
     again for a reader of another set, or counts it, or lists it under its shadow, or
     serves it with no row on the run's record. A reader of another set is listed and
     counted nothing."""
-    _mentioned_by(monkeypatch, (SHADOW, X))
+    await mentioned((SHADOW, X))
     _moving(monkeypatch)
     change: Any = None
 
@@ -323,18 +435,19 @@ async def test_an_address_decision_s_dry_run_lists_a_labelled_mention_for_a_read
     assert got == ([], 0, False) and served.label_sets == set()
 
 
+@needs_clickhouse
 async def test_a_dry_run_notes_a_labelled_mention_it_counts_past_those_it_lists(
-    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+    world: LinkWorld, mentioned: Mention, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a decision's dry run notes only the mentions it lists: a labelled
     document's mention past the first RE_RESOLVED_SHOWN still moves the count the answer
     serves, and the run's record holds no label set of it, so a write drawn from the
     count is stored with no label."""
     shown = entity_address_decide.RE_RESOLVED_SHOWN
-    others = [f"docs/m{i:02d}.md" for i in range(shown)]
+    others = _sorting_before(X, shown, "docs/m{}.md")
     for uri in others:
         world.doc(uri)
-    _mentioned_by(monkeypatch, *(("pub", uri) for uri in others), (SHADOW, X))
+    await mentioned(*(("pub", uri) for uri in others), (SHADOW, X))
     _moving(monkeypatch)
     change: Any = None
 
@@ -343,5 +456,27 @@ async def test_a_dry_run_notes_a_labelled_mention_it_counts_past_those_it_lists(
             ORG, "pub", change, [ENTITY]
         )
 
-    assert [r.item for r in listed] == others and moved == shown + 1
+    assert sorted(r.item for r in listed) == sorted(others) and moved == shown + 1
     assert served.label_sets == {(SHADOW, OPEN)}
+
+
+@needs_clickhouse
+async def test_a_mention_of_a_set_the_reader_lacks_does_not_clear_the_dry_run_s_cap(
+    world: LinkWorld, mentioned: Mention, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the dry run's read takes rows of a label set the reader lacks: H's
+    mention fills one of its MENTIONS_READ places, the visibility check drops it, and a
+    read full of mentions the reader may read, more of which follow, answers as one that
+    is not capped, where a world without H answers capped."""
+    read = entity_address_decide.MENTIONS_READ
+    readable = [f"docs/r{i:04d}.md" for i in range(read)]
+    for uri in readable:
+        world.doc(uri)
+    assert key(ORG, canonical(H)) < max(key(ORG, canonical(u)) for u in readable)
+    await mentioned((SHADOW, H), *(("pub", uri) for uri in readable))
+    _moving(monkeypatch)
+    change: Any = None
+
+    _, moved, capped = await entity_address_decide.dry_run_mentions(ORG, "pub", change, [ENTITY])
+
+    assert (moved, capped) == (read - 1, True)

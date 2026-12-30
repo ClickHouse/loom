@@ -92,16 +92,17 @@ async def _examples(
 ) -> dict[str, tuple[str, str]]:
     """Each of the name-only addresses `mentions` -> (namespace, address) the links read
     shows for the first item the caller may read that mentions it: one read of at most
-    three mentioning items a key in the namespaces the caller's links read binds, then
-    their heads and the links read's visibility check. A mention no readable item names
-    is absent. A labelled item is shown under its target to a reader of its label set,
-    and the row of each item shown is noted on the run's record of the caller's reads
-    (`item_links_read.note_served`)."""
+    three mentioning items a key under the caller's label condition over the namespaces
+    its links read reads (`LinkScope.label_targets`), so an item of a label set it lacks
+    takes no place, then their heads and the links read's visibility check. A mention no
+    readable item names is absent. A labelled item is shown under its target to a reader
+    of its label set, and the row of each item shown is noted on the run's record of the
+    caller's reads (`item_links_read.note_served`)."""
     if not mentions:
         return {}
     scope = await item_links_read.scope_for(org, namespace)
     keys = {key(org, a): a for a in mentions}
-    found = await entity_link_reads.mention_examples(org, list(keys), scope.owner_namespaces())
+    found = await entity_link_reads.mention_examples(org, list(keys), scope.label_targets())
     heads = await item_links_read.head_rows(
         org, {(e.namespace, e.owner_uri) for ends in found.values() for e in ends}
     )
