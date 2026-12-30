@@ -29149,7 +29149,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_code_closing.py` check N's side; the mixed-version gate does not
       check this rule.
 
-1120. **A person erasure reads the head of a derived memory row it ends under the name the
+1126. **A person erasure reads the head of a derived memory row it ends under the name the
       row is stored in** (no migration, no setting, no stored form, no wire field;
       `derived_erasure._head`). `speaker.derived` and `speaker.added` end a memory row by
       its head at its key. N reads that head under the name the row is stored in, the
