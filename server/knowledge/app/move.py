@@ -415,10 +415,8 @@ async def _move(
     except _ServesMore:
         reason = "exists"
     except (DocumentErased, ErasureUnfinished):
-        # An erasure removed it meanwhile (under the Postgres authority), or one recorded
-        # since the last read holds back the copy or the source's delete (or a full page of
-        # them, which no read can judge): its copy is taken back, and it is answered as the
-        # move's own reads answer it. The copy may have left its vectors in the index where
+        # An erasure removed it meanwhile (Postgres), or the hold refused the copy or the
+        # source's delete: the copy is taken back, and its vectors may be in the index where
         # it went.
         reason = "erased"
         await chunk_writes.reset_after_erasure(org, dst)

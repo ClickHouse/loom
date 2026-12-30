@@ -2325,11 +2325,11 @@ class KnowledgeSourceSync(BaseModel):
     # Why, as reason -> files: no_address (no https link), no_extractor, too_large,
     # http_<status> (the source refused or failed that file), unreachable,
     # extraction_failed:<code>, extractor_unavailable, fetch_failed:<error>,
-    # write_refused:<code>, write_failed:<error>, erasure_unfinished (a write an unfinished
-    # erasure held back); for a source assigned to a worker
-    # subject too_large, failed, over_cap (the source is at its document limit),
-    # over_budget (the model gateway refused the embedding call for the namespace's
-    # identity), and for its originals no_extractor, extraction_failed, object_missing,
+    # write_refused:<code>, write_failed:<error>, erasure_unfinished (a write an
+    # unfinished erasure held back); for a source assigned to a worker subject
+    # too_large, failed, over_cap (the source is at its document limit), over_budget
+    # (the model gateway refused the embedding call for the namespace's identity), and
+    # for its originals no_extractor, extraction_failed, object_missing,
     # object_mismatch, object_refused and object_outside.
     unconverted_reasons: dict[str, int] = Field(default_factory=dict)
     failed_reasons: dict[str, int] = Field(
