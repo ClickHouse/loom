@@ -258,7 +258,7 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
     enforce_char_limit(head.char_limit, serialized)
     policy = await refuse_blacklisted(input.org, head.namespace, serialized)
     try:
-        label = await revised_label(input.org, computed, head)
+        label = await revised_label(input.org, computed, head, tags=head.tags or ())
     except StoredApart as apart:
         raise refused_apart(apart) from None
 

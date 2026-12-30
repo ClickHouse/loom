@@ -7,7 +7,7 @@ import dataclasses
 import json
 import logging
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
@@ -140,7 +140,6 @@ KIND_ROW_ITEMS_TEXT: Final = _KIND_ROW_APART.replace(
 # Leaf module (no internal imports) shared with memory.app.retrieval to
 # avoid a circular import.
 from server.memory.domain.memory_types import (  # noqa: E402
-    KIND_TYPES,
     NOT_SEARCHABLE_ADVISORIES,
     is_embedded,
     is_searchable_type,
@@ -885,17 +884,25 @@ class StoredApart(Exception):
         self.row, self.stored = row, stored
 
 
-def _refuse_kind_apart(row: Any, stored: LabelSet) -> None:
-    """Refuse `stored`, the label a revision of `row` would store, when `row` is a kind row
-    (`KIND_TYPES`) of the namespace itself and only a row of the derived shadow carries
-    `stored`: its record is kept only beside a row of that namespace, so it is refused in a
-    kind row's words, 422 `label_too_wide` with limit 0 and cause `record`: naming the
-    namespaces and people the label names, or, for a label that names none and rests on
-    per-item reads alone, saying the revision draws on restricted documents, which it does
-    not name (counted as a refused write drawn from a mirror)."""
+def revises_kind_row(row: Any, tags: Collection[str]) -> bool:
+    """Whether a revision of `row` that stores `tags` writes a kind row
+    (`labels.is_kind_row`): `row` is one, or the revision's tags make it a decision."""
+    memory_type = str(row.memory_type)
+    return labels.is_kind_row(memory_type, row.tags or ()) or labels.is_kind_row(memory_type, tags)
+
+
+def _refuse_kind_apart(row: Any, stored: LabelSet, tags: Collection[str]) -> None:
+    """Refuse `stored`, the label a revision of `row` storing `tags` would store, when the
+    revision writes a kind row (`revises_kind_row`) of the namespace itself and only a row
+    of the derived shadow carries `stored`: its record is kept only beside a row of that
+    namespace, so it is refused in a kind row's words, 422 `label_too_wide` with limit 0
+    and cause `record`: naming the namespaces and people the label names, or, for a label
+    that names none and rests on per-item reads alone, saying the revision draws on
+    restricted documents, which it does not name (counted as a refused write drawn from a
+    mirror)."""
     if not stored.stored_apart or naming.is_shadow(str(row.namespace)):
         return
-    if str(row.memory_type) not in KIND_TYPES:
+    if not revises_kind_row(row, tags):
         return
     if stored.items:
         metrics.count_write_derived_from_mirror("refused", stored.writer_kind)
@@ -903,12 +910,14 @@ def _refuse_kind_apart(row: Any, stored: LabelSet) -> None:
     raise labels.not_carried(text, stored.names, cause="record")
 
 
-async def revised_label(org: str, label: LabelSet, row: Any) -> LabelSet | None:
-    """The label a revision of `row`, the head it is written over, stores in place, given
-    the writer's `label` (`revision_label`): None when `label` adds no entry, removal or
-    item to the row's, which keeps its own; else the row's label with `label`'s joined
-    and settled again over both labels' items for the outcome the row holds, as memory.set
-    stores a revision of a version it is served (`label_rules.union`,
+async def revised_label(
+    org: str, label: LabelSet, row: Any, *, tags: Collection[str]
+) -> LabelSet | None:
+    """The label a revision of `row`, the head it is written over, that stores `tags`
+    stores in place, given the writer's `label` (`revision_label`): None when `label` adds
+    no entry, removal or item to the row's, which keeps its own; else the row's label with
+    `label`'s joined and settled again over both labels' items for the outcome the row
+    holds, as memory.set stores a revision of a version it is served (`label_rules.union`,
     `labels.with_revised_items`), refused 422 `label_too_wide` where the join widens past
     the limit and past the row's label. A revision keeps its row's user and readers, so a
     label that would not be read by them is refused with nothing written
@@ -916,11 +925,12 @@ async def revised_label(org: str, label: LabelSet, row: Any) -> LabelSet | None:
     `labels.refuse_renamed_readers`): other kept entries, which would keep for one person
     or one writer the version every reader reads, or the reverse, or a person entry that
     files it under another user than the row's (`_filed_user`, 422 `person_entry_user`). A
-    person entry over that person's own row leaves its readers as they are. A kind row of
-    the namespace refuses a label that would store it apart (`_refuse_kind_apart`); over
-    any other row of the target such a label raises `StoredApart`, for the caller to hand
-    the revision to memory.set or refuse it. Nothing is stored here: the revision stores
-    the label's set and removal entries right before its row (`labels.record_write`)."""
+    person entry over that person's own row leaves its readers as they are. A revision that
+    writes a kind row of the namespace, one already or one its `tags` make a decision,
+    refuses a label that would store it apart (`_refuse_kind_apart`); over any other row of
+    the target such a label raises `StoredApart`, for the caller to hand the revision to
+    memory.set or refuse it. Nothing is stored here: the revision stores the label's set
+    and removal entries right before its row (`labels.record_write`)."""
     replaced = label_rules.row_label(row)
     if not label.items and label_rules.joined(replaced, (label.entries, label.reach_removed)) == (
         replaced
@@ -929,7 +939,7 @@ async def revised_label(org: str, label: LabelSet, row: Any) -> LabelSet | None:
     ctx = _revision_context(org, row)
     stored = await labels.with_revised_items(org, label_rules.union(replaced, label), row, ctx=ctx)
     labels.held_to_width(stored, replaced)
-    _refuse_kind_apart(row, stored)
+    _refuse_kind_apart(row, stored, tags)
     user = str(row.user_id)
     if not labels.same_readers(stored, await _filed_user(ctx, stored, user), replaced, user):
         raise ValidationError(REVISION_OUTCOME_TEXT, reason=labels.RENAMED_READERS)
@@ -1402,7 +1412,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         memory_row = memory_repo.build_first_version_row(
             memory_row, now=now_naive, capture_origin=app_provenance.capture_origin()
         )
-    # A revision memory.update hands over keeps what a revision in place keeps.
+    # A revision memory.update or memory.update_by_id hands over keeps what a revision in
+    # place keeps.
     memory_row.update(input._kept_columns)
     if w.label is not None:
         # The stored label, in place of the one carried from the row it replaces.
@@ -1541,7 +1552,8 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
     requested = getattr(input, "source_class", None)
     decided = _prov.source_class_for(default="asserted", requested=requested, source_trace=trace)
     if "source_class" in input._kept_columns:
-        # A revision memory.update hands over keeps its row's class, as one in place does.
+        # A revision memory.update or memory.update_by_id hands over keeps its row's class,
+        # as one in place does.
         decided = str(input._kept_columns["source_class"])
     if not _restating_pin(w):
         return trace, decided, input.source_resource_id

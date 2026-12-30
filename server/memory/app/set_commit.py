@@ -1262,14 +1262,15 @@ async def conflict_check(
         person_attested=_attested(w),
         source_trace=str(w.memory_row.get("source_trace") or ""),
     )
+    if input._revises is not None and conflict_result.verdict == "merge":
+        # A revision addressed its row: it is stored as the other row's duplicate, unless
+        # it keeps the text of a row a person stands behind, as a revision in place is.
+        found = conflict_result.existing_memory_id
+        conflict_result = replace(conflict_result, verdict="duplicate", duplicate_of_id=found)
     if w.held and conflict_result.verdict != "merge":  # a merge leaves the row as it is
         conflict_result = protection.undemoted(conflict_result, w.existing)
     if w.stored_apart:
         conflict_result = _within_shadow(conflict_result, w.stored_in)
-    if input._revises is not None and conflict_result.verdict == "merge":
-        # A revision addressed its row: it is stored as the other row's duplicate.
-        found = conflict_result.existing_memory_id
-        conflict_result = replace(conflict_result, verdict="duplicate", duplicate_of_id=found)
     return _cfg, conflict_result
 
 

@@ -1867,13 +1867,16 @@ the insert refuses a head that moved since it was read (`expected_heads`, under 
   filed under that person, and one withheld for the bot past `write_label_max_items` would
   become one writer's, in place of the version every other reader reads. The message
   points at `memory.set`, which stores such text beside that version.
-- A kind row (a decision, requirement, hypothesis or experiment) of the namespace itself
-  keeps its record only beside a row of that namespace, so over one a label only the
-  derived shadow carries is refused 422 `label_too_wide` with limit 0 and `cause: record`,
-  in a kind row's words: the message names the namespaces and people the label names
-  (`write.REVISION_KIND_LABEL_TEXT`), or, for a label that names none and rests on
-  per-item reads alone, says the revision draws on restricted documents and names none of
-  them (`write.REVISION_KIND_FROM_ITEMS_TEXT`).
+- A kind row of the namespace itself (a decision, requirement, hypothesis or experiment,
+  or a row tagged `decision`) keeps its record only beside a row of that namespace, so a
+  revision of one, or one whose tags make its row a decision (`write.revises_kind_row`),
+  whose label only the derived shadow carries is refused 422 `label_too_wide` with limit
+  0 and `cause: record`, in a kind row's words: the message names the namespaces and
+  people the label names (`write.REVISION_KIND_LABEL_TEXT`), or, for a label that names
+  none and rests on per-item reads alone, says the revision draws on restricted documents
+  and names none of them (`write.REVISION_KIND_FROM_ITEMS_TEXT`). A revision handed to
+  `memory.set` carries the same mark (`MemorySetInput._kind_row`), so `memory.set` refuses
+  it with cause `record` too, over the label it settles at the key.
 - Over any other row of the target itself, such a label cannot be stored in place
   (`write.StoredApart`). `memory.update` and `memory.update_by_id` hand the revision to
   `memory.set` (`update._revise_apart`) once the revision's own checks passed over the
@@ -1908,7 +1911,9 @@ the insert refuses a head that moved since it was read (`expected_heads`, under 
   confidence, run and evidence class the revision gives, `char_limit` as sent (none drops
   the cap), the row's expiry kept, none included, so neither the type's retention nor a
   sensitive row's retention window starts, unless `revive` clears it, and a restatement of
-  another row stored as that row's duplicate rather than merged into it. The columns
+  another row stored as that row's duplicate rather than merged into it, except one that
+  keeps the text of a row a person stands behind, which only a person retires: it lands
+  `clear`, as a revision in place does (`protection.undemoted`). The columns
   `memory.set` would derive for a new text are the ones a revision in place stores
   (`update._apart_columns`): the row's source class, so an extracted or observed row is
   not stored as the reviser's assertion, its reinforcement count and times, grade,

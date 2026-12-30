@@ -473,18 +473,27 @@ UNLABELLED: dict[str, str] = {
 # Ops that rewrite a row they read with the content they send: the writer's label,
 # computed from its reads as memory.set computes it for an implicit `labels: []` (they
 # take no declaration), is joined with the row's (`write.revised_label`,
-# `write.rewritten_label`) and refused where memory.set refuses it. A revision stays under
-# its row's name and user, so a joined label that name cannot carry is refused; a move
-# stores its row where memory.set would store it at the new key.
+# `write.rewritten_label`) and refused where memory.set refuses it. A revision keeps its
+# row's user. One whose joined label only the derived shadow carries is stored there by
+# the update ops, as memory.set stores it (`update._revise_apart`), and refused by
+# memory.amend; over a kind row it is refused. A move stores its row where memory.set
+# would store it at the new key.
 REVISES: dict[str, str] = {
-    "memory.amend": "stores a past span's correction in place with the writer's label joined",
+    "memory.amend": (
+        "stores a past span's correction in place with the writer's label joined, refused "
+        "where only the derived shadow carries it"
+    ),
     "memory.move": (
         "moves a memory to a new key with its row's label, the mover's joined when it "
         "overrides the value, tags or entities"
     ),
-    "memory.update": "revises a memory in place, the writer's label joined when it sends content",
+    "memory.update": (
+        "revises a memory with the writer's label joined when it sends content, in place or "
+        "as memory.set stores it where only the derived shadow carries the label"
+    ),
     "memory.update_by_id": (
-        "revises a memory in place, the writer's label joined when it sends content"
+        "revises a memory with the writer's label joined when it sends content, in place or "
+        "as memory.set stores it where only the derived shadow carries the label"
     ),
 }
 
