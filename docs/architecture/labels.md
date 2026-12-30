@@ -3157,20 +3157,25 @@ whether it was answered or its answer was lost and whatever the steps after it d
 (`write._after_stored`, `_land_revision`), for a capture's link written between the two.
 The row may stand by then, so a failure of that second retirement is recorded for the
 projection repair (`memory_belief_sources_retire`, `labels.retire_landed`), never
-answered, and so is a write sent and not confirmed in, whose row may land after the
-retirement that followed it. The failure carries its writer's clock as its bound
-(`through`), and the repair retires the links the row holds that were written by then,
-allowing the stamp of another replica's clock to run ahead of the writer's
-(`declassify.LANDED_S`), so a link a later capture wrote of a version that stands keeps
-its evidence; a failure with no bound is given up with nothing retired. A deleted head
-keeps its label columns (`build_memory_version_row`), so a write served a version under
-the other name that lands on a kept version deleted under the same id is judged by that
-version's kept entry. Retired over that head alone, a version the request may not be
-served, the retirement runs as private work under the op's name (`op_named`): the
-request's counted work and ledger row do not tell the version is there, and
-`system.query_log` still groups its statements under the op. A kept row is its person's,
-as every row whose label carries a person's entry is: a write that names another `user_id`
-is refused 422 `person_entry_user` ([person entries](#person-entries)).
+answered, and so is a write whose row was sent and not confirmed in, which may land after
+the retirement that followed it; a refusal that wrote nothing, a commit's included, leaves
+nothing to retire again. The failure carries its writer's clock as its bound (`through`).
+The repair waits until its own clock is past `through` plus
+`projection_failures.LINKS_RETIRE_MARGIN_S`, which allows a capture's stamp from another
+replica's clock to run ahead of the writer's and a row not confirmed in to land, then
+retires the links the row holds that were written by then; a failure with no bound is
+given up with nothing retired. So a later capture's link of a version that stands loses
+its evidence in two windows: written between the write's insert and its second retirement,
+which retires every link of the row to a turn stored beside it, or within that margin of
+`through`. A link written after both keeps its evidence. A deleted head keeps its label
+columns (`build_memory_version_row`), so a write served a version under the other name
+that lands on a kept version deleted under the same id is judged by that version's kept
+entry. Retired over that head alone, a version the request may not be served, the
+retirement runs as private work under the op's name (`op_named`): the request's counted
+work and ledger row do not tell the version is there, and `system.query_log` still groups
+its statements under the op. A kept row is its person's, as every row whose label carries
+a person's entry is: a write that names another `user_id` is refused 422
+`person_entry_user` ([person entries](#person-entries)).
 
 A `derived_from` item carries per-item entries too: a mirrored copy it cites carries the
 copy as an item, and a row it cites carries the items its label set holds, so the write is

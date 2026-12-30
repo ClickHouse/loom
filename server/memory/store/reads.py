@@ -1250,12 +1250,12 @@ async def count_belief_support(ch: _CHClient, org: str, keys: list[tuple[str, st
         SELECT count() AS n
         FROM (
             SELECT namespace, memory_key, evidence_id,
-                   argMax(tombstoned_at, created_at) AS tomb_latest
+                   argMax(tombstoned_at IS NULL, created_at) AS live
             FROM loom.memory_belief_sources
             WHERE org = {org:String}
               AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))}
             GROUP BY namespace, memory_key, evidence_id
-            HAVING tomb_latest IS NULL
+            HAVING live
         )
         """,
         params={"org": org, "keys": keys},

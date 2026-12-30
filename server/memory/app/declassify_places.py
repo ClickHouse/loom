@@ -80,8 +80,9 @@ async def _memory(
     whatever the insert and the steps after it did: a capture that linked the row between
     the two retirements and read its version before the insert keeps its link otherwise
     (`evidence.unlink_moved`). That retirement records a failure for repair when it fails or
-    the insert is not confirmed in, and never raises (`labels.retire_landed`). Returns the
-    announcement of a row moved to the target (`Moved`), else None."""
+    the row is not confirmed in (`on_commit`, called before the insert's holder cleanup,
+    publication or hearing of evidence can fail), and never raises (`labels.retire_landed`).
+    Returns the announcement of a row moved to the target (`Moved`), else None."""
     namespace, agent, user_id, session_id, key = row.key
     store_in = labels.store_namespace(target, label)
     other = naming.shadow_of(target) if store_in == target else target
@@ -113,13 +114,19 @@ async def _memory(
     moved: Moved | None = None
     sent = True  # until the insert is refused before it is sent
     confirmed = False
+
+    def on_commit() -> None:
+        nonlocal confirmed
+        confirmed = True  # the row is in, before what follows it can fail
+
     try:
         try:
-            await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
+            await memory_repo.insert_versions_over_heads(
+                [new], [head], ch=ch, exact=True, on_commit=on_commit
+            )
         except AdmissionContendedError:
             sent = False  # refused before the insert was sent: nothing written
             return None
-        confirmed = True
         landed()
         if store_in != namespace:
             await labels.supersede_other_name([current], "governance.declassify")

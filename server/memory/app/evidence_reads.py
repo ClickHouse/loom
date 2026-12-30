@@ -120,7 +120,9 @@ async def _belief_links(
     ch: Any, input: MemoryEvidenceInput, memory_id: str, stored_in: str
 ) -> list[dict[str, Any]]:
     """The belief-source links of the row the read resolved, `memory_id` stored in
-    `stored_in`. Versioned, not FINAL: one row per link, latest wins. Keyed on the key,
+    `stored_in`. Versioned, not FINAL: one row per link, latest wins, its liveness included
+    (`argMax` skips NULL values, so the tombstone column alone would read a link written
+    again after its tombstone as gone). Keyed on the key,
     which another user's row can share, so the read keeps the links of `memory_id` alone,
     under the namespace the row is in (a labelled row's derived shadow) and under its
     target, where a consolidation links a summary's sources."""
@@ -133,11 +135,11 @@ async def _belief_links(
     links: list[dict[str, Any]] = await ch.query_all(
         "SELECT toString(evidence_id) AS eid, argMax(support_type, created_at) AS support_type, "
         "argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end, "
-        "min(created_at) AS first_seen, argMax(tombstoned_at, created_at) AS tomb_latest "
+        "min(created_at) AS first_seen, argMax(tombstoned_at IS NULL, created_at) AS live "
         "FROM loom.memory_belief_sources "
         "WHERE org = {o:String} AND namespace IN {ns:Array(String)} AND memory_key = {k:String} "
         "AND memory_id = {mid:UUID} "
-        "GROUP BY evidence_id HAVING tomb_latest IS NULL "
+        "GROUP BY evidence_id HAVING live "
         "ORDER BY first_seen, evidence_id LIMIT 1000",
         params,
     )

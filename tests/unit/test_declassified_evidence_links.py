@@ -192,6 +192,7 @@ def _writer(
     async def written(*a: Any, **kw: Any) -> None:
         if meanwhile:
             await ch.execute(meanwhile)
+        kw["on_commit"]()
         done.append("written")
 
     async def after(*a: Any, **kw: Any) -> None:
@@ -336,15 +337,17 @@ async def test_a_link_stored_while_the_writer_writes_is_retired_once_the_row_is_
 
 
 @needs_ch
-@pytest.mark.parametrize("failing", ["relabel", "insert"])
+@pytest.mark.parametrize("failing", ["relabel", "heard", "insert"])
 async def test_a_writer_whose_step_after_the_write_fails_still_retires_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
     """A capture links the fact while the writer writes, and the relabel of the row's
-    vectors after the write fails, or the insert itself fails once sent, when the row may
-    be in. Fails when the second retirement is skipped with it: the link stays live under
-    `hr`; or when an insert not confirmed in records no `memory_belief_sources_retire`
-    failure, whose repair covers a row that lands after the retirement."""
+    vectors after the write fails, or the insert's own step once the row is in (its
+    hearing of evidence, or under Postgres its publication), or the insert itself once
+    sent, when the row may be in. Fails when the second retirement is skipped with it: the
+    link stays live under `hr`; when an insert not confirmed in records no
+    `memory_belief_sources_retire` failure, whose repair covers a row that lands after the
+    retirement; or when a row confirmed in records one."""
     ch = _world(tmp_path, monkeypatch)
     late = _link(TURN_LATE, "2024-10-02 08:00:00")
     _writer(monkeypatch, ch, [], meanwhile=late)
@@ -355,6 +358,9 @@ async def test_a_writer_whose_step_after_the_write_fails_still_retires_again(
 
         async def lost(*a: Any, **kw: Any) -> None:
             await ch.execute(late)
+            if failing == "heard":
+                kw["on_commit"]()
+                raise RuntimeError("the backend is unavailable once the row was in")
             raise RuntimeError("the backend is unavailable once the insert was sent")
 
         monkeypatch.setattr(declassify_places.memory_repo, "insert_versions_over_heads", lost)
@@ -363,7 +369,7 @@ async def test_a_writer_whose_step_after_the_write_fails_still_retires_again(
     await ch.execute(_memory(SHADOW, 2, HR_ONLY))
     _reads(monkeypatch, HR_ONLY)
     assert await _served(monkeypatch, ch) == _KEPT
-    assert recorded == ([] if failing == "relabel" else [_unconfirmed("governance.declassify")])
+    assert recorded == ([_unconfirmed("governance.declassify")] if failing == "insert" else [])
 
 
 def _recorder(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
@@ -459,7 +465,7 @@ async def test_a_second_retirement_that_fails_is_recorded_and_repaired(
     [
         "2024-10-02 08:00:00",  # before the writer recorded the failure
         "2024-10-02 08:01:00",  # after it, within another replica's clock skew
-        "2024-10-02 08:01:30",  # at the bound, `declassify.LANDED_S` after it
+        "2024-10-02 08:01:30",  # at the bound, `LINKS_RETIRE_MARGIN_S` after it
     ],
 )
 async def test_a_failed_retirements_repair_retires_only_the_links_written_before_it(
@@ -545,6 +551,40 @@ async def test_a_claimed_retirements_repair_retires_by_the_bound_its_payload_car
     else:
         assert (result.abandoned, result.reason) == (True, "malformed_payload")
         assert await _linked(ch) == sorted([TURN_APART, TURN_HOME, SOURCE, TURN_LATE, TURN_NEXT])
+
+
+@needs_ch
+async def test_a_retirements_repair_waits_until_its_clock_is_past_the_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A repair run before its clock is past `through` plus `LINKS_RETIRE_MARGIN_S`, or
+    right at it, stays open with nothing retired, since a row sent and not confirmed in
+    may still land; once past it, it retires. Fails when the repair retires early, so a
+    capture's link of the late row, written after the repair ran, stays live."""
+    ch = _world(tmp_path, monkeypatch)
+    await ch.execute(_link(TURN_LATE, "2024-10-02 08:00:00"))
+    repair = pf.ProjectionFailureRow(
+        failure_id="00000000-0000-0000-0000-0000000000c5",
+        org="o",
+        namespace=SHADOW,
+        agent="a",
+        projection=pf.LINKS_RETIRE,
+        source_operation="governance.declassify",
+        source_resource_id=FACT,
+        memory_keys=["fact"],
+        error_type="",
+        error_message="the write was sent and not confirmed in",
+        payload={"memory_ids": [FACT], "through": RECORDED_AT.isoformat()},
+    )
+    for at in (datetime(2024, 10, 2, 8, 1, 0), datetime(2024, 10, 2, 8, 1, 30)):
+        monkeypatch.setattr(pf, "naive_utc_now", lambda at=at: at)
+        result = await _retried(monkeypatch, ch, repair)
+        assert (result.retried, result.resolved, result.reason) == (False, False, "pending")
+        assert await _linked(ch) == sorted([TURN_APART, TURN_HOME, SOURCE, TURN_LATE])
+    monkeypatch.setattr(pf, "naive_utc_now", lambda: datetime(2024, 10, 2, 8, 1, 31))
+    result = await _retried(monkeypatch, ch, repair)
+    assert (result.retried, result.resolved, result.abandoned) == (True, True, False)
+    assert await _linked(ch) == sorted([TURN_HOME, SOURCE])
 
 
 async def test_a_repair_whose_ids_are_not_aligned_with_its_keys_stays_open() -> None:
@@ -672,6 +712,31 @@ async def test_a_retired_link_reads_back_as_its_tombstone_after_a_merge(
     ]  # fmt: skip
 
 
+@needs_ch
+async def test_a_link_written_again_after_its_tombstone_is_live_and_retired_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link retired, then written again (a capture's own retirement, then the repair
+    linking the row once it stands), is live by its latest version: every reader serves it
+    and the next retirement takes it, before and after a merge. Fails when liveness skips
+    the NULL `tombstoned_at` of the latest version: the link reads as gone to
+    `memory.evidence`, the source passage and every retirement, while the deep pass serves
+    it."""
+    ch = _world(tmp_path, monkeypatch)
+    _reads(monkeypatch, CAPTURED)
+    before = await _served(monkeypatch, ch)
+    assert before["linked"] == _ALL_LINKS and APART_TEXT in before["deep"]
+    await apart_turns.retire_links("o", SHADOW, "fact", FACT)
+    assert await _served(monkeypatch, ch) == _KEPT
+    await ch.execute(_link(TURN_APART, "2024-10-06 08:00:00"))
+    assert await _served(monkeypatch, ch) == before
+    monkeypatch.setattr(apart_turns, "naive_utc_now_seconds", lambda: datetime(2024, 10, 7))
+    await apart_turns.retire_links("o", SHADOW, "fact", FACT)
+    assert await _served(monkeypatch, ch) == _KEPT
+    await ch.execute("OPTIMIZE TABLE loom.memory_belief_sources FINAL")
+    assert await _served(monkeypatch, ch) == _KEPT
+
+
 # --- a revision that drops a kept entry ------------------------------------------------
 
 
@@ -700,6 +765,8 @@ def _revision(namespace: str = SHADOW, entries: tuple[str, ...] = ("hr#0",)) -> 
     return {
         "org": "o",
         "namespace": namespace,
+        "agent": "a",
+        "user_id": "alice",
         "memory_key": "fact",
         "memory_id": FACT,
         "version": 2,
@@ -814,8 +881,9 @@ async def test_a_share_by_id_that_drops_the_kept_entry_serves_no_kept_turn(
 
     async def land(existing: Any, row: dict[str, Any], *a: Any, **kw: Any) -> None:
         await ch.execute(_link(TURN_LATE, "2024-10-02 08:00:00"))
-        await ch.execute(_memory(SHADOW, 2, HR_ONLY))
         kw["on_sent"]()
+        await ch.execute(_memory(SHADOW, 2, HR_ONLY))
+        kw["on_confirmed"]()
         landed.append(row)
 
     async def after(*a: Any, **kw: Any) -> None:
@@ -843,28 +911,34 @@ async def test_a_share_by_id_that_drops_the_kept_entry_serves_no_kept_turn(
 
 
 @needs_ch
-async def test_a_share_whose_landing_fails_once_its_row_is_in_still_retires_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("failing", ["document", "answer"])
+async def test_a_share_whose_landing_fails_once_its_row_is_sent_still_retires_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    """The share's row is in, a capture linked the row while it landed, and its search
-    document's insert then fails, which the landing raises. Fails when the second
-    retirement is skipped with it: the link stays live under `hr`; or when the revision,
-    not confirmed in, records no `memory_belief_sources_retire` failure."""
+    """A capture links the row while the share lands, and the landing then fails: its
+    search document's insert, once the version row's insert answered, or that insert's
+    answer, lost once sent. Fails when the second retirement is skipped with it: the link
+    stays live under `hr`; when a row confirmed in records a
+    `memory_belief_sources_retire` failure; or when one not confirmed in records none, or
+    records it under another identity than the row's."""
     ch = _world(tmp_path, monkeypatch)
     recorded = _recorder(monkeypatch)
 
-    async def land(existing: Any, row: dict[str, Any], *a: Any, **kw: Any) -> None:
+    async def insert(existing: Any, row: dict[str, Any], *a: Any, **kw: Any) -> list[Any]:
         await ch.execute(_link(TURN_LATE, "2024-10-02 08:00:00"))
+        kw["on_send"]()
         await ch.execute(_memory(SHADOW, 2, HR_ONLY))
-        kw["on_sent"]()
-        raise RuntimeError("the search document's insert failed")
+        if failing == "answer":
+            raise RuntimeError("the version row's answer was lost")
+        kw["on_inserted"]()
+        return [None, RuntimeError("the search document's insert failed")]
 
     async def after(*a: Any, **kw: Any) -> None:
         return None
 
     monkeypatch.setattr(update.pg, "enabled", lambda: False)
-    monkeypatch.setattr(update, "_land_inserted", land)
-    with pytest.raises(RuntimeError, match="search document"):
+    monkeypatch.setattr(update, "_insert_revision", insert)
+    with pytest.raises(RuntimeError, match="search document|answer was lost"):
         await update._land_revision(
             _kept_row(),
             _revision(),
@@ -879,8 +953,74 @@ async def test_a_share_whose_landing_fails_once_its_row_is_in_still_retires_agai
         )
     _reads(monkeypatch, HR_ONLY)
     assert await _served(monkeypatch, ch) == _KEPT
-    # The revision's row as its writer built it names no agent or user.
-    assert recorded == [_unconfirmed("memory.update_by_id", agent="", user_id="")]
+    assert recorded == ([] if failing == "document" else [_unconfirmed("memory.update_by_id")])
+
+
+async def test_a_revision_refused_before_anything_is_written_retires_nothing_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under Postgres the revision's commit is sent and refused for a moved head, which
+    writes nothing. Fails when the refusal runs the second retirement or records a
+    `memory_belief_sources_retire` failure for a row that never lands."""
+    retired: list[str] = []
+    recorded = _recorder(monkeypatch)
+
+    async def retire(*a: Any, **kw: Any) -> None:
+        retired.append("retire")
+
+    async def refused(*a: Any, **kw: Any) -> None:
+        kw["on_sent"]()
+        raise update.ContendedBeforeCommitError("the memory changed while it was read")
+
+    monkeypatch.setattr(apart_turns, "retire_links", retire)
+    monkeypatch.setattr(update.pg, "enabled", lambda: True)
+    monkeypatch.setattr(update, "_land_committed", refused)
+    with pytest.raises(update.ContendedBeforeCommitError):
+        await update._land_revision(
+            _kept_row(),
+            _revision(),
+            [],
+            None,
+            object(),
+            searchable=True,
+            high=False,
+            record=AsyncMock(),
+            op="memory.update_by_id",
+            own=True,
+        )
+    assert (retired, recorded) == (["retire"], [])
+
+
+@pytest.mark.parametrize("refusal", ["head", "scope"])
+async def test_a_set_whose_commit_is_refused_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """Under Postgres memory.set's commit refuses its row for a moved head, or a moved
+    scope that sends it back to its verdict (`VerdictStale`), and writes nothing. Fails
+    when the write still counts as sent: its second retirement then runs and records a
+    `memory_belief_sources_retire` failure for a row that never lands."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.store import pg_memory
+
+    async def commit(*a: Any, **kw: Any) -> None:
+        if refusal == "head":
+            raise pg_memory.HeadMoved()
+        raise pg_memory.AdmissionMoved({("o", "ns"): 12})
+
+    monkeypatch.setattr(set_commit.pg_publish, "commit", commit)
+    row = build_memory_version_row(_kept_row(), version=2)
+    w = set_commit._SetWrite(
+        input=MemorySetInput(org="o", namespace="ns", agent="a", memory_key="fact", value="v"),
+        version=2,
+        retyped_from="",
+        existing=None,
+        expires_at=None,
+        memory_row=row,
+        generations={("o", "ns"): 10},
+    )
+    with pytest.raises((pg_memory.HeadMoved, set_commit.VerdictStale)):
+        await set_commit.commit_set_rows(w, [row], 0)
+    assert w.sent is False
 
 
 @pytest.mark.parametrize("commit", ["answered", "lost"])
@@ -889,7 +1029,9 @@ async def test_a_revision_committed_under_postgres_reports_its_commit_as_sent(
 ) -> None:
     """Under Postgres the revision tells its caller its commit is sent before the commit
     runs, so the second retirement runs whether the commit answered or its answer was
-    lost. Fails when the landing reports only a commit it saw answered."""
+    lost, and confirmed once it answered, before its publication or record can fail.
+    Fails when the landing reports only a commit it saw answered, or one it did not see
+    answer as confirmed."""
     events: list[str] = []
 
     @asynccontextmanager
@@ -920,6 +1062,7 @@ async def test_a_revision_committed_under_postgres_reports_its_commit_as_sent(
         op="memory.update_by_id",
         own=True,
         on_sent=lambda: events.append("sent"),
+        on_confirmed=lambda: events.append("confirmed"),
     )
     if commit == "lost":
         with pytest.raises(ConnectionError):
@@ -927,7 +1070,7 @@ async def test_a_revision_committed_under_postgres_reports_its_commit_as_sent(
         assert events == ["sent", "commit"]
     else:
         await landing
-        assert events == ["sent", "commit", "committed"]
+        assert events == ["sent", "commit", "committed", "confirmed"]
 
 
 async def test_links_that_cannot_be_retired_leave_the_revision_unwritten(

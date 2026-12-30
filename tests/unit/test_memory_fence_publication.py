@@ -90,6 +90,7 @@ async def test_contended_value_write_publishes_no_embedding(
                 high=operation == "update_high",
                 record=revision,
                 on_sent=lambda: None,
+                on_confirmed=lambda: None,
             )
         else:
             await bulk_set._insert_batch(
@@ -136,6 +137,7 @@ async def test_cancelled_admission_leaves_search_data_live(monkeypatch):
             high=True,
             record=AsyncMock(),
             on_sent=lambda: None,
+            on_confirmed=lambda: None,
         )
     )
     await entered.wait()
@@ -161,7 +163,7 @@ async def test_unanswered_high_memory_send_still_fences_search(monkeypatch):
         async def insert(self, *args, **kw):
             raise TimeoutError("the memory insert may have committed")
 
-    sent = Mock()
+    sent, confirmed = Mock(), Mock()
     with pytest.raises(TimeoutError):
         await update._land_inserted(
             source,
@@ -172,10 +174,13 @@ async def test_unanswered_high_memory_send_still_fences_search(monkeypatch):
             high=True,
             record=AsyncMock(),
             on_sent=sent,
+            on_confirmed=confirmed,
         )
     fence.assert_awaited_once_with([(identity_key(source), memory["version"])], ch=ANY)
-    # The revision's second retirement of a kept row's links runs on it too.
+    # The revision's second retirement of a kept row's links runs on it too, and records
+    # the row as not confirmed in.
     sent.assert_called_once_with()
+    confirmed.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -423,6 +428,7 @@ async def test_acknowledged_point_write_records_after_release_cancellation(
             high=False,
             record=revision,
             on_sent=lambda: None,
+            on_confirmed=lambda: None,
         )
     task = asyncio.create_task(call)
     await releasing.wait()

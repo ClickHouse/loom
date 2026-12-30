@@ -157,9 +157,15 @@ BELIEF_SOURCES_APART = "memory_belief_sources_apart"
 # run once its write was sent under a label admitting more readers, that failed or ran
 # before a row not confirmed in (`labels.retire_landed`): payload memory_ids, aligned with
 # memory_keys, and through, the writer's clock when it recorded the failure. The retry
-# retires the links each row holds that were written by then plus `declassify.LANDED_S`
-# (`apart_turns.retire_links`), so a later capture's link of a version that stands stays.
+# waits until `LINKS_RETIRE_MARGIN_S` past it, then retires the links each row holds that
+# were written by then (`apart_turns.retire_links`).
 LINKS_RETIRE = "memory_belief_sources_retire"
+# How far past a links retirement's `through` its repair reaches, and how long after it the
+# repair waits: a link's time is stamped by the capture's replica, whose clock may run ahead
+# of the writer's, and a row sent and not confirmed in may land a little after its writer
+# recorded the failure. A capture's link written within it, of a version that stands, is
+# retired too, and that row loses the evidence.
+LINKS_RETIRE_MARGIN_S = 60  # not a setting: protocol timing between writer and repair
 # The raw-turn chunks of a capture that stores its turns apart for their label, under the
 # derived shadow and the user its evidence rows are stored under: payload the label columns
 # the chunks carry (`label_scope.DEPENDENT_COLUMNS`) and the call's evidence ids, the only
@@ -282,14 +288,17 @@ def _joined(users: Mapping[str, Any]) -> dict[str, Any]:
 
 def _new_job(row: Mapping[str, Any], *, intent: bool) -> jobs.NewJob:
     """A `projection_failure_row` as its job: the recorded payload under each user it names
-    (`_by_user`), due now, or for an intent its writer settles once its writer's flush has
-    had its turn (`OWED_GRACE_S` for those the repair leaves that long)."""
+    (`_by_user`), due now, a links retirement once its margin passed
+    (`LINKS_RETIRE_MARGIN_S`), or for an intent its writer settles once its writer's flush
+    has had its turn (`OWED_GRACE_S` for those the repair leaves that long)."""
     payload = _decode_payload(row["payload"])
     writer = str(payload.get("user_id") or "-")
     projection = str(row["projection"])
     delay = 0.0
     if projection in _GRACED:
         delay = OWED_GRACE_S
+    elif projection == LINKS_RETIRE:
+        delay = LINKS_RETIRE_MARGIN_S
     elif intent:
         delay = 2 * intent_marks.FLUSH_S
     return jobs.NewJob(
@@ -857,7 +866,10 @@ async def _retry(failure: ProjectionFailureRow, *, ch: Any) -> ProjectionFailure
         if failure.projection in ("memory_belief_sources", BELIEF_SOURCES_APART):
             reason = await _retry_belief_sources(failure, ch=ch)
         elif failure.projection == LINKS_RETIRE:
-            reason = await _retry_links_retire(failure, ch=ch)
+            retired = await _retry_links_retire(failure, ch=ch)
+            if retired is None:
+                return _pending(failure)
+            reason = retired
         elif failure.projection in _CHUNKS:
             await _retry_memory_chunks(failure, ch=ch)
         elif failure.projection == "memory_chunk_sources":
@@ -1162,17 +1174,16 @@ async def _retry_apart_links(
     return ""
 
 
-async def _retry_links_retire(failure: ProjectionFailureRow, *, ch: Any) -> str:
+async def _retry_links_retire(failure: ProjectionFailureRow, *, ch: Any) -> str | None:
     """A `LINKS_RETIRE` failure: the links of each row it names in the shadow to turns
     stored there, retired again, those written by the time its writer recorded it
-    (`through`): a link a capture wrote since, of a version that stands, is not the
-    failed retirement's to take. The bound allows a stamp from another replica's clock to
-    run ahead of the writer's (`declassify.LANDED_S`). It rides the payload, which a
-    claimed job carries whole, since a job's failure has no creation time (`_claimed`).
-    One with no bound is given up with nothing retired (`malformed_payload`): every build
-    that records this projection records one. One that names no row, or not a key for
-    each, raises and stays open."""
-    from server.memory.app.declassify import LANDED_S
+    (`through`) plus `LINKS_RETIRE_MARGIN_S`: a link a capture wrote later, of a version
+    that stands, is not the failed retirement's to take. None (pending) until this clock is
+    past that bound, so a row sent and not confirmed in has had its time to land. The bound
+    rides the payload, which a claimed job carries whole, since a job's failure has no
+    creation time (`_claimed`). One with no bound is given up with nothing retired
+    (`malformed_payload`): every build that records this projection records one. One that
+    names no row, or not a key for each, raises and stays open."""
     from server.memory.store import apart_turns
 
     rows = _named_rows(failure)
@@ -1182,7 +1193,9 @@ async def _retry_links_retire(failure: ProjectionFailureRow, *, ch: Any) -> str:
         through = to_naive_utc(datetime.fromisoformat(failure.payload["through"]))
     except (KeyError, TypeError, ValueError):
         return "malformed_payload"
-    bound = through + timedelta(seconds=LANDED_S)
+    bound = through + timedelta(seconds=LINKS_RETIRE_MARGIN_S)
+    if naive_utc_now() <= bound:
+        return None
     for memory_id, key in rows:
         await apart_turns.retire_links(
             failure.org, failure.namespace, key, memory_id, through=bound, ch=ch

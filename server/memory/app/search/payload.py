@@ -879,12 +879,12 @@ def _source_links_sql(terms: Sequence[MemoryTerm], in_scope: str) -> str:
                    min(created_at) AS first_at,
                    argMin(char_start, created_at) AS char_start,
                    argMin(char_end, created_at) AS char_end,
-                   argMax(tombstoned_at, created_at) AS tomb_latest
+                   argMax(tombstoned_at IS NULL, created_at) AS live
             FROM loom.memory_belief_sources
             WHERE org = {{org:String}} AND namespace IN {{linked:Array(String)}}
               AND {links_of(terms, in_scope)}
             GROUP BY namespace, memory_key, memory_id, evidence_id
-            HAVING tomb_latest IS NULL
+            HAVING live
         ) AS link
         INNER JOIN ({memories_sql(terms, in_scope, named=True, held=True)}
         ) AS named

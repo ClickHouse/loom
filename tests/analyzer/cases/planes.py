@@ -4434,7 +4434,7 @@ _LIVE_LINK = {
     "char_start": 0,
     "char_end": 0,
     "at": _DT,
-    "tomb_latest": None,
+    "live": 1,
 }
 
 

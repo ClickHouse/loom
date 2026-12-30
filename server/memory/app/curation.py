@@ -424,13 +424,14 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         order="newest",
     )
     # Both link tables are ReplacingMergeTree(created_at): a tombstone is a newer
-    # version of the same key, so only the latest version says whether it is live.
+    # version of the same key, so only the latest version says whether it is live, read
+    # as `tombstoned_at IS NULL` since `argMax` skips NULL values.
     ev = await ch.query_all(
         "SELECT count() AS c FROM ("
-        "  SELECT evidence_id, argMax(tombstoned_at, created_at) AS tomb_latest "
+        "  SELECT evidence_id, argMax(tombstoned_at IS NULL, created_at) AS live "
         "  FROM loom.memory_belief_sources "
         "  WHERE org = {o:String} AND namespace = {n:String} AND memory_key = {k:String} "
-        "  GROUP BY evidence_id HAVING tomb_latest IS NULL)",
+        "  GROUP BY evidence_id HAVING live)",
         base,
     )
     from server.memory.app import graph_support

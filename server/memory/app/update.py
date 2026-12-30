@@ -1285,18 +1285,23 @@ async def _land_revision(
     the shadow (`labels.retire_kept_links`) before it lands, where a retirement that fails
     raises with nothing written, and again once its row may be in, its insert or commit
     sent, whatever followed, for a capture's link written between the two; that one
-    records a failure for repair when it fails or the revision is not confirmed in."""
+    records a failure for repair when it fails or the version row is not confirmed in. A
+    refusal before anything was written (`ContendedBeforeCommitError`) leaves nothing to
+    retire again."""
     from server.memory.app import publish_requests
 
     await labels.retire_kept_links(memory_row, existing)
-    sent = False
+    sent = confirmed = False
 
     def on_sent() -> None:
         nonlocal sent
         sent = True
 
+    def on_confirmed() -> None:
+        nonlocal confirmed
+        confirmed = True
+
     pending = None
-    confirmed = False
     try:
         if pg.enabled():
             pending = await _land_committed(
@@ -1310,6 +1315,7 @@ async def _land_revision(
                 op=op,
                 own=own,
                 on_sent=on_sent,
+                on_confirmed=on_confirmed,
             )
         else:
             await _land_inserted(
@@ -1321,9 +1327,12 @@ async def _land_revision(
                 high=high,
                 record=record,
                 on_sent=on_sent,
+                on_confirmed=on_confirmed,
             )
-        confirmed = True
         await publish_requests.withdraw_on_revision(memory_row["org"], existing, memory_row)
+    except ContendedBeforeCommitError:
+        sent = False  # refused before the row was sent, or by a commit that wrote nothing
+        raise
     finally:
         if sent:
             await labels.retire_kept_links(
@@ -1342,10 +1351,12 @@ async def _land_inserted(
     high: bool,
     record: Callable[[], Awaitable[None]],
     on_sent: Callable[[], None],
+    on_confirmed: Callable[[], None],
 ) -> None:
     """On ClickHouse: recorded once the version row is in, the first failure raised.
     `on_sent` is called as the version row's insert is sent, which may land whatever
-    answers it."""
+    answers it, and `on_confirmed` once that insert answers, before the search document,
+    the vectors or the record can fail."""
     sent = False
     inserted = False
 
@@ -1357,6 +1368,7 @@ async def _land_inserted(
     def on_inserted() -> None:
         nonlocal inserted
         inserted = True
+        on_confirmed()
 
     async def follow() -> None:
         await record()
@@ -1398,12 +1410,14 @@ async def _land_committed(
     op: str,
     own: bool,
     on_sent: Callable[[], None],
+    on_confirmed: Callable[[], None],
 ) -> pg_lease.PublicationPending | None:
     """Under Postgres: a commit refused before it ran raises with nothing in; a committed
     revision is recorded, and the first failure after it is returned as pending. A fence
     that fails once the revision may be in is recorded, never the answer: the revision
     stands. `on_sent` is called as the commit is sent, which may land whatever answers
-    it."""
+    it, and `on_confirmed` once it answers, before the publication or the record can
+    fail."""
 
     def _fence() -> list[tuple[Any, int]]:
         return [(identity_key(existing), int(memory_row["version"]))] if high else []
@@ -1413,6 +1427,7 @@ async def _land_committed(
         on_sent()
         committed = await _commit_revision(existing, memory_row, emb_rows, policy, own=keyed)
         answer.mark_committed()
+        on_confirmed()
         try:
             return await _publish_revision(committed)
         finally:

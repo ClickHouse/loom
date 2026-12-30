@@ -92,6 +92,7 @@ from server.memory.store.pg_memory import (
     SEARCH_DOC,
     Admission,
     AdmissionMoved,
+    HeadMoved,
     PeerErased,
     heads_unchanged,
     write_recheck,
@@ -434,7 +435,8 @@ class _SetWrite:
     max_distance: float = 0.0
     # The primary row was acknowledged, before cancellable follow-ups.
     inserted: bool = False
-    # Its insert or commit was sent: the row may be in, whatever answered.
+    # Its insert or commit was sent: the row may be in, whatever answered. A commit that
+    # refused it (a moved head or scope, which writes nothing) clears it.
     sent: bool = False
     # The key's live versions under its target and derived shadow (`labels.key_pair`):
     # those under the other name than the row's are tombstoned once it is stored.
@@ -553,7 +555,8 @@ async def commit_set_rows(
     moved, the commits in between are added to the verdict's peer rows and
     VerdictStale sends the write back to its verdict. What the head recheck holds the
     write to: `pg_memory.write_recheck`, and the key under the other name than the row's
-    too (`_other_name_guard`)."""
+    too (`_other_name_guard`). The write is `sent` from the commit on, and not once the
+    commit refuses it for a moved head or scope, which writes nothing."""
     compare = bool(w.input.if_match_sha256)
     held = write_recheck(w.head, rows[0], compare=compare, restates=w.restated)
     guard = _other_name_guard(w)
@@ -582,6 +585,7 @@ async def commit_set_rows(
             user_id=w.input.user_id,
             write_scope=_write_scope(w.input),
         )
+    w.sent = True
     try:
         return await pg_publish.commit(
             rows,
@@ -590,7 +594,11 @@ async def commit_set_rows(
             idempotent=True,
             documents=documents or (),
         )
+    except HeadMoved:
+        w.sent = False  # refused at the commit, which wrote nothing
+        raise
     except AdmissionMoved as moved:
+        w.sent = False  # refused at the commit, which wrote nothing
         pg_admission.restart_on_policy(moved.generations)
         absorbed = None
         if semantic and w.peer_rows is not None and not isinstance(moved, PeerErased):
@@ -891,7 +899,6 @@ async def _land_plain_row(
         async with fenced_once_committed(_fence, op="memory.set", ch=ch) as answer:
             with traced("pg.commit.memory"):
                 targets = MEMORY_ROW | AUDIT_ROW | (SEARCH_DOC if document_follows else 0)
-                w.sent = True
                 committed = await commit_set_rows(w, [memory_row], targets)
             answer.mark_committed()
             w.inserted = True
@@ -1569,7 +1576,6 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
     memory_row = w.memory_row
     if pg.enabled():
         with traced("pg.commit.memory"):
-            w.sent = True
             committed = await commit_set_rows(
                 w,
                 [memory_row],

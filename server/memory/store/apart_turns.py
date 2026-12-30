@@ -89,19 +89,21 @@ _COPYING = f"""
     ) AS e ON c.evidence_id = e.evidence_id
 """
 # The live links of one memory stored in a shadow, each as its latest version holds it, with
-# the time that version was written.
+# the time that version was written. Liveness is the latest version's: `argMax` skips NULL
+# values, so `argMax(tombstoned_at, ...)` would read a link written again after its
+# tombstone as gone, and no retirement would take it.
 _LIVE_LINKS = """
     SELECT toString(evidence_id) AS eid,
            argMax(support_type, created_at) AS support_type,
            argMax(char_start, created_at) AS char_start,
            argMax(char_end, created_at) AS char_end,
            max(created_at) AS at,
-           argMax(tombstoned_at, created_at) AS tomb_latest
+           argMax(tombstoned_at IS NULL, created_at) AS live
     FROM loom.memory_belief_sources
     WHERE org = {org:String} AND namespace = {ns:String}
       AND memory_key = {key:String} AND memory_id = {mid:UUID}
     GROUP BY evidence_id
-    HAVING tomb_latest IS NULL
+    HAVING live
 """
 # Those of the links' evidence ids that name a turn stored in the shadow, in any version.
 # A link carries neither the user nor the session its turn is stored under, so the read

@@ -230,11 +230,12 @@ async def test_backlinks_reads_the_six_inverse_sources(
     assert "FROM loom.memory_versions" in keys_sql and "FINAL" not in keys_sql
     assert all("user_pref" in (p.get("k"), p.get("key")) for sql, p in ch.calls if sql != keys_sql)
     # The link tables are ReplacingMergeTree(created_at): a tombstoned link is a
-    # newer version of the same key, so the reads take the latest version only.
+    # newer version of the same key, so the reads take the latest version only, its
+    # liveness included (`argMax` skips a NULL `tombstoned_at`).
     edge_sql = [sql for sql, _ in ch.calls if "loom.operator_edges" in sql]
     assert len(edge_sql) == 2 and all("loom.operator_edges FINAL" in sql for sql in edge_sql)
     [ev_sql] = [sql for sql, _ in ch.calls if "loom.memory_belief_sources" in sql]
-    assert "argMax(tombstoned_at, created_at)" in ev_sql and "HAVING tomb_latest IS NULL" in ev_sql
+    assert "argMax(tombstoned_at IS NULL, created_at) AS live" in ev_sql and "HAVING live" in ev_sql
 
 
 @needs_clickhouse
