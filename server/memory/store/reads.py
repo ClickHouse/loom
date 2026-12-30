@@ -1266,23 +1266,60 @@ async def _head_columns(
     )
 
 
-async def guidance_heads(
-    keys: Sequence[IdentityKey], *, label: LabelScope | None = None
+async def _served_heads(
+    keys: Sequence[IdentityKey], columns: tuple[str, ...], *, requested: bool = False
 ) -> dict[IdentityKey, dict[str, Any]]:
-    """Current guidance metadata. The heads Postgres serves also carry the procedure
-    lifecycle fields; from ClickHouse a reader that decides a procedure's guidance reads
-    them apart (`procedure_fields`). With `label`, the request's label scope, a head it
-    leaves out is not read: a reader that found its rows under that scope reads their heads
-    under it too, so a version written since under a set the request lacks lends nothing."""
+    """`columns` of each head of `keys` the request may read, by identity key: those the
+    request's label condition keeps over the targets of the keys' stored namespaces
+    (`label_scope.where_stored`), on `loom.memory`'s rules (the sets read on the request's
+    own rows alone included). With `requested` False, no version an open publication
+    request lets in, which no read beside the rows an answer serves reads; True for a
+    reader whose rows were read with them, so a requested version it served keeps its
+    head. One statement for each org the keys name, and none for no key."""
+    out: dict[IdentityKey, dict[str, Any]] = {}
+    for org, of_org in groupby(sorted(set(keys)), key=itemgetter(0)):
+        part = list(of_org)
+        if pg.enabled():
+            out |= await pg_memory.guidance_heads_in(org, part, columns, requested=requested)
+            continue
+        params: dict[str, Any] = {}
+        where = await label_scope.where_stored(
+            params,
+            org=org,
+            stored=[k[1] for k in part],
+            table="loom.memory",
+            requested=requested,
+        )
+        rows = await _head_columns(part, ", ".join(columns), where, params)
+        out |= {identity_key(r): r for r in rows}
+    return out
+
+
+async def guidance_heads(
+    keys: Sequence[IdentityKey], *, requested: bool = False
+) -> dict[IdentityKey, dict[str, Any]]:
+    """Current guidance metadata of the heads of `keys` the request may read
+    (`_served_heads`): a reader that found its rows under the request's label condition
+    reads their heads under it too, so a version written since under a set the request
+    does not read lends no field, and its key answers as one with no head, in the same
+    statement. The heads Postgres serves also carry the procedure lifecycle fields; from
+    ClickHouse a reader that decides a procedure's guidance reads them apart
+    (`procedure_fields`). A reader that tests each head's label columns itself reads
+    `judged_heads`. `requested` as in `_served_heads`: True for a reader whose rows let in
+    the versions an open publication request names (`for_file.current_file_rows`)."""
+    return await _served_heads(keys, _GUIDANCE_COLUMNS, requested=requested)
+
+
+async def judged_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+    """`guidance_heads` of every head of `keys`, whatever the request may read: for a
+    reader that tests each head's label columns itself (`label_scope.admits`) and serves
+    none the test leaves out, as a parked search page's label test does
+    (`guidance._label_denied`)."""
     if not keys:
         return {}
     if pg.enabled():
-        if label is None:
-            return await pg_memory.guidance_heads(keys, _GUIDANCE_COLUMNS)
-        return await pg_memory.guidance_heads_in(keys, _GUIDANCE_COLUMNS, label)
-    params: dict[str, Any] = {}
-    where = "" if label is None else label_scope.namespaces_sql(label, params)
-    rows = await _head_columns(keys, ", ".join(_GUIDANCE_COLUMNS), where, params)
+        return await pg_memory.guidance_heads(keys, _GUIDANCE_COLUMNS)
+    rows = await _head_columns(keys, ", ".join(_GUIDANCE_COLUMNS))
     return {identity_key(r): r for r in rows}
 
 
@@ -1311,15 +1348,10 @@ _DATE_COLUMNS = ("valid_at", "created_at")
 async def row_dates(
     keys: Sequence[IdentityKey],
 ) -> dict[IdentityKey, tuple[datetime | None, datetime | None]]:
-    """Each head's (valid_at, created_at) by identity key, read as `guidance_heads` reads
-    the head; a key with no row is absent."""
-    if not keys:
-        return {}
-    if pg.enabled():
-        heads = await pg_memory.guidance_heads(keys, _DATE_COLUMNS)
-        return {k: (h.get("valid_at"), h.get("created_at")) for k, h in heads.items()}
-    rows = await _head_columns(keys, ", ".join(_DATE_COLUMNS))
-    return {identity_key(r): (r["valid_at"], r["created_at"]) for r in rows}
+    """Each head's (valid_at, created_at) by identity key, of the heads `guidance_heads`
+    reads; a key with no head the request may read is absent."""
+    heads = await _served_heads(keys, _DATE_COLUMNS)
+    return {k: (h.get("valid_at"), h.get("created_at")) for k, h in heads.items()}
 
 
 async def clickhouse_head_versions(
@@ -2789,11 +2821,11 @@ async def find_related_by_entities(
     expired rows answers (`get_by_key` with `include_expired=False`, `WILDCARD_KEY_ORDER`),
     under the same label condition: that of `loom.memory`, which reads the sets the caller
     reads on its own rows alone and the versions a publication request lets in. The scan
-    and the head read for trust fields (`guidance_heads(label=)`) test `LabelScope.shadows`
-    alone, and the excerpt fetch names only the shadows those sets reach (`key_sql`), so a
-    row the caller reads only on its own rows or through a publication request is no
-    match; the three change together, since a match the scan let in that the fetch does
-    not name gets no excerpt and drops.
+    tests `LabelScope.shadows` alone, and the excerpt fetch names only the shadows those
+    sets reach (`key_sql`), so a row the caller reads only on its own rows or through a
+    publication request is no match; the two change together, since a match the scan let
+    in that the fetch does not name gets no excerpt and drops. A matched decision's head
+    is read for its trust fields under the request's condition (`guidance_heads`).
     """
     ch = ch or _default_client()
     label = await label_scope.scope(identity.org, [identity.namespace])

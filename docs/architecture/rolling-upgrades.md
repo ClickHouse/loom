@@ -1685,8 +1685,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     it. A row a caller opened under such an id before the fleet reached the migration
     stays in the ledger: its `version` is the nanosecond clock, below the floor every
     read of pass rows applies, so no tick and no later reader takes it for a pass. The
-    switch `LOOM_CURATOR_ENABLED` is read at start, so a replica runs the worker only
-    once it runs N with the switch set. A rollback leaves the pass rows, which N-1
+    switch `LOOM_CURATOR_ENABLED` is read at start. With no override, replicas that
+    default to `findings` run model-free passes. Leave the switch unset for this
+    default during a rolling upgrade, since a build with a boolean switch accepts
+    only `true` or `false`. A rollback leaves the pass rows, which N-1
     serves as it serves any run; they hold counts and codes and follow the ledger's
     retention. The pass stores its finding counts in `loom.namespace_finding_counts`
     only once every live process is at the migration that adds the table, read the
@@ -1878,6 +1880,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     such as `served_to`, makes a rule unreadable on this build, never wider: `list`
     serves it with `readable: false` and `run` answers 422 before it reads a memory
     ([copy rules](copy-rules.md#rolling-upgrades)).
+    Before every live process reaches `531_project_lesson_routing_gate.sql`, a
+    statement-free migration, `memory.copy_rule.list` withholds `project_rule_id`
+    and this build refuses to enable a rule requiring a `project-team:` tag.
+    Earlier workers can copy a lesson to a second team under a broader rule.
+    Wait for the rollout to finish before writing project lessons. Before reverting
+    to a build without routing checks, stop scheduled and manual copy runs from
+    sources with project lessons. Keep those runs stopped until every worker and
+    server checks the destination again. Pausing only the project rule leaves
+    other rules able to copy the same lessons.
     `tests/unit/test_copy_rule_ops.py` checks N's side, and the mixed-version gate does
     not check this rule.
 
@@ -27900,7 +27911,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_mirror_checked_synthesize.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1094. **A usage credit is recorded under the name its row is stored in** (no migration,
+1094. **The current-state observation and a date difference are read inside a search's
+      session bound, and no entity summary or entity vector is read under one** (no
+      migration, no setting; no wire field added or removed; no stored row changes
+      shape). On N, for a `memory.search` bounded to a session or to a set of sessions
+      (`session_id`, `session_ids`, or `read_scope` `own_session`), the current-state
+      observation and each operand of a computed date difference come from a row of that
+      session or set, under the user and session terms the facts take
+      (`search_sql.identity_bounds`), and among the rows written for no user when the
+      search names no user, and the search reads no entity summary and no entity vector: a
+      summary restates memories of every session, an entity vector names a memory's key,
+      and neither stores a session to test, so the search serves no summary and adds no
+      entity-vector match to a row's rank (`score_components.entity_ann_boost` is 0).
+      While both builds serve, the same search can carry an observation, a date difference
+      or an entity summary on N-1 that N does not serve, and can rank a row by an
+      entity-vector match on N-1 that N does not add; the searches `memory.ask` runs are
+      bounded the same way. A search bounded to no session reads the same rows on both
+      builds. A process answers by its own build, and a page of a list N-1 parked can
+      serve that list's rows on N until the list expires after `search_page_ttl_s`, so the
+      bound holds for every such search once every process runs N and those lists have
+      expired. The change stores nothing, no operator step is needed and a rollback needs
+      none. `tests/unit/test_pool_arms_read_scope.py`,
+      `tests/unit/test_memory_fanout_windows.py`,
+      `tests/unit/test_current_state_observation.py` and
+      `tests/unit/test_temporal_diff.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1095. **A usage credit is recorded under the name its row is stored in** (no migration,
       setting or wire field; a `loom.memory_usage_events` row of a labelled memory names
       another namespace by build). N records each credit of `memory.outcome`,
       `run.complete`, a merge's, a restatement's and a capture's evidence and
@@ -27923,12 +27960,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       harm N recorded); `memory.health` and the owner report match a row's totals by its
       name and id on both builds, so both show it on the labelled row alone, and N also
       shows there what N-1 recorded under the namespace's name for a labelled row that is
-      no kept version. N-1's
-      `run.retract_credit` reads the namespace's name alone: it leaves N's labels of
-      labelled rows standing, and a retraction on N, which reads both names and writes each
-      compensation under its label's name, cancels them. A report N labelled and N-1 takes again labels a labelled memory a second time
-      under the namespace's name, which counts for the row on N and which N's retraction
-      of the run cancels with the rest. N-1's quarantine counts no rejection N recorded
+      no kept version. N-1's `run.retract_credit` reads the namespace's name alone: it
+      leaves N's labels of labelled rows standing, and a retraction on N, which reads both
+      names and writes each compensation under its label's name, cancels them. A report N
+      labelled and N-1 takes again labels a labelled memory a second time under the
+      namespace's name, which counts for the row on N and which N's retraction of the run
+      cancels with the rest. N-1's quarantine counts no rejection N recorded
       under the shadow, so it rejects a labelled memory later than N, and an OKF import
       served by N-1 can add one evidence event to a labelled peer N already reinforced; the
       curator misses N's credits of labelled rows on N-1, and a session's served-memory

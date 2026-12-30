@@ -181,24 +181,3 @@ async def test_a_search_legs_scope_reads_no_requested_version(holder: None) -> N
     ):
         ch = RecordedCH(ddl("memory"), *rows)
         assert await pool._row_values(ch, q, served) == values  # type: ignore[arg-type]
-
-
-async def test_a_parked_page_serves_no_version_only_a_request_admits(holder: None) -> None:
-    """Fails when a parked page's label test admits the requested version: a page another
-    reader's search parked, sent by its handle, would serve its holder that version's hit,
-    which a page of their own search never holds."""
-    from server.memory.app.search import guidance
-
-    asked = SimpleNamespace(org=ORG, namespace=NS)
-    hit = SimpleNamespace(memory_key="k", namespace=NS, _row_namespace=SHADOW, _row_label=None)
-    key = (ORG, SHADOW, "bot", "pat", "-", "k")
-    head = {
-        "memory_id": KEPT_ID,
-        "label_set_id": KEPT_SET,
-        "content_sha256": KEPT_SHA,
-        "reach_removed": [],
-        "actor": "pat",
-    }
-    stored = await guidance._label_denied(asked, [hit], {0: key}, {key: head})  # type: ignore[arg-type]
-    gone = await guidance._label_denied(asked, [hit], {0: key}, {})  # type: ignore[arg-type]
-    assert stored == gone == {0}

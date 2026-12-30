@@ -80,6 +80,9 @@ def _name(prefix: str) -> str:
 async def test_an_admin_sets_the_mode_and_get_and_list_return_it(org: _Org) -> None:
     team = _name("team")
     await org.register(team, description="what the team knows", tags=["billing"])
+    assert await org.mode(team) == "findings"
+    await org.register(team, curator_mode="off")
+    await org.register(team, description="still off")
     assert await org.mode(team) == "off"
     await org.register(team, curator_mode="findings")
     assert await org.mode(team) == "findings"
@@ -204,7 +207,7 @@ async def test_a_stored_mode_refuses_a_call_that_leaves_it_where_none_is_taken(o
 
 async def test_a_caller_below_the_register_role_cannot_set_it(org: _Org) -> None:
     team = _name("team")
-    await org.register(team)
+    await org.register(team, curator_mode="off")
     for role in ("writer", "viewer"):
         below = org.token(role, subject=f"mode-{role}", namespace=team)
         refused = await org.call(
