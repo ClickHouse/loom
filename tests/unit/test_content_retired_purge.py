@@ -53,6 +53,7 @@ class _Holds:
 class _Shard:
     def __init__(self) -> None:
         self.calls: list[tuple[Any, ...]] = []
+        self.timeouts: dict[str, list[float]] = {}  # each call's statement timeout, by name
         self.entries = [TEAM, OPS, HELD]
         self.holds: dict[str, bool | None] = {"held": True}  # None: unreadable
         self.marks: dict[tuple[int, int, str], store.Mark] = {}
@@ -87,6 +88,7 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
             if s.fail_on == name:
                 raise RuntimeError(f"{name} failed")
             s.calls.append((name, *args, kw) if kw else (name, *args))
+            s.timeouts.setdefault(name, []).append(ch.statement_timeout_var.get())
             return result() if callable(result) else result
 
         return call
@@ -233,10 +235,12 @@ async def test_a_pass_at_the_settings_deadline_leaves_its_shard_to_the_next_look
     shard: _Shard, monkeypatch: pytest.MonkeyPatch, pass_seconds: int
 ) -> None:
     """`content_retired_purge_pass_seconds` is the deadline the supervisor arms a pass of
-    the worker with, and a run gives each statement what is left of it. Fails when the
-    deadline is another setting's or a constant, when a pass a second before it does not
-    purge, or when a pass at it stages, deletes or advances a watermark, or does not keep
-    its shard among the failed ones the worker runs at its next look."""
+    the worker with, and a run gives its staging insert, the read of what it staged and
+    each delete what is left of it. Fails when the deadline is another setting's or a
+    constant, when a pass a second before it leaves out a statement of a run or gives the
+    insert, that read or a delete another timeout than that second, or when a pass at it
+    stages, deletes or advances a watermark, or does not keep its shard among the failed
+    ones the worker runs at its next look."""
     clock = ManualClock(t=100.0)
     monkeypatch.setattr(pass_context, "time", clock)
     monkeypatch.setattr(supervisor, "time", clock)
@@ -253,6 +257,7 @@ async def test_a_pass_at_the_settings_deadline_leaves_its_shard_to_the_next_look
         """A pass whose run starts `after_s` seconds in: the shards its cursor keeps as
         failed, and the statements it sent."""
         shard.calls.clear()
+        shard.timeouts.clear()
         ctx = pass_context.begin(worker.WORKER)
         try:
             supervisor._arm_deadline(spec, ctx)
@@ -262,8 +267,14 @@ async def test_a_pass_at_the_settings_deadline_leaves_its_shard_to_the_next_look
         finally:
             pass_context.clear()
 
+    tables = len(store.RETIRED_TABLES)
     failed, sent = await look(pass_seconds - 1)
-    assert failed == [] and sent[0] == "stage" and sent[-1] == "write_marks"
+    assert failed == []
+    assert sent == ["stage", "staged", *["purge"] * tables, "drop_run", "write_marks"]
+    # The clock stands still through the run: the insert, the read of what it staged and
+    # each delete have the whole second left.
+    assert (shard.timeouts["stage"], shard.timeouts["staged"]) == ([1.0], [1.0])
+    assert shard.timeouts["purge"] == [1.0] * tables
     assert await look(pass_seconds) == ([5], [])
 
 
