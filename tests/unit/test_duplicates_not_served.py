@@ -886,7 +886,7 @@ def collapse_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def embedding_mirror_for_keys(
         org: str, ns: str, keys: list[str], *, ch: Any = None
     ) -> list[dict]:
-        return [r for r in e.mirror if r["memory_key"] in keys]
+        return [r for r in e.mirror if r["namespace"] == ns and r["memory_key"] in keys]
 
     async def restamp_embedding_rows(
         rows: list[dict], *, status: str, version: int, ch: Any = None
@@ -904,6 +904,7 @@ def collapse_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 def _pair(key: str, cid: str, session: str = "-") -> dict[str, Any]:
     return {
         "memory_id": f"id-{key}",
+        "namespace": "n",
         "memory_key": key,
         "agent": "a",
         "user_id": "-",
@@ -914,6 +915,7 @@ def _pair(key: str, cid: str, session: str = "-") -> dict[str, Any]:
 
 def _mirror(key: str, status: str, session: str = "-") -> dict[str, Any]:
     return {
+        "namespace": "n",
         "memory_key": key,
         "agent": "a",
         "user_id": "-",
@@ -964,6 +966,112 @@ async def test_collapse_counts_pairs_orphans_and_stale_mirror_rows_and_writes_on
         MemoryDedupCollapseInput(org="o", namespace="n", prefix="finding_")
     )
     assert collapse_env.prefix == "finding_" and (out.pairs, out.orphans) == (1, 1)
+
+
+_SHADOW = "n~derived"
+_READ_SET, _HIDDEN_SET = 7, 9
+_CANON_ID, _SHARED_ID, _BOTH_ID = (f"00000000-0000-4000-8000-00000000000{i}" for i in (1, 2, 3))
+
+
+def _stored(table: str, ns: str, key: str, status: str, **cols: Any) -> str:
+    """One row of `table` under identity ('a', '-', '-') at version 1."""
+    names = ["org", "namespace", "agent", "user_id", "session_id", "memory_key", "status"]
+    values = ["o", ns, "a", "-", "-", key, status]
+    for name, value in cols.items():
+        names.append(name)
+        values.append(value)
+    rendered = ", ".join(f"'{v}'" if isinstance(v, str) else str(v) for v in values)
+    return f"INSERT INTO loom.{table} ({', '.join(names)}, version) VALUES ({rendered}, 1)"
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_collapse_restamps_each_duplicates_mirror_under_the_name_that_stores_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled duplicate is stored in the derived shadow, and a kept version there shares
+    the identity and id of the shared row of the target. The pass restamps each duplicate's
+    search document under the name that stores the duplicate: the kept duplicate's in the
+    shadow, never the active shared row's at the same identity, and both when the shared row
+    is a duplicate too. A shadow row the caller cannot read is no pair, so no count or
+    restamp names it."""
+    from server.core import label_scope, pg
+    from server.core.label_scope import LabelScope
+    from server.memory import store as memory_repo
+    from server.memory.app.dedup import handle_memory_dedup_collapse
+    from tests.unit.clickhouse_local import ddl_less_vector_codec
+
+    def memory(ns: str, key: str, status: str, **cols: Any) -> str:
+        return _stored("memory", ns, key, status, memory_type="semantic", **cols)
+
+    def mirror(ns: str, key: str, label: int = 0) -> str:
+        return _stored(
+            "memory_embeddings", ns, key, "active", label_set_id=label, embedding_model="m"
+        )
+
+    dup = {"duplicate_of": _CANON_ID}
+    ch = LocalCH(
+        ddl("memory"),
+        ddl_less_vector_codec("memory_embeddings"),
+        memory("n", "canon", "active", memory_id=_CANON_ID),
+        mirror("n", "canon"),
+        # The shared row and its kept version, a duplicate the caller reads.
+        memory("n", "k", "active", memory_id=_SHARED_ID),
+        mirror("n", "k"),
+        memory(_SHADOW, "k", "duplicate", memory_id=_SHARED_ID, label_set_id=_READ_SET, **dup),
+        mirror(_SHADOW, "k", _READ_SET),
+        # A shared row and its kept version, both duplicates the caller reads.
+        memory("n", "both", "duplicate", memory_id=_BOTH_ID, **dup),
+        mirror("n", "both"),
+        memory(_SHADOW, "both", "duplicate", memory_id=_BOTH_ID, label_set_id=_READ_SET, **dup),
+        mirror(_SHADOW, "both", _READ_SET),
+        # A labelled duplicate whose key the target does not hold.
+        memory(_SHADOW, "labelled", "duplicate", label_set_id=_READ_SET, **dup),
+        mirror(_SHADOW, "labelled", _READ_SET),
+        # A duplicate of the target, beside a kept version the caller cannot read.
+        memory("n", "plain", "duplicate", **dup),
+        mirror("n", "plain"),
+        memory(_SHADOW, "plain", "active", label_set_id=_HIDDEN_SET),
+        mirror(_SHADOW, "plain", _HIDDEN_SET),
+        # A duplicate the caller cannot read.
+        memory(_SHADOW, "hidden", "duplicate", label_set_id=_HIDDEN_SET, **dup),
+        mirror(_SHADOW, "hidden", _HIDDEN_SET),
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={_SHADOW: (_READ_SET,)})
+
+    restamped: list[tuple[str, str]] = []
+
+    async def restamp(rows: list[dict], *, status: str, version: int, ch: Any = None) -> int:
+        restamped.extend((r["namespace"], r["memory_key"]) for r in rows)
+        return len(rows)
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr("server.memory.store.dedup._default_client", lambda: ch)
+    monkeypatch.setattr("server.memory.store.embeddings._default_client", lambda: ch)
+    monkeypatch.setattr(memory_repo, "restamp_embedding_rows", restamp)
+
+    dry = await handle_memory_dedup_collapse(MemoryDedupCollapseInput(org="o", namespace="n"))
+    assert restamped == []
+    out = await handle_memory_dedup_collapse(
+        MemoryDedupCollapseInput(org="o", namespace="n", dry_run=False)
+    )
+    assert (dry.pairs, dry.canonical_live, dry.orphans, dry.mirror_stale, sorted(restamped)) == (
+        5,
+        5,
+        0,
+        5,
+        [
+            ("n", "both"),
+            ("n", "plain"),
+            (_SHADOW, "both"),
+            (_SHADOW, "k"),
+            (_SHADOW, "labelled"),
+        ],
+    )
+    assert out.restamped == 5
 
 
 def test_collapse_is_a_writer_op_hidden_from_mcp() -> None:

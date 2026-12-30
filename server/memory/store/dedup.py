@@ -212,10 +212,11 @@ class SupersededSuccessor:
 
 @dataclass(frozen=True, slots=True)
 class DuplicatePair:
-    """A live duplicate row, the identity it was written under, and the
-    canonical id it names."""
+    """A live duplicate row, the name it is stored under (a labelled row's is the derived
+    shadow's), the identity it was written under, and the canonical id it names."""
 
     memory_id: str
+    namespace: str
     memory_key: str
     agent: str
     user_id: str
@@ -226,6 +227,7 @@ class DuplicatePair:
     def from_row(cls, r: Mapping[str, Any]) -> DuplicatePair:
         return cls(
             memory_id=_s(r, "memory_id"),
+            namespace=_s(r, "namespace"),
             memory_key=_s(r, "memory_key"),
             agent=_s(r, "agent"),
             user_id=_s(r, "user_id"),
@@ -740,9 +742,11 @@ async def find_duplicate_pairs(
     ch: _CHClient | None = None,
 ) -> list[DuplicatePair]:
     """Live `status='duplicate'` rows of a namespace that name a canonical
-    (`duplicate_of != ''`), with the identity the row was written under —
-    the worklist of `memory.dedup_collapse`. Ordered by key
-    so a bounded pass is deterministic; `key_prefix` narrows it."""
+    (`duplicate_of != ''`), with the name each is stored under and the identity it was
+    written under — the worklist of `memory.dedup_collapse`. The rows of the derived shadow
+    the request reads are among them, and a kept version there is a pair apart from the
+    row of the target whose memory_id it shares. Ordered by key so a bounded pass is
+    deterministic; `key_prefix` narrows it."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     where = [
@@ -757,12 +761,12 @@ async def find_duplicate_pairs(
         params["prefix"] = key_prefix
     rows = await ch.query_all(
         f"""
-        SELECT toString(memory_id) AS memory_id, memory_key, agent, user_id, session_id,
-               duplicate_of
+        SELECT toString(memory_id) AS memory_id, namespace, memory_key, agent, user_id,
+               session_id, duplicate_of
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         ORDER BY memory_key ASC, version DESC
-        LIMIT 1 BY memory_id
+        LIMIT 1 BY namespace, memory_id
         LIMIT {{lim:UInt32}}
         """,
         params=params,

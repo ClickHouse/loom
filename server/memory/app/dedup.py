@@ -670,17 +670,22 @@ async def handle_memory_dedup_collapse(
     )
     canonical_key = {r.canonical_id: r.memory_key for r in canon_rows}
     live = [p for p in pairs if p.duplicate_of in canonical_key]
-    identities = {(p.agent, p.user_id, p.session_id, p.memory_key) for p in live}
-    mirror = await memory_repo.embedding_mirror_for_keys(
-        input.org, input.namespace, [p.memory_key for p in live]
-    )
-    stale = [
-        r
-        for r in mirror
-        if (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
-        in identities
-        and str(r.get("status") or "") != "duplicate"
-    ]
+    # A row's mirror rows are stored under its own name, and a kept version in the derived
+    # shadow shares the identity of the target's row: each pair's are read under its name.
+    stale: list[dict[str, Any]] = []
+    for ns in sorted({p.namespace for p in live}):
+        here = [p for p in live if p.namespace == ns]
+        identities = {(p.agent, p.user_id, p.session_id, p.memory_key) for p in here}
+        mirror = await memory_repo.embedding_mirror_for_keys(
+            input.org, ns, [p.memory_key for p in here]
+        )
+        stale += [
+            r
+            for r in mirror
+            if (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]))
+            in identities
+            and str(r.get("status") or "") != "duplicate"
+        ]
     restamped = 0
     if not input.dry_run and stale:
         restamped = await memory_repo.restamp_embedding_rows(

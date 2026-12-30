@@ -778,6 +778,11 @@ id does, so a hidden row makes no key ambiguous. `memory.conflicts` and `memory.
 name no conflicting peer the caller may not read, not even by its id, under any read scope
 (`conflicts.ids_in_scope`), and `memory.conflicts` says that one was left out
 (`conflict_with_hidden`); `memory.dedup_list` names no canonical the caller may not read.
+`memory.dedup_collapse` takes the duplicates the caller may read, those of the derived
+shadow included, and reads and restamps each one's search documents under the name that
+stores it. A kept version in the shadow shares the identity of the target's row, so only
+that name tells their documents apart, and a kept version and the target's row that are
+both duplicates are two pairs.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
 with `get_by_key_for_write`, which leaves no row out. `memory.bulk_set` lands above a head
