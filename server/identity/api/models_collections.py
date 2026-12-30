@@ -394,7 +394,8 @@ class CollectionDeleteOutput(BaseModel):
     deleted: bool  # False when it was already deleted
     erasure_id: str = Field(
         default="",
-        description="The erasure of what the collection held; `erasure.status` follows it.",
+        description="The erasure of what the collection held; `erasure.status` follows it. An "
+        "error met after it was recorded names it in `detail.erasure_id`.",
     )
     erasure_status: str = Field(
         default="",

@@ -3,6 +3,7 @@ list), the saga it runs, and the `deletable` flag search hits carry by the same 
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
@@ -12,10 +13,11 @@ from pydantic import ValidationError
 from server.auth import authz, fail_closed
 from server.auth.jwt import AuthInfo
 from server.auth.service_accounts import RegistryUnreadable
-from server.core import request_work
+from server.core import leases, request_work
 from server.core.errors import AuthInsufficientError, NotFoundError, OverloadedError
+from server.core.pg import PostgresUnavailableError
 from server.erasure.app import handlers as erasure_handlers
-from server.erasure.app import ledger_reads
+from server.erasure.app import ledger_reads, saga
 from server.knowledge.api.models_conversations import ConversationDeleteInput
 from server.knowledge.app import conversations
 from server.knowledge.app import session_reach as reach_app
@@ -295,6 +297,60 @@ async def test_failed_saga_has_no_deleted_at(_world: dict[str, Any]) -> None:
     _world["status"] = "failed"
     out = await _delete(_signed_in())
     assert (out.status, out.deleted_at) == ("failed", None)
+
+
+async def test_a_run_that_cannot_write_its_row_answers_the_erasure_in_progress(
+    _world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a delete whose erasure is recorded answers the store's error, or says the
+    session is gone."""
+
+    async def begin(input: Any, **_: Any) -> Any:
+        return input, {}, "e-new", DONE
+
+    async def steps(*_: Any) -> Any:
+        raise PostgresUnavailableError("Postgres did not answer")
+
+    async def every_replica() -> None:
+        return None
+
+    @asynccontextmanager
+    async def session() -> Any:
+        yield
+
+    monkeypatch.setattr(erasure_handlers, "erase_session", REAL_ERASE_SESSION)
+    monkeypatch.setattr(erasure_handlers, "require_session_rollout", every_replica)
+    monkeypatch.setattr(erasure_handlers, "saga_session", session)
+    monkeypatch.setattr(erasure_handlers, "begin_erasure", begin)
+    monkeypatch.setattr(saga, "_run_steps", steps)
+    out = await _delete(_signed_in())
+    assert (out.erasure_id, out.status, out.deleted_at) == ("e-new", "in_progress", None)
+    assert (out.rows_affected, out.total) == ({}, 0)
+
+
+async def test_a_lease_lost_during_the_erasure_answers_retry_and_a_second_delete_its_id(
+    _world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the open erasure is started again, or the documented way to its id is gone."""
+
+    async def erase(org: str, ns: str, sid: str, *, requester: str) -> Any:
+        _world["open"] = [
+            {
+                "erasure_id": "e-1",
+                "requester": requester,
+                "state": "in_progress",
+                "namespace": ns,
+                "session_id": sid,
+            }
+        ]
+        raise leases.LeaseLost("conversation-saved")
+
+    monkeypatch.setattr(erasure_handlers, "erase_session", erase)
+    with pytest.raises(OverloadedError) as lost:
+        await _delete(_signed_in())
+    assert "erasure_id" not in lost.value.to_detail()
+    out = await _delete(_signed_in())
+    assert (out.erasure_id, out.status) == ("e-1", "in_progress")
 
 
 async def test_rollout_gate_refuses_before_any_write(

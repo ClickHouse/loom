@@ -31,7 +31,6 @@ from server.core import audit_label, ch, mode_steps, pg, request_work
 from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor, not_issued
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.error_summary import error_summary
 from server.core.errors import (
     BACKEND_NOT_NOW,
     AuthInsufficientError,
@@ -324,25 +323,16 @@ def _require_encodable_names(input: ErasureRequestInput) -> None:
 async def _run_recorded(
     input: ErasureRequestInput, row: RequestRow, erasure_id: str, now: datetime
 ) -> ErasureRequestOutput:
-    """The first run of a saga `begin_erasure` recorded. One that raises, such as when its
-    own row could not be written, answers `in_progress`: the row stays open and the recovery
-    worker resumes it, so an error would hide from the caller an erasure that will run."""
-    try:
-        return await run_saga(
-            input=input,
-            row=row,
-            erasure_id=erasure_id,
-            requested_at=now,
-            previously_completed=set(),
-        )
-    except Exception as e:  # the answer names the recorded erasure
-        if isinstance(e, pg.STORE_NOT_NOW):
-            log.warning("erasure %s: left to recovery: %s", erasure_id, error_summary(e))
-        else:
-            log.exception("erasure %s: its run raised; left to recovery", erasure_id)
-        return ErasureRequestOutput(
-            erasure_id=erasure_id, status="in_progress", steps=[], requested_at=now
-        )
+    """The first run of a saga `begin_erasure` recorded, which answers its id even when it
+    raises: an error would hide from the caller an erasure that will run."""
+    return await run_saga(
+        input=input,
+        row=row,
+        erasure_id=erasure_id,
+        requested_at=now,
+        previously_completed=set(),
+        answers_its_id=True,
+    )
 
 
 async def handle_erasure_request(input: ErasureRequestInput) -> ErasureRequestOutput:
