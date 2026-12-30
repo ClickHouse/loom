@@ -4973,6 +4973,13 @@ per-item label does not carry.
 
 ### Publication requests
 
+Looking up the namespace of a memory by id checks labels without serving any
+source item (`id_namespace.checking_id`). The row and item limits of the caller
+still apply. The read that serves the row accounts for its items. Checking
+whether a caller has a row to publish also serves no documents. A request on
+a kept row and a disclosure of its source items mark their answers
+`mirrored`. A lookup that finds no subject for the call adds no such mark.
+
 The person of a kept row who cannot publish it asks the people who could
 (`server/memory/app/publish_requests.py`). The fourth fact, `can_request_publication`, is
 set on the person's own kept row when `can_disclose` is not, and the drawer offers
@@ -4990,9 +4997,11 @@ complete the disclosure: the declassify role on every item's collection, writer 
 target, a place on every item's list and on every other namespace entry of the row's label,
 with every item's source allowing disclosure (`publish_requests.holders_for`). They are
 read from the grants (`readers.people_holding`, `readers.holding`), so an org admin who
-holds no grant on a collection is not named. With no holder the call is refused 409
-`no_publisher`. A `dry_run` stores nothing and answers the holders and the row's open or
-last request to the target; only a dry run may leave `target` out, which answers the last
+holds no grant on a collection is not named. A destination with no eligible publisher
+refuses a new request and its preview with 409 `no_publisher`. The author can still
+preview a previous request to that destination. Its current `holders` list is empty.
+A `dry_run` stores nothing and answers the holders and the open or last request to the
+target. Only a dry run may leave `target` out, which answers the last
 request to any target and, while it is open, who could publish the row to its target now,
 as the drawer reads it for a row kept in a personal collection, which has no target of its
 own. A row any other caller sends is answered `found: false`, as

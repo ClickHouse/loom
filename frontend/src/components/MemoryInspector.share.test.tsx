@@ -143,7 +143,7 @@ describe("Share in the memory drawer", () => {
       count({
         withheld: { reason: "labelled", message: "", kept_in: null, ways_forward: [], items: null },
       }),
-      "Shares with the readers of team that every item's list admits.",
+      "Only readers in team who can open every source will see this memory.",
     ],
     [count(), "Every reader of team will see it."],
   ])("states the count before the confirm, then shares (%#)", async (answer, line) => {
