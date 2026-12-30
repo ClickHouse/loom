@@ -303,7 +303,7 @@ it is about to render that started before the cut-off and that its own set does 
 and none for a thread that started at or after it. An
 [archive import](document-sources.md#archive-import) makes that read as it judges a thread,
 in its preview and its import, and only for one the cut-off would leave a part of: it counts
-and writes the thread by that answer, its write reads no hold again, and a hold placed after
+and writes the thread by that answer, its write makes no such read, and a hold placed after
 the read is seen by the next thread it judges. The read is the namespace's active holds,
 at sequential consistency and as a [decision statement](clickhouse.md#decision-statements):
 one keyed statement, after one registry read in a mirror, which reads its namespace's source

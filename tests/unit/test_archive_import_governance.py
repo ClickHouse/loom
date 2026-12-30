@@ -301,26 +301,20 @@ def _turns(docs: _Docs, uri: str) -> int:
     return len(item.turn_map.turns)
 
 
-@pytest.mark.parametrize("target", ["source", "address", "head_tag"])
+@pytest.mark.parametrize("target", ["source", "address"])
 def test_a_thread_a_hold_covers_at_an_import_s_read_is_counted_and_written_whole(
     world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch, target: str
 ) -> None:
-    """The judge's read of the holds by address finds a hold on the source, on the thread's
-    address, or on another source whose tag a retired head at the address carries: no
-    message of the thread counts `retention`, and the write stores every one."""
+    """The judge's read of the holds by address finds a hold on the source or on the
+    thread's address: no message of the thread counts `retention`, and the write stores
+    every one."""
     src, uri = _cut_thread(world)
-    if target == "head_tag":
-        world.held = HeldSet({"plans": (3,)}, {})
-        docs.heads[uri] = document_state.HeadFacts(
-            0, True, None, "-", "11111111-1111-4111-8111-111111111111", 1, {}, ("source:plans",)
-        )
     job = leg.job(world, src)
     _turn(world, src, monkeypatch)
     leg.confirm(job)
     found = {
         "source": HeldSet({src.name: (3,)}, {}),
         "address": HeldSet({}, {uri: (3,)}),
-        "head_tag": world.held,
     }[target]
     asked = _holds_now(monkeypatch, found)
     _turn(world, src, monkeypatch)
@@ -329,7 +323,29 @@ def test_a_thread_a_hold_covers_at_an_import_s_read_is_counted_and_written_whole
     assert leg.row(job).state == "done" and _turns(docs, uri) == 3
     assert (counts.skipped, counts.messages, counts.documents) == ({}, 3, 1)
     assert counts.oldest_at == iso_utc_ms(world.now[0] - STARTED)
-    assert asked == [(src.org, home(src)[0])]  # the judge's read; the write reads none
+    assert asked == [(src.org, home(src)[0])]  # the judge's read; the write makes no such read
+
+
+def test_a_preview_plans_whole_a_thread_a_hold_covers_by_a_source_name_of_its_head(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hold on another source whose tag a retired head at the address carries covers the
+    thread at the judge's read and not in the turn's own set: the preview counts none of
+    its messages `retention`."""
+    src, uri = _cut_thread(world)
+    world.held = HeldSet({"plans": (3,)}, {})
+    docs.heads[uri] = document_state.HeadFacts(
+        0, True, None, "-", "11111111-1111-4111-8111-111111111111", 1, {}, ("source:plans",)
+    )
+    asked = _holds_now(monkeypatch, world.held)
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+
+    row = leg.row(job)
+    counts = ArchiveCounts.from_json(row.counts)
+    assert row.state == "previewed" and docs.items == []
+    assert (counts.skipped, counts.messages, counts.documents) == ({}, 3, 1)
+    assert asked == [(src.org, home(src)[0])]
 
 
 def test_an_import_reads_the_holds_once_for_a_thread_its_cut_off_leaves_a_part_of(
