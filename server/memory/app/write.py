@@ -7,8 +7,8 @@ import dataclasses
 import json
 import logging
 import time
-from collections.abc import Sequence
-from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from collections.abc import Iterator, Sequence
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
@@ -444,12 +444,7 @@ async def handle_memory_set(
     a row flags its namespace's scan ceiling (`scan_ceiling.flag_write`).
 
     Successful shapes are counted inside `_handle_memory_set` where the conflict
-    verdict is known. Failures are counted here so a branch added later cannot
-    silently stop being counted: mapped codes get their specific outcome, an
-    unmapped 4xx (an HTTPException or a Loom error, a refused body among them) and a
-    required suite's refusal are `rejected`, and anything else — including the driver
-    failures a ClickHouse outage actually raises — is `error`. A dry run is no write: what
-    it raises counts no outcome, as the verdict it answers counts none.
+    verdict is known; failures as it raises them (`outcome_counted`).
 
     The write's ontology notes are read once its row is built, before it writes anything
     (`_set_read_notes`), and answered only when it states its facts on a row
@@ -460,17 +455,46 @@ async def handle_memory_set(
     rides the input to the row it stores (in the target's derived shadow when it names a
     namespace) and to the audit receipt, and the answer says whether it was computed and,
     for a row it stored, the namespaces the row's label names: the computed label with
-    the served version's added (`labels.stored_label`).
+    the served version's added (`labels.stored_label`). A stored label resting on what it
+    declared is counted under `op` (`labels.count_stored`).
     """
+    with outcome_counted(input):
+        if labelled:
+            input._label = await _write_label(input, op)
+        out = await _handle_memory_set(input, op=op, retry_what=retry_what)
+    # A first write that registered the name with no owner says who completes it.
+    if ownerless := ownerless_advisory(input.org, input.namespace):
+        out.advisories = [*out.advisories, ownerless]
+    label = input._label
+    if not out.noop:  # a merge or a dry run stores nothing
+        scan_ceiling.flag_write(input.org, input.namespace)
+        if label is not None:
+            labels.count_stored(op, label)
+    if label is None:
+        return out
+    # The answer names the namespaces of the label the row stores, the served version's
+    # added (`_SetWrite.label`).
+    stored = out._label or label
+    return out.model_copy(update=labels.answer_fields(stored, stored=not out.noop))
+
+
+@contextmanager
+def outcome_counted(input: MemorySetInput) -> Iterator[None]:
+    """Count the outcome of `input`'s write that the block raises, then raise it: inside
+    memory.set, and around a label its caller computes before it (memory.move's), so a
+    refusal of that label is counted as the write's own are. Counted here so a branch
+    added later cannot silently stop being counted: mapped codes get their specific
+    outcome, an unmapped 4xx (an HTTPException or a Loom error, a refused body among them)
+    and a required suite's refusal are `rejected`, and anything else — including the
+    driver failures a ClickHouse outage actually raises — is `error`. A dry run is no
+    write: what it raises counts no outcome, as the verdict it answers counts none."""
 
     def count(outcome: str) -> None:
         if not input.dry_run:
             count_write(outcome)
 
     try:
-        if labelled:
-            input._label = await _write_label(input, op)
-        out = await _handle_memory_set(input, op=op, retry_what=retry_what)
+        yield
     except protection.MemoryProtectedError:
         count("protected")
         raise
@@ -499,20 +523,6 @@ async def handle_memory_set(
         # `error`, then re-raised untouched — this is an accounting hook, not error handling.
         count(_WRITE_OUTCOME_UNMAPPED)
         raise
-    # A first write that registered the name with no owner says who completes it.
-    if ownerless := ownerless_advisory(input.org, input.namespace):
-        out.advisories = [*out.advisories, ownerless]
-    label = input._label
-    if not out.noop:  # a merge or a dry run stores nothing
-        scan_ceiling.flag_write(input.org, input.namespace)
-        if label is not None:
-            labels.count_stored(op, label)
-    if label is None:
-        return out
-    # The answer names the namespaces of the label the row stores, the served version's
-    # added (`_SetWrite.label`).
-    stored = out._label or label
-    return out.model_copy(update=labels.answer_fields(stored, stored=not out.noop))
 
 
 async def _set_resolve_type(input: MemorySetInput) -> tuple[MemorySetInput, str, str]:
@@ -639,9 +649,11 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     named. The stored label adds the served version's label and items to the write's own
     (`labels.stored_label`) and settles it again over them (`labels.with_revised_items`),
     refused `label_too_wide` where that widens it past the limit
-    (`labels.held_to_width`), and selects the name the row lands in; the head under that
-    name, whatever the label scope admits, a deleted one too, is what the row's version
-    and commit are held to. One a blacklist sweep deleted has the pattern check that
+    (`labels.held_to_width`), and, for memory.move's new text, refused where it would not
+    land under its row's user with its row's person and kept entries
+    (`labels.refuse_renamed_readers`). It selects the name the row lands in; the head under
+    that name, whatever the label scope admits, a deleted one too, is what the row's
+    version and commit are held to. One a blacklist sweep deleted has the pattern check that
     follows read the patterns again (`blacklist_guard.read_again`). A write that pins asks
     for no pinned row, but for an agent's, which may stand beside no protected one.
     """
@@ -687,6 +699,10 @@ async def _settled_at_key(
     ctx = _write_context(input, input._audited_as) if input._label is not None else None
     stored = await _label_over(input, ctx, input._label, pair.served)
     heads, pair, asked, stored = await _kept_beside(input, ctx, heads, pair, stored)
+    if input._renamed_user is not None:
+        labels.refuse_renamed_readers(
+            stored, input.user_id, input._renamed_label, input._renamed_user
+        )
     stored_in = _stored_in(input, stored)
     head = next((h for h in heads if h.namespace == stored_in), None)
     labels.refuse_over_other_side(pair, head, stored)
@@ -769,10 +785,13 @@ async def rewritten_label(input: MemorySetInput, row: Any) -> LabelSet:
     served (`_label_over`): refused as memory.set refuses that label, 422
     `label_too_wide` where the join widens past the limit and past `row`'s label among
     them. The write then stores it over the version of its own key it is served, as any
-    labelled memory.set does."""
+    labelled memory.set does. `input.user_id` is the user a person's entry files the row
+    under."""
     ctx = _write_context(input, MEMORY_SET)
     label = await labels.file_under_person(ctx, await _rewriter_label(ctx), input)
-    stored = await _label_over(input, ctx, label, row)
+    # Read again: the row's outcome is settled for the user the person's entry filed it under.
+    filed = _write_context(input, MEMORY_SET)
+    stored = await _label_over(input, filed, label, row)
     assert stored is not None  # a computed label is joined, never dropped
     return stored
 
@@ -826,25 +845,19 @@ async def revision_label(org: str, row: Any) -> LabelSet:
     return await _rewriter_label(_revision_context(org, row))
 
 
-def _person_entries(entries: Sequence[str]) -> frozenset[str]:
-    """The person entries of a label, kept ones among them: who alone a row of it is
-    served to."""
-    return frozenset(e for e in entries if label_scope.is_person_entry(e))
-
-
 def _refuse_apart(row: Any, stored: LabelSet) -> None:
     """Refuse `stored`, the label a revision of `row` would store in place, when only a
-    row of the derived shadow carries it and the revision would write one there that may
-    not be: `row` is stored in its target itself, or it is a kind row (`KIND_TYPES`),
-    served with its state to every reader of its namespace and never stored apart. One
-    that carries items is refused 422 `derived_from_mirror`, counted as a refused write
-    drawn from a mirror; any other 422 `label_too_wide` with limit 0, cause `revision`, or
-    `record` for a kind row, as memory.record.write refuses a record's."""
+    row of the derived shadow carries it and `row` is stored in its target itself, where
+    the revision stays. One that carries items is refused 422 `derived_from_mirror`,
+    counted as a refused write drawn from a mirror; any other 422 `label_too_wide` with
+    limit 0 and cause `revision`. A kind row (`KIND_TYPES`) of the namespace itself keeps
+    its record only beside a row of that namespace, so its refusals are a typed record's
+    (cause `record`), as memory.move refuses a kind row's value."""
     from server.memory.app.records import RECORD_FROM_ITEMS_TEXT, RECORD_LABEL_TEXT
 
-    kind = str(row.memory_type) in KIND_TYPES
-    if not stored.stored_apart or (naming.is_shadow(str(row.namespace)) and not kind):
+    if not stored.stored_apart or naming.is_shadow(str(row.namespace)):
         return
+    kind = str(row.memory_type) in KIND_TYPES
     if stored.items:
         metrics.count_write_derived_from_mirror("refused", stored.writer_kind)
         text = RECORD_FROM_ITEMS_TEXT if kind else REVISION_FROM_ITEMS_TEXT
@@ -863,12 +876,13 @@ async def revised_label(org: str, label: LabelSet, row: Any) -> LabelSet | None:
     `labels.with_revised_items`), refused 422 `label_too_wide` where the join widens past
     the limit and past the row's label. A revision is written under its row's name and
     user, so a label the row cannot carry there is refused with nothing written: one only
-    the derived shadow carries over a row of the target or a kind row (`_refuse_apart`),
-    and one whose person entries, kept ones among them, differ from the row's, which
-    would change who the row is served to (422, as a move that would change its row's
-    outcome is refused): a revision never makes the version every reader reads one person's
-    or one writer's, nor the reverse. Nothing is stored here: the revision stores the
-    label's set and removal entries right before its row (`labels.record_write`)."""
+    the derived shadow carries over a row of the target (`_refuse_apart`), and one whose
+    person entries, kept ones among them, differ from the row's, which would change who
+    the row is served to (422, as a move that would change its row's outcome is refused,
+    `labels.refuse_renamed_readers`): a revision never makes the version every reader
+    reads one person's or one writer's, nor the reverse. Nothing is stored here: the
+    revision stores the label's set and removal entries right before its row
+    (`labels.record_write`)."""
     replaced = label_rules.row_label(row)
     if not label.items and label_rules.joined(replaced, (label.entries, label.reach_removed)) == (
         replaced
@@ -878,7 +892,7 @@ async def revised_label(org: str, label: LabelSet, row: Any) -> LabelSet | None:
     stored = await labels.with_revised_items(org, label_rules.union(replaced, label), row, ctx=ctx)
     labels.held_to_width(stored, replaced)
     _refuse_apart(row, stored)
-    if _person_entries(stored.entries) != _person_entries(replaced[0]):
+    if labels.person_entries(stored.entries) != labels.person_entries(replaced[0]):
         raise ValidationError(REVISION_OUTCOME_TEXT)
     return stored
 

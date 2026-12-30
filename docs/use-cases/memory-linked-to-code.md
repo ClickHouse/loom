@@ -24,7 +24,9 @@ repositories a self-hosted Loom indexes (the [code index](code-intelligence.md))
 the `memory_code_links` worker that keeps the links is on by default.
 
 To see the change in a read response, [save a lesson, edit its source and check the
-reported commit](#check-a-lesson-after-a-code-edit).
+reported commit](#check-a-lesson-after-a-code-edit). The path from the run that stored
+the lesson to a skill a person publishes is
+[How do you stop AI agents from trusting stale memory?](../guides/stop-ai-agents-from-trusting-stale-memory.md).
 
 ### Find memories whose code changed
 

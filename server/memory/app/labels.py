@@ -294,6 +294,21 @@ CARRIED_OUTCOME_TEXT: Final = (
     "moved row stored over it would reach other readers than the row it renames does. "
     "Nothing was stored; move it to another key."
 )
+RENAMED_READERS_TEXT: Final = (
+    "This move was refused: what this request read keeps its value for one person or files "
+    "it under another user, while the row it renames is read by others, who would lose it "
+    "at both keys. Nothing was stored; save the value with memory.set, or move the row "
+    "without a value."
+)
+# A kind row's value move whose label would store it in the derived shadow
+# (`not_carried`): its record is kept only beside a row of its namespace.
+KIND_LABEL_TEXT: Final = (
+    "A decision, requirement, hypothesis or experiment is stored in its namespace and "
+    "served to every reader there, and the label of this move's value names namespaces or "
+    "a person that not every reader of it reads: {names}. Nothing was stored; save the "
+    "value with memory.set, which serves it only to the readers its label admits, or move "
+    "it from a run that read none of them."
+)
 KEPT_BESIDE_SHARED_TEXT: Final = (
     "This write would be stored where another version of the key is kept apart from it: "
     "a person's kept version and the version every other reader reads each stay as they "
@@ -1751,6 +1766,28 @@ async def _carried_over(
     if _kept_entries(settled) != _kept_entries(carried):
         raise ValidationError(CARRIED_OUTCOME_TEXT)
     return settled
+
+
+def refuse_renamed_readers(
+    label: LabelSet | None, user_id: str, renamed: RowLabel, renamed_user: str
+) -> None:
+    """Refuse memory.move's new text, stored with `label` under `user_id`, where it is not
+    read as the row it renames, labelled `renamed` under `renamed_user`: stored under
+    another user (a person's entry files it under that person), or with other person or
+    kept entries (kept for its person or withheld for its writer). memory.set stores such
+    a row beside the version every other reader reads, never in place of it, while the
+    move retires the renamed row for it, so every other reader would lose the fact at
+    both keys. 422 (`RENAMED_READERS_TEXT`), as a move without a value is refused another
+    outcome than its row's (`_carried_over`); nothing is stored."""
+    entries = label.entries if label is not None else ()
+    if user_id != renamed_user or person_entries(entries) != person_entries(renamed[0]):
+        raise ValidationError(RENAMED_READERS_TEXT)
+
+
+def person_entries(entries: Iterable[str]) -> frozenset[str]:
+    """The person entries of `entries`, kept ones among them: who alone a row of them is
+    served to. A rewrite that changes them changes its row's readers."""
+    return frozenset(e for e in entries if is_person_entry(e))
 
 
 def _kept_entries(label: LabelSet) -> frozenset[str]:

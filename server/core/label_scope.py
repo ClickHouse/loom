@@ -2452,11 +2452,16 @@ async def where_pg(
     own_actor: str = "",
     table: str = "",
     per_item: Rows = Rows.ADMITTED,
+    requested: bool = True,
 ) -> str:
     """`pg_namespaces` of the current request's `scope(org, targets)`, each value appended
-    to `args` and named by its `$n`."""
+    to `args` and named by its `$n`; with `requested` False, of that scope with no
+    requested version (`without_requested`), as `where` renders it."""
+    current = await scope(org, targets)
+    if not requested:
+        current = without_requested(current)
     return pg_namespaces(
-        await scope(org, targets),
+        current,
         binder(args),
         column=column,
         row=row,

@@ -138,19 +138,33 @@ what the mover's runs read, so it is labelled as `memory.set` labels a revision 
 (`write.rewritten_label`): the mover's label, computed from those reads, with the row's
 entries, removals and items joined and the outcome settled again over both labels' items
 for the mover, then settled over the version of the new key it is served as any labelled
-`memory.set` is, and counted as a write its own reads settled. A person's text over a row
-whose items not every reader of the target is admitted by is so kept for that person and
-filed under their user, while the row stays at the old key as the redirect. The label
-leaves out the row's `derived_from_run`, since the text is the mover's, and is refused as
-`memory.set` refuses it: 422 `label_too_wide` where the mover's reads widen the row past
-the limit, `person_entry_user` for a row of another user than a person entry names,
+`memory.set` is, and counted as a write its own reads settled. The label leaves out the
+row's `derived_from_run`, since the text is the mover's, and is refused as `memory.set`
+refuses it: 422 `label_too_wide` where the mover's reads widen the row past the limit,
+`person_entry_user` for a row of another user than a person entry names,
 `kept_beside_shared` or `row_key_held` at the new key, `per_item_label_over_limit` past
-`kept_label_max_items`. The op takes no declaration, so, as an ingest op, it stands on an
-implicit `labels: []` when no run of the request recorded a read: a bot that read nothing
-is not refused `derivation_required`, and its text takes the row's label alone. A `tags` or
-`entities` override is labelled as a `value` is: the mover chose them, as a `memory.set`
-writer chooses those of a write it labels whole, and they can hold what its runs read. A
-move with none of the three carries the row's label. Either way a rename
+`kept_label_max_items`, 503 `derivation_pending` or `rollout_incomplete` while the label
+cannot be computed; such a refusal is counted as the write's own, as `memory.set` counts
+it (`write.outcome_counted`). The move retires its row for the new one, which `memory.set`
+never does for a row it keeps for one person or files under one: it stores such a row
+beside the version every other reader reads. So a move whose row would land under
+another user than the one it renames (a person entry, from a bot reading for one person,
+files it under that person), or hold other person or kept entries (kept for the mover,
+withheld for its writer), is refused 422 and stores nothing
+(`labels.refuse_renamed_readers`), checked on the label the row would store, under the
+user it would land under, once the version at the new key has settled it: redirected to
+a row only one person reads, every other reader would lose the fact at both keys. A
+decision, requirement, hypothesis or experiment of the namespace itself keeps its record
+only beside a row of that namespace, so a value whose label would store it in the shadow
+is refused as the decision ops refuse text drawn from restricted documents, 422
+`derived_from_mirror`, and as a typed record's label naming a namespace is, 422
+`label_too_wide` with cause `record`. The op takes no declaration, so, as an ingest op, it
+stands on an implicit `labels: []` when no run of the request recorded a read: a bot that
+read nothing is not refused `derivation_required`, and its text takes the row's label
+alone; `loom.write.label_declared_empty` counts such a move under `memory.move`. A `tags`
+or `entities` override is labelled and refused as a `value` is: the mover chose them, as a
+`memory.set` writer chooses those of a write it labels whole, and they can hold what its
+runs read. A move with none of the three carries the row's label. Either way a rename
 that adds no namespace is held to its row's width, not to a lower
 `write_label_max_namespaces` set since the row was stored (`MemorySetInput._renamed_label`).
 A move's dry run computes the new key's label as the move does, storing and counting
@@ -1705,10 +1719,10 @@ Under the key's lock, the writer's label is joined with the head's (`write.revis
   over a row of the target itself: 422 `label_too_wide` with `cause: revision` and
   `limit: 0`, naming the namespaces and persons, or 422 `derived_from_mirror` for one that
   carries items, counted as a refused write drawn from a mirror. A kind row (a decision,
-  requirement, hypothesis or experiment) is served with its state to every reader of its
-  namespace and never stored apart, so such a label is refused over it wherever it is
-  stored, as `memory.record.write` refuses a record's (`cause: record`,
-  `records.RECORD_FROM_ITEMS_TEXT`).
+  requirement, hypothesis or experiment) of the namespace itself keeps its record only
+  beside a row of that namespace, so over one such a label is refused as
+  `memory.record.write` refuses a record's (`cause: record`,
+  `records.RECORD_FROM_ITEMS_TEXT`), as `memory.move` refuses a kind row's value.
 - A revision never changes who its row is served to: a joined label whose person entries,
   kept ones among them, differ from the row's is refused 422 (`write.REVISION_OUTCOME_TEXT`)
   with nothing stored. A shared row a bot revises after reading a person's rows, or one
@@ -2319,6 +2333,39 @@ address, and the reader may read only one of them. The same-text read counts the
 holding a text by address: the target's and its shadow's at one address count once, and
 take one place a section key. A place carries the namespace of the record that holds it,
 the target's when both do, and the report names it from that record.
+
+A read that adds a served row's trust, review or date fields from its key's current head
+reads that head under the request's condition (`reads.guidance_heads` and
+`reads.row_dates`, `pg_memory.guidance_heads_in` under the Postgres authority): the scope
+of the targets of the names the heads are stored under (`label_scope.where_stored`), on the
+rules of `loom.memory` (the sets read on the request's own rows alone included) and with no
+version an open publication request lets in, which no search serves. A key holds one head
+in a shadow, so a version written there under a set the request does not read replaces the
+version that was served. That version lends the row no origin, confirmation, attestation,
+review state, stage, writer or date: the key answers as one with no head, with the same
+fields, in the same statement.
+
+`memory.timeline` and `memory.related` read their decisions' trust fields this way, and so
+does every decision trust read that lacks the head's columns, a search hit's and a
+`context.pack` section's among them. `memory.timeline`, `memory.related`, search,
+`context.pack` and `memory.evidence`, the row it finds under an open user or session axis
+included, key each such row by the name it is stored under, a shadow's included, so the
+head they read is that of the row served. Search reads its guidance, review and taken-up
+checks and its date window this way too, and a fresh search drops a hit whose head it
+cannot read, as it drops one whose head is gone. The other readers of those heads read them
+under the condition as well: the marker check of `memory.instructions_sync` and the
+decisions a links read resolves as ends.
+
+`memory.for_file` and `memory.stack` serve the holder of an open publication request the
+version it lets in, so the head check of their rows under the Postgres authority
+(`for_file.current_file_rows`) lets in what their read let in, and a requested version
+keeps its row. Their rows carry every column a decision's trust fields are folded from, so
+the trust read reads no head beside them.
+
+A parked search page tests each row on its head under the reading caller's condition, so
+its label test reads every head and judges each with `admits`, with no requested version,
+as a fresh search reads its heads (`reads.judged_heads`): a row whose head the condition
+leaves out is withheld and not served.
 
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a

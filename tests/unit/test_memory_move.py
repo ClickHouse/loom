@@ -225,7 +225,7 @@ class _Harness:
             self.get_by_key_calls.append((identity, key))
             return by_key.get(key)
 
-        async def _set(inp: Any) -> MemorySetOutput:
+        async def _set(inp: Any, **_: Any) -> MemorySetOutput:
             self.set_inputs.append(inp)
             return self.set_out
 
@@ -406,7 +406,7 @@ async def _merge_answer(monkeypatch: pytest.MonkeyPatch, inp: Any, into: MemoryR
 def _merging_into(monkeypatch: pytest.MonkeyPatch, h: _Harness, into: MemoryRow) -> None:
     """The destination write merges into `into` and writes nothing."""
 
-    async def _set(inp: Any) -> Any:
+    async def _set(inp: Any, **_: Any) -> Any:
         h.set_inputs.append(inp)
         return await _merge_answer(monkeypatch, inp, into)
 
@@ -455,7 +455,7 @@ def _checked_destination_write(
     peers = _PeersCH(source)
     monkeypatch.setattr(cf, "get_client", lambda: peers)
 
-    async def _set(inp: Any) -> Any:
+    async def _set(inp: Any, **_: Any) -> Any:
         h.set_inputs.append(inp)
         verdict = await cf.check_on_commit(
             write_scope=EVERYWHERE_KEY,
@@ -1325,7 +1325,7 @@ def test_a_move_preserves_a_source_written_while_the_destination_was_created(mon
     h = _Harness(monkeypatch, source=source)
     newer = source.model_copy(update={"value": "a newer fact", "version": source.version + 100})
 
-    async def set_destination(inp):
+    async def set_destination(inp: Any, **_: Any) -> Any:
         h.ch.memory_heads[identity_key(newer)] = build_memory_version_row(newer)
         return h.set_out
 

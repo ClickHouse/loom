@@ -102,6 +102,7 @@ log = logging.getLogger(__name__)
 
 _PREVIEW_CHARS = 200
 _SECOND = timedelta(seconds=1)
+MEMORY_MOVE = "memory.move"
 
 
 def _refuse(status: int, code: str, message: str, **extra: Any) -> HTTPException:
@@ -250,11 +251,26 @@ async def _destination_label(
     hold what the mover's runs read: its label is the mover's, computed as memory.set
     computes a write's, with the source's joined as a revision of the source joins it
     (`write.rewritten_label`), so the row reaches no reader of the source's label that
-    what the mover read excludes. Refused as memory.set refuses that label."""
+    what the mover read excludes. Refused as memory.set refuses that label, and where the
+    row would be kept for one person or filed under another user than the source, which
+    the move retires for it (`_renamed_user`). A kind row's record is kept only beside a
+    row of its namespace, so an override of one stored there is refused as a decision's
+    text is, 422 `derived_from_mirror` when per-item reads attribute it, and as a typed
+    record's label is, 422 `label_too_wide` (cause `record`), when its label would store
+    it in the derived shadow."""
     if not _overrides_content(input):
         label = await _carried_label(source)
         return label, label is not None
-    return await write_mod.rewritten_label(set_input, source), False
+    set_input._renamed_user = source.user_id
+    kind = set_input.memory_type in KIND_TYPES and not naming.is_shadow(source.namespace)
+    if kind:
+        # Under memory.set, as the value's label is computed (`write.rewritten_label`).
+        ctx = labels.WriteContext.current(set_input.org, set_input.namespace, write_mod.MEMORY_SET)
+        await labels.refuse_drawn_from_items(ctx)
+    label = await write_mod.rewritten_label(set_input, source)
+    if kind and label.stored_apart:
+        raise labels.not_carried(labels.KIND_LABEL_TEXT, label.names, cause="record")
+    return label, False
 
 
 async def _labelled(input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow) -> None:
@@ -692,7 +708,8 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         set_input._trace = trace
     # The row goes on applying where it did, whatever scope the same text has at the new key.
     set_input._states_scope = True
-    await _labelled(input, set_input, source)
+    with write_mod.outcome_counted(set_input):  # a refused label is counted as memory.set's
+        await _labelled(input, set_input, source)
     if served_content_sha256(set_input.value) == served_content_sha256(source.value):
         # The text keeps the pin it had, whoever renames it.
         set_input._carried_pin = await app_provenance.carried_pin(source)
@@ -711,7 +728,7 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
             # A moved hypothesis keeps the status it carries.
             kind_status.caller_sets_status(),
         ):
-            set_out = await write_mod.handle_memory_set(set_input)
+            set_out = await write_mod.handle_memory_set(set_input, op=MEMORY_MOVE)
     except ChecksRequiredError as e:
         # The request named a row, not a value: the hash of a `high` row stays unserved.
         e.mark_value_carried(False)

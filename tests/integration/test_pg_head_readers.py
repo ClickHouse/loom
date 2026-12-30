@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.erasure.store import consent, steps_pg
@@ -117,6 +117,23 @@ async def _same_for_slim_heads(conn: Any, read: Callable[[], Awaitable[Any]]) ->
     return full
 
 
+async def _scoped_guidance_heads() -> dict[Any, dict[str, Any]]:
+    """The guidance heads a request reads under a scope that reads a set of the shadow and
+    another on the reader's own rows alone (`reads.guidance_heads`)."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(
+            targets=targets,
+            shadows={shadow_of("n"): (7,)},
+            own_only={shadow_of("n"): frozenset({8})},
+            own_actor="human:ana",
+        )
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(label_scope, "_loader", load)
+        return await pg_memory.guidance_heads_in("o", [KEY, OTHER], _GUIDANCE_COLUMNS)
+
+
 async def _backlog_heads(conn: Any) -> list[dict[str, Any]]:
     """The heads a republication after a ClickHouse restore streams on `conn`, opened as it
     opens them before its insert (`restore_backlog._stream`, `_opened`)."""
@@ -163,10 +180,7 @@ _READERS: dict[str, Callable[[Any], Awaitable[Any]]] = {
     ),
     "live_heads_of": lambda c: pg_memory.live_heads_of("o", "n", "a", "u1", "k"),
     "guidance_heads": lambda c: pg_memory.guidance_heads([KEY, OTHER], _GUIDANCE_COLUMNS),
-    # Under a scope that also reads a set of the shadow, as memory.related's head read does.
-    "guidance_heads_in": lambda c: pg_memory.guidance_heads_in(
-        [KEY, OTHER], _GUIDANCE_COLUMNS, LabelScope(targets=("n",), shadows={shadow_of("n"): (7,)})
-    ),
+    "guidance_heads_in": lambda c: _scoped_guidance_heads(),
     "restore_backlog heads": _backlog_heads,
 }
 
