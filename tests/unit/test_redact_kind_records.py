@@ -97,7 +97,7 @@ def _target(**over: Any) -> HistoryTarget:
 
 
 def _head(version: int = 20) -> Any:
-    return SimpleNamespace(memory_id=_MEMORY, version=version)
+    return SimpleNamespace(memory_id=_MEMORY, version=version, redacted_at=None)
 
 
 def _ch(
@@ -109,9 +109,11 @@ def _ch(
     old_sha: str = _sha("old"),
     new_sha: str = _sha("new"),
     beside: Sequence[dict[str, Any]] = (),
+    stored: str = "team",
 ) -> RecordingCH:
-    """The key's two versions and the two decision records written with them, and the
-    records `beside`; every count twin finds `rows_per_table` rows."""
+    """The key's two versions, stored under the name `stored`, and the two decision
+    records written with them, and the records `beside`; every count twin finds
+    `rows_per_table` rows."""
     ch = RecordingCH()
     ch.on(
         "argMin(record_json, version)",
@@ -121,9 +123,10 @@ def _ch(
             {"rid": _NEW, "schema": "decision", "first_version": 21, "fields": new},
         ],
     )
+    versions = [{"version": 10, "sha": old_sha}, {"version": 20, "sha": new_sha}]
     ch.on(
         "FROM loom.memory_versions",
-        [{"version": 10, "sha": old_sha}, {"version": 20, "sha": new_sha}],
+        lambda _sql, params: versions if params["ns"] == stored else [],
     )
     ch.on("SELECT count() AS n", [{"n": rows_per_table}])
     ch.install(monkeypatch)
@@ -203,7 +206,7 @@ async def test_a_version_stored_in_the_shadow_purges_its_records_under_the_targe
     its records under the shadow's name, which holds none: the redaction then leaves the
     record's fields, the redacted text, in the four tables. The key's versions are read
     under both names."""
-    ch = _ch(monkeypatch)
+    ch = _ch(monkeypatch, stored="team~derived")
 
     target = _target(namespace="team~derived")
     assert await curation._purge_kind_records("acme", target, [10], _head()) == 1
@@ -263,25 +266,8 @@ async def test_a_record_of_the_targets_version_in_a_shadow_versions_span_stays(
 
     monkeypatch.setattr(curation.namespace_write_marks, "bump", bump)
     target = _target(namespace="team~derived")
-    assert await curation._purge_kind_records("acme", target, [10, 25], _head(30)) == 1
+    assert await curation._purge_kind_records("acme", target, [10, 25], None, other=_head(30)) == 1
     assert {tuple(s.params["ids"]) for s in ch.statements(kind="execute")} == {(_OLD,)}
-
-
-def test_the_record_head_is_the_keys_live_head_under_either_name() -> None:
-    """The record kept is that of the newer of the key's unredacted heads under its two
-    names: the other name's head when the version's own name has none or an older one,
-    and never a redacted one."""
-    other = SimpleNamespace(memory_id=_MEMORY, version=30, redacted_at=None)
-    found = curation._record_head(None, other)
-    assert found is not None and found.version == 30
-    older = SimpleNamespace(memory_id=_MEMORY, version=20, redacted_at=None)
-    assert curation._record_head(older, other) is other
-    newer = SimpleNamespace(memory_id=_MEMORY, version=40, redacted_at=None)
-    assert curation._record_head(newer, other) is newer
-    assert curation._record_head(older, None) is older
-    redacted = SimpleNamespace(memory_id=_MEMORY, version=30, redacted_at="2026-01-01")
-    assert curation._record_head(older, redacted) is older
-    assert curation._record_head(None, redacted) is None
 
 
 async def test_a_redaction_keeps_the_record_of_the_keys_head_under_the_other_name(
@@ -368,6 +354,67 @@ async def test_a_redaction_keeps_the_record_of_the_keys_head_under_the_other_nam
             redacted_by="ops",
         )
     assert purged == [("team", [_OLD])]
+
+
+async def _purged_in(
+    monkeypatch: pytest.MonkeyPatch, *, hidden: bool, target_head: bool
+) -> tuple[int, list[str]]:
+    """`_purge_kind_records` of the plain version 10 of the target (record stamped at 11),
+    in a world where the target's live head is version 30 with other text (record 31)
+    when `target_head`, and where the shadow's live head is version 20, with version 10's
+    text, under a label the caller may not read (record 21) when `hidden`; returns the
+    count and the ids purged."""
+    team: list[dict[str, Any]] = [{"version": 10, "sha": _sha("old")}]
+    records: list[dict[str, Any]] = [
+        {"rid": _OLD, "schema": "decision", "first_version": 11, "fields": "old"}
+    ]
+    if hidden:
+        records.append({"rid": _MID, "schema": "decision", "first_version": 21, "fields": "old"})
+    if target_head:
+        team.append({"version": 30, "sha": _sha("new")})
+        records.append({"rid": _NEW, "schema": "decision", "first_version": 31, "fields": "new"})
+    shadow = [{"version": 20, "sha": _sha("old")}] if hidden else []
+    by_name = {"team": team, "team~derived": shadow}
+    ch = RecordingCH()
+    ch.on(
+        "argMin(record_json, version)",
+        [{**r, "fields": json.dumps(_fields(r["fields"]))} for r in records],
+    )
+    ch.on("FROM loom.memory_versions", lambda _sql, params: by_name[params["ns"]])
+    ch.on("SELECT count() AS n", [{"n": 1}])
+    ch.install(monkeypatch)
+
+    async def bump(*_a: Any) -> None:
+        return None
+
+    monkeypatch.setattr(curation.namespace_write_marks, "bump", bump)
+    shadow_head: Any = SimpleNamespace(memory_id=_MEMORY, version=20, redacted_at=None)
+    count = await curation._purge_kind_records(
+        "acme",
+        _target(namespace="team"),
+        [10],
+        _head(30) if target_head else None,
+        other=shadow_head if hidden else None,
+    )
+    ids = {tuple(s.params["ids"]) for s in ch.statements(kind="execute")}
+    assert len(ids) <= 1
+    return count, [*next(iter(ids), ())]
+
+
+@pytest.mark.parametrize("target_head", [False, True], ids=["shadow_head_alone", "both_names"])
+async def test_a_shadow_head_the_caller_is_not_served_leaves_the_count_as_without_it(
+    monkeypatch: pytest.MonkeyPatch, target_head: bool
+) -> None:
+    """A redaction of a plain version the caller reads, while the key's live head under
+    the shadow holds the same text under a label the caller may not read, purges and
+    counts what it does in a world without that head: version 10's record alone, the
+    hidden head's own record kept. Fails when the head's run of copies reaches across
+    the key's names (version 10 is taken for a copy of the shadow's head and its record
+    kept: 0), and when the shadow's head is not judged, or only the newer of the two
+    heads is (the hidden head's live record is purged and counted: 2)."""
+    without = await _purged_in(monkeypatch, hidden=False, target_head=target_head)
+    assert without == (1, [_OLD])
+    assert await _purged_in(monkeypatch, hidden=True, target_head=target_head) == without
 
 
 def test_the_version_mirror_is_purged_last() -> None:

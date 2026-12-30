@@ -376,3 +376,46 @@ async def test_the_drafts_of_a_text_the_target_still_serves_are_spared(
         300,
         sha256_value({"note": SECRET}),
     )
+
+
+@pytest.mark.parametrize("hidden_head", [False, True], ids=["no_shadow_head", "hidden_head"])
+@pytest.mark.usefixtures("bag")
+async def test_a_shadow_head_the_caller_is_not_served_spares_no_draft(
+    redacting: tuple[KeptCH, list[dict[str, Any]], list[Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    hidden_head: bool,
+) -> None:
+    """An admin redacts the target's version 50, which they read; the target's version 60,
+    a copy of its text, deleted the key and is scrubbed with it. With `hidden_head`, the
+    key's live head is version 100 in the shadow, with the same text, under a label the
+    admin does not read. Fails when that head spares the target's drafts: listing them
+    afterwards would tell the admin that a version they are not served still holds the
+    text. The drafts are judged, and the answer given, as with no such head."""
+    from server.memory.app import definition_review
+
+    ch, _, announced = redacting
+    judged: list[Any] = []
+
+    async def drafts(org: str, target: Any, head: Any, copies: Any = ()) -> None:
+        judged.append(head)
+
+    monkeypatch.setattr(definition_review, "redact_candidates", drafts)
+    rows = [
+        _row(PLAIN_ID, TARGET, 50, SECRET),
+        _row(PLAIN_ID, TARGET, 60, SECRET, tombstoned_at=_SUPERSEDED_AT),
+    ]
+    if hidden_head:
+        rows.append(_row(LABELLED_ID, SHADOW, 100, SECRET, label_set_id=READ_SET + 1))
+    for row in rows:
+        await ch.insert("loom.memory", [row])
+
+    out = await curation.handle_memory_redact(
+        MemoryRedactInput(org=ORG, memory_id=PLAIN_ID, version=50, reason="pii")
+    )
+
+    assert out == MemoryRedactOutput(redacted=True, redacted_at=out.redacted_at)
+    assert judged == [None]
+    assert [(event, change["namespace"], change["version"]) for event, change in announced] == [
+        ("memory.redacted", TARGET, 50),
+        ("memory.redacted", TARGET, 60),
+    ]

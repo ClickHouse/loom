@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any, Final, NamedTuple
 
 from server.core.hashing import sha256_value
@@ -93,6 +93,7 @@ def records_of_versions(
     records: Sequence[RecordStamp],
     *,
     live: int | None,
+    apart: Collection[int] = (),
     stated_only: bool = False,
 ) -> list[str]:
     """The ids of the `records` that belong to the `redacted` versions of a kind's key
@@ -114,13 +115,15 @@ def records_of_versions(
     The live head (`live`, its version, None for none) is not redacted, and neither is
     its record. A pin, a touch or an entity pass copies the head without a new record,
     so the head's record is one first written at or after the first version of the
-    head's unbroken run of copies. It stays, unless it states a redacted version's text
-    and not the head's: that one is an overlapping write's late record or a copy a
-    racing write left, never the head's own. With `stated_only` the second rule alone
-    counts: a person erasure judged each record by its own texts and keeps one that states
-    no redacted text, though stamped in a redacted version's span (the other of two
-    overlapping writes, or a record it emptied, whose rewrite stamps it again). The ids
-    come back in the order of `records`, each once."""
+    head's unbroken run of copies. A copy is stored under the head's own name, so the
+    versions of `history` under the key's other name (`apart`) neither extend nor break
+    that run, whatever their text. The head's record stays, unless it states a redacted
+    version's text and not the head's: that one is an overlapping write's late record or
+    a copy a racing write left, never the head's own. With `stated_only` the second rule
+    alone counts: a person erasure judged each record by its own texts and keeps one that
+    states no redacted text, though stamped in a redacted version's span (the other of
+    two overlapping writes, or a record it emptied, whose rewrite stamps it again). The
+    ids come back in the order of `records`, each once."""
     seen: dict[int, str] = {}
     for v in history:
         seen.setdefault(v.version, v.content_sha256)
@@ -130,7 +133,7 @@ def records_of_versions(
     hashes = {seen[v] for v in named if is_content_hash(seen.get(v, ""))}
     kept = {seen[v] for v in ordered if v not in named and is_content_hash(seen[v])}
     live_hash = seen.get(live, "") if live is not None else ""
-    head_from = _run_start(ordered, seen, live)
+    head_from = _run_start([v for v in ordered if v not in apart], seen, live)
     out: list[str] = []
     for r in records:
         stated = statement_hashes(r.record_json, r.schema)

@@ -20,7 +20,6 @@ from server.memory.app import (
 )
 from server.memory.domain.rollback import RollbackAction, RollbackPlan
 from server.memory.store import MemoryRow, pg_memory
-from tests.unit.memory_store import stub_key_heads
 
 
 @pytest.fixture(params=[False, True], ids=["clickhouse", "postgres"])
@@ -312,7 +311,6 @@ async def test_a_restore_retry_cannot_repair_a_blacklisted_search_document(
     monkeypatch.setattr(restore, "_landed_late", AsyncMock(return_value=True))
     monkeypatch.setattr(restore, "_key_lock", lock)
     monkeypatch.setattr(restore, "_reopen_facts", AsyncMock())
-    stub_key_heads(monkeypatch)
     with pytest.raises(HTTPException, match="422"):
         if repair == "undo":
             await restore._restore_superseded(restore_input(), ch=object())

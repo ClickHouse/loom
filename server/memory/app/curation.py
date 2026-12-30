@@ -1381,7 +1381,8 @@ async def _scrub_version(
         org,
         target,
         [version, *copies],
-        _record_head(head_now, other_head),
+        head_now,
+        other=other_head,
         stated_only=stated_only,
     )
     scrubs = await memory_repo.key_derivative_scrubs(
@@ -1404,8 +1405,8 @@ async def _scrub_version(
     shared_keys = await _scrub_shared_copies(org, target, head_now)
     from server.memory.app.definition_review import redact_candidates
 
-    # Drafts and plans are read under the target, so a text the key still serves under
-    # either name is no removed text: the live head that holds it spares them.
+    # Drafts and plans are read under the target, so only the key's live head stored
+    # there spares those of a text it still serves, whichever name holds the version.
     await redact_candidates(org, target, _drafts_head(target, head_now, other_head), copies)
     await _scrub_profile_derivatives(org, target, profiles, through=through)
     # Drop the link and kind suggestions bound to the redacted version, which quote or
@@ -1477,38 +1478,28 @@ def _record_schemas(target: HistoryTarget) -> tuple[str, ...]:
     return (SCHEMA_NAME,) if is_decision(target.memory_type, target.tags) else ()
 
 
-def _record_head(head_now: MemoryRow | None, other_head: MemoryRow | None) -> MemoryRow | None:
-    """The live head of a redacted version's key that its kind's records are judged by:
-    the newer of `head_now`, the unredacted head under the name the version is stored
-    under, and `other_head`, the live head under the other of the key's names, unless it
-    is redacted. A kind's records are filed under the target whichever name holds the
-    version they were written with, so the record a redaction keeps is that of the key's
-    live head, wherever it is stored. The scrub writes no row under the other name, so
-    that head is the one read before it."""
-    if other_head is None or other_head.redacted_at is not None:
-        return head_now
-    if head_now is None or other_head.version > head_now.version:
-        return other_head
-    return head_now
-
-
 async def _purge_kind_records(
     org: str,
     target: HistoryTarget,
     redacted: list[int],
     head: MemoryRow | None,
     *,
+    other: MemoryRow | None = None,
     stated_only: bool = False,
 ) -> int:
     """Delete the typed records of the `redacted` versions of a kind's key (a decision,
     requirement, hypothesis or experiment), the named version and its later copies
     (`redaction_lineage.records_of_versions`, with `stated_only` those stating their text
-    alone), the key's live head being `head` (`_record_head`); returns how many
-    records. The records are read and purged under the target of the version's namespace,
-    where a record write files them whichever name holds the key's row, and matched to
-    the key's versions under both of its names. A version of any other memory reads no
-    record table, and a key with no record of its writer reads nothing more. A failed read
-    or purge raises: the redaction is not reported as made with a record left."""
+    alone); returns how many records. The records are read and purged under the target
+    of the version's namespace, where a record write files them whichever name holds the
+    key's row, and matched to the key's versions under both of its names. The key's live
+    heads are `head`, under the version's own name, and `other`, under the other name,
+    unless it is redacted: each keeps its record, so a record goes only when judging it
+    by every live head purges it. A head the caller is not served counts too: its record
+    exists only because the head does, so keeping it leaves the count as with no such
+    head. A version of any other memory reads no record table, and a key with no record
+    of its writer reads nothing more. A failed read or purge raises: the redaction is not
+    reported as made with a record left."""
     import server.memory.store as memory_repo
 
     schemas = _record_schemas(target)
@@ -1519,16 +1510,30 @@ async def _purge_kind_records(
     records = await memory_repo.kind_records((org, home, *writer), schemas)
     if not records:
         return 0
-    live = head.version if head is not None else None
-    memory_ids = {target.memory_id}
-    if head is not None:
-        memory_ids.add(str(head.memory_id))  # a key written again takes a new id
-    history = [
-        version
+    if other is not None and other.redacted_at is not None:
+        other = None
+    (other_name,) = (n for n in naming.key_names(home) if n != target.namespace)
+    heads = [(h, n) for h, n in ((head, target.namespace), (other, other_name)) if h is not None]
+    # A key written again takes a new id.
+    memory_ids = sorted({target.memory_id, *(str(h.memory_id) for h, _ in heads)})
+    by_name = {
+        name: await memory_repo.key_versions((org, name, *writer), memory_ids)
         for name in naming.key_names(home)
-        for version in await memory_repo.key_versions((org, name, *writer), sorted(memory_ids))
-    ]
-    record_ids = records_of_versions(history, redacted, records, live=live, stated_only=stated_only)
+    }
+    history = [version for versions in by_name.values() for version in versions]
+    judged = [
+        records_of_versions(
+            history,
+            redacted,
+            records,
+            live=h.version,
+            # A copy of a head is stored under the head's name.
+            apart={v.version for n, versions in by_name.items() if n != name for v in versions},
+            stated_only=stated_only,
+        )
+        for h, name in heads
+    ] or [records_of_versions(history, redacted, records, live=None, stated_only=stated_only)]
+    record_ids = [r for r in judged[0] if all(r in ids for ids in judged[1:])]
     if not record_ids:
         return 0
     await memory_repo.purge_kind_records(org, home, target.memory_key, record_ids, schemas)
@@ -1679,16 +1684,18 @@ def _live_sha(head: MemoryRow | None) -> str:
 def _drafts_head(
     target: HistoryTarget, head_now: MemoryRow | None, other_head: MemoryRow | None
 ) -> MemoryRow | None:
-    """The live head `redact_candidates` judges the drafts of `target`'s text by: the one
-    under the other name when that still serves the redacted text, else `head_now`, the
-    head under the version's own name."""
-    if (
-        other_head is not None
-        and other_head.redacted_at is None
-        and other_head.content_sha256 == target.content_sha256
-    ):
-        return other_head
-    return head_now
+    """The live head `redact_candidates` judges the drafts of `target`'s text by: of the
+    key's live heads under its two names, `head_now` under the version's own name and
+    `other_head` under the other, the one stored under the target, unless it is redacted;
+    None when there is none. Drafts and plans are filed under the target, so a head of
+    the shadow, which only its label's readers are served, spares none of them: drafts
+    kept for it would tell a caller it does not serve that a live version still holds the
+    text, so they are scrubbed as with no such head."""
+    home = naming.target_of(target.namespace)
+    for head in (head_now, other_head):
+        if head is not None and head.namespace == home and head.redacted_at is None:
+            return head
+    return None
 
 
 async def _kept_set_chunks(

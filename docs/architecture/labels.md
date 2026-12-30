@@ -3694,12 +3694,12 @@ tombstoned one included.
   person may change stays when the call is not a person's, as a delete leaves it; a
   failure to tombstone is logged and leaves the restored row. The retry of an Undo whose
   restore landed supersedes the same way below that row's version, since the Undo's
-  record names the row. A restore that finds the key live stores no row and supersedes
-  nothing: it cannot tell a restore's row whose answer was lost from a live head no
-  restore wrote, such as one `namespace.rollback` reinstated beside a version under the
-  other name. A restored duplicate or conflicted row keeps that status only while an
-  original or a peer the request reads, under the target or its shadow, still stands
-  behind it; one the caller is not served decides nothing.
+  record names the row. A plain restore that finds the key live with no Undo to finish
+  stores no row and supersedes nothing: it cannot tell a restore's row whose answer was
+  lost from a live head no restore wrote, such as one `namespace.rollback` reinstated
+  beside a version under the other name. A restored duplicate or conflicted row keeps that
+  status only while an original or a peer the request reads, under the target or its
+  shadow, still stands behind it; one the caller is not served decides nothing.
 - **Redact.** `memory.redact` of a version stored in the shadow checks its caller at
   `ADMIN` on the target, which also files the call, its policy gate and its governance
   record. A lock on the key's live head under either name refuses it, and the refusal
@@ -3712,10 +3712,16 @@ tombstoned one included.
   a delete announces no version it does not serve; a failure is logged with the version's
   org, id and number for an operator to scrub it again. A kind's records are filed under
   the target whichever name holds the row, so the scrub purges them there, matched to the
-  key's versions under both names; the record of the key's live head, under either name,
-  stays. A request to change the memory is filed under the name of the head it was refused
-  on or under the target a caller names, so the key's requests are purged under both
-  names; a definition's drafts and plans are filed under the target and scrubbed there.
+  key's versions under both names. The record of each of the key's live heads, under
+  either name, stays, since it exists only because that head does, so the count is that
+  of a key with no such head when the caller is not served it; a head's run of copies is
+  read under its own name, so a version under the other name with the same text is never
+  taken for a copy of it. A request to change the memory is filed under the name of the
+  head it was refused on or under the target a caller names, so the key's requests are
+  purged under both names. A definition's drafts and plans are filed under the target and
+  scrubbed there, unless the key's live head stored under the target still serves the
+  text; a head of the shadow spares none, since drafts kept for it would tell a caller it
+  does not serve that a live version still holds the text.
 - **Names.** The key lock, the record lock and the document source claim hash the
   target's name, so a write to a target and one to its shadow serialize on one name, and
   a build that never writes a shadow takes the same name. A build that stores labelled

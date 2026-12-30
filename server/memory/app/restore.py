@@ -290,10 +290,12 @@ async def _restore_live(
     answer and re-read were both lost left its search row deleted, which comes back now
     as the undelete would have brought it (the mirror is idempotent). Under Postgres the
     commit of an embedded row's undelete owes its search document, so the delivery worker
-    brings it back instead. It supersedes nothing under the other name: it cannot tell a
-    restore's row whose answer was lost from a live head no restore wrote, such as one a
-    `namespace.rollback` reinstated beside a version under the other name, and a call that
-    stores no row deletes none."""
+    brings it back instead. Such a plain restore, which finds the key live with no Undo to
+    finish, supersedes nothing under the other name: it cannot tell a restore's row whose
+    answer was lost from a live head no restore wrote, such as one a `namespace.rollback`
+    reinstated beside a version under the other name, and a call that stores no row
+    deletes none. The retry of an Undo whose restore landed (`_landed_late`) stores no row
+    either, but supersedes: the Undo's record names that row."""
     memory_id, version = str(row.memory_id), int(row.version)
     if not pg.enabled() and await _undelete_left_unmirrored(input, row.namespace, ch=ch):
         existing = await _read_restorable(input)

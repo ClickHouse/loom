@@ -3299,11 +3299,13 @@ The live head is not redacted, and its record stays. A pin, a touch or an entity
 copies the head without a new record, so the head's record is one first written at or
 after the first version of the head's unbroken run of copies. It is kept unless it states
 a redacted version's text and not the head's, which makes it an overlapping write's late
-record or a copy a racing write left. The version stamps come from `loom.memory_versions`
-by the key; under the Postgres authority the journal's versions of the redacted and the
-live memory ids are added, so a version not yet delivered to ClickHouse still bounds a
-record. A version of a memory that is neither typed nor tagged as a decision reads no
-record table.
+record or a copy a racing write left. A key live under both of its names, a target and its
+derived shadow, keeps the record of each head, and each head's run is read under its own
+name, where its copies are stored. The version stamps come from `loom.memory_versions` by
+the key; under the Postgres authority the journal's versions of the redacted and the live
+memory ids are added, so a version not yet delivered to ClickHouse still bounds a record.
+A version of a memory that is neither typed nor tagged as a decision reads no record
+table.
 
 The record is deleted, not blanked, because it is a derived copy and the redacted version
 row already is the marker of who redacted what, when and why. The alternatives cost more
