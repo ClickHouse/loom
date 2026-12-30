@@ -1,8 +1,9 @@
 """The operator's status of the content shards (server/knowledge/app/content_capacity.py) and
 its `loom doctor` line, with no stores: the orgs past a tenth of a shard's chunks while they
 hold chunks on pooled shards, those with dedicated shards left out of the doctor's line,
-the pooled shards or an org's dedicated ones all past their target size, each shard's
-recorded totals, a shard that does not answer, and the doctor's grades.
+the pooled shards or an org's dedicated ones with none placement draws from under its
+target size, the shards placement leaves out for totals behind the newest in their set,
+each shard's recorded totals, a shard that does not answer, and the doctor's grades.
 tests/integration/test_content_metering_pg.py reads a metered shard."""
 
 from __future__ import annotations
@@ -66,25 +67,34 @@ def _status(
     return ShardStatus(shard, kind, org, f"w{shard}", f"db{shard}", state, 100, load)
 
 
-def test_a_set_of_shards_all_past_their_target_is_full() -> None:
+def test_a_set_of_shards_with_none_placement_draws_from_under_its_target_is_full() -> None:
     """The pooled shards, '' when full, and each org's dedicated ones, by the rule placement
     draws by: a shard never metered has room, and a closed one or one whose totals trail
-    the newest by more than an hour does not count."""
+    the newest in its set by more than an hour does not count. Each active shard left out
+    that way is stale; a closed one is not, and neither is one behind only another set's
+    newer record."""
     over, under = Load(HOUR, stored_bytes=100), Load(HOUR, stored_bytes=99)
-    stale = Load(HOUR - timedelta(hours=2), stored_bytes=1)
+    behind = Load(HOUR - timedelta(hours=2), stored_bytes=1)
     shards = [
         _status(1, over),
         _status(2, under),
         _status(3, over, "dedicated", "acme"),
-        _status(4, stale, "dedicated", "acme"),
-        _status(5, None, "dedicated", "acme", state="closed"),
+        _status(4, behind, "dedicated", "acme"),
+        _status(5, behind, "dedicated", "acme", state="closed"),
         _status(6, over, "dedicated", "hooli"),
         _status(7, None, "dedicated", "hooli"),
+        _status(8, behind, "dedicated", "initech"),
     ]
     assert content_capacity.full(shards) == ["acme"]
+    assert content_capacity.stale(shards) == [4]
     shards[1] = _status(2, over)
     assert content_capacity.full(shards) == ["", "acme"]
-    assert content_capacity.full([]) == []
+    # The pooled shard under its target, but three hours behind: placement leaves it out,
+    # so the set is full and the shard stale.
+    shards[1] = _status(2, Load(HOUR - timedelta(hours=3), stored_bytes=1))
+    assert content_capacity.full(shards) == ["", "acme"]
+    assert content_capacity.stale(shards) == [2, 4]
+    assert (content_capacity.full([]), content_capacity.stale([])) == ([], [])
 
 
 @pytest.fixture
@@ -131,13 +141,23 @@ async def test_the_status_names_each_shard_its_load_and_the_orgs_due(
         (2, "pooled", "", None),
         (3, "dedicated", "acme", Load(HOUR, 500)),
     ]
-    assert (found.dedicated_chunks, found.due, found.full, found.unread) == (
+    assert (
+        found.dedicated_chunks,
+        found.due,
+        found.pooled_full,
+        found.full,
+        found.stale,
+        found.unread,
+    ) == (
         100,
         [OrgChunks("initech", 150, 150, 0), OrgChunks("acme", 120, 80, 1)],
+        False,
+        [],
         [],
         [2],
     )
     as_dict: Any = found.as_dict()
+    assert (as_dict["pooled_full"], as_dict["full"], as_dict["stale"]) == (False, [], [])
     assert as_dict["shards"][0]["load"] == {
         "hour": HOUR,
         "stored_bytes": 10,
@@ -180,7 +200,9 @@ async def test_the_findings_warn_of_each_set_of_shards_all_past_their_target(
 
     monkeypatch.setattr(content_directory, "loads", loads)
     [line] = await content_capacity.findings()
-    assert line.startswith("org acme's dedicated shards are all past their target size")
+    assert line.startswith(
+        "none of org acme's dedicated shards placement draws from is under its target size"
+    )
     assert "loom content shard add --dedicated --org acme" in line
 
     async def full() -> dict[int, Load]:
@@ -188,9 +210,40 @@ async def test_the_findings_warn_of_each_set_of_shards_all_past_their_target(
 
     monkeypatch.setattr(content_directory, "loads", full)
     pooled, dedicated = await content_capacity.findings()
-    assert pooled.startswith("the pooled shards are all past their target size")
+    assert pooled.startswith("no pooled shard placement draws from is under its target size")
     assert pooled.endswith("add one (`loom content shard add`)")
-    assert dedicated.startswith("org acme's")
+    assert dedicated.startswith("none of org acme's")
+
+
+async def test_the_findings_name_a_shard_placement_leaves_out_for_totals_behind(
+    shards: dict[int, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pooled shard 2 answers, at 1 byte of its target, but its totals are three hours
+    behind shard 1's: placement leaves it out, so the doctor names it with the hour of its
+    totals, beside the full pooled set while shard 1 is past its target, and alone once
+    shard 1 has room."""
+    shards[1], shards[2] = {}, {}
+    behind = Load(HOUR - timedelta(hours=3), 1)
+
+    async def loads() -> dict[int, Load]:
+        return {1: Load(HOUR, 1 << 30), 2: behind, 3: Load(HOUR, 1)}
+
+    monkeypatch.setattr(content_directory, "loads", loads)
+    found = await content_capacity.status()
+    assert (found.pooled_full, found.full, found.stale, found.unread) == (True, [], [2], [])
+    pooled, left_out = await content_capacity.findings()
+    assert pooled.startswith("no pooled shard placement draws from is under its target size")
+    assert left_out == (
+        "content shard 2's totals are from 2001-02-03 01:00 UTC, more than an hour behind "
+        "the newest in its set: placement leaves it out until the metering worker records "
+        "it again"
+    )
+
+    async def room() -> dict[int, Load]:
+        return {1: Load(HOUR, 1), 2: behind, 3: Load(HOUR, 1)}
+
+    monkeypatch.setattr(content_directory, "loads", room)
+    assert await content_capacity.findings() == [left_out]
 
 
 def _doctor_line(

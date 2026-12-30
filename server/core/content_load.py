@@ -48,14 +48,14 @@ def current[S](candidates: Sequence[Candidate[S]]) -> list[Candidate[S]]:
 
 
 def room[S](candidates: Sequence[Candidate[S]]) -> list[Candidate[S]]:
-    """The `current` candidates under their target size; a shard never metered counts as
-    under it."""
-    return [c for c in current(candidates) if c[2] is None or c[2].stored_bytes < c[1]]
+    """The candidates under their target size; a shard never metered counts as under it."""
+    return [c for c in candidates if c[2] is None or c[2].stored_bytes < c[1]]
 
 
 def by_free_capacity[S](candidates: Sequence[Candidate[S]], rng: random.Random | None = None) -> S:
-    """The shard of `candidates` that takes a new namespace: one drawn at random from their
-    `room`, or from all `current` ones when none has room, the less used the likelier.
+    """The shard of `candidates` that takes a new namespace: one drawn at random from the
+    `room` of their `current` ones, or from all `current` ones when none has room, the less
+    used the likelier.
 
     A shard's use is the largest of its shares of the current metered candidates' stored
     bytes, written bytes and search CPU, each over its share of their target bytes, so 1

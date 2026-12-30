@@ -274,12 +274,14 @@ async def test_the_worker_meters_stored_bytes_and_search_cpu_per_org_and_namespa
     # every shard is far under its target.
     monkeypatch.setattr(settings, "content_shard_chunks", 50)
     found = await content_capacity.status()
-    assert (found.dedicated_chunks, found.due, found.full, found.unread) == (
-        5,
-        [content_capacity.OrgChunks(a.org, 8, 8)],
-        [],
-        [],
-    )
+    assert (
+        found.dedicated_chunks,
+        found.due,
+        found.pooled_full,
+        found.full,
+        found.stale,
+        found.unread,
+    ) == (5, [content_capacity.OrgChunks(a.org, 8, 8)], False, [], [], [])
     assert {s.shard: s.load for s in found.shards}[shard] == load
     # A second pass in the same hour meters nothing again.
     again = await content_metering.meter([shard])

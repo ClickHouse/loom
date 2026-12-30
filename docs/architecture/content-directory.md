@@ -147,9 +147,12 @@ on pooled shards, the most first, each with the active dedicated shards it has.
 line, and of a shard that did not answer, whose chunks it does not count. An org that has
 dedicated shards needs no more for its namespaces on pooled shards, so the doctor leaves it
 out. Both also name the pooled shards, or an org's dedicated ones, when none of the active
-ones has room by step 2's rule: placement then draws from them all, each past its target
-size, and the set needs another shard. Both read what the worker last metered, so they lag a
-namespace's growth by at most an hour and a pass.
+ones step 2 draws from is under its target size: placement then takes one past it, and the
+set needs another shard. And both name each active shard step 2 leaves out because its
+totals trail the newest in its set by more than an hour, with the hour of its totals: a
+shard that is down or whose metering stopped takes no new namespace until the worker
+records it again. Both read what the worker last metered, so they lag a namespace's growth
+by at most an hour and a pass.
 
 ## The shards' `placement` rows
 

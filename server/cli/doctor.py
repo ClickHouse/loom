@@ -2280,7 +2280,8 @@ def _content_capacity_checks() -> list[tuple[str, str, str]]:
     """Under the Postgres authority, the `content_capacity` line: each org whose chunks
     pass a tenth of a content shard's while it holds chunks on pooled shards and has no
     dedicated shard, which takes them, the pooled shards or an org's dedicated ones when
-    all are past their target size, and the shards that did not answer
+    none placement draws from is under its target size, the shards placement leaves out
+    for totals more than an hour behind, and the shards that did not answer
     (`content_capacity.findings`); nothing under ClickHouse-only."""
     import asyncio
 
