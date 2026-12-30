@@ -1269,6 +1269,111 @@ async def test_a_revision_of_a_kind_row_in_the_shadow_is_refused(
     assert store.versions == before
 
 
+# Where the key's row stands before a server rewrite, and of which type.
+_REWRITTEN = {
+    "kind_in_shadow": (SHADOW, "decision"),
+    "kind_under_target": (NS, "decision"),
+    "fact_in_shadow": (SHADOW, "semantic"),
+}
+
+
+async def _stored_at(where: str, memory_type: str, **who: str) -> None:
+    """The key's row of `memory_type` under `where`, written by an in-process write that
+    sets no `_kind_row`: in the shadow, as a previous build, memory.move or a copy stored
+    a kind's row there."""
+    body = MemorySetInput(
+        org=ORG,
+        namespace=NS,
+        memory_key=KEY,
+        value="we chose the queue",
+        memory_type=memory_type,
+        classify=False,
+        **{**WHO, **who},
+    )
+    body._label = LABELLED if where == SHADOW else None
+    await mem.handle_memory_set(body)
+
+
+@pytest.mark.parametrize("held", list(_REWRITTEN))
+async def test_a_correction_revise_of_a_kind_row_in_the_shadow_is_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """A correction plan's `revise` writes under the row's type and the label of the
+    version its writer is served. Over a decision's row served in the shadow the plan's
+    check refuses it 422 `label_too_wide`, cause `record`, naming the item, and the
+    accept records the item `refused` with that reason, with nothing stored. A decision
+    under the target and a fact in the shadow are revised where they stand. Fails when
+    the revise stores a decision version in the shadow, apart from the namespace's
+    record."""
+    from server.core.errors import LabelTooWideError
+    from server.core.hashing import served_content_sha256
+    from server.knowledge.app import correction_plan as plans
+    from server.knowledge.app import corrections_apply
+
+    where, memory_type = _REWRITTEN[held]
+    _scope(monkeypatch, served=True)
+    await _stored_at(where, memory_type)
+    before = list(store.versions)
+    head = _live(store)[where]
+    found = await mem.live_row_by_id(ORG, NS, str(head["memory_id"]))
+    assert found is not None
+    target = {"memory_id": str(found.memory_id), "version": int(found.version or 0)}
+    target |= {"content_sha256": served_content_sha256(found.value), "memory_key": KEY}
+    target |= {"memory_type": memory_type, **WHO}
+    item = {"item": "fix", "action": "revise", "target": target, "value": "we chose the log"}
+    item |= {"citations": [], "conflicting": [], "supports": [], "resolves": []}
+    correction = {"org": ORG, "namespace": NS, "correction_id": "c1"}
+    # The accept writes from the head its read serves, here the row the check read.
+    if held == "kind_in_shadow":
+        with pytest.raises(LabelTooWideError) as refused:
+            await plans._dry_run(correction, item, found)
+        extra = refused.value.extra
+        assert (extra["cause"], extra["limit"], extra["item"]) == ("record", 0, "fix")
+        outcome = await corrections_apply._publish(correction, item, found)
+        assert (outcome["state"], outcome["code"], outcome["reason"]) == (
+            "refused",
+            "VALIDATION_FAILED",
+            "label_too_wide",
+        )
+        assert store.versions == before
+        return
+    await plans._dry_run(correction, item, found)
+    assert store.versions == before
+    outcome = await corrections_apply._publish(correction, item, found)
+    assert outcome["state"] == "applied"
+    (row,) = _live(store).values()
+    assert (row["namespace"], row["memory_type"], row["value"]) == (
+        where,
+        memory_type,
+        '"we chose the log"',
+    )
+
+
+@pytest.mark.parametrize("held", list(_REWRITTEN))
+async def test_a_curator_drafts_rewrite_never_stores_a_kind_row(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """A curator draft's rewrite (`learnings.review` `rewrite`) stores the reviewer's text
+    as a `semantic` row under the draft's key, only where the reviewer is served no live
+    row there (`if_match_sha256: absent`). Over a decision served in the shadow, one
+    under the target and a fact in the shadow it answers 409 and stores nothing. Fails
+    when the rewrite writes over the row it is served, or takes that row's type."""
+    from server.memory.app import curator_draft_review
+    from server.tasks.domain.session_runs import PASS_AGENT
+
+    where, memory_type = _REWRITTEN[held]
+    _scope(monkeypatch, served=True)
+    await _stored_at(where, memory_type, agent=PASS_AGENT)
+    before = list(store.versions)
+    draft = {"memory_key": KEY, "candidate_id": "d1", "evidence": ""}
+    sent = curator_draft_review.rewrite_fact(ORG, NS, draft, "we chose the log")
+    assert (sent.memory_type, sent.tags, sent.if_match_sha256) == ("semantic", [], "absent")
+    with pytest.raises(HTTPException) as refused:
+        await write.handle_memory_set(sent)
+    assert refused.value.status_code == 409
+    assert store.versions == before
+
+
 def _fields_of(input: Any) -> dict[str, Any]:
     """The fields a record write stated, by name."""
     return {name: f.value for name, f in input.fields.items() if f.state == "value"}
