@@ -2881,7 +2881,9 @@ another org.
   steps no `org` column reaches (instance transfers, the link target check worker's cursors,
   the document bucket, the external backends), the org's usage meter totals, kept in the
   record, and one delete a ClickHouse table naming every org due, up to 1,000, never while
-  the table's last one runs; the content writers' [batch
+  the table's last one runs. A replicated `loom.namespaces` partitioned by org loses each
+  org's partition instead, one statement an org
+  ([why](clickhouse.md#deletes-and-mutations)). The content writers' [batch
   logs](content-writers.md#the-batch-log), with no `org` column, take theirs by the content
   ids the deletions recorded at the content key step. While a `loom authority migrate`
   pre-copy exists, each org is then deleted from its Postgres too, refusals included

@@ -361,8 +361,10 @@ _UNREAD_MUTATIONS = Counter(
         ("server/memory/store/term_freq.py", "_delete", "DELETE"): 1,
         # A cell move at its target (`server/cli/cell_move_copy.py`): the run's own staging
         # table's partition emptied before a staged unit's insert, and the org's rows
-        # deleted from a table of the move's inventory that carries a projection.
+        # deleted from a table of the move's inventory that carries a projection, or dropped
+        # with the org's partition of a replicated one partitioned by org.
         ("server/cli/cell_move_copy.py", "_write", "DROP PARTITION"): 1,
+        ("server/cli/cell_move_copy.py", "clear_ch", "DROP PARTITION"): 1,
         ("server/cli/cell_move_copy.py", "clear_ch", "DELETE"): 1,
     }
 )

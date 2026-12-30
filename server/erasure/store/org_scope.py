@@ -3,13 +3,14 @@ org"), and the statements of the org_delete job that reach them.
 
 ClickHouse. Every table with an `org` column is class `org` unless it is listed below: its
 rows go in the job's coalesced delete, one statement a table naming every org due
-(`delete_orgs`), and its count reads it (`count_orgs`). A table of `ORG_KEPT` keeps the
-org's rows, and one of `ORG_STEP` is reached by an erasure step the job calls once per
-org, and one of `ORG_DERIVED` is rebuilt from tables the delete takes. Each table with no
-`org` column is in `ORG_LESS` with its class (`expiry`, `deployment` or `dropped`) and its
-reason, or in `ORG_STEP`; of those, `BATCH_LOGS` goes beside the coalesced delete and
-count, by the content ids the orgs' deletions recorded (`delete_batch_logs`,
-`count_batch_logs`). tests/unit/test_org_deletion.py holds the lists to schemas/schema.sql.
+(`delete_orgs`), or one partition drop an org from a replicated `NAMESPACES` partitioned by
+org, and its count reads it (`count_orgs`). A table of `ORG_KEPT` keeps the org's rows, and
+one of `ORG_STEP` is reached by an erasure step the job calls once per org, and one of
+`ORG_DERIVED` is rebuilt from tables the delete takes. Each table with no `org` column is in
+`ORG_LESS` with its class (`expiry`, `deployment` or `dropped`) and its reason, or in
+`ORG_STEP`; of those, `BATCH_LOGS` goes beside the coalesced delete and count, by the content
+ids the orgs' deletions recorded (`delete_batch_logs`, `count_batch_logs`).
+tests/unit/test_org_deletion.py holds the lists to schemas/schema.sql.
 
 Postgres. Each table with an `org` column is in `PG_ORG_BATCHES`, deleted in transactions
 of at most `org_delete_batch_rows` rows walked in primary-key order (`delete_pg_batch`);
@@ -23,6 +24,7 @@ batch.
 from __future__ import annotations
 
 import dataclasses
+import time
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 from urllib.parse import quote
@@ -37,12 +39,15 @@ from server.core import (
     pg_mirrors,
 )
 from server.core.cell_ch import databases
-from server.core.ch import decision_reads, sequential_reads
+from server.core.ch import decision_reads, sequential_reads, statement_timeout
+from server.core.ch_errors import error_line, timed_out
 from server.core.ch_writes import read_acknowledged
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store import key_tables, org_deletions, removal_markers
 from server.erasure.store.mutations import (
     LIGHTWEIGHT_PURGE_TABLES,
+    MutationFailed,
+    MutationStillRunning,
     run_keeper_delete,
     run_lightweight_delete,
     run_mutation,
@@ -598,11 +603,12 @@ _MARK = "'loom.org_delete' = 'loom.org_delete'"
 # (`server.core.schema.quorum_parts`). Keeper names the last part such an insert wrote to a
 # partition: a delete that empties the part leaves the name, and every sequentially
 # consistent read of the table then answers code 289. A dropped partition takes the name
-# with it.
+# with it. `alter_sync = 0`: before 26.12 ClickHouse takes the name out only after its wait
+# for the replicas, and a wait that fails would leave it there.
 NAMESPACES = "loom.namespaces"
 DROP_NAMESPACES_PARTITION = (
     "ALTER TABLE loom.namespaces DROP PARTITION {org:String} "
-    "SETTINGS max_partition_size_to_drop = 0"
+    "SETTINGS alter_sync = 0, max_partition_size_to_drop = 0"
 )
 
 
@@ -659,10 +665,10 @@ async def delete_orgs(
     """One delete of every row of `orgs` in `table`: a lightweight delete for a wide table
     (`LIGHTWEIGHT_PURGE_TABLES`), a key drop for a KeeperMap table, else a mutation, waited
     for up to `wait_s` (`MutationStillRunning` past it, while it keeps running). A replicated
-    `NAMESPACES` partitioned by org loses each org's partition instead. A security
-    mirror's rows go too: org deletion is one of the writers `pg_mirrors.publishing` lets
-    reach it. A receipt table's erased markers are written first
-    (`removal_markers.mark_erased`)."""
+    `NAMESPACES` partitioned by org loses each org's partition instead (`_drop_partitions`).
+    A security mirror's rows go too: org deletion is one of the writers
+    `pg_mirrors.publishing` lets reach it. A receipt table's erased markers are written
+    first (`removal_markers.mark_erased`)."""
     if table == BATCH_LOGS:
         raise ValueError(f"{BATCH_LOGS} is deleted by its orgs' ids (`delete_batch_logs`)")
     ch = ch or _default_client()
@@ -676,12 +682,30 @@ async def delete_orgs(
         elif table in LIGHTWEIGHT_PURGE_TABLES:
             await run_lightweight_delete(table, where=where, params=params, ch=ch, wait_s=wait_s)
         elif table == NAMESPACES and await _drops_partitions(engine, ch):
-            for org in orgs:
-                await ch.execute(DROP_NAMESPACES_PARTITION, params={"org": org})
+            await _drop_partitions(orgs, wait_s=wait_s, ch=ch)
         else:
             await run_mutation(
                 table, mutation="DELETE", where=where, params=params, ch=ch, wait_s=wait_s
             )
+
+
+async def _drop_partitions(orgs: Sequence[str], *, wait_s: float, ch: _CHClient) -> None:
+    """Drop the partition of each of `orgs` from `NAMESPACES`, for up to `wait_s`. The time
+    running out, before a drop or during one, is `MutationStillRunning`, any other failure
+    `MutationFailed`: the next pass drops those of the orgs that still hold rows. Each
+    replica removes the rows once it reads the drop in the replication log."""
+    ends = time.monotonic() + wait_s
+    for done, org in enumerate(orgs):
+        left = ends - time.monotonic()
+        if left <= 0:
+            raise MutationStillRunning(f"{NAMESPACES}: {done} of {len(orgs)} partitions dropped")
+        try:
+            with statement_timeout(left):
+                await ch.execute(DROP_NAMESPACES_PARTITION, params={"org": org})
+        except Exception as e:
+            if timed_out(e):
+                raise MutationStillRunning(f"{NAMESPACES}: a partition drop timed out") from e
+            raise MutationFailed(f"{NAMESPACES}: {error_line(e)}") from e
 
 
 async def _drops_partitions(engine: str, ch: _CHClient) -> bool:

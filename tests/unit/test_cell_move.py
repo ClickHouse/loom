@@ -330,6 +330,40 @@ async def test_a_clear_deletes_only_where_a_read_finds_the_org() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_clear_drops_the_orgs_partition_of_a_table_partitioned_by_org() -> None:
+    """Fails when the table is emptied by a delete, after which every sequentially
+    consistent read of it answers code 289, or when the first drop waits for the replicas:
+    a wait that fails leaves Keeper as the delete does."""
+    sent: list[tuple[str, Any, Any]] = []
+
+    class _Sends(_CH):
+        async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> int:
+            sent.append((sql, params, settings["alter_sync"]))
+            return 0
+
+    table = cell_move_copy.ChTarget("dst.t", False, True)
+    assert await cell_move_copy.clear_ch(_Sends([], found=[1]), table, "x")
+    drop = "ALTER TABLE dst.t DROP PARTITION {org:String}"
+    assert sent == [(drop, {"org": "x"}, 0), (drop, {"org": "x"}, 2)]
+
+
+@pytest.mark.parametrize(
+    ("engine", "key", "drops"),
+    [
+        ("ReplicatedReplacingMergeTree", "org", True),
+        ("ReplicatedReplacingMergeTree", "", False),
+        ("ReplicatedReplacingMergeTree", "(org, day)", False),
+        ("SharedReplacingMergeTree", "org", False),
+        ("ReplacingMergeTree", "org", False),
+    ],
+)
+def test_only_a_replicated_table_partitioned_by_org_alone_loses_a_partition(
+    engine: str, key: str, drops: bool
+) -> None:
+    assert cell_move_copy.by_org(engine, key) is drops
+
+
+@pytest.mark.asyncio
 async def test_a_clear_reads_then_runs_its_guard_then_deletes() -> None:
     log: list[tuple[str, str]] = []
     target = _CH(log, found=[0, 1])

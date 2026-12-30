@@ -362,10 +362,14 @@ class Databases(NamedTuple):
 
 class ChTarget(NamedTuple):
     """A ClickHouse table at C2 as a delete names it: its physical name and whether it
-    carries a projection, which a lightweight delete refuses (deleted by mutation)."""
+    carries a projection, which a lightweight delete refuses (deleted by mutation).
+    `by_org`: it is replicated and partitioned by org, so the org's partition is dropped. A
+    delete that empties the partition's last quorum part would leave Keeper naming the part,
+    and every sequentially consistent read of the table answering code 289."""
 
     physical: str
     projected: bool
+    by_org: bool = False
 
 
 @dataclass(frozen=True)
@@ -382,10 +386,12 @@ class ChTable:
     target_final: bool
     projected: bool
     staged: bool
+    # C2's is replicated and partitioned by org (`ChTarget.by_org`).
+    target_by_org: bool = False
 
     @property
     def at_target(self) -> ChTarget:
-        return ChTarget(self.target, self.projected)
+        return ChTarget(self.target, self.projected, self.target_by_org)
 
     def staging(self, owner: str) -> str:
         """The staging table of the run `owner` at C2, so a replaced run's statements never
@@ -426,18 +432,27 @@ async def _ch_columns(client: Any, database: str, table: str) -> list[dict[str, 
     )
 
 
-async def _engine(client: Any, database: str, table: str) -> tuple[bool, bool] | None:
-    """Whether the table's engine merges rows and whether it carries a projection; None
-    when the cell has no such table."""
+def by_org(engine: str, partition_key: str) -> bool:
+    """Whether a table of `engine` is replicated with a partition for each org."""
+    return engine.startswith("Replicated") and partition_key == "org"
+
+
+async def _engine(client: Any, database: str, table: str) -> tuple[bool, bool, bool] | None:
+    """Whether the table's engine merges rows, whether it carries a projection and whether
+    it is replicated with a partition for each org; None when the cell has no such table."""
     row = await client.query_one(
-        "SELECT engine, create_table_query FROM system.tables "
+        "SELECT engine, partition_key, create_table_query FROM system.tables "
         "WHERE database = {db:String} AND name = {t:String}",
         {"db": database, "t": table},
     )
     if row is None:
         return None
     engine = str(row["engine"]).removeprefix("Replicated").removeprefix("Shared")
-    return engine != "MergeTree", " PROJECTION " in str(row["create_table_query"])
+    return (
+        engine != "MergeTree",
+        " PROJECTION " in str(row["create_table_query"]),
+        by_org(str(row["engine"]), str(row["partition_key"])),
+    )
 
 
 async def ch_table(
@@ -469,6 +484,7 @@ async def ch_table(
         target_final=target_engine[0],
         projected=target_engine[1],
         staged=staged,
+        target_by_org=target_engine[2],
     )
 
 
@@ -476,7 +492,7 @@ async def ch_target(target: Any, name: str, databases: dict[str, str]) -> ChTarg
     """`name` (`loom.x`) at C2 alone, for a delete; None when C2 has no such table."""
     alias, table = name.split(".", 1)
     found = await _engine(target, databases[alias], table)
-    return None if found is None else ChTarget(_physical(databases[alias], table), found[1])
+    return None if found is None else ChTarget(_physical(databases[alias], table), *found[1:])
 
 
 async def ch_units(source: Any, table: ChTable, org: str, *, threads: int) -> list[str]:
@@ -762,7 +778,8 @@ async def clear_ch(
     """Delete the org's rows of `table` at a cell (C2, or C1 at removal), of `partition`
     alone when one is named, if a read finds one. `before()`, when given, runs between that
     read and the delete. The delete is done before it returns; a table with a projection
-    takes a mutation. Returns whether the read found a row."""
+    takes a mutation, and one with a partition for each org loses the org's
+    (`ChTarget.by_org`). Returns whether the read found a row."""
     where, params = "WHERE org = {org:String}", {"org": org}
     if partition:
         where, params = where + " AND _partition_id = {p:String}", {**params, "p": partition}
@@ -775,7 +792,16 @@ async def clear_ch(
         return False
     if before is not None:
         await before()
-    if table.projected:
+    if table.by_org:
+        # Before 26.12 ClickHouse takes the part's name out of Keeper only after its wait for
+        # the replicas: the first drop does not wait, and the second waits for both.
+        for sync in (0, 2):
+            await target.execute(
+                f"ALTER TABLE {table.physical} DROP PARTITION {{org:String}}",
+                {"org": org},
+                settings={"alter_sync": sync, "max_partition_size_to_drop": 0},
+            )
+    elif table.projected:
         await target.execute(
             f"ALTER TABLE {table.physical} DELETE {where}", params, settings={"mutations_sync": 2}
         )

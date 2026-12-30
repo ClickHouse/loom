@@ -12,6 +12,8 @@ from typing import Any
 
 import pytest
 
+from server.cli import cell_move_copy
+from server.core.ch import ExternalCHClient
 from server.core.ch_errors import error_code
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.schema.quorum_parts import TABLES
@@ -136,47 +138,101 @@ def test_reads_go_on_after_a_delete_empties_the_last_quorum_part(
     assert [_orgs(c, emptied) for c in replicas] == [["kept"], ["kept"]]
 
 
-async def test_an_orgs_deletion_drops_its_partition_of_a_registry_partitioned_by_org(
-    two_replica_shape: ReplicaStack, replicas: tuple[Any, Any]
-) -> None:
-    """Fails when the deletion leaves Keeper naming a part the table no longer has: the
-    registry of a deployment that changed to the Postgres authority is partitioned by org
-    and takes sequential quorum inserts."""
+# Every character a partition value could be read wrong by.
+_DELETED = "o'b\\n{org}\u00fc\u754c"
+
+
+@pytest.fixture
+def registry(two_replica_shape: ReplicaStack, replicas: tuple[Any, Any]) -> Iterator[str]:
+    """A copy of `loom.namespaces`, partitioned by org, with a sequential quorum insert of
+    each org: the registry of a deployment that changed to the Postgres authority."""
     first, _ = replicas
     table = f"{two_replica_shape.database}.registry_{uuid.uuid4().hex[:8]}"
     first.command(f"CREATE TABLE {table} AS {two_replica_shape.database}.namespaces")
-
-    class _Ch:
-        """The deletion's statements, on the copy."""
-
-        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
-            rows = first.query(sql, parameters={**params, "name": table.split(".")[1]})
-            return {"partition_key": rows.result_rows[0][0]}
-
-        async def execute(self, sql: str, params: Any = None) -> None:
-            first.command(sql.replace(org_scope.NAMESPACES, table), parameters=params)
-
     try:
         first.command(f"ALTER TABLE {table} MODIFY SETTING {_SETTINGS}")
-        for org in ("kept", "deleted"):
+        for org in ("kept", _DELETED):
             first.insert(
                 table,
                 [(org, "ns", "owner@example.com")],
                 column_names=["org", "namespace", "owner_email"],
                 settings=sequential_quorum_insert_settings(),
             )
-        ch: Any = _Ch()
-        engine = "ReplicatedReplacingMergeTree"
-        await org_scope.delete_orgs(org_scope.NAMESPACES, engine, ["deleted"], wait_s=60, ch=ch)
-        wait_until(
-            lambda: [_parts(c, table) for c in replicas] == [[1]] * 2,
-            max_wait=60,
-            interval=0.5,
-            description="the dropped partition's part removed on both replicas",
-        )
-        assert [_orgs(c, table) for c in replicas] == [["kept"], ["kept"]]
+        yield table
     finally:
         first.command(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
+class _OnCopy(ExternalCHClient):
+    """Loom's client, its statements on `loom.namespaces` sent to the copy `table`."""
+
+    table = ""
+
+    async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
+        return await super().query_one(sql, {**params, "name": self.table.split(".")[1]}, **kw)
+
+    async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
+        return await super().execute(sql.replace(org_scope.NAMESPACES, self.table), params, **kw)
+
+
+def _loom_client(kind: type[ExternalCHClient], stack: ReplicaStack) -> Any:
+    return kind(
+        host="127.0.0.1",
+        port=stack.ports[0],
+        secure=False,
+        database=stack.database,
+        username="loom",
+        password="loomdev",
+    )
+
+
+def _left(replicas: tuple[Any, Any], table: str) -> None:
+    wait_until(
+        lambda: [_parts(c, table) for c in replicas] == [[1]] * 2,
+        max_wait=60,
+        interval=0.5,
+        description="the dropped partition's part removed on both replicas",
+    )
+    assert [_orgs(c, table) for c in replicas] == [["kept"], ["kept"]]
+    replicas[0].command(f"OPTIMIZE TABLE {table} FINAL", settings={"alter_sync": 2})
+    assert [_orgs(c, table) for c in replicas] == [["kept"], ["kept"]]
+
+
+async def test_an_orgs_deletion_drops_its_partition_of_a_registry_partitioned_by_org(
+    two_replica_shape: ReplicaStack, replicas: tuple[Any, Any], registry: str
+) -> None:
+    """Fails when the deletion leaves Keeper naming a part the table no longer has, or when
+    an org's name reaches ClickHouse as another partition's."""
+    ch = _loom_client(_OnCopy, two_replica_shape)
+    ch.table = registry
+    await ch.connect()
+    try:
+        engine = "ReplicatedReplacingMergeTree"
+        await org_scope.delete_orgs(org_scope.NAMESPACES, engine, [_DELETED], wait_s=60, ch=ch)
+    finally:
+        await ch.disconnect()
+    _left(replicas, registry)
+
+
+async def test_a_cell_moves_clear_drops_the_orgs_partition_of_such_a_registry(
+    two_replica_shape: ReplicaStack, replicas: tuple[Any, Any], registry: str
+) -> None:
+    """Fails when the clear deletes the org's rows, whose part the next merge empties, or
+    returns before both replicas dropped them."""
+    ch = _loom_client(ExternalCHClient, two_replica_shape)
+    await ch.connect()
+    database, name = registry.split(".")
+    try:
+        table = await cell_move_copy.ch_target(ch, f"loom.{name}", {"loom": database})
+        assert table is not None and table.by_org
+        assert await cell_move_copy.clear_ch(ch, table, _DELETED)
+        assert [c.query(f"SELECT DISTINCT org FROM {registry}").result_rows for c in replicas] == [
+            [("kept",)]
+        ] * 2
+        assert not await cell_move_copy.clear_ch(ch, table, _DELETED)
+    finally:
+        await ch.disconnect()
+    _left(replicas, registry)
 
 
 # The repairs of docs/operations/troubleshooting.md for a partition with rows and without.

@@ -14,9 +14,10 @@ keeps its place. A pass takes the steps in order:
    (`org_delete_content.shard_step`), which waits for the masking pass to drop the org's
    rows on pooled shards and drops its dedicated databases, then its directory rows; then
    the org's audit outbox.
-4. ClickHouse: what no `org` column reaches, then one delete a table for every org due,
-   the batch logs by the content id the record keeps. While a `loom authority migrate`
-   pre-copy exists, the org's rows are then deleted from its Postgres too.
+4. ClickHouse: what no `org` column reaches, then one delete a table for every org due (a
+   partition drop an org where `org_scope.delete_orgs` says so), the batch logs by the
+   content id the record keeps. While a `loom authority migrate` pre-copy exists, the org's
+   rows are then deleted from its Postgres too.
 5. Count what is left, in the pre-copy too; rows found, or a failed step, send the org round
    again, ROUNDS times. A count that finds nothing is the deletion's receipt, kept on the
    record: each store it counted, at 0, and when it ran.
@@ -551,12 +552,12 @@ async def _delete_tables(
 
 
 async def _delete(work: _Pass) -> int:
-    """One delete per table naming every org due, up to ORGS_PER_DELETE, then, while a
-    pre-copy exists, each org's removal from it in its share of the pass's time. An org stays
-    at this step with no round counted when that share runs out or every long Postgres session
-    of this process is in use, and with one when the removal fails or the marker or the
-    batch logs cannot be read. Returns the number of orgs due past ORGS_PER_DELETE, which
-    wait for the next pass."""
+    """One delete per table naming every org due, up to ORGS_PER_DELETE, or a partition drop for
+    each of them (`org_scope.delete_orgs`), then, while a pre-copy exists, each org's removal
+    from it in its share of the pass's time. An org stays at this step with no round counted
+    when that share runs out or every long Postgres session of this process is in use, and with
+    one when the removal fails or the marker or the batch logs cannot be read. Returns the
+    number of orgs due past ORGS_PER_DELETE, which wait for the next pass."""
     due = work.due(DELETE)
     batch, waiting = due[:ORGS_PER_DELETE], len(due) - min(len(due), ORGS_PER_DELETE)
     if not batch:
