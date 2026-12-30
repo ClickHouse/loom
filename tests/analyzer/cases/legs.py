@@ -1084,6 +1084,8 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reads.guidance_heads([(ORG, NS, AGENT, "-", "-", "k")])
     # namespace.worklist's kind states: the head of each listed row's identity
     await reads.kind_state_heads([(ORG, NS, AGENT, "-", "-", "k")])
+    # a kept version's trust read: whether the shared row beside it is served
+    await reads.served_live_ids([(ORG, NS, AGENT, "-", "-", "k")])
     # a parked search page's label test: every head, whatever the request may read
     await reads.judged_heads([(ORG, NS, AGENT, "-", "-", "k")])
     await shared.guidance_heads(ORG, [(NS, "k")])

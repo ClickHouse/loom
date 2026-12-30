@@ -2475,9 +2475,11 @@ lineage edges, the versions they speak for, its pending proposed revision and it
 re-derivations from the shared row's key, and its people and review records from the name
 it is stored in. It takes them only while the request is served that shared row, the live
 head of its id at its identity in the target (`decision_trust._lineage_served`, one head
-read for a page's kept versions): a later revision of the shared row adds its evidence's
-removals, which the kept version does not carry, so a kept version beside a shared row the
-request may not read takes none of its lineage, as one beside no shared row. Search
+read per trust call whose rows hold a kept version, sent beside the reads of the other
+rows' lineage and of the documents the rows cite): a later revision of the shared row adds
+its evidence's removals, which the kept version does not carry, so a kept version beside a
+shared row the request may not read takes none of its lineage, as one beside no shared
+row. Search
 reads its guidance, review and taken-up checks and its date window this way too, and a
 fresh search drops a hit whose head it cannot read, as it drops one whose head is gone.
 The other readers of those heads read them under the condition as well: the marker check

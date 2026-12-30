@@ -316,6 +316,7 @@ async def test_a_meeting_edge_serves_its_outcome_quote(reads):
     assert t.quote.time_precision == "turn"
     assert (t.quote.link, t.quote.link_kind) == ("https://zoom.us/rec/share/x", "recording")
     assert t.quote.recording_files == 1
+    assert reads.shared_calls == [], "a call with no kept version reads no shared row"
     assert t.source_gone is False
 
 
@@ -1808,12 +1809,52 @@ async def test_a_kept_version_beside_no_served_shared_row_reads_none_of_its_line
     first = _versioned(row, "r-v1", "states", check_flags=(_flag(),))
     _with_edge(reads, row, first)
     reads.rederiving[_key(row)] = {"v2"}
+    reads.pending["beta-date"] = ["a pending proposal of the shared key"]
     with degradations.scoped() as noted:
-        got = await trust_fields(ORG, [kept])
+        got = await trust_fields(ORG, [kept], with_actions=True)
     assert got == {}
     assert reads.shared_calls == [[(ORG, *_key(row))]]
     assert (reads.edge_calls, reads.rederiving_calls, reads.proposal_calls) == (0, 0, [])
+    assert reads.pending_calls == []
     assert any("decision_trust: shared_rows_unread" in n for n in noted) == (shared == "unread")
+
+
+@pytest.mark.asyncio
+async def test_the_head_read_of_a_kept_versions_shared_row_holds_up_no_other_read(
+    reads, monkeypatch: pytest.MonkeyPatch
+):
+    """One call reads the extractor's decision `launch`, stored in its target, beside a
+    kept version of `beta-date`. The head read of the kept version's shared row takes 0.7 s
+    of a 1 s bound and each edge read 0.5 s: the target row's edges are read beside the
+    head read and speak, and only the kept version's, which wait for it, run past the
+    bound. Fails when every lineage read waits for the head read, which leaves the target
+    row 0.3 s. Time moves only while every task waits."""
+    launch, row = _row("launch"), _row()
+    kept = _kept(reads, row)
+    _with_edge(reads, launch, _edge(launch))
+    _with_edge(reads, row, _edge(row))
+    scripted_edges, scripted_heads = (
+        decision_trust.decision_sources.edges_of_decisions,
+        decision_trust.served_live_ids,
+    )
+
+    async def slow_edges(org: str, keys: Any) -> Any:
+        await asyncio.sleep(0.5)
+        return await scripted_edges(org, keys)
+
+    async def slow_heads(keys: Any) -> Any:
+        await asyncio.sleep(0.7)
+        return await scripted_heads(keys)
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(decision_trust.decision_sources, "edges_of_decisions", slow_edges)
+    monkeypatch.setattr(decision_trust, "served_live_ids", slow_heads)
+    monkeypatch.setattr(decision_trust.time, "monotonic", clock.monotonic)
+    with idle_time(asyncio.get_running_loop(), clock), degradations.scoped() as noted:
+        got = await trust_fields(ORG, [launch, kept], timeout_s=1.0)
+    assert got[launch["memory_id"]].origin == "meeting"
+    assert kept["memory_id"] not in got
+    assert any("decision_trust: edges_unread" in n for n in noted), noted
 
 
 @pytest.mark.asyncio
