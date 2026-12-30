@@ -255,29 +255,40 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_plan_and_n
 async def test_the_plans_refs_read_runs_unseen_with_its_op_alone_in_its_log_comment(
     world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The plan's read of the repository's refs covers every namespace of the org, so it
-    runs as private work: its `log_comment` holds the op alone (`ch.op_named`), the request
-    id is in neither `log_comment` nor `query_id`, its statement counts nowhere, and a
-    record it logs is held until it ends. Fails when the read carries the request id or
-    counts, or when its record is logged at once or dropped."""
+    """The plan's read of the repository's refs covers every namespace of the org, and its
+    read of label columns takes the keys of marked refs of rows the caller does not read,
+    so both run as private work: each one's `log_comment` holds the op alone
+    (`ch.op_named`), the request id is in neither `log_comment` nor `query_id`, its
+    statement counts nowhere, and a record it logs is held until it ends. Fails when
+    either read carries the request id or counts, or when its record is logged at once or
+    dropped."""
     from server.core import ch, request_work
 
-    comments: list[str] = []
+    comments: dict[str, list[str]] = {"refs": [], "labels": []}
     query_ids: list[str | None] = []
-    stored = world.refs_for_repo
+    stored, label_heads = world.refs_for_repo, instructions.label_heads_by_identity_keys
 
-    def logged() -> list[str]:
-        return [r.getMessage() for r in caplog.records if r.getMessage() == "refs past the cap"]
+    def logged(message: str) -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.getMessage() == message]
 
-    async def read(org: str, repo_id: str) -> Any:
-        comments.append(ch.query_settings()["log_comment"])
+    def unseen(read: str, message: str) -> None:
+        comments[read].append(ch.query_settings()["log_comment"])
         query_ids.append(ch.statement_settings("SELECT 1").get("query_id"))
         request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100, "elapsed_ns": 1})
-        logging.getLogger("server.memory.store.instructions").warning("refs past the cap")
-        assert logged() == [], "held until the read ends"
+        logging.getLogger("server.memory.store.instructions").warning(message)
+        assert logged(message) == [], "held until the read ends"
+
+    async def read_refs(org: str, repo_id: str) -> Any:
+        unseen("refs", "refs past the cap")
         return await stored(org, repo_id)
 
-    monkeypatch.setattr(world, "refs_for_repo", read)
+    async def read_labels(keys: list[tuple[str, ...]], **kw: Any) -> Any:
+        unseen("labels", "label heads read")
+        return await label_heads(keys, **kw)
+
+    monkeypatch.setattr(world, "refs_for_repo", read_refs)
+    monkeypatch.setattr(instructions, "label_heads_by_identity_keys", read_labels)
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
     world.memory(1)
     bag = request_work.begin()
     try:
@@ -285,10 +296,16 @@ async def test_the_plans_refs_read_runs_unseen_with_its_op_alone_in_its_log_comm
             await plan()
     finally:
         request_work._current.set(None)
-    assert comments == ["memory.instructions_plan"]
+    assert comments == {
+        "refs": ["memory.instructions_plan"],
+        "labels": ["memory.instructions_plan"],
+    }
     assert query_ids and not any(q and "req-123" in q for q in query_ids)
     assert bag.ch_statements == 0
-    assert logged() == ["refs past the cap"]
+    assert (logged("refs past the cap"), logged("label heads read")) == (
+        ["refs past the cap"],
+        ["label heads read"],
+    )
 
 
 async def test_new_text_none_when_unchanged(world: World) -> None:

@@ -1226,15 +1226,43 @@ async def test_a_marker_a_served_ref_resolves_beside_a_hidden_ref_names_no_unwri
     assert world.inserts == []
 
 
+@pytest.mark.parametrize("copy", ["Z", "W"], ids=["not-named", "named-unreadable"])
+@pytest.mark.parametrize("applies", [True, False], ids=["applied", "not-applied"])
+async def test_a_ref_of_a_namespace_the_token_does_not_read_names_no_fewer_unwritable(
+    world: World, copy: str, applies: bool
+) -> None:
+    """X, which the call reads and cannot write, holds memory 1, whose marker no ref of the
+    call resolves. A namespace the token does not read, a restored copy of X with the same
+    memory ids, holds a ref of memory 1: Z, which the call does not name, or W, which it
+    names and cannot read. X is named in `unwritable_namespaces` with or without that ref,
+    whether P applies the commit or is synced at it. Fails when the copy's ref counts as
+    knowing the id, so the id is not looked up in X."""
+    world.readable = {"X"}
+    world.taken_up = ["X", "W"]
+    world.memory(1, "X")
+    answers = []
+    for with_copy in (False, True):
+        world.table = []
+        if not applies:
+            world.watermark("P", T1)
+        if with_copy:
+            world.ref(1, copy, state="present", loaded_by=("codex",))
+        out = await sync(include_taken_up=True, commit=C1, committed_at=T1, markers=[marker(1)])
+        answers.append((out.applied, out.unwritable_namespaces))
+    assert answers == [(applies, ["X"])] * 2
+
+
 async def test_refs_of_a_namespace_the_call_does_not_name_change_no_sync_count(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The sync reads the repository's refs in every namespace of the org, including those
     the caller does not read. Its answer, the statements, rows and bytes it counts and its
-    ledger columns are the same with or without a ref in a namespace the call does not
-    name, beside a ref of P or none. Each read of the refs is noted as one statement of
-    100 bytes a ref it selects, and one more once the sync has judged which it serves.
-    Fails when the request counts the read, or none past it."""
+    ledger columns are the same with or without a ref of another memory (memory 2, where
+    the marker names memory 1) in a namespace the call does not name, beside a ref of P or
+    none. A ref of the marker's own id there skips the lookup of its id, which the ledger
+    row still counts. Each read of the refs is noted as one statement of 100 bytes a ref
+    it selects, and one more once the sync has judged which it serves. Fails when the
+    request counts the read, or none past it."""
     from server.core import request_work
     from server.observability.event_args import request_work_columns
 

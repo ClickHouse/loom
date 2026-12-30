@@ -28315,13 +28315,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       writes it; N-1 counts every ref of the id under a name the call writes, whoever's
       memory it is, so a ref the caller does not read under such a name leaves the id
       unmatched and N-1 writes nothing for it, for a marker until N applies a later commit
-      that holds it. N-1's sync judges no stored ref, by read scope or by label: every ref
-      of the namespace's own name is there for the call and counts in its answer, whoever
-      calls. A sync N-1 applies moves the namespace's watermark past a commit without the
-      marker and leaves the shadow's `present` ref as it was, so a session in the
-      repository keeps not receiving that memory at that hash until N applies a later
-      commit, which declines it. N's sync, N's plan and N's lists under
-      `instruction_state` leave their statement counts and bytes read out of
+      that holds it. Whether or not a namespace applies the commit, N-1 then also names a
+      readable, unwritable namespace that holds a ref of the id in
+      `unwritable_namespaces`, where N names none. For an id whose only refs sit in
+      namespaces the token does not read, N looks the id up in the readable namespaces the
+      call tried and names those that hold it; N-1 takes such a ref as knowing the id,
+      looks nothing up, and names none of them. N-1's sync judges no stored ref, by read
+      scope or by label: every ref of the namespace's own name is there for the call and
+      counts in its answer, whoever calls. A sync N-1 applies moves the namespace's
+      watermark past a commit without the marker and leaves the shadow's `present` ref as
+      it was, so a session in the repository keeps not receiving that memory at that hash
+      until N applies a later commit, which declines it. N's sync, N's plan and N's lists
+      under `instruction_state` leave their statement counts and bytes read out of
       `Server-Timing`. N's `memory.get`, `memory.get_by_id` and `memory.list` read a
       memory's refs, N's hide, plan and sync read a repository's refs, and N's plan reads
       the label columns of its located keys and marked refs, as private work, counted in
