@@ -671,10 +671,11 @@ _SHADOW_PARENTS = [
 _SHADOW_CHUNKS = [("s16", 0, "hid", 0.992, 7), ("s17", 0, "open", 0.945, 7)]
 
 
-# What the leg serves of them at `_TOP_K`, in both modes. A chunk takes the newest live
-# dates of its parent's key over the rows the reader reads under either name: the set
-# chunk and s10's chunk the newest of their keys' several rows, s17's chunk those of its
-# key's one row, its parent in the shadow. The orphans of s9 fill the rest.
+# What the leg serves of them at `_TOP_K`, in both modes. A chunk whose session has no
+# digest takes the newest live dates of its parent's key over the rows the reader reads
+# under either name: the set chunk and s10's chunk the newest of their keys' several
+# rows, s17's chunk those of its key's one row, its parent in the shadow. s5's chunk
+# takes its session digest's date. The orphans of s9 fill the rest.
 _SERVED = [
     ("chunk:s1:0", "2025-01-02 03:04:05", "2025-01-03 00:00:00"),
     ("chunk:memory.set:setkey:0", "2025-03-01 00:00:00", "2025-03-02 00:00:00"),
