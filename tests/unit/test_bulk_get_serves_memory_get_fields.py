@@ -127,6 +127,41 @@ async def test_bulk_get_reads_usage_only_when_the_projection_serves_it(served) -
 
 
 @pytest.mark.asyncio
+async def test_bulk_get_names_no_successor_id_the_caller_may_not_read(
+    served, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.bulk_get, on a read that is not narrowed, names the id of a
+    successor the caller's labels hide: it names a successor's id only when the read
+    resolves that row, live or deleted, inside its scope and label scope, as a search
+    does, so a hidden successor reads as one no row holds. One read for every row."""
+    from server.memory.app import served_superseded
+
+    read, hidden = (f"00000000-0000-0000-0000-0000000000{n}" for n in (21, 22))
+    rows = [
+        _row("old", status="superseded", superseded_by=read),
+        _row("older", status="superseded", superseded_by=hidden),
+    ]
+    asked: list[list[str]] = []
+
+    async def _rows(*_a: Any, **_k: Any) -> list[Any]:
+        return rows
+
+    async def read_ids_in_scope(org: str, nss: Any, ids: Any, **_k: Any) -> set[str]:
+        asked.append(sorted(ids))
+        return {read}
+
+    monkeypatch.setattr(memory_repo, "get_many_by_keys", _rows)
+    monkeypatch.setattr(memory_repo, "read_ids_in_scope", read_ids_in_scope)
+    monkeypatch.setattr(query, "shown_successors", served_superseded.shown_successors)
+    out = await query.handle_memory_bulk_get(
+        MemoryBulkGetInput(org="o", namespace="n", agent="a", memory_keys=["old", "older"])
+    )
+    assert out.results["old"].superseded_by == read
+    assert out.results["older"].superseded_by == ""
+    assert asked == [sorted([read, hidden])]
+
+
+@pytest.mark.asyncio
 async def test_list_serves_the_usage_counters(served) -> None:
     out = await query._handle_memory_list(
         MemoryListInput(org="o", namespace="n", agent="a", fields=["recall_count"]), None

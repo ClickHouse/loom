@@ -1,4 +1,5 @@
-"""`keys_held`: which memory keys a namespace holds a live row at now."""
+"""`keys_held`: which memory keys a namespace holds a live row at now; `keys_read`: which
+keys a search hit names the request is served."""
 
 from __future__ import annotations
 
@@ -182,3 +183,36 @@ def test_the_holder_read_waits_for_published_reads(monkeypatch: pytest.MonkeyPat
     with pytest.raises(ProjectionBehindError):
         asyncio.run(key_holders.keys_held(ORG, NS, ["k"]))
     assert trail.count("read") == 1
+
+
+def test_the_served_keys_are_judged_after_published_reads_of_the_namespace_and_its_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `keys_read` judges keys before ClickHouse holds what the namespace and
+    its derived shadow committed under the Postgres authority, where a key moved behind a
+    label is still read as plain, or serves a key once the wait fails. A key no row holds
+    is not served."""
+    trail: list[Any] = []
+    behind = False
+
+    @asynccontextmanager
+    async def published(org: str, namespaces: Any, *args: Any, **kw: Any) -> AsyncIterator[None]:
+        trail.append(("wait", org, list(namespaces), args, kw))
+        if behind:
+            raise ProjectionBehindError("ClickHouse is behind")
+        yield
+        trail.append("left")
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
+        trail.append(("read", sorted(keys)))
+        return memory_repo.HiddenKeys(set(), {"k"}, {"k": [{"memory_key": "k"}]})
+
+    monkeypatch.setattr(pg_validation, "published_reads", published)
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    assert asyncio.run(key_holders.keys_read(ORG, NS, ["k", "gone", ""])) == {"k"}
+    assert trail == [("wait", ORG, [NS, shadow_of(NS)], (), {}), ("read", ["gone", "k"]), "left"]
+    behind = True
+    with pytest.raises(ProjectionBehindError):
+        asyncio.run(key_holders.keys_read(ORG, NS, ["k"]))
+    assert asyncio.run(key_holders.keys_read(ORG, NS, ["", ""])) == set()
+    assert len([t for t in trail if t[0] == "read"]) == 1

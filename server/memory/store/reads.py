@@ -1218,6 +1218,37 @@ async def count_belief_support(ch: _CHClient, org: str, keys: list[tuple[str, st
     return int(rows[0]["n"]) if rows else 0
 
 
+async def key_evidence_count(
+    org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
+) -> int:
+    """The live belief sources of `memory_key` the request may read (`memory.backlinks`):
+    those of the memories of the key's versions the request's label scope reads in
+    `namespace` and its derived shadow, each version judged by its own label columns, as
+    `history.key_versions` judges it. A source sits under the name its row is stored in, or
+    under the target, where a consolidation links a summary's sources. The link table
+    holds no label column, so the memory id a link's newest version names says which row
+    a source is of: none of a version the scope leaves out is counted, whichever identity
+    of the key holds it, and a source is counted once."""
+    params: dict[str, Any] = {"o": org, "k": memory_key}
+    in_label, in_names = await label_scope.terms(params, org=org, targets=[namespace])
+    # The link table is ReplacingMergeTree(created_at): a tombstone is a newer version of
+    # the same link, so only the latest version says whether it is live and which memory
+    # it names. A source linked under both names counts once.
+    rows = await (ch or _default_client()).query_all(
+        "SELECT count(DISTINCT evidence_id) AS c FROM ("
+        "  SELECT namespace, evidence_id, argMax(memory_id, created_at) AS mid_latest, "
+        "         argMax(tombstoned_at, created_at) AS tomb_latest "
+        "  FROM loom.memory_belief_sources "
+        f"  WHERE org = {{o:String}} AND {in_names} AND memory_key = {{k:String}} "
+        "  GROUP BY namespace, evidence_id "
+        "  HAVING tomb_latest IS NULL AND mid_latest IN (SELECT memory_id "
+        "    FROM loom.memory_versions "
+        f"    WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}}))",
+        params,
+    )
+    return int((rows or [{}])[0].get("c") or 0)
+
+
 async def evidence_turn_rows(
     ch: _CHClient, org: str, namespaces: list[str], ids: list[str], scope: ReadFilters
 ) -> list[dict[str, Any]]:
@@ -1774,7 +1805,9 @@ async def _kind_heads(
     served: bool,
 ) -> list[record_kinds.KindHead]:
     """`kind_heads`' read under `label`; `served` notes each row (`audit_label.note`), for a
-    read whose rows the request is served."""
+    read whose rows the request is served. Under the Postgres authority the heads of the
+    names `label` reads, the namespace and its readable derived shadow, each judged by
+    `label` as ClickHouse's statement judges it."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return []
@@ -1783,10 +1816,12 @@ async def _kind_heads(
     if pg.enabled():
         now = naive_utc_now()
         identity = itemgetter("agent", "user_id", "session_id")
+        shadows = [n for n in label_scope.read_names(label) if n != namespace]
+        heads = await pg_memory.live_key_heads(org, namespace, wanted, scope=scope, shadows=shadows)
         kept = sorted(
             (
                 {**r, "head_value": str(r["value"])[:chars]}
-                for r in await pg_memory.live_key_heads(org, namespace, wanted, scope=scope)
+                for r in heads
                 if r.get("status") in statuses
                 and (held or _current(r, now))
                 and label_scope.admits(r, label)
@@ -2691,6 +2726,91 @@ async def withheld_writer_keys(
     return {w for w, j in judged.items() if not all(j.admitted)}
 
 
+class ReadChunk(NamedTuple):
+    """A live chunk a request reads, at the (session, index) its id names, with the memory
+    key at its writer it was cut from (`parent`, whose key is '' for a chunk cut from no
+    memory row)."""
+
+    session_id: str
+    chunk_index: int
+    parent: WriterKey
+
+
+async def read_chunks(
+    org: str,
+    namespace: str,
+    chunks: Collection[tuple[str, int]],
+    *,
+    ch: _CHClient | None = None,
+) -> list[ReadChunk]:
+    """Of `chunks`, (session id, chunk index) pairs as chunk ids name them
+    (`search_types.split_chunk_key`), each live chunk of the namespace or of its derived
+    shadow the request's label scope reads, under the condition a search's chunk leg
+    renders for the chunk table (its own-row term finds a chunk's writer on the memory row
+    it was cut from), once for each writer and memory key it was cut from. A pair no such
+    chunk holds is absent. Bound a slice at a time, as a decision read: what it leaves out
+    is not served. The request's read scope is not tested, as in `_judged`."""
+    if not chunks:
+        return []
+    params: dict[str, Any] = {"org": org, "chunks": sorted(set(chunks))}
+    in_label = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory_chunks"
+    )
+    # One row per pair, writer and memory key it was cut from, no user answered as '-'.
+    sql = f"""
+        SELECT session_id, chunk_index, agent, if(user_id = '', '-', user_id) AS uid,
+               parent_memory_key
+        FROM loom.memory_chunks FINAL
+        WHERE org = {{org:String}}
+          AND {in_label}
+          AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
+          AND tombstoned_at IS NULL
+        GROUP BY session_id, chunk_index, agent, uid, parent_memory_key
+        LIMIT {{lim:UInt32}}
+        """
+    with query_step_tag("read_chunks"), decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(), sql, params, "chunks", ceiling=_KEY_LABELS_MAX
+        )
+    return [
+        ReadChunk(
+            str(r["session_id"]),
+            int(r["chunk_index"]),
+            WriterKey(str(r["agent"]), str(r["uid"]), str(r["parent_memory_key"] or "")),
+        )
+        for r in rows
+    ]
+
+
+async def read_entity_summaries(
+    org: str, namespace: str, entities: Collection[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Of `entities`, those with a live summary in the namespace or its derived shadow that
+    the request's label scope reads, under the condition a search's entity summary leg
+    renders (`fetch_entity_summaries`: a summary carries the removals of the rows it was
+    built from), under any agent, user or embedding model. Bound a slice at a time, as a
+    decision read: an entity it leaves out is not served. The request's read scope is not
+    tested, as in `_judged`."""
+    if not entities:
+        return set()
+    params: dict[str, Any] = {"org": org, "entities": sorted(set(entities))}
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    sql = f"""
+        SELECT DISTINCT entity
+        FROM loom.entity_summaries FINAL
+        WHERE org = {{org:String}}
+          AND {in_label}
+          AND entity IN {{entities:Array(String)}}
+          AND tombstoned_at IS NULL
+        LIMIT {{lim:UInt32}}
+        """
+    with query_step_tag("read_entity_summaries"), decision_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(), sql, params, "entities", ceiling=_KEY_LABELS_MAX
+        )
+    return {str(r["entity"]) for r in rows}
+
+
 def _key(row: dict[str, Any]) -> str:
     return str(row["memory_key"])
 
@@ -2719,11 +2839,14 @@ async def _judged[K](
     deleted one included, serves none, and reads ClickHouse's copy under the Postgres
     authority, as memory.keys does. It reads only the rows inside the read `scope` its
     caller names: `hidden_keys` and `withheld_writer_keys` name the whole namespace, since
-    memory.export_evidence and memory.backlinks refuse a request bound below it, as the
-    transports do first, and memory.provenance keeps for one only the link ends a live row
-    inside its read scope holds (`keys_held_in_scope`). Each row is judged under the rows
-    the request serves (`per_item_scope.rows_served`), by its writer too, so `own` admits
-    the caller's own rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
+    every op that reads through them (memory.export_evidence, memory.backlinks,
+    memory.search_trace_log, memory.outcome_run, run.get and run.list) refuses a request
+    bound below it, as the transports do first, but run.complete, which takes only how many
+    keys the searches under the caller's own run were served, and names none;
+    memory.provenance keeps for one only the link ends a live row inside its read scope
+    holds (`keys_held_in_scope`). Each row is judged under the rows the request serves
+    (`per_item_scope.rows_served`), by its writer too, so `own` admits the caller's own
+    rows. Raises past `_KEY_LABELS_MAX` rows in a slice."""
     label = await label_scope.scope(org, [namespace])
     # `admits` compares a shadow row's writer with the scope's alone.
     params.update(suffix=SHADOW_SUFFIX, own_actor=label.own_actor)

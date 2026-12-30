@@ -177,7 +177,9 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
     `acted_count` and `pinned`. Three keyed statements over the served fact keys only; chunk /
     digest / derived hits read 0 / false. A hit's row is the one in the namespace it is stored
     in (`hit_row`), a labelled row's shadow, where the hit names its target; the ledger holds
-    such a row's credits under either name, so they are matched by target and row id. Off
+    such a row's credits under either name, so they are matched by target and row id. A
+    fold counts only when it was written for a memory the rows read serves (`mids`), so a
+    writer's fold of a row the request's label scope leaves out raises no hit. Off
     (the default) this touches nothing, so a client that never asked sees its payload
     unchanged. Fail-open: a failed read leaves zeros rather than failing the search."""
     if not bool(getattr(input, "include_usage", False)) or not hits:
@@ -238,18 +240,22 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                     acc[name] += int(c.get(name) or 0)
         from server.memory.app.reinforcement import fetch_reinforcement
 
-        for ns in sorted({ns for ns, _k in rows_by_key}):
-            folded = await fetch_reinforcement(
-                ch,
-                org=input.org,
-                namespace=ns,
-                memory_keys=[k for n, k in rows_by_key if n == ns],
-            )
-            for (_agent, uid, key), hit in folded.items():
-                if "uid" in scope_params and str(uid) != scope_params["uid"]:
-                    continue  # another user's reinforcement of the key
-                prev = folded_by_key.get((ns, key), 0)
-                folded_by_key[(ns, key)] = max(prev, hit.score)
+        folded = await fetch_reinforcement(
+            ch,
+            org=input.org,
+            namespaces={ns for ns, _k in rows_by_key},
+            memory_keys={k for _ns, k in rows_by_key},
+        )
+        for (ns, _agent, uid, key), fold in folded.items():
+            row = rows_by_key.get((ns, key))
+            if row is None:
+                continue  # a key of another row's namespace
+            if "uid" in scope_params and str(uid) != scope_params["uid"]:
+                continue  # another user's reinforcement of the key
+            if fold.memory_id not in {str(m) for m in row.get("mids") or ()}:
+                continue  # folded for a memory the read did not serve, another set's
+            prev = folded_by_key.get((ns, key), 0)
+            folded_by_key[(ns, key)] = max(prev, fold.score)
     except Exception as e:  # noqa: BLE001 — counters are additive, never a failure
         degradations.partial("memory.search", "usage_unread", e)
         log.warning("memory.search: include_usage read failed: %s", e)

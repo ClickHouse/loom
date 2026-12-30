@@ -44,6 +44,7 @@ from server.memory.api.models_temporal import (
     MemoryOutcomeRunInput,
     MemoryOutcomeRunOutput,
 )
+from server.memory.app import key_holders
 from server.memory.app.provenance import label_actor, writer_actor
 from server.memory.domain.lock import refuses_retirement
 from server.memory.domain.protection import MemoryProtectedError
@@ -895,17 +896,23 @@ async def handle_memory_assign_category(
 async def _recalled_rows(
     input: MemoryOutcomeRunInput, keys: list[str], ch: Any
 ) -> list[dict[str, Any]]:
-    """The live rows of the namespace at `keys`, any identity's, with their label columns:
-    each id an outcome is recorded for."""
+    """The namespace's own live rows at `keys`, any identity's, with their label columns,
+    that the request's label scope reads (`without_shadows`): each id an outcome is
+    recorded for. A row the caller may not read takes no credit, nor does a labelled row,
+    stored in the derived shadow: the outcome is recorded under the namespace named, where
+    the usage fold finds no memory of the shadow's."""
+    params: dict[str, Any] = {"org": input.org, "keys": keys}
+    own = label_scope.without_shadows(await label_scope.scope(input.org, [input.namespace]))
+    names = label_scope.namespaces_sql(own, params)
     rows: list[dict[str, Any]] = await ch.query_all(
-        """
+        f"""
         SELECT toString(memory_id) AS memory_id, memory_key, org, namespace,
                input_namespaces, label_set_id, reach_removed
         FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
+        WHERE org = {{org:String}} AND {names}
+          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
         """,
-        params={"org": input.org, "ns": input.namespace, "keys": keys},
+        params=params,
     )
     return rows
 
@@ -918,7 +925,11 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
     an evidence event per resolved memory (feeds ranking via usage_fold);
     negative records a harm event per resolved memory (the memories a failed run relied on
     lose earned reinforcement, floored at
-    their write-time base, never their cosine rank), matching memory.outcome.
+    their write-time base, never their cosine rank), matching memory.outcome. A run's
+    trace key the caller's label scope does not serve (`key_holders.keys_read`) is neither
+    credited nor counted in `keys_matched`, and only the namespace's own rows that scope
+    reads are credited and counted in `applied`: a labelled row, stored in the derived
+    shadow, takes none (`_recalled_rows`).
     """
     import server.memory.store as memory_repo
     from server.core.ch import get_client
@@ -928,22 +939,13 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
     # recorded keys in the trace log when only a run_id is given.
     keys = [str(k) for k in (getattr(input, "memory_keys", None) or []) if k]
     if not keys and named(input.run_id):
-        key_rows = await ch.query_all(
-            """
-            SELECT DISTINCT arrayJoin(returned_keys) AS memory_key
-            FROM loom.search_trace_log
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND run_id = {rid:String}
-            LIMIT {lim:UInt32}
-            """,
-            params={
-                "org": input.org,
-                "ns": input.namespace,
-                "rid": input.run_id,
-                "lim": int(input.max_keys),
-            },
+        # A trace row lists every key its search served, whoever searched: a key the
+        # caller's label scope does not serve now is neither credited nor counted, and
+        # takes no place in the cut. The op holds no run row, so no start bounds the
+        # read: each page reads every row the namespace's trace log keeps.
+        keys, _ = await key_holders.run_keys_served(
+            input.org, input.namespace, input.run_id, int(input.max_keys), ch=ch
         )
-        keys = [str(r["memory_key"]) for r in key_rows if r.get("memory_key")]
     keys = keys[: int(input.max_keys)]
     if not keys:
         return MemoryOutcomeRunOutput(applied=0, keys_matched=0, run_id=input.run_id)
@@ -954,8 +956,8 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
     # The labels belong to the run named (else the one the transport bound) and the
     # caller's principal: `run.retract_credit` cancels them by either.
     run_id, actor = ledger_run_for(input.run_id), label_actor()
-    # The call's audit rows name a memory it may read only to its label's readers; the read
-    # leaves no row out, so a row it may not read is noted for none.
+    # The call's audit rows name a memory it may read only to its label's readers: each
+    # row the read returns is judged again before it is noted.
     await audit_label.note_admitted(input.org, input.namespace, *id_rows)
     for r in id_rows:
         try:
