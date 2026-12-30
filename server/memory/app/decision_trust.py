@@ -2077,8 +2077,8 @@ async def apply_head_trust(org: str, pairs: Sequence[tuple[BaseModel, Mapping[st
     """Set the trust fields of each served decision whose row names its identity and key
     but not its head (memory.related, memory.timeline): one head read of the decision
     rows for their memory ids, citations and the columns their confirmation is folded
-    from, then one `trust_fields` call. A decision whose head was not read is left
-    without them."""
+    from, then one `trust_fields` call. A decision whose head was not read, a head the
+    request may not read included (`guidance_heads`), is left without them."""
     decisions = [(m, r) for m, r in pairs if r.get("memory_type") == "decision"]
     if not decisions:
         return

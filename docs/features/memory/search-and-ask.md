@@ -1132,10 +1132,13 @@ there is more.
 number shared (`min_overlap`, default 1). It leaves out the rows a search leaves out by
 default for their status or their time: a superseded, rejected, proposed or duplicate
 row, and one past its `expires_at` or `valid_to`. It depends on entity extraction
-(`LOOM_ENTITY_EXTRACT_ENABLED`, on by default). A source row with no entities answers
-`results=[]` with `reason="source_has_no_entities"`. Decisions are among the rows it
-finds: a mined decision holds the names its quotes write, and the `entity_extractor`
-worker tags a recorded one ([entity graph](../entity-graph.md#how-the-graph-is-built)). A
+(`LOOM_ENTITY_EXTRACT_ENABLED`, on by default). A missing source, or one whose every row
+the caller reads is past its `expires_at`, answers `results=[]` with
+`reason="source_not_found"`, and a source row with no entities answers `results=[]` with
+`reason="source_has_no_entities"`.
+Decisions are among the rows it finds: a mined decision holds the names its quotes write,
+and the `entity_extractor` worker tags a recorded one
+([entity graph](../entity-graph.md#how-the-graph-is-built)). A
 decision hit carries `origin`, `confirmation` and `check_flags`, as the point reads serve
 them ([where a decision came from](../tasks-and-decisions.md#where-a-decision-came-from)),
 and its people fields ([who decided, who owns it](../tasks-and-decisions.md#who-decided-who-owns-it)).

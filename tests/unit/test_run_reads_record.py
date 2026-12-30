@@ -135,13 +135,12 @@ def recording_store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_CH]:
     monkeypatch.setattr(run_reads.namespace_labels, "facts", facts)
     monkeypatch.setattr(run_reads.namespace_labels, "removal_holders", removal_holders)
     monkeypatch.setattr(run_reads.namespace_labels, "shadow_sets", shadow_sets)
-    monkeypatch.setattr(
-        run_reads.metrics, "count_run_reads_label_fallback", lambda kind: FALLBACKS.append(kind)
-    )
+    monkeypatch.setattr(run_reads.metrics, "count_run_reads_label_fallback", _count_fallback)
     FACTS.clear()
     SUMMARY.clear()
     SETS.clear()
     FALLBACKS.clear()
+    COUNTED.clear()
     yield client
     run_reads._seen.clear()
     run_reads._families.clear()
@@ -152,8 +151,14 @@ FACTS: dict[str, NamespaceLabelFacts] = {}
 SUMMARY: dict[str, set[tuple[str, int]]] = {}
 # Each shadow's label sets, `(label_set_id, entries)`.
 SETS: dict[str, tuple[tuple[int, tuple[str, ...]], ...]] = {}
-# The fallbacks a record counted, by kind.
+# The fallbacks a record counted, by kind, and by kind and op.
 FALLBACKS: list[str] = []
+COUNTED: list[tuple[str, str]] = []
+
+
+def _count_fallback(kind: str, op: str) -> None:
+    FALLBACKS.append(kind)
+    COUNTED.append((kind, op))
 
 
 def _fleet(monkeypatch: pytest.MonkeyPatch, at: bool | None) -> None:
@@ -1802,6 +1807,22 @@ async def test_a_row_of_a_capped_shadow_records_every_entry_its_statement_could_
     # A row whose set the loader did not read records those entries, and is not refused.
     await _record(_bot(), _noted(("team~derived", 77, []), capped=capped))
     assert _recorded(store) == [("r1", 0), ("r2", 5), ("team", 0)] and FALLBACKS == []
+
+
+async def test_each_fallback_is_counted_under_the_op_that_served_the_reply(store: _CH) -> None:
+    listed = OPERATIONS_BY_NAME["memory.list"]
+    SETS["team~derived"] = ((41, ("r1#0",)),)
+    await _record(_bot(), _noted(admitted={"team~derived": (41,)}), op=listed)
+    assert COUNTED == [("shadow", "memory.list")]
+    store.inserts.clear()
+    run_reads._seen.clear()
+    COUNTED.clear()
+    # A replayed answer keeps no label columns: each namespace it names records its target's
+    # removals, counted under the op replayed.
+    rec = await run_reads.recording(OP, _bot(), ORG, SimpleNamespace(org=ORG), "team")
+    assert rec is not None
+    await run_reads.record_replay(rec, OP, "team", None, [], ["team"], [])
+    assert COUNTED == [("target", "memory.search")]
 
 
 async def test_a_target_row_without_its_removals_records_its_summary(store: _CH) -> None:
