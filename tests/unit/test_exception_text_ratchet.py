@@ -548,7 +548,8 @@ except Exception:
 # A possessive ending directly after a quoted value: `{name!r}'s`, `{quoted_name(x)}'s`,
 # `{quoted_scope(org, ns)}'s`, `{entry.quoted()}'s` or `'{name}''s` in a string, the ending
 # written `'s` or `\'s`. A call is read as a quoted value where `quoted` follows no
-# lowercase letter in its name: `_unquoted(name)` gives a bare value.
+# lowercase letter in its name, which holds after an underscore, where no word boundary
+# lies: `_quoted(key)` gives a quoted value, `_unquoted(name)` a bare one.
 _POSSESSIVE_AFTER_VALUE = re.compile(
     r"(?:!r\}|(?<![a-z])quoted\w*\([^{}]*\)\}|'\{[^{}]*\}')\\?'s\b"
 )
