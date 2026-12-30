@@ -3335,8 +3335,9 @@ row at the key (`record_query.hidden_records`), so the reason is the pairing, wh
 the namespace's versions. `memory.move`, the copies (`memory.copy_to`,
 `memory.cross_promote`, a copy rule's run) and the server's rewrites (a correction plan's
 `revise`, a curator's rewrite) set no flag and still store a kind's row in the shadow when
-their label is stored apart, until they refuse it too, and an in-process copy of a stored
-row (a touch, a tombstone) keeps it where it is. Such a row pairs with no
+their label is stored apart, except a move that restates a protected kind's row at the new
+key and so takes its type, which is judged again and refused; an in-process copy of a
+stored row (a touch, a tombstone) keeps it where it is. Such a row pairs with no
 record: a move's source records stay at the old key, retired when the move deletes the
 source, and paired with that key's versions under the target; a copy writes no record; and
 the destination key's records stay paired with its target versions, so a redaction of the
@@ -3356,9 +3357,10 @@ record could be either's: it landed after another call's row, or its row was sta
 above a head from a faster clock. A record that no version before it states goes with
 the earliest later version that does. A record whose text no version holds is paired with
 none: a previous build wrote it beside a version it stored in the shadow, and it goes only
-when that version is redacted, which names its text. A record an erasure scrubbed, whose
-texts are emptied, goes with the newest live version at or before its stamp, and so does a
-record that states no text.
+when that version is redacted, which names its text. A record that states no text goes
+with the newest live version at or before its stamp, and so does a record an erasure
+scrubbed, whose texts are emptied: the erasure writes it again above every version then
+written (`records.restamp_records`), so it goes with the version live when the erasure ran.
 
 A record is deleted when the version it was written with is redacted, by this call (the
 named one or one of its later copies) or by an earlier one, and is not of the run of

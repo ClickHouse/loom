@@ -29278,23 +29278,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       requirement's, hypothesis's or experiment's row, or of a row tagged a decision,
       whose label, joined with that of the version of the key it is served, names a
       namespace, a person or items (`memory.set`, `memory.pin`, a labelled
-      `memory.bulk_set` entry, the kind and decision ops, `memory.user_corrections.accept`,
-      `memory.import_curated`, and a held restatement that keeps a decision's type), and
-      a revision or a restore of such a row stored in the derived shadow
-      (`memory.update_by_id`, `memory.update`, `memory.apply_everywhere`,
-      `memory.restore`). N-1 stores such a write's row in the shadow and its typed record
-      in the namespace, and revises and restores such a row there. So during the upgrade
-      the same write lands on N-1 and is refused on N, by the replica that answers; a
-      client that reads the refusal saves the text under a type of no kind, or from a call
-      that reads none of the label. A row N-1 stored in the shadow stays: N serves,
-      deletes and redacts it and refuses to revise or restore it, and `memory.move`, the
-      copies (`memory.copy_to`, `memory.cross_promote`, a copy rule's run) and the
-      server's rewrites (a correction plan's `revise`, a curator's rewrite) still store
-      one there on both builds. N's `memory.redact` reads a kind's records under the
-      target, whichever name holds the redacted version, and pairs them with the target's
-      versions alone. A record N-1 wrote beside a shadow row states a text no target
-      version holds, so N pairs it with no version and purges it only when that shadow
-      version is redacted, which names its text; N-1 reads records under the redacted
+      `memory.bulk_set`, `memory.import` or `memory.set_from_messages` entry, the kind and
+      decision ops, `memory.user_corrections.accept`, `memory.import_curated`, and a held
+      restatement that keeps a kind's type), and a revision or a restore of such a row
+      stored in the derived shadow (`memory.update_by_id`, `memory.update`,
+      `memory.apply_everywhere`, `memory.restore`). N-1 stores such a write's row in the
+      shadow and its typed record in the namespace, and revises and restores such a row
+      there. So during the upgrade the same write lands on N-1 and is refused on N, by the
+      replica that answers; a client that reads the refusal saves the text under a type of
+      no kind, or from a call that reads none of the label. A row N-1 stored in the shadow
+      stays: N serves, deletes and redacts it and refuses to revise or restore it.
+      `memory.move`, the copies (`memory.copy_to`, `memory.cross_promote`, a copy rule's
+      run) and the server's rewrites (a correction plan's `revise`, a curator's rewrite)
+      still store one there on both builds, except a move that restates a protected kind's
+      row at the new key and so takes its type, which N refuses. N's `memory.redact` reads
+      a kind's records under the target, whichever name holds the redacted version, and
+      pairs them with the target's versions alone. A record N-1 wrote beside a shadow row
+      whose text no target version holds is paired with no version, and N purges it only
+      when that shadow version is redacted, which names its text; one that restates a
+      target version's text goes with that version. N-1 reads records under the redacted
       version's own name and purges none for a shadow version. N counts in
       `records_deleted` the purged records the caller's labels admit, judged by their own
       removal entries and, under ClickHouse, by their writer's newest memory row at the

@@ -986,8 +986,8 @@ def _kind_write_reads(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
 async def _in_shadow(value: Any, memory_type: str) -> None:
     """A row of `memory_type` stored in the shadow under `LABELLED` by an in-process write
-    that sets no `_kind_row`, as a previous build, memory.move or a copy stored a kind's
-    row there."""
+    that sets no `_kind_row`, as a previous build, memory.move, a copy or a server rewrite
+    stores a kind's row there."""
     await mem.handle_memory_set(_body(value, label=LABELLED, memory_type=memory_type))
 
 
@@ -1146,23 +1146,25 @@ async def test_a_decision_set_under_a_label_stored_apart_is_refused(
     assert list(_live(store)) == [SHADOW]
 
 
+@pytest.mark.parametrize("kind", ["decision", "requirement", "hypothesis", "experiment"])
 @pytest.mark.parametrize("op", ["set", "pin", "bulk_set"])
-async def test_a_held_restatement_of_a_decision_under_a_label_stored_apart_is_refused(
-    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str
+async def test_a_held_restatement_of_a_kind_row_under_a_label_stored_apart_is_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str, kind: str
 ) -> None:
-    """A person stands behind a decision stored in the namespace. An agent's restatement of
-    it, sent as a fact (memory.set, memory.pin, or a memory.bulk_set entry written alone)
-    under a label stored apart, keeps the held head's type (`_as_held`), after the write
-    was judged by its own: it is judged again, and refused 422 `label_too_wide`, cause
-    `record`, with nothing stored. Fails when the restatement is stored in the shadow as a
-    decision, beside the person's version and apart from the namespace's record."""
+    """A person stands behind a decision, requirement, hypothesis or experiment stored in
+    the namespace. An agent's restatement of it, sent as a fact (memory.set, memory.pin, or
+    a memory.bulk_set entry written alone) under a label stored apart, keeps the held
+    head's type (`_as_held`), after the write was judged by its own: it is judged again,
+    and refused 422 `label_too_wide`, cause `record`, with nothing stored. Fails when the
+    restatement is stored in the shadow under the kind's type, beside the person's version
+    and apart from the namespace's record, or when only a decision is judged again."""
     from server.core.errors import LabelTooWideError
     from server.memory.api.models_bulk import MemoryBulkSetInput
     from server.memory.app import bulk_labels
     from server.memory.store import protection_gate
 
     value = "we chose the queue"
-    await mem.handle_memory_set(_body(value, memory_type="decision"))
+    await mem.handle_memory_set(_body(value, memory_type=kind))
     before = list(store.versions)
     _scope(monkeypatch, served=True)
     monkeypatch.setattr(write, "_write_label", _labelled)
@@ -1256,9 +1258,9 @@ async def test_a_revision_of_a_kind_row_in_the_shadow_is_refused(
 ) -> None:
     """memory.update_by_id of a decision's row stored in the shadow, or of a shadow row it
     would tag a decision, is refused 422 `label_too_wide`, cause `record`, naming no
-    namespace, with nothing stored: a previous build, memory.move or a copy stored such a
-    row there. Fails when the revision stores a decision version in the shadow, apart from
-    the namespace's record."""
+    namespace, with nothing stored: a previous build, memory.move, a copy or a server
+    rewrite stores such a row there. Fails when the revision stores a decision version in
+    the shadow, apart from the namespace's record."""
     from server.core.errors import LabelTooWideError
 
     _scope(monkeypatch, served=True)
