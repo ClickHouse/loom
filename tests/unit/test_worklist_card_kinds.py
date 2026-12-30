@@ -1,7 +1,7 @@
 """The dashboard's Worklist card has a section for every kind `namespace.worklist`
 declares (`server.memory.domain.worklist.KINDS`) and for no other: the keys of `KINDS` in
 frontend/src/views/assistant/cards/WorklistBody.tsx are the server's kinds. A kind with no
-section shows under its wire name and its rows open nothing. The dashboard page names the
+section shows by its words and its rows open nothing. The dashboard page names the
 card's first section by the heading of the first kind, and each section of the Review
 queue's Other tab (`OTHER_KINDS` in frontend/src/views/admin/ReviewQueue.tsx) by its
 heading. Read as text, a regex over the TypeScript files."""
@@ -51,7 +51,7 @@ def _flat(text: str) -> str:
 
 def test_the_card_has_a_section_for_every_kind_the_server_declares() -> None:
     """Fails when `KINDS` gains a kind the card has no section for: the card would head
-    it by its wire name, and its rows would open nothing."""
+    it by its words, and its rows would open nothing."""
     sections = set(_sections())
     missing = [k.kind for k in KINDS if k.kind not in sections]
     assert not missing, f"no section in {_CARD} for: {', '.join(missing)}"

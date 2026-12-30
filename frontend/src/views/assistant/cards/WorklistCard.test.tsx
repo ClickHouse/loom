@@ -2007,7 +2007,7 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
-  // Fails when a binding whose accountable person is not active is headed by its wire name,
+  // Fails when a binding whose accountable person is not active is headed by its words,
   // opens anything but Document sources, or its row leaves out its bot or its source.
   it("opens Document sources for a binding that needs an accountable person", async () => {
     const navigate = vi.fn();
@@ -2058,7 +2058,7 @@ describe("Assistant: the worklist card", () => {
   });
 
   // Fails when a caller below admin, or a failed read, is shown a count or a suite, or
-  // when the kind is named by its wire word.
+  // when the kind is named by its words.
   it.each([
     ["role", "Draft suite cases: not shown to your role (needs admin)."],
     ["unavailable", "Draft suite cases: could not be read."],
