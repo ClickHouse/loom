@@ -29192,26 +29192,47 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       side; the mixed-version gate does not check this rule.
 
 1126. **A `not_linked` filter counts no candidate read of the namespaces searched and no
-      check of it, and reads the links of the candidates kept by pages of those kept**
+      check of it, and reads the links of the candidates kept by pages of those kept** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `link_filters._candidate_pages`, `link_filters._readable`). The filter's read of the
+      documents of the namespaces searched keeps the copies whose stamps could not be
+      read, which the request withholds, and on N-1 the documents a native withhold leaves
+      out too (the next rule), so those are among its rows. Inside an HTTP request, N runs
+      that read's statements and the check of each of its pages
+      (`item_links_read.visible`) as private work (`item_links_read.uncounted`), and reads
+      the links of the candidates the checks kept, then of the mirrored copies kept, 1,000
+      of them a page; N-1 counts the read and the checks in the request, and reads the
+      links of each page's kept candidates apart. So on N-1 alone a withheld document adds
+      its row to the read's figures, can take one more page, runs the gate's check of its
+      namespace and the read of its withheld copies as counted statements, and can split
+      the alias reads of the candidates kept. A later page of a filtered search checks the
+      documents it serves again uncounted on N and counted on N-1. `search.query` and
+      `knowledge.search` with `not_linked` take this. While both serve, a request's
+      figures follow the build that served it; its answer is the same on both. A rollback
+      needs no step. `tests/unit/test_link_filters.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
+1127. **A `not_linked` filter's candidates leave out what a native withhold leaves out**
       (no migration, no setting, no wire field; no stored row changes shape;
-      `link_filters._candidate_pages`, `link_filters._readable`). The filter's read of
-      the documents of the namespaces searched leaves out only the copies past the
-      withhold bound, so the documents the request withholds otherwise, a copy whose
-      stamps could not be read and a document of a native source withheld, are among its
-      rows. Inside an HTTP request, N runs that read's statements and the check of each
-      of its pages (`item_links_read.visible`) as private work
-      (`item_links_read.uncounted`), and reads the links of the candidates the checks
-      kept, then of the mirrored copies kept, 1,000 of them a page; N-1 counts the read
-      and the checks in the request, and reads the links of each page's kept candidates
-      apart. So on N-1 alone a withheld document adds its row to the read's figures, can
-      take one more page, runs the gate's check of its namespace and the read of its
-      withheld copies as counted statements, and can split the alias reads of the
-      candidates kept. A later page of a filtered search checks the documents it serves
-      again uncounted on N and counted on N-1. `search.query` and `knowledge.search` with
-      `not_linked` take this. While both serve, a request's figures follow the build that
-      served it; its answer is the same on both. A rollback needs no step.
-      `tests/unit/test_link_filters.py` checks N's side; the mixed-version gate does not
-      check this rule.
+      `copy_freshness.Withheld.past_bound_only`). N's read of the documents of the
+      namespaces searched leaves out, beside the copies of a source past the withhold
+      bound or withheld for an acknowledgement, the documents of a native source
+      withheld, past its deletion clock or an acknowledgement deadline, and, where the
+      withhold cards could not be read, every document with a `source:` tag; while a
+      native withhold applies, its statement carries the held addresses' term and runs
+      with the decision settings. N-1 keeps those documents as candidates: they count
+      toward the 20,000-candidate bound and the room it leaves for mirrored copies, and
+      the check of each page runs on them, which reads their namespace's tags and, when
+      that read fails, names `knowledge: source_withhold_unread` in `degraded`. So near
+      the bound N-1 can refuse with `link_filter_candidates` where N answers, and N-1 can
+      name that entry where N does not; the documents a filter leaves out are the same on
+      both. A withhold that lifts between N's candidate read and a leg's lets that leg
+      serve a document N did not check, one the reader may read by then. `search.query`
+      and `knowledge.search` with `not_linked` take this. While both serve, a request's
+      answer and `degraded` follow the build that served it. A rollback needs no step.
+      `tests/unit/test_link_filters.py`, `tests/unit/test_copy_freshness.py` and
+      `tests/unit/test_link_filter_candidates_sql.py` check N's side; the mixed-version
+      gate does not check this rule.
 
 ## What checks them
 

@@ -6,7 +6,7 @@ the narrowing to send rather than filter part of what it names."""
 from __future__ import annotations
 
 import math
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,6 +52,7 @@ from server.knowledge.domain.addresses import decision_address, key
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.item_links import LINEAGE_ASSERTER, RowPosition, board_asserter
 from server.knowledge.domain.kinds.github_boards import BoardId, board_address
+from server.knowledge.store import documents as document_store
 from server.knowledge.store import field_classes as classes_store
 from server.knowledge.store import item_links as link_store
 from server.knowledge.store.item_links import CandidateFilter
@@ -1096,7 +1097,7 @@ async def test_a_search_called_directly_refuses_before_it_reads(
     assert world.pages == []
 
 
-# --- what not_linked counts in the request ---------------------------------------------
+# --- what not_linked counts and refuses for documents the request withholds ------------
 
 OPS = "ops"
 WIKI = "source:wiki"
@@ -1113,7 +1114,7 @@ _READABLE_ROWS = link_targets.readable_rows
 
 @dataclass(frozen=True)
 class Counted:
-    """What one `not_linked` search leaves: its answer, the request's `Server-Timing` and
+    """What one `not_linked` filter leaves: its answer, the request's `Server-Timing` and
     ledger row figures, and the namespaces whose withheld copies the check read."""
 
     answer: tuple[tuple[str, str], ...]
@@ -1124,12 +1125,13 @@ class Counted:
 
 def _counted(
     world: FilterWorld, monkeypatch: pytest.MonkeyPatch
-) -> Callable[[], Awaitable[Counted]]:
+) -> Callable[..., Awaitable[Counted]]:
     """`not_linked` of NO_FIX over `pub` and OPS by an operator whom platform grants
-    admit on both, and what it leaves. Each read notes one statement of the request: a
-    candidate page (a row read for each candidate it returns), an alias read, the gate's
-    check (`check_authorized`) and the read of a namespace's withheld copies, which leaves
-    out the documents of `world.withheld`."""
+    admit on both, or with `among` a later page's over the documents it serves again, and
+    what it leaves. Each read notes one statement of the request: a candidate page (a row
+    read for each candidate it returns), a head read, an alias read, the gate's check
+    (`check_authorized`) and the read of a namespace's withheld copies, which leaves out
+    the documents of `world.withheld`."""
     world.reach.add(OPS)
     reads: list[str] = []
 
@@ -1147,7 +1149,11 @@ def _counted(
         reads.append(namespace)
         return [u for u in uris if (namespace, u) not in world.withheld]
 
-    candidates, aliases = world.witness_candidates, world.owned_alias_addresses
+    candidates, aliases, heads = (
+        world.witness_candidates,
+        world.owned_alias_addresses,
+        world.head_columns,
+    )
 
     async def witness_candidates(org: str, f: CandidateFilter, **kw: Any) -> list[dict[str, Any]]:
         rows = await candidates(org, f, **kw)
@@ -1158,17 +1164,32 @@ def _counted(
         statement()
         return await aliases(org, owners, **kw)
 
+    async def head_columns(org: str, namespace: str, uris: Any, columns: Any, **kw: Any) -> Any:
+        statement()
+        return await heads(org, namespace, uris, columns, **kw)
+
     monkeypatch.setattr(link_targets, "readable_rows", _READABLE_ROWS)
     monkeypatch.setattr(authz, "_check_authorized_claims", claims)
     monkeypatch.setattr(copy_freshness, "served", served)
     monkeypatch.setattr(link_store, "witness_candidates", witness_candidates)
     monkeypatch.setattr(link_store, "owned_alias_addresses", owned_alias_addresses)
+    monkeypatch.setattr(document_store, "head_columns", head_columns)
 
-    async def run() -> Counted:
+    async def run(among: Collection[tuple[str, str]] | None = None) -> Counted:
         reads.clear()
         with acting_as(_OPERATOR), request_work.http_owner({}):
             bag = request_work.begin()
-            answer = await unlinked(namespaces=("pub", OPS))
+            if among is None:
+                answer = await unlinked(namespaces=("pub", OPS))
+            else:
+                inp = KnowledgeSearchInput(
+                    org=ORG,
+                    namespace="pub",
+                    query="release notes",
+                    not_linked=NotLinked.model_validate(NO_FIX),
+                )
+                terms = await compile_link_filters(inp, ["pub", OPS], None, among=among)
+                answer = terms.unlinked
             return Counted(
                 answer,
                 server_timing_header(9, 8, narrowed=False),
@@ -1180,9 +1201,9 @@ def _counted(
 
 
 def _withholding(world: FilterWorld, kind: str, ns: str) -> tuple[str, tuple[str, ...]]:
-    """The address and tags of a document of `ns` the request withholds and the candidate
-    read keeps, `world.held` set to withhold it: a copy where the stamps could not be
-    read, or a document of a native source withheld there."""
+    """The address and tags of a document of `ns` the request withholds, `world.held` set
+    to withhold it: a copy where the stamps could not be read, or a document of a native
+    source withheld there."""
     if kind == "unread":
         world.held = Withheld(unread=frozenset({ns}))
         return assigned_uri(SID, "doc-1"), ()
@@ -1194,12 +1215,12 @@ def _withholding(world: FilterWorld, kind: str, ns: str) -> tuple[str, tuple[str
 async def test_a_candidate_the_request_withholds_counts_in_no_figure(
     world: FilterWorld, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    """Fails when a document the request withholds, which the candidate read keeps, moves
-    the request's `Server-Timing` or ledger row: a copy of OPS whose stamps could not be
-    read, or a document of a native source withheld there. The candidate read would count
-    its row, and its check alone would run the gate's check of OPS and the read of OPS's
-    withheld copies as counted statements, which a world without it leaves alone. The
-    check still runs, and the answer is the same."""
+    """Fails when a document of OPS the request withholds moves the request's
+    `Server-Timing` or ledger row, which a world without it leaves alone. A copy whose
+    stamps could not be read stays a candidate: its row would count in the candidate read,
+    and its check alone would run the gate's check of OPS and the read of OPS's withheld
+    copies as counted statements; the check still runs. A document of a native source
+    withheld there is no candidate, and nothing checks it. The answer is the same."""
     run = _counted(world, monkeypatch)
     world.doc(ISSUE)
     world.doc(FIX)
@@ -1212,7 +1233,8 @@ async def test_a_candidate_the_request_withholds_counts_in_no_figure(
     got = await run()
 
     assert got.answer == without.answer == (("pub", ISSUE),)
-    assert got.withheld_reads == [OPS, "pub"] and without.withheld_reads == ["pub"]
+    checked = [OPS, "pub"] if kind == "unread" else ["pub"]
+    assert got.withheld_reads == checked and without.withheld_reads == ["pub"]
     assert (got.timing, got.ledger) == (without.timing, without.ledger)
 
 
@@ -1220,25 +1242,133 @@ async def test_the_links_of_the_candidates_kept_are_read_by_pages_of_those_kept(
     world: FilterWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a candidate the request withholds moves where the candidates kept are
-    cut into pages for their links: with pages of two, `pub/a.md` and `pub/c.md` fill one
-    page alone, and with a withheld `pub/b.md` between them two. Their links read page by
-    page would send an alias read for each, one more than a world without it sends."""
+    cut into pages for their links: with pages of two, `a.md` and `z.md` fill one page
+    alone, and with a copy between them whose stamps could not be read two. Their links
+    read page by page would send an alias read for each, one more than a world without
+    the copy sends."""
     monkeypatch.setattr(link_filters, "WITNESS_CANDIDATES", 2)
     run = _counted(world, monkeypatch)
-    for uri in ("a.md", "c.md"):
+    for uri in ("a.md", "z.md"):
         world.doc(uri)
-    world.reach.add("team")
-    world.doc(FIX, ns="team")
-    world.link(FIX, FIX, "a.md", ns="team", relation="fixes")
-    world.held = Withheld(org=ORG, tagged=frozenset({("pub", WIKI)}))
+    _fix_in_team(world, "a.md")
+    world.held = Withheld(unread=frozenset({"pub"}))
     without = await run()
-    world.doc("b.md", tags=(WIKI,))
-    world.withheld.add(("pub", "b.md"))
+    copy = assigned_uri(SID, "doc-1")
+    assert "a.md" < copy < "z.md"
+    world.doc(copy)
+    world.withheld.add(("pub", copy))
 
     got = await run()
 
     assert got.answer == without.answer == (("pub", "a.md"),)
     assert (got.timing, got.ledger) == (without.timing, without.ledger)
+
+
+@pytest.mark.parametrize("native", ["tagged", "unread_native"])
+async def test_a_document_a_native_withhold_leaves_out_counts_toward_no_bound(
+    world: FilterWorld, bound_of_20: None, native: str
+) -> None:
+    """Fails when the candidate bound counts a document a native withhold leaves out: one
+    of a source withheld, past its deletion clock or an acknowledgement deadline, or one
+    with a `source:` tag where the withhold cards could not be read. Twenty documents the
+    reader reads under `docs/` fill the bound, and one such document among them would
+    refuse the search where a world without it answers, telling the caller that a
+    document it cannot read stands under the prefix."""
+    for i in range(20):
+        world.doc(f"docs/{i:02d}.md")
+    _fix_in_team(world, "docs/00.md")
+    world.held = (
+        Withheld(org=ORG, tagged=frozenset({("pub", WIKI)}))
+        if native == "tagged"
+        else Withheld(org=ORG, unread_native=frozenset({"pub"}))
+    )
+
+    async def outcome() -> Any:
+        try:
+            return await unlinked(uri_prefix=["docs/"])
+        except ValidationError as refused:
+            return refused.extra
+
+    without = await outcome()
+    world.doc("docs/05-wiki.md", tags=(WIKI,))
+    world.withheld.add(("pub", "docs/05-wiki.md"))
+
+    got = await outcome()
+
+    assert got == without == (("pub", "docs/00.md"),)
+
+
+async def test_a_document_a_native_withhold_leaves_out_runs_no_check_that_marks_the_answer(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document a native withhold leaves out is checked as a candidate: OPS
+    holds only such a document, so its check alone reads the tags of OPS's documents
+    (`copy_freshness.kept`), and a tags read that fails names
+    `knowledge: source_withhold_unread` in `degraded`, which a world without that document
+    never names."""
+    world.reach.add(OPS)
+    world.doc(ISSUE)
+    world.doc(FIX)
+    world.link(FIX, FIX, ISSUE, relation="fixes")
+    world.held = Withheld(org=ORG, tagged=frozenset({(OPS, WIKI)}))
+
+    async def claims(auth: Any, role: Role, org: str, namespace: str, **_: Any) -> bool:
+        return True
+
+    async def withheld_for(org: str, pairs: Any, **_: Any) -> Withheld:
+        return world.held
+
+    async def tags_of(org: str, namespace: str, uris: Any, **_: Any) -> Any:
+        raise ConnectionError("tags unread")
+
+    monkeypatch.setattr(link_targets, "readable_rows", _READABLE_ROWS)
+    monkeypatch.setattr(authz, "_check_authorized_claims", claims)
+    monkeypatch.setattr(copy_freshness, "withheld_for", withheld_for)
+    monkeypatch.setattr(document_store, "tags_of", tags_of)
+
+    async def run() -> tuple[tuple[tuple[str, str], ...], list[str]]:
+        with acting_as(_OPERATOR), request_work.http_owner({}), degradations.scoped():
+            request_work.begin()
+            return await unlinked(namespaces=("pub", OPS)), degradations.current()
+
+    without = await run()
+    world.doc("wiki/b.md", ns=OPS, tags=(WIKI,))
+
+    got = await run()
+
+    assert got == without == ((("pub", ISSUE),), [])
+
+
+@pytest.mark.parametrize("since", ["withheld", "label_lost"])
+async def test_a_later_page_counts_no_check_of_a_document_the_reader_lost_since(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch, since: str
+) -> None:
+    """A later page checks the documents it serves again uncounted. Fails when that check
+    counts in the request: a copy of OPS the first page served, which the request
+    withholds now, would run the gate's check of OPS and the read of OPS's withheld copies
+    as counted statements, which a page whose copy is gone since leaves alone. A document
+    whose label set the reader lost since is dropped by the label scope before any check,
+    and leaves what a gone one leaves too. The answer is the same."""
+    run = _counted(world, monkeypatch)
+    world.doc(ISSUE)
+    world.doc(FIX)
+    world.link(FIX, FIX, ISSUE, relation="fixes")
+    if since == "withheld":
+        lost = (OPS, assigned_uri(SID, "doc-1"))
+        world.withheld.add(lost)
+    else:
+        lost = (f"{OPS}~derived", LABELLED)
+    world.doc(lost[1], ns=lost[0], label_set_id=HIDDEN if since == "label_lost" else 0)
+    page = {("pub", ISSUE), ("pub", FIX), lost}
+
+    got = await run(among=page)
+    del world.heads[lost]
+    gone = await run(among=page)
+
+    assert got.answer == gone.answer == (("pub", ISSUE),)
+    checked = [OPS, "pub"] if since == "withheld" else ["pub"]
+    assert got.withheld_reads == checked and gone.withheld_reads == ["pub"]
+    assert (got.timing, got.ledger) == (gone.timing, gone.ledger)
 
 
 # --- not_linked over a mirror's copies ---------------------------------------------------
@@ -1462,8 +1592,9 @@ async def test_the_read_of_mirrored_copies_is_private_work_and_the_read_of_the_n
 ) -> None:
     """A mirror's copies are read as private work, as a mirror leg of search reads them,
     and the documents of the namespaces searched uncounted in a request, as written
-    outside one, where no caller's figures are kept: fails when either read runs as the
-    other does."""
+    outside one, where no caller's figures are kept. Fails when, outside a request,
+    either read runs as the other does, or when, inside one, the read of the namespaces
+    counts."""
     world.doc(ISSUE)
     _mirrored(world, "drive/notes")
     read = world.witness_candidates

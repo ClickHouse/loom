@@ -21,9 +21,11 @@ counts for neither filter, and `degraded` names `knowledge: finding_records_unre
 link with a mined decision at an end counts only where the decision resolves for the
 reader (`decision_ends.resolve`, as a links read shows it); when the decisions cannot be
 read it counts for neither filter, and `degraded` names `knowledge: decisions_unread`. A
-copy of a source past the withhold bound (`copy_freshness`) is no candidate, as no leg
-reads it; one whose stamps could not be read is, as a leg that reads them later may serve
-it. A later page of the search reads the links of the documents it serves again alone.
+copy of a source past the withhold bound or withheld for an acknowledgement, and a
+document a native withhold leaves out (`copy_freshness.Withheld.past_bound_only`), is no
+candidate, as no leg reads it; a copy whose stamps could not be read is, as a leg that
+reads them later may serve it. A later page of the search reads the links of the
+documents it serves again alone.
 The filters read mirrored copies under the plan of their own links read
 (`item_links_read.scope_for`), and a `linked_to` item in a namespace outside it under a
 second one. The terms carry those plans, and every search run that takes the terms
@@ -395,12 +397,9 @@ async def _not_linked(
     decision at an end (`decision_ends.resolve`)."""
     searched, mirrors = candidates
     terms = item_links_read.authority_terms(scope, nl.authority)
-    read = {*searched.namespaces, *(mirrors.namespaces if mirrors is not None else ())}
-    held = await copy_freshness.withheld(scope.org, tuple(sorted(read)))
-    exclude = held.past_bound_only().sql
-    pages = await _candidate_pages(scope.org, searched, exclude)
+    pages = await _candidate_pages(scope.org, searched)
     room = WITNESS_PAGES_MAX * WITNESS_CANDIDATES - sum(len(rows) for rows in pages)
-    copies = await _shown_copies(scope, mirrors, exclude, room)
+    copies = await _shown_copies(scope, mirrors, room)
     # The copies are those their check kept: their links are read with no second check.
     kept = [row for rows in pages for row in await _readable(scope, rows)] + copies
     holding: set[Address] = set()
@@ -433,16 +432,16 @@ async def _holding_among(
 
 
 async def _candidate_pages(
-    org: str, candidates: store.CandidateFilter, exclude: Callable[[dict[str, Any]], str]
+    org: str, candidates: store.CandidateFilter
 ) -> list[list[dict[str, Any]]]:
     """Every candidate of `candidates`, the documents of the namespaces searched, in key
-    order, less the copies `exclude` leaves out, WITNESS_CANDIDATES a page. One past
-    WITNESS_PAGES_MAX pages refuses, read by a page of one. The statements count in no
-    part of the request's work (`item_links_read.uncounted`): `exclude` leaves out only
-    the copies past the bound, so the other documents the request withholds (a copy whose
-    stamps could not be read, a document of a native source withheld) stay in, and the
-    statements' rows and bytes, and how many pages they take, follow documents the caller
-    cannot read."""
+    order, WITNESS_CANDIDATES a page, less what their withhold leaves out ahead of the
+    legs (`_withheld`). One past WITNESS_PAGES_MAX pages refuses, read by a page of one.
+    The statements count in no part of the request's work (`item_links_read.uncounted`):
+    the withhold keeps the copies whose stamps could not be read, which the request
+    withholds, so the statements' rows and bytes, and how many pages they take, follow
+    copies the caller cannot read."""
+    exclude = await _withheld(org, candidates)
     pages: list[list[dict[str, Any]]] = []
     after: Address = ("", "")
     for page in range(WITNESS_PAGES_MAX + 1):
@@ -465,6 +464,14 @@ async def _candidate_pages(
             break
         after = _address(rows[-1])
     return pages
+
+
+async def _withheld(org: str, candidates: store.CandidateFilter) -> Callable[[dict[str, Any]], str]:
+    """The term that leaves out of a candidate read what the withhold of its own
+    namespaces leaves out ahead of the legs (`Withheld.past_bound_only`), so the read of
+    mirrors carries no native withhold's term of the namespaces searched."""
+    held = await copy_freshness.withheld(org, candidates.namespaces)
+    return held.past_bound_only().sql
 
 
 def _refused(why: str) -> ValidationError:
@@ -493,23 +500,22 @@ def _address(row: Mapping[str, Any]) -> Address:
 
 
 async def _shown_copies(
-    scope: LinkScope,
-    mirrors: store.CandidateFilter | None,
-    exclude: Callable[[dict[str, Any]], str],
-    room: int,
+    scope: LinkScope, mirrors: store.CandidateFilter | None, room: int
 ) -> list[dict[str, Any]]:
     """The copies of `mirrors` that search and listing show the reader, in key order,
-    less the copies `exclude` leaves out: each page of WITNESS_CANDIDATES is checked as
-    it is read (`item_links_read.visible`), and only the copies the check keeps are
-    candidates, so a copy that is absent, deleted, not readable, or readable and not
-    shown is none. The first copy kept past `room` refuses. The pages run within the
-    time one caller-shaped read may run, the statements, the checks and the wait of the
-    plan's asks together, and a page that would start past it refuses; 0 is no ceiling.
-    No copy for no mirror, nor for a plan that failed or could not be read, before the
-    read or during it: such a plan is shown no copy."""
+    less what their withhold leaves out ahead of the legs (`_withheld`): each page of
+    WITNESS_CANDIDATES is checked as it is read (`item_links_read.visible`), and only the
+    copies the check keeps are candidates, so a copy that is absent, deleted, not
+    readable, or readable and not shown is none. The first copy kept past `room`
+    refuses. The pages run within the time one caller-shaped read may run, the
+    statements, the checks and the wait of the plan's asks together, and a page that
+    would start past it refuses; 0 is no ceiling. No copy for no mirror, nor for a plan
+    that failed or could not be read, before the read or during it: such a plan is shown
+    no copy."""
     plan = scope.plan
     if mirrors is None or plan.failed or plan.unread:
         return []
+    exclude = await _withheld(scope.org, mirrors)
     ceiling_s = settings.ch_caller_shaped_max_execution_s or class_timeout_s("read")
     started = _clock()
     kept: list[dict[str, Any]] = []
