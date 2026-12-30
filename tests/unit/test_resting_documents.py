@@ -337,6 +337,95 @@ async def test_documents_the_caller_may_not_read_take_no_place_among_those_count
     assert without[3]["out_ch_read_rows"] == "1020"  # 1,000 heads and 20 titles
 
 
+@pytest.mark.parametrize("how", ["platform", "cut"])
+async def test_a_document_past_the_last_one_counted_leaves_no_note(
+    monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when the check of a document that only a document the caller may not read
+    made the resting read reach leaves what it notes: 1,000 documents of `team` rest on
+    the decision and, after them by address, one of `web`, which a platform grant admits
+    an operator on or the request's audience cuts. The first read of 1,000 rows takes the
+    1,000 of `team`. A withheld document of `hr`, first by address, takes a place in that
+    read, so a second read reaches the document of `web`. Its check would leave the `web`
+    pair for a `namespace.platform_access` audit row and the recorded check, or the
+    audience's cut of `web` in the reply's coverage, which a world without the withheld
+    document leaves alone."""
+    from server.auth import authz, reach
+    from server.auth.jwt import AuthInfo
+    from server.core import request_work
+    from server.knowledge.app import link_targets
+    from server.knowledge.store import document_links, documents
+    from server.operations.base import Role
+    from tests.unit.principals import acting_as
+
+    operator = AuthInfo(
+        subject="sa:operator",
+        org="operators",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=True,
+    )
+    group = reach.Reach(org="o", audience=reach.Audience("group", name="eng", sent="group:eng"))
+    withheld, web = ("hr", "withheld.md"), ("web", "doc.md")
+    cut = {"web"} if how == "cut" else set()
+    pages = [("team", f"doc-{i:04}.md") for i in range(1000)] + [web]
+    checked: list[str] = []
+
+    async def resting_pages(org, namespace, keys, *, limit, after=None, ch=None):
+        return sorted(p for p in pages if after is None or p > after)[:limit]
+
+    async def claims(auth, role, org, namespace, **_):
+        checked.append(namespace)
+        if namespace in cut:
+            reach.note_withheld(namespace)
+            raise reach.AudienceWithheld("cut")
+        return True  # a platform grant admits the operator
+
+    async def served(org, namespace, uris, **_):
+        return [u for u in uris if (namespace, u) != withheld]
+
+    async def document_heads(org, targets, *, deleted=False):
+        return {t: object() for t in targets}
+
+    async def page_documents(org, addresses, **kw):
+        return [
+            {"namespace": ns, "source_uri": uri, "title": uri, "revision": 1}
+            for ns, uri in addresses
+        ]
+
+    monkeypatch.setattr(document_links, "resting_pages", resting_pages)
+    monkeypatch.setattr(authz, "_check_authorized_claims", claims)
+    monkeypatch.setattr(link_targets.copy_freshness, "served", served)
+    monkeypatch.setattr(link_targets, "document_heads", document_heads)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+
+    async def left() -> tuple[Any, ...]:
+        checked.clear()
+        with acting_as(operator), request_work.http_owner({}), reach.bound(group):
+            request_work.begin()
+            with request_work.handler_checks_noted():
+                out = await rd.resting_documents("o", "n", [_D])
+            return (
+                out,
+                request_work.take_platform_access(),
+                request_work.handler_checks(),
+                sorted(reach.withheld_namespaces()),
+            )
+
+    without = await left()
+    assert "web" not in checked
+    pages.append(withheld)
+    got = await left()
+
+    assert "web" in checked  # the second read reached the document of `web`
+    assert got == without
+    assert without[0].total == 1000 and without[1:] == (
+        [("o", "team")],
+        {("o", "team"): ("VIEWER", int(Role.VIEWER))},
+        [],
+    )
+
+
 ORG, NS = "org-a", "a"
 ONE, TWO = "doc://made-up/one", "doc://made-up/two"
 STORED, SHOWN = "Call with ACME-7", "Call with masked"

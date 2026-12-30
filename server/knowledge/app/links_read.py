@@ -504,7 +504,9 @@ async def derived_into(
     reader may not read takes a place in a read. Every statement counts in no part of
     the request (`item_links_read.uncounted`): the reverse reads read the edges of pages
     the reader may not read, which decide whether a document reads on and which pages'
-    checks and titles are read."""
+    checks and titles are read. So the checks hold what they note
+    (`link_targets.notes_held`) and give it back for the pages read up to the one that
+    proves `more`, by address, or for every page read when none does."""
     # Imported here: the item links read reaches this module through its imports.
     from server.knowledge.app import item_links_read
 
@@ -512,7 +514,24 @@ async def derived_into(
 
 
 async def _derived_into(org: str, docs: Sequence[Key], limit: int) -> dict[Key, Into]:
+    with link_targets.notes_held() as held:
+        into, named = await _read_on(org, docs, limit)
+    pages = {k: sorted(into[k], key=_address) for k in docs}
+    # The checks keep what they noted for the pages up to the one that proves more, or
+    # for every page read when none does: which pages past it a read reached depends on
+    # pages the reader may not read.
+    proof = {k: _address(p[limit]) for k, p in pages.items() if len(p) > limit}
+    held.give_back(at for k, at in named if k not in proof or at <= proof[k])
+    return {k: (p[:limit], len(p) > limit) for k, p in pages.items()}
+
+
+async def _read_on(
+    org: str, docs: Sequence[Key], limit: int
+) -> tuple[dict[Key, list[DerivedIntoOut]], list[tuple[Key, Key]]]:
+    """The readable live pages of each of `docs` its reads found, and the (document,
+    page) of every edge they read."""
     into: dict[Key, list[DerivedIntoOut]] = {k: [] for k in docs}
+    named: list[tuple[Key, Key]] = []
     wanted, each = list(into), min(limit + 1, document_links.NAMING_MAX)
     after: dict[Key, Key] = {}  # the last page read of each document that reads on
     while wanted:
@@ -532,10 +551,11 @@ async def _derived_into(org: str, docs: Sequence[Key], limit: int) -> dict[Key, 
         read: dict[Key, list[Key]] = defaultdict(list)
         for e in edges:
             read[(e["target_namespace"], e["target_uri"])].append((e["namespace"], e["source_uri"]))
+        named += [(k, at) for k, ats in read.items() for at in ats]
         wanted = [k for k in wanted if len(read[k]) == each and len(into[k]) <= limit]
         after = {k: max(read[k]) for k in wanted}
         each = min(each * 2, document_links.NAMING_MAX)
-    return {k: (sorted(into[k], key=_address)[:limit], len(into[k]) > limit) for k in docs}
+    return into, named
 
 
 async def _readable_rows(org: str, pages: set[Address]) -> set[Address]:

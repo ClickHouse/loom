@@ -96,19 +96,28 @@ async def _known_resting(
     """The first RESTING_COUNTED documents in (namespace, source_uri) order that rest on
     any of `keys` and that the caller may know of: reads of RESTING_COUNTED rows, each
     from the last document the one before read, until they hold that many or the rows
-    end, so a document the caller may not read takes no place among them."""
+    end, so a document the caller may not read takes no place among them. The checks
+    hold what they note (`link_targets.notes_held`) and give it back for the documents
+    read up to the last one counted: how far past it the last read reached depends on
+    documents the caller may not read."""
     known: list[link_targets.Address] = []
+    read: list[link_targets.Address] = []
     after: link_targets.Address | None = None
-    while len(known) < RESTING_COUNTED:
-        pages = await document_links.resting_pages(
-            org, namespace, keys, limit=RESTING_COUNTED, after=after
-        )
-        readable = await link_targets.readable_rows(org, pages) if pages else set()
-        known += [p for p in pages if p in readable]
-        if len(pages) < RESTING_COUNTED:
-            break
-        after = pages[-1]
-    return known[:RESTING_COUNTED]
+    with link_targets.notes_held() as held:
+        while len(known) < RESTING_COUNTED:
+            pages = await document_links.resting_pages(
+                org, namespace, keys, limit=RESTING_COUNTED, after=after
+            )
+            readable = await link_targets.readable_rows(org, pages) if pages else set()
+            read += pages
+            known += [p for p in pages if p in readable]
+            if len(pages) < RESTING_COUNTED:
+                break
+            after = pages[-1]
+    counted = known[:RESTING_COUNTED]
+    last = counted[-1] if len(counted) == RESTING_COUNTED else None
+    held.give_back(p for p in read if last is None or p <= last)
+    return counted
 
 
 async def _masked(

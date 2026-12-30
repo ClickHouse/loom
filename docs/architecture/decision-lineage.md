@@ -1302,7 +1302,11 @@ order, 1,000 rows a read, each from the last document the one before took, until
 A document the caller may not read takes no place among those 1,000. Their rows include
 documents the caller may not read, so these reads, and the checks and withheld-copies
 reads of what they found, count in no part of the request (`item_links_read.uncounted`).
-A check keeps what it notes only for a namespace with a document kept. The heads of the
+A check keeps what it notes only for a namespace with a document kept, and only for the
+documents read up to the 1,000th kept, or every document read when fewer are kept
+(`link_targets.notes_held`): a read takes 1,000 rows, so documents the caller may not read
+decide how far past the 1,000th the last read reaches. A document the caller may not read
+leaves no recorded check, audit row or audience cut. The heads of the
 documents kept (`link_targets.document_heads`, no title or text, following the Postgres
 document authority) decide the live ones and the count. Then the titles of the ones
 listed are read, at most 20, and, where a field class is hidden from the request, the item

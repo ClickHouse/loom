@@ -506,6 +506,67 @@ async def test_the_withheld_copies_read_of_a_namespace_the_audience_cuts_counts_
 
 
 @pytest.mark.parametrize("how", ["platform", "cut"])
+async def test_a_page_past_the_one_that_proves_more_leaves_no_note(
+    naming: _Naming, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when the check of a page that only a page the reader may not read made
+    `derived_into` reach leaves what it notes: under a limit of 2, OPEN_SRC has three
+    readable pages of `docs`, the third of which proves more, and after them by address
+    one of `ops`, which a platform grant admits the operator on or the request's audience
+    cuts. A withheld page of `audit`, first by address, takes a place in the first read,
+    so a second read reaches the page of `ops`. Its check would leave the `ops` pair for
+    a `namespace.platform_access` audit row and the recorded check, or the audience's cut
+    of `ops` in the reply's coverage, which a world without the withheld page leaves
+    alone."""
+    withheld = ("audit", "kb/withheld.md")
+    cut = frozenset({OPS}) if how == "cut" else frozenset()
+    left = _gate(monkeypatch, withheld={withheld}, cut=cut)
+
+    def read() -> Awaitable[Any]:
+        return links_read.derived_into(ORG, [OPEN_SRC], limit=2)
+
+    naming.edges = _dependants(OPEN_SRC, 3) + [_edge("ops", OPEN_SRC, (OPS, "kb/ops.md"))]
+    without = await left(read)
+    naming.edges.append(_edge("withheld", OPEN_SRC, withheld))
+    got = await left(read)
+
+    assert OPS in got.withheld_reads and OPS not in without.withheld_reads
+    assert (got.answer, *got.notes()) == (without.answer, *without.notes())
+    assert (without.audit, without.cut) == ([(ORG, NS)], [])
+
+
+async def test_the_page_that_proves_more_and_a_cut_before_it_keep_their_notes(
+    naming: _Naming, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checks of the pages read up to the one that proves more keep what they note,
+    whether a withheld page pushed a read on or not: under a limit of 2, OPEN_SRC has two
+    readable pages of `docs`, then one of `ops`, which the request's audience cuts, then
+    one of `web`, which proves more. The audience's cut of `ops` marks the reply's
+    coverage, as the page it cut would have been listed, and the `web` pair is kept for
+    the audit row and the recorded check."""
+    web = "web"
+    withheld = ("audit", "kb/withheld.md")
+    left = _gate(monkeypatch, withheld={withheld}, cut=frozenset({OPS}))
+
+    def read() -> Awaitable[Any]:
+        return links_read.derived_into(ORG, [OPEN_SRC], limit=2)
+
+    naming.edges = _dependants(OPEN_SRC, 2) + [
+        _edge("ops", OPEN_SRC, (OPS, "kb/ops.md")),
+        _edge("web", OPEN_SRC, (web, "kb/web.md")),
+    ]
+    without = await left(read)
+    naming.edges.append(_edge("withheld", OPEN_SRC, withheld))
+    got = await left(read)
+
+    listed, more = without.answer[OPEN_SRC]
+    assert [d.namespace for d in listed] == [NS, NS] and more is True
+    assert (without.audit, without.cut) == ([(ORG, NS), (ORG, web)], [OPS])
+    assert without.checks == {(ORG, ns): ("VIEWER", int(Role.VIEWER)) for ns in (NS, web)}
+    assert (got.answer, *got.notes()) == (without.answer, *without.notes())
+
+
+@pytest.mark.parametrize("how", ["platform", "cut"])
 async def test_a_withheld_replacer_leaves_no_audit_pair_recorded_check_cut_or_statement(
     monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
