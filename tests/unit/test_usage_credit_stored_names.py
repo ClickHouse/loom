@@ -412,10 +412,8 @@ async def test_memory_proposals_reads_each_located_rows_usage_under_its_stored_n
             db, ORG, NS, prefix="", tags=[], keys=[], scope=WHOLE_NAMESPACE, cap=10
         )
         counts = await proposals_ops._usage_counts(db, ORG, NS, located) or {}
-        return {
-            (r["namespace"], r["memory_key"]): counts.get(proposals_ops._stored_id(r))
-            for r in located
-        }
+        stored = [(proposals_ops._stored_id(r), str(r["memory_key"])) for r in located]
+        return {(ns, key): counts.get((ns, mid)) for (ns, mid), key in stored}
 
     assert await listed(PERSON) == {(SHADOW, "k"): (4, 2, 0)}
     assert await listed(READER) == {(NS, "k"): (1, 0, 0), (SHADOW, "k2"): (0, 3, 0)}
