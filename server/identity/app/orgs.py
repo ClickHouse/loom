@@ -331,7 +331,7 @@ async def _mail_receipt(row: dict[str, Any], receipt: str) -> bool:
     if auth is None or not mail.can_send():
         return False
     to = await invites.admins_to_mail(
-        auth.org, invites.mail_maker(), [auth.subject], what="org deletion receipt mail"
+        auth.org, invites.mail_maker(auth.org), [auth.subject], what="org deletion receipt mail"
     )
     if not to:
         return False

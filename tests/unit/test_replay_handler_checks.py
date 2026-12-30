@@ -2225,6 +2225,7 @@ _UNNOTED_CALLERS = {
     ("server/knowledge/app/sources.py", "_require_registrant_or_org_admin"): _OWN_ROLE,
     ("server/live/app/sources.py", "_org_admin"): _OWN_ROLE,
     ("server/memory/app/labels.py", "reach_plan"): _OWN_ROLE,
+    ("server/transport/gates.py", "_admits_own_org_admin"): _OWN_ROLE,
 }
 
 

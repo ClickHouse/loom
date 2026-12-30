@@ -236,7 +236,7 @@ async def test_the_receipt_is_mailed_to_the_callers_own_address(
 
     monkeypatch.setattr(mail, "can_send", lambda: True)
     monkeypatch.setattr(invites, "admins_to_mail", _to)
-    monkeypatch.setattr(invites, "mail_maker", lambda: None)
+    monkeypatch.setattr(invites, "mail_maker", lambda org: None)
     monkeypatch.setattr(mail, "send_deletion_receipt", _send)
     with acting_as(ADMIN):
         await handlers.handle_create(OrgCreateInput(name="acme"))
