@@ -672,8 +672,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "chains, facts past valid_to, expired rows, stale attestations, file "
         "anchors the code index lost), info (unsourced low-confidence rows). "
         "`keys` scopes every check to the keys you wrote. "
-        "`healthy` is errors == 0; `strict=true` also requires zero "
-        "warnings. Each `detail` names the op that fixes it."
+        "`healthy` is errors == 0 with no error check skipped; `strict=true` also "
+        "requires zero warnings and no warning check skipped. Each `detail` names the op "
+        "that fixes it."
     ),
     "mentor.brief": (
         "The store's advice to one agent, with the evidence: what this agent "
@@ -693,8 +694,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "unembedded rows, hand-rolled index rows, leases stored as memories, episodic "
         "blobs, version churn and more vector rows than the scan ceiling; each finding "
         "carries a share, sample keys (never values) and the recipe remedy. `healthy` is "
-        "no critical finding. Run it before reshaping a namespace or when recall abstains "
-        "on facts you know you wrote."
+        "no critical finding, with every rule that could find one run. Run it before "
+        "reshaping a namespace or when recall abstains on facts you know you wrote."
     ),
     "namespace.list_mine": (
         "List namespaces the caller is a member of (own + granted). "
@@ -1038,15 +1039,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         'remember this" or "where did this memory come from".'
     ),
     "memory.dedup_list": (
-        "List memories the dedup worker flagged as semantically near-"
-        "duplicates of each other (pending manual resolution). Use when "
-        "an admin wants to review dedup queue."
+        "List duplicate memories by original for admin review. Skip groups with "
+        "ambiguous_ids. Compare the original with each copy before deciding."
     ),
     "memory.dedup_resolve": (
-        "Resolve one pair from memory.dedup_list: pass its `canonical_id` "
-        "and a `duplicates[].memory_id` as `duplicate_id`; keep_canonical, "
-        "keep_duplicate or keep_both. Call when the user reviews dedup "
-        "queue entries and decides on each."
+        "Decide a pair from memory.dedup_list. Send canonical_id, canonical_key "
+        "as confirm_canonical_key, the copy's memory_id as duplicate_id and "
+        "pair_revision as if_match_pair. Choose keep_canonical, keep_duplicate "
+        "or keep_both."
     ),
     "memory.dedup_collapse": (
         "Collapse every duplicate pair of the namespace onto its canonical "
@@ -1922,9 +1922,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     # ---- Conflicts (contradicting memories) ----
     "conflicts.list": (
-        "List unresolved conflicts: memories flagged as contradicting "
-        "another, each with its peers' ids in `conflict_with`. Read it "
-        "before settling one with conflicts.resolve."
+        "List unresolved conflicts and the memory IDs in each row's `conflict_with`. "
+        "Check one pair with conflicts.propose_revision before settling it with conflicts.resolve."
+    ),
+    "conflicts.propose_revision": (
+        "Get a suggestion for `memory_id` and `peer_id` without changing memory "
+        "and check both sources and dates before deciding. "
+        "Use IDs from conflicts.list. Omit `peer_id` to consider all visible peers. "
+        "Suggestions use pins and matching keys. "
+        "Read `note` if there is no suggestion. Ask the owner which fact stands."
     ),
     "conflicts.resolve": (
         "Settle one pair with `peer_id` or omit it for all flagged peers of `memory_id`. "

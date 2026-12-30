@@ -402,6 +402,29 @@ async def test_head_by_id_answers_none_for_an_id_it_cannot_hold(fake: _PG) -> No
     assert args == (uuid.UUID(mid), "o", ["n"], "u")
 
 
+@pytest.mark.asyncio
+async def test_an_id_read_for_a_key_matches_both_the_key_and_the_callers_scope(fake: _PG) -> None:
+    mid = str(uuid.uuid4())
+    key = ("bot", "u", "session-1", "runbook")
+    assert (
+        await pg_memory.head_by_id(mid, scope=OWN_USER, org="o", namespace="n", at_key=key) is None
+    )
+    sql, args = fake.only()
+    assert args == (uuid.UUID(mid), "o", ["n"], "n", *key, "u")
+    for i, column in enumerate(
+        ("namespace", "agent", "user_id", "session_id", "memory_key"), start=4
+    ):
+        assert f"{column} = ${i}" in sql
+    assert "memory_id = $1" in sql and "tombstoned_at" in sql
+    assert (
+        await pg_memory.head_by_id(
+            mid, scope=OWN_USER, org="o", namespace="n", at_key=("bot", "u", "-", NUL)
+        )
+        is None
+    )
+    assert len(fake.calls) == 1
+
+
 def _whole_head(mid: str) -> dict[str, Any]:
     """A head with every column a `MemoryRow` needs."""
     return _head(

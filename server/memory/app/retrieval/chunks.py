@@ -144,6 +144,24 @@ class _ParentTerms(NamedTuple):
     embedded: list[str]
 
 
+def _parent_agent(q: SearchQuery, params: dict[str, Any]) -> list[str]:
+    """The agent term of a private read that names an agent, over the parents' rows; none
+    for a read of every agent ('*' / '-') or of shared rows."""
+    if q.scope == "private" and q.agent not in ("*", "-"):
+        params["agent"] = q.agent
+        return ["agent = {agent:String}"]
+    return []
+
+
+def _parent_reach(q: SearchQuery, params: dict[str, Any]) -> list[str]:
+    """The terms that keep a join over the parents' embedding rows to the rows the read
+    may reach, as the fact leg bounds them: the agent of a private, agent-bound read and
+    the read's user, session and run bounds (`read_bounds`). A row of a parent key outside
+    them gives a chunk the read serves no entity overlap, date or class. Under Postgres
+    the heads that date and class a chunk take the same bounds (`_ParentHeads`)."""
+    return [*_parent_agent(q, params), *read_bounds(q, params, alias="")]
+
+
 def _chunk_parent_state(q: SearchQuery, params: dict[str, Any]) -> _ParentTerms:
     """Share the fact leg's status rules without depending on a vector projection. The
     identity names the namespace (`names_key_sql`); a row the read's label scope leaves
@@ -152,10 +170,7 @@ def _chunk_parent_state(q: SearchQuery, params: dict[str, Any]) -> _ParentTerms:
     from server.memory.domain.temporal_sql import served_status_sql
 
     names = ["org = {org:String}", names_key_sql(q, params, alias="")]
-    identity = list(names)
-    if q.scope == "private" and q.agent not in ("*", "-"):
-        identity.append("agent = {agent:String}")
-        params["agent"] = q.agent
+    identity = [*names, *_parent_agent(q, params)]
     served = [
         "tombstoned_at IS NULL",
         served_status_sql(
@@ -311,14 +326,14 @@ _PARENT_KEYS = "memory_key IN {pd_keys:Array(String)}"
 
 
 def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str) -> str:
-    """The parent-date side over the parents the read serves (`names_sql`), keyed by
-    `keys`, a term over `memory_key` that holds at least the parent key of every chunk the
-    statement returns: the newest dates of each parent key's live rows, the classes they
-    store (`provenance.chunk_class`), and whether one of them is an `external` row no
-    attestation covers (`verified`), which probation reads for the chunk; a chunk whose
-    parent the read finds no row of joins 0. While memory.ask's pool holds such rows out
-    a chunk is also read by the class its own row stores, and by the turns it copies when
-    its row stores none (`_judged`)."""
+    """The parent-date side over the parents the read serves (`names_sql`) and may reach
+    (`_parent_reach`), keyed by `keys`, a term over `memory_key` that holds at least the
+    parent key of every chunk the statement returns: the newest dates of each parent key's
+    live rows inside the read's bounds, the classes they store (`provenance.chunk_class`),
+    and whether one of them is an `external` row no attestation covers (`verified`), which
+    probation reads for the chunk; a chunk whose parent the read finds no row of joins 0.
+    While memory.ask's pool holds such rows out a chunk is also read by the class its own
+    row stores, and by the turns it copies when its row stores none (`_judged`)."""
     return f"""
         LEFT JOIN (
             SELECT memory_key AS pd_memory_key,
@@ -331,7 +346,7 @@ def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str) -> str:
             WHERE org = {{org:String}}
               AND {names_sql(q, params, alias="", table=EMBEDDINGS)}
               AND tombstoned_at IS NULL
-              AND {keys}
+              AND {" AND ".join([keys, *_parent_reach(q, params)])}
             GROUP BY memory_key
         ) AS pd ON pd.pd_memory_key = c.parent_memory_key"""
 
@@ -698,10 +713,11 @@ class _ParentHeads:
     whole identity in the namespace the chunk is stored in: a chunk whose parent has a
     head there the read would not serve is dropped, and one whose parent has none there
     (session-only evidence, a memory.set chunk) stays. A chunk takes the classes of its
-    parent key's live heads under any identity, whether one of them is an `external` head
-    no attestation covers, and, when its session has no digest, their newest dates, as
-    ClickHouse's parent-date join gives them. A chunk whose parent key has no live head
-    takes no class and repeats no such head, as one the join finds no row for."""
+    parent key's live heads inside the read's bounds (`_parent_reach`), whether one of
+    them is an `external` head no attestation covers, and, when its session has no digest,
+    their newest dates, as ClickHouse's parent-date join gives them. A chunk whose parent
+    key has no live head there takes no class and repeats no such head, as one the join
+    finds no row for."""
 
     def __init__(self, q: SearchQuery) -> None:
         self._q = q
@@ -721,9 +737,20 @@ class _ParentHeads:
         return [r for r in rows if self._served[_parent_of(r)]]
 
     async def _read_heads(self, parents: Sequence[_Parent]) -> None:
+        q = self._q
         keys = [k for p in parents if p.memory_key for k in _stored(p)]
         new_keys = sorted({p.memory_key for p in parents if p.memory_key} - self._keys.keys())
-        read = await pg_memory.parent_heads(self._q.org, self._q.namespace, keys, new_keys)
+        read = await pg_memory.parent_heads(
+            q.org,
+            q.namespace,
+            keys,
+            new_keys,
+            agent=q.agent if _parent_agent(q, {}) else None,
+            user_id=q.user_id,
+            session_id=q.session_id,
+            session_ids=q.session_ids,
+            run_id=q.run_id,
+        )
         for parent in parents:
             found = [h for k in _stored(parent) if (h := read.heads.get(k)) is not None]
             self._served[parent] = all(not h.deleted and h.status in self._statuses for h in found)
@@ -889,7 +916,9 @@ def _chunk_overlap_join(q: SearchQuery, chunk_params: dict[str, Any]) -> tuple[s
     entity_overlap_count MUST come from a non-correlated LEFT JOIN keyed on
     memory_key: a correlated scalar subquery raises Code 48 NOT_IMPLEMENTED
     (CH can't decorrelate it). Parent rows are FINAL-collapsed pre-JOIN so
-    each parent contributes one count."""
+    each parent contributes one count, and they are the rows the read may reach
+    (`_parent_reach`): a row of the key under another agent, user, session or run
+    counts no entity for the chunk."""
     if not q.entity_filter:
         return "", "0"
     # The entities a parent shares with the filter: a cluster's names count once.
@@ -903,7 +932,7 @@ def _chunk_overlap_join(q: SearchQuery, chunk_params: dict[str, Any]) -> tuple[s
                 FROM loom.memory_embeddings FINAL
                 WHERE org = {{org:String}}
                   AND {names_sql(q, chunk_params, alias="", table=EMBEDDINGS)}
-                  AND tombstoned_at IS NULL
+                  AND {" AND ".join(["tombstoned_at IS NULL", *_parent_reach(q, chunk_params)])}
             ) AS eo ON eo.memory_key = c.parent_memory_key
         """
     return overlap_join, "ifNull(eo.entity_overlap_count, 0)"
