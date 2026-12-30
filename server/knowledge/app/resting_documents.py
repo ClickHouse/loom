@@ -65,18 +65,18 @@ async def resting_documents(
     any of the decisions `keys` of `namespace`, the live ones the caller may know of
     (`link_targets.readable_rows`): at most `cap` listed, each by its title as a list of
     the documents serves it (`_masked`), and their count. A document is its namespace's
-    under any read scope, as `knowledge.*` reads it. The pages' checks and
-    withheld-copies reads count in no part of the request (`item_links_read.uncounted`):
-    a page the caller may not read runs them. Field classes that cannot be read raise
+    under any read scope, as `knowledge.*` reads it. The read of the resting pages and
+    their checks count in no part of the request (`item_links_read.uncounted`): a page
+    the caller may not read adds to them. The heads and titles of the pages it may know
+    of count as its own. Field classes that cannot be read raise
     `FieldClassesUnavailable`, with no document listed and no receipt noted."""
-    pages = await document_links.resting_pages(org, namespace, keys, limit=RESTING_COUNTED)
-    if not pages:
+    known = await item_links_read.uncounted(_known_resting(org, namespace, keys))
+    if not known:
         return NONE_RESTING
-    known = await item_links_read.uncounted(link_targets.readable_rows(org, pages))
     # Liveness and the count from the heads, which follow the Postgres document authority
     # and read no title or text; titles only for the documents listed.
-    heads = await link_targets.document_heads(org, [p for p in pages if p in known])
-    live = [p for p in pages if p in heads]
+    heads = await link_targets.document_heads(org, known)
+    live = [p for p in known if p in heads]
     # Masked before a receipt is noted: a masking that cannot be read lists no document.
     titled = await _masked(org, await links_read.titled(org, live[:cap]))
     listed: list[RestingDocumentOut] = []
@@ -87,6 +87,16 @@ async def resting_documents(
         note_document(ns, uri, revision=read.revision if read else 0)
         listed.append(_listed(ns, uri, read))
     return RestingDocuments(listed, len(live))
+
+
+async def _known_resting(
+    org: str, namespace: str, keys: Sequence[str]
+) -> list[link_targets.Address]:
+    """Of the first RESTING_COUNTED documents in (namespace, source_uri) order that rest on
+    any of `keys`, those the caller may know of, in that order."""
+    pages = await document_links.resting_pages(org, namespace, keys, limit=RESTING_COUNTED)
+    known = await link_targets.readable_rows(org, pages) if pages else set()
+    return [p for p in pages if p in known]
 
 
 async def _masked(

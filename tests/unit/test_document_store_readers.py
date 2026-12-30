@@ -391,6 +391,7 @@ APPLIES = frozenset(
         "knowledge.app.query._live_versions",
         "knowledge.app.report_counts._held",
         "knowledge.app.report_refs.revisions_now",
+        "knowledge.app.resting_documents._known_resting",
         "knowledge.app.resting_documents.resting_documents",
         "knowledge.app.search._held_where",
         "knowledge.app.search._where",

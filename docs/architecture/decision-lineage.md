@@ -1298,13 +1298,14 @@ moved, or the outcome digest on `decision.outcome`), the answer names the docume
 rest on it (`server/knowledge/app/resting_documents.py`): one prefix read of
 `loom.document_link_targets` for the keys, up to 1,000 documents in (namespace,
 source_uri) order; of those, the ones `link_targets.readable_rows` lets the caller know
-of, whose checks and withheld-copies reads count in no part of the request
-(`item_links_read.uncounted`) and keep what a check notes only for a namespace with a
+of. That read, whose rows include those of documents the caller may not read, and those
+checks and withheld-copies reads count in no part of the request
+(`item_links_read.uncounted`), and a check keeps what it notes only for a namespace with a
 document kept, so a document the caller may not read changes no figure, audit row or
-recorded check; then their heads (`link_targets.document_heads`, no title or text,
-following the Postgres document authority), which decide the live ones and the count; then
+recorded check. Then their heads (`link_targets.document_heads`, no title or text,
+following the Postgres document authority), which decide the live ones and the count, and
 the titles of the ones listed, at most 20, and, where a field class is hidden from the
-request, the item values those titles are masked by. A listed document the titles read no
+request, the item values those titles are masked by, count as the caller's own work. A listed document the titles read no
 longer finds is named by its source_uri, so the list and the count agree. A readable
 document past the first 1,000 is neither listed nor counted. `memory.backlinks` answers
 the same list for a decision key, up to its `limit`.

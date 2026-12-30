@@ -210,6 +210,71 @@ async def test_a_namespace_whose_every_resting_page_is_withheld_counts_no_statem
     assert got == without
 
 
+@pytest.mark.parametrize(
+    "hidden",
+    [("ops", "withheld.md"), ("docs~derived", "labelled.md")],
+    ids=["unreached", "labelled"],
+)
+async def test_a_resting_page_the_caller_may_not_read_moves_no_figure(
+    monkeypatch: pytest.MonkeyPatch, hidden: tuple[str, str]
+) -> None:
+    """Fails when the read of the resting pages counts in the request: a page of a
+    namespace the caller does not reach, or a labelled page of the derived shadow, that
+    rests on the decision adds a row to that read, and the request's `Server-Timing` and
+    ledger row would hold it, which a world without that page leaves alone. The heads and
+    titles of the pages the caller reads stay counted."""
+    from server.core import request_work
+    from server.knowledge.app import link_targets
+    from server.knowledge.store import document_links, documents
+    from server.observability.event_args import request_work_columns
+    from server.transport.http import server_timing_header
+
+    pages = [("docs", "a.md")]
+
+    def read(rows: int) -> None:
+        request_work.note_ch_summary(
+            {"read_rows": rows, "read_bytes": 64 * rows, "elapsed_ns": 10**6}
+        )
+
+    async def resting_pages(org, namespace, keys, *, limit, ch=None):
+        read(len(pages))
+        return list(pages)
+
+    async def readable(org, targets):
+        return {t for t in targets if t[0] == "docs"}
+
+    async def document_heads(org, targets, *, deleted=False):
+        read(len(targets))
+        return {t: object() for t in targets}
+
+    async def page_documents(org, addresses, **kw):
+        read(len(addresses))
+        return [
+            {"namespace": ns, "source_uri": uri, "title": uri, "revision": 1}
+            for ns, uri in addresses
+        ]
+
+    monkeypatch.setattr(document_links, "resting_pages", resting_pages)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
+    monkeypatch.setattr(link_targets, "document_heads", document_heads)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+
+    async def figures() -> tuple[Any, str, dict[str, str]]:
+        with request_work.http_owner({}):
+            bag = request_work.begin()
+            out = await rd.resting_documents("o", "n", [_D])
+            header = server_timing_header(9, 8, narrowed=False)
+        return out, header, request_work_columns(bag)
+
+    without = await figures()
+    pages.append(hidden)
+    got = await figures()
+
+    assert [(d.namespace, d.source_uri) for d in got[0].listed] == [("docs", "a.md")]
+    assert got == without
+    assert got[2]["out_ch_statements"] == "2"  # the readable page's head and title
+
+
 ORG, NS = "org-a", "a"
 ONE, TWO = "doc://made-up/one", "doc://made-up/two"
 STORED, SHOWN = "Call with ACME-7", "Call with masked"

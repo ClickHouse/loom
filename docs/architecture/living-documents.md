@@ -2365,12 +2365,14 @@ view (`mark_notes.source_clause`). `use_guidance.document_guidance(built_from=..
 `derived_from` and `derived_into`, the readable live pages naming the document: one
 reverse read takes the first 101 edges of each document, and a document left short of
 101 pages with edges left (a deleted page keeps its edges live) reads twice as many
-again, while a read takes at most 10,000 edges. The pages it reads are rows the reverse
-read found, so their checks and withheld-copies reads count in no part of the request
-(`item_links_read.uncounted`), and a check keeps what it notes only for a namespace with
-a page kept (`link_targets.readable_rows`, as [links](links.md#resolution-and-visibility)
-describes): a page the reader may not read changes no figure, audit row or recorded
-check of the request.
+again, while a read takes at most 10,000 edges. The reverse read reads the edges of pages
+the reader may not read, which take places among each document's first 101 and so decide
+whether a wider read runs and which pages are checked and titled. So every statement of
+the read, the reverse reads, the pages' checks and withheld-copies reads and their titles,
+counts in no part of the request (`item_links_read.uncounted`), and a check keeps what it
+notes only for a namespace with a page kept (`link_targets.readable_rows`, as
+[links](links.md#resolution-and-visibility) describes): a page the reader may not read
+changes no figure, audit row or recorded check of the request.
 
 **Confirm.** `link_confirm.confirm_sources` checks that the caller reads every
 `seen_source` before any part is looked up (a grant it could not read answers 503, not

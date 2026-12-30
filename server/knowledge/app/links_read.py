@@ -493,7 +493,18 @@ async def derived_into(
     are deleted ones, whose edges stay live. One reverse read for all of `docs`, the
     first `limit + 1` edges of each; the documents it leaves short of `limit + 1` pages,
     with edges left, read twice as many again, while such a read takes at most
-    NAMING_MAX edges (past that, what is listed and `more` are of the edges read)."""
+    NAMING_MAX edges (past that, what is listed and `more` are of the edges read). Every
+    statement counts in no part of the request (`item_links_read.uncounted`): the reverse
+    read reads the edges of pages the reader may not read, which take places in its
+    first `limit + 1` and so decide whether a wider read runs and which pages' checks
+    and titles are read."""
+    # Imported here: the item links read reaches this module through its imports.
+    from server.knowledge.app import item_links_read
+
+    return await item_links_read.uncounted(_derived_into(org, docs, limit))
+
+
+async def _derived_into(org: str, docs: Sequence[Key], limit: int) -> dict[Key, Into]:
     into: dict[Key, list[DerivedIntoOut]] = {k: [] for k in docs}
     seen: set[str] = set()  # the edges whose page was decided
     wanted, each = list(docs), limit + 1
@@ -515,15 +526,9 @@ async def derived_into(
 
 async def _dependants(org: str, edges: Sequence[LinkRow]) -> list[tuple[Key, DerivedIntoOut]]:
     """The live page each edge belongs to, when the reader reads it, with the source the
-    edge names. The pages' checks and withheld-copies reads count in no part of the
-    request (`item_links_read.uncounted`): a page the reader may not read runs them."""
-    # Imported here: the item links read reaches this module through its imports.
-    from server.knowledge.app import item_links_read
-
+    edge names."""
     pages = {(e["namespace"], e["source_uri"]) for e in edges}
-    readable = (
-        await item_links_read.uncounted(link_targets.readable_rows(org, pages)) if pages else set()
-    )
+    readable = await link_targets.readable_rows(org, pages) if pages else set()
     live = await titles(org, sorted(readable)) if readable else {}
     return [
         (

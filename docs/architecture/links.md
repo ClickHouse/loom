@@ -1585,6 +1585,16 @@ and in a worker's pass that binds a work bag, their statements count as the work
 them does, and they share that work's request memos; the memos bound to the principal stay
 apart.
 
+The document links that `knowledge.inspect` and the decision ops read run the same way.
+`derived_into`, the pages built from a document, reads `loom.document_links` through its
+reverse table, where an edge of a page the reader may not read takes a place among each
+document's first 101 and so decides whether a read twice as wide runs and which pages are
+checked and titled: every statement it sends, the titles read included, runs as private
+work. The documents that rest on a decision (`resting_documents`) are found by a read of
+`loom.document_link_targets` whose rows include those of documents the caller may not
+read: that read and the checks of what it found run as private work, and the heads and
+titles of the documents the caller may know of count as the caller's own work.
+
 The end read has no bound of pages or time: a bound that the dropped rows could reach would
 make the answer depend on them. So the pages one request sends, and with them its time and
 its statements in `system.query_log`, grow with the rows its checks drop at a popular

@@ -18,6 +18,7 @@ import pytest
 
 from server.auth import authz
 from server.core import request_work
+from server.core.naming import shadow_of
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import hit_marks, link_targets, links_read, marks_read
 from server.knowledge.app.links_read import PageLinks, ServedLinks
@@ -342,6 +343,58 @@ async def test_a_namespace_whose_every_dependant_is_withheld_counts_no_statement
     got = await figures()
 
     assert [d.namespace for d in got[0][OPEN_SRC][0]] == [NS]
+    assert got == without
+
+
+def _read(rows: int) -> None:
+    """One statement of the request that read `rows` rows (`request_work.note_ch_summary`)."""
+    request_work.note_ch_summary({"read_rows": rows, "read_bytes": 64 * rows, "elapsed_ns": 10**6})
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [("audit", "kb/hidden.md"), (shadow_of(NS), "kb/labelled.md")],
+    ids=["unreached", "labelled"],
+)
+async def test_a_dependant_the_reader_may_not_read_moves_no_figure(
+    naming: _Naming, monkeypatch: pytest.MonkeyPatch, hidden: tuple[str, str]
+) -> None:
+    """Fails when the reverse read of the edges, or a read its rounds decide, counts in
+    the request: a page of a namespace the caller does not reach, or a labelled page of
+    the derived shadow, built from OPEN_SRC adds its edge to the rows the reverse read
+    reads, and the unreached one, first by address, takes a place in the first read, so
+    a second read twice as wide and the titles read of the page it finds run. The
+    request's `Server-Timing` and ledger row would hold them, which a world without that
+    page leaves alone; the answer is the same in both."""
+    read = naming.read
+
+    async def reverse(org: str, targets: Any, **kw: Any) -> list[LinkRow]:
+        wanted = set(targets)
+        _read(sum((e["target_namespace"], e["target_uri"]) in wanted for e in naming.edges))
+        return await read(org, targets, **kw)
+
+    async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
+        _read(len(addresses))
+        return [_title_row(a, f"Title of {a[1]}") for a in addresses]
+
+    monkeypatch.setattr(document_links, "naming", reverse)
+    monkeypatch.setattr(documents, "page_documents", page_documents)
+
+    async def figures() -> tuple[Any, str, dict[str, str]]:
+        with request_work.http_owner({}):
+            bag = request_work.begin()
+            into = await links_read.derived_into(ORG, [OPEN_SRC], limit=2)
+            header = server_timing_header(9, 8, narrowed=False)
+        return into, header, request_work_columns(bag)
+
+    naming.edges = _dependants(OPEN_SRC, 3)
+    without = await figures()
+    naming.edges.append(_edge("hidden", OPEN_SRC, hidden))
+    got = await figures()
+
+    listed, more = got[0][OPEN_SRC]
+    assert [d.source_uri for d in listed] == [e["source_uri"] for e in naming.edges[:2]]
+    assert more is True
     assert got == without
 
 
