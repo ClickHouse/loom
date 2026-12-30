@@ -7,9 +7,10 @@ document, protection turned on before every replica runs the migration that adds
 repository's document protected in Loom, a removal by someone who neither set it nor
 administers the namespace, a removal refused as theirs when its setter or admin check
 could not be read, a removal answered as an outage because an earlier read failed, a
-refusal that names an erased protector, a call that sends the stored state rewriting the
-row, a stored change without its audit row, or a route whose row drops the protection of
-the row it replaces."""
+refusal that names an erased protector, an admin check of a labelled document asked of
+the derived shadow that stores it (which the gate refuses everyone) or a refusal naming
+that shadow, a call that sends the stored state rewriting the row, a stored change without
+its audit row, or a route whose row drops the protection of the row it replaces."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ import pytest
 
 from server.auth import fail_closed
 from server.code.domain.index.repo_documents import KIND_TAG
+from server.core import naming
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -42,8 +44,10 @@ from tests.unit.test_knowledge_delete_looks_again import URI, _bulk_add
 from tests.unit.test_knowledge_write_claims import ROUTES, _Claimed, _metadata
 
 ORG, NS = "acme", "docs"
+SHADOW = naming.shadow_of(NS)
 PERSON, OTHER = "human:dana", "human:bo"
 AT = datetime(2026, 1, 2, 3, 4, 5)
+LABEL = 7  # a labelled document's label set
 
 
 def _doc(uri: str = "a.md", **fields: Any) -> DocumentRow:
@@ -65,6 +69,9 @@ def _input(protected: bool | None) -> KnowledgeUpdateMetadataInput:
     )
 
 
+UNPROTECTED = {"protected_by": "", "protected_at": None, "protected_channel": ""}
+
+
 @pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """An HTTP call on a server that requires sign-in and whose fleet runs protection;
@@ -75,13 +82,17 @@ def server(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "admin": False,
         "asked": [],
         "aliases_unread": False,
+        "reached": [],
     }
 
     async def fleet_at(_ch: Any, migration: int) -> bool:
         state["asked"].append(migration)
         return bool(state["fleet"])
 
-    async def row_reach(_org: str, _ns: str, _role: Any) -> bool | None:
+    async def row_reach(_org: str, ns: str, _role: Any) -> bool | None:
+        state["reached"].append(ns)
+        if naming.is_reserved_name(ns):  # as the gate: no caller reaches a derived shadow
+            return False
         return state["admin"]  # None: the grant could not be read
 
     async def subject_aliases(_org: str, subject: str) -> list[str]:
@@ -173,12 +184,11 @@ async def test_a_repository_document_is_protected_in_its_repository(
 async def test_its_setter_under_any_spelling_or_an_admin_removes_it(
     server: dict[str, Any],
 ) -> None:
-    unprotected = {"protected_by": "", "protected_at": None, "protected_channel": ""}
-    assert await _fields(False, _doc(protected_by=PERSON)) == unprotected
+    assert await _fields(False, _doc(protected_by=PERSON)) == UNPROTECTED
     aliased = _doc(protected_by="human:dana@example.com")
-    assert await _fields(False, aliased, actor="human:dana") == unprotected
+    assert await _fields(False, aliased, actor="human:dana") == UNPROTECTED
     server["admin"] = True
-    assert await _fields(False, _doc(protected_by=OTHER)) == unprotected
+    assert await _fields(False, _doc(protected_by=OTHER)) == UNPROTECTED
 
 
 async def test_anyone_else_is_told_who_can_remove_it(server: dict[str, Any]) -> None:
@@ -237,6 +247,39 @@ async def test_the_single_user_removes_any_protection(
 ) -> None:
     monkeypatch.setattr(protection, "single_user_person", lambda: "you")
     assert (await _fields(False, _doc(protected_by=OTHER), actor="human:you"))["protected_by"] == ""
+
+
+def _shadowed(**fields: Any) -> DocumentRow:
+    """A labelled document at a.md, stored in NS's derived shadow under LABEL."""
+    return _doc(namespace=SHADOW, label_set_id=LABEL, input_namespaces=["finance"], **fields)
+
+
+async def test_an_admin_removes_the_protection_of_a_labelled_document(
+    server: dict[str, Any],
+) -> None:
+    """A labelled document stored in the derived shadow is administered in its target,
+    the namespace a grant names: the gate refuses every caller the shadow itself."""
+    server["admin"] = True
+    assert await _fields(False, _shadowed(protected_by=OTHER)) == UNPROTECTED
+    assert server["reached"] == [NS]
+
+
+async def test_a_refusal_over_a_labelled_document_names_its_namespace(
+    server: dict[str, Any],
+) -> None:
+    with pytest.raises(AuthInsufficientError) as refused:
+        await _fields(False, _shadowed(protected_by=OTHER))
+    assert refused.value.extra == {
+        "reason": "protection_owner",
+        "can_remove": [OTHER, f"admins of {NS}"],
+    }
+    assert SHADOW not in refused.value.message
+    server["admin"] = None
+    with pytest.raises(BackendUnavailableError) as unread:
+        await _fields(False, _shadowed(protected_by=OTHER))
+    assert (
+        unread.value.message == f"whether you administer {NS} could not be verified; retry shortly"
+    )
 
 
 def test_protection_is_hidden_from_mcp() -> None:

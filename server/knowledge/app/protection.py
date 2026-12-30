@@ -5,8 +5,11 @@ Only a person over HTTP sets or removes it (`document_rules.require_person`). It
 turned on only where it holds: on a server that requires sign-in, or that answers its
 single user, and once every live replica enforces it. It is removed by the person who
 set it, under any spelling the directory ties to them, or by an admin of the namespace.
-A repository's document is read-only in Loom already: protecting it is refused, and the
-repository is where it is protected.
+A labelled document stored in its namespace's derived shadow is administered in that
+namespace, the one a grant names. The edit reaches these checks only over a document the
+caller's label scope serves (`writes._edit_under_claim`), so no refusal confirms one the
+caller may not read. A repository's document is read-only in Loom already: protecting it
+is refused, and the repository is where it is protected.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from typing import Any
 
 from server.auth import aliases, authz, fail_closed
 from server.auth.single_user import single_user_person
+from server.core import naming
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -89,7 +93,9 @@ async def protection_fields(
 
 async def _require_remover(doc: DocumentRow, actor: str) -> None:
     """403 `protection_owner` unless `actor` set the protection on `doc` or administers
-    its namespace; 503 when a check cannot be read and none allows it."""
+    its target, the namespace a grant names and a reply shows (the gate refuses every
+    caller a derived shadow); 503 when a check cannot be read and none allows it."""
+    namespace = naming.target_of(doc.namespace)
     setter, setter_unread = trust.subject_of(doc.protected_by), False
     if setter:
         fail_closed.reset()
@@ -98,19 +104,19 @@ async def _require_remover(doc: DocumentRow, actor: str) -> None:
         setter_unread = fail_closed.unreadable()  # the setter's other spellings
     if single_user_person():
         return
-    admin = await authz.row_reach(doc.org, doc.namespace, Role.ADMIN)
+    admin = await authz.row_reach(doc.org, namespace, Role.ADMIN)
     if admin:
         return
     if admin is None or setter_unread:  # unread: the outage's answer, not the person's
-        what = f"administer {doc.namespace}" if admin is None else "set this protection"
+        what = f"administer {namespace}" if admin is None else "set this protection"
         raise BackendUnavailableError(f"whether you {what} could not be verified; retry shortly")
     person = mark_notes.actor_label(doc.protected_by)  # '' for a protector erased since
-    admins = f"admins of {doc.namespace}"
+    admins = f"admins of {namespace}"
     raise AuthInsufficientError(
         mark_notes.refusal_text(
             "protection_owner" if person else "protection_owner_no_actor",
             person=person,
-            ns=doc.namespace,
+            ns=namespace,
         ),
         reason="protection_owner",
         can_remove=[doc.protected_by, admins] if person else [admins],
