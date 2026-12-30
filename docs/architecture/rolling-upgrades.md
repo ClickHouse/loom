@@ -28852,10 +28852,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       counts no link of a labelled revision's earlier versions in the target, which N
       counts for a reader of the revision, nor of a shared hit's source stored under
       another key than the copy's, which N counts where the caller reads the source, and
-      counts a link written again after its tombstone only once a merge drops the
-      tombstone, which N counts before. Both count nothing for a conversation chunk or an
-      observation. The count writes nothing, so a rollback needs no step, and no operator
-      step is needed.
+      counts a link written again in a later second than its tombstone only once a merge
+      drops the tombstone, which N counts before. Both count nothing for a conversation
+      chunk or an observation. The count writes nothing, so a rollback needs no step, and
+      no operator step is needed.
       `tests/unit/test_evidence_support_readable.py` checks N's side; the mixed-version
       gate does not check this rule.
 

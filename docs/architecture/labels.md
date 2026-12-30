@@ -3538,11 +3538,11 @@ the key is set again the new memory's alone (`named_memories.copy_source_term`).
 judged by the latest row of its key and turn, the one a merge keeps, or by its tombstone
 where a live row and a tombstone share the whole second of `created_at`: a turn two
 memories of one key link counts for the memory of that row alone, and a link written again
-after its tombstone counts, merged or not. It reads no turn, so where a capture stored a
-link's turn changes no count. Every other read that serves a session's turns reads the
-target alone, the session read that tells whether a session holds evidence turns among
-them (`session_lexical.session_source`), so such a turn never shows. Who may delete a
-session counts such a turn only for its writer and an admin of the namespace
+in a later second than its tombstone counts, merged or not. It reads no turn, so where a
+capture stored a link's turn changes no count. Every other read that serves a session's
+turns reads the target alone, the session read that tells whether a session holds evidence
+turns among them (`session_lexical.session_source`), so such a turn never shows. Who may
+delete a session counts such a turn only for its writer and an admin of the namespace
 (`session_writers`, `session_reach.delete_verdict`): another reader's turn neither refuses
 a delete nor confirms the session, a session of the caller's turns there alone stays
 theirs to delete, and the session's erasure deletes them. The raw-turn chunks are stored

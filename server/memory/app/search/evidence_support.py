@@ -44,8 +44,8 @@ def _support_sql(named: Sequence[MemoryTerm], copied: Sequence[MemoryTerm], in_s
     and whether that row is a tombstone, which ends the link, read over the flag since
     `argMax` skips NULLs. `created_at` is whole seconds, and a tie goes to the tombstone,
     which a merge keeps when it is written last: `stamp` orders by `created_at` and then
-    the flag in one integer, since a tuple key doubles the aggregation's memory on a key
-    many rows link. The statement is filled by `fill_terms`."""
+    the flag in one integer, since a tuple key nearly doubles the aggregation's memory on a
+    key many rows link. The statement is filled by `fill_terms`."""
     served: list[str] = []
     if named:
         served.append(f"""

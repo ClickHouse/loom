@@ -813,8 +813,8 @@ of another row of the same key that the caller is not served. A record hit names
 memory it cites. A shared hit names the row its copy was promoted from and counts the
 memory of that row's newest version, only where the search reads it and while that version
 in the namespace is live: a restored memory's own links, and after the key is set again
-the new memory's alone. A copy that names no memory, a conversation chunk and an
-observation count nothing: no link is stored under their keys.
+the new memory's alone. A copy that names no memory counts nothing. A conversation chunk
+and an observation count nothing either: no link is stored under their keys.
 
 ### Where an empty answer looked
 
