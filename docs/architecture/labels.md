@@ -4446,14 +4446,15 @@ tombstoned one included.
   refused, one that settles or is held as a draft included, so over such a held document
   it is refused alike. Any other live document under the other name, one beside a head the
   caller is served, a shadow document under a write that lands in the target, or one the
-  caller is served, is checked once the write is past every step that answers or refuses
-  it without storing anything (`unchanged`, a guarded `conflict`, a draft, the store's row
-  check, a required suite, the org's documents limit) and its chunking, and before it
-  stores the original's bytes or embeds (`writes._other_name_held`), so a hold there
-  refuses no write that leaves the document as it is, and a write refused anyway answers
-  as with no hold: a kept version under the other name refuses no write (`Pair.others`
-  leaves it out), so there a refusal says a hold wherever it comes, and coming last it
-  costs the caller a write that would otherwise be stored. Before the claim and again
+  caller is served, is checked once the write is past the steps that answer or refuse it
+  over what it sends and the documents its caller is served (`unchanged`, a guarded
+  `conflict`, a draft, an original that is no base64, the store's row check, a required
+  suite, the org's documents limit) and its chunking, and before it stores the original's
+  bytes or embeds (`writes._other_name_held`), so a hold there refuses no write that
+  leaves the document as it is, and a write those refuse answers as with no hold: a kept
+  version under the other name refuses no write (`Pair.others` leaves it out), so there a
+  refusal says a hold wherever it comes, and coming last it costs the caller a write that
+  is stored unless storing its original or embedding it fails. Before the claim and again
   under it, a held source tag the write drops from a head under the name it lands in that
   the caller is not served, live or deleted; and each removal decides from the holds read
   under the claim, all of them before any is removed, as does a document under the other
@@ -4491,29 +4492,29 @@ tombstoned one included.
   check refuses its row, and here it stops at the removal, before them. A document removed
   under the other name keeps what its delete leaves (its `derived_from` edges, live for a
   restore) under its own name, which the write's row, stored and read under the other
-  name, never reads, so no end runs for it. A head stored
-  there since the write read the address is judged under the claim as that read judges a
-  head (`labels.over_other_side`), and one it refuses is never removed or written over in
-  passing: a person's kept version the caller is not served, a shared version under a kept
-  write, and the caller's own kept version under a write that is not kept while the caller
-  is served a newer version under the other name. A write of the text the head holds,
-  which applies its links to that head, judges it so too. The write is refused 409, and
-  its retry's read of the address refuses it (422 `row_key_held` or `kept_beside_shared`).
-  Once the write is decided, just before the store, what the deleted document then at the
-  address left there, the removed head or one deleted before, ends, so the row takes none
-  of its edges or marks (`document_effects.end_left_behind`): its `derived_from` edges,
-  which a delete leaves live for a restore, and what a delete whose effects did not land
-  or are still to publish leaves (anchors, parse record, open marks, `replaces` and
-  `rests_on` edges). The end's own statements run as private work, so the request's
-  counted work, spans and metrics leave them out, and a failure of the end refuses the
-  write. A write that then stores nothing, its end failed or its store known not to have
-  landed with its head unmoved, writes those `derived_from` edges back live, as private
-  work too and under the claim to its end (`EndedLineage.take_back`), so a restore of that
-  document observes them again. A store that may have landed leaves them ended: under the
-  ClickHouse authority a document insert that was sent and answered by a failure, under
-  the Postgres authority a commit whose answer was lost, and a row in that is still to
-  publish or whose older chunks were not retired. So does a store a moved head refused,
-  since another version then holds the address.
+  name, never reads, so no end runs for it. A head stored there since the write read the
+  address is judged under the claim as that read judges a head (`labels.over_other_side`),
+  and one it refuses is never removed or written over in passing: a person's kept version
+  the caller is not served, a shared version under a kept write, and the caller's own kept
+  version under a write that is not kept while the caller is served a newer version under
+  the other name. A write of the text the head holds, which applies its links to that
+  head, judges it so too. The write is refused 409, and its retry's read of the address
+  refuses it (422 `row_key_held` or `kept_beside_shared`). Once the write is decided, just
+  before the store, what the deleted document then at the address left there, the removed
+  head or one deleted before, ends, so the row takes none of its edges or marks
+  (`document_effects.end_left_behind`): its `derived_from` edges, which a delete leaves
+  live for a restore, and what a delete whose effects did not land or are still to publish
+  leaves (anchors, parse record, open marks, `replaces` and `rests_on` edges). The end's
+  own statements run as private work, so the request's counted work, spans and metrics
+  leave them out, and a failure of the end refuses the write. A write that then stores
+  nothing, its end failed or its store known not to have landed with its head unmoved,
+  writes those `derived_from` edges back live, as private work too and under the claim to
+  its end (`EndedLineage.take_back`), so a restore of that document observes them again. A
+  store that may have landed leaves them ended: under the ClickHouse authority a document
+  insert that was sent and answered by a failure, under the Postgres authority a commit
+  whose answer was lost, and a row in that is still to publish or whose older chunks were
+  not retired. So does a store a moved head refused, since another version then holds the
+  address.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any

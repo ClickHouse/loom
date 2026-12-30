@@ -223,7 +223,7 @@ class _Fresh(NamedTuple):
     under its turn's claim and the put verified, already in the write's namespace (`b64`
     '')."""
 
-    sha: str  # '' for bytes that are no base64, refused when they are stored
+    sha: str
     size: int
     content_type: str
     filename: str
@@ -300,8 +300,9 @@ def folded_metadata(
 
 def _fresh_original(body: KnowledgeAddInput, stored: Original | None = None) -> _Fresh | None:
     """The original a write of `body` brings: `stored`, a source worker's verified upload
-    (ValueError beside bytes the body sends), else the bytes the body sends; None for
-    neither. The only reader of `original_bytes_b64`."""
+    (ValueError beside bytes the body sends), else the bytes the body sends, refused 422
+    when they are no base64, before the write reads or decides anything over them; None
+    for neither. The only reader of `original_bytes_b64`."""
     sent = body.original_bytes_b64
     if stored is not None:
         if sent:
@@ -312,11 +313,10 @@ def _fresh_original(body: KnowledgeAddInput, stored: Original | None = None) -> 
         return None
     try:
         raw = base64.b64decode(sent, validate=True)
-    except (binascii.Error, ValueError):
-        sha, size = "", 0
-    else:
-        sha, size = hashlib.sha256(raw).hexdigest(), len(raw)
-    return _Fresh(sha, size, body.blob_content_type.strip(), body.original_filename, sent)
+    except (binascii.Error, ValueError) as e:
+        raise ValidationError(f"original_bytes_b64 is not valid base64: {e}") from e
+    sha = hashlib.sha256(raw).hexdigest()
+    return _Fresh(sha, len(raw), body.blob_content_type.strip(), body.original_filename, sent)
 
 
 def _sha_of(fresh: _Fresh | None) -> str:
@@ -789,13 +789,14 @@ async def _other_name_held(body: KnowledgeAddInput, scope: LabelScope | None) ->
     over every version at the address the caller does not read, and one it is served
     (`_replaced`) 423, as `knowledge.delete` refuses the delete of a held document
     (`_refuse_served_held`, through the request's label scope `scope`). `prepare_text`
-    runs it once the write is past every step that answers or refuses it without storing
-    anything (`unchanged`, a guarded `conflict`, a draft, the store's row check, a required
-    suite, the org's documents limit) and its chunking, and before it stores the
-    original's bytes or embeds: a write refused anyway answers as it does with no hold, so
-    learning of a hold costs the caller a write that would otherwise be stored. Decided
-    from the holds the request read before (`_target_holds`), so it sends no statement but
-    the 423's own; under the claim the holds read again decide
+    runs it once the write is past the steps that answer or refuse it over what it sends
+    and the documents its caller is served (`unchanged`, a guarded `conflict`, a draft, an
+    original that is no base64, the store's row check, a required suite, the org's
+    documents limit) and its chunking, and before it stores the original's bytes or
+    embeds: a write those refuse answers as it does with no hold, so learning of a hold
+    costs the caller a write that is stored unless storing its original or embedding it
+    fails. Decided from the holds the request read before (`_target_holds`), so it sends
+    no statement but the 423's own; under the claim the holds read again decide
     (`_head_after_removing_unserved`)."""
     hidden = getattr(body, "_unserved_elsewhere", ())
     served = getattr(body, "_replaced", ())
@@ -918,10 +919,7 @@ async def _resolve_blob(
     if fresh is not None and not fresh.b64:
         return fresh.sha, fresh.size, blob_content_type, original_filename
     if fresh is not None:
-        try:
-            raw = base64.b64decode(fresh.b64, validate=True)
-        except (binascii.Error, ValueError) as e:
-            raise ValidationError(f"original_bytes_b64 is not valid base64: {e}") from e
+        raw = base64.b64decode(fresh.b64)  # base64, as `_fresh_original` checked
         from server.knowledge.store import blobs
 
         blob_path = await blobs.put(input.org, input.namespace, raw, uploader=uploader)
@@ -1735,11 +1733,12 @@ async def prepare_text(
     unfurled: unfurl.Sections | None | unfurl.Carry = unfurl.CARRY,
 ) -> PreparedText | write_outcome.Settled:
     """What a text write does before its source's claim, and takes none for: it reads the
-    source (the read under the claim decides; this one refuses early), judges the write
-    and the documents its `replaces` names (`_verdict`, as `review_route` or `route`: 423
-    for new text on a repository's document; a draft's publish by a person, `publish`,
-    is not judged), plans it over the source (the source's locks refuse here): refusals
-    that hold whatever revision the write names come first; then it answers a guarded
+    source (the read under the claim decides; this one refuses early), refuses an original
+    that is no base64 (`_fresh_original`), judges the write and the documents its
+    `replaces` names (`_verdict`, as `review_route` or `route`: 423 for new text on a
+    repository's document; a draft's publish by a person, `publish`, is not judged),
+    plans it over the source (the source's locks refuse here): refusals that hold
+    whatever revision the write names come first; then it answers a guarded
     write the document already holds or whose `expected_revision` is not live
     (`write_outcome.Settled`, nothing embedded), refuses a write over a head ClickHouse
     does not hold, which a guarded one answers as a `conflict` (`_settle_left_out`),
@@ -1812,7 +1811,7 @@ async def prepare_text(
         )
     keyed = await _keyed(body.org, body.namespace, body, plan, chunks, marks)
     # Only a write that goes on to remove the other name's document is refused for its
-    # hold, once nothing but storing it is left: a write refused anyway answers as without.
+    # hold, past every check of what it sends: a write one of them refuses answers alike.
     await _other_name_held(body, scope)
     # New bytes are stored now, content-addressed; without them the prior's original
     # carries forward, so a metadata-only edit keeps the user's download.
@@ -2495,7 +2494,7 @@ async def _retire_beside(
     """`_supersede_other_name` for a write not yet published, under the claim it holds: a
     send without an answer keeps the claim past the write. It runs when the claim's read
     found a live document under the other name that the request is served
-    (`other_name_served`), the read a hold there refused the write by
+    (`other_name_served`), the read whose documents a hold there refuses the write over
     (`_head_after_removing_unserved`). A published write's caller retires the document
     after the claim (`_write_labelled`)."""
     if unpublished is not None and other_name_served:
@@ -3076,14 +3075,14 @@ async def _write_labelled(
     the write is judged and prepared, before anything of it is stored
     (`labels.record_write`); once it is published, the documents its caller is served
     under the other name go (`_supersede_other_name`) when the claim's read found one,
-    the read over which a hold there refused the write (`CommitResult.other_name_served`),
-    so whether that step runs depends on no document the caller cannot read: one there it
-    is not served went under the write's claim (`commit_text`). A stored write is counted
-    (`labels.count_stored`) and leaves one audit row with the label's fields and the
-    documents it cites. A write committed but not yet published does all of it, its
-    retirement under its own claim (`commit_text`), then answers its refusal, or the
-    failure of the links it sent (`PublicationPending.unapplied`), which a repeat
-    applies."""
+    the read whose documents a hold there refuses the write over
+    (`CommitResult.other_name_served`), so whether that step runs depends on no document
+    the caller cannot read: one there it is not served went under the write's claim
+    (`commit_text`). A stored write is counted (`labels.count_stored`) and leaves one
+    audit row with the label's fields and the documents it cites. A write committed but
+    not yet published does all of it, its retirement under its own claim (`commit_text`),
+    then answers its refusal, or the failure of the links it sent
+    (`PublicationPending.unapplied`), which a repeat applies."""
     org, target = w.body.org, naming.target_of(w.body.namespace)
 
     async def record() -> None:
@@ -3464,8 +3463,16 @@ async def handle_knowledge_upsert(
         )
     assert isinstance(p, PreparedText)  # a commit came from a prepared write
     await _retire_overtaken(org, ns, {uri: r.version}, p.now, p.embedder.model_name)
-    hints = (duplicate_of_uri, await _duplicate_chunks(input, r) if duplicate_hints else 0)
-    return await _published(input, p, r, refused, hints, superseded_count, stamp["actor"])
+    return await _published(
+        input,
+        p,
+        r,
+        refused,
+        duplicate_of_uri=duplicate_of_uri,
+        duplicate_chunk_count=await _duplicate_chunks(input, r) if duplicate_hints else 0,
+        superseded=superseded_count,
+        actor=stamp["actor"],
+    )
 
 
 async def _published(
@@ -3473,14 +3480,17 @@ async def _published(
     p: PreparedText,
     r: CommitResult,
     refused: Sequence[Refused],
-    hints: tuple[str, int],
+    *,
+    duplicate_of_uri: str,
+    duplicate_chunk_count: int,
     superseded: int,
     actor: str,
 ) -> KnowledgeUpsertOutput:
     """The answer of a `knowledge.upsert` of `input` that published `r`, prepared as `p`:
-    the duplicate `hints` (the document of the same text under another address, and how
-    many of its chunks another address holds), the `superseded` chunk count, and the
-    warnings of its effects and of the `refused` decision items, by `actor`. It carries
+    its duplicate hints (`duplicate_of_uri`, the document of the same text under another
+    address, and `duplicate_chunk_count`, how many of its chunks another address holds),
+    the `superseded` chunk count, and the warnings of its effects and of the `refused`
+    decision items, by `actor`. It carries
     whether the claim's read found a served document under the other name, which the
     labelled write retires (`CommitResult.other_name_served`), off the wire."""
     out = KnowledgeUpsertOutput(
@@ -3489,8 +3499,8 @@ async def _published(
         chunks_superseded=superseded,
         embedding_model=p.embedder.model_name,
         embedding_dim=p.embedder.dim,
-        duplicate_of_uri=hints[0],
-        duplicate_chunk_count=hints[1],
+        duplicate_of_uri=duplicate_of_uri,
+        duplicate_chunk_count=duplicate_chunk_count,
         namespace=input.namespace,
         source_uri=input.source_uri,
         outcome="published",

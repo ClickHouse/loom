@@ -268,7 +268,14 @@ def test_a_version_stamped_after_the_delete_is_left_alone(
         if rows[0]["superseded_at"] is not None and not newer:
             newer.append(documents_repo.version_past())
             await store.insert_chunks(
-                [{"source_uri": URI, "doc_version": newer[0], "content": "third text"}]
+                [
+                    {
+                        "namespace": "n",
+                        "source_uri": URI,
+                        "doc_version": newer[0],
+                        "content": "third text",
+                    }
+                ]
             )
         return written
 
@@ -291,7 +298,14 @@ def _a_tied_write(monkeypatch: pytest.MonkeyPatch, store: _Deletes) -> list[int]
         if own and not tied:
             tied.append(own[0]["version"])
             await store.insert_chunks(
-                [{"source_uri": URI, "doc_version": tied[0], "content": "tied text"}]
+                [
+                    {
+                        "namespace": "n",
+                        "source_uri": URI,
+                        "doc_version": tied[0],
+                        "content": "tied text",
+                    }
+                ]
             )
         return written
 

@@ -192,8 +192,15 @@ class DocumentStore:
     async def retire_versions(
         self, org: str, namespace: str, versions: Any, *, embedding_models: Any, when: Any
     ) -> None:
-        self.own_retirements += [(namespace, u, int(v)) for u, v in versions]
-        self.retired |= set(self.own_retirements)
+        own = [(namespace, u, int(v)) for u, v in versions]
+        self.own_retirements += own
+        named = {(u, v) for _, u, v in own}
+        self.retired |= set(own) | {
+            chunk_key(c)
+            for c in self.chunks
+            if (c["source_uri"], c["doc_version"]) in named
+            and c.get("namespace", namespace) == namespace
+        }
 
     def delete(self, uri: str, *, past: int, elsewhere: bool = False, namespace: str = "") -> None:
         """A delete of `uri` as it lands under the ClickHouse authority: the chunk

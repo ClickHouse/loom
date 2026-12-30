@@ -2176,9 +2176,10 @@ async def test_a_served_other_name_document_found_only_under_the_claim_goes_afte
 ) -> None:
     """Fails when a live document under the other name of a write's address that its
     caller is served, stored there since the write read the address and before its
-    claim, stays beside the row: the claim's read, the one a hold on it refuses the write
-    423 by, decides that the write retires it, once the row is published, or for a row
-    committed but not yet published, under the write's own claim before it answers."""
+    claim, stays beside the row: the claim's read, the read whose documents a hold there
+    refuses the write over (423), decides that the write retires it, once the row is
+    published, or for a row committed but not yet published, under the write's own claim
+    before it answers."""
     from server.core.pg_lease import PublicationPending
     from server.memory.domain.labels import Pair
     from tests.unit.document_store_fake import DocumentWrites
@@ -2212,6 +2213,42 @@ async def test_a_served_other_name_document_found_only_under_the_claim_goes_afte
     assert (stored.namespace, stored.content, stored.superseded_at) == (NS, "new text", None)
     assert apart[URI].superseded_at is not None
     assert store.log.index("row written") < store.log.index("removed")
+
+
+async def test_a_served_other_name_document_gone_by_the_claim_takes_no_second_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a published write whose read before its claim found a live document
+    under the other name of its address that its caller is served, gone by the claim,
+    takes the address's claim again to retire it: only the claim's read, which finds
+    nothing there, decides the retirement, so the write takes its own claim alone."""
+    from server.memory.domain.labels import Pair
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _labelled_upsert(monkeypatch, apart=False)
+
+    async def scope(*_: Any, **__: Any) -> label_scope.LabelScope:
+        return _READS_SHADOW
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    store = DocumentWrites(monkeypatch)
+    _shadow_apart(monkeypatch, store, None)  # deleted since the read before the claim
+    retire = writes._supersede_other_name
+    retired: list[tuple[str, ...]] = []
+
+    async def supersede(*named: str) -> None:
+        retired.append(named)
+        await retire(*named)
+
+    monkeypatch.setattr(writes, "_supersede_other_name", supersede)
+    gone = _doc(SHADOW, 1)
+    body = KnowledgeUpsertInput(
+        org=ORG, namespace=NS, source_uri=URI, content="new text", title="T"
+    )
+    answer, _ = await _upsert_sent(monkeypatch, Pair(gone, (), (gone,)), [], body)
+    assert answer["outcome"] == "published"
+    assert (len(store.claims.taken()), retired) == (1, [])
+    assert store.documents[URI].content == "new text"
 
 
 @pytest.mark.parametrize("when", ["before the claim", "under the claim"])
@@ -2527,17 +2564,18 @@ async def test_a_hold_on_a_document_under_the_other_name_refuses_only_a_write_th
 
 
 @pytest.mark.legal_holds  # the target's holds read as stored
-@pytest.mark.parametrize("refusal", ["quota", "checks required"])
+@pytest.mark.parametrize("refusal", ["quota", "checks required", "bad base64"])
 async def test_a_write_refused_before_it_stores_answers_alike_over_a_held_other_name_document(
     monkeypatch: pytest.MonkeyPatch, refusal: str
 ) -> None:
-    """Fails when a write that the org's documents limit or a required regression suite
-    refuses before it stores anything answers otherwise over a held live document under
-    the other name of its address that its caller is not served than at an address with
-    no such document: the hold, which refuses only a write that would remove the document,
-    is checked once nothing but storing the write is left, so the caller learns of it only
-    at the cost of a write that would otherwise be stored. Both send the same statements
-    and store nothing."""
+    """Fails when a write that the org's documents limit, a required regression suite or
+    an original that is no base64 refuses before it stores anything answers otherwise
+    over a held live document under the other name of its address that its caller is not
+    served than at an address with no such document: the hold, which refuses only a write
+    that would remove the document, is checked after every refusal of what the write
+    sends, so the caller learns of it only at the cost of a write that is stored unless
+    storing its original or embedding it fails. Both send the same statements and store
+    nothing."""
     from server.core import org_quota
     from server.core.errors import ChecksRequiredError, QuotaExceededError
     from server.knowledge.app import document_gate
@@ -2551,7 +2589,7 @@ async def test_a_write_refused_before_it_stores_answers_alike_over_a_held_other_
             raise QuotaExceededError("documents", 1, 1, 1, "2024-05-01T10:00:00+00:00")
 
         monkeypatch.setattr(org_quota, "refuse", refuse)
-    else:
+    elif refusal == "checks required":
 
         async def require(*_: Any) -> Any:
             raise ChecksRequiredError(())
@@ -2559,8 +2597,9 @@ async def test_a_write_refused_before_it_stores_answers_alike_over_a_held_other_
         monkeypatch.setattr(document_gate, "require", require)
     store = DocumentWrites(monkeypatch)
     apart = _shadow_apart(monkeypatch, store, None)
+    sent = {"original_bytes_b64": "not base64!"} if refusal == "bad base64" else {}
     body = KnowledgeUpsertInput(
-        org=ORG, namespace=NS, source_uri=URI, content="new text", title="T"
+        org=ORG, namespace=NS, source_uri=URI, content="new text", title="T", **sent
     )
     empty, empty_sent = await _upsert_sent(monkeypatch, Pair(None, (), ()), [], body)
     hidden = _doc(SHADOW, 1, "source:crm")
@@ -2569,11 +2608,100 @@ async def test_a_write_refused_before_it_stores_answers_alike_over_a_held_other_
     held, held_sent = await _upsert_sent(
         monkeypatch, pair, [_hold(("source", "crm", "src-1"))], body
     )
-    code = QuotaExceededError.code if refusal == "quota" else ChecksRequiredError.code
-    assert held == empty and empty["code"] == code
+    codes = {"quota": QuotaExceededError.code, "checks required": ChecksRequiredError.code}
+    assert held == empty and empty["code"] == codes.get(refusal, ValidationError.code)
+    if refusal == "bad base64":
+        assert empty["message"].startswith("original_bytes_b64 is not valid base64")
     assert held_sent == empty_sent
     assert (store.embedder.texts, store.document_inserts) == ([], 0)
     assert (store.documents, apart) == ({}, {URI: hidden})
+
+
+# The request reads the target, but not a target row carrying the removal entry `r1`, and
+# the shadow's label set LABELLED.
+_READS_SHADOW_ONLY = label_scope.LabelScope(
+    targets=(NS,),
+    shadows={SHADOW: (LABELLED,)},
+    unheld={NS: ("r1",)},
+    loaded={SHADOW: frozenset({LABELLED})},
+)
+
+
+@pytest.mark.legal_holds  # the target's holds read as stored
+async def test_a_bulk_entry_refused_before_it_stores_answers_alike_over_a_held_other_name_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `knowledge.bulk_add` entry written alone in the shadow beside a head
+    its caller is served, which a required regression suite refuses before it stores
+    anything, answers otherwise over a held live target document its caller is not
+    served than over the head alone: the entry is refused as knowledge.upsert refuses
+    the write, after the same statements, and the hold decides nothing. With no suite
+    holding its text, the hold refuses it 422 `row_key_held`. An entry sends no
+    original's bytes, and one landing in the target is written with the batch, so the
+    suite, which holds the text it sends, is the refusal of what such an entry sends that
+    it meets before the hold check."""
+    from server.core import ch_schema_guard, request_work
+    from server.core.errors import ChecksRequiredError
+    from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput
+    from server.knowledge.app import document_gate
+    from server.memory.domain.labels import Pair
+    from tests.unit.ch_fake import RecordingCH
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _labelled_upsert(monkeypatch)  # lands in the shadow
+
+    async def scope(*_: Any, **__: Any) -> label_scope.LabelScope:
+        return _READS_SHADOW_ONLY
+
+    async def require(*_: Any) -> Any:
+        raise ChecksRequiredError(())
+
+    async def served_documents(*_: Any) -> dict[str, DocumentRow]:
+        return {}
+
+    async def nothing_pending(**_: Any) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    admitted = document_gate.require
+    monkeypatch.setattr(document_gate, "require", require)
+    monkeypatch.setattr(source_claims, "served_documents", served_documents)
+    monkeypatch.setattr(ch_schema_guard, "pending_tables", nothing_pending)
+    store = DocumentWrites(monkeypatch)
+    head = _doc(SHADOW, 1)
+    apart = _shadow_apart(monkeypatch, store, head)
+    call = KnowledgeBulkAddInput(
+        org=ORG, namespace=NS, entries=[{"source_uri": URI, "content": "new text", "title": "T"}]
+    )
+
+    async def answered(pair: Pair[DocumentRow], holds: list[Any]) -> tuple[Any, list[Any]]:
+        async def paired(*_: Any) -> Pair[DocumentRow]:
+            return pair
+
+        monkeypatch.setattr(source_claims, "document_pair", paired)
+        ch = RecordingCH(strict=False).on("FROM loom.legal_holds", holds)
+        ch.install(monkeypatch)
+        with request_work.bind(request_work.RequestWork()):
+            out = await writes.handle_knowledge_bulk_add_op(call)
+        return out.model_dump(), [(c.kind, c.sql, c.params) for c in ch.calls]
+
+    alone, alone_sent = await answered(Pair(head, (), (head,)), [])
+    hidden = _doc(NS, 1, "source:crm", removed="r1")
+    store.documents[URI] = hidden
+    held, held_sent = await answered(
+        Pair(head, (hidden,), (head, hidden)), [_hold(("source", "crm", "src-1"))]
+    )
+    assert held == alone and held_sent == alone_sent
+    refused = alone["outcomes"][0]
+    assert (refused["outcome"], refused["refused"]["code"]) == ("refused", "CHECKS_REQUIRED")
+    monkeypatch.setattr(document_gate, "require", admitted)
+    past_suite, _ = await answered(
+        Pair(head, (hidden,), (head, hidden)), [_hold(("source", "crm", "src-1"))]
+    )
+    refused = past_suite["outcomes"][0]["refused"]
+    assert (refused["code"], refused["reason"]) == ("VALIDATION_FAILED", "row_key_held")
+    assert (store.embedder.texts, store.document_inserts) == ([], 0)
+    assert (store.documents, apart) == ({URI: hidden}, {URI: head})
 
 
 # The request reads the target, but not a target row carrying the removal entry `r1`, and
