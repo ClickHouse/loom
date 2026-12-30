@@ -36,6 +36,7 @@ from server.knowledge.app import content_cutover, content_search, shard_reads
 from server.knowledge.domain import content_seal
 from server.knowledge.domain.access_groups import list_group, principals
 from server.knowledge.domain.access_list import AccessList, from_json, to_json
+from server.knowledge.domain.content_postings import doc_key8
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.hidden_text import HiddenSpan, passage_sha256
 from server.knowledge.domain.sources import (
@@ -331,6 +332,16 @@ async def _versions(entry: Entry, table: str) -> dict[tuple[bytes, int], int]:
     return {(bytes(r["doc_key"]), int(r["content_version"])): int(r["n"]) for r in rows}
 
 
+async def _posted(entry: Entry) -> set[tuple[int, int]]:
+    """The `(doc_key8, content_version)` pairs the shard holds postings of."""
+    rows = await _shard_rows(
+        entry,
+        "SELECT DISTINCT doc_key8, content_version FROM postings "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
+    )
+    return {(int(r["doc_key8"]), int(r["content_version"])) for r in rows}
+
+
 async def _heads(entry: Entry) -> list[dict[str, Any]]:
     return await _shard_rows(
         entry,
@@ -497,12 +508,12 @@ async def test_a_purged_tombstone_and_an_unhashed_head_verify_with_mains_hash(
 async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_refusal(
     shards: Shards, monkeypatch: pytest.MonkeyPatch, chunked: str
 ) -> None:
-    """Fails when a live head main keeps the text of is copied without it, or when the
-    first such head ends the copy: heads with no chunks, with chunks under another model
-    only (an embedder changed since), or with chunks of other text, which the copy would
-    rebuild, on pages either side of a document it copies. The copy leaves out their rows,
-    copies the rest, and refuses before it codes or verifies, counting them all and naming
-    the first."""
+    """Fails when a live head main keeps the text of is copied without it, when a row built
+    for such a head lands, or when the first such head ends the copy: heads with no chunks,
+    with chunks under another model only (an embedder changed since), or with chunks of
+    other text, for which the copy builds vectors and postings, on pages either side of a
+    document it copies. The rest is copied, and one refusal after the last page counts them
+    all and names the first."""
     monkeypatch.setattr(settings, "content_cutover_page_documents", 1)
     monkeypatch.setattr(content_cutover, "_NAMED", 1)
     org = unique_org("cutover-unchunked")
@@ -526,8 +537,10 @@ async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_r
     assert not await store.done(org, NS)
     entry = await _entry(org)
     copied = {(doc_address("doc://b-kept"), v)}
-    assert set(await _versions(entry, "heads")) == copied
-    assert set(await _versions(entry, "segments")) == copied
+    for table in ("heads", "segments", "vectors", "chunk_terms"):
+        assert set(await _versions(entry, table)) == copied, table
+    assert await _posted(entry) == {(doc_key8(k), cv) for k, cv in copied}
+    assert await _versions(entry, "embed_queue") == {}
     assert await _versions(entry, "vector_codes") == {}
 
 

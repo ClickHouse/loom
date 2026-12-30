@@ -88,7 +88,7 @@ _TABLES = (
 _TEXT = ("content", "hidden_json", "hidden_visible", "hidden_reviewed", *cc.SEALED_TEXT)
 # The head columns that name a version's writer, which its segments carry too.
 _WHO = ("agent", "user_id", "session_id")
-# How many of the documents it left out a refused copy names.
+# The most addresses a refusal names.
 _NAMED = 5
 
 
@@ -178,7 +178,7 @@ async def _copy_documents(c: ch.ContentShardClient, entry: Entry, expected: Expe
     once every page is copied, when a head's segments would not hold main's text."""
     sources = await store.sources(entry.org, entry.namespace)
     groups = _Groups()
-    refused = 0
+    count = 0
     named: list[str] = []
     after = ""
     while True:
@@ -186,16 +186,16 @@ async def _copy_documents(c: ch.ContentShardClient, entry: Entry, expected: Expe
         page = await store.head_page(entry.org, entry.namespace, after, limit)
         if page:
             left_out = await _copy_page(c, entry, page, sources, groups, expected)
-            refused += len(left_out)
+            count += len(left_out)
             named += left_out[: _NAMED - len(named)]
             after = page[-1].source_uri
         if len(page) < limit:
             break
-    if refused:
-        more = ", ..." if refused > len(named) else ""
+    if count:
+        more = ", ..." if count > len(named) else ""
         raise CutoverMismatch(
             f"{entry.namespace} of {entry.org}: heads whose chunks under the served model do "
-            f"not hold their text, {refused} in all: {', '.join(named)}{more}"
+            f"not hold their text, {count} in all: {', '.join(named)}{more}"
         )
     expected.documents = await store.head_count(entry.org, entry.namespace)
 
@@ -211,7 +211,7 @@ def _group(ns_id: int, source_id: UUID, row: Mapping[str, Any], classified: bool
 
 @dataclass
 class _Page:
-    """A page's rows by table, and the namespace's identity they carry."""
+    """A page's or one document's rows by table, and the namespace's identity they carry."""
 
     entry: Entry
     model: str
@@ -268,7 +268,7 @@ async def _copy_page(
         source_id, classified = addressed[h.source_uri]
         doc_groups[h.source_uri] = _group(entry.ns_id, source_id, h.row, classified)
     indexes = _intern(out, groups, list(doc_groups.values()))
-    refused = []
+    left_out = []
     for h in page:
         source_id = addressed[h.source_uri][0]
         key = keys.get((namespace, source_id))
@@ -286,7 +286,7 @@ async def _copy_page(
                 old = _with_vectors(old, h.source_uri, vectors)
             held &= _version(built, doc, old, cv, state)
         if not held:
-            refused.append(h.source_uri)
+            left_out.append(h.source_uri)
             continue
         for table, rows in built.rows.items():
             out.rows[table] += rows
@@ -294,7 +294,7 @@ async def _copy_page(
     for table in _TABLES:
         await shard_writes.insert(c, table, out.rows.get(table, []))
     await _expect(entry, page, expected)
-    return refused
+    return left_out
 
 
 def _plan(head: store.PageHead, versions: Iterable[int]) -> dict[int, tuple[str, int | None]]:

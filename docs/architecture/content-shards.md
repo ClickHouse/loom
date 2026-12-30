@@ -1571,8 +1571,8 @@ yet. For a namespace it:
    no chunks under the served model (a tombstone whose versions the retired purge deleted)
    keeps main's hash. Any other head, such as a live one whose chunks under the served model
    are missing or hold other text, is left out with its document's versions, and once every
-   page is copied `CutoverMismatch` names how many were and the first five, before step 4
-   runs;
+   page is copied `CutoverMismatch` names how many were and the first five, and the copy
+   stops there;
 3. copies the source sync consumer's members into `sync_entries`,
    `content_cutover_page_members` at a time; the heads stay in `loom.cursors`, and a head
    whose source id is no UUID keys no entry;
