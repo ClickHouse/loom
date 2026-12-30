@@ -28308,15 +28308,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `memory.chain` leave such a row out, and `run.reliance` with `include_content`
       serves no text of today's version of such a key. N reads the head the past-time check
       judges a key by (`past_time.bounds_and_heads`) under that condition too, with no
-      table, as the ClickHouse heads leg does (`pg_memory.served_key_heads`). N-1 reads it
-      on `loom.memory`'s rules, so there the caller's own row of a set it reads on its own
-      rows alone, or a version an open publication request lets it read, can be a key's
-      head: `run.reliance` reports that version and serves no text of it, and a past-time
-      read by key, `memory.history` and `memory.changes` judge the key by a row no history
-      read serves, where N judges it by the row today's read serves and answers a key that
-      holds no other row as missing. Under ClickHouse, of a key's live
-      row in the namespace and a person's kept version in the shadow, N reads today's row
-      as, of the rows its condition reads, the one a read by key picks
+      table, as the ClickHouse heads leg does (`pg_memory.first_heads`). N-1 reads it on
+      `loom.memory`'s rules (`pg_memory.served_key_heads`), so there the caller's own row
+      of a set it reads on its own rows alone, or a version an open publication request
+      lets it read, can be a key's head: `run.reliance` reports that version and serves no
+      text of it, and a past-time read by key, `memory.history` and `memory.changes` judge
+      the key by a row no history read serves, where N judges it by the row today's read
+      serves and answers a key that holds no other row as missing. Under ClickHouse, of a
+      key's live row in the namespace and a person's kept version in the shadow, N reads
+      today's row as, of the rows its condition reads, the one a read by key picks
       (`past_time._HEAD_BY_KEY`): for its person the newer of the two. N-1 keeps whichever
       of the two its statement returned last, so `run.reliance` can serve the person the
       shared version's text, or no text where its version is not the one the head check

@@ -14,8 +14,8 @@ alone, under the same rule.
 
 A function reads one of those tables as `label_reads` finds it (the statement strings it
 builds and the module strings they name). Each call of `where`, `where_stored`, `terms`,
-`fill`, `filled`, `namespaces_sql`, `key_sql`, `read_names`, `reads_shadows`, `where_pg`
-or `pg_namespaces` in its own body, or in the body of a helper it calls that reads no
+`fill`, `filled`, `namespaces_sql`, `key_sql`, `read_names`, `reads_shadows`, `where_pg`,
+`pg_namespaces` or `pg_namespaces_with_key` in its own body, or in the body of a helper it calls that reads no
 labelled table itself (a condition helper, followed through helpers it calls in turn),
 passes `table` as a table the function reads, spelled out or as a module constant. Or
 the function is listed in `NO_TABLE`, or the helper in `HELPERS_NO_TABLE` with that
@@ -55,6 +55,7 @@ RENDERS = frozenset(
         "reads_shadows",
         "where_pg",
         "pg_namespaces",
+        "pg_namespaces_with_key",
     }
 )
 
@@ -82,15 +83,15 @@ NO_TABLE: frozenset[str] = frozenset(
         "server.memory.store.past_time_search:stored_vectors",
         # The Postgres authority's reads of the heads, and the ClickHouse reads that pair
         # with one of them (a write's guard, a decision record's head), take their table
-        # together so both authorities read the same rows.
-        "server.memory.store.pg_memory:first_live_heads",
+        # together so both authorities read the same rows. `_first_key_heads` renders for
+        # the table its caller passes: `served_key_heads` passes `loom.memory`, and
+        # `first_live_heads` (today's rows, beside `past_time.rows_today`'s statement) and
+        # `first_heads` (the past-time head check, beside the heads leg) none.
+        "server.memory.store.pg_memory:_first_key_heads",
         "server.memory.store.pg_memory:holds_readable_fact",
         "server.memory.store.pg_memory:live_keys",
         "server.memory.store.pg_memory:live_versions_by_ids",
         "server.memory.store.pg_memory:readable_key_heads",
-        # Renders on the table its caller names: none for the past-time head check, as
-        # the heads leg, and `loom.memory` for `reads.live_revisions`.
-        "server.memory.store.pg_memory:served_key_heads",
         "server.memory.store.pg_memory:update_key_candidates",
         "server.memory.store.pg_records:_hidden",
         "server.memory.store.reads:key_holds_established_fact",

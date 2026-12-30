@@ -754,16 +754,16 @@ A Postgres head read puts `where_pg` beside its other terms, the search reads of
 (`live_versions`, `chunk_heads`, `parent_heads`, `duplicate_status`, `usage_rows`)
 included; a read that loads heads by id or by key and filters them in Python
 (`heads_by_ids`, the conflict check's peer heads) applies `admits` to each head. Today's
-row of a key a run relied on (`past_time.rows_today`), the head the past-time check judges
-a key by (`past_time.bounds_and_heads`) and the rows at a kind's keys (`reads.kind_heads`)
-read the heads of the namespace and of each shadow the request reads, under the condition
-their ClickHouse statements take, which names no table (`pg_memory.first_live_heads`,
-`pg_memory.served_key_heads` with no table, `pg_memory.readable_key_heads`). None of them
-reads the caller's own rows of a set read on those rows alone or a version a publication
-request lets in, so the head `run.reliance` reports a key's version from is the row it
-serves the text of. A key's kept version and its shared one answer as in ClickHouse:
-today's row and the head are, of the rows their condition reads, the one a read by key
-picks (`past_time._HEAD_BY_KEY`), and a kind's rows hold both.
+row of a key (`past_time.rows_today`), the head the past-time check judges a key by
+(`past_time.bounds_and_heads`) and the rows at a kind's keys (`reads.kind_heads`) read the
+heads of the namespace and of each shadow the request reads, under the condition their
+ClickHouse statements take, which names no table (`pg_memory.first_live_heads`,
+`pg_memory.first_heads`, `pg_memory.readable_key_heads`). None of them reads the caller's
+own rows of a set read on those rows alone or a version a publication request lets in, so
+a live head the check judges is the row today's read serves, and `run.reliance` serves the
+text of the version it reports. A key's kept version and its shared one answer as in
+ClickHouse: today's row and the head are, of the rows their condition reads, the one a
+read by key picks (`past_time._HEAD_BY_KEY`), and a kind's rows hold both.
 `live_heads` judges the heads of the namespaces it is given under their scope: in the
 `WHERE` of the Postgres heads, and with `admits` after ClickHouse resolves each key's head
 in the namespaces `key_sql` names. Read for every namespace, as an id's holders are, it
@@ -2385,8 +2385,8 @@ row past its `expires_at` too. A past-time read by key, `memory.history`
 and `memory.changes` judge the key by the row a read by key picks the same way, of those
 the condition reads with no table, as no history read serves the sets the caller reads on
 its own rows alone or a requested version (`past_time._HEAD_BY_KEY`, and
-`pg_memory.served_key_heads` with no table under the Postgres authority), so
-`memory.changes` lists and counts the key once.
+`pg_memory.first_heads` under the Postgres authority), so `memory.changes` lists and
+counts the key once.
 
 A read at stored addresses builds its scope for the targets of the names it binds
 (`label_scope.where_stored`): a search page's documents (`documents.page_documents`), a

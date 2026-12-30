@@ -4201,8 +4201,6 @@ async def live_revisions(
             list(dict.fromkeys(_row_key(r) for r in rows)),
             label=label,
             scope=scope,
-            include_tombstoned=False,
-            table="loom.memory",
             include_expired=include_expired,
         )
         rows = [r for r in rows if _served(r, heads.get(_row_key(r)))]
