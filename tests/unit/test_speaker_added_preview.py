@@ -349,21 +349,27 @@ async def test_a_preview_is_refused_where_a_class_is_hidden_in_a_namespace_its_a
     did not search for a request a field class is hidden from there: an admin of the
     searched namespace alone, who reads `b` under a grant that lists no class. Fails
     also when it refuses that admin a page of the namespace it administers, or the page
-    of `b` once the grant lists the class; or when the refusal names a value."""
+    of `b` once the grant lists the class; or when the refusal names a value. Fails also
+    when a call with pages of `a` and of `b` reads a head or records a row of either
+    before it is refused; when a page of `b` the caller does not read is refused and not
+    answered `missing`; or when a first call that names the page of `b` records an added
+    row or reads a head of `b`."""
     address = "doc://made-up/two"
     monkeypatch.setitem(TEXTS, ("b", address), f"owner: {EMAIL} of ACME-7")
+    monkeypatch.setitem(TEXTS, ("a", "doc://made-up/one"), f"owner: {EMAIL}")
     parties_world(
         monkeypatch, [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
     )
     read: list[tuple[str, tuple[str, ...]]] = []
     heads = docs.derived_heads
+    unread: set[str] = set()  # the namespaces the caller does not read
 
     async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
         read.append((ns, tuple(uris)))
         return await heads(org, ns, uris)
 
     async def reads(org: str, ns: str, role: Role = Role.VIEWER) -> bool:
-        return ns == NS or role == Role.VIEWER
+        return ns not in unread and (ns == NS or role == Role.VIEWER)
 
     async def administers(org: str, ns: str, role: Role = Role.VIEWER, **_: Any) -> bool:
         return ns == NS
@@ -380,15 +386,18 @@ async def test_a_preview_is_refused_where_a_class_is_hidden_in_a_namespace_its_a
                 _input(added_rows=list(pages)), caller=alone
             )
 
-    async def refused(*pages: AddedRowsPage) -> None:
-        with pytest.raises(AuthInsufficientError) as found:
-            await preview(*pages)
-        assert found.value.status_code == 403
-        assert found.value.extra == {"reason": "field_class_not_granted"}
-        message = found.value.message
+    def for_the_class(found: AuthInsufficientError) -> None:
+        assert found.status_code == 403
+        assert found.extra == {"reason": "field_class_not_granted"}
+        message = found.message
         assert "erasure.speaker_preview" in message and "'customer_id'" in message
         assert speaker_added._SENT_ALONE in message and field_masking._GRANT_STEP in message
         assert "ACME-7" not in message
+
+    async def refused(*pages: AddedRowsPage) -> None:
+        with pytest.raises(AuthInsufficientError) as found:
+            await preview(*pages)
+        for_the_class(found.value)
 
     async def listing_the_class(org: str, subject: str) -> grant_cache.GrantMap:
         return grant_cache.GrantMap(ranks={"b": 1}, classes={"b": frozenset({"customer_id"})})
@@ -398,6 +407,35 @@ async def test_a_preview_is_refused_where_a_class_is_hidden_in_a_namespace_its_a
     read.clear()
     await refused(page)
     assert read == [] and not any(k[2] == "b" for k in world.item_store)
+    # Pages of `a` and of `b` in one call, the caller reading both: the class hidden in
+    # `b` alone refuses the call before a head of either is read or a row recorded.
+    await refused(AddedRowsPage(namespace="a", documents=["doc://made-up/one"]), page)
+    assert read == [] and not any(k[2] in ("a", "b") for k in world.item_store)
+    # A page of `b` while the caller does not read it answers its key `missing`.
+    unread.add("b")
+    unreadable = await preview(page)
+    assert [(u.namespace, u.key, u.reason) for u in unreadable.added_unrecorded] == [
+        ("b", address, "missing")
+    ]
+    assert not any(ns == "b" for ns, _uris in read)
+    unread.clear()
+    # A first call that names the page of `b` is refused before it records an added row
+    # or reads a head of `b`.
+    fresh = "44444444-4444-4444-8444-444444444444"
+    read.clear()
+    with acting_as(alone), pytest.raises(AuthInsufficientError) as first:
+        await speaker_preview._person_and_added(
+            _input(preview_id=None, added_rows=[page]),
+            alone,
+            (fresh, speaker_items.PreviewWriter(ORG, fresh)),
+            sm.ClearPerson.of([EMAIL], [], []),
+            _NO_IDS,
+            [],
+            None,
+        )
+    for_the_class(first.value)
+    assert read == []
+    assert not any(k[:2] == (fresh, speaker_items.PREVIEW_ADDED) for k in world.item_store)
     # A row of `b` recorded while the grant listed the class is not listed once it does not.
     no_grants = grant_cache.grant_map
     monkeypatch.setattr(grant_cache, "grant_map", listing_the_class)
@@ -407,6 +445,154 @@ async def test_a_preview_is_refused_where_a_class_is_hidden_in_a_namespace_its_a
     read.clear()
     await refused()
     assert read == []
+
+
+async def test_a_call_that_adds_rows_checks_the_page_it_lists_before_it_records_one(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call with `preview_id` that adds rows opens `added_cursor` and asks for the
+    field classes of the page it lists, as recorded so far, before it records a row.
+    Fails when such a call, refused for a class hidden in `b` where the page holds a
+    document or for a cursor this op did not issue, changes the record or the added
+    rows' part of the hash, or reads a head; when the refusal for the class does not
+    name both the op and the namespace; when a call that adds rows through a
+    `carried_cursor` alone is not refused the same way; when a call made while the
+    classes of `b` cannot be read answers other than 503 `field_classes_unavailable`,
+    changes the record or reads a head; when the same call is not served, with its row
+    recorded, once the grant lists the class; when a call is refused for a document of
+    `b` its caller is not shown, lists it or does not record its own row; or when the
+    check judges a recorded row past the page the call lists."""
+    one, two, three = "doc://made-up/one", "doc://made-up/two", "doc://made-up/three"
+    monkeypatch.setitem(TEXTS, ("a", one), f"owner: {EMAIL}")
+    monkeypatch.setitem(TEXTS, ("b", two), f"owner: {EMAIL}")
+    monkeypatch.setitem(TEXTS, (NS, three), f"owner: {EMAIL}")
+    parties_world(
+        monkeypatch, [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
+    )
+    read: list[tuple[str, tuple[str, ...]]] = []
+    heads = docs.derived_heads
+    unread: set[str] = set()  # the namespaces the caller does not read
+
+    async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        read.append((ns, tuple(uris)))
+        return await heads(org, ns, uris)
+
+    async def reads(org: str, ns: str, role: Role = Role.VIEWER) -> bool:
+        return ns not in unread and (ns == NS or role == Role.VIEWER)
+
+    async def administers(org: str, ns: str, role: Role = Role.VIEWER, **_: Any) -> bool:
+        return ns == NS
+
+    async def listing_the_class(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={"b": 1}, classes={"b": frozenset({"customer_id"})})
+
+    async def unreadable(org: str, subject: str) -> grant_cache.GrantMap:
+        raise ConnectionError("down")
+
+    def for_the_class(found: AuthInsufficientError) -> None:
+        assert found.status_code == 403
+        assert found.extra == {"reason": "field_class_not_granted"}
+        assert "erasure.speaker_preview" in found.message and "namespace 'b'" in found.message
+
+    # A completed erasure whose copy of its record holds a document of the searched
+    # namespace, and the call that carries it into this record.
+    carrying = _carrying(world, monkeypatch, {(NS, "drive://eng/sheet"): "document"}, [])
+    monkeypatch.setattr(docs, "derived_heads", derived_heads)
+    monkeypatch.setattr(authz, "row_reach", reads)
+    monkeypatch.setattr(authz, "row_in_scope", administers)
+    alone = principal("admin", org=ORG, namespaces=(NS,), subject="ci", service_account=False)
+    no_grants = grant_cache.grant_map
+
+    async def preview(*pages: AddedRowsPage, **kw: Any) -> Any:
+        with acting_as(alone):
+            return await speaker_preview.speaker_preview(
+                _input(added_rows=list(pages), **kw), caller=alone
+            )
+
+    def added() -> dict[tuple[str, str], str]:
+        """The record's added rows: (namespace, key) -> value."""
+        return {
+            (ns, key): value
+            for (pid, kind, ns, key), value in world.item_store.items()
+            if (pid, kind) == (PREVIEW_ID, speaker_items.PREVIEW_ADDED)
+        }
+
+    # Documents of `a` and `b` recorded while the grant lists the class of `b`.
+    monkeypatch.setattr(grant_cache, "grant_map", listing_the_class)
+    await preview(
+        AddedRowsPage(namespace="a", documents=[one]),
+        AddedRowsPage(namespace="b", documents=[two]),
+    )
+    assert set(added()) == {("a", one), ("b", two)}
+    stored = dict(world.item_store)
+    part = await speaker_added.added_part(ORG, PREVIEW_ID)
+
+    # The class hidden: a call that adds a document of the searched namespace is refused
+    # for the page it lists, with nothing recorded and no head read.
+    monkeypatch.setattr(grant_cache, "grant_map", no_grants)
+    read.clear()
+    with pytest.raises(AuthInsufficientError) as refused:
+        await preview(PAGES[0])
+    for_the_class(refused.value)
+    assert world.item_store == stored and read == []
+    assert await speaker_added.added_part(ORG, PREVIEW_ID) == part
+
+    # A call that adds rows through a `carried_cursor` alone is refused the same way.
+    with pytest.raises(AuthInsufficientError) as carried:
+        await preview(carried_cursor=carrying.arguments["carried_cursor"])
+    for_the_class(carried.value)
+    assert world.item_store == stored and read == []
+    assert await speaker_added.added_part(ORG, PREVIEW_ID) == part
+
+    # The classes of `b` unreadable: the call answers 503, with nothing recorded and no
+    # head read.
+    monkeypatch.setattr(grant_cache, "grant_map", unreadable)
+    with pytest.raises(field_masking.FieldClassesUnavailable) as unavailable:
+        await preview(PAGES[0])
+    assert unavailable.value.status_code == 503
+    assert unavailable.value.extra["reason"] == "field_classes_unavailable"
+    assert world.item_store == stored and read == []
+    assert await speaker_added.added_part(ORG, PREVIEW_ID) == part
+
+    # A cursor this op did not issue refuses the call before a row is recorded.
+    monkeypatch.setattr(grant_cache, "grant_map", listing_the_class)
+    with pytest.raises(ValidationError, match="cursor is not one this op issued") as unissued:
+        await preview(PAGES[0], added_cursor="bm90IGEgY3Vyc29y")
+    assert unissued.value.status_code == 422
+    assert world.item_store == stored and read == []
+    assert await speaker_added.added_part(ORG, PREVIEW_ID) == part
+
+    # The grant lists the class: the same call is served, and its row recorded.
+    served = await preview(PAGES[0])
+    assert [(r.namespace, r.key) for r in served.added_rows] == [
+        ("a", one),
+        ("b", two),
+        (NS, "drive://eng/sheet"),
+    ]
+    assert set(added()) == {("a", one), ("b", two), (NS, "drive://eng/sheet")}
+    assert await speaker_added.added_part(ORG, PREVIEW_ID) != part
+
+    # Only the rows the caller is shown are judged: with the class hidden again and `b`
+    # not read by the caller, a call that adds a document of the searched namespace is
+    # served, lists no row of `b` and records its row.
+    monkeypatch.setattr(grant_cache, "grant_map", no_grants)
+    unread.add("b")
+    shown = await preview(AddedRowsPage(namespace=NS, documents=[three]))
+    assert [(r.namespace, r.key) for r in shown.added_rows] == [
+        ("a", one),
+        (NS, three),
+        (NS, "drive://eng/sheet"),
+    ]
+    assert (NS, three) in added()
+    unread.clear()
+
+    # The check judges the page the call lists and no row past it: with the class still
+    # hidden, a call whose page ends before the document of `b` is served and records.
+    monkeypatch.setattr(ar, "ADDED_LISTED", 1)
+    out = await preview(AddedRowsPage(namespace=NS, documents=["drive://eng/hidden"]))
+    assert [(r.namespace, r.key) for r in out.added_rows] == [("a", one)]
+    assert out.added_next is not None
+    assert (NS, "drive://eng/hidden") in added()
 
 
 async def test_a_namespace_whose_grant_could_not_be_read_is_left_out_and_said(

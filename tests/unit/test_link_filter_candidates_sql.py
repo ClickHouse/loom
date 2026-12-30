@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
 from server.core.tag_sql import TagFilter
 from server.knowledge.app.copy_freshness import Withheld
@@ -223,3 +223,41 @@ async def test_a_mirror_read_by_keys_keeps_the_copies_of_the_observed_sources_it
     assert await read(replace(both, observed_tags=(seen,))) == [two, observed]
     # the tag keeps the copy where no stored key admits the reader
     assert await read(replace(both, access_keys=(), observed_tags=(seen,))) == [observed]
+
+
+async def test_a_capped_shadow_s_candidate_carries_the_entries_its_check_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A capped shadow's statement judges a row by the entries of its `input_namespaces`,
+    and so does the reader's check of each candidate (`label_scope.admits`). Fails when
+    the read does not select them: the check leaves out a candidate the statement
+    admitted, and `not_linked` keeps a document whose links it never judged."""
+    shadow = naming.shadow_of("pub")
+    entries = ["r1#0"]
+    label = label_scope.label_identity(entries, 0)
+    scope = LabelScope(
+        targets=("pub",),
+        capped=frozenset({shadow}),
+        org=ORG,
+        admit=label_scope.AdmitContext(frozenset(entries)),
+    )
+
+    async def capped(org: str, targets: Iterable[str] | None) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "scope", capped)
+    labelled = [
+        ddl("label_sets"),
+        "INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces) "
+        f"VALUES ('{ORG}', '{shadow}', {label}, {entries!r})",
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, label_set_id, "
+        f"input_namespaces, version, ingested_at) VALUES ('{ORG}', '{shadow}', 'docs/l.md', "
+        f"'text', {label}, {entries!r}, 1, toDateTime('2026-05-01 00:00:00'))",
+    ]
+
+    rows: list[dict[str, Any]] = await witness_candidates(
+        ORG, CandidateFilter(("pub",)), after=("", ""), n=100, ch=LocalCH(*SETUP, *labelled)
+    )
+
+    assert (shadow, "docs/l.md") in [(r["namespace"], r["source_uri"]) for r in rows]
+    assert all(label_scope.admits(r, scope) for r in rows)

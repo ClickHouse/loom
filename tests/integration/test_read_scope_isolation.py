@@ -57,6 +57,7 @@ from server.identity.api.models_org_identity import OrgSetIdentitySourceInput
 from server.identity.api.models_org_ontology import OrgRegisterOntologyInput
 from server.insights.api.models_compliance import ComplianceExportInput
 from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
+from server.knowledge.api.models_presenters import KnowledgeSourcePresenterSetInput
 from server.knowledge.api.models_reports import RemovalTarget
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutBatchInput,
@@ -70,6 +71,7 @@ from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.api.models_kinds import MemorySetAsideInput
 from server.memory.api.models_publish import MemoryPublishRequestInput
 from server.memory.api.models_suggestions import MemorySuggestionDecideInput
+from server.memory.api.models_working_memory import WorkingMemoryCompactInput
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration import _in_process
@@ -241,6 +243,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # A bot's memory.pin that declares nothing after reading nothing is refused: the walk's
     # canary value is content from outside Loom (memory.set takes the same model).
     MemorySetInput: {"labels": []},
+    # working_memory.compact names the slice it archives one way of three, so its
+    # model accepts the body and the answer is its refusal of a bounded token.
+    WorkingMemoryCompactInput: {"keep_tail_chars": 0},
     # memory.suggest_change names its memory one way: V's fact by its id, for which W's token
     # gets the answer for an id no row holds (`_reads_as_missing`).
     SuggestChangeInput: {"memory_key": None},
@@ -259,6 +264,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # org.register_ontology: its `entity` is an entity type's spec, left unset so its model
     # accepts the body; the walk calls it as an org admin, so the read scope step answers it.
     OrgRegisterOntologyInput: {"entity": None},
+    # knowledge.source.presenter_set names its source by a UUID; the gate refuses it before
+    # the source is read.
+    KnowledgeSourcePresenterSetInput: {"source_id": str(uuid.uuid4())},
     # knowledge.source.worker.put: a text put carries its text, the text's hash as 64 hex
     # characters and one of its two types, so its model accepts the body and the gate answers.
     KnowledgeSourceWorkerPutInput: {
@@ -1029,6 +1037,15 @@ def _person_only_refusal(response: httpx.Response) -> bool:
     return (detail.get("code"), detail.get("reason")) == ("AUTH_INSUFFICIENT", "person_only")
 
 
+def _compaction_refusal(response: httpx.Response) -> bool:
+    """Whether `response` is the exact 403 working_memory.compact gives a token that reads
+    below the namespace, which could not read the archived text back."""
+    return response.status_code == 403 and response.json()["detail"].get("message") == (
+        "Working memory compaction requires a namespace-scoped token to recover "
+        "archived text with context.fetch."
+    )
+
+
 def _reads_as_missing(
     base: str, token: str, op: str, body: dict[str, Any], answer: httpx.Response
 ) -> bool:
@@ -1046,9 +1063,10 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
     V's keys, ids and brief, plus a delete, lock, touch and outcome (by key and by id), a
     versioned delete at its exact agent, session and version, and an if_match probe at each
     of V's facts. No answer carries V's nonce or hash, a refusal is a 409 or a 423 (W's own
-    lock), an append's exact unsupported authority refusal, or a change request decision's
-    exact person-only refusal; a suggested change to V's fact is answered as one to an id no
-    row holds. Each of V's rows and its usage counters read back unchanged afterwards."""
+    lock), an append's exact unsupported authority refusal, a change request decision's exact
+    person-only refusal, or a compaction's exact refusal of a bounded token; a suggested
+    change to V's fact is answered as one to an id no row holds. Each of V's rows and its
+    usage counters read back unchanged afterwards."""
     ns_tok, w_tok = tokens["namespace"], tokens["pinned_w"]
     ids = list(seed.memory_ids_v)
 
@@ -1126,8 +1144,10 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
             unbuildable.append(op.name)
             continue
         walked.add(op.name)
-        refused = authority_refusal or (
-            op.name == "memory.change_request_decide" and _person_only_refusal(r)
+        refused = (
+            authority_refusal
+            or (op.name == "memory.change_request_decide" and _person_only_refusal(r))
+            or (op.name == "working_memory.compact" and _compaction_refusal(r))
         )
         if not refused and r.status_code not in {200, 404, 409, 423}:
             bad[op.name] = r.status_code
@@ -2128,6 +2148,80 @@ def test_older_lists_no_memory_of_another_session_under_own_session(
         out = saved(tok, "sess-1", key, value)
         assert {note["memory_key"] for note in out.get("older", [])} == expected, out
         assert (nonce in json.dumps(out)) == (tok == whole), out
+
+
+def test_a_session_bound_search_states_and_dates_from_its_own_session(
+    control_plane_url: str, seed: _Seed
+) -> None:
+    """One user's rows in two sessions: each session states how many bikes the user owns,
+    at the key `bikes` both hold, and dates the two events a date-difference question
+    names. The other session's rows carry the canary in their text, and its two dated rows
+    in their keys. A token narrowed to its session asks the stated-value question and the
+    date-difference question, with and without the tiers and the usage counters: nothing
+    the search answers, its hits, the current-state observation and the computed date
+    difference among them, carries the canary, and the stated-value question is served
+    the session's own `bikes` row. Positive control: a namespace-wide token lists the
+    other session's rows for the same user."""
+    ns, nonce = f"rs-legs-{uuid.uuid4().hex[:8]}", f"OTHER{uuid.uuid4().hex[:10]}"
+    whole = _mint(seed.org, ns)
+    narrowed = _mint(seed.org, ns, read_scope="own_session", read_user_id=U)
+    reader = {"org": seed.org, "namespace": ns, "agent": "a", "user_id": U}
+
+    def saved(session: str, key: str, value: str, anchor: str) -> None:
+        body = reader | {"session_id": session, "memory_key": key, "value": value}
+        body |= {"memory_type": "semantic", "temporal_anchor": f"{anchor}T00:00:00"}
+        _write(control_plane_url, whole, "memory.set", body)
+
+    saved("sess-1", "bikes", "I own 2 bikes now, both kept in the hallway", "2026-01-10")
+    saved("sess-1", "dog", "The day I adopted the dog was 3 January", "2026-01-03")
+    saved("sess-1", "lisbon", "The day I moved to Lisbon was 20 January", "2026-01-20")
+    saved("sess-2", "bikes", f"I own 9 bikes now, counted at the {nonce} garage", "2026-02-10")
+    saved(
+        "sess-2",
+        f"{nonce}/dog",
+        f"The day I adopted the dog from {nonce} was 1 February",
+        "2026-02-01",
+    )
+    saved(
+        "sess-2",
+        f"{nonce}/lisbon",
+        f"The day I moved to Lisbon with {nonce} was 27 February",
+        "2026-02-27",
+    )
+
+    listing = reader | {"session_id": "*"}
+    listed = _write(control_plane_url, whole, "memory.list", listing)
+    assert nonce in json.dumps(listed), "the other session's rows are unreachable at all"
+
+    questions = (
+        "How many bikes do I own now?",
+        "How many days passed between the day I adopted the dog and the day I moved to Lisbon?",
+    )
+    extras: tuple[dict[str, Any], ...] = (
+        {},
+        {"recent_first": 3, "include_usage": True, "mention_boost": 0.5},
+        {"anchor_first": 3},
+    )
+
+    def search(question: str, extra: dict[str, Any]) -> dict[str, Any]:
+        body = reader | {"session_id": "sess-1", "query": question, "top_k": 10}
+        body |= {"observation_date": "2026-03-01"} | extra
+        return _write(control_plane_url, narrowed, "memory.search", body)
+
+    def served(out: dict[str, Any]) -> set[str]:
+        return {hit["memory_key"] for hit in out["results"]}
+
+    wait_until(
+        lambda: "bikes" in served(search(questions[0], {})),
+        max_wait=30.0,
+        description="the session's own bikes row to be searchable",
+    )
+    for question in questions:
+        for extra in extras:
+            out = search(question, extra)
+            assert nonce not in json.dumps(out), (question, extra, out)
+            if question == questions[0]:
+                assert "bikes" in served(out), (extra, out)
 
 
 def _mark_superseded(org: str, ns: str, user: str, key: str, successor_id: str) -> None:

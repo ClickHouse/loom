@@ -12,14 +12,13 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import ValidationError
+from server.core.errors import ErasureUnfinished, ValidationError
 from server.memory.api.models_evidence_transfer import (
     EvidenceChunk,
     EvidenceDigest,
     MemoryImportEvidenceInput,
     MemoryImportEvidenceOutput,
 )
-from server.memory.store.refusals import ErasureUnfinished
 from tests.unit._fake_credentials import AWS_KEY_ID
 from tests.unit.evidence_import_world import SECRET, VECTOR, Embedder, ImportCH
 from tests.unit.evidence_import_world import wired as wired  # the fixture

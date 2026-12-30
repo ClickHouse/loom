@@ -1606,10 +1606,12 @@ NOTE = (
 
 
 class _Asker:
-    """The token a search is made with: a person's, by its subject."""
+    """The token a search is made with: a person's of `org`, by its subject."""
 
-    def __init__(self, subject: str) -> None:
-        self.subject, self.creator = subject, ""
+    wields_platform_admin = False
+
+    def __init__(self, subject: str, home: str) -> None:
+        self.subject, self.creator, self.org = subject, "", home
 
 
 async def _mirrored(o: _Org, copy: str = mirrored_cases.UNRELATED) -> str:
@@ -1641,7 +1643,7 @@ async def _search(
         patch.setattr(gaps_app, "every_replica_erases_gaps", lambda: True)
         patch.setattr(gaps_app, "current_capture_level", lambda: "query")
         patch.setattr(gaps_app, "current_operation", lambda: op)
-        patch.setattr("server.auth.context.current_auth", lambda: _Asker(asker))
+        patch.setattr("server.auth.context.current_auth", lambda: _Asker(asker, o.org))
         patch.setattr("server.memory.app.after_write.schedule", schedule)
         if op == mirrored_cases.READS_THE_MIRROR:
             assert request_work.mark_mirrored()

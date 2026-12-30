@@ -38,6 +38,7 @@ def _assignment(org: str, digest: str) -> dict[str, Any]:
         "namespace": HOME,
         "name": "notes",
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "notes-1",
         "generation": 1,
@@ -85,7 +86,9 @@ def test_a_revision_is_approved_once_it_qualified_and_its_link_pattern_shows_pro
     revision's pattern proven to every reader."""
     base = control_plane_url
     org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "revision")
-    admin = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    admin = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
     at = {"org": org, "namespace": HOME, "name": "notes"}
     _qualified(base, worker, org)
@@ -147,7 +150,9 @@ def test_a_revision_whose_link_pattern_failed_its_check_is_refused(
     fixture."""
     base = control_plane_url
     org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "revision-link")
-    admin = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    admin = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     _qualified(base, worker, org)
     qualify_revision(
         base,

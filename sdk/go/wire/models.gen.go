@@ -6164,12 +6164,13 @@ type ConflictBulkResult struct {
 
 // ConflictCandidateMemory is a model used by Loom operations.
 type ConflictCandidateMemory struct {
-	LocalID   int64           `json:"local_id"`
-	MemoryID  string          `json:"memory_id"`
-	MemoryKey string          `json:"memory_key"`
-	Value     json.RawMessage `json:"value"`
-	Pinned    bool            `json:"pinned"`
-	CreatedAt string          `json:"created_at"`
+	LocalID     int64           `json:"local_id"`
+	MemoryID    string          `json:"memory_id"`
+	MemoryKey   string          `json:"memory_key"`
+	Value       json.RawMessage `json:"value"`
+	Pinned      bool            `json:"pinned"`
+	CreatedAt   string          `json:"created_at"`
+	SourceClass *string         `json:"source_class,omitempty"`
 }
 
 // ConflictRevisionSuggestion is a model used by Loom operations.
@@ -8102,6 +8103,9 @@ type CuratorEstimate struct {
 type CuratorFinding struct {
 	MemoryID   string                          `json:"memory_id"`
 	MemoryKey  string                          `json:"memory_key"`
+	Agent      Optional[string]                `json:"agent,omitempty"`
+	UserID     Optional[string]                `json:"user_id,omitempty"`
+	SessionID  Optional[string]                `json:"session_id,omitempty"`
 	Code       string                          `json:"code"`
 	Title      string                          `json:"title"`
 	Count      *int64                          `json:"count,omitempty"`
@@ -8723,6 +8727,8 @@ type DecisionReviewInput struct {
 	MemoryID           string                  `json:"memory_id"`
 	Action             string                  `json:"action"`
 	IfMatchSHA256      *string                 `json:"if_match_sha256,omitempty"`
+	IfVersion          json.RawMessage         `json:"if_version,omitempty"`
+	IfRecordVersion    Optional[string]        `json:"if_record_version,omitempty"`
 	Fields             Optional[CorrectFields] `json:"fields,omitempty"`
 	Reason             *string                 `json:"reason,omitempty"`
 	Note               *string                 `json:"note,omitempty"`
@@ -9009,6 +9015,7 @@ type DedupCluster struct {
 	CanonicalAgent     *string           `json:"canonical_agent,omitempty"`
 	CanonicalCreatedAt Optional[string]  `json:"canonical_created_at,omitempty"`
 	BulkRevision       *string           `json:"bulk_revision,omitempty"`
+	AmbiguousIds       *[]string         `json:"ambiguous_ids,omitempty"`
 	DupCount           int64             `json:"dup_count"`
 	Duplicates         *[]DedupDuplicate `json:"duplicates,omitempty"`
 }
@@ -9021,10 +9028,11 @@ type DedupCollapsePair struct {
 
 // DedupDuplicate is a model used by Loom operations.
 type DedupDuplicate struct {
-	MemoryID  string           `json:"memory_id"`
-	MemoryKey string           `json:"memory_key"`
-	Agent     string           `json:"agent"`
-	CreatedAt Optional[string] `json:"created_at,omitempty"`
+	MemoryID     string           `json:"memory_id"`
+	MemoryKey    string           `json:"memory_key"`
+	Agent        string           `json:"agent"`
+	CreatedAt    Optional[string] `json:"created_at,omitempty"`
+	PairRevision *string          `json:"pair_revision,omitempty"`
 }
 
 // DefaultExtractor is a model used by Loom operations.
@@ -19739,6 +19747,7 @@ type MemoryDedupResolveInput struct {
 	DuplicateID         string  `json:"duplicate_id"`
 	Decision            string  `json:"decision"`
 	ConfirmCanonicalKey string  `json:"confirm_canonical_key"`
+	IfMatchPair         *string `json:"if_match_pair,omitempty"`
 	CanonicalKey        *string `json:"canonical_key,omitempty"`
 	DuplicateKey        *string `json:"duplicate_key,omitempty"`
 }
@@ -20307,6 +20316,7 @@ type MemoryGetByIDOutput struct {
 	Coverage             Optional[Coverage]            `json:"coverage,omitempty"`
 	Status               Optional[string]              `json:"status,omitempty"`
 	ReviewText           Optional[DecisionReviewText]  `json:"review_text,omitempty"`
+	ReviewRecordVersion  Optional[string]              `json:"review_record_version,omitempty"`
 	MemoryID             *string                       `json:"memory_id,omitempty"`
 	Namespace            *string                       `json:"namespace,omitempty"`
 	Access               *string                       `json:"access,omitempty"`
@@ -26707,6 +26717,35 @@ type PersonDecisionRef struct {
 	Decision   string `json:"decision"`
 	Actor      string `json:"actor"`
 	DecidedAt  string `json:"decided_at"`
+}
+
+// PersonRemoveInput is the request to person.remove.
+type PersonRemoveInput struct {
+	Org       string `json:"org"`
+	Subject   string `json:"subject"`
+	EraseRows *bool  `json:"erase_rows,omitempty"`
+	DryRun    *bool  `json:"dry_run,omitempty"`
+}
+
+// PersonRemoveOutput is the response from person.remove.
+type PersonRemoveOutput struct {
+	IgnoredArgs                  *[]string                       `json:"ignored_args,omitempty"`
+	DidYouMean                   *map[string]string              `json:"did_you_mean,omitempty"`
+	Mirrored                     *bool                           `json:"mirrored,omitempty"`
+	Degraded                     *[]string                       `json:"degraded,omitempty"`
+	Org                          string                          `json:"org"`
+	Subject                      string                          `json:"subject"`
+	OrgAdminRevoked              bool                            `json:"org_admin_revoked"`
+	Subjects                     []string                        `json:"subjects"`
+	Sessions                     int64                           `json:"sessions"`
+	Tokens                       int64                           `json:"tokens"`
+	GrantsRevoked                int64                           `json:"grants_revoked"`
+	Released                     []string                        `json:"released"`
+	ErasedNamespaces             []string                        `json:"erased_namespaces"`
+	SharedOwned                  []string                        `json:"shared_owned"`
+	ErasureIds                   []string                        `json:"erasure_ids"`
+	MemoriesWrittenLeft          Optional[[]MemoriesWrittenLeft] `json:"memories_written_left,omitempty"`
+	MemoriesWrittenLeftTruncated *bool                           `json:"memories_written_left_truncated,omitempty"`
 }
 
 // PlaceOut is a model used by Loom operations.

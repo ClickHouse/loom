@@ -36,6 +36,7 @@ from server.core.field_classes import (
 from server.knowledge.app import field_masking
 from server.knowledge.domain.citations import compared_text
 from server.knowledge.domain.facets import VALUE_CHARS_MAX
+from server.knowledge.domain.section_split import detect_sections
 from server.settings import settings
 from tests.unit._field_class_world import classed_world
 
@@ -469,6 +470,92 @@ async def test_a_read_looks_for_a_value_as_stored_with_single_spaces_and_in_its_
     world.reads.clear()
     (m,) = await field_masking.masked_texts("org-a", [(item, text)], "search")
     assert (m.text, m.cuts, world.reads) == (text, (), [])
+
+
+@pytest.mark.parametrize(
+    ("stored", "line", "title"),
+    [
+        pytest.param("**ACME Corp**", "## Renewal for ", "Renewal for ", id="emphasis"),
+        pytest.param("`ACME-70`", "## Renewal for ", "Renewal for ", id="code span"),
+        pytest.param("<b>ACME Corp</b>", "## Renewal for ", "Renewal for ", id="inline tag"),
+        pytest.param("ACME Corp ##", "## Renewal: ", "Renewal: ", id="closing hashes"),
+        pytest.param("ACME Corp {#acme}", "## Renewal: ", "Renewal: ", id="heading id"),
+        pytest.param("ACME Corp**", "## **Renewal for ", "Renewal for ", id="end of emphasis"),
+        pytest.param(
+            "ACME-70`", "## Renewal for `plan ", "Renewal for plan ", id="end of a code span"
+        ),
+        pytest.param("## ACME Corp", "", "", id="heading marker"),
+        pytest.param("<h2>ACME Corp</h2>", "", "", id="heading tag"),
+        pytest.param("## A1 ##", "## Unit ", "Unit ", id="short heading line"),
+        pytest.param("<h2>**A1**</h2>", "## Unit ", "Unit ", id="short heading tag"),
+        pytest.param("ACME* Corp", "## Renewal for *", "Renewal for ", id="emphasis mark inside"),
+        pytest.param("ACME-70` plan", "## Renewal for `", "Renewal for ", id="code mark inside"),
+        pytest.param("ACME<br>Corp", "## Renewal for ", "Renewal for ", id="lone tag"),
+        pytest.param("<https://git.example/acme-70>", "## Renewal: ", "Renewal: ", id="autolink"),
+        pytest.param("ACME\x00Corp", "## Renewal for ", "Renewal for ", id="NUL"),
+    ],
+)
+async def test_a_read_looks_for_a_value_in_the_form_a_heading_is_cleaned_to(
+    monkeypatch: pytest.MonkeyPatch, stored: str, line: str, title: str
+) -> None:
+    """A section path holds headings without their marker, inline markup, NULs, closing
+    `#` run and heading id. `line` is the heading line up to the value and `title` its
+    cleaned title up to it. Fails when the path of a heading that spells a value stored
+    with any of them, or with one end of an emphasis pair or of a code span, or the
+    heading line as written, does not read `masked` in place of the value, each counted
+    once; when a cleaned form shorter than MIN_TERM_CHARS is looked for; or when a
+    request that reads the class is served a changed path or reads the item's values."""
+    world = classed_world(
+        monkeypatch,
+        [Declaration("a", "customer", "customer_id", facet_origin("plans", "customer"))],
+    )
+    item = ("a", "doc://made-up/one")
+    world.value(item[1], stored, ns="a")
+    world.value(item[1], "**ab**", ns="a")
+    heading = f"{line}{stored}"
+    sections = detect_sections(f"# Plans\n\n{heading}\n\nThe plan is the annual one.\n")
+    path = " > ".join(sections[-1].path)
+    assert path.startswith(f"Plans > {title}") and stored not in path
+
+    texts = [(item, path), (item, heading)]
+    served = [m.text for m in await field_masking.masked_texts("org-a", texts, "outline")]
+
+    assert served == [f"Plans > {title}{MASKED}", f"{line}{MASKED}"]
+    assert world.counted == [("customer_id", "outline", 2)]
+    # The cleaned form of the second value has two characters.
+    (m,) = await field_masking.masked_texts("org-a", [(item, "**ab** is no ab")], "outline")
+    assert m.text == f"{MASKED} is no ab"
+    world.held["a"] = Held(False, frozenset({"customer_id"}))
+    world.reads.clear()
+    (m,) = await field_masking.masked_texts("org-a", [(item, path)], "outline")
+    assert (m.text, m.cuts, world.reads) == (path, (), [])
+
+
+async def test_a_passage_masked_whole_is_counted_under_the_classes_its_masks_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a passage that does not read as its stored words do once masked, and so
+    reads `masked` whole, is counted under a class of the item none of its masks found,
+    or more than once."""
+    world = classed_world(
+        monkeypatch,
+        [
+            Declaration("a", "customer", "customer_id", facet_origin("plans", "customer")),
+            Declaration("a", "region", "contact", facet_origin("plans", "region")),
+        ],
+    )
+    item = ("a", "doc://made-up/one")
+    world.value(item[1], "ACME-70", ns="a")
+    world.value(item[1], "North Region", ns="a", field="region")
+    # The passage begins with two characters of the value, fewer than a cut side masks.
+    text, source = "70 words the plan", "ACME-70 words the plan"
+
+    (m,) = await field_masking.masked_texts(
+        "org-a", [(item, text)], "corrections", cut_from=[[(0, len(text), source)]]
+    )
+
+    assert m == MaskedText(MASKED, ((0, len(text)),), frozenset({"customer_id"}))
+    assert world.counted == [("customer_id", "corrections", 1)]
 
 
 async def test_a_text_that_holds_a_compared_form_longer_than_the_scan_bound_reads_masked_whole(

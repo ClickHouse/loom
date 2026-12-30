@@ -26,7 +26,12 @@ from server.core import (
     rmt_carry,
     write_deadline,
 )
-from server.core.errors import BackendTimeoutError, BackendUnavailableError, ValidationError
+from server.core.errors import (
+    BackendTimeoutError,
+    BackendUnavailableError,
+    ErasureUnfinished,
+    ValidationError,
+)
 from server.core.hashing import served_row_value, sha256_value
 from server.memory.store import (
     embeddings,
@@ -312,7 +317,7 @@ async def test_a_refused_send_sends_nothing_and_discards_its_row(
     if "locked" in refusal:
         assert isinstance(e.value, refusals.RefusalLocked)
     elif refusal["policy"] == [_ERASURE]:
-        assert isinstance(e.value, refusals.ErasureUnfinished)
+        assert isinstance(e.value, ErasureUnfinished)
     else:
         assert isinstance(e.value, ValidationError)
     assert "insert" not in world.log and world.landed == []
@@ -540,7 +545,7 @@ async def test_a_correction_insert_is_refused_by_an_open_erasure(world: _World) 
     event = user_corrections.event_row(
         org="o", namespace="ns", user_id="u", kind="correction", claim="retired copper lark"
     )
-    with pytest.raises(refusals.ErasureUnfinished):
+    with pytest.raises(ErasureUnfinished):
         await user_corrections.insert([event], ch=_CH(world))
     assert "insert" not in world.log and world.log[-1] == "discard" and world.rows == {}
 
@@ -767,12 +772,12 @@ async def test_a_refused_retirement_discards_the_rows_once_its_delete_answered(
     else:
         second = _document(_head(vectors))
         world.policy = [{"held_kind": "namespace", "holder": "", "kind": "value", "units": 0}]
-    with pytest.raises((refusals.ErasureUnfinished, ValidationError)) as e:
+    with pytest.raises((ErasureUnfinished, ValidationError)) as e:
         await inserts.insert_embedding_rows([tombstone, second], ch=_VectorCH(vectors))
     if refused_at == "a forgotten value":
         assert isinstance(e.value, ValidationError)
     else:
-        assert isinstance(e.value, refusals.ErasureUnfinished)
+        assert isinstance(e.value, ErasureUnfinished)
     assert world.log.count("retire") == 1 and "insert" not in world.log
     assert world.log[-2:] == ["ROLLBACK", "discard"] and world.rows == {}
     assert vectors.sent == [("retire", True)]

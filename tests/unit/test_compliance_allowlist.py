@@ -122,7 +122,7 @@ async def test_the_audit_reader_reads_each_month_newest_first_under_one_scope(
         kept = [
             r
             for r in stored
-            if since <= r.ts < until and (before is None or (r.ts, r.request_id) < before[:2])
+            if since <= r.ts < until and (before is None or (r.ts, r.request_id) < before)
         ]
         return kept[: kw["limit"]]
 
@@ -152,7 +152,7 @@ async def test_the_audit_reader_reads_each_month_newest_first_under_one_scope(
     )
     assert reads == [
         (*mar, None),
-        (*mar, (stored[0].ts, "r-mar-2", None)),
+        (*mar, (stored[0].ts, "r-mar-2")),
         (*feb, None),
         (*jan, None),
     ]

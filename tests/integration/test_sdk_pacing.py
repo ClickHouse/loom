@@ -19,6 +19,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
+ORG = "test"  # the seeded token's org (tests/conftest.py)
+
 
 @pytest.mark.asyncio
 async def test_pacing_avoids_429_in_burst(control_plane_url: str) -> None:
@@ -30,7 +32,7 @@ async def test_pacing_avoids_429_in_burst(control_plane_url: str) -> None:
 
     ns = f"pace-{uuid.uuid4().hex[:6]}"
     async with Agent(
-        org="test",
+        org=ORG,
         namespace=ns,
         agent="t",
         base_url=control_plane_url,
@@ -57,7 +59,7 @@ async def test_pacing_takes_longer_than_unpaced_burst(control_plane_url: str) ->
     ns = f"pace-t-{uuid.uuid4().hex[:6]}"
     t0 = time.monotonic()
     async with Agent(
-        org="test",
+        org=ORG,
         namespace=ns,
         agent="t",
         base_url=control_plane_url,
@@ -81,7 +83,7 @@ async def test_pacing_off_still_throws_on_429(control_plane_url: str) -> None:
 
     ns = f"nopace-{uuid.uuid4().hex[:6]}"
     async with Agent(
-        org="test",
+        org=ORG,
         namespace=ns,
         agent="t",
         base_url=control_plane_url,
@@ -122,7 +124,7 @@ async def test_pacing_endpoint_with_no_headers_is_safe(
     monkeypatch.setattr(Transport, "_pace_sleep_s", _recorded)
     ns = f"fresh-{uuid.uuid4().hex[:6]}"
     async with Agent(
-        org="test",
+        org=ORG,
         namespace=ns,
         agent="t",
         base_url=control_plane_url,

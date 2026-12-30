@@ -69,6 +69,10 @@ export interface CuratorCorrectionLink {
 export interface CuratorFinding {
   memory_id: string;
   memory_key: string;
+  /** The writer at this key. An older server can omit these fields. */
+  agent?: string | null;
+  user_id?: string | null;
+  session_id?: string | null;
   code: string;
   title: string;
   /** What the code counts for the fact; 0 for a code that counts nothing. For a pin

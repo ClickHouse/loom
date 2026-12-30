@@ -1056,7 +1056,7 @@ async def test_dedup_resolve_announces_the_side_it_tombstones(
     }
 
     async def served(org: str, namespace: str, ids: list[str], *a: Any, **k: Any) -> Any:
-        return {memory_id: rows[memory_id] for memory_id in ids}
+        return {memory_id: rows[memory_id] for memory_id in ids}, set()
 
     async def tombstone(org: str, memory_id: str, **k: Any) -> list[dict[str, Any]]:
         return [memory_change(rows[memory_id], 42)]

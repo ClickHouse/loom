@@ -57,6 +57,7 @@ from server.core.errors import LoomServerError, caller_text
 from server.core.hashing import served_content_sha256
 from server.core.logging_config import request_id_var
 from server.core.numbers import float32
+from server.core.pg_lease import PublicationPending
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_apply import (
     ApplyDemote,
@@ -395,7 +396,9 @@ async def _demote(row: Any, spec: ApplyDemote, *, reason: str, failed: FailedMir
     return version
 
 
-async def mirror(row: Any, *, version: int, failed: FailedMirrors, **overrides: Any) -> None:
+async def mirror(
+    row: Any, *, version: int, failed: FailedMirrors, unpublished: bool = False, **overrides: Any
+) -> None:
     """Keep the embeddings rows (what search reads) in step: a re-emit of the key's
     live rows of the content the call read, at `version` (that of the memory row it
     wrote), with the changed columns (`tags`, `expires_at` or `confidence`); a search
@@ -405,7 +408,9 @@ async def mirror(row: Any, *, version: int, failed: FailedMirrors, **overrides: 
     already landed. A failure goes to `failed`, which the caller records once its loop
     ends, for `projection_repair` to copy the key's live head onto its vectors
     (`expiry.replay_mirror`); until then search reads the vectors' old columns, an
-    expiry among them."""
+    expiry among them. `unpublished`: the row was written a moment ago under the Postgres
+    authority, so finding no vector of it is recorded the same way, for one the
+    publication lanes have yet to send."""
     import server.memory.store as memory_repo
 
     if row.sensitivity == "high":  # a 'high' head keeps no vector
@@ -416,9 +421,11 @@ async def mirror(row: Any, *, version: int, failed: FailedMirrors, **overrides: 
         sha = row.content_sha256
         if not is_content_hash(sha):
             sha = served_content_sha256(row.value)
-        await memory_repo.reemit_embedding_rows_for_keys(
+        copied = await memory_repo.reemit_embedding_rows_for_keys(
             [(key, {**overrides, "version": version})], of_content={key: sha}
         )
+        if unpublished and not copied:
+            failed.add([(key, version, "demote")], PublicationPending())
     except Exception as e:  # noqa: BLE001 — the loom.memory row already landed
         log.warning(
             "%s: embeddings mirror failed for %s: %s", failed.source_operation, row.memory_key, e

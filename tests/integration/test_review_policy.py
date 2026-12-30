@@ -2465,9 +2465,11 @@ async def _apply_merge(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     preview: the summary is text no person accepted. The preview's hash is keyed, so
     the summary cannot carry `MARK`; the answer and the members are read instead."""
     freeze = [f"facts/freeze-{n}" for n in range(2)]
-    for n, key in enumerate(freeze):
-        text = f"Deploys freeze on Friday afternoons, note {n}"
-        assert space.set(key, text, "alice", wait_for_verdict=True).status_code == 200
+    # Near each other, and neither contradicts the other: a conflicted fact is not merged.
+    for key, where in zip(freeze, ("the payments service", "every regional gateway"), strict=True):
+        text = f"Deploys freeze on Friday afternoons in {where}"
+        said = {"entities": ["deploy freeze"], "wait_for_verdict": True}
+        assert space.set(key, text, "alice", **said).status_code == 200
         await asyncio.to_thread(space.serves, key, text)
     merge = {"agent": AGENT, "min_age_seconds": 0, "similarity_threshold": 0.5}
 
@@ -2517,6 +2519,15 @@ async def _run(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     assert begun.status_code == 200, begun.text[:400]
     done = {"run_id": begun.json()["run_id"], "status": "completed", "final_response": MARK}
     _bot(space, "run.complete", {**done, "reflection": {"what_worked": [MARK]}})
+
+
+async def _graded_run(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    begun = _bot(space, "run.begin", {"agent": AGENT, "goal": "ship the release"})
+    assert begun.status_code == 200, begun.text[:400]
+    run_id = begun.json()["run_id"]
+    _bot(space, "run.complete", {"run_id": run_id, "status": "completed"})
+    graded = _bot(space, "run.grade", {"run_id": run_id, "grade": "pass", "reason": MARK})
+    assert graded.status_code == 200, graded.text[:400]
 
 
 async def _question_answer(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
@@ -2695,6 +2706,7 @@ CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
     "profile.append": [{"agent": AGENT, "label": "persona", "addition": MARK}],
     "profile.replace": _replace_in_profile,
     "run.complete": _run,
+    "run.grade": _graded_run,
     "question.answer": _question_answer,
     "memory.user_corrections.accept": _accept_offers,
     # ---- through the bulk write

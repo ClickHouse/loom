@@ -257,7 +257,7 @@ async def test_postgres_held_removal_commits_its_record(monkeypatch, outbox):
     _stores(monkeypatch, objects="clickhouse", authority="postgres")
     conn = object()
     async with governance_journal.removal(
-        "memory.delete", org="acme", namespace="ns", body={"ids": ["m1"]}, in_pg_commit=True
+        "memory.delete", org="acme", namespace="ns", body={"ids": ["m1"]}, at_store_write=True
     ) as ids:
         assert outbox.log == []  # deferred to the head's transaction
         await governance_journal.commit_pending(conn)
@@ -268,7 +268,7 @@ async def test_postgres_held_removal_commits_its_record(monkeypatch, outbox):
 async def test_postgres_held_removal_with_no_commit_records_on_the_way_out(monkeypatch, outbox):
     _stores(monkeypatch, objects="clickhouse", authority="postgres")
     async with governance_journal.removal(
-        "memory.delete", org="acme", namespace="ns", body={"ids": ["m1"]}, in_pg_commit=True
+        "memory.delete", org="acme", namespace="ns", body={"ids": ["m1"]}, at_store_write=True
     ) as ids:
         pass
     assert [kind for kind, _ in outbox.log] == ["pg"]
@@ -279,7 +279,7 @@ async def test_a_failed_block_still_writes_its_record(monkeypatch, outbox):
     _stores(monkeypatch, objects="clickhouse", authority="postgres")
     with pytest.raises(RuntimeError, match="after commit"):
         async with governance_journal.removal(
-            "memory.delete", org="acme", namespace="ns", body={"ids": ["m1"]}, in_pg_commit=True
+            "memory.delete", org="acme", namespace="ns", body={"ids": ["m1"]}, at_store_write=True
         ):
             await governance_journal.commit_pending(object())
             raise RuntimeError("after commit")
@@ -295,7 +295,11 @@ async def test_a_write_before_the_head_commit_records_first(monkeypatch, outbox)
     _stores(monkeypatch, objects="clickhouse", authority="postgres")
     with pytest.raises(KeyError):
         async with governance_journal.removal(
-            "knowledge.delete", org="acme", namespace="ns", body={"ids": ["d1"]}, in_pg_commit=True
+            "knowledge.delete",
+            org="acme",
+            namespace="ns",
+            body={"ids": ["d1"]},
+            at_store_write=True,
         ) as ids:
             await governance_journal.record_pending()
             outbox.log.append(("write", None))
@@ -312,12 +316,37 @@ async def test_a_refused_first_record_writes_none_on_the_way_out(monkeypatch, ou
     outbox.fail = OSError("down")
     with pytest.raises(GovernanceOutboxUnavailable):
         async with governance_journal.removal(
-            "knowledge.delete", org="acme", namespace="ns", body={"ids": ["d1"]}, in_pg_commit=True
+            "knowledge.delete",
+            org="acme",
+            namespace="ns",
+            body={"ids": ["d1"]},
+            at_store_write=True,
         ):
             await governance_journal.record_pending()
     # No second attempt on the way out, which would count as a record left unwritten.
     assert outbox.log == []
     assert governance_journal.FAILED["removal_after_error"] == 0
+
+
+async def test_a_clickhouse_removal_its_store_records_waits_for_the_store(monkeypatch, outbox):
+    """Fails when a removal its store records writes its record under the ClickHouse outbox
+    before the store's write, or keeps it once the store refused that write: a refused
+    removal removed nothing."""
+    _stores(monkeypatch, objects="s3", authority="clickhouse")
+    body = {"addresses": ["a"]}
+    async with governance_journal.removal(
+        "knowledge.delete", org="acme", namespace="ns", body=body, at_store_write=True
+    ):
+        assert outbox.log == []  # the store's refusals come first
+        governance_journal.removed_nothing()
+    assert outbox.log == []
+    async with governance_journal.removal(
+        "knowledge.delete", org="acme", namespace="ns", body=body, at_store_write=True
+    ) as ids:
+        await governance_journal.record_pending()
+        outbox.log.append(("write", None))
+    assert [kind for kind, _ in outbox.log] == ["ch", "write"]
+    assert ids == [outbox.rows()[0]["record_id"]]
 
 
 async def test_the_block_error_wins_over_a_failed_record(monkeypatch, outbox, caplog):
@@ -330,7 +359,7 @@ async def test_the_block_error_wins_over_a_failed_record(monkeypatch, outbox, ca
                 org="acme",
                 namespace="ns",
                 body={"ids": ["m1"]},
-                in_pg_commit=True,
+                at_store_write=True,
             ):
                 raise KeyError("the block's own")
     assert governance_journal.FAILED["removal_after_error"] == 1
@@ -342,7 +371,7 @@ async def test_a_completed_block_raises_a_failed_record(monkeypatch, outbox):
     outbox.fail = OSError("down")
     with pytest.raises(GovernanceOutboxUnavailable):
         async with governance_journal.removal(
-            "memory.delete", org="acme", namespace="ns", body={"ids": ["m1"]}, in_pg_commit=True
+            "memory.delete", org="acme", namespace="ns", body={"ids": ["m1"]}, at_store_write=True
         ):
             pass
 

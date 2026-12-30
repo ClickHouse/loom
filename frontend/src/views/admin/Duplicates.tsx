@@ -30,7 +30,9 @@ import { toast, toastError } from "../../components/Toast";
 import { ListState } from "../../components/ui/ListState";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { Loading, Panel, SectionHeading } from "../../components/ui";
-import { DuplicateReview, duplicateLabels } from "./DuplicateReview";
+import { ambiguousIds, DuplicateReview, duplicateLabels } from "./DuplicateReview";
+import { ReviewItemLinks } from "./ReviewItemLinks";
+import { ApiError } from "../../lib/errors";
 import { queueReadSignal } from "./queueReadSignal";
 import { NearDuplicateMerges } from "./NearDuplicateMerges";
 import { MemoryKey, useMemoryLookup } from "./ReviewMemoryKey";
@@ -206,7 +208,9 @@ function MemoryDuplicates({
 
 // A live original can have an empty key. Deleted originals lose the timestamp too.
 function hasOriginal(group: MemoryDuplicateCluster) {
-  return Boolean(group.canonical_id && (group.canonical_key || group.canonical_created_at));
+  return (
+    Boolean(group.canonical_id && (group.canonical_key || group.canonical_created_at)) && !ambiguousIds(group).length
+  );
 }
 
 type Identify = ReturnType<typeof duplicateLabels>;
@@ -230,8 +234,39 @@ function MemoryCluster({
   const [working, setWorking] = useState(false);
   const busy = working || held;
   // memory.dedup_resolve checks confirm_canonical_key in Unicode characters.
-  const canDecide = hasOriginal(cluster) && !!cluster.canonical_key && Array.from(cluster.canonical_key).length <= 256;
+  const missingRevision = cluster.duplicates.some((d) => d.pair_revision === "");
+  const canDecide =
+    !missingRevision &&
+    hasOriginal(cluster) &&
+    !!cluster.canonical_key &&
+    Array.from(cluster.canonical_key).length <= 256;
   useRestingOn(scope, canDecide ? [cluster.canonical_key, ...cluster.duplicates.map((d) => d.memory_key)] : []);
+  const shared = ambiguousIds(cluster);
+  if (shared.length) {
+    const names = new Set([cluster.canonical_key, ...cluster.duplicates.map((d) => d.memory_key)].filter(Boolean));
+    return (
+      <li tabIndex={-1} data-copy-id={cluster.duplicates[0]?.memory_id}>
+        <Panel>
+          <p className="text-sm">Loom can’t resolve this group. Multiple records use the same memory ID.</p>
+          <p className="mt-1 text-xs text-text-muted">
+            This can happen after a restore. Check the writer, user and session in Memories before deciding which record
+            to keep.
+          </p>
+          <div className="my-2 space-y-1 font-mono text-xs [overflow-wrap:anywhere]">
+            {[...names].map((name) => (
+              <div key={name}>{name}</div>
+            ))}
+            {shared.map((id) => (
+              <div key={id} className="text-text-muted">
+                ID {id}
+              </div>
+            ))}
+          </div>
+          <ReviewItemLinks memoriesOnly />
+        </Panel>
+      </li>
+    );
+  }
   if (!hasOriginal(cluster)) {
     return (
       <li tabIndex={-1} data-copy-id={cluster.duplicates[0]?.memory_id}>
@@ -287,6 +322,11 @@ function MemoryCluster({
       onDone();
     } catch (e) {
       toastError("Resolve failed", e);
+      if (
+        e instanceof ApiError &&
+        ["DEDUP_AMBIGUOUS_ID", "DEDUP_PAIR_CHANGED", "DEDUP_PAIR_NOT_FOUND"].includes(e.code)
+      )
+        onDone();
     } finally {
       setWorking(false);
     }
@@ -303,7 +343,9 @@ function MemoryCluster({
         </p>
         {!canDecide && (
           <p className="mt-1 text-xs text-text-muted">
-            Compare only. To resolve these copies, Loom needs an original key of 1 to 256 characters.
+            {missingRevision
+              ? "Loom couldn’t verify the current records. Reload the queue before deciding."
+              : "Compare only. To resolve these copies, Loom needs an original key of 1 to 256 characters."}
           </p>
         )}
         <ul className="mt-2 space-y-2">
@@ -311,7 +353,7 @@ function MemoryCluster({
             <DuplicateRow
               identify={identify}
               beginLookup={beginLookup}
-              key={d.memory_id}
+              key={d.pair_revision || d.memory_id}
               scope={scope}
               cluster={cluster}
               duplicate={d}

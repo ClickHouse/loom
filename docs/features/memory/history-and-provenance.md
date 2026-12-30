@@ -46,9 +46,10 @@ rules' reasons. It changes no step: the label a printed line carries says the me
 no rule, and the reader asks the user before acting on it. A decision mined from a source that
 no person confirmed adds `discussion_unconfirmed` after it, a decision whose owner or decision
 maker no person confirmed `people_unconfirmed`, which a `memory.get` or `memory.get_by_id`
-lists only when it serves the people fields or a field of the review, and a decision with a
-check flag nobody reviewed `check_flags_open`; a decision whose document was removed while a
-person kept it reads `source_removed` instead of a source recheck
+lists only when it serves the people fields or a field of the review and never for a `high`
+decision it serves without its value, and a decision with a check flag nobody reviewed
+`check_flags_open`; a decision whose document was removed while a person kept it reads
+`source_removed` instead of a source recheck
 ([unconfirmed decisions are leads](../tasks-and-decisions.md#unconfirmed-decisions-are-leads)).
 
 A person or process attests to a content hash. A missing hash gives `unknown`;
@@ -951,7 +952,19 @@ and a reviewer's `note` are served only to writers of the namespace. `loom revie
 `decision.review` is a person's review of one decision, by its `memory_id`. `confirm`,
 `correct`, `reject` and `accept` name the `content_sha256` the person read in
 `if_match_sha256`; a review of other content than that hash answers 409 and writes
-nothing.
+nothing. The hash covers the statement. An edit to the owner, due date or decision maker
+can leave it unchanged. Read `memory.get_by_id` with `include_review_text` set to
+`true`. Send both versions from the same answer when you preview or save a review.
+
+- `if_version` takes `version_text` and checks the memory row.
+- `if_record_version` takes `review_record_version` and checks the assignment record.
+  Send the string unchanged. It identifies both the record and its version.
+  A record write or restoring an earlier revision can change who owns the decision
+  while the memory row stays the same. The value `absent` checks that the writer
+  still has no active record.
+
+A mismatch returns 409 without writing a review. Reload the decision and check the new
+details before trying again.
 
 - `action=confirm` says the decision is right as written. A confirm of a decision mined
   from a discussion (a meeting, a chat conversation, an email thread or an issue) says the
