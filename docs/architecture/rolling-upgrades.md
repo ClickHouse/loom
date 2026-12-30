@@ -28877,6 +28877,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_item_links_read.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1122. **A links read checks no item at the end of a row its owner check drops** (no
+      migration, no setting, no wire field; no stored row changes shape). N checks the
+      heads a page read in rounds (`item_links_read._end_heads`): the owners, with the
+      heads of the ends whose rows an item the read already checked asserts, then the
+      heads of the other ends the check kept a row toward, with their aliases' asserters
+      and the items those aliases name. N-1 checks every head the page read in one call
+      before the check drops rows, so a copy at a dropped row's end that the plan's
+      confirmation withholds is counted into the answer's coverage, a check that fails
+      there fails the read's plan and every search plan that follows it, a source is
+      asked about the copy, and the reach check of its namespace leaves its notes. While
+      both serve, a search whose link filter reads such a row may count a copy more, or
+      serve no mirrored copy after such a failed check, on N-1 and not on N; the links an
+      answer serves are otherwise the same on both. N takes a second check round on a
+      page whose kept rows an owner it had not checked asserts. A rollback needs no step.
+      `tests/unit/test_link_filters.py` and `tests/unit/test_item_links_read.py` check
+      N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
