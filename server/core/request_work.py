@@ -1337,8 +1337,8 @@ def withhold_store_parts() -> None:
 
 
 async def withhold_store_parts_in(org: str) -> None:
-    """`withhold_store_parts` for a read of `org` at a key, an id or a block's identity
-    whose condition reads no label column, when `org` may hold a row not every reader of
+    """`withhold_store_parts` for a read of `org` at a key, an id, a block's identity or an
+    address whose condition reads no label column, when `org` may hold a row not every reader of
     its namespace reads (`label_scope.may_hold_labelled_rows`, a yes when its label state
     cannot be read): a read under the plain filter, whose merged granule can hold rows of a
     derived shadow sorted beside its namespace (`withhold_store_parts_under`), and a read
@@ -1354,8 +1354,8 @@ async def withhold_store_parts_in(org: str) -> None:
 
 
 async def withhold_store_parts_under(org: str, scope: label_scope.LabelScope) -> None:
-    """Hold the request's store figures back for a read of `org` at keys, ids or addresses
-    under `scope`, decided by the scope and the org before the read, whatever it finds. A
+    """Hold the request's store figures back for a read of `org` at keys, ids or a block's
+    identity under `scope`, decided by the scope and the org before the read, whatever it finds. A
     read whose condition reads a label column (`LabelScope.reads_labels`) prunes by the
     names alone and applies the condition after the merge, so the rows and bytes it reads
     grow with a row at the key its caller is not served, a version of another label set in
