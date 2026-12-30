@@ -1088,7 +1088,8 @@ def _no_retirement_records(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     """A delete, move, exclusion, retag, source retirement, a turn of namespace
-    retention on and an admin's document or source read read the active legal holds
+    retention on, a `knowledge.upsert` over the wire, a `knowledge.bulk_add` entry written
+    alone and an admin's document or source read read the active legal holds
     (`server.knowledge.app.legal_holds`), and so does the funnel's backstop; an admin's
     source read and a source removal also read what waits on them, and a sync turn's
     retirement reads what of its source already waits, and the repository document leg the
@@ -2553,8 +2554,10 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     `knowledge.list` read them back (`anchor_views.read`, the outline's marks,
     `document_parses.page_parses`), a list row or a get of a deleted address its
     replacer (`links_read.replacers`), and a search's head the replaces links naming
-    its documents (`links_read.replaces_naming`). Unit fakes of the document store hold
-    none of them, so writes record nothing and reads find none unless a test is marked
+    its documents (`links_read.replaces_naming`); a write over a deleted document its
+    caller is not served first ends what that document left
+    (`document_effects.end_left_behind`). Unit fakes of the document store hold none of
+    them, so writes record nothing and reads find none unless a test is marked
     `document_anchors`."""
     if request.node.get_closest_marker("document_anchors"):
         yield
@@ -2590,8 +2593,12 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _unnamed(*_a: object, **_k: object) -> list[object]:
         return []
 
+    async def _ended(*_a: object, **_k: object) -> document_effects.EndedLineage:
+        return document_effects.NOTHING_ENDED
+
     original = (
         document_effects.after_publish_many,
+        document_effects.end_left_behind,
         anchor_views.read,
         document_reads._outline_marks,
         document_parses.page_parses,
@@ -2601,6 +2608,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         links_read.replaces_naming,
     )
     document_effects.after_publish_many = _recorded  # type: ignore[assignment]
+    document_effects.end_left_behind = _ended  # type: ignore[assignment]
     anchor_views.read = _none  # type: ignore[assignment]
     document_reads._outline_marks = _unmarked  # type: ignore[assignment]
     document_parses.page_parses = _no_parses  # type: ignore[assignment]
@@ -2611,6 +2619,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     yield
     (
         document_effects.after_publish_many,
+        document_effects.end_left_behind,
         anchor_views.read,
         document_reads._outline_marks,
         document_parses.page_parses,
@@ -3696,11 +3705,13 @@ def memory_insert_keeper(monkeypatch):
     Business-domain ClickHouse fakes need no Keeper SQL implementation. Tests of
     contention and failure can change this store or replace the fence explicitly.
     """
+    from server.erasure.app import import_guard
     from server.memory.app import working_memory
     from server.memory.store import refusals, write_fence
     from tests.unit.claims_fake import FakeLockTable
 
     keeper = FakeLockTable()
+    monkeypatch.setattr(import_guard, "_lease_client", lambda ch: keeper)
     monkeypatch.setattr(write_fence, "_lease_client", lambda ch: keeper)
     monkeypatch.setattr(refusals, "_lease_client", lambda ch: keeper)
     monkeypatch.setattr(refusals, "_admission_wait_s", lambda: 0.0)

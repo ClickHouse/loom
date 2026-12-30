@@ -78,6 +78,10 @@ OP = "knowledge.citations.check"
 MAX_TEXT_BYTES = 2 * 1024 * 1024  # not a setting: bounds one viewer call's memory and CPU
 # The distinct namespaces one request's references may name, the request's included.
 MAX_NAMESPACES = 4  # not a setting: bounds one viewer call's statements
+# The stored text kept as the words one passage was cut from, in characters. A passage
+# spans a quote and twice `PASSAGE_AROUND` of compared text; words past the bound (a
+# text of one long word) are not kept.
+_STORED_WORDS_MAX = 16_384  # not a setting: a bound on hostile input, not a tuning knob
 
 # The shape of a call past the usual one (`OP_SHAPE_BUDGETS_P99_MS`): its references
 # name more than one namespace, or it compares more text than one document may hold.
@@ -609,11 +613,12 @@ def _verdicts(
     whether it is the cited text when a reference carries one, else the revision. A
     quote that is not found carries `partial_word` when its characters stand in the
     text: the matcher's first look for them told that, so no text is searched twice.
-    With `passages`, each `found` answer carries the text around its quote. With `place`
-    (the text is a meeting's or chat's), each `found` answer carries where its quote
-    stands in `content` (`_quote_doc_span`), from one index of the text. With `folded`,
-    a quote is found where it stands in the folded text (`quotes.quote_held`), and its
-    answer carries no token."""
+    With `passages`, each `found` answer carries the text around its quote and the
+    stored words that text was cut from, None when they are not known
+    (`_passage_source`). With `place` (the text is a meeting's or chat's), each `found`
+    answer carries where its quote stands in `content` (`_quote_doc_span`). At most one
+    index of the text serves both (`_placed`). With `folded`, a quote is found where it
+    stands in the folded text (`quotes.quote_held`), and its answer carries no token."""
     canonical = compared_text(content)
     sha = text_sha256(canonical)
     answers = {p.index: CitationAnswer(verdict="unchecked", reason="superseded") for p in citing}
@@ -646,10 +651,40 @@ def _verdicts(
         )
         if token and passages:
             answers[index]._passage, answers[index]._quote_spans = passage(canonical, token)
-    found = [(i, token) for i, (token, _) in places.items() if token]
-    if place and found:
-        raw = discussion.raw_index(content, canonical)
-        for i, token in found:
-            start, length = token_start(token), token_length(token)
-            answers[i]._quote_doc_span = raw.span(start, length) if raw is not None else None
+    found = [(answers[i], token) for i, (token, _) in places.items() if token]
+    if found and (passages or place):
+        _placed(found, content, canonical, passages=passages, place=place)
     return answers
+
+
+def _placed(
+    found: Sequence[tuple[CitationAnswer, str]],
+    content: str,
+    canonical: str,
+    *,
+    passages: bool,
+    place: bool,
+) -> None:
+    """Set on each found answer of `content`, whose compared form is `canonical`, with
+    its token: with `passages`, the stored words its passage was cut from
+    (`_passage_source`); with `place`, where its quote stands in `content`
+    (`_quote_doc_span`). A text whose compared form differs from it in whitespace alone
+    is its own stored words, and its passages are kept as they are. Any other text is
+    indexed once for all its quotes (`discussion.raw_index`), and a passage's stored
+    words are the whole words of `content` that hold it, each run of whitespace one
+    space. They are None, not known, where the index cannot place the text's words or
+    the words run past `_STORED_WORDS_MAX`."""
+    own = passages and canonical == " ".join(content.split())
+    raw = discussion.raw_index(content, canonical) if place or (passages and not own) else None
+    for answer, token in found:
+        start = token_start(token)
+        if own:
+            answer._passage_source = answer._passage
+        elif passages and raw is not None:
+            span = raw.span(start - answer._quote_spans[0][0], len(answer._passage))
+            if span is not None and span[1] - span[0] <= _STORED_WORDS_MAX:
+                answer._passage_source = " ".join(content[span[0] : span[1]].split())
+        if place:
+            answer._quote_doc_span = (
+                raw.span(start, token_length(token)) if raw is not None else None
+            )

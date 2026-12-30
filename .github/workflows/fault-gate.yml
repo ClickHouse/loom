@@ -25,12 +25,14 @@ on:
       - scripts/gates/fault_gate.py
       - scripts/gates/testsupport/fault_gate/**
       - tests/__init__.py
+      - tests/end_user_issuer.py
       - tests/integration/__init__.py
       - tests/integration/_content_documents.py
       - tests/integration/_eventually.py
       - tests/integration/_fault_proxy.py
       - tests/integration/_lineage.py
       - tests/integration/_lite_server.py
+      - tests/integration/_prepared_authority.py
       - tests/integration/_publisher_wait.py
       - tests/integration/_replicated_database.py
       - tests/integration/_session_protection.py

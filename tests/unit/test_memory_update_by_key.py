@@ -89,6 +89,7 @@ class _StubCH:
 def _cand(memory_id: str, agent: str = "cursor", version: int = 100) -> dict[str, Any]:
     return {
         "memory_id": memory_id,
+        "namespace": "personal",
         "agent": agent,
         "user_id": "-",
         "session_id": "-",
@@ -824,12 +825,14 @@ async def test_a_history_that_cannot_answer_refuses_the_keyed_update(wired, keye
 
 @pytest.mark.asyncio
 async def test_a_pipeline_revision_under_a_keyed_request_names_no_key(wired, keyed) -> None:
-    ch = wired([], _row())
+    row = _row()
+    ch = wired([], row)
     out = await update_mod.revise_as_pipeline(
         "test",
         "personal",
         _ID_A,
         "Deploys happen on Thursday",
+        at_key=update_mod.key_in_namespace(row),
         if_match_sha256=served_content_sha256("Deploys happen on Tuesday"),
         if_match_files=[],
     )

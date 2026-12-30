@@ -1098,7 +1098,8 @@ async def _unpublished(
     failure's keys did not find, as a live head under one of those keys and, but for a row
     stored apart (None), of the capture's `owner`, its user and session: the retry links no
     other, so it waits for none. A row whose delivery is parked is waited for until an
-    operator retries it or the memory is deleted: ending sooner would lose its link."""
+    operator retries it, a later write of its key is published (which keeps the id, so the
+    retry links it) or the memory is deleted: ending sooner would lose its link."""
     if not memory_ids:
         return False
     from server.memory.store import heads_by_ids_for_write

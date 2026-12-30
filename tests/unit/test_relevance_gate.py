@@ -425,7 +425,9 @@ async def test_deep_first_answer_that_says_not_recorded_is_read_again_over_turns
         [],
         400,
         {"premise_system": "P."},
-        search_input=SimpleNamespace(org="o", namespace="n", agent="a", user_id=None),
+        search_input=SimpleNamespace(
+            org="o", namespace="n", agent="a", user_id=None, session_id=None, session_ids=[]
+        ),
         answer="The memories do not record how long The Nightingale took.",
         held_out=True,
     )

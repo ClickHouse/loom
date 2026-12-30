@@ -242,6 +242,14 @@ async def _fact(
     row = await live_row_by_id(at.org, at.namespace, memory_id)
     if row is None or pending_review(row):
         return codes.CORRECTION_REPORT_CLOSED
+    # A restored id can now name a private copy. Only the reported fact may reach evidence.
+    if (row.agent, row.user_id, row.session_id, row.memory_key) != (
+        target.agent,
+        target.user_id,
+        target.session_id,
+        target.key,
+    ):
+        return codes.CORRECTION_REPORT_CLOSED
     if row.memory_type in _NOT_CORRECTED:
         return codes.CORRECTION_TYPE_NOT_SUPPORTED
     text = row.value if isinstance(row.value, str) else json.dumps(row.value, ensure_ascii=False)

@@ -705,6 +705,43 @@ async def test_a_binding_whose_accountable_person_left_waits_for_a_new_one(
     assert ANN not in repr([dataclasses.asdict(e) for e in entries])
 
 
+async def test_two_bindings_whose_groups_start_alike_are_two_entries_each_named_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an entry's label is its group cut short: the label is the one field of
+    the entry that names the group, so two bindings of a bot on a source whose groups
+    start alike read as one binding listed twice."""
+    stem = "group:" + "e" * knowledge_worklist.LABEL_CHARS
+    groups = [f"{stem}-east", f"{stem}-west"]
+    src = dataclasses.replace(
+        _source(Enrolment(BOT, tuple(Binding(group, "", True, ANN) for group in groups))),
+        created_at=AT,
+        updated_at=AT,
+    )
+    monkeypatch.setattr(
+        knowledge_worklist.sources_store, "list_sources", AsyncMock(return_value=[src])
+    )
+
+    async def resolve_readers(org: str, subjects: Any, **_: Any) -> dict[str, Any]:
+        return {s: ReaderIdentity(s, frozenset({s}), frozenset()) for s in subjects}
+
+    async def any_deactivated(emails: list[str], *, org: str) -> bool:
+        return ANN in emails
+
+    monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
+    monkeypatch.setattr(scim, "any_deactivated", any_deactivated)
+    total, _, entries = await knowledge_worklist.accountable_people_needed(
+        ORG,
+        NS,
+        10,
+        None,  # type: ignore[arg-type]
+    )
+    assert total == 2
+    assert [(e.target_key, e.ref, e.label) for e in entries] == [
+        ("design-decks", BOT, group) for group in groups
+    ]
+
+
 # ------------------------------------------------------------------ the plan
 
 

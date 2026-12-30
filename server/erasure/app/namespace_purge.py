@@ -37,13 +37,17 @@ async def erase_namespaces(
     *,
     requester: str,
     external: bool,
+    answers_its_id: bool = False,
 ) -> ErasureRequestOutput:
     """Run a namespace-list erasure to its end and return the terminal request
-    (status, erasure_id, residue), exactly as `erasure.request` does."""
+    (status, erasure_id, residue), as `erasure.request` does. A run that raises once
+    recorded raises here, so a worker's pass fails; with `answers_its_id` it answers
+    `in_progress` with the id, for a caller that names it."""
     from server.erasure.app import handlers
 
     return await handlers.handle_erasure_request(
-        _namespace_list_request(org, namespaces, requester=requester, external=external)
+        _namespace_list_request(org, namespaces, requester=requester, external=external),
+        answers_its_id=answers_its_id,
     )
 
 
