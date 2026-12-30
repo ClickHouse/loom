@@ -594,6 +594,7 @@ server/knowledge/app/writer_listener.py::_held::1                               
 server/knowledge/app/writes.py::_bulk_write::refused::1                                answer  # a source worker's batch answers each entry to write `refused` with MODEL_CALL_REFUSED, which put_batch answers over_budget as a put does; nothing is written
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
+server/knowledge/app/writes.py::_remove_superseded::1                                  write  # a superseded document the caller is not served; the delete answers as without it
 server/knowledge/app/writes.py::_supersede_other_name::1                               write  # the published revision stands; reads resolve the two names by the served document
 server/llm/anthropic.py::_refusal::1                                                   noted_by_caller  # None sends the 400 on: AnthropicLLMClient._read raises it in _raise_for_status
 server/llm/bedrock.py::_record::1                                                      telemetry  # cost and content capture of the call

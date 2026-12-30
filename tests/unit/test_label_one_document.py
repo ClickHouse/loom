@@ -28,7 +28,7 @@ from fastapi import HTTPException
 
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
-from server.core import label_scope, naming, per_item_scope, pg
+from server.core import diagnostics, label_scope, naming, per_item_scope, pg, request_work
 from server.core.errors import (
     AuthInsufficientError,
     DocumentLockedError,
@@ -343,8 +343,8 @@ async def test_a_head_stored_since_the_pair_read_that_the_caller_is_not_served_i
     request is not served as the address's pair serves it (`write_labels.served_by`): one
     of a label set it does not read, a kept version under the per-item mode `none`, a row
     of a set that carries items under that mode, or another person's kept version under
-    the mode `admitted`. The delete then runs as for a deleted head: it answers as none
-    and removes the other name's document. A head the request is served (a per-item row
+    the mode `admitted`. The delete then runs as for a missing document: it answers as
+    none and removes the other name's document. A head the request is served (a per-item row
     under `admitted`, its person's own kept version) is deleted with the other name's
     document, or named in the guard's conflict, which removes nothing."""
     world.put(_doc(NS, 1))
@@ -409,10 +409,11 @@ async def test_a_document_left_under_the_other_name_fails_the_delete_only_when_s
 ) -> None:
     """Fails when the other name's document that stays after the served one was deleted is
     answered wrongly: one the caller is served must fail the call, since that document
-    would still be served, and one it is not served is left as it is, whatever its removal
-    would have met. It stays on a backend error, holds that cannot be read, a hold of the
-    target its removal reads, one placed after that read (the store's refusal of its
-    tombstone), or a head that moved since its read."""
+    would still be served. One it is not served is older than the served one, so the
+    delete supersedes it (`_remove_superseded`), and whatever its removal meets leaves it,
+    logged, with the served one's delete answered. It stays on a backend error, holds that
+    cannot be read, a hold of the target its removal reads, one placed after that read
+    (the store's refusal of its tombstone), or a head that moved since its read."""
     world.put(_doc(SHADOW, 1, "source:wiki"))
     world.put(_doc(NS, 2))
     _scope(monkeypatch, served=served)
@@ -451,14 +452,15 @@ async def test_a_document_left_over_a_head_clickhouse_does_not_hold_names_the_re
     tombstone at the commit, and its removal as written (`_delete_found`) reads the head's
     version around a read of the row to choose the refusal: one the caller is served fails
     the call with 409 `reason: "head_unpublished"`, the served document deleted. One it is
-    not served is no part of the delete, which reads nothing of its head."""
+    not served is older, so the delete supersedes it: the same refusal leaves it, and its
+    reads of the head run uncounted in the request, the served one's delete answered."""
     world.put(_doc(SHADOW, 1, "source:wiki"))
     world.put(_doc(NS, 2))
     _scope(monkeypatch, served=served)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     deletes = writes._delete_found  # the fixture's, which deletes what it is given
     head = 5  # the shadow's head: above its row, at a version ClickHouse does not hold
-    head_reads: list[str] = []
+    head_reads: list[tuple[str, bool]] = []  # each read of the head, and whether counted
 
     async def delete_found(
         input: KnowledgeDeleteInput, namespace: str, *args: Any, **kw: Any
@@ -473,29 +475,30 @@ async def test_a_document_left_over_a_head_clickhouse_does_not_hold_names_the_re
 
     async def head_versions(org: str, namespace: str, uris: Any) -> dict[str, int]:
         assert (namespace, list(uris)) == (SHADOW, [URI])
-        head_reads.append("version")
+        head_reads.append(("version", not diagnostics.codes_only()))
         return {URI: head}
 
     async def head_columns(
         org: str, namespace: str, uris: list[str], columns: Any, **_: Any
     ) -> dict[str, dict[str, Any]]:
         assert (namespace, uris) == (SHADOW, [URI])
-        head_reads.append("row")
+        head_reads.append(("row", not diagnostics.codes_only()))
         return {URI: {"source_uri": URI, "version": 1, "superseded_at": None}}
 
     monkeypatch.setattr(writes, "_delete_found", delete_found)
     monkeypatch.setattr(documents_repo, "insert_one", insert_one)
     monkeypatch.setattr(documents_repo, "head_versions", head_versions)
     monkeypatch.setattr(documents_repo, "head_columns", head_columns)
-    if served:
-        with pytest.raises(HeadUnpublished) as refused:
-            await _delete()
-        detail = refused.value.to_detail()
-        assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "head_unpublished")
-        assert refused.value.source_uri == URI
-    else:
-        assert (await _delete()).deleted
-    assert head_reads == (["version", "row", "version"] if served else [])
+    with request_work.http_owner({}), request_work.bind(request_work.RequestWork()):
+        if served:
+            with pytest.raises(HeadUnpublished) as refused:
+                await _delete()
+            detail = refused.value.to_detail()
+            assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "head_unpublished")
+            assert refused.value.source_uri == URI
+        else:
+            assert (await _delete()).deleted
+    assert head_reads == [(read, served) for read in ("version", "row", "version")]
     # The served document is deleted and the other name's stays, whoever is served it.
     assert (world.acted, sorted(world.live)) == ([NS], [SHADOW])
 
@@ -556,7 +559,7 @@ async def test_a_source_hold_on_a_hidden_target_head_does_not_refuse(
     world.put(_doc(NS, 1, "source:wiki", removed="r9"))
     world.put(_doc(SHADOW, 2))
     out = await _delete()
-    # The hidden head stays, as every document the caller is not served does, unnamed.
+    # The hidden head is older, so the delete supersedes it, but the hold keeps it, unsaid.
     assert (out.deleted, world.acted, list(world.live)) == (True, [SHADOW], [NS])
 
     world.put(_doc(SHADOW, 3, "source:wiki"))

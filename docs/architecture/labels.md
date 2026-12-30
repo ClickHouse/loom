@@ -4071,37 +4071,49 @@ tombstoned one included.
   write is stored, and once its revision is published, removes the document under the
   other name when it is older, read again under the claim; a newer one stays, and reads
   resolve the two by the served one. `knowledge.delete` and `knowledge.bulk_delete` remove
-  what the caller is served at an address and nothing else: the served document, under the
-  name it is stored under and judged by the target's rules, and an older document under
-  the other name that the caller's scope admits, judged as a delete of it, since reads
-  would serve it next. A document the caller is not served, live or deleted, under either
-  name, stays as it is: neither op judges, deletes, counts or names it, and a hidden
-  document beside a served one adds no statement to the call. An address where the caller
-  is served no live document answers as a missing one: it is read, checked for a head
-  ClickHouse does not hold (at the hidden head's version) and counted as a missing one is,
-  its figures dropped, so the call sends a missing address's statements and governance
-  records, and the target's chunks there are no orphans when a hidden document holds
-  them. The target's legal holds cover the address under both names: each op checks them
-  before its claims on the address and the target's head, read through the request's
-  label scope, so a head the caller is not served reads as none and a hold reaches a
-  hidden document only by its address, as it reaches a missing one; under the claims it
-  checks them again on the own source tags of each shadow document it deletes, since one
-  a hold kept would be served next. Their governance records are filed under the target.
-  `knowledge.delete` deletes the served document, then the other one; when that one
-  stays, the call fails, since it would be served next: a hold placed since the check
-  keeps it (423), as do holds that cannot be read (503), a head that moved since its read
-  or one ClickHouse does not hold (409,
-  [storage authority](storage-authority.md#knowledge-documents)) and a failure removing
-  it. `knowledge.bulk_delete` reads each address under the target and, when the caller's
-  scope reads it, the shadow, and answers the chunks of each served document. It deletes
-  the shadow documents in a commit of their own before the target's, so a refusal of the
-  second leaves the first in place: the call can partly succeed, and a resend of it then
-  deletes what the target's commit left. A shadow commit whose publication is still owed
-  lets the target's pass run, and the call then answers 503 `PUBLICATION_PENDING`; a
-  refused target pass answers its own refusal instead, since a committed 503 would tell
-  the caller the target's documents went. The in-process removals that call its handler
-  (a privacy removal's tombstones, a source's retirement, a released hold's deletes)
-  delete the target's documents whatever a reader may see.
+  the served document, under the name it is stored under and judged by the target's
+  rules, and the older copy under the other name that the caller's labels admit, judged
+  as a delete of it, since reads would serve it next; they delete no document the caller
+  does not read but one a write would have superseded. A live document under the other
+  name that the caller is not served and that is older than the served one is that
+  case: a write's revision supersedes it, and left it would serve a stale version to its
+  readers once the newer one went. It goes under the delete's governance record, which
+  names the address under the target, unjudged and as uncounted work
+  (`ch.uncounted_in_request`), and a hold that covers it, holds that cannot be read or a
+  store refusal leaves it, logged; a newer one stays. Every other document the caller is
+  not served, live or deleted, under either name, stays as it is: neither op judges,
+  deletes, counts or names it, and it adds no counted statement to the call. The pair
+  read splits the address's documents by the caller's scope after reading them, and a
+  label set of a capped shadow that the scope's loader did not read is read by its id,
+  uncounted (`labels.with_capped_kept`); when that read fails, the call answers 503
+  `label_state_unavailable` where an empty address would not, and nothing is deleted. An
+  address whose head the caller is not served answers as a missing one: it is read,
+  checked for a head ClickHouse does not hold (at the hidden head's version) and counted
+  as a missing one is, its figures dropped, so the call sends a missing address's counted
+  statements and governance records, and the target's chunks there are no orphans when a
+  hidden document holds them. Each op withholds its store parts from `Server-Timing`
+  (`request_work.withhold_store_parts`), since its counted reads of the target's heads
+  read the bytes of a document the caller is not served. The target's legal holds cover
+  the address under both names: each op checks them before its claims on the address and
+  the target's head, read through the request's label scope, so a head the caller is not
+  served reads as none and a hold reaches a hidden document only by its address, as it
+  reaches a missing one; under the claims it checks them again on the own source tags of
+  each shadow document it deletes as the caller's, since one a hold kept would be served
+  next. Their governance records are filed under the target. `knowledge.delete` deletes
+  the served document, then the admitted copy; when that one stays, the call fails,
+  since it would be served next: a hold placed since the check keeps it (423), as do
+  holds that cannot be read (503), a head that moved since its read or one ClickHouse
+  does not hold (409, [storage authority](storage-authority.md#knowledge-documents)) and
+  a failure removing it. `knowledge.bulk_delete` reads each address under the target and
+  the shadow, the shadow uncounted, and answers the chunks of each served document. It
+  deletes the shadow documents in a commit of their own before the target's, so a
+  refusal of the second leaves the first in place: the call can partly succeed, and a
+  resend of it then deletes what the target's commit left. A shadow commit whose
+  publication is still owed lets the target's pass run, and the call then answers 503
+  `PUBLICATION_PENDING`; a refused target pass answers its own refusal instead, since a
+  committed 503 would tell the caller the target's documents went. The in-process
+  removals that call its handler (a privacy removal's tombstones, a source's retirement,
+  a released hold's deletes) delete the target's documents whatever a reader may see.
   `knowledge.update_metadata` edits the served document under the name it is
   stored under, judged by the target's rules and held by the target's required suites, and
   answers a document the caller is not served, before the claim or under it, as missing; an

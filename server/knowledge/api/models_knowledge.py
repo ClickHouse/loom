@@ -3073,18 +3073,18 @@ class KnowledgeBulkDeleteInput(BaseModel):
 
     Each address deletes the live document the caller's labels serve there, where it is
     stored: in the namespace, or, for a labelled document, in the namespace's derived
-    shadow; an older one under the other name that the caller's labels admit, which
-    reads would serve next, goes with it. The shadow's documents go in a commit of their
-    own before the namespace's, so a refused namespace commit leaves the shadow deletes
-    in place and the call answers that refusal. A document the caller is not served is
-    left as it is, and none of its chunks is counted: an address that holds nothing else
-    answers as a missing one (0). One tombstone per deleted document, each retiring its
-    source's older chunk versions. Symmetric with knowledge.bulk_add. The per-doc result
-    counts the live chunks of the document each uri served when the delete read it and,
-    under the ClickHouse authority, those a write that stamped an older version stored
-    while the delete ran (for one with no document row, only those older than the orphan
-    age; for one already deleted, only those up to its tombstone), 0 for one written again
-    while the delete ran. A write that stamped a later version keeps its own chunks. A
+    shadow; an older copy under the other name goes with it, as a write supersedes it.
+    The shadow's documents go in a commit of their own before the namespace's, so a
+    refused namespace commit leaves the shadow deletes in place and the call answers that
+    refusal. A document the caller is not served is never judged or counted, and a newer
+    one stays: an address whose head the caller is not served answers as a missing one
+    (0). One tombstone per deleted document, each retiring its source's older chunk
+    versions. Symmetric with knowledge.bulk_add. The per-doc result counts the live chunks
+    of the document each uri served when the delete read it and, under the ClickHouse
+    authority, those a write that stamped an older version stored while the delete ran
+    (for one with no document row, only those older than the orphan age; for one already
+    deleted, only those up to its tombstone), 0 for one written again while the delete
+    ran. A write that stamped a later version keeps its own chunks. A
     document under legal hold refuses the whole call (423 `LEGAL_HOLD`, `detail.held`
     naming every held address) before anything is deleted; a hold placed while the call
     runs can refuse the namespace's commit after the shadow's.
