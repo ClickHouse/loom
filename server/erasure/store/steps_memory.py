@@ -617,9 +617,9 @@ async def delete_shared_by_user(
 
 async def tombstone_shared_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     """Stamp `tombstoned_at` on the loom.shared rows `delete_shared_by_user` deletes by
-    `_PROMOTED_FROM`, with its bound values, a slice at a time. The rows of a head the
-    saga's Postgres pages removed (`_delete_listed`) are not stamped. Returns the rows
-    counted."""
+    `_PROMOTED_FROM`, with its bound values, a slice at a time. No stamp is sent by a
+    removed head's key and version (`_delete_listed`): a version of it that
+    `_PROMOTED_FROM` does not match is deleted unstamped. Returns the rows counted."""
     ch = ch or _default_client()
     total = 0
     for params in await _promoted_slices(org, user_id, ch=ch):

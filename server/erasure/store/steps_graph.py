@@ -588,10 +588,11 @@ async def _rows_and_answers(
     *,
     ch: _CHClient | None,
 ) -> int:
-    """In order: `stamp` stamps `tombstoned_at` on the rows `rows` deletes; `keys` reads
-    the key a window lists each of them under, a stamped row's too; the answers that
-    list one are deleted; `rows` deletes the rows; those answers are deleted again under
-    `<step>#after`. Returns the answers of both passes and the rows."""
+    """In order: `stamp` stamps `tombstoned_at` on the rows its docstring names, among
+    those `rows` deletes; `keys` reads the key a window lists each of the step's rows
+    under, a stamped row's too; the answers that list one are deleted; `rows` deletes the
+    rows; those answers are deleted again under `<step>#after`. Returns the answers of
+    both passes and the rows."""
     ch = ch or _default_client()
     await stamp(org, user_id, ch=ch)
     listed = await keys(org, user_id, ch=ch)
