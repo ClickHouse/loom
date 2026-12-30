@@ -31,6 +31,7 @@ from server.core import (
     governance_journal,
     lease_writes,
     leases,
+    naming,
     pg,
     retention_stamps,
     rmt_carry,
@@ -1814,15 +1815,31 @@ def raw_content_policy_row(row: Mapping[str, Any]) -> dict[str, Any]:
     return content_policy_row(row, _raw_content_values(row))
 
 
-async def insert_content_rows(ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]]) -> None:
-    """Refuse raw content under the same policy checks as canonical memory. Under Postgres
-    the send commits a content delivery row (`content_deliveries`) and takes no fence;
-    under ClickHouse alone it holds the refusal fence. Memory chunks send their copies
-    in the namespace's chunk index first (`chunk_vector_index.write_index_rows`): a write
-    whose copies cannot be sent fails before its chunks are findable."""
+def raw_content_policy_rows(
+    row: Mapping[str, Any], *, under_target: bool = False
+) -> list[dict[str, Any]]:
+    """`raw_content_policy_row`, and with `under_target`, for a `row` stored in a derived
+    shadow, the same policy row under the shadow's target: a deletion recorded in the
+    target refuses the text written into its shadow as it would the text written into the
+    target. The shadow row's own erasure hold already reads the target."""
+    own = raw_content_policy_row(row)
+    if not (under_target and naming.is_shadow(own["namespace"])):
+        return [own]
+    return [own, {**own, "namespace": naming.target_of(own["namespace"])}]
+
+
+async def insert_content_rows(
+    ch: _CHClient, table: str, rows: Sequence[Mapping[str, Any]], *, under_target: bool = False
+) -> None:
+    """Refuse raw content under the same policy checks as canonical memory, with
+    `under_target` under the policy of a shadow row's target too (`raw_content_policy_rows`).
+    Under Postgres the send commits a content delivery row (`content_deliveries`) and takes
+    no fence; under ClickHouse alone it holds the refusal fence. Memory chunks send their
+    copies in the namespace's chunk index first (`chunk_vector_index.write_index_rows`): a
+    write whose copies cannot be sent fails before its chunks are findable."""
     if table not in {"loom.memory_evidence", "loom.memory_chunks", "loom.memory_user_corrections"}:
         raise ValueError("unsupported refusal-protected content table")
-    policy = [raw_content_policy_row(row) for row in rows]
+    policy = [p for row in rows for p in raw_content_policy_rows(row, under_target=under_target)]
     if policy and table == "loom.memory_chunks":
         # Warms each org's cached state before the publication takes its locks.
         await chunk_vector_index.read_targets(rows)

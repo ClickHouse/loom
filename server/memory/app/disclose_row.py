@@ -35,7 +35,12 @@ from server.memory.api.models_crud import MemoryUpdateByIdInput, MemoryUpdateByI
 from server.memory.api.models_labels import Disclosure
 from server.memory.app import declassify, disclosure, labels, publish_requests, share
 from server.memory.app.get_output import set_input_from_row
-from server.memory.app.id_namespace import namespace_for_id, refuse_wildcard_row, requested_only
+from server.memory.app.id_namespace import (
+    checking_id,
+    namespace_for_id,
+    refuse_wildcard_row,
+    requested_only,
+)
 from server.memory.app.write import handle_memory_set, nested_value_refusal
 from server.memory.domain import labels as label_rules
 from server.memory.domain.delete_marks import carried_trace
@@ -79,7 +84,8 @@ async def handle_disclosure_by_id(
     the confirm's checks pass, the row published and the disclosure recorded."""
     if other := sorted(input.model_fields_set - _DISCLOSURE_CALL):
         raise ValidationError(ALONE_TEXT, field=other[0])
-    read = await _read_row(input)
+    with checking_id():
+        read = await _read_row(input)
     target = "" if read is None else _bound_target(read, sent.target)
     if read is None or target is None:
         # The answer for an id no namespace holds, so the call's ledger row names no
@@ -93,6 +99,8 @@ async def handle_disclosure_by_id(
     if not target:
         raise disclosure.no_target()
     revised = await labels.revised_row(input.org, row)
+    if revised.items:
+        request_work.mark_mirrored()
     subject = disclosure.Subject(
         op=OP,
         org=input.org,
