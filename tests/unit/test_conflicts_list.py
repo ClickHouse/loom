@@ -18,6 +18,7 @@ import pytest
 from server.core import label_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import ValidationError
+from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsListOutput
 from server.memory.app import conflicts_ops
@@ -284,7 +285,9 @@ async def test_a_row_cursor_reaches_the_store_as_its_position_beside_its_version
     """The next page is asked with the version and the row cursor a page answered: the
     store reads both, the row's name rebuilt from the request's namespace. A version sent
     alone, as a build that answers no row cursor pages, reaches it with no position. The
-    cursor of a row stored in the shadow does not name the shadow."""
+    cursor of a row stored in the shadow is as long as that of the same row stored in the
+    namespace's own, and holds neither name nor bit in clear: it is sealed, so the caller
+    reads nothing of where the row is stored."""
     monkeypatch.setattr(conflicts_ops, "request_scope", lambda: WHOLE_NAMESPACE)
     asked: list[tuple[int | None, tuple[str, ...] | None]] = []
 
@@ -293,9 +296,11 @@ async def test_a_row_cursor_reaches_the_store_as_its_position_beside_its_version
         return []
 
     monkeypatch.setattr(conflicts_repo, "list_conflicted", list_conflicted)
-    row = {"namespace": "n~derived", "agent": "bot", "user_id": "u", "session_id": "s"}
-    cursor = conflict_page.row_cursor({**row, "memory_key": "décision/1", "version": 20}, "n")
-    assert "derived" not in base64.urlsafe_b64decode(cursor + "==").decode()
+    row = {"agent": "bot", "user_id": "u", "session_id": "s", "memory_key": "décision/1"}
+    cursor = conflict_page.row_cursor({**row, "namespace": "n~derived", "version": 20}, "n")
+    own = conflict_page.row_cursor({**row, "namespace": "n", "version": 20}, "n")
+    assert len(cursor) == len(own)
+    assert b"shadow" not in base64.urlsafe_b64decode(cursor)
     for sent in ({"before_version": "20", "row_cursor": cursor}, {"before_version": 20}):
         await conflicts_ops.handle_conflicts_list(
             ConflictsListInput.model_validate({"org": "o", "namespace": "n", **sent})
@@ -303,15 +308,21 @@ async def test_a_row_cursor_reaches_the_store_as_its_position_beside_its_version
     assert asked == [(20, ("n~derived", "bot", "u", "s", "décision/1")), (20, None)]
 
 
-def _envelope(fields: dict[str, Any]) -> str:
-    """`fields` as a cursor's envelope holds them, unchecked."""
+def _plain(fields: dict[str, Any]) -> str:
+    """`fields` as a cursor's envelope holds them, unchecked and not sealed."""
     return base64.urlsafe_b64encode(json.dumps(fields).encode()).decode()
+
+
+def _envelope(fields: dict[str, Any]) -> str:
+    """`fields` as a cursor's envelope holds them, unchecked, sealed as a row cursor."""
+    return seal_handle(conflict_page.SEAL_PURPOSE, _plain(fields))
 
 
 _ROW = {"namespace": "n", "agent": "a", "user_id": "u", "session_id": "s", "memory_key": "k"}
 # The cursor of `_ROW` at version 20 in a listing of `n`, and its envelope's fields.
 _MADE = conflict_page.row_cursor({**_ROW, "version": 20}, "n")
-_FIELDS = json.loads(base64.urlsafe_b64decode(_MADE + "=="))
+_OPENED = str(open_sealed(conflict_page.SEAL_PURPOSE, _MADE))
+_FIELDS = json.loads(base64.urlsafe_b64decode(_OPENED + "=" * (-len(_OPENED) % 4)))
 
 
 @pytest.mark.asyncio
@@ -320,6 +331,11 @@ _FIELDS = json.loads(base64.urlsafe_b64decode(_MADE + "=="))
     [
         ({"row_cursor": _MADE}, "CURSOR_INVALID"),  # without its version
         ({"before_version": 20, "row_cursor": "not base64!"}, "CURSOR_INVALID"),
+        ({"before_version": 20, "row_cursor": _plain(_FIELDS)}, "CURSOR_INVALID"),  # not sealed
+        (
+            {"before_version": 20, "row_cursor": seal_handle("erasure-export-cursor", _OPENED)},
+            "CURSOR_INVALID",  # sealed for another purpose
+        ),
         ({"before_version": 20, "row_cursor": _envelope({})}, "CURSOR_INVALID"),
         (
             {"before_version": 20, "row_cursor": _envelope({**_FIELDS, "memory_key": 1})},
@@ -345,9 +361,14 @@ _FIELDS = json.loads(base64.urlsafe_b64decode(_MADE + "=="))
             },
             "CURSOR_FILTERS_CHANGED",  # made for another namespace
         ),
-        # JSON nested deeper than the decoder recurses, within the bound.
+        # JSON nested deeper than the decoder recurses.
         (
-            {"before_version": 20, "row_cursor": base64.urlsafe_b64encode(b"[" * 12000).decode()},
+            {
+                "before_version": 20,
+                "row_cursor": seal_handle(
+                    conflict_page.SEAL_PURPOSE, base64.urlsafe_b64encode(b"[" * 12000).decode()
+                ),
+            },
             "CURSOR_INVALID",
         ),
     ],
@@ -355,10 +376,10 @@ _FIELDS = json.loads(base64.urlsafe_b64decode(_MADE + "=="))
 async def test_a_row_cursor_that_does_not_decode_to_a_row_position_is_a_422(
     monkeypatch: pytest.MonkeyPatch, sent: dict[str, Any], refusal: str
 ) -> None:
-    """A row cursor sent without the version it goes with, one that does not decode to a
-    row position (nested past the decoder's depth among them), or one made for another
-    version, is the caller's error (422) and reads nothing. Fails with a 500 when a nested
-    one escapes the decoder."""
+    """A row cursor sent without the version it goes with, one this server did not seal as
+    a row cursor, one that does not decode to a row position (nested past the decoder's
+    depth among them), or one made for another version, is the caller's error (422) and
+    reads nothing. Fails with a 500 when a nested one escapes the decoder."""
     monkeypatch.setattr(conflicts_ops, "request_scope", lambda: WHOLE_NAMESPACE)
 
     async def list_conflicted(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
@@ -375,7 +396,7 @@ async def test_a_row_cursor_that_does_not_decode_to_a_row_position_is_a_422(
 @pytest.mark.asyncio
 async def test_a_row_whose_key_is_past_12_kb_pages_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """Nothing bounds a key but the request body that wrote it, so the row cursor's bound
-    is that body's limit: the cursor of a key of 13,000 two-byte characters, about 35,000
+    is that body's limit: the cursor of a key of 13,000 two-byte characters, over 30,000
     characters, comes back as its row's position. Fails when the bound is below it, as a
     fixed 16,384 characters was: paging stops at that row with a 422."""
     key = "é" * 13_000
@@ -402,8 +423,9 @@ async def test_a_row_cursor_longer_than_the_request_body_limit_is_a_422(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The row cursor's bound is the request-body limit (`max_request_bytes`): a longer
-    cursor is refused before it is decoded and reads nothing; with no limit (0) it is
-    decoded."""
+    cursor is refused before it is opened and reads nothing; with no limit (0) it is
+    opened. Over HTTP and MCP the transports answer 413 first for a body over that limit,
+    so this refusal is for a caller in this process."""
     cursor = conflict_page.row_cursor({**_ROW, "memory_key": "k" * 1000, "version": 20}, "n")
     assert len(cursor) > 1000
     monkeypatch.setattr(settings, "max_request_bytes", 0)

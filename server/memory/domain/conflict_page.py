@@ -3,17 +3,20 @@
 The listing is ordered by version, newest first, then by the rest of `loom.memory`'s sort
 key after `org` (`ROW_ORDER`), which names one row of the table as read with `FINAL`: the
 namespace the row is stored in (the namespace's own before its derived shadow), the
-writer's agent, user and session, and the key. The entity pass re-emits the rows it
-extracted from at one version, which can hold a person's kept version and the shared row
-beside it under one id, so the version alone cannot say where a page cut inside it ends;
-the next page starts after the row that the version and this position name.
+writer's agent, user and session, and the key. One write can stamp several rows with one
+version: the entity pass re-emits the rows it extracted entities from at the version it
+draws, and a speaker's erasure rewrites every writer's live row of a decision key at one
+version (`decision_purge._untag`). So the version alone cannot say where a page cut inside
+it ends; the next page starts after the row that the version and this position name.
 
 The position is the last located row's, in the envelope `server.core.cursor_envelope`,
 bound to the request's namespace and the version it goes with. It tells where the row is
 stored only as the namespace's own or its shadow, so an answer never names a shadow, and a
-position sent back can choose only between the two names the listing reads. Any
-position reads only rows the caller reads: the statement applies the caller's label and
-read scope beside it."""
+position sent back can choose only between the two names the listing reads. Whether a row
+is stored in the shadow is no field an answer serves every reader, so the envelope is
+sealed under the signing root (`secrets_at_rest.seal_handle`): the caller reads nothing of
+it, and every replica opens it. Any position reads only rows the caller reads: the
+statement applies the caller's label and read scope beside it."""
 
 from __future__ import annotations
 
@@ -22,11 +25,15 @@ from collections.abc import Mapping
 from typing import Any, Final
 
 from server.core import cursor_envelope
+from server.core.errors import CursorInvalidError
 from server.core.naming import shadow_of
+from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.settings import settings
 
 # The columns after the version that order a page's rows, as the statement sorts them.
 ROW_ORDER = ("namespace", "agent", "user_id", "session_id", "memory_key")
+# What a row cursor is sealed for: no other handle opens as one.
+SEAL_PURPOSE: Final = "conflicts-row-cursor"
 # The position's fields after the one that says whether the row is stored in the shadow.
 _TEXTS = ROW_ORDER[1:]
 _CHECKS: Final = {
@@ -35,7 +42,7 @@ _CHECKS: Final = {
 }
 
 
-def _request(namespace: str, version: int) -> str:
+def _digest(namespace: str, version: int) -> str:
     """The digest a cursor is bound by: the namespace listed and the version it goes with."""
     return cursor_envelope.filters_digest({"namespace": namespace, "before_version": version})
 
@@ -44,11 +51,12 @@ def row_cursor(row: Mapping[str, Any], namespace: str) -> str:
     """The position of `row`, located by a listing of `namespace`, within its version."""
     position: dict[str, Any] = {"shadow": int(str(row["namespace"]) == shadow_of(namespace))}
     position |= {name: str(row[name]) for name in _TEXTS}
-    return cursor_envelope.pack(position, _request(namespace, int(row["version"])))
+    packed = cursor_envelope.pack(position, _digest(namespace, int(row["version"])))
+    return seal_handle(SEAL_PURPOSE, packed)
 
 
 def max_chars() -> int:
-    """The longest row cursor decoded: the request-body limit (`max_request_bytes`, 0 for
+    """The longest row cursor opened: the request-body limit (`max_request_bytes`, 0 for
     none), within which the transport has already read the body. Nothing else bounds the
     key and identity a position names."""
     return settings.max_request_bytes or sys.maxsize
@@ -56,13 +64,19 @@ def max_chars() -> int:
 
 def row_position(cursor: str, namespace: str, before_version: int) -> tuple[str, ...]:
     """The position `cursor` names, one value per `ROW_ORDER` column, for a listing of
-    `namespace` sent with `before_version`. Refused as `cursor_envelope.unpack` refuses: a
-    text that does not decode to a row position, or one made for another namespace or
-    version, is the caller's error (422)."""
+    `namespace` sent with `before_version`. A text this server did not seal as a row
+    cursor is the caller's error (422 `CURSOR_INVALID`), and the envelope it opens to is
+    refused as `cursor_envelope.unpack` refuses: one that does not decode to a row
+    position, or one made for another namespace or version."""
+    opened = open_sealed(SEAL_PURPOSE, cursor) if len(cursor) <= max_chars() else None
+    if opened is None:
+        raise CursorInvalidError(
+            "Start again without a cursor. The cursor is not one this server answered."
+        )
     fields = cursor_envelope.unpack(
-        cursor,
+        opened,
         _CHECKS,
-        _request(namespace, before_version),
+        _digest(namespace, before_version),
         max_chars(),
         position=", ".join(_CHECKS),
     )
