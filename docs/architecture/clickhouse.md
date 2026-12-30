@@ -395,7 +395,7 @@ the tombstone was written last. A live row written last in the same second stays
 until a merge, which fails closed. For a read that serves, the gap ends at the merge. The
 retries of a failed chunk or chunk-link write (`projection_failures`) write from what they
 read, so a tied turn they skip stays out of what they write after the merge too. No writer
-tombstones a turn today.
+tombstones a turn.
 
 A read that decides what to retire breaks a tie toward the live row by `TIE_TO_LIVE`,
 `toUInt64(created_at) * 2 + (tombstoned_at IS NULL)`, because failing closed there means
@@ -403,13 +403,33 @@ retiring. A retirement that took a tied link for deleted would skip it, and a me
 kept the live row would then serve a link its writer meant to retire. Retiring it again
 costs one more tombstone.
 
+Either way the tombstone is tested after the pick: in `HAVING` after `argMax`, or in an
+outer query's `WHERE` after `LIMIT 1 BY`. A filter on `tombstoned_at` before the pick lets
+an older live row stand in for a deleted key.
+
 `tests/unit/test_link_tombstone_reads.py` fails on a statement under `server/` that
-aggregates the bare column. It holds every statement that names either table to the two
-orders, and fails on an `argMax` of the tombstone flag by anything but
-`{TIE_TO_TOMBSTONE}`, `{TIE_TO_LIVE}` or an alias defined as one of them, and on an
-`ORDER BY … LIMIT 1` or `LIMIT 1 BY` whose `ORDER BY` holds anything but the `BY` keys and
-one of the two, descending. It leaves out session search's dedup, whose `LIMIT 1 BY` keys
-end in `content_sha256`, and an unordered `LIMIT 1`, which tests that a row exists.
+aggregates the bare column. It holds the strings that name either table to those rules:
+every string of a function in which any string names one, so a statement joined with `+` is
+read whole, and each module-level string that names one. In those strings it fails on:
+
+- an `argMax` or `argMaxIf` of the tombstone flag by anything but `{TIE_TO_TOMBSTONE}`,
+  `{TIE_TO_LIVE}` or an alias defined as one of them in the same string;
+- an `argMaxIf` whose condition names `tombstoned_at`;
+- an `ORDER BY … LIMIT 1` or `LIMIT 1 BY` whose `ORDER BY` holds anything but the `BY` keys
+  and one of the two followed by `DESC`, or whose own query names `tombstoned_at` in
+  `WHERE` or `PREWHERE`;
+- a use of `TIE_TO_LIVE` outside the reads it lists as deciding what to retire.
+
+It leaves out session search's dedup, whose `LIMIT 1 BY` keys end in `content_sha256` and
+which keeps one row of each text. It holds an unordered `LIMIT 1` with no keys, which tests
+that a row exists, to the filter rule alone.
+
+Some shapes are out of its reach. It does not see a statement whose table name is filled in
+from elsewhere, such as session search's reads, which take theirs from a `TurnTable`, or
+one built across functions. It does not see `LIMIT 0, 1 BY` or another offset form, a
+`row_number()` window that picks a row, an `argMax` over an alias a subquery defines, or an
+ordered subquery under an outer `LIMIT 1` with no `ORDER BY` of its own. A read of either
+table in one of those shapes takes its row in one of the two orders by review.
 
 A read of several memory keys (`memory.bulk_get` and every caller of
 `get_many_by_keys`) locates the heads under `FINAL` and fetches them by
