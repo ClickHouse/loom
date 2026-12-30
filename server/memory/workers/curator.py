@@ -16,8 +16,9 @@ cost cap of a pass, and closes the row with the opinions. It closes a request no
 took in time, or whose worker stopped, without a call. What is open, who took it and
 when are the row and the lease.
 
-The row says when the pass ran, how it ended and what it counted. A pass changes no
-fact. It runs the namespace's usage report, integrity report and worklist and stores
+The row says when the pass ran, how it ended and what it counted. Only a separate publication
+rule lets a pass publish team copies. A pass runs the namespace's usage report,
+integrity report and worklist and stores
 the count of each rule, one row a namespace and UTC day, once every live replica has
 the migration that adds that table; it stores no finding. In `assist` mode its row
 also holds the model's answers (`curator_opinions`) and
@@ -49,13 +50,16 @@ from server.knowledge.app import gaps
 from server.memory.app import (
     curator_corrections,
     curator_drafts,
+    curator_maintenance,
     curator_opinions,
     curator_questions,
     curator_status,
     finding_counts,
+    proposals,
 )
 from server.memory.app import curator_gates as gates
 from server.memory.domain import curator as codes
+from server.memory.domain import team_contribution
 from server.memory.domain.finding_counts import Counts
 from server.memory.store import curator as store
 from server.memory.store import finding_counts as counts_store
@@ -125,7 +129,11 @@ async def _tick() -> dict[str, int]:
     refused = await org_registry.work_refused()
     if refused is None:  # a shut cell gate: nothing may be taken
         return done
-    opted = await store.opted_in(limit=_OPTED_IN_CAP + 1, refused=refused)
+    opted = await store.opted_in(
+        limit=_OPTED_IN_CAP + 1,
+        refused=refused,
+        findings_only=settings.curator_enabled == "findings",
+    )
     if len(opted) > _OPTED_IN_CAP:
         over = RuntimeError(f"more than {_OPTED_IN_CAP} namespaces set a curator mode")
         pass_context.note_failure(over, "selection")
@@ -135,7 +143,9 @@ async def _tick() -> dict[str, int]:
     # The read leaves out only suspended orgs. In a process that holds the map, this
     # also refuses a deleted org's leftover rows and an org suspended since the read.
     opted = [r for r in opted if org_registry.takes_work(r["org"], refused)]
-    await _serve_requests(opted, began, done)
+    # A queued request may have been filed before a change of deployment settings.
+    if settings.curator_enabled is True:
+        await _serve_requests(opted, began, done)
     due = await _due(opted, int(time.time()))
     done["due"] = len(due)
     # Read once a tick: a pass stores its finding counts only on a fleet at their table.
@@ -379,7 +389,15 @@ async def _pass(due: _Due, counts_ready: bool) -> bool:
         started_s = max(now_s, due.last_s + 1)
         # A mode this build does not know runs as `findings`.
         ran_as = codes.MODE_ASSIST if mode == codes.MODE_ASSIST else codes.MODE_FINDINGS
-        await _recorded_pass(org, namespace, ran_as, started_s, counts_ready)
+        offset = run.pass_metadata(newest).get("publication_offset") if newest else None
+        await _recorded_pass(
+            org,
+            namespace,
+            ran_as,
+            started_s,
+            counts_ready,
+            offset if type(offset) is int and 0 < offset < 2**63 else 0,
+        )
     return True
 
 
@@ -392,7 +410,7 @@ async def _memory_room(org: str) -> bool:
 
 
 async def _recorded_pass(
-    org: str, namespace: str, mode: str, started_s: int, counts_ready: bool
+    org: str, namespace: str, mode: str, started_s: int, counts_ready: bool, offset: int
 ) -> None:
     """Open the pass row, count the sections, run the namespace's reports and close the
     row with how the pass ended. An `assist` pass that counted every section then runs
@@ -414,6 +432,7 @@ async def _recorded_pass(
     found: _Found | None = None
     # None for a pass whose correction step did not run.
     corrected: curator_corrections.CorrectionWork | None = None
+    actions: dict[str, Any] = {}
     try:
         outcome = await _count(org, namespace, began, counts, unavailable)
         if counts_ready and outcome == codes.OUTCOME_OK:
@@ -438,12 +457,15 @@ async def _recorded_pass(
             corrected = await _correct(org, namespace, began, started_s, work)
             if work.mode_changed:
                 outcome = codes.OUTCOME_MODE_CHANGED
+        if outcome == codes.OUTCOME_OK and time.monotonic() - began < codes.PASS_SECONDS:
+            actions = await _team_rules(org, namespace, began, counts, offset)
         # An erasure that reaches the namespace may have deleted what was counted, a
         # proposal the model step names, a question the walk decided, or a fact or a
         # report the correction step counted.
         if await gaps.erasure_since(org, namespace, started_s, set()):
             outcome, counts, unavailable, walked = codes.OUTCOME_ERASURE, {}, {}, None
             corrected = None
+            actions = {}
             if work is not None:
                 work.opinions, work.unanswered = [], []
     except Exception:
@@ -461,7 +483,48 @@ async def _recorded_pass(
     stored = _metadata(outcome, counts, unavailable, began, mode=mode, findings_stored=kept)
     stored |= (work.metadata() if work else {}) | (walked.metadata() if walked else {})
     stored |= corrected.metadata() if corrected else {}
-    await run.close_pass(row, failed=False, metadata=stored)
+    await run.close_pass(row, failed=False, metadata=stored | actions)
+
+
+async def _team_rules(
+    org: str, namespace: str, began: float, counts: dict[str, int], offset: int
+) -> dict[str, Any]:
+    """Run the team's rules in the remaining pass time and return counts for its ledger."""
+    result: dict[str, Any] = {}
+    pass_context.check_stop()
+    if counts.get("proposals"):
+        published, next_offset = await _publish(org, namespace, offset)
+        if published:
+            result["copies_published"] = published
+        if next_offset:
+            result["publication_offset"] = next_offset
+    maintenance = await curator_maintenance.maintain(
+        org, namespace, codes.PASS_SECONDS - (time.monotonic() - began), pass_context.check_stop
+    )
+    if maintenance:
+        result["maintenance"] = maintenance
+    return result
+
+
+async def _publish(org: str, namespace: str, offset: int) -> tuple[int, int]:
+    """Revisit copies whose grades arrived before the last contributor."""
+    policy = await proposals.policy_for(org, namespace, fresh=True)
+    rule = policy.promotion
+    if not rule or not await gates.mode_on(org, namespace):
+        return 0, 0
+    page, next_offset = await store.publication_keys(
+        org,
+        namespace,
+        prefix=rule.key_prefix,
+        tags=[team_contribution.SHARE, team_contribution.PUBLISH, rule.topic],
+        limit=settings.memory_proposals_scan_cap,
+        offset=offset,
+    )
+    if not page:
+        return 0, 0
+    pass_context.check_stop()
+    decided = await proposals.apply_policy(org, namespace, publication_page=page)
+    return len(decided), next_offset
 
 
 # When a pass started its reports, and what they counted.

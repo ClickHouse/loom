@@ -910,6 +910,10 @@ class MemorySetInput(
     # Not on the wire: the label `memory.set` computed for the write before it ran, which
     # its audit row records; None for an in-process caller that computes none.
     _label: LabelSet | None = PrivateAttr(default=None)
+    # Not on the wire: `_label` is a stored row's label the write carries as it is
+    # (memory.move's source's), whose outcome over a version that carries items is kept
+    # as it was, or the write refused (`labels.with_revised_items`).
+    _label_carried: bool = PrivateAttr(default=False)
     # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for
     # an entry of a bulk write that reinforces nothing (memory.import) written alone.
     _reinforce: bool = PrivateAttr(default=True)
@@ -1264,10 +1268,11 @@ class MemoryAutoRetirementsInput(ReplyResume, PerItemInput, AudienceInput):
     # Only records written at or after this time; unset, the last 30 days.
     since: datetime | None = None
     # Retired memories per page, 1 to 200 (default 50). A record's entries are never split
-    # across pages, so a page can hold more; under a narrowed read scope it can hold fewer,
-    # even none, with `next_cursor` set.
+    # across pages, so a page can hold more; it holds fewer only on the last page, or with
+    # `next_cursor` set when its read reached its bound.
     limit: int = Field(default=50, ge=1, le=200)
-    # The `next_cursor` of the previous page; unset, the newest page.
+    # The `next_cursor` of the previous page, sent with the same `since` and filters as that
+    # page, else refused 422 `CURSOR_INVALID`; unset, the newest page.
     cursor: str | None = None
 
 
@@ -1592,11 +1597,12 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # loads the request's label scope, and reads once more for a request that reads
     # rows of the namespace's derived shadow. A `kept_only` poll loads the person's
     # kept sets in place of the namespace's newest version and is refused where a
-    # `kept_only` list is. A list whose rows can change while the version stands
-    # never answers `unchanged`: one with `mirror_cursor`, `applies: "ended"`,
-    # `deleted_only`, `origin`, `owner` or `decision_maker`. A full answer reads
-    # the version twice, before its rows and after them. A first page still carries
-    # the caller's private notes, which the version leaves out.
+    # `kept_only` list is. A list with `mirror_cursor`, `applies: "ended"`,
+    # `deleted_only`, `origin`, `owner`, `decision_maker` or `instruction_state`
+    # never answers `unchanged`: the rows it matches change with no write to the
+    # namespace. A full answer reads the version twice, before its rows and after
+    # them. A first page still carries the caller's private notes, which the version
+    # leaves out.
     # Omit it (agents, first loads) for the full answer.
     # A decimal STRING on the wire: the version is a nanosecond timestamp
     # above 2^53, which a JavaScript client rounds when it is a number.
@@ -1907,8 +1913,18 @@ class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):
     # text before and after; reject reasons and notes only to writers. Unlisted on MCP:
     # every read carries `confirmation`, and the history is for a person reading it.
     include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # True requests the current decision's editable text if you can correct it. Off by default.
+    include_review_text: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # True also answers `entity_types`, as on memory.get. Unlisted on MCP.
     with_entity_types: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+
+class DecisionReviewText(BaseModel):
+    """The current text a reviewer can correct. The row already carries its people."""
+
+    outcome: Annotated[str, CONTENT]
+    reasoning: Annotated[str, CONTENT]
+    alternatives: Annotated[list[str], CONTENT]
 
 
 class MemoryGetByIdOutput(
@@ -1950,6 +1966,9 @@ class MemoryGetByIdOutput(
     coverage: Coverage | None = None
     # The lifecycle status of the version served; only with a time field.
     status: str | None = None
+    # With include_review_text, the active record's text when the row still states it
+    # and the caller may correct it. Omitted with a withheld value.
+    review_text: DecisionReviewText | None = Field(default=None, exclude_if=operator.not_)
     # The id asked for; '' when not found.
     memory_id: str = ""
     namespace: str = ""

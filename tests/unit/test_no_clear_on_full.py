@@ -139,6 +139,13 @@ UNBOUNDED: dict[str, str] = {
         "reached; the registry's services and shards bound it"
     ),
     "server/core/ch_schema_guard.py::_SCHEMA_GUARD_WARNED": _CODE_KEYED,
+    "server/core/embed_controls.py::_controls": (
+        "per-org: an org's own controls, rebuilt from each override snapshot"
+    ),
+    "server/core/embed_controls.py::_unusable": (
+        "code-keyed: one per stored override row that does not parse, which the op that sets "
+        "an org's controls never writes"
+    ),
     "server/core/errors.py::_LOOM_CODES": _CODE_KEYED,
     "server/core/errors.py::_logged_at": _CODE_KEYED,
     "server/core/fail_open.py::_FAIL_OPEN_LAST_LOG": _CODE_KEYED,
@@ -166,7 +173,13 @@ UNBOUNDED: dict[str, str] = {
     "server/core/pg_mirrors.py::_left_out": "code-keyed: one entry per call site of behind",
     "server/core/pg_mirrors.py::_mirrors": "code-keyed: one entry per registered mirror table",
     "server/core/pg_mirrors.py::_senders": "code-keyed: one entry per mirror table this process sends",
+    "server/core/public_grants.py::_unread_logged": (
+        "per-org: an org whose public-grant switch was unread, dropped at its next good read"
+    ),
     "server/core/readiness.py::_CHECKS": _CODE_KEYED,
+    "server/core/rmt_carry.py::_LOCKS": (
+        "code-keyed: one lock per kind of work the module names (a renewal, a clock reading)"
+    ),
     "server/core/rmt_carry.py::_TABLES": _CODE_KEYED,
     "server/core/rmt_carry.py::_WARNED": _CODE_KEYED,
     "server/core/rmt_carry.py::_prints": "in-flight: an entry leaves when its generation's writes end",
@@ -223,6 +236,8 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/anchor_reconcile.py::_DECISIONS_QUEUED": _PER_ORG,
     "server/knowledge/app/catalog_section.py::_AGAIN": "in-flight: a namespace leaves when its running refresh after a change takes it again",
     "server/knowledge/app/catalog_section.py::_NOTED": _IN_FLIGHT,
+    "server/knowledge/app/content_metering.py::_stored_failed": "code-keyed: one hour per content shard of the registry whose stored bytes read failed, dropped once one lands",
+    "server/knowledge/app/content_metering.py::_stored_read": "code-keyed: one per content shard of the registry a pass ran out of time on, the tables it read in one hour, popped at the shard's next try",
     "server/knowledge/app/content_search.py::_stage_times": "code-keyed: one per scope class and stage of the search",
     "server/knowledge/app/content_search.py::_times": "code-keyed: one per content shard of the deployment and statement kind",
     "server/knowledge/app/conversations.py::_joinable": _IN_FLIGHT,
@@ -234,6 +249,13 @@ UNBOUNDED: dict[str, str] = {
     "server/knowledge/app/dependency_holds.py::_LAST": "code-keyed: one hold per shared dependency of `failures.SHARED`",
     "server/knowledge/app/dependency_holds.py::_RECOVERED_AT": "code-keyed: one time per dependency of `failures.Dependency`",
     "server/knowledge/app/dependency_holds.py::_SERVICES": "code-keyed: one hold per extractor service the deployment routes to",
+    "server/knowledge/app/embed_drain.py::_cannot": (
+        "code-keyed: one per content model the deployment's settings gave a namespace that "
+        "this process cannot embed with"
+    ),
+    "server/knowledge/app/embed_drain.py::_fair": (
+        "code-keyed: one per content shard of the deployment that this process drains"
+    ),
     "server/knowledge/app/extractors.py::_declared": _CODE_KEYED,
     "server/knowledge/app/extractors.py::_unreadable": _CODE_KEYED,
     "server/knowledge/app/field_masking.py::_warned": "per-org: one per org and class a declaration names that the deployment's configuration no longer defines",

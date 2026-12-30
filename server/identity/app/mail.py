@@ -2,7 +2,8 @@
 set: `grants.invite`'s invitation link and its notice to a person granted at once,
 `namespace.join`'s email telling a namespace's admins of a new request, the link that
 verifies a self-service org sign-up, the owner claim of an org created or reissued with an
-`owner_email`, and the list of a person's orgs that `/org/find` sends.
+`owner_email`, the list of a person's orgs that `/org/find` sends, and the receipt of an
+org's deletion to whoever asked for it.
 A failed send is logged and reported as not sent: the invitation stands, and whoever made
 it copies the link instead, the grant stands untold, the request waits in the dashboard,
 the created org's resent create mails its claim again, or the reissued claim reaches no
@@ -77,14 +78,28 @@ def _headers(to: str, *, lead: str, namespace: str) -> tuple[EmailMessage, str]:
 
 
 def _message(
-    to: str, *, inviter: str, namespace: str, role: str, url: str, expires_at: int
+    to: str,
+    *,
+    inviter: str,
+    namespace: str,
+    role: str,
+    url: str,
+    expires_at: int,
+    signs_up: bool,
 ) -> EmailMessage:
     until = datetime.fromtimestamp(expires_at, UTC).strftime("%d %B %Y, %H:%M UTC")
     lead = f"{inviter} invited you" if inviter else "You are invited"
     msg, where = _headers(to, lead=lead, namespace=namespace)
+    # A link that signs a person up mostly reaches someone with no account yet, and a
+    # sign-up through it takes the role with nothing left to accept.
+    steps = (
+        "Open this link and sign up, or sign in and accept if you already have an account"
+        if signs_up
+        else "Open this link, sign in, and accept"
+    )
     msg.set_content(
         f"{lead} to {where}, with the role {role}.\n\n"
-        f"Open this link, sign in, and accept:\n{url}\n\n"
+        f"{steps}:\n{url}\n\n"
         f"The link works once, until {until}. If you did not expect it, ignore this email.\n"
     )
     return msg
@@ -142,6 +157,17 @@ def _owner_claim(to: str, *, org: str, claim: str, url: str, expires_at: datetim
         f"admin, open\n{url}\n"
         f"and enter the org {org}, this address and this owner claim:\n\n{claim}\n\n"
         f"The claim works once, until {until}. If you did not expect it, ignore this email.\n"
+    )
+    return msg
+
+
+def _deletion_receipt(to: str, *, org: str, receipt: str, url: str) -> EmailMessage:
+    # As the owner claim's: the receipt is in the text, never in the link.
+    msg = _addressed(to, f"The deletion of the Loom org {org}")
+    msg.set_content(
+        f"The deletion of the Loom org {org} was asked with this address. To see where it "
+        f"is, open\n{url}\nand enter the org {org} and this receipt:\n\n{receipt}\n\n"
+        "It answers from the schedule to the count that found nothing of the org left.\n"
     )
     return msg
 
@@ -259,13 +285,26 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=THREADS, thread_name_prefix="loom-mai
 
 
 async def send_invite(
-    to: str, *, inviter: str, namespace: str, role: str, url: str, expires_at: int
+    to: str,
+    *,
+    inviter: str,
+    namespace: str,
+    role: str,
+    url: str,
+    expires_at: int,
+    signs_up: bool,
 ) -> bool:
-    """Email the link to `to`, which the caller has checked may be mailed; True when the
-    mail server took it."""
+    """Email the link to `to`, which the caller has checked may be mailed, saying whether
+    someone with no account signs up through it; True when the mail server took it."""
     return await _deliver(
         lambda: _message(
-            to, inviter=inviter, namespace=namespace, role=role, url=url, expires_at=expires_at
+            to,
+            inviter=inviter,
+            namespace=namespace,
+            role=role,
+            url=url,
+            expires_at=expires_at,
+            signs_up=signs_up,
         )
     )
 
@@ -317,6 +356,12 @@ async def send_owner_claim(
     return await _deliver(
         lambda: _owner_claim(to, org=org, claim=claim, url=url, expires_at=expires_at)
     )
+
+
+async def send_deletion_receipt(to: str, *, org: str, receipt: str, url: str) -> bool:
+    """Mail `to`, the sign-in address of whoever asked for the deletion of `org`, its
+    receipt and where to post it; True when the mail server took it."""
+    return await _deliver(lambda: _deletion_receipt(to, org=org, receipt=receipt, url=url))
 
 
 async def send_org_list(to: str, orgs: list[tuple[str, str]]) -> bool:

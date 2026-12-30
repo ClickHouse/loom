@@ -303,8 +303,8 @@ def test_a_reconciliation_is_due_without_a_token_on_a_full_request_and_as_a_full
     )
     now = datetime.now(UTC)
     fed = {content.FEED: {"": "a", DRIVE: "b"}, "full_listed_at": now.isoformat()}
-    assert content.corpora(src) == ["", DRIVE]
-    assert content.corpora(_source(items=[{"type": "shared_drive", "id": DRIVE}])) == [DRIVE]
+    assert content.corpora(src.items) == ["", DRIVE]
+    assert content.corpora([{"type": "shared_drive", "id": DRIVE}]) == [DRIVE]
     assert not content.reconcile_due(src, fed)
     # A corpus with no token: a shared drive item added since.
     assert content.reconcile_due(src, {**fed, content.FEED: {"": "a"}})
@@ -596,6 +596,32 @@ def test_the_change_list_reads_page_by_page_to_its_new_start_token(
     cut = asyncio.run(gdrive.changes("tok", "a", pace_s=0, limit=0))
     assert cut == gdrive.ChangePage([{"fileId": "f1"}], "b", False)
     assert "driveId" not in seen[-1].url.params
+
+
+@pytest.mark.usefixtures("draw_scope")
+def test_a_change_list_read_goes_on_at_its_bound_and_asks_for_a_thousand_a_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read with exactly `limit` changes in asks for the next page and stops at the
+    request that passes the bound, and each request asks for 1,000 changes: a read holds at
+    most `limit` and 1,000 more. Fails when a read stops at its bound, or a request asks for
+    another page size."""
+    pages = {
+        "a": {"changes": [{"fileId": "f1"}, {"fileId": "f2"}], "nextPageToken": "b"},
+        "b": {"changes": [{"fileId": "f3"}], "nextPageToken": "c"},
+    }
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=pages[request.url.params["pageToken"]])
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(gdrive, "get_client", lambda: client)
+    page = asyncio.run(gdrive.changes("tok", "a", pace_s=0, limit=2))
+    assert page == gdrive.ChangePage([{"fileId": f} for f in ("f1", "f2", "f3")], "c", False)
+    sent = [(r.url.params["pageToken"], r.url.params["pageSize"]) for r in seen]
+    assert sent == [("a", "1000"), ("b", "1000")]
 
 
 @pytest.mark.usefixtures("draw_scope")

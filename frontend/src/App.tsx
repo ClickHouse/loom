@@ -11,6 +11,7 @@ import {
   isProxyMode,
   isAuthDisabled,
   setToken,
+  restoreSession,
   hasToken,
   clearToken,
   forgetToken,
@@ -290,7 +291,14 @@ export default function App() {
   }, [shellDrawn]);
   const dockMounted = useDock((s) => s.mounted);
 
-  // Auth bootstrap on mount
+  const [signIn, setSignIn] = useState(0);
+  const latestSignIn = useRef(0);
+  // A pending anonymous whoami must not reload away a new in-memory session.
+  function onLogin() {
+    latestSignIn.current += 1;
+    setSignIn(latestSignIn.current);
+  }
+  // Boot again after a password sign-in, including one this tab can hold only in memory.
   useEffect(() => {
     (async () => {
       // A sign-in link's token, taken first thing; the catch below reads it too.
@@ -318,6 +326,7 @@ export default function App() {
           else if (token && !started) {
             // Asked about with its own header first; nothing is stored, nor any tab told, before.
             const answer = await whoamiWhenReady(token).catch(() => null);
+            if (signIn !== latestSignIn.current) return;
             // Refused, expired or unanswered: dropped without asking.
             if (!answer?.authenticated) {
               linkRefused = answer?.authenticated === false;
@@ -339,7 +348,7 @@ export default function App() {
               if (!ok) link = { ...link, token: null };
             } else linkAnswer = answer;
           }
-          if (link.token) setToken(link.token);
+          if (link.token && !(await setToken(link.token))) return reloadPage();
           try {
             (await import("./lib/linkToken")).returnToSignInStart(link.atRoot);
           } catch {
@@ -408,6 +417,8 @@ export default function App() {
 
         sent = storedToken();
         const w = linkAnswer ?? (await whoamiWhenReady());
+        if (!storedToken() && hasToken()) await restoreSession();
+        if (signIn !== latestSignIn.current) return;
         // Another tab stored someone's token while whoami answered for this one: that
         // token decides, on a fresh boot.
         if (storedToken() && storedToken() !== sent) {
@@ -487,7 +498,7 @@ export default function App() {
         const known = useStore.getState().myNamespaces;
         let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
         // The link no claim or active grant opens of a token the server admits past them
-        // (`readsOrg`: an org or platform admin, a `*` claim), and the saved pick the landing
+        // (`readsOrg`: an org admin, a `*` claim), and the saved pick the landing
         // rule would pass over behind no link or a denied one, read namespace.get first
         // (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot needs
         // it, and a failed load leaves the link as the claims and grants decided.
@@ -604,6 +615,7 @@ export default function App() {
           }
         }
       } catch (e) {
+        if (signIn !== latestSignIn.current) return;
         // Still unavailable after whoami's retries: the toast says so, and the token stays
         // for the next load. A sign-in link refused on the way says so and leaves no note,
         // so the next load does not start a sign-in by itself (the link may be the way in).
@@ -617,9 +629,7 @@ export default function App() {
         setAuthed(false);
       }
     })();
-    // Auth bootstrap runs once per page load; later store changes must not re-run it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [signIn]);
 
   if (linkAsk) {
     return (
@@ -639,7 +649,7 @@ export default function App() {
     return (
       <>
         <Suspense fallback={null}>
-          <TokenGate onLogin={() => location.reload()} reason={gateReason} ssoAsked={ssoAsked} />
+          <TokenGate onLogin={onLogin} reason={gateReason} ssoAsked={ssoAsked} />
         </Suspense>
         <ToastViewport />
         <Suspense fallback={null}>

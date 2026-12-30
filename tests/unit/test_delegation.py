@@ -848,6 +848,7 @@ async def test_a_namespace_that_is_no_collection_takes_the_creators_direct_grant
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("public_grants_on")
 async def test_a_public_grant_delegates_viewer_on_its_own_collection_alone(
     world, memberships
 ) -> None:
@@ -1402,10 +1403,14 @@ async def test_expiry_defaults_and_never_outlives_the_parent(world) -> None:
 @pytest.mark.parametrize("role", ["org_admin", "platform_admin"])
 @pytest.mark.asyncio
 async def test_org_wide_roles_are_never_delegated(world, role: str) -> None:
-    boss = _login(roles=(Role.PLATFORM_ADMIN,))
+    """Fails when a platform admin's sign-in hands its platform role to a child, or a token
+    holding the platform role alone delegates a tenant role it does not hold."""
+    boss = _login(roles=(Role.WRITER, Role.PLATFORM_ADMIN))
     assert "never delegated" in await _refused(boss, {"a": role})
     child = await _child(boss, {"*": None})
-    assert child.roles == (Role.ADMIN,)  # a platform admin's child is at most admin
+    assert child.roles == (Role.WRITER,)  # the member role alone
+    operator = _login(roles=(Role.PLATFORM_ADMIN,))
+    assert "cannot delegate" in await _refused(operator, {"*": None})
 
 
 @pytest.mark.asyncio

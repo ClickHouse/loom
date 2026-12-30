@@ -9,30 +9,36 @@ meetings  write the planned meeting transcripts as a recording source's sync pas
 snapshot  read the stores for the gate's orgs (oracle.Snapshot as JSON): Postgres and
           ClickHouse under the Postgres authority, ClickHouse alone otherwise; at a hosted
           rung the stores are compared by partition sums, the Postgres heads of the keys in
-          `keys` are read by key, and the scan reads only the erasures' scopes
+          `keys` are read by key, and the scan reads only the erasures' scopes; the version
+          history (loom.memory_versions) is read for the keys in `rewritten` alone
 plant     the self-check's defects planted in the stores
 directory a content directory case on the run's shards (directory_cases.py)
 access    an access groups case on the run's shards (access_cases.py)
 recount   the daily recount's case on the run's shards (recount_cases.py)
+feed      a permission feed case on the run's shards (feed_cases.py)
 
 Each payload says whether the deployment has two stores (`two_stores`, the Postgres
-authority). Only `plant`, `meetings`, `directory`, `access` and `recount` write.
-`directory`, `access` and `recount` work on orgs of their own, never the gate's (`fg-dir-*`,
-`fg-access`, `fg-recount-*`): `directory` registers the run's shards and their warehouses,
-places namespaces, rewinds the content id sequences and inserts `placement` rows; `access`
-registers the same shards, places a mirror and writes a source with its listing and group
-memberships, access groups and heads; `recount` registers the same shards, places a
-namespace, writes documents' postings, term counts and heads and recounts them. Every other
-command reads the gate's orgs alone.
+authority). Only `plant`, `meetings`, `directory`, `access`, `recount` and `feed` write.
+`directory`, `access`, `recount` and `feed` work on orgs of their own, never the gate's
+(`fg-dir-*`, `fg-access`, `fg-recount-*`, `fg-feed`): `directory` registers the run's shards
+and their warehouses, places namespaces, rewinds the content id sequences and inserts
+`placement` rows; `access` registers the same shards, places a mirror and writes a source
+with its listing, feed row and group memberships, access groups and heads; `recount`
+registers the same shards, places a namespace, writes documents' postings, term counts and
+heads and recounts them; `feed` registers the same shards, places a mirror and writes a
+source with its listing and feed row, access groups and heads. Every other command reads the
+gate's orgs alone.
 """
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import os
 import sys
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -40,6 +46,7 @@ from typing import TYPE_CHECKING, Any
 import asyncpg
 import clickhouse_connect
 from clickhouse_connect.driver.exceptions import DatabaseError
+from clickhouse_connect.driver.external import ExternalData
 
 from scripts.gates.testsupport.fault_gate import oracle, schedule
 
@@ -125,14 +132,14 @@ class Scan:
         self.rung = bool(payload.get("rung"))
         # At a rung, the memory keys whose Postgres heads I1 reads (oracle.unfound).
         self.keys: list[oracle.Ident] = [tuple(k) for k in payload.get("keys", ())]
+        # The memory keys whose version history I1 reads (oracle.rewritten).
+        self.rewritten: list[oracle.Ident] = [tuple(k) for k in payload.get("rewritten", ())]
         self.scan_orgs = sorted({e["org"] for e in self.scopes}) if self.rung else self.orgs
         self.snap = oracle.Snapshot()
 
     def scoped(self, table: str) -> list[dict[str, Any]]:
         """At a rung, the erasures whose scope type's census names `table`."""
-        from server.erasure.store.census import census_tables
-
-        return [e for e in self.scopes if table in census_tables(e["scope_type"])]
+        return [e for e in self.scopes if table in _census(e["scope_type"])]
 
     def row(self, store: str, table: str, data: Mapping[str, Any]) -> None:
         text = json.dumps(data, default=str)
@@ -184,8 +191,13 @@ async def _pg_scan(conn: Any, scan: Scan) -> None:
     the rest read as JSON text, where a sealed field fails the scan as unreadable."""
     from server import boot
     from server.erasure.store.steps_pg import PG_CENSUS
+    from server.knowledge.domain import sealed_documents
+    from server.knowledge.store import pg_documents
 
-    sealed = {f"loom.{t.table}": t for t in boot.sealed_tables()}
+    # The published copies keep a delivery's sealed text, so the boot, which seals what it
+    # finds stored plain, does not list them.
+    copies = replace(sealed_documents.DELIVERIES, table=pg_documents.PUBLISHED, column="row")
+    sealed = {f"loom.{t.table}": t for t in (*boot.sealed_tables(), copies)}
     for name in sorted(PG_CENSUS):
         table = name.removeprefix("pg:")
         columns = await _pg_columns(conn, table)
@@ -365,6 +377,13 @@ def _text_columns(client: Any, table: str) -> tuple[list[str], list[str]]:
     return text, [n for n, _ in rows if n in _TIME_COLUMNS]
 
 
+def _json_row(line: bytes) -> dict[str, Any]:
+    """A JSONEachRow row, each byte that is not UTF-8 replaced: ClickHouse writes a String's
+    bytes as they are."""
+    row: dict[str, Any] = json.loads(line.decode("utf-8", "replace"))
+    return row
+
+
 def _ch_scan(port: int, replica: int, scan: Scan) -> None:
     from server.erasure.store.census import content_tables
 
@@ -387,10 +406,14 @@ def _ch_scan(port: int, replica: int, scan: Scan) -> None:
                 sql = f"SELECT {row} FROM {table} WHERE org IN {{orgs:Array(String)}}"
             else:
                 sql = f"SELECT {row} AS j FROM {table} WHERE position(j, 'fg:fg-') > 0"
-            with client.query_row_block_stream(sql, parameters=params) as stream:
+            # As bytes: an aggregate state's are not UTF-8, and the client gives a String that
+            # is not as its hex, in which no sentinel shows.
+            with client.query_row_block_stream(
+                sql, parameters=params, query_formats={"String": "bytes"}
+            ) as stream:
                 for block in stream:
                     for (line,) in block:
-                        scan.row(f"ch{replica}", table, json.loads(line))
+                        scan.row(f"ch{replica}", table, _json_row(line))
         _ch_vectors(client, replica, scan)
     finally:
         client.close()
@@ -423,6 +446,12 @@ def _ch_vectors(client: Any, replica: int, scan: Scan) -> None:
 _PARTS = "(org, namespace) IN {parts:Array(Tuple(String, String))}"
 
 
+# What a search is to show of a memory (oracle._found_as): a head's row in Postgres leaves
+# out an active status.
+_PG_SHOWN = "concat(coalesce(row->>'status', 'active'), ' ', content_sha256)"
+_CH_SHOWN = "concat(if(tombstoned_at IS NULL, toString(status), 'tombstoned'), ' ', content_sha256)"
+
+
 def _heads(
     port: int, orgs: list[str], parts: Parts | None = None
 ) -> tuple[dict[Any, Any], dict[Any, Any], dict[Any, Any]]:
@@ -452,10 +481,11 @@ def _heads(
             ).result_rows
         }
         embeddings = {
-            tuple(r[:6]): (int(r[6]), int(r[7]))
+            tuple(r[:6]): (int(r[6]), int(r[7]), str(r[8]))
             for r in client.query(
                 "SELECT org, namespace, agent, user_id, session_id, memory_key, max(version),"
-                " argMax(embedding_dim, version) FROM loom.memory_embeddings FINAL"
+                f" argMax(embedding_dim, version), argMax({_CH_SHOWN}, version)"
+                " FROM loom.memory_embeddings FINAL"
                 f" WHERE {memory} GROUP BY 1, 2, 3, 4, 5, 6",
                 parameters=params,
             ).result_rows
@@ -471,6 +501,45 @@ def _heads(
     finally:
         client.close()
     return heads, embeddings, docs
+
+
+def _extracted(port: int, keys: list[oracle.Ident]) -> dict[oracle.Ident, dict[int, int]]:
+    """The entity extractor's rewrites of `keys`, from a replica's version history
+    (`Snapshot.extracted`): the first version of a text that holds entities, or the
+    extractor's mark for none, over one of the same text that holds nothing. The workload's
+    writes send no entities, and a write of the text again keeps them, so it is no rewrite."""
+    out: dict[oracle.Ident, dict[int, int]] = {}
+    if not keys:
+        return out
+    # Sent as a table: as many keys as the workload wrote do not fit a query parameter.
+    wanted = ExternalData(
+        file_name="wanted",
+        data="\n".join(json.dumps(k) for k in keys).encode(),
+        fmt="JSONCompactEachRow",
+        structure=[
+            f"{c} String"
+            for c in ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+        ],
+    )
+    client = _ch(port)
+    try:
+        rows = client.query(
+            "SELECT org, namespace, agent, user_id, session_id, memory_key,"
+            " arraySort(groupArray((version, content_sha256, notEmpty(entities))))"
+            " FROM loom.memory_versions FINAL"
+            " WHERE (org, namespace, agent, user_id, session_id, memory_key) IN wanted"
+            " GROUP BY 1, 2, 3, 4, 5, 6 HAVING max(notEmpty(entities))",
+            external_data=wanted,
+        ).result_rows
+    finally:
+        client.close()
+    for *key, versions in rows:
+        out[tuple(key)] = {
+            int(new): int(old)
+            for (old, text, before), (new, again, named) in itertools.pairwise(versions)
+            if named and not before and again == text
+        }
+    return out
 
 
 def _sync(port: int) -> None:
@@ -517,9 +586,10 @@ def _read_heads(
 # A head's text, the same in both stores: the rest of its key, its memory_id, its version
 # and whether it is tombstoned. Each store sums the first 64 bits of the text's MD5 over a
 # partition (org, namespace) modulo 2^64, beside the count: Postgres has no cityHash64,
-# and both have MD5. A live head's search document has the text of its key and version:
-# Postgres's from the head, ClickHouse's from the newest search document with a vector of
-# each live memory row, so the sums differ where a document is missing, older or empty.
+# and both have MD5. A live head's search document has the text of its key and of what a
+# search shows of it (`_PG_SHOWN`): Postgres's from the head, ClickHouse's from the newest
+# search document with a vector of each live memory row, so the sums differ where a document
+# is missing, empty, or of another status or text.
 _PG_MEMORY_TEXT = (
     "concat_ws(E'\\x1f', agent, user_id, session_id, memory_key, memory_id::text,"
     " version::text, CASE WHEN coalesce(row->>'status' = 'tombstoned'"
@@ -530,10 +600,10 @@ _CH_MEMORY_TEXT = (
     " toString(memory_id), '\\x1f', toString(version), '\\x1f',"
     " if(status = 'tombstoned' OR tombstoned_at IS NOT NULL, '1', '0'))"
 )
-_PG_SEARCH_TEXT = "concat_ws(E'\\x1f', agent, user_id, session_id, memory_key, version::text)"
+_PG_SEARCH_TEXT = f"concat_ws(E'\\x1f', agent, user_id, session_id, memory_key, {_PG_SHOWN})"
 _CH_SEARCH_TEXT = (
     "concat(agent, '\\x1f', user_id, '\\x1f', session_id, '\\x1f', memory_key, '\\x1f',"
-    " if(dim > 0, toString(v), ''))"
+    " if(dim > 0, shown, ''))"
 )
 _PG_LIVE = "NOT coalesce(row->>'status' = 'tombstoned' OR row->>'tombstoned_at' IS NOT NULL, false)"
 _PG_DOCUMENT_TEXT = "concat_ws(E'\\x1f', source_uri, version::text)"
@@ -611,7 +681,7 @@ def _ch_sums(port: int, orgs: list[str]) -> dict[tuple[str, str, str], tuple[int
                 " FROM loom.memory FINAL WHERE org IN {orgs:Array(String)}"
                 " AND NOT (status = 'tombstoned' OR tombstoned_at IS NOT NULL)) AS m"
                 " LEFT JOIN (SELECT org, namespace, agent, user_id, session_id, memory_key,"
-                " max(version) AS v, argMax(embedding_dim, version) AS dim"
+                f" argMax({_CH_SHOWN}, version) AS shown, argMax(embedding_dim, version) AS dim"
                 " FROM loom.memory_embeddings FINAL WHERE org IN {orgs:Array(String)}"
                 " GROUP BY 1, 2, 3, 4, 5, 6) AS e"
                 " USING (org, namespace, agent, user_id, session_id, memory_key)"
@@ -648,20 +718,26 @@ async def _differing(conn: Any, ports: Iterable[int], orgs: list[str]) -> Parts:
 
 async def _memory_heads(
     conn: Any, where: str, args: list[Any]
-) -> dict[oracle.Ident, tuple[str, int, bool]]:
+) -> tuple[dict[oracle.Ident, tuple[str, int, bool]], dict[oracle.Ident, str]]:
+    """The Postgres heads `where` selects, and what a search is to show of each."""
     rows = await conn.fetch(
         "SELECT org, namespace, agent, user_id, session_id, memory_key, memory_id::text AS id,"
-        " version, (row->>'status' = 'tombstoned' OR row->>'tombstoned_at' IS NOT NULL) AS gone"
+        " version, (row->>'status' = 'tombstoned' OR row->>'tombstoned_at' IS NOT NULL) AS gone,"
+        f" {_PG_SHOWN} AS shown"
         f" FROM loom.memory_current WHERE {where}",
         *args,
     )
     key = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
-    return {tuple(r[c] for c in key): (r["id"], int(r["version"]), bool(r["gone"])) for r in rows}
+    by_key = {tuple(r[c] for c in key): r for r in rows}
+    heads = {k: (r["id"], int(r["version"]), bool(r["gone"])) for k, r in by_key.items()}
+    return heads, {k: str(r["shown"]) for k, r in by_key.items()}
 
 
-async def _pg_heads(conn: Any, scan: Scan, parts: Parts | None = None) -> None:
-    """The Postgres heads of the gate's orgs, or at a rung of the partitions in `parts` and,
-    by key, of the keys in `scan.keys`."""
+async def _pg_heads(
+    conn: Any, scan: Scan, snap: oracle.Snapshot, parts: Parts | None = None
+) -> None:
+    """Into `snap`, the Postgres heads of the gate's orgs, or at a rung of the partitions in
+    `parts` and, by key, of the keys in `scan.keys`."""
     where, args = "org = ANY($1::text[])", [scan.orgs]
     doc_args = args
     if parts is not None:
@@ -671,9 +747,9 @@ async def _pg_heads(conn: Any, scan: Scan, parts: Parts | None = None) -> None:
             [o for o, _ in sorted(parts.documents)],
             [n for _, n in sorted(parts.documents)],
         ]
-    scan.snap.pg_heads = await _memory_heads(conn, where, args)
+    snap.pg_heads, snap.pg_shown = await _memory_heads(conn, where, args)
     if scan.keys:
-        scan.snap.key_heads = await _memory_heads(
+        snap.key_heads, _ = await _memory_heads(
             conn,
             "(org, namespace, agent, user_id, session_id, memory_key) IN (SELECT * FROM"
             " unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]))",
@@ -683,8 +759,8 @@ async def _pg_heads(conn: Any, scan: Scan, parts: Parts | None = None) -> None:
         f"SELECT org, namespace, source_uri, version FROM loom.knowledge_heads WHERE {where}",
         *doc_args,
     ):
-        scan.snap.pg_docs[(r["org"], r["namespace"], r["source_uri"])] = int(r["version"])
-    scan.snap.markers = int(
+        snap.pg_docs[(r["org"], r["namespace"], r["source_uri"])] = int(r["version"])
+    snap.markers = int(
         await conn.fetchval(
             "SELECT count(*) FROM loom.memory_unconfirmed WHERE org = ANY($1::text[])", scan.orgs
         )
@@ -696,9 +772,11 @@ async def _mirrors(conn: Any, ports: Iterable[int], scan: Scan) -> None:
     compared on the columns both hold that are not times."""
     from server.core import pg_code_repos, pg_registry
 
+    # A code repo's sealed token stays in Postgres: its mirror has no such column.
+    repos = [(c, kind) for c, kind in pg_code_repos.COLUMNS if c in pg_code_repos.MIRRORED]
     for mirror, columns in (
         (pg_registry.MIRROR, pg_registry.COLUMNS),
-        (pg_code_repos.MIRROR, pg_code_repos.COLUMNS),
+        (pg_code_repos.MIRROR, repos),
     ):
         names = [c for c, kind in columns if "Date" not in kind and "Float" not in kind]
         pg_rows = await conn.fetch(
@@ -735,6 +813,14 @@ def _keyed(rows: Iterable[Mapping[str, Any]], names: list[str]) -> dict[tuple[st
     return {k: sorted(v) for k, v in out.items()}
 
 
+def _census(scope_type: str) -> list[str]:
+    """The tables the census reads for a scope type. It takes a namespace list as a namespace
+    scope of several names; given its own type it would leave out the namespace-only tables."""
+    from server.erasure.store.census import census_tables
+
+    return census_tables("namespace" if scope_type == "namespace_list" else scope_type)
+
+
 def _plain(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return sorted(str(v) for v in value)
@@ -744,20 +830,34 @@ def _plain(value: Any) -> Any:
 
 
 async def _residue(scan: Scan) -> None:
-    """The census of each quiet scope, as a saga's verify counts it."""
+    """The census of each quiet scope, as a saga's verify counts it. Where a table's predicate
+    has a time bound, it counts up to the second the request was sent, the saga's own or just
+    before it: the readers go on asking for an erased name, so what they record after the
+    request is not residue."""
+    from server.erasure.app.saga_steps import census_contact_keys, census_spellings
     from server.erasure.store import census
+    from server.erasure.store.mutations import recorded_scope
     from tests.integration._stores import stores
 
     async with stores() as ch:
         for e in scan.scopes:
             if e.get("contended") or e["scope_type"] == "speaker":
                 continue
-            counts = await census.residue_census(e["org"], e["scope_type"], e["value"], ch=ch)
+            # As `_census` takes it: given its own type it would count a user of that name.
+            scope: tuple[str, str, Any] = (e["org"], e["scope_type"], e["value"])
+            if e["scope_type"] == "namespace_list":
+                scope = (e["org"], "namespace", json.loads(e["value"]))
+            with recorded_scope(datetime.fromtimestamp(e["t_send"], UTC)):
+                counts = await census.residue_census(
+                    *scope,
+                    ch=ch,
+                    spellings=await census_spellings(*scope),
+                    contact_keys=await census_contact_keys(*scope),
+                )
             scan.snap.residue[str(e["id"])] = {t: n for t, n in counts.items() if n}
 
 
 async def snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
-    from server.erasure.store.census import census_tables
     from server.settings import settings
 
     scan = Scan(payload)
@@ -765,30 +865,40 @@ async def snapshot(payload: Mapping[str, Any]) -> dict[str, Any]:
     # With one store the scan reads ClickHouse alone.
     two_stores = payload["two_stores"]
     parts: Parts | None = None
+    # Each replica's heads, for R: against Postgres's under its authority (one hosted
+    # service at a rung), against each other's on two replicas with one store, read again
+    # while they differ. With one store I1 reads replica 1's heads too, on Lite as well.
     if two_stores:
         conn = await asyncpg.connect(settings.pg_dsn)
         try:
             if scan.rung:
                 parts = await _differing(conn, ports, scan.orgs)
                 scan.snap.keyed = sorted(f"{kind} {org}/{ns}" for kind, org, ns in parts.differ)
-            await _pg_heads(conn, scan, parts)
             await _pg_scan(conn, scan)
             await _mirrors(conn, ports, scan)
+
+            async def both(snap: oracle.Snapshot) -> None:
+                await _pg_heads(conn, scan, snap, parts)
+                _read_heads(snap, ports, scan.orgs, parts)
+
+            # A commit whose sender stopped is published once its lease ended.
+            pause_s = 2.0 * settings.pg_publish_lease_seconds
+            await oracle.settle(scan.snap, both, two_stores=True, pause_s=pause_s)
         finally:
             await conn.close()
-    # Each replica's heads, for R: against Postgres's under its authority (one hosted
-    # service at a rung), against each other's on two replicas with one store, read again
-    # while they differ. With one store I1 reads replica 1's heads too, on Lite as well.
-    if two_stores:
-        _read_heads(scan.snap, ports, scan.orgs, parts)
     else:
-        oracle.settle(scan.snap, lambda snap: _read_heads(snap, ports, scan.orgs, sync=True))
+
+        async def replicas(snap: oracle.Snapshot) -> None:
+            _read_heads(snap, ports, scan.orgs, sync=True)
+
+        await oracle.settle(scan.snap, replicas)
+    # Read after the workload's readback, so the history holds each version it answered.
+    scan.snap.extracted = _extracted(ports[0], scan.rewritten)
     for replica, port in enumerate(ports, start=1):
         _ch_scan(port, replica, scan)
     await _residue(scan)
     scan.snap.census = {
-        s: census_tables(s)
-        for s in ("user_id", "namespace", "namespace_list", "session", "speaker")
+        s: _census(s) for s in ("user_id", "namespace", "namespace_list", "session", "speaker")
     }
     return dump(scan.snap)
 
@@ -801,8 +911,10 @@ def dump(snap: oracle.Snapshot) -> dict[str, Any]:
 
     return {
         "pg_heads": keyed(snap.pg_heads),
+        "pg_shown": keyed(snap.pg_shown),
         "ch_heads": [keyed(d) for d in snap.ch_heads],
         "ch_embeddings": [keyed(d) for d in snap.ch_embeddings],
+        "extracted": keyed(snap.extracted),
         "pg_docs": keyed(snap.pg_docs),
         "ch_docs": [keyed(d) for d in snap.ch_docs],
         "mirror_mismatches": snap.mirror_mismatches,
@@ -824,8 +936,12 @@ def load(data: Mapping[str, Any]) -> oracle.Snapshot:
 
     return oracle.Snapshot(
         pg_heads=keyed(data["pg_heads"]),
+        pg_shown=keyed(data["pg_shown"], str),
         ch_heads=[keyed(d) for d in data["ch_heads"]],
         ch_embeddings=[keyed(d) for d in data["ch_embeddings"]],
+        extracted=keyed(
+            data["extracted"], lambda d: {int(new): int(old) for new, old in d.items()}
+        ),
         pg_docs=keyed(data["pg_docs"], int),
         ch_docs=[keyed(d, int) for d in data["ch_docs"]],
         mirror_mismatches=list(data["mirror_mismatches"]),
@@ -990,6 +1106,12 @@ async def recount(payload: Mapping[str, Any]) -> dict[str, Any]:
     return await _shard_case(payload, recount_cases.CASES)
 
 
+async def feed(payload: Mapping[str, Any]) -> dict[str, Any]:
+    from scripts.gates.testsupport.fault_gate import feed_cases
+
+    return await _shard_case(payload, feed_cases.CASES)
+
+
 COMMANDS = {
     "facts": facts,
     "meetings": meetings,
@@ -998,6 +1120,7 @@ COMMANDS = {
     "directory": directory,
     "access": access,
     "recount": recount,
+    "feed": feed,
 }
 
 

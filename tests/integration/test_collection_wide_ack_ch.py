@@ -103,7 +103,7 @@ async def test_an_acknowledgement_reads_back_and_a_new_reader_makes_it_stale(
     assert await grants_repo.org_people_among(org, asked) == (2, frozenset({"ada@example.com"}))
     # The members list and the readers a user erasure's status reads leave it out too.
     assert await grants_repo.member_count(org, [HOME], held={}) == (1, 2)
-    assert await grants_repo.reader_counts(org, [HOME]) == {HOME: 3}
+    assert await grants_repo.reader_counts(org, [HOME], public=False) == {HOME: 3}
 
     await sources.insert_assigned_source(_source(org, readers=1))
     got = await sources.get_source(org, HOME, "notes")

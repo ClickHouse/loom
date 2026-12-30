@@ -120,6 +120,7 @@ READS: dict[str, frozenset[str]] = {
             "revision_heads",
             "section_slice",
             "set_members",
+            "share_heads",
             "shared_document_count",
             "shared_document_exists",
             "shared_items",
@@ -201,6 +202,7 @@ READS: dict[str, frozenset[str]] = {
             "retired_versions",
             "source_jobs",
             "sources_without_document",
+            "stored_names",
         }
     ),
     "knowledge.store.tune": frozenset(
@@ -389,6 +391,7 @@ APPLIES = frozenset(
         "knowledge.app.resting_documents.resting_documents",
         "knowledge.app.search._held_where",
         "knowledge.app.search._where",
+        "knowledge.app.source_claims.served_document_heads",
         "knowledge.app.source_corpus.load",
         "knowledge.app.source_locate._served",
         "knowledge.app.source_profile._readable",
@@ -414,6 +417,13 @@ APPLIES = frozenset(
 EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the revisions of documents `listed` and `one` served, which applied the bound
     "knowledge.app.inspect._Inspect.revisions": (
+        "inner",
+        "knowledge.app.inspect._Inspect.listed",
+        "knowledge.app.inspect._Inspect.one",
+    ),
+    # what each name holds at the addresses `listed` and `one` served, which say whose
+    # history a document's revisions are
+    "knowledge.app.inspect._Inspect.names_at": (
         "inner",
         "knowledge.app.inspect._Inspect.listed",
         "knowledge.app.inspect._Inspect.one",
@@ -448,6 +458,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.anchor_reconcile._wave": "writer",
     # a tag rewrite reads the heads it writes over, under their claims
     "knowledge.app.catalog_tags._rewrite_held": "writer",
+    # the text of the documents `_compared` chose, at the addresses it bound again
+    "knowledge.app.citations._stored_rows": ("inner", "knowledge.app.citations._compared"),
     # a code draft's index page is written from the purpose lines of its modules' own
     # documents, and its protection refusal reads its own document's head
     "knowledge.app.code_drafts.purpose_lines": "writer",
@@ -592,6 +604,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # whether a live document replaces each of a search's hits, the rule of their
     # `replaced_by` mark: a flag per hit that names no replacer
     "knowledge.app.links_read.superseded": "count",
+    # an uploaded mail thread's write reads the revision its part holds at the uploader's
+    # own address, so the same text again is `unchanged` and a newer one is not overwritten
+    "knowledge.app.mail_ingest._write_own": "writer",
     # a source media job reads the stored copy's revision: a withheld store transcript or
     # a newer revision still supersedes the job, or the job would write over the copy
     "knowledge.app.media_sources._head_revision": "writer",
@@ -628,12 +643,22 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_claims.served_document": (
         "inner",
         "knowledge.app.document_reads._ordinary_get_row",
+        "knowledge.app.document_reads.handle_knowledge_outline",
+        "knowledge.app.document_reads.served_chunks",
+        "knowledge.app.past_time._head",
     ),
     # a recheck reads the rows of the copies past their source's age, each in its mirror,
     # to ask their source about them
     "knowledge.app.source_access.ReadPlan.confirm": "mirror",
-    # a write's label reads the documents it replaces, by their label columns alone
+    # a write's label reads the documents it replaces, by their label columns alone; the
+    # one reader, a decision's evidence, applies the bound to the addresses before it asks
     "knowledge.app.source_claims.served_documents": "writer",
+    "knowledge.app.source_claims.served_heads": (
+        "inner",
+        "knowledge.app.past_time._kept",
+        "knowledge.app.past_time.passages_as_served",
+        "knowledge.app.source_claims.served_document_heads",
+    ),
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
@@ -887,7 +912,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;
-    # `retained_from` is a figure over the namespace and `holds_imported` a flag over it.
+    # `retained_from` is a figure over the chunks the caller may read and `holds_imported`
+    # a flag over the namespace.
     "server/knowledge/store/past_time.py": "through: knowledge.app.past_time._get_at, "
     "through: knowledge.app.past_time._get_revision, through: knowledge.app.past_time._kept, "
     "through: knowledge.app.past_time.passages_as_served, "

@@ -54,7 +54,8 @@ async def list_conflicted(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Operator-surface listing: every conflicted row in the namespace that its label
-    scope admits, newest first. `before_version` cursor for pagination.
+    scope admits, newest first, each with the class it stores (`source_class`).
+    `before_version` cursor for pagination.
 
     Every located row is returned, so the caller's cursor is that of the located page.
     `value` is None for a high row, whose value is not fetched, and for a row whose
@@ -82,7 +83,7 @@ async def list_conflicted(
     located = await ch.query_all(
         f"""
         SELECT memory_id, memory_key, memory_type, version, agent, user_id, session_id,
-               pinned, created_at, valid_at, conflict_with, sensitivity,
+               pinned, created_at, valid_at, conflict_with, sensitivity, source_class,
                {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
@@ -181,6 +182,8 @@ async def count_review(
     pair or a decided proposal is not counted from a stale version — but without the value
     column, which reads 33 MB per tick on a namespace of large values. `visible_to` leaves
     out the captures another actor wrote, as `proposals._pending` does; None counts them.
+    The label condition names `loom.memory`, as `proposals._pending` names it, so the
+    caller's own proposals of a set read on its own rows count as the listing serves them.
 
     An open conflict is what a person decides: two conflicted rows that name each other in
     `conflict_with` are one, and a conflicted row that no conflicted row in the scope names
@@ -191,7 +194,7 @@ async def count_review(
     proposals, which have no links, share one group that counts them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
     proposed = "status = 'proposed'"
     if visible_to is not None:
         proposed += f" AND {VISIBLE_PROPOSAL_SQL}"
@@ -336,7 +339,7 @@ async def conflicted_keys(
     column too (49.5 MB for 2.3 kB of answer on a namespace of large values)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = await label_scope.where(params, org=org, targets=[namespace], table="loom.memory")
     rows = await ch.query_all(
         f"""
         SELECT memory_key

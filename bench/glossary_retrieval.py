@@ -243,7 +243,9 @@ def run(client: httpx.Client, repeats: int) -> Payload:
     org = "glossary-" + secrets.token_hex(8)
     scope = {"org": org, "namespace": "reporting"}
     private = {"org": org, "namespace": "finance"}
-    admin = caller(client, org, "sa:" + org + "-admin", "--platform-admin", "--namespaces", "*")
+    # Admin on every namespace of the run's own org by its claim; a platform admin reaches
+    # no tenant content.
+    admin = caller(client, org, "sa:" + org + "-admin", "--roles", "admin", "--namespaces", "*")
     subject = org + "-reader"
     reader = caller(
         client,

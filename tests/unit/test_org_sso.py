@@ -43,11 +43,17 @@ ISSUER = "https://idp.acme.example"
 
 
 @pytest.fixture(autouse=True)
-def _platform_admin():
-    """These ops change how the org's people sign in: a platform admin calls them here
-    (`org_admin.own_authority`)."""
-    with acting_as(principal("PLATFORM_ADMIN", service_account=False)):
+def _org_admin():
+    """These ops change how the org's people sign in: an org admin of the org, signed in
+    itself, calls them here (`org_admin.own_authority`)."""
+    with acting_as(principal("ORG_ADMIN", service_account=False)):
         yield
+
+
+def _admin_of(org: str) -> Any:
+    """An org admin of `org`, signed in itself, for a call in another org than the one the
+    fixture acts in."""
+    return acting_as(principal("ORG_ADMIN", org=org, service_account=False))
 
 
 class _Table:
@@ -305,7 +311,8 @@ async def test_the_unique_keys_answer_409_naming_which(table: _Table) -> None:
         await org_sso.handle_set(_set(issuer="https://idp2.acme.example"))
     # A second, disabled connection is fine; another org's same issuer too.
     await org_sso.handle_set(_set(issuer="https://idp2.acme.example", enabled=False))
-    await org_sso.handle_set(_set(org="beta"))
+    with _admin_of("beta"):
+        await org_sso.handle_set(_set(org="beta"))
     assert len((await org_sso.handle_get(OrgSsoGetInput(org="acme"))).connections) == 2
 
 

@@ -14,7 +14,7 @@ from pydantic import ValidationError as PydanticError
 
 from server.auth.aliases import TooManySpellings
 from server.auth.context import set_current_auth
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.core.key_range import key_json
 from server.erasure.api.erasure import ErasureExportInput
 from server.erasure.app import handlers as h
@@ -51,6 +51,30 @@ def test_a_cursor_reads_back_under_its_own_scope_alone() -> None:
     ):
         with pytest.raises(ValidationError):
             ep.decode(text, other, now=1000, ttl_s=60)
+
+
+def test_an_audit_cursors_length_tells_nothing_of_its_row_or_its_binding() -> None:
+    """An audit section's position can be a row the caller is not served. Its cursor seals
+    to one length whatever the row's namespace and request id, and whatever the requester
+    and scope value it is bound to: the scope is sealed as its digest and the position is
+    padded to a fixed width. A cursor whose padding covered the binding fails here."""
+
+    def sealed(namespace: str, request_id: str, requester: str, value: str) -> str:
+        key = key_json(AUDIT_KEY.of({
+            "namespace": namespace, "event_type": "memory.set",
+            "ts": AS_OF.replace(tzinfo=None), "request_id": request_id,
+        }))  # fmt: skip
+        scope = ep.cursor_scope("ops@example.com", ORG, "namespace", value, requester, 10, True)
+        return ep.encode(scope, ep.Cursor("audit_log", {"k": key}, AS_OF, 1000))
+
+    lengths = {
+        len(sealed(namespace, request_id, requester, value))
+        for namespace in ("a", "n" * 128)
+        for request_id in ("r", "-" * 64, "x" * 300)
+        for requester in ("r", "ops@example.com" * 40)
+        for value in ("a", "v" * 500)
+    }
+    assert len(lengths) == 1
 
 
 def test_a_cursor_carries_a_long_key_as_utf8_with_no_cap_of_its_own() -> None:
@@ -324,16 +348,15 @@ def audited(held: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, 
         word = {"counts": "withheld"} if "counts" in subject else {}
         return json.dumps(subject | blank | word)
 
-    async def _as_read(org, events, rows):
-        subjects = [(r, json.loads(r["subject"])) for r in rows]
-        return events, [
-            {**r, "subject": _answered(subject)}
-            for r, subject in subjects
-            if not subject.get("labelled")
-        ]
+    async def _label_served(org, rows):
+        return [r for r in rows if not json.loads(r["subject"]).get("labelled")]
+
+    async def _as_answered(org, events, rows, *, notes=True):
+        return events, [{**r, "subject": _answered(json.loads(r["subject"]))} for r in rows]
 
     monkeypatch.setattr(store_exports, "export_audit_by_subject_substring", _audit)
-    monkeypatch.setattr(h, "_as_the_caller_reads", _as_read)
+    monkeypatch.setattr(h, "_label_served", _label_served)
+    monkeypatch.setattr(h, "_as_answered", _as_answered)
     return state
 
 
@@ -382,33 +405,47 @@ async def test_a_users_audit_page_fills_with_the_rows_whose_answered_subject_nam
     assert [r["request_id"] for r in rows] == ["r06"] and after is None
 
 
-async def test_a_users_audit_page_stops_at_its_bound_of_reads_and_the_walk_reads_on(
+async def test_a_users_audit_page_stops_at_its_scan_bound_and_the_walk_reads_on(
     audited: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A page reads at most `_USER_AUDIT_READS` pages of stored rows, each after the
-    first of `_USER_AUDIT_BATCH` rows or `section_limit` when that is more. Fails when a
-    page of rows the caller is answered none of reads past the bound, when the page that
-    stops there has no next position, or when the walk does not reach the row past them."""
-    monkeypatch.setattr(h, "_USER_AUDIT_BATCH", 4)
-    monkeypatch.setattr(h, "_USER_AUDIT_READS", 3)
+    """A page reads as every audit page does (`audit_pages.fill`): first `section_limit`
+    rows and one more, then four times as many, at most `SCAN_ROWS_MAX` rows past its own
+    size. Fails when a page of rows the caller is answered none of reads past the bound,
+    when the page that stops there has no next position, or when the walk does not reach
+    the row past them."""
+    from server.insights.app import audit_pages
+
+    monkeypatch.setattr(audit_pages, "SCAN_ROWS_MAX", 8)
     audited["rows"] = [
         *(_audited(n, {"source": "ana"}) for n in range(20)),
         _audited(20, {"user_id": "ana"}),
     ]
     export = _user_export(2, "ana")
     rows, after = await h._user_page(export, "audit_log", None)
-    # The first read is of a page of `section_limit` rows and one more, which says whether
-    # another follows, the next two of `_USER_AUDIT_BATCH` and one more.
-    assert rows == [] and after == _position(9)
-    assert [limit for _after, limit in audited["reads"]] == [3, 5, 5]
+    # The first read asks 3 rows and the one more that says whether another follows, the
+    # next the 6 left of the bound and one more.
+    assert rows == [] and after == _position(8)
+    assert [limit for _after, limit in audited["reads"]] == [4, 7]
     served, pages = [], 1
     while after is not None:
         audited["reads"].clear()
         rows, after = await h._user_page(export, "audit_log", after)
         served += [r["request_id"] for r in rows]
         pages += 1
-        assert len(audited["reads"]) <= 3
+        assert len(audited["reads"]) <= 2
     assert served == ["r20"] and pages == 3
+
+
+async def test_an_audit_page_that_leaves_no_row_out_takes_one_read(
+    audited: dict[str, Any],
+) -> None:
+    """The first read holds the page and the served row after it, so a page with a next
+    one and nothing left out reads once. A first read of `section_limit` rows alone fails
+    here: it reads again to learn that a served row follows."""
+    audited["rows"] = [_audited(n, {"user_id": "ana"}) for n in range(6)]
+    rows, after = await h._user_page(_user_export(2, "ana"), "audit_log", None)
+    assert [r["request_id"] for r in rows] == ["r00", "r01"] and after == _position(1)
+    assert [limit for _after, limit in audited["reads"]] == [4]
 
 
 async def test_a_persons_audit_row_naming_two_of_their_user_ids_is_served_once(
@@ -542,6 +579,34 @@ async def test_a_user_id_past_the_spellings_read_refuses_the_export_before_any_s
     assert held["reads"] == [] and held["audit"] == []
 
 
+async def test_past_the_spellings_read_a_receipts_page_is_refused_and_another_sections_served(
+    held: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A walk whose first page was served while the spellings read took every pair of its
+    user id, continued once more pairs name the id than that read takes. Fails when the
+    continuation of the read receipts answers anything but 409 `too_many_spellings`, or
+    writes an `erasure.exported` row, or when the continuation of another section, which
+    reads its rows under the user id alone, is refused or left unaudited."""
+
+    async def _one_receipt(export: h._Export, after: Any) -> tuple[list[dict[str, Any]], Any]:
+        return [{"reader": "ops", "read_at": "2026-01-01T00:00:00"}], {"k": ["r1"]}
+
+    monkeypatch.setattr(h, "_receipts_page", _one_receipt)
+    first = await h.handle_erasure_export(_input())
+    assert first.memory is not None and first.memory.next is not None
+    assert first.read_receipts is not None and first.read_receipts.next is not None
+    monkeypatch.setattr(h, "_receipts_page", _RECEIPTS_PAGE)
+    monkeypatch.setattr(h, "folded_spellings", _past_the_spellings_read)
+    with pytest.raises(PreconditionFailedError) as e:
+        await h.handle_erasure_export(ErasureExportInput(**first.read_receipts.next.arguments))
+    assert e.value.extra["reason"] == "too_many_spellings"
+    assert len(held["audit"]) == 1 and len(held["reads"]) == 1  # the first page's alone
+    page = await h.handle_erasure_export(ErasureExportInput(**first.memory.next.arguments))
+    assert page.memory is not None and page.read_receipts is None
+    assert [r["memory_key"] for r in page.memory.rows] == [f"k{n:02d}" for n in range(10, 20)]
+    assert [a["subject"].get("section") for a in held["audit"]] == [None, "memory"]
+
+
 async def test_a_persons_receipts_refuse_a_loom_user_past_the_spellings_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -555,6 +620,29 @@ async def test_a_persons_receipts_refuse_a_loom_user_past_the_spellings_read(
     with pytest.raises(PreconditionFailedError) as e:
         await h._receipts_page(replace(_person_export(), request=request), None)
     assert e.value.extra["reason"] == "too_many_spellings"
+
+
+async def test_a_persons_receipts_answer_503_to_a_requester_who_is_not_org_wide(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the receipts of a person who is a Loom user past the spellings read
+    answer a requester without the org-wide role anything but the retryable 503, whose
+    text names no bound and no account: that requester's export names no user id of the
+    person."""
+    monkeypatch.setattr(h.person_export, "folded_spellings", _past_the_spellings_read)
+    scope = {"preview_id": PREVIEW, "namespaces": ["ns"], "identifiers": {"emails": ["a@x"]}}
+    request = ErasureExportInput(
+        org=ORG, scope_type="speaker", scope_value=json.dumps(scope), requester="ops@example.com"
+    )
+    export = _person_export()
+    assert export.person is not None
+    person = replace(export.person, view="namespace_admin", org_wide=False)
+    assert person.user_ids == () and person.loom_users == ("u1", "u2")
+    with pytest.raises(OverloadedError) as e:
+        await h._receipts_page(replace(export, request=request, person=person), None)
+    detail = e.value.to_detail()
+    assert detail["retry_after_s"] == 2 and "reason" not in detail
+    assert "pairs" not in e.value.message and "claim-release" not in e.value.message
 
 
 async def test_a_receipts_page_reads_the_callers_receipts_narrowed_and_resumes(

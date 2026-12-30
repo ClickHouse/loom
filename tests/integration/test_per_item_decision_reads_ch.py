@@ -15,14 +15,18 @@ the caller is admitted to: one for x, none for r. x's `knowledge.get` of `A` wit
 lists the `decided_in` link `A` runs to its decision, shown under `eng` with `access:
 per_item`; r's of a later copy of `A`'s channel whose list names r alone, which states the
 decision too and runs its own link to it, lists no link, node, degree that counts it or
-name of it until `A`'s list names r. Reading a per-item decision by id, and by key for callers outside the
-lists, is in tests/integration/test_leakage_per_item_decisions.py.
+name of it until `A`'s list names r. Once the decision is `high`, the audit rows of x's
+reads of it by key and by id are listed by `audit.list` of `eng` to x alone, never to r, l
+or an admin of every namespace, none of whom the item's list names. Reading a per-item
+decision by id, and by key for callers outside the lists, is in
+tests/integration/test_leakage_per_item_decisions.py.
 
 Skips without LOOM_CH_HOST, and under the Postgres authority.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -186,6 +190,82 @@ async def test_a_full_read_of_refused_decisions_leaves_a_list_as_without_them(
         asked["offset"] += page["rows_read"]
         asked["mirror_cursor"] = page["next_mirror_cursor"]
     assert sorted(seen) == mine, seen
+
+
+async def test_audit_filters_that_exclude_sensitive_reads_keep_database_counts(
+    items: ItemDecisions,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A filter that cannot match a sensitive read keeps the count of a public query."""
+    from server.insights.app import audit
+
+    gate = audit.gate_row
+
+    async def counted_gate(op_name: str) -> None:
+        await gate(op_name)
+        # Page reads are private. Count one statement outside the scan even on a
+        # warm cache, so an absent count means the request withheld it.
+        await audit.get_client().query_one("SELECT 1")
+
+    monkeypatch.setattr(audit, "gate_row", counted_gate)
+    for who, filters in (
+        ("r", {"event_type": "memory.set"}),
+        ("r", {"resolver_memory_ids": ["missing"]}),
+        ("r", {"term_kind": "entity_type"}),
+        ("admin", {"document": items.a.uri}),
+    ):
+        page = await items.send(who, "audit.list", {"namespace": ENG, **filters})
+        assert page.status_code == 200 and store_parts(page), filters
+    for private in ({}, {"event_type": "memory.sensitive_read"}):
+        page = await items.send("r", "audit.list", {"namespace": ENG, **private})
+        assert page.status_code == 200 and not store_parts(page), private
+
+
+async def test_the_audit_rows_of_a_sensitive_per_item_read_are_listed_to_its_readers_alone(
+    items: ItemDecisions,  # noqa: F811
+) -> None:
+    """Fails when the `memory.sensitive_read` rows of x's reads of its `high` per-item
+    decision, by key and by id, are listed by `audit.list` of `eng` to r, a viewer of `eng`
+    whom no item's list names, to l, whom only the other item's list names, or to an admin
+    of every namespace, or their key or id named to any of them. Or when x is not listed
+    both rows, or is served the mirror's name or the item's entry. Database counts
+    must be absent whether the query matches a hidden read or no rows at all."""
+    from server.memory.store import lifecycle
+
+    held = await items.decisions()
+    key = _keyed(held)[CA]
+    memory_id = held[key]["memory_id"]
+    assert await lifecycle.write_versions_by_ids(
+        items.org, [memory_id], lambda _r: {"sensitivity": "high"}, namespace=items.mirror
+    )
+    listing = {"namespace": ENG, "event_type": "memory.sensitive_read", "limit": 100}
+    readers = ("r", "l", "admin")
+    for who in readers:
+        before = await items.send(who, "audit.list", listing)
+        assert before.status_code == 200 and not before.json()["rows"]
+        assert not store_parts(before), who
+    asked = {"namespace": ENG, "agent": EXTRACTOR_AGENT, "memory_key": key}
+    assert (await items.call("x", "memory.get", asked))["found"] is True
+    assert (await items.call("x", "memory.get_by_id", {"memory_id": memory_id}))["found"]
+    listed: dict[str, Any] = {}
+    for _ in range(25):
+        listed = await items.call("x", "audit.list", listing)
+        if len(listed["rows"]) >= 2:
+            break
+        await asyncio.sleep(0.2)
+    subjects = [json.loads(r["subject"]) for r in listed["rows"]]
+    assert sorted((s["memory_key"], s["memory_id"]) for s in subjects) == [(key, memory_id)] * 2
+    assert all("row_labels" not in s for s in subjects), subjects
+    assert items.mirror not in json.dumps(listed), listed
+    for who in readers:
+        response = await items.send(who, "audit.list", listing)
+        assert response.status_code == 200
+        refused = response.json()
+        assert refused["rows"] == [], (who, refused)
+        assert not store_parts(response), who
+        assert key not in json.dumps(refused) and memory_id not in json.dumps(refused), who
+    all_types = await items.send("r", "audit.list", {"namespace": ENG})
+    assert all_types.status_code == 200 and not store_parts(all_types)
 
 
 async def test_a_decided_in_link_to_a_per_item_decision_reaches_only_a_reader_its_item_admits(

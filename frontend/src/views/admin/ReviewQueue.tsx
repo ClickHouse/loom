@@ -30,6 +30,7 @@ import {
   reviewLearning,
   listAutoResolved,
   autoResolvedNow,
+  autoResolvedSince,
   listUnsuperseded,
   auditInstant,
   CLEAN_UP_REASONS,
@@ -79,16 +80,8 @@ import { queueReadSignal } from "./queueReadSignal";
 import { MemoryKey, useMemoryLookup } from "./ReviewMemoryKey";
 import { ProposalsPanel } from "./Proposals";
 import { restateNoteOf, restateOf, useRestates } from "./restates";
-import {
-  readReviewCounts,
-  reviewDecided,
-  suggestionCountKey,
-  STEWARDSHIP_ITEM_KEYS,
-  setViewParam,
-  urlParam,
-  useIdentity,
-  useStore,
-} from "../../lib/state";
+import { reviewDecided, STEWARDSHIP_ITEM_KEYS, setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
+import { readReviewCounts, suggestionCountKey } from "../../lib/reviewCounts";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { Panel } from "../../components/ui/Panel";
 import { LoadingSkeleton, PageHeader, SectionHeading, Summary, TabTrigger, Unavailable } from "../../components/ui";
@@ -266,6 +259,8 @@ type QueueTab =
 const WRITER_MERGES = "Writers can merge similar memories. This tab shows duplicate lists and repairs to admins.";
 
 const TAB_HELP: Partial<Record<QueueTab, string>> = {
+  meetings_chat:
+    "Check a decision against its source before confirming it. Use Edit and confirm… to correct the details or change the owner.",
   auto: "Check why Loom retired a memory and whether to undo the decision. Links open the current version of each available memory.",
   conflicts:
     "Open a key to read the full memory. Choose which one to keep, or allow both if they apply in different situations.",
@@ -412,9 +407,15 @@ function withEntitySuggestions(work: Work, admin: boolean, n: number | null | un
 }
 
 /** The worklist kinds the Decisions tab counts, each once: a decision that waits for a
- *  person, a person who left with open decisions they own, and a collection whose
- *  orphaned decisions no one can read, one entry for the collection. */
-const DECISION_KINDS = ["discussion_decision", "decision_owner_inactive", "decision_orphaned"];
+ *  person, a person who left with open decisions they own, a collection whose orphaned
+ *  decisions no one can read, one entry for the collection, and its private decisions
+ *  whose owner can no longer read them. */
+const DECISION_KINDS = [
+  "discussion_decision",
+  "decision_owner_inactive",
+  "decision_orphaned",
+  "decision_owner_unadmitted",
+];
 /** The To decide tabs in order, each with the worklist kinds it lists. `own`: the op with
  *  which a caller below the settling role may still decide some of them (a writer its own
  *  session memories, an opener its correction, a participant the decisions of an item they
@@ -699,6 +700,8 @@ export function whoDecides(
   if (work === null || work === "failed" || role === null) return null;
   const roles = kinds.flatMap((k) => (work.counts[k]?.settleRole ? [work.counts[k].settleRole] : []));
   if (roles.length === 0 || roles.some((r) => settles(role, r))) return null;
+  if (own && kinds.includes("discussion_decision"))
+    return "You can review a private decision if you took part in the original discussion and can still read the source.";
   if (own && kinds.includes("skill_draft"))
     return "You can approve another writer’s draft and publish your own draft after an admin approves it.";
   return `${roles.includes("writer") ? "A writer" : "An admin"} of ${namespace} decides ${own ? "the rest" : "these"}.`;
@@ -1018,8 +1021,7 @@ export function ReviewQueue() {
       ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [tab, group]);
 
-  // Decisions picked under Browse, where nothing waits in it, opens on the decisions marked
-  // wrong; opened any other way, on those that wait.
+  // Browse suggests Marked wrong. The tab checks for waiting decisions first.
   const [markedFirst, setMarkedFirst] = useState(false);
   const pick = (t: QueueTab | null) => {
     setChoose(false);
@@ -1640,13 +1642,14 @@ function follow(before: QueuedConflict[], after: QueuedConflict[], i: number): n
   return Math.max(after.length - 1, 0);
 }
 
-// Bound a click even on a replica that ignores the filter or repeats a cursor. Read both
-// directions before offering a pair: a tied judgement can be on the next page or batch.
+// Bound a click at ten pages a batch, even on a replica that ignores the filter: each cursor
+// is sealed afresh, so a repeated position does not show. Read both directions before
+// offering a pair: a tied judgement can be on the next page or batch.
 async function resolverHistory(scope: { org: string; namespace: string }, ids: string[], signal: AbortSignal) {
   const events: AuditEntry[] = [];
   const stop = queueReadSignal(signal);
   for (let start = 0; start < ids.length; start += 500) {
-    const seen = new Set<string>();
+    let followed = 0;
     let cursor: string | undefined;
     do {
       const page = await listAuditLog(scope, {
@@ -1660,8 +1663,8 @@ async function resolverHistory(scope: { org: string; namespace: string }, ids: s
       if (signal.aborted) return null;
       events.push(...page.rows);
       cursor = page.next_cursor ?? undefined;
-      if (cursor && (seen.has(cursor) || seen.size >= 9)) return null;
-      if (cursor) seen.add(cursor);
+      if (cursor && followed === 9) return null;
+      followed += 1;
     } while (cursor);
   }
   return events.sort((a, b) => auditInstant(b.ts) - auditInstant(a.ts));
@@ -4130,6 +4133,9 @@ function AutoResolvedPanel({ active, wholeNamespace }: { active: boolean; wholeN
     : NEEDS_NAMESPACE;
   const [rows, setRows] = useState<AutoResolvedRow[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
+  // The window start the first page was read with: the cursor is bound to it, so older pages
+  // send the same.
+  const asked = useRef("");
   // The tab showed because a row exists, so a failed read must not look like an empty list.
   const [loadError, setLoadError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
@@ -4160,10 +4166,12 @@ function AutoResolvedPanel({ active, wholeNamespace }: { active: boolean; wholeN
   useAbortableEffect(
     (signal, live) => {
       setLoadError(null);
-      listAutoResolved({ org: identity.org, namespace: identity.namespace }, { signal: queueReadSignal(signal) })
+      const since = autoResolvedSince();
+      listAutoResolved({ org: identity.org, namespace: identity.namespace }, { since, signal: queueReadSignal(signal) })
         .then((r) => {
           if (!live()) return;
           setRows(r.rows || []);
+          asked.current = since;
           setCursor(r.next_cursor);
         })
         .catch((e) => {
@@ -4285,7 +4293,10 @@ function AutoResolvedPanel({ active, wholeNamespace }: { active: boolean; wholeN
     focusAdded.current = rows?.length ?? 0;
     setLoadingMore(true);
     try {
-      const page = await listAutoResolved({ org: identity.org, namespace: identity.namespace }, { cursor });
+      const page = await listAutoResolved(
+        { org: identity.org, namespace: identity.namespace },
+        { cursor, since: asked.current },
+      );
       if (!mounted.current) return;
       setRows((rs) => [...(rs ?? []), ...page.rows]);
       setCursor(page.next_cursor);

@@ -64,14 +64,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # and `live` in `ignored_args`, and answers neither `namespaces_read` nor `live`.
     "assistant.ask": {"live": "live", "namespaces": "namespaces_read"},
     # A server a release behind answers every row of the namespace, unfiltered, as though
-    # each were about the document or the term, and with `mirror_purges` the namespace's
-    # rows alone, as though its mirrors held no purge; it names the fields in
-    # `ignored_args`.
+    # each were about the document or the term; it names the fields in `ignored_args`.
     "audit.list": {
         "document": "",
         "document_day": "",
         "document_source": "",
-        "mirror_purges": "",
         "term_kind": "",
         "term_name": "",
     },
@@ -157,6 +154,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "owner": "people",
         "supersedes": "",
     },
+    # A server a release behind refuses a correction's `dry_run` (`arg_check.DRY_RUN_KEYS`)
+    # and stores nothing; a current one echoes it.
+    "decision.review": {"dry_run": "dry_run"},
     # A server a release behind signs a link for the person alone, which binds no token to
     # an audience, and answers no `audiences`.
     "delegation.consent_link": {"audiences": "audiences"},
@@ -408,8 +408,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A recheck answers a job like an upload's ingest. A server a release behind ingests an
     # audio or video upload as text and names `transcription` in `ignored_args`, as a
-    # current one does for a file that is not audio or video.
-    "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
+    # current one does for a file that is not audio or video, and a `.eml` or `.mbox`
+    # upload as one text document every reader of the namespace reads, naming `mailbox`
+    # and `mail_source`, or `own_mail`, one of which a current one requires of a mail
+    # file, there, as a current one does for a file that is not mail.
+    "knowledge.ingest": {
+        "mail_source": "",
+        "mailbox": "",
+        "own_mail": "",
+        "recheck_hidden": "",
+        "transcription": "",
+    },
     "knowledge.outline": {"include_hidden": ""},
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole

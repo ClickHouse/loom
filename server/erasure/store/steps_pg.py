@@ -3587,14 +3587,14 @@ def _keys_name_alone(
     """What a user's step fails with when `rows` of a page, each the namespace and id of
     a `kind`, hold `person_keys` that name the user while none of their names does: a
     Loom error, whose text the ledger keeps, that says how many they are and names none.
-    It is a `BackendUnavailableError`, which the saga runs again as it does the three
-    user steps that write all they read and then fail counting what they left: a row a
-    newer build wrote, under a name this build does not read, reads once that build runs
-    recovery. The page reads rows of every namespace and the ledger row carries the text
-    to every reader of the erasure, so the server log alone names the rows, in one
-    warning written here: the erasure, the org and each row's namespace and id as
-    `quoted_name` writes them, in order, the leading ones within the bound on listed
-    names and the count of the rest (`leading_names`)."""
+    It is a `BackendUnavailableError`, as `saga_steps._left_unread` returns for a user
+    step that writes all it reads and then fails counting what it left, and the saga
+    runs the step again: a row a newer build wrote, under a name this build does not
+    read, reads once that build runs recovery. The page reads rows of every namespace
+    and the ledger row carries the text to every reader of the erasure, so the server
+    log alone names the rows, in one warning written here: the erasure, the org and each
+    row's namespace and id as `quoted_name` writes them, in order, the leading ones
+    within the bound on listed names and the count of the rest (`leading_names`)."""
     what = (
         f"1 {kind} of a page holds person_keys that name the user while none of its names does"
         if len(rows) == 1
@@ -5352,7 +5352,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.org_deletions": (
         "the org_delete job's record of each org it erases: its step, its place in each "
-        "step, the time its stop wait started and the org's final usage sums; no memory "
+        "step, the time its stop wait started, the org's final usage sums, the rows its "
+        "last count found in each store and when, its numeric content id, the names and "
+        "endpoints of the dedicated warehouses it dropped and when its content became "
+        "unreadable, its shards' rows were dropped and its last backup expires; no memory "
         "content, kept after the org is deleted. Move class: fenced."
     ),
     "loom.org_sync_state": (
@@ -5600,6 +5603,16 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "rows are sealed under, stored wrapped under the org's wrap key; no content; an "
         "address whose keys were deleted keeps its last row keyless as its count."
     ),
+    "loom.content_hold_keys": (
+        "wrapped key material: one key per legal hold on content namespaces, stored wrapped "
+        "under the org's wrap key; no content; the release leg deletes it with the hold's "
+        "source keys once the erasure the hold delayed has run."
+    ),
+    "loom.content_hold_source_keys": (
+        "wrapped key material: the source keys that seal the versions a legal hold keeps, "
+        "re-wrapped under the hold's key when their own row is deleted; no content; deleted "
+        "with the hold's key."
+    ),
     "loom.content_speaker_keys": (
         "wrapped key material: the org's speaker key, which keys the HMACs of the speaker "
         "keys on its content shards, stored wrapped under the org's wrap key; no content."
@@ -5614,6 +5627,17 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "tenant data."
     ),
     "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
+    "loom.content_restores": (
+        "a content shard's restore runs: each a run id, a shard, an org ('' for a whole "
+        "shard), its last finished step, its backup's name and start, the shard it restored "
+        "into, and when it started and ended; no content."
+    ),
+    "loom.permission_feeds": (
+        "a mirrored source's permission feed: its namespace and source id, the cursor its "
+        "upstream resumes from, and the times of its last permissions listing, of how far "
+        "it is drained and of a gap; no content. A namespace erasure deletes the rows of "
+        "the content namespaces it drops (`content_shards.drop`)."
+    ),
     "loom.pg_migrations": "the migration ledger; no tenant data.",
     "loom.idempotency_fences": (
         "when an erasure last removed an org's replay answers, the census's bound; no content."

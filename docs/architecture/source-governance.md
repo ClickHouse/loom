@@ -45,7 +45,8 @@ change of the secret and author settings, the mining options or switch, the unfu
 option, the recording links, the opt-out reaction or the disclosure option over controls
 it cannot read, and `knowledge.source.worker_assign` a mining switch sent to a source it
 holds: 409 `PRECONDITION_FAILED` with `reason` `retention_unreadable`, before anything
-is written (`source_controls.stored_for_change`). A read that failed is answered
+is written (`source_controls.stored_for_change`; the disclosure option's write raises
+the same refusal, `source_controls.unreadable_refusal`). A read that failed is answered
 `retryable: true`. A row that does not decode is rewritten by a retention save where the
 source takes retention, and waits for the build that reads it where the source takes
 none. One write is taken over such a row: `disclosure: "off"` on a mirrored source whose
@@ -225,7 +226,20 @@ rolling source's does; one that changes only its revision, list or bytes keeps t
 source's window (the sweep, the release of a copy a legal hold kept, a suite pin, a
 decision sample's draw, a removal's purge and the revocation purge) reads a worker-fed
 source's from its terms (`source_windows.window`), and tells the two kinds of source apart
-the same way.
+the same way. A suite pin, `loom decisions extract` and the decision mining worker judge a
+copy by the window of the active source that wrote it whatever the copy's stamp
+(`rolling.document_rolling`): a copy stamped while its source's terms bound its copies is
+not rolling once they bind none, and a copy at a worker-fed source's addresses written
+before the terms bound its copies, or by an earlier build, carries no stamp and is rolling
+while they bind them. For a copy at an assigned source's addresses that source is the one
+its address names, registered in the copy's namespace (for a mirrored copy, the namespace
+the mirror serves); for any other copy it is the source of its name, of the copy's kind. A
+copy whose source is not found, such as a copy at an assigned source's addresses whose
+source's name another source took since, or one of a removed source, whose removal
+blanked its card and so the terms that bound its copies, is under the default window of
+28 days until it is purged. The ask, the curator and the restatement check below keep the
+stamp only as a mark: they count a stamped copy, and any copy of a rolling kind, as
+rolling with no source read, even once its source's terms bind none.
 
 **The clock.** A copy is stamped `source_terms: rolling` and `derived_at`, the second it
 was derived, and its age counts from then. Its expire age is N days less 24 hours, the
@@ -363,22 +377,32 @@ no admin set, its origin's default included, mines nothing and reads off with re
 its copies are stamped there by the step below and purged with the window
 ([a new source's mining default](../features/knowledge.md#a-new-sources-mining-default)).
 `loom decisions extract` still refuses a copy of a rolling source before any model call:
-only the decision mining worker, which records each mined revision, mines one. Nothing
-else is kept apart from a copy:
-a `memory.ask` whose knowledge passages may be a rolling copy (any Drive copy, stamped
-or not, or one whose row was not read) skips the LLM response cache and stores no
-precedent, and the curator drafts no answer from such a copy (`rolling_source`). A query
-Loom composed from records can hold a rolling copy's words, which the search trace log
-would keep to its 180-day TTL and the query nodes with no TTL, so neither stores one
-unless its composer read those records as no copy that may be rolling. The restatement
-check of a mined decision reads the mined document by the response cache's test, so the
-statement of a decision mined from a Drive copy is not stored. The name an entity
-`memory.ask` follows, and the query the judge of a `quality` search writes from its hits'
-excerpts for its retry, are drawn from memories, and no read tells whether a memory
-holds a rolling copy's words, so neither is ever stored. A search that records itself
-still writes its trace row, with its keys, scores and class and an empty query, as for a
-query not captured, and no query node. Any
-query is stored only where its store is on (`search_trace_log_enabled`,
+only the decision mining worker, which records each mined revision, mines one, and it
+judges each copy by the window its turn read, with no read of its own. Nothing else is
+kept apart from a copy:
+a `memory.ask` whose knowledge passages may be a rolling copy (any stamped copy and any
+Drive copy, a copy at a worker-fed source's addresses while its source's terms bound its
+copies or once its source is removed, or one whose row was not read) skips the LLM
+response cache and stores no precedent, and the curator drafts no answer from such a copy
+(`rolling_source`). A search marks each hit from its row alone and reads no source; a copy
+at a worker-fed source's addresses that carries no stamp (`rolling.unresolved_at`) is
+judged by its source's window only where text derived from it would be kept, once per ask
+and once per curator draft step: one registry read for the sources the copies' addresses
+name, then for the active ones a worker feeds one read of their sync states for each
+namespace on ClickHouse and one of their cards (`source_windows.resolve_rolling`). A
+source or window that cannot be read keeps nothing: the ask counts the copy as rolling,
+and the curator drafts nothing from it in that pass (`store_busy`). A query Loom composed
+from records can hold a rolling copy's words, which the search trace log would keep to its
+180-day TTL and the query nodes with no TTL, so neither stores one unless its composer
+read those records as no rolling source's copy. The restatement check of a mined decision
+reads the mined document by the response cache's test, with the window its run already
+read, so the statement of a decision mined from a Drive copy, or from a worker-fed copy
+under its source's window, is not stored. The name an entity `memory.ask` follows, and the
+query the judge of a `quality` search writes from its hits' excerpts for its retry, are
+drawn from memories, and no read tells whether a memory holds a rolling copy's words, so
+neither is ever stored. A search that records itself still writes its trace row, with its
+keys, scores and class and an empty query, as for a query not captured, and no query node.
+Any query is stored only where its store is on (`search_trace_log_enabled`,
 `memory_query_nodes_enabled`, both off by default) and query capture is on, which a
 namespace's `capture_generation_io` sets, else `langfuse_capture_io_level` (off by
 default). Rows an earlier build wrote, before an upgrade or from a replica still serving
@@ -389,6 +413,21 @@ every row (a query node keeps no class, and a trace row logged before the log st
 names none); only erasing the namespace does.
 `knowledge.restore` and the hold answers read the removal cause `rolling_expired`, a
 copy removed at the end of its window.
+
+The ask, the curator and the restatement check each judge a copy at the moment text from
+it would be kept, so what was kept from a worker-fed copy while its source's terms bound
+none stays once they bind: the rolling leg removes the copies and their older versions,
+stamps the decisions mined from them for the cascade (below), and reads no store that
+keeps such text. An ask over such a copy may keep its answer in the LLM response cache, to
+the cache's 7-day TTL, and as a precedent, to its 30-day TTL. The restatement search of a
+decision mined from one keeps the decision's text, where those stores and query capture
+are on, in its search trace row, to the log's 180-day TTL, and in a query node with no
+TTL, which a provider rebuild embeds again and only erasing the namespace removes. A
+curator draft from one keeps its answer with no TTL, in `loom.learnings_queue`, or in the
+Postgres table `loom.learning_candidates` under the Postgres memory authority: a review
+keeps the text, and only an erasure removes it, or, for an accepted draft, a redaction of
+the fact it became. Loom keeps drafting from such a copy while no window binds it, as from
+any document, and keeps nothing more of it once one does.
 
 **A rolling source's decisions.** The decision mining worker mines a rolling copy only
 while the decisions mined from it come due more than 7 hours later, judged right before
@@ -458,19 +497,23 @@ recorded later stays. A sweep that finds a mining turn holding the lease records
 in `rolling_stamp_wanted_at` and no sweep time, and leaves the pass behind, so the next
 pass comes at the behind interval; for 15 minutes after that time a mining turn of the
 source stops before its next document, and its rows are chosen again once the step has
-run. It leaves an address a document hold covers, and one where a due edge still carries
-another removal's mark that the cascade has yet to act on: the cascade may keep that
-decision for the other cause, and the next read turns the kept edge `live`. A sweep the
-deadline cuts between two pages of edges leaves the rest to the next sweep, which resumes
-past the last page written whole (`rolling_decisions_after`); a page with an edge
-rewritten since its read is read again. Once a read reaches the last edge, in one sweep or
-several, it drops the ranges that were due when it began and are still recorded as they
-were (`rolling_terms_spent`), since it judged every edge with each of them due. A range
-that came due or merged into an older one during the read stays, since its first pages
-judged edges at those revisions before it was due, and the next sweep reads every edge
-again. A hold on the source defers the step; an address a document hold covers is left,
-for the stamp and for the kept edge alike, and done by the first sweep after the release.
-A source that leaves rolling and comes back is read whole in its new window.
+run. It reads the holds by address beside each page of edges it writes
+([older versions and originals](legal-holds.md#older-versions-and-originals)), and leaves
+an address a hold covers there, and one where a due edge still carries another removal's
+mark that the cascade has yet to act on: the cascade may keep that decision for the other
+cause, and the next read turns the kept edge `live`. A sweep the deadline cuts between two
+pages of edges leaves the rest to the next sweep, which resumes past the last page written
+whole (`rolling_decisions_after`); a page with an edge rewritten since its read is read
+again. Once a read reaches the last edge, in one sweep or several, it drops the ranges
+that were due when it began and are still recorded as they were (`rolling_terms_spent`),
+since it judged every edge with each of them due. A range that came due or merged into an
+older one during the read stays, since its first pages judged edges at those revisions
+before it was due, and the next sweep reads every edge again. A hold on the source defers
+the step, at its start with no read and at the read beside a page, which leaves that page
+and the rest to the first sweep after the release; an address a hold covers at that read,
+by the address, the repository it names or a source name of either head, is left, for the
+stamp and for the kept edge alike, and done by the first sweep after the release. A source
+that leaves rolling and comes back is read whole in its new window.
 
 A mirrored or observed source's copies live in its namespace's mirror, and so do the
 decisions a per-item source mined from them
@@ -979,9 +1022,9 @@ A card edit, a channel rename or a changed `repo` or `author_tags` reaches the c
 already stored through the catalogue leg (`server/knowledge/app/catalog_leg.py`). It takes
 each card owner whose copies are in its namespace: an active source shown to every reader
 of the namespace, and a repository set with a card, of an org that takes work. The active
-sources and the inactive namespaces are read once per pass for the sources leg and this
-one. It reads the cards and the states of every owner across orgs, one statement each for
-as many keys as a parameter carries, and a chat source's channel names in one read of the
+sources and the inactive namespaces are read once per pass for the legs that use them. It
+reads the cards and the states of every owner across orgs, one statement each for as many
+keys as a parameter carries, and a chat source's channel names in one read of the
 sync states per org, eight reads at a time. An owner is due when the digest of its wanted
 tags or its card's version differs from the one it last applied, when its last scan did
 not finish, or when its last full check is older than

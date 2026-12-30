@@ -49,6 +49,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_common import HoldsPrivateNotes
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.domain import fact_scope
+from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.record_kinds import PRIVATE_TO
 from server.memory.store import private_notes as store
 from server.memory.store import upstream_reads, usage_credit
@@ -336,12 +337,18 @@ class SplitKeys:
 async def split_keys(op: str, org: str, team: str, keys: Sequence[str]) -> SplitKeys:
     """Whose each of `keys` is. One that both hold is the team's. While the caller's home
     cannot be read, a key the team does not hold is unknown: a row the team reads leaves it
-    out. A caller who has no private notes to be shown sends the team's alone, and nothing is
-    read."""
+    out. A caller who has no private notes to be shown sends the team's alone, and only the
+    keys of per-item decisions (`decision_schema.is_item_key`) are read: one the team does
+    not hold is unknown, as its decision is in the team's mirror, which serves it only to the
+    people its item's list admits."""
     asked = list(dict.fromkeys(key for k in keys if (key := k.strip())))
     home = await beside(op, partial(_home, org, team), None) if asked else ""
     if home == "":
-        return SplitKeys(asked, [], [])
+        items = [k for k in asked if is_item_key(k)]
+        mirrored = set(items) - await store.keys_held(org, team, items) if items else set()
+        return SplitKeys(
+            [k for k in asked if k not in mirrored], [], [k for k in asked if k in mirrored]
+        )
     of_team = await store.keys_held(org, team, asked)
     rest = [k for k in asked if k not in of_team]
     own: set[str] = set()

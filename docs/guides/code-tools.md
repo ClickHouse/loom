@@ -124,9 +124,11 @@ sources locally. If the catalog is incomplete, its commit differs from
 HEAD or the sources cannot be checked, the command stops before search.
 
 By default, the questions stay local. Add `--search-misses` to send a
-multiword question to search if the catalog has no suggestion. The search
-can embed the question. It covers the repository even when `--extension`
-limits the catalog and the files the command can print. Repeated
+multiword question to search if the catalog has no suggestion. Search
+starts across the repository. If files outside `--extension` prevent
+inspection of an unresolved behavior question, the command can search
+once more with that extension. Each request can embed the question.
+The command prints only files in the catalog. Repeated
 identical questions share one lookup. A single word or identifier such
 as `parse_record` uses only the catalog in either mode. An unchanged
 file can still carry an older indexed revision. A preview that names a
@@ -146,8 +148,11 @@ before drawing a conclusion.
 
 With `--json`, `results` follows question order. `searched` indicates use of
 live search. For `compare`, each array in `lines` gives one-based line
-numbers for the corresponding path in `files`. The command prints neither
-the question nor source text. Exit 4 means the catalog was unavailable or
+numbers for the corresponding path in `files`. When two questions follow
+a reported observation, `compare` can also include a `symbols` array for
+each path. An empty array means there was no useful match of that kind.
+The command omits the question and source lines.
+Exit 4 means the catalog was unavailable or
 at least one question stayed open. A batch with suggestions can still
 miss relevant files.
 
@@ -216,6 +221,22 @@ preview as a question, which goes straight to search. The host keeps
 the complete `preview` for a model or a person, including any abstention,
 partial results, source locations and revision hints. The SDK requests
 neither model reranking nor text generation. The server may embed the query.
+
+For a short behavior question with several words, `file_selection` can
+retry search once if a fresh, low-risk preview has no suggestion and
+other file types block local inspection. The retry uses the extension of
+a source catalog that covers the repository at that extension, with no
+directory prefix. Both replies must match the organization, namespace
+and catalog commit. Identifier, path, definition, test and documentation
+requests keep the first search. The SDK checks for a single operation
+or an observation followed by two related questions. A question that
+joins several tasks keeps the first search. Checking the scope does not
+read deferred sources.
+
+`choice.previews` holds the search replies in request order, including
+their trace IDs. `choice.preview` is the reply used for suggestions. If
+the retry is incomplete, stale or outside the catalog, the caller keeps
+the first preview for inspection.
 
 For triage, `shortlist` suggests the definition path or a tuple of likely files.
 A search suggestion needs a fresh, low-risk preview and a common revision.
@@ -293,9 +314,12 @@ When several candidates call the same leading helper, a single call must
 connect the strongest code passages for both actions. An indexed call
 whose name matches an action can also distinguish the caller. At least
 one file must be in the preview. The other may come from the catalog.
-When only the target appears in the preview, the two questions need
-separate support in code near the caller and target. Repeating the
-called name alone cannot identify a caller. An exact Python helper can
+If the caller only repeats the report or the helper name, check where
+the target matches both actions. An action found only in distant code
+cannot support the pair. When only the target appears in the preview,
+the two questions need separate support in code near the caller and
+target. Repeating the called name alone cannot identify a caller.
+An exact Python helper can
 also identify one calling file when the caller names a shared operand,
 its body calls the helper and its code supports both questions.
 
@@ -320,12 +344,66 @@ If neither has enough evidence, it returns `(None, ())`. It reuses
 the passage scores during this call and discards them when it returns.
 A preview containing only tests can suggest lines but cannot establish a call.
 
+For a Go report that contrasts two outcomes, `inspect_preview` can
+connect a struct to the default check for a callback field. The preview
+must have one implementation hit that shows the struct declaration or
+the start of its Go doc comment naming the type. The local source must
+show a method returning the check's result when the field is nil.
+The callback type, the indexed call and an error message in the check
+must support the same explanation. The suggestion uses `indexed_call`.
+Inspect the method and the check to see which branch applies.
+
+For a field on a named Python class, `inspect_preview` can suggest an
+`indexed_call` pair when the preview shows both a method and a helper.
+It checks both openings and file digests. The method stores the result
+of a call to an imported function in the field. The index links that
+call to the function, whose normal return expression passes its input
+to the visible helper. Other branches can return a different value.
+
 For an open search, `choice.candidate_lines(question, sources=index,
 texts=texts, expected_commit=head)` compares the implementation hits
 with passages in the same catalog. Supply the text mapping used to build
 the catalog. The host checks each selected file against its digest and
 any opening lines from the preview. A mismatch or a missing file cancels
 the comparison.
+
+When the preview stays open, `choice.preview_evidence(question,
+sources=index, texts=texts, expected_commit=head)` can compare two or
+three files already in the preview. Use a short observation followed by
+two separate questions, each ending with a question mark. For example,
+“A parcel amount turned negative. Where is the value checked? Which
+operation returns zero?”
+
+The result preserves the order of the implementation hits. Each entry
+contains a `path`, up to three function or method `names` and up to three
+one-based `lines`. The names and lines are independent hints for that file.
+Check the definition and its callers before drawing a conclusion. The
+method verifies the file contents and the opening shown in the preview.
+Names require a matching declaration and line range in the source.
+For Python, the standard parser identifies docstrings. The comparison
+prefers matching lines of code when it finds them and can still show
+comments or docstrings when those are the only matches.
+Go, Java, JavaScript, Rust and TypeScript
+use the optional parser grammars in the `scip` extra.
+An empty result leaves the original preview available.
+
+For a Python decorator, the comparison can show a default option and
+a condition that tests the same option. Name the decorator with `@` and
+ask where the default is used. The decorator must forward the option
+unchanged. The reader must import the registration key and check the
+option while iterating over entries for that key. This compares source
+lines. Check the registration and the reader before inferring which
+handlers run.
+
+With the optional parser grammars in the `scip` extra, a Go or JavaScript
+preview can compare a field assignment in a caller with the read and a
+guarded action in the target. This requires two related questions and one
+matching indexed call between files. A conflicting assignment can rule
+out the comparison. For two Go methods on the same receiver type,
+`inspect_preview` can return the indexed pair once the comparison succeeds.
+Both method declarations and the type must match the source in the two
+files. Use `candidate_lines` to see the excerpts. Check both before
+deciding whether the field has that value at runtime.
 
 A quoted message can score higher than the code that produces it. When
 that happens, the comparison can reserve a slot for the strongest match
@@ -553,8 +631,10 @@ separately against the same checkout. For example, “An expired coupon
 still earns a credit. Where does checkout validate the coupon expiration,
 and where does the wallet apply the credit to the balance?” A nearby call
 or a write and read of the same field can support a second location.
-A single file must have support in code beyond repeated words from the
-observation. When the second question asks when a recipient from the
+For a single file, each question needs a distinct code term beyond the
+observation. The best passage for the report must support both actions,
+or it must support one and a second passage must support both.
+When a question asks when a recipient from the
 observation gets a value, the same passage may call one helper to store
 it and another to send it. In a close comparison the recipient name
 alone cannot distinguish the helpers. Look for the action in the call
@@ -688,6 +768,13 @@ if catalog and catalog.commit == checkout_sha and catalog.source_paths:
 Inspect the suggested pair or lines before choosing a file. An empty result
 leaves the preview for the host to judge. If the catalog or source index
 is unavailable, use a live lookup for the question.
+
+For a Python exception, the preview may show where an optional argument
+defaults to `None`. When the report names that field on the caught error,
+`inspect_preview` can connect the operation a context manager wraps to the
+handler that fills the field and raises the same exception. It checks the
+indexed call, the import and both source bodies. A second matching
+indexed caller leaves the choice open. This check needs the source texts.
 
 Named declarations usually take precedence. In a Python-only catalog,
 the source index checks the operands for a default path built from a root
@@ -1009,6 +1096,22 @@ An abbreviated key can match a field when just one method on the record
 uses that abbreviation as a parameter name. The method must assign the
 parameter directly to the field on the record or a copy. Other uses of
 the parameter rule out that match.
+
+For a Go list that stays unchanged after a conversion fails, give the
+integer type and the comma-separated input. For example, “My list of
+unsigned 8-bit levels stays unchanged after I enter 4,256. Where is the
+update deferred, and how does the error distinguish overflow from
+invalid syntax?” The last number must be outside the stated range and
+the earlier numbers must fit.
+
+With the Python SDK's `scip` extra, the local catalog can suggest the
+reader and the error formatter in another file. It checks that the
+reader fills a temporary slice, publishes it only after the loop and
+returns the failed element and its parse error together. The formatter
+must check that error for `strconv.ErrRange`. The catalog declines a
+competing conversion or a collection name that points elsewhere. It
+checks one Go package of up to 64 implementation files and 256 KiB of
+source.
 
 A Go question such as “Where does the worker catch and report shutdown
 callback panics?” can identify the file that protects each callback.

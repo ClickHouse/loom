@@ -1935,6 +1935,42 @@ build. The new build's dashboard and `loom copy-rule run` no longer word the rul
 `labelled` and `labelled_copy_refused`: a run that replica answered lists such a memory as
 held back for a reason the dashboard does not know, and the CLI prints the code.
 
+## The org's public grants switch
+
+From this release a grant to `public` serves only while its org's public grants are on
+([public grants](../features/namespaces-and-sharing.md#public-grants)), and every org
+starts off: migration 527 adds `loom.org_public_grants`, and an org with no row is off.
+After the upgrade, each grant to `public`, on a collection or in a repository's audience
+grants, stays stored but opens nothing on this build until an org admin turns the switch
+on. Meanwhile a new one sent through an op is refused 403 `public_grants_off`, and one a
+repository's operator entry sets is stored and opens nothing either. A replica of the
+previous build reads no switch: it serves every public grant, and accepts a new one, which
+opens nothing on this build while the switch is off. The switch takes effect everywhere
+once no such replica serves. Before upgrading, the second statement in [the reserved
+subject `public`](#the-reserved-subject-public) lists the collections granted to `public`;
+this statement, run in ClickHouse under either memory authority, lists the repositories
+whose stored audience grants name it:
+
+```sql
+SELECT org, namespace, audience_grants
+FROM loom.code_repo_audience FINAL
+WHERE has(audience_grants, 'public');
+```
+
+Once the new build serves, an org that relies on its public grants reads how many of its
+collections still in the collection tree hold a live grant to `public`, and how many
+repositories' stored audience grants name it, whether or not they would serve, and turns
+the switch on. The collection count leaves out an expired grant and a grant on a namespace
+no longer in the tree, both of which the collections statement above still lists:
+
+```bash
+loom call org.public_grants org=<org>
+loom call org.set_public_grants org=<org> enabled=true reason="<why>"
+```
+
+Turning the switch on takes an org admin signed in themselves; any org admin turns it off.
+A rollback leaves the table, which the previous build ignores.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -2273,13 +2309,16 @@ source](../features/knowledge.md#the-grace-period-of-a-due-source)). The first
 one's deadline, now plus `knowledge_collection_wide_ack_grace_days` (14 by default; 0
 withholds them at that pass), and the deadline stays put across restarts and replicas.
 Once the upgrade is done, `loom worklist --namespace <ns> --kind acknowledgement_due` and
-`--kind declaration_due` list them, each with its deadline. Within the period an admin
-acknowledges one with **Renew** on its card,
+`--kind declaration_due` list them, each with its deadline. Within the period a person
+with the admin role acknowledges one with **Renew** on its card,
 or `loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
-`--collection-wide-ack` with the printed hash, and declares a worker source's upstream in
-its Edit assignment. The `LoomCollectionWideAckDue` alert fires while a source is due
-within `knowledge_collection_wide_ack_alert_days`, and `loom doctor` names those sources
-and the ones withheld.
+`--collection-wide-ack` with the printed hash, and declares a worker source's upstream
+with `--upstream-rights` on the same command: alone where the declaration leaves the
+source needing no acknowledgement, else beside the dry run and then its hash. A person
+who assigned the source can declare it in its **Edit assignment** instead. The
+`LoomCollectionWideAckDue` alert fires while a source is due within
+`knowledge_collection_wide_ack_alert_days`, and `loom doctor` names those sources and the
+ones withheld.
 
 A rollback leaves the acknowledgements and deadlines in each source's options until an
 older build rewrites the source, which drops them from a source holding its own
@@ -2287,6 +2326,41 @@ credential, and from a worker source on an assignment that changes it; an older 
 withholds nothing for them, so a withheld source serves again while it runs. Such a
 source reads as never acknowledged, a worker source as `declaration_due`, until its admin
 declares and renews it after the next upgrade.
+
+Migration 528 adds the source card's `acl_columns`, where a table source's worker records
+what its profile does with the table's access columns ([acknowledging a collection-wide
+source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Servers and
+workers upgrade in either order. A table source read collection-wide that declares
+`upstream_rights: none` while its profile sets `acl_columns: ignore` takes no
+acknowledgement until its worker reports that, so it is withheld from the first commit of
+an upgraded worker to an upgraded server until a person with the admin role acknowledges
+it with **Renew** on its card; `loom worklist --namespace <ns> --kind acknowledgement_due`
+lists it. To keep such a source serving, declare it `per_item` before its worker is
+upgraded, which stores the acknowledgement with the declaration: a person with the admin
+role runs
+`loom knowledge source update --namespace <ns> --name <source> --upstream-rights per_item --dry-run`,
+then the same command without `--dry-run` and with `--collection-wide-ack` and the printed
+hash; a service account's token is refused 403 `person_only`. A person who assigned the
+source can instead use its **Edit assignment**, whose review asks for the acknowledgement
+and whose save stores it; an assignment by a bot or a service account stores none, so one
+that declares `per_item` leaves the source withheld until a person acknowledges it.
+
+The same release changes two other kinds of source. A worker source read collection-wide
+that runs a mapped spec (`mcp_mapped`, `http_mapped`) needs the acknowledgement whatever
+it declared: one that holds none gets a deadline at the first `knowledge_source_retire`
+pass an upgraded server runs, now plus `knowledge_collection_wide_ack_grace_days` (14 by
+default), and is withheld from it unless a person with the admin role renews it first,
+with **Renew** on its card or
+`loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
+`--collection-wide-ack` with the printed hash; `loom worklist --namespace <ns> --kind
+acknowledgement_due` lists it. A shared GitHub source needs the acknowledgement only once
+private repositories are attested for it, so one of public repositories alone that was
+due or withheld serves again, with no step. An update that attests private repositories
+then takes it: a person runs `loom knowledge source update --namespace <ns> --name <source>
+--private-repositories-attested --dry-run`, then the same command with
+`--collection-wide-ack` and the printed hash in place of `--dry-run`, or is refused 422
+`acknowledgement_required`; a bot's or a service account's attestation is stored withheld
+at once, with no grace days, until a person acknowledges it.
 
 ## Bots bound to team audiences
 
@@ -2300,6 +2374,53 @@ credential drops the enrolments ([rolling upgrades](../architecture/rolling-upgr
 rule 1053); removing bindings does not wait. No step is needed. A rollback leaves the enrolments in each source's options
 until an older build rewrites the source; check them on the source's card after the next
 upgrade.
+
+## Platform admins and tenant content
+
+From this release `platform_admin` is the deployment's operations role and reaches no
+tenant's content but through an instance transfer ([operators and tenant
+content](../architecture/security.md#operators-and-tenant-content)). Before upgrading, check
+what your operators rely on:
+
+- A platform admin's sign-in carries the person's member role beside the role, `writer` or
+  `org_admin` where their org admin row is live, and reaches what that role and their grants
+  reach. It no longer reads every namespace of every org, every repository or the org-wide
+  rollups, nor passes an org admin's checks. An operator who administers an org needs an org
+  admin row there: `loom org admin add --org <org> --subject <account>` on the host, or
+  `org.admin.add` from an org admin of the org.
+- In another org a platform admin reaches a namespace only through a platform grant the
+  org's admins give (`grants.create` to `platform:<subject>`, at most `writer` and `viewer`
+  on a repository, for at most
+  30 days), and each use is audited in the org.
+- A token minted with `--platform-admin` and a platform-admin bot reach no namespace. A
+  script that read tenant data with one needs a token of the org instead:
+  `loom mint-token --org <org> --roles admin --namespaces '*'`, or `--roles org_admin` for a
+  subject with an org admin row.
+- `org.update` with `add_org_admin` answers 409 `org_not_open` in an org that has an admin
+  or holds anyone else's namespace or grant, and an owner claim no longer redeems there, but
+  the host's `loom org admin add --claim`. `remove_org_admin` never removes the last org
+  admin. A platform admin no longer changes an org's admins, sign-in connection, issuers,
+  domains or SCIM tokens, even in an open org: the org admin it adds there signs in and
+  does.
+- `erasure.request` refuses a mirror, a code store or a derived shadow to every caller, and
+  an erasure receipt that touched a mirror answers every caller codes only, with no mirror
+  count.
+- Four calls moved: `audit.list` no longer takes `mirror_purges` (use
+  `audit.mirror_purges`), `credentials.list` refuses `scope: deployment` (use
+  `POST /v1/admin/credentials.list`, which lists the deployment's own credentials and no
+  org's), `knowledge.vector_search_report` refuses a call that names no org (use
+  `POST /v1/admin/vector_search.report` for every org's), and `org.set_model_calls` no
+  longer takes `locked` (use `POST /v1/admin/model_calls.set`). A removed field is named
+  in `ignored_args`.
+- `org_readable` on `code.repo.add`, `code.repo.add_branch` and `code.repo.update` is an
+  org admin's to name, on a token of the org that its principal uses itself; a platform
+  admin's call that names it is refused.
+- The evidence pack is an org admin's: an org admin who is also a platform admin exports
+  the org admin's pack, and no pack has a `canaries` section (`compliance.export` answers
+  422 to `sections` naming it). A round's checks are on
+  `POST /v1/admin/security_canary.results`.
+- The instance transfers (`instance.export`, `instance.import` and their bundle parts) stay
+  platform ops, and a bundle still carries the whole orgs it names, content included.
 
 ## Upgrade procedure
 

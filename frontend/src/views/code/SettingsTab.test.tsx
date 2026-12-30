@@ -125,12 +125,12 @@ describe("a branch's settings", () => {
 
   it("keeps operator configuration read-only and marks a restart", async () => {
     answer({ ...SETTINGS, source: "config", applies: { ...SETTINGS.applies, remote: "configuration" } });
-    render(<SettingsTab id={id} canEdit operator />);
+    render(<SettingsTab id={id} canEdit orgAdmin />);
     expect(await screen.findByText(/Restart required/)).toBeInTheDocument();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("offers only applicable changes and reserves org-wide access for a platform admin", async () => {
+  it("offers only applicable changes and reserves org-wide access for an org admin", async () => {
     answer({ ...SETTINGS, applies: { ...SETTINGS.applies, access_token_stored: "never", forge: "never" } });
     render(<SettingsTab id={id} canEdit />);
     expect(await screen.findByRole("button", { name: "Change Depends on" })).toBeInTheDocument();
@@ -167,9 +167,9 @@ describe("a branch's settings", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("lets a platform admin with a maintainer grant turn off org-wide reading", async () => {
+  it("lets an org admin with a maintainer grant turn off org-wide reading", async () => {
     answer({ ...SETTINGS, org_readable: true, trunk: true });
-    render(<SettingsTab id={id} canEdit operator />);
+    render(<SettingsTab id={id} canEdit orgAdmin />);
     const editor = await change("Readable by the whole org");
     expect(editor.getByRole("checkbox")).toHaveAccessibleDescription(
       /branches that inherit access.*Turning this off keeps.*grants and inherited access/,
@@ -202,7 +202,7 @@ describe("a branch's settings", () => {
   });
 
   it("reads again after the registry refresh when the first read still shows the old value", async () => {
-    render(<SettingsTab id={id} canEdit operator />);
+    render(<SettingsTab id={id} canEdit orgAdmin />);
     const editor = await change("Readable by the whole org");
     vi.mocked(updateCodeRepo).mockResolvedValueOnce({ refresh_pending: true, effective_within_s: 0.2 });
     type Status = Awaited<ReturnType<typeof codeIndexStatus>>;
@@ -230,7 +230,7 @@ describe("a branch's settings", () => {
   });
 
   it("keeps old settings out of the editor while retrying a failed refresh", async () => {
-    render(<SettingsTab id={id} canEdit operator />);
+    render(<SettingsTab id={id} canEdit orgAdmin />);
     const editor = await change("Readable by the whole org");
     type Status = Awaited<ReturnType<typeof codeIndexStatus>>;
     let finish!: (status: Status) => void;

@@ -1246,6 +1246,29 @@ async def kind_heads(
     return [_times(r) for r in rows]
 
 
+async def head_labels(
+    org: str, namespace: str, schema_name: str, keys: Sequence[str]
+) -> list[dict[str, Any]]:
+    """The key and record id (`rid`) of each head of `keys` under `schema_name`, a schema
+    whose key holds one head whoever wrote it (not of `PER_WRITER`), with the label columns
+    of its writer's memory row at the key, which a read judges the head by
+    (`_WRITER_LABEL`): read whatever the request may read, one row a key, and no
+    content."""
+    keys = _storable_only(keys)
+    if not keys or not _storable(org, namespace, schema_name):
+        return []
+    rows = await pg.fetch(
+        f"SELECT r.memory_key, r.record_id::text AS rid, w.* FROM loom.records r {_WRITER_LABEL} "
+        "WHERE r.org = $1 AND r.namespace = $2 AND r.schema_name = $3 "
+        "AND r.memory_key = ANY($4::text[])",
+        org,
+        namespace,
+        schema_name,
+        keys,
+    )
+    return [{"memory_key": r["memory_key"], "rid": r["rid"], **_writer_label(r)} for r in rows]
+
+
 async def heads_by_ids(
     org: str, namespace: str, record_ids: Sequence[str]
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, str]]]:

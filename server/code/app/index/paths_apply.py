@@ -456,25 +456,19 @@ async def _round_of(run: _Run, applied: int) -> tuple[list[PathSnapshot], bool]:
 
 async def _retire_path(reads: Any, run: _Run, path: str, files: list[dict[str, Any]]) -> None:
     """Tombstone every live row of `path`, which a delta deleted or a complete snapshot
-    no longer lists, but for its file row: what `tombstone_file` retires (its contract
-    facets among them), then the path's test facet rows, which that leaves: the facet
-    diff of the path against no record retires them all. The file row's tombstone is
+    no longer lists, but for its file row (`tombstone_file`). The file row's tombstone is
     appended to `files`, which the round writes after its other rows have landed
     (`_retire_files`)."""
     await tombstone_file(
         reads, run.org, run.ns, path=path, embedding_model=run.model, file_tombstones=files
     )
-    commit = run.header.commit_sha
-    await _reconcile_facets(
-        reads, run.org, run.ns, path, [], commit, table="code_test_facets", snapshot=True
-    )
 
 
 async def _retire_files(run: _Run, files: list[dict[str, Any]]) -> None:
-    """Write the file rows' tombstones of the paths a round retired, once every other
-    row of the round has landed: a path's file row is the last row the apply retires
-    (the invariant at `_retire_unlisted`). A round that fails before this leaves the
-    file rows live, and the paths to be found and retired again."""
+    """Write the file rows' tombstones of the paths a round retired, once every other row of
+    the round has landed (`RoundReads.check_landed`): a path's file row is the last row the
+    apply retires (the invariant at `_retire_unlisted`). A round that fails before this
+    leaves the file rows live, and the paths to be found and retired again."""
     if files:
         await run.repo.insert_rows("code_files", files)
 
@@ -541,6 +535,7 @@ async def _apply_round(run: _Run, records: list[PathSnapshot]) -> None:
                     await _retire_path(reads, run, record.path, gone)
             # a held model call ends the round, its peers cancelled before the reads close
             await gather_or_cancel(*(one(reads, r) for r in live))
+    reads.check_landed()
     await _retire_files(run, gone)
     # a provider that returned nothing opens the breaker: the next rounds store stubs
     _note_embed_outcome(cfg, embedder, tally)
@@ -676,6 +671,7 @@ async def _retire_unlisted(run: _Run) -> Outcome | None:
                 await reads.prefetch_live(paths, run.model, retired=paths)
                 for path in paths:
                     await _retire_path(reads, run, path, gone)
+        reads.check_landed()
         await _retire_files(run, gone)
         run.counters["retired"] = run.counters.get("retired", 0) + len(paths)
     return None

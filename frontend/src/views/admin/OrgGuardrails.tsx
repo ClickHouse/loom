@@ -8,14 +8,25 @@ import {
   clearExtractionPolicy,
   getExtractionPolicy,
   getOrgModelCalls,
+  getOrgPublicGrants,
   setExtractionPolicy,
   setOrgModelCalls,
+  setOrgPublicGrants,
   type ExtractionPolicy,
   type OrgModelCalls,
+  type OrgPublicGrants,
   type PolicyScope,
 } from "../../api/guardrails";
+import {
+  PUBLIC_COUNTS_UNREAD,
+  PUBLIC_NONE_HELD,
+  PUBLIC_SWITCH_LABEL,
+  PUBLIC_SWITCH_ON_REASON,
+  PUBLIC_SWITCH_REMOVALS,
+  publicHeldWords,
+} from "../../lib/publicGrantWords";
+import { orgWideAdmin } from "../../lib/publicGrantGate";
 import { useIdentity, useStore } from "../../lib/state";
-import { hasPlatformAdminClaim } from "../../lib/role";
 import { useAbortableEffect } from "../../lib/hooks";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
@@ -30,13 +41,15 @@ const OutboundScreenTermsList = lazy(() =>
 
 // The server's cap on one scope's rules (server/memory/domain/extraction_policy.py).
 const MAX_RULES_CHARS = 4096;
-// The server's cap on a model-call switch's reason (server/identity/api/models_model_calls.py).
+// The server's cap on a switch's reason (server/identity/api/models_model_calls.py,
+// models_public_grants.py).
 const MAX_REASON_CHARS = 500;
 
 /**
  * The org admin's guardrails: the rules every extraction follows (the org's, and what this
- * namespace adds), the switch that stops every model call for the org's content, and the
- * terms the outbound screen keeps out of answers for a wider audience.
+ * namespace adds), the switch that stops every model call for the org's content, the switch
+ * that lets the org's grants to `public` serve, and the terms the outbound screen keeps out of
+ * answers for a wider audience.
  * Their ops are ORG_ADMIN, so the page shows these panels to an org admin claim only. The
  * namespace's rules need a picked namespace; the org's panels do not.
  */
@@ -47,6 +60,7 @@ export function OrgGuardrails() {
   return (
     <div className="mt-8 space-y-6">
       <ModelCallsPanel key={`calls/${identity.org}`} />
+      <PublicGrantsPanel key={`public/${identity.org}`} />
       <ExtractionRules key={`org/${identity.org}`} scope="org" />
       {identity.namespace && <ExtractionRules key={`ns/${identity.org}/${identity.namespace}`} scope="namespace" />}
       <OutboundScreenTerms key={`screen/${identity.org}`} />
@@ -169,7 +183,6 @@ function ExtractionRules({ scope }: { scope: PolicyScope }) {
 
 function ModelCallsPanel() {
   const identity = useIdentity();
-  const platformAdmin = useStore((s) => hasPlatformAdminClaim(s.whoami));
   const [state, setState] = useState<OrgModelCalls | null>(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<unknown>(null);
@@ -211,8 +224,8 @@ function ModelCallsPanel() {
   };
 
   // Under a platform admin's lock the org's admins may still switch calls off, never on;
-  // a platform admin may.
-  const lockedOff = !!state?.locked && !state.enabled && !platformAdmin;
+  // the platform admin switches them on with `/v1/admin/model_calls.set`.
+  const lockedOff = !!state?.locked && !state.enabled;
   return (
     <Panel>
       <SectionHeading
@@ -255,6 +268,126 @@ function ModelCallsPanel() {
               text="A platform admin locked model calls off for this org; only they can switch them on."
             />
           )}
+          {state.updated_by && (
+            <p className="text-xs text-text-muted">
+              Last changed by {state.updated_by} {state.updated_at && <ListTime time={state.updated_at} quiet />}
+              {state.reason && <>: {state.reason}</>}
+            </p>
+          )}
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+/** The org's switch for its grants to `public`, off by default. Turning it on confirms that what
+ *  those grants name can be read by anyone a reply goes to; turning it off that they stop
+ *  serving. Both say how many collections and repositories hold one, and that labels resting on
+ *  what the public reads may apply again. Either way the grants stay stored. */
+function PublicGrantsPanel() {
+  const identity = useIdentity();
+  // Turning the switch on takes the org-wide view (`authz.org_reach`): an org admin on
+  // a scoped or delegated token turns it off only.
+  const mayTurnOn = useStore((s) => orgWideAdmin(s.whoami));
+  const [state, setState] = useState<OrgPublicGrants | null>(null);
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const [reload, setReload] = useState(0);
+  const [busy, setBusy] = useState(false);
+
+  useAbortableEffect(
+    (signal, live) => {
+      setError(null);
+      getOrgPublicGrants(identity.org, { signal })
+        .then((s) => live() && setState(s))
+        .catch((e) => live() && setError(e));
+    },
+    [reload],
+  );
+
+  // The counts in words: null when either could not be read, and no count clause when none holds one.
+  const held = state && publicHeldWords(state.collections, state.repositories);
+  const noneHeld = state?.collections === 0 && state.repositories === 0;
+  const counted = held && !noneHeld ? held : null;
+
+  const flip = async (enabled: boolean) => {
+    const ok = await confirmAction(
+      enabled
+        ? {
+            title: `Turn public grants on for ${identity.org}?`,
+            message: `Collections and repositories granted readable outside the org can then be read by anyone a reply goes to, people outside the org included.${counted ? ` ${counted} hold such a grant now.` : ""} ${PUBLIC_SWITCH_REMOVALS}`,
+            confirmLabel: "Turn on",
+            danger: true,
+          }
+        : {
+            title: `Turn public grants off for ${identity.org}?`,
+            message: `Grants readable outside the org stop serving.${counted ? ` ${counted} hold such a grant now.` : ""} The grants stay, and serve again when public grants are turned back on. ${PUBLIC_SWITCH_REMOVALS}`,
+            confirmLabel: "Turn off",
+            danger: true,
+          },
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      setState(await setOrgPublicGrants(identity.org, enabled, reason.trim()));
+      setReason("");
+      toast(`Public grants ${enabled ? "on" : "off"} for ${identity.org}`, "ok");
+    } catch (e) {
+      toastError("Change failed", e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const offOnly = !!state && !state.enabled && !mayTurnOn;
+  return (
+    <Panel>
+      <SectionHeading
+        label={PUBLIC_SWITCH_LABEL}
+        level={2}
+        caption={`Whether grants readable outside the org serve in ${identity.org}, and whether new ones can be made. Off by default.`}
+      />
+      {!!error && (
+        <ListState
+          kind="error"
+          things="the public grant setting"
+          error={error}
+          onRetry={() => setReload((n) => n + 1)}
+        />
+      )}
+      {!error && state === null && (
+        <LoadingSkeleton label="Loading the public grant setting">
+          <SkeletonText lines={2} />
+        </LoadingSkeleton>
+      )}
+      {state && (
+        <div className="mt-3 space-y-3">
+          {!offOnly && (
+            <TextField
+              id="public-grants-reason"
+              label="Reason (sent with the public grants switch)"
+              value={reason}
+              onChange={setReason}
+              maxLength={MAX_REASON_CHARS}
+            />
+          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <Switch
+              label={PUBLIC_SWITCH_LABEL}
+              checked={state.enabled}
+              disabled={busy || offOnly}
+              onCheckedChange={(v) => void flip(v === true)}
+            />
+            <Badge text={state.enabled ? "On" : "Off"} state={state.enabled ? "warning" : "neutral"} size="sm" />
+          </div>
+          {offOnly && <p className="text-xs text-text-muted">{PUBLIC_SWITCH_ON_REASON}</p>}
+          <p className="text-xs text-text-muted">
+            {held === null
+              ? PUBLIC_COUNTS_UNREAD
+              : noneHeld
+                ? PUBLIC_NONE_HELD
+                : `${held} hold a public grant${state.enabled ? "." : ", which serves nothing while this is off."}`}
+          </p>
           {state.updated_by && (
             <p className="text-xs text-text-muted">
               Last changed by {state.updated_by} {state.updated_at && <ListTime time={state.updated_at} quiet />}

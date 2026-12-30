@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 
 import pytest
@@ -101,6 +102,119 @@ def test_a_comment_or_docstring_cannot_supply_the_only_match() -> None:
     }
     local = _catalog(text, links=[[0, 1, 0, "calls"]]).with_sources(text, expected_commit=_COMMIT)
     assert local and not local.shortlist(_REPORT, expected_commit=_COMMIT)
+
+
+_SIGNATURES = """{
+    applyLoyaltyCredit: (wallet: number) => number;
+    getAccountBalance: () => number;
+    checkWalletCredit: () => boolean;
+};
+"""
+
+
+@pytest.mark.parametrize(
+    ("ext", "declaration", "extra"),
+    [
+        ("ts", "export type Wallet =", ""),
+        ("ts", "type Wallet =", "export { type Wallet };"),
+        ("ts", "interface Wallet", "export { type Wallet as Account, /* note */ type Wallet };"),
+        ("ts", "interface Wallet", "export {};"),
+        ("mts", "export interface Wallet", ""),
+        ("cts", "export type Wallet =", 'import type { Credit } from "./ledger";'),
+        ("ts", "export interface Wallet", 'export type { Credit } from "./ledger";'),
+        ("ts", "export type Wallet =", "export declare const defaults: Wallet;"),
+        ("ts", "export interface Wallet", "// The implementation lives elsewhere."),
+    ],
+)
+def test_type_signatures_cannot_implement_an_action(ext: str, declaration: str, extra: str) -> None:
+    _wallet_report(ext, declaration, extra, runtime=False)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "export const apply = (wallet: Wallet, n: number) => wallet.applyLoyaltyCredit(n);",
+        "export function apply(wallet: Wallet, n: number) { wallet.applyLoyaltyCredit(n); }",
+        "export class Ledger { apply(w: Wallet, n: number) { w.applyLoyaltyCredit(n); } }",
+    ],
+)
+def test_a_module_can_declare_a_type_and_implement_an_action(extra: str) -> None:
+    _wallet_report("ts", "export type Wallet =", extra, runtime=True)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        'import { type Credit } from "./ledger";',
+        'export { type Credit } from "./ledger";',
+        'import "./ledger";',
+        'export {} from "./ledger";',
+        "declare const value: Wallet; export { type Wallet, value };",
+    ],
+)
+def test_an_export_or_import_with_possible_runtime_effects_keeps_the_ranking(extra: str) -> None:
+    _wallet_report("ts", "interface Wallet", extra, runtime=True)
+
+
+@pytest.mark.parametrize("failure", [None, ValueError, OverflowError])
+def test_runtime_actions_remain_available_when_parsing_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, failure: type[Exception] | None
+) -> None:
+    from unittest.mock import Mock
+
+    if failure is None:
+        monkeypatch.setitem(sys.modules, "tree_sitter_typescript", None)
+    else:
+        parser = Mock()
+        parser.parse.side_effect = failure
+        monkeypatch.setattr(file_passage_terms, "_parser", lambda _: parser)
+    _wallet_report(
+        "ts",
+        "export interface Wallet",
+        "export const apply = (w: Wallet, n: number) => w.applyLoyaltyCredit(n);",
+        runtime=True,
+    )
+
+
+def _wallet_report(ext: str, declaration: str, extra: str, *, runtime: bool) -> None:
+    shape, payment = f"src/shape.{ext}", f"src/payments.{ext}"
+    text = {
+        shape: declaration + " " + _SIGNATURES + extra,
+        payment: (
+            "function process(checkout, order, coupon) {\n"
+            "    if (!checkout.validate(coupon.expiration)) throw new Error('expired coupon');\n"
+            "    return order.deposit(coupon.credit);\n}\n"
+        ),
+        f"src/ledger.{ext}": (
+            "function deposit(order, amount) {\n"
+            "    order.wallet.accountBalance += amount;\n    return order.wallet.accountBalance;\n}\n"
+            "export type Credit = number;\n"
+        ),
+        f"src/audit.{ext}": "function audit(order) { return order.id; }\n",
+    }
+    wallet = dict(
+        name="Wallet",
+        qualified_name="src.shape::Wallet",
+        kind="interface" if "interface" in declaration else "type",
+        tier="treesitter",
+        start_line=1,
+        end_line=len(_SIGNATURES.splitlines()),
+    )
+    catalog = _catalog(text, declarations=[wallet])
+    eager = catalog.with_sources(text, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(lambda *_: text, expected_commit=_COMMIT)
+    for local in eager, deferred:
+        assert local
+        assert local.shortlist("Where is Wallet defined?", expected_commit=_COMMIT) == (shape,)
+        expected = (shape, payment) if runtime else ()
+        assert local.shortlist(_REPORT, expected_commit=_COMMIT) == expected
+        if not runtime:
+            single = "Where does the wallet apply the loyalty credit to the account balance?"
+            for prefix in (
+                "",
+                "An expired coupon on my online order still earns a loyalty credit. ",
+            ):
+                assert not local.shortlist(prefix + single, expected_commit=_COMMIT)
 
 
 def test_terms_include_numeric_values_and_do_not_join_across_clauses() -> None:
@@ -672,3 +786,54 @@ def test_passage_cache_stays_bounded_when_spellings_change(monkeypatch: pytest.M
     monkeypatch.setattr(file_passage_terms, "_MEMO_WORDS", 2)
     assert list(file_passage_terms._tokens(line, memo)) == expected
     assert len(memo) <= 2
+
+
+@pytest.mark.parametrize("extension", [".js", ".ts"])
+def test_a_method_declaration_cannot_confirm_a_role_call(extension: str) -> None:
+    files = {
+        "src/tax" + extension: "class Tax { Calculator() {} }\n",
+        "src/bill" + extension: "function charge(x) { return new Calculator(x) }\n",
+    }
+    docs, _ = file_passage_terms.build(_catalog(files), files, _digest)
+    calls = {d.path: d.routines for d in docs}
+    assert not calls["src/tax" + extension]
+    assert calls["src/bill" + extension][0].role_calls == {(_digest("calculator"), 0)}
+
+
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        ("tax.py", b"def charge():\n    return tax.Calculator(amount())\n"),
+        ("tax.ts", b"function charge() {\n return new tax.Calculator(amount()) }\n"),
+        ("tax.go", b"package tax\nfunc charge() { pricing.Calculator(amount()) }\n"),
+        ("Tax.java", b"class Tax { void charge() {\n new Calculator(amount()); } }\n"),
+        ("Tax.java", b"class Tax { void charge() { new billing.Calculator(amount()); } }"),
+        ("Tax.java", b"class Tax { void charge() { new Calculator<>(amount()); } }"),
+        ("Tax.java", b"class Tax { void charge() { new billing.Calculator<Fee>(amount()); } }"),
+    ],
+)
+def test_a_role_call_and_nested_call_share_a_routine(path: str, source: bytes) -> None:
+    (routine,) = file_passage_terms._role_evidence(path, source, _digest)
+    assert routine.role_calls == {(_digest("calculator"), 0)}
+    assert routine.action_uses == {(_digest("amount"), 0, "call")}
+
+
+@pytest.mark.parametrize("name", ["Other<Calculator>", "Calculator<Fee>.Other"])
+def test_a_type_argument_or_qualifier_is_not_the_constructor(name: str) -> None:
+    source = f"class Tax {{ void charge() {{ new {name}(amount()); }} }}".encode()
+    assert not file_passage_terms._role_evidence("Tax.java", source, _digest)
+
+
+def test_only_role_candidates_need_a_parser(monkeypatch: pytest.MonkeyPatch) -> None:
+    source = b"def charge(): return Calculator(amount)"
+    assert not file_passage_terms._role_evidence("tax.py", source + b"\nif (", _digest)
+    requested = []
+
+    def unavailable(extension: str) -> None:
+        requested.append(extension)
+
+    monkeypatch.setattr(file_passage_terms, "_parser", unavailable)
+    docs, _ = file_passage_terms.build(_catalog(_TEXT), _TEXT, _digest)
+    assert docs and not requested
+    assert not file_passage_terms._role_evidence("tax.py", source, _digest)
+    assert requested == [".py"]

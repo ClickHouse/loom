@@ -442,8 +442,7 @@ class CorrectionOutcome(BaseModel):
         default="",
         description="applied, a revise or an add: the hash a read of the published row"
         " serves, or the hash the write answered where the read after it does not find the"
-        " plan's row. An accept that finds the row an earlier accept wrote holds the hash"
-        " its read serves. Empty for a procedure item.",
+        " plan's row. Empty for a procedure item.",
     )
     code: str = Field(default="", description="refused: the error code of the write.")
     reason: str = Field(
@@ -490,17 +489,22 @@ class CorrectionReportLine(BaseModel):
     )
     resolution_revision: str = Field(
         default="",
-        description="resolved: the revision the report is resolved on, as decimal text.",
+        description="resolved: the revision the report is resolved on, as decimal text, as"
+        " the report holds it. Resolved by this accept on a procedure: the version of its row"
+        " as the accept read it. On any other memory row: the version of the head at the"
+        " item's key, which is the item's published version or that of a later copy of the"
+        " published row. Resolved before the accept read the report: the report's own"
+        " revision, which for a report with no target is that of the memory row, shared copy"
+        " or document its resolution names.",
     )
     reason: str = Field(
         default="",
         description="open: item_refused (an item that lists the report is not applied),"
         " under_test (the procedure revision is not accepted yet), revision_replaced (the"
-        " procedure serves another graph), not_served_revision (the target or an added"
-        " row was written again since the accept, so readers are served another revision"
-        " than the published one, or a procedure write refuses the procedure's row), the"
-        " report's own refusal code such as target_gone or awaits_promotion, or"
-        " resolve_failed.",
+        " procedure serves another graph), not_served_revision (another writer's row, or"
+        " for an added row no row, is at the key in place of the row the plan published,"
+        " or a procedure write refuses the procedure's row), the report's own refusal"
+        " code such as target_gone or awaits_promotion, or resolve_failed.",
     )
     item: str = Field(default="", description="open, item_refused: the item not applied.")
 
@@ -803,9 +807,9 @@ class KnowledgeCorrectionsApplyInput(PerItemInput, AudienceInput):
     on alone. The plan awaits review or is applied in part, and `approved_sha256` is its
     `plan_sha256`. A plan whose target or cited document changed since it was written is
     stored `stale` and refused; an item the write refuses is recorded and the rest are
-    published. Each report the plan resolves is then resolved on the revision its item
-    published, or stays open with a reason. A repeat publishes nothing twice and settles
-    the reports still open."""
+    published. Each report the plan resolves is then resolved on the revision readers are
+    served of what its item published, or stays open with a reason. A repeat publishes
+    nothing twice and settles the reports still open."""
 
     org: str
     namespace: str

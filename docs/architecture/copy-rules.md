@@ -162,6 +162,8 @@ Then it reads memory three times: the candidates, the destination's rows at thei
 
 ### Candidates
 
+The source query checks the team and rule of a project lesson before it counts candidates. A lesson for another team takes no slot, even when the topic matches. The copy checks the route again on the current source row.
+
 One statement reads the source: the live memories of `from_namespace` that meet every condition, are filed under no user and lie inside the caller's read scope and label scope, ordered by key, agent and session. A memory of the source whose removal lapsed for the caller is no candidate, as for a missing memory, so no answer names it. A memory of the source's derived shadow is never one: a rule never copies it, and the worker's scheduled run, which has no caller, reads none, so every run counts the same memories ([labels](labels.md#columns)). At most 1,000 are evaluated. When more match, the answer says `truncated: true` and covers the first 1,000. Under the Postgres memory authority each row read is replaced by the authority's head, and a head that no longer meets the conditions is dropped.
 
 A memory filed under a user (`user_id` other than `-`) is never a candidate: its copy would be filed under no user, outside that user's erasure.
@@ -333,6 +335,11 @@ Neither reads a memory past the failure or proposes anything, and neither falls 
 
 ### Who decides
 
+An administrator can enable [publication of team copies](curator.md#publication-of-team-copies)
+for a topic and key prefix. The member must opt in on both the rule and the memory.
+Passing grades can then publish a copy without human verification. Independent
+review keeps the decision with a person.
+
 A proposal a run wrote is decided with `memory.proposal_decide`, by the content hash the reviewer read. The independence check compares the reviewer with the row's stored `actor`, which is the rule's owner. Where the destination requires independent review, the owner cannot accept what their rule proposed; where its review rule is off, the owner accepts it on their own call (their own token, from the dashboard, the CLI or an SDK), recorded `self_accepted` with no verifier. A service account accepts none. Any other administrator of the destination accepts or rejects it. Until then the copy is a proposal like any other: search and recall do not serve it, a viewer of the destination reads it by key or in the proposals listing with `status: proposed`, and `memory.set`, `memory.update` and `memory.promote` at its key do not change it.
 
 An accepted copy keeps its `source_trace`, so the copies of one revision are found by it: a `memory.apply` preview with the filter `source_trace: "copy_rule:<rule_id>@<revision>"` lists them, and a second call that names the previewed rows deletes them (`loom memory apply --source-trace copy_rule:<rule_id>@<revision> --action delete --out <file>` saves the preview, and `loom memory apply --from <file> --apply` sends the second call).
@@ -402,7 +409,7 @@ A proposal a run writes carries `actor` `human:<owner>`: the person who authoriz
 - [The independence check](#who-decides) compares a reviewer with the stored `actor`. With the owner there, the owner's acceptance of what their rule proposed follows the destination's review rule as their own proposal does: refused under `independent`, recorded `self_accepted` under `off`. With the account there, the owner could accept their own rule's copies under either rule.
 - The caller is not lost: the run's audit row and each proposal's `memory.copy_to` row are written under the account's subject, or under `process:copy-rule-runs` for the worker's run, with `trigger`, `executed_as` (the proposals' `source_trace`) and `authorized_by` (the owner). The row's `source_trace` names the rule and revision.
 
-`source_class` is set as the owner's run sets it. A run accepts, updates and deletes nothing, and nothing accepts a rule's proposals without a person: a person's decision, a second person's where the destination requires independent review, is the safety of a run nobody watched.
+`source_class` is set as the owner's run sets it. A copy run accepts, updates and deletes nothing. The destination's [review and publication rules](#who-decides) govern the resulting proposals.
 
 ### What a requester reads
 

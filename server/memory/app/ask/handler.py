@@ -24,6 +24,7 @@ from server.memory.app import after_write
 from server.memory.app.read_receipts import cited_versions
 from server.memory.app.search import past_time as past_time_search
 from server.memory.app.search.hit_labels import label_memory_hits
+from server.memory.domain.search_types import hit_row
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -279,6 +280,7 @@ async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
 
 
 async def _handle_ask(input: MemoryAskInput) -> MemoryAskOutput:
+    from server.llm.cache import set_window_keys
     from server.memory.app.ask.source_context import prepare_knowledge
     from server.memory.app.ask_literal_evidence import LAST_LITERAL_STATEMENTS
     from server.memory.domain.ask_routing import is_corpus_task
@@ -286,6 +288,9 @@ async def _handle_ask(input: MemoryAskInput) -> MemoryAskOutput:
     # The count is this ask's own: a context that runs several asks one after the other
     # checks none against the turns an earlier one read.
     LAST_LITERAL_STATEMENTS.set(0)
+    # So are the keys its cached model calls list: until this ask settles its window
+    # they list none an earlier ask of the context published.
+    set_window_keys(())
     # A time field answers from the version history by its own short path: nothing
     # below serves a request that carries one.
     instants = past_time_search.asked("memory.ask", input)
@@ -894,7 +899,7 @@ def _schedule_cited_used(input: MemoryAskInput, res: Any) -> None:
     # An evaluation read credits nothing.
     if not input.reinforce:
         return
-    from server.memory.app.recall_credit import is_measurement_read
+    from server.memory.app.recall_credit import is_measurement_read, reader_label
 
     if is_measurement_read(agent=input.agent):
         return  # a bench / probe label is a measurement read
@@ -914,19 +919,22 @@ def _schedule_cited_used(input: MemoryAskInput, res: Any) -> None:
     for h in hits:
         key = str(getattr(h, "memory_key", "") or "")
         if key in cited:
-            ns_keys.setdefault(getattr(h, "namespace", "") or input.namespace, []).append(key)
+            # The row's own namespace: a labelled row's derived shadow, not its target,
+            # whose copy of the key the answer did not cite.
+            ns_keys.setdefault(hit_row(h, input.namespace)[0], []).append(key)
 
     async def _bg() -> None:
         try:
             from server.memory.store import usage as memory_repo_usage
 
             # The ask's own credit is `used_cited`, not `used` — `used` is what an agent
-            # reports (memory.outcome / run.complete).
+            # reports (memory.outcome / run.complete). On a copy the reader's labels admit.
             await memory_repo_usage.record_usage_for_keys(
                 input.org,
                 ns_keys,
                 event_type=memory_repo_usage.USED_CITED_EVENT,
                 agent=input.agent,
+                label=await reader_label(input.org, ns_keys),
             )
         except Exception as e:  # noqa: BLE001 — credit never fails an answer
             log.warning("memory.ask: cited-used credit failed (non-fatal): %s", e)
@@ -1013,7 +1021,7 @@ def _record_contradiction(input: MemoryAskInput, res: Any) -> None:
     weight is tuned separately."""
     if not input.reinforce:
         return
-    from server.memory.app.recall_credit import is_measurement_read
+    from server.memory.app.recall_credit import is_measurement_read, reader_label
 
     if is_measurement_read(agent=input.agent):
         return  # a bench / probe label is a measurement read
@@ -1026,7 +1034,8 @@ def _record_contradiction(input: MemoryAskInput, res: Any) -> None:
     ns_keys: dict[str, list[str]] = {}
     for h in hits:
         if str(getattr(h, "memory_key", "") or "") == key:
-            ns_keys.setdefault(getattr(h, "namespace", "") or input.namespace, []).append(key)
+            # The row's own namespace, as the cited-used credit takes it.
+            ns_keys.setdefault(hit_row(h, input.namespace)[0], []).append(key)
             break
     if not ns_keys:
         return  # the judge named a key the pool did not carry: nothing to mark
@@ -1040,6 +1049,7 @@ def _record_contradiction(input: MemoryAskInput, res: Any) -> None:
                 ns_keys,
                 event_type="contradicted",
                 agent=input.agent,
+                label=await reader_label(input.org, ns_keys),
             )
         except Exception as e:  # noqa: BLE001 — a dropped mark never fails an answer
             log.warning("memory.ask: contradicted mark failed (non-fatal): %s", e)

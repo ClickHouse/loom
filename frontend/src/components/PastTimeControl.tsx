@@ -5,6 +5,8 @@ import { Popover } from "@clickhouse/click-ui/Popover";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   getMemory,
+  getMemoryById,
+  type MemoryById,
   namespaceHistoryCoverage,
   type Coverage,
   type CoverageGap,
@@ -17,6 +19,7 @@ import { formatValue } from "../lib/format";
 import { holdsLine, NOT_ANSWERED, pastCoverage, redactionLine, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
 import { setViewParam, useStore } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
+import { matchesUpstream } from "../lib/useMemoryById";
 import { Alert } from "./ui";
 import { PopoverTrigger } from "./ui/Menu";
 
@@ -273,39 +276,82 @@ export function PastTimeControl({
 export type PastRead =
   | { state: "idle" }
   | { state: "loading" }
-  | { state: "answered"; answer: MemoryDetail; coverage: Coverage }
+  | { state: "answered"; answer: MemoryDetail | MemoryById; coverage: Coverage }
   | { state: "failed"; message: string };
 
 /** Reads `memoryKey` at `time` while `enabled` and a time is chosen. */
-export function usePastRead(identity: Identity, memoryKey: string | null, time: PastTime, enabled: boolean): PastRead {
+export function usePastRead(
+  identity: Identity,
+  memoryKey: string | null,
+  time: PastTime,
+  enabled: boolean,
+  expectedId?: string,
+): PastRead {
   const [read, setRead] = useState<PastRead>({ state: "idle" });
   // The parts, not the object: a parent rebuilds the identity on each render.
   const { org, namespace, agent, user_id, session_id } = identity;
   const { knownAsOf, asOf } = time;
   useEffect(() => {
-    if (!enabled || !memoryKey || (knownAsOf === null && asOf === null)) {
+    if (!enabled || memoryKey === null || (!memoryKey && !expectedId) || (knownAsOf === null && asOf === null)) {
       setRead({ state: "idle" });
       return;
     }
     const abort = new AbortController();
     setRead({ state: "loading" });
-    // The whole identity, as the live read sends it: a row filed under a user or a
-    // session is read under them.
-    getMemory({ org, namespace, agent, user_id, session_id }, memoryKey, {
-      known_as_of: knownAsOf ?? undefined,
-      as_of: asOf ?? undefined,
-      signal: abort.signal,
-    })
+    const options = { known_as_of: knownAsOf ?? undefined, as_of: asOf ?? undefined, signal: abort.signal };
+    // At an earlier date a key can name another writer's entry. A linked
+    // memory keeps its ID even when that ID had no entry at the time.
+    const request = expectedId
+      ? getMemoryById(org, expectedId, { ...options, omit_high_value: true })
+      : getMemory({ org, namespace, agent, user_id, session_id }, memoryKey, options);
+    request
       .then((answer) => {
         if (abort.signal.aborted) return;
         const coverage = pastCoverage(answer.coverage);
-        setRead(coverage ? { state: "answered", answer, coverage } : { state: "failed", message: NOT_ANSWERED });
+        if (!coverage) {
+          setRead({ state: "failed", message: NOT_ANSWERED });
+          return;
+        }
+        if (expectedId) {
+          const ref = {
+            key: memoryKey,
+            memory_id: expectedId,
+            agent,
+            user_id: user_id || "-",
+            session_id: session_id || "-",
+          };
+          // An ID the reader can no longer resolve carries no namespace or value.
+          const unresolved =
+            !answer.found &&
+            coverage.namespace === "" &&
+            (answer.verdict === "no_recorded_assertion" || answer.verdict === "pending");
+          if (
+            (!unresolved && coverage.namespace !== namespace) ||
+            (answer.found && (!("memory_key" in answer) || !matchesUpstream(answer, namespace, ref)))
+          ) {
+            setRead({
+              state: "failed",
+              message:
+                "Couldn't match the historical record to this memory. Refresh the list and open the memory again.",
+            });
+            return;
+          }
+          if (answer.found && answer.sensitivity === "high" && answer.verdict === "value") {
+            setRead({
+              state: "failed",
+              message:
+                "This sensitive version is hidden in a linked review. Open the memory by key in Memories to check its history.",
+            });
+            return;
+          }
+        }
+        setRead({ state: "answered", answer, coverage });
       })
       .catch((err: unknown) => {
         if (!abort.signal.aborted) setRead({ state: "failed", message: errorLine(err, { read: true }) });
       });
     return () => abort.abort();
-  }, [enabled, memoryKey, org, namespace, agent, user_id, session_id, knownAsOf, asOf]);
+  }, [enabled, memoryKey, org, namespace, agent, user_id, session_id, knownAsOf, asOf, expectedId]);
   return read;
 }
 

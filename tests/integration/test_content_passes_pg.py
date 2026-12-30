@@ -8,14 +8,18 @@ its erasure wrote. A superseded version keeps its heads and segments, a deleted 
 vectors too, and both lose their code rows, chunk terms, postings and queued chunks; a
 version restored while a run deletes keeps the rows its restore wrote, one whose restore was
 between its rows and its head included, and one whose restore failed after its marker keeps
-them until its head could no longer land, then loses them, after a month-long legal hold
-too; no TTL takes a restore's marker, as it does an abandoned run's keys. A headless version
-that no head insert can still land for loses its segments. A dropped namespace's old id
-loses its rows of every table but its `dropped` `placement` row, and its restore markers,
-batch logs, term statistics and lease rows. An erased head leaves only once the masking pass
-and the centre recompute have read it, and one whose version kept an earlier row stays. An
-access group a record a day old found unreferenced goes with its members, under the writer
-leases, which go back."""
+them until its head could no longer land, then loses them; no TTL takes a restore's marker,
+as it does an abandoned run's keys. A headless version that no head insert can still land
+for loses its segments. A dropped namespace's old id loses its rows of every table but its
+`dropped` `placement` row, and its restore markers, batch logs, term statistics and lease
+rows. An erased head leaves only once the masking pass and the centre recompute have read
+it, and one whose version kept an earlier row stays. An access group a record a day old
+found unreferenced goes with its members, under the writer leases, which go back. The
+retired-version purge takes an `imported` document's superseded version past the retirement
+window, and its deleted one past the restore window, from every table, and keeps another
+class's. The space pass takes a partition's masked segments out of its parts, once within
+its days, and the compaction bound reads each org's stored bytes at the shard's newest
+metered hour."""
 
 from __future__ import annotations
 
@@ -31,7 +35,7 @@ import pytest
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import ch, content_directory, leases, pg
 from server.core.vectors.prefix import parse_prefix_label
-from server.erasure.app import content_compaction, content_masking
+from server.erasure.app import content_compaction, content_masking, content_retired_purge
 from server.erasure.store import content_passes as store
 from server.knowledge.app import content_erasure, group_deletion, vector_training, writer_client
 from server.knowledge.app import content_writer as cw
@@ -47,10 +51,12 @@ from server.knowledge.domain.content_batch import (
     current,
     head_row,
 )
+from server.knowledge.domain.content_metering import STORED_BYTES
 from server.knowledge.domain.content_postings import doc_key8
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import access_groups, shard_writes
+from server.knowledge.store import content_metering as metering
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
 from tests.integration._resources import unique_org
@@ -220,7 +226,7 @@ async def test_a_user_erasures_rows_are_masked_then_compacted_out_of_their_parts
         await c.execute("SYSTEM START MERGES heads")
 
     compacted = content_compaction.Result()
-    await content_compaction.compact_shard(shard_id, compacted)
+    await content_compaction.compact_shard(shard_id, compacted, 24)
     assert compacted.namespaces >= 1
     # The rows the patch parts masked left the parts.
     assert await _heads(c, entry, MINE, apply_patch_parts=0) == mine_heads[1:]
@@ -433,40 +439,6 @@ async def test_a_restore_that_failed_after_its_marker_loses_its_rows_once_it_can
     assert rows["heads"] == len(deleted) and rows["segments"] and rows["vectors"]
 
 
-async def test_a_restore_that_failed_under_a_month_long_hold_loses_its_rows_once_it_lifts(
-    shards: Shards, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
-    entry = await _namespace("cp-restore-held-long")
-    shard_id, c = await _shard(entry)
-    version, restore = await _deleted_version(entry, c)
-    # The deleted version loses its derived rows before the hold.
-    assert (await _mask(shard_id)).staged >= 1
-    held = {entry.namespace}
-
-    async def held_namespaces(org: str, names: Any) -> set[str]:
-        return held & set(names) if org == entry.org else set()
-
-    monkeypatch.setattr(content_erasure, "held_namespaces", held_namespaces)
-    await _fail_restore(entry, restore, monkeypatch)
-    restored = await _version_rows(c, entry, THEIRS, version)
-    assert restored["vector_codes"] and restored["chunk_terms"] and restored["postings"]
-    # A run a month on still leaves the held namespace as it is, and its watermark where it
-    # was. Only the runs' clock moves; the next test shows the table's TTL keeps the marker.
-    _clock_ahead(monkeypatch, timedelta(days=31))
-    result = await _mask(shard_id)
-    assert result.held == 1 and result.staged == 0
-    assert await _version_rows(c, entry, THEIRS, version) == restored
-    # The first run after the hold lifts finds the marker: the restore's rows go.
-    held.clear()
-    result = await _mask(shard_id)
-    assert result.staged >= 1
-    rows = await _version_rows(c, entry, THEIRS, version)
-    derived = {"vector_codes": 0, "chunk_terms": 0, "postings": 0, "embed_queue": 0}
-    assert {t: rows[t] for t in derived} == derived, rows
-    assert rows["segments"] and rows["vectors"]
-
-
 async def test_the_restore_markers_outlive_the_ttl_that_takes_an_abandoned_runs_keys(
     shards: Shards,
 ) -> None:
@@ -519,7 +491,7 @@ async def test_an_erased_head_waits_for_the_masking_pass_and_the_centres(
 
         with monkeypatch.context() as m:
             m.setattr(store, "now", later)
-            await content_compaction.compact_shard(shard_id, content_compaction.Result())
+            await content_compaction.compact_shard(shard_id, content_compaction.Result(), 24)
 
     # No masking run has read the erased head: it stays, and so does the row below it.
     await compact()
@@ -710,3 +682,136 @@ async def test_a_group_unreferenced_a_day_apart_goes_with_its_members_under_the_
     assert cw._writers.operations == {}
     # The namespace's own group, which its head references, stays.
     assert await access_groups.unreferenced_now(c, entry.org_id, entry.ns_id, limit=10) == []
+
+
+async def test_the_retired_purge_takes_an_imported_documents_ended_versions_past_their_windows(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    monkeypatch.setattr(settings, "knowledge_retired_version_purge_seconds", 604_800)
+    entry = await _namespace("cp-retired")
+    shard_id, c = await _shard(entry)
+    imported = {"source_class": "imported"}
+    first = _write(entry, MINE, "first draft", **imported)
+    doomed = _write(entry, THEIRS, "short lived", **imported)
+    own = _write(entry, KEPT, "a person's draft")
+    assert await cw.submit(entry, [first, doomed, own]) == [None, None, None]
+    old, gone, kept = [await _stored(c, entry, uri) for uri in (MINE, THEIRS, KEPT)]
+    assert await cw.submit_vectors(entry, [_vector(entry, THEIRS, gone.content_version)]) == [True]
+    again = _write(entry, MINE, "second draft", Read(old.content_version, old.head_version))
+    second = _write(
+        entry, KEPT, "their second draft", Read(kept.content_version, kept.head_version)
+    )
+    assert await cw.submit(entry, [again, second]) == [None, None]
+    delete = Entry(
+        THEIRS,
+        Op.DELETE,
+        over=Read(gone.content_version, gone.head_version),
+        content_version=gone.content_version,
+    )
+    assert await cw.submit(entry, [delete]) == [None]
+    new = await _stored(c, entry, MINE)
+    await _mask(shard_id)
+    none = {t: 0 for t in ("heads", "segments", "vectors", "vector_codes", "chunk_terms")}
+    none |= {"embed_queue": 0, "postings": 0}
+    ended = {**none, "heads": 2, "segments": 1}
+
+    # Eight days on, past the seven-day window: the imported superseded version leaves every
+    # table; the deleted one waits out the restore window, with its vectors; a version of
+    # another class stays.
+    _clock_ahead(monkeypatch, timedelta(days=8))
+    result = content_retired_purge.Result()
+    await content_retired_purge.purge_shard(shard_id, result)
+    assert result.staged == 2 and result.deletes == len(store.RETIRED_TABLES)
+    assert await _version_rows(c, entry, MINE, old.content_version) == none
+    assert await _version_rows(c, entry, THEIRS, gone.content_version) == {**ended, "vectors": 1}
+    assert await _version_rows(c, entry, KEPT, kept.content_version) == ended
+    live = await _version_rows(c, entry, MINE, new.content_version)
+    assert live["heads"] == 1 and live["segments"] == 1
+
+    # 91 days on in all: the deleted version leaves too, and a later run stages nothing.
+    _clock_ahead(monkeypatch, timedelta(days=83))
+    result = content_retired_purge.Result()
+    await content_retired_purge.purge_shard(shard_id, result)
+    assert result.staged == 2 and result.deletes == len(store.RETIRED_TABLES)
+    assert await _version_rows(c, entry, THEIRS, gone.content_version) == none
+    assert await _version_rows(c, entry, KEPT, kept.content_version) == ended
+    result = content_retired_purge.Result()
+    await content_retired_purge.purge_shard(shard_id, result)
+    assert (result.staged, result.deletes) == (0, 0)
+
+
+async def _masked_segments(
+    c: ch.ContentShardClient, entry: content_directory.Entry, uri: str
+) -> int:
+    """The document's `segments` rows in the parts, read past the lightweight deletes'
+    mask."""
+    rows = await c.query_all(
+        "SELECT count() AS n FROM segments WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64} "
+        "AND doc_key = {k:FixedString(16)}",
+        {"o": entry.org_id, "n": entry.ns_id, "k": doc_address(uri)},
+        settings={"apply_deleted_mask": 0},
+    )
+    return int(rows[0]["n"])
+
+
+async def test_the_space_pass_takes_the_masked_segments_out_of_a_partition_past_its_share(
+    shards: Shards,
+) -> None:
+    entry = await _namespace("cp-space")
+    shard_id, c = await _shard(entry)
+    mine, kept = _write(entry, MINE, "ann's notes", user_id="ann"), _write(entry, KEPT, "bob's")
+    assert await cw.submit(entry, [mine, kept]) == [None, None]
+    assert await content_erasure.erase_user(entry.org, "ann", ["ann"]) == 1
+    await _mask(shard_id)
+    # No merge takes the masked row out before the checks below.
+    await c.execute("SYSTEM STOP MERGES segments")
+    try:
+        # The masking pass's lightweight delete hid the erased segment, which stays in its
+        # part.
+        assert await _segments(c, entry, MINE) == 0
+        assert await _masked_segments(c, entry, MINE) == 1
+        partition = str(entry.ns_id % 64)
+        assert await store.space_shares(c) == [store.Share(partition, 1, 2)]
+    finally:
+        await c.execute("SYSTEM START MERGES segments")
+
+    result = content_compaction.Result()
+    await content_compaction.compact_shard(shard_id, result, 24)
+    assert result.partitions == 1
+    assert await store.space_shares(c) == []
+    assert await _masked_segments(c, entry, MINE) == 0
+    assert await _segments(c, entry, KEPT) == 1
+    # The shard's `space` mark: a run within `content_space_pass_days` sends none.
+    marks = await store.marks(c, [store.SPACE])
+    assert (0, 0, store.SPACE) in marks
+    again = content_compaction.Result()
+    await content_compaction.compact_shard(shard_id, again, 24)
+    assert again.partitions == 0
+
+
+async def test_the_compaction_bound_reads_each_orgs_stored_bytes_at_the_newest_metered_hour(
+    shards: Shards,
+) -> None:
+    entry = await _namespace("cp-bound")
+    shard_id, c = await _shard(entry)
+    assert await cw.submit(entry, [_write(entry, MINE, "notes")]) == [None]
+    # Before a metering pass, the org stores nothing on the shard: the bound is the interval.
+    assert await store.org_stored(c) == {entry.org_id: 0}
+    assert await content_compaction._bounds([shard_id]) == {shard_id: 24}
+
+    pb = settings.content_source_pb_bytes
+    hour = metering.this_hour()
+    names = (entry.org_id, entry.ns_id, entry.org, entry.namespace, STORED_BYTES)
+    rows = [
+        metering.row(*names, 7, hour=hour - timedelta(hours=1)),
+        metering.marker_row(STORED_BYTES, hour - timedelta(hours=1)),
+        metering.row(*names, 50 * pb, hour=hour),
+        metering.marker_row(STORED_BYTES, hour),
+        # A row of an hour with no marker yet is not read.
+        metering.row(*names, 1, hour=hour + timedelta(hours=1)),
+    ]
+    await metering.insert(c, rows, uuid.uuid4().hex)
+    assert await store.org_stored(c) == {entry.org_id: 50 * pb}
+    # 50 PB at 12 PB a day: 100 hours.
+    assert await content_compaction._bounds([shard_id]) == {shard_id: 100}

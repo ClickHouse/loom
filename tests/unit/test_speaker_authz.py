@@ -16,6 +16,7 @@ from server.auth import context as auth_context
 from server.auth import fail_closed, org_view, sharing
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView, admits_org_wide
+from server.core import request_work
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.app import speaker_authz
 from server.erasure.app.speaker_authz import SagaScope
@@ -39,10 +40,6 @@ def test_a_collection_is_admitted_only_when_readable() -> None:
     view = OrgWideView(hidden=frozenset(), readable=frozenset({COLLECTION}))
     assert admits_org_wide(COLLECTION, view)
     assert not admits_org_wide(OTHER_COLLECTION, view)
-
-
-def test_a_platform_admins_view_admits_every_collection() -> None:
-    assert admits_org_wide(OTHER_COLLECTION, OrgWideView(hidden=frozenset(), readable=None))
 
 
 def test_a_plain_namespace_is_admitted() -> None:
@@ -76,8 +73,8 @@ async def test_the_view_holds_the_hidden_and_readable_namespaces(
     monkeypatch.setattr(sharing, "readable", _readable)
     view = await org_view.org_wide_view(_auth(Role.ORG_ADMIN), "acme")
     assert view == OrgWideView(hidden=frozenset({"r"}), readable=frozenset({COLLECTION}))
-    platform = await org_view.org_wide_view(_auth(Role.PLATFORM_ADMIN), "acme")
-    assert platform == OrgWideView(hidden=frozenset({"r"}), readable=None)
+    # A platform admin's view is read as anyone's: platform_admin opens no collection.
+    assert await org_view.org_wide_view(_auth(Role.PLATFORM_ADMIN), "acme") == view
 
 
 async def test_a_read_view_leaves_out_the_repositories_and_an_erasures_view_keeps_them(
@@ -186,13 +183,11 @@ async def test_an_org_admin_is_refused_a_collection_it_may_not_read(grants: Gran
     assert await _visible(org_admin, "acme", ["eng", COLLECTION])
 
 
-async def test_a_platform_admin_reads_every_collection_but_no_hidden_namespace(
-    grants: Grants,
-) -> None:
-    grants.hidden = ["r"]
+async def test_a_platform_admin_reads_no_speaker_saga(grants: Grants) -> None:
+    """platform_admin is an operations role: it admits no org-wide view of an org."""
     platform = _auth(Role.PLATFORM_ADMIN)
-    assert await _visible(platform, "acme", [OTHER_COLLECTION])
-    assert not await _visible(platform, "acme", ["r"])
+    for scope in (["eng"], [OTHER_COLLECTION]):
+        assert not await _visible(platform, "acme", scope)
 
 
 async def test_a_caller_who_administers_no_scope_namespace_reads_no_view(grants: Grants) -> None:
@@ -277,7 +272,7 @@ def cut(grants: Grants, monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     from server.erasure.app import speaker_saga
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(sharing, "readable", own_only)
     for module in (speaker_authz, speaker_saga):
         name = module.__name__.rsplit(".", 1)[-1]
@@ -360,21 +355,20 @@ async def test_a_refused_scope_is_read_by_an_org_admin_whose_view_reaches_what_i
 async def test_a_refused_scope_whose_namespaces_cannot_be_read_needs_a_view_hiding_nothing(
     grants: Grants,
 ) -> None:
-    """Fails when a whole view that hides a namespace, or a collection, serves a refused
-    scope whose namespaces cannot be read: they may name the hidden one."""
-    platform = _auth(Role.PLATFORM_ADMIN)
+    """Fails when a view serves a refused scope whose namespaces cannot be read: they may
+    name a namespace hidden from the caller, or a collection it may not read, and every view
+    leaves out the collections its caller may not read."""
     org_admin = _auth(Role.ORG_ADMIN)
-    assert await _visible(platform, "acme", [], refused=True)
     assert not await _visible(org_admin, "acme", [], refused=True)
     grants.hidden = ["r"]
-    assert not await _visible(platform, "acme", [], refused=True)
+    assert not await _visible(org_admin, "acme", [], refused=True)
 
 
 async def test_a_view_that_cannot_be_told_serves_no_refused_scope(grants: Grants) -> None:
     grants.hidden = ["*"]
-    platform = _auth(Role.PLATFORM_ADMIN)
-    assert not await _visible(platform, "acme", ["eng"], refused=True)
-    assert not await _visible(platform, "acme", [], refused=True)
+    org_admin = _auth(Role.ORG_ADMIN)
+    assert not await _visible(org_admin, "acme", ["eng"], refused=True)
+    assert not await _visible(org_admin, "acme", [], refused=True)
 
 
 async def test_a_cut_view_serves_no_refused_scope_and_says_so(

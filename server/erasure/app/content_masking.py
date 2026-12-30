@@ -7,19 +7,27 @@ Each run of a shard, on its writer service:
 
 1. reads every namespace's `placement` row: an `active` one whose directory row names it
    is masked from its watermark, and a `dropping` one no directory row names any more (its
-   erasure gave the name a fresh id) is dropped whole. A namespace with an active legal
-   hold is left as it is, as the erasure steps refuse one;
+   erasure gave the name a fresh id), or, on a pooled shard, one of an org being deleted
+   (its deletion's content key step set it `dropping`), is dropped whole; an org deletion
+   drops a dedicated shard's database instead. The pass reads no legal holds: a
+   hold never keeps an erased or withdrawn version, and of a superseded or deleted one the
+   run deletes only its index rows;
 2. stages, in one insert into `pass_sets` under its run number, the versions whose head
    rows were inserted since each namespace's watermark and up to the recount's settle time
    ago, by their newest head; the headless versions of a batch that never reached its head
    insert, once no head insert can land for them; the deleted versions of a restore that
    did not land, once it no longer can; and the dropped namespaces;
-3. sends one lightweight delete per table (`census.CONTENT_MASKS`, and every table for a
+3. takes the members its delete on `vector_codes_org` names out of the org lists' sums,
+   while their vectors can still be read (`org_lists.subtract`);
+4. sends one lightweight delete per table (`census.CONTENT_MASKS`, and every table for a
    dropped namespace), each reading the run's keys by kind, but a deleted version a
    restore made live again or can still make live (`content_passes._RESTORED`);
-4. once every delete has returned, deletes each dropped namespace's restore markers, batch
-   logs and lease rows and turns its `placement` row `dropped`, drops the run's partition,
-   and only then advances the watermarks.
+5. once every delete has returned, deletes each dropped namespace's restore markers, batch
+   logs, org lists' records and lease rows and turns its `placement` row `dropped`; takes
+   a namespace's members out of the sums of a model it no longer serves
+   (`org_lists.retire`) and adds re-listed members to them (`org_lists.sum_relisted`), as
+   a run with nothing to stage does too; drops the run's partition, and only then advances
+   the watermarks.
 
 A run cut short advances nothing: the next one stages the same versions again, and the
 abandoned run's rows leave with the table's 30-day TTL. While a slice's training mark is
@@ -33,7 +41,7 @@ from __future__ import annotations
 import logging
 import math
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -43,8 +51,19 @@ from server.core import ch, content_directory, content_placement, rmt_carry
 from server.core.content_directory import Entry
 from server.core.content_placement import Placed
 from server.erasure.store import content_passes as store
-from server.erasure.store.content_passes import DROPPING, MASKING, TRAINING, Window
-from server.knowledge.app import content_erasure, vector_training
+from server.erasure.store import org_deletions
+from server.erasure.store.content_passes import (
+    COMPACTION,
+    DROPPING,
+    EVIDENCE,
+    MASKING,
+    RETIRED_DELETED,
+    RETIRED_SUPERSEDED,
+    TRAINING,
+    Window,
+)
+from server.knowledge.app import org_lists, vector_training
+from server.knowledge.domain.org_lists import SummedVersion
 from server.settings import settings
 from server.workers import pass_context
 
@@ -52,6 +71,10 @@ log = logging.getLogger(__name__)
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 NO_NONCE = UUID(int=0)
+# Every shard table a namespace leaves when it is dropped, its `placement` row aside, and
+# those whose delete writes a patch part.
+DROPPED_TABLES = store.DROPPED
+PATCHED_TABLES = store.PATCHED
 
 
 @dataclass
@@ -63,9 +86,13 @@ class Result:
     deletes: int = 0
     # Dropped namespaces whose rows left.
     dropped: int = 0
-    # Namespaces whose watermark a live training held, and those a legal hold kept.
+    # Namespaces whose watermark a live training held.
     training: int = 0
-    held: int = 0
+    # Versions taken out of the org lists' sums, those the deletes take and those of a
+    # model their namespace no longer serves, and ranges of re-listed members added.
+    subtracted: int = 0
+    retired: int = 0
+    summed: int = 0
 
     def as_dict(self) -> dict[str, int]:
         return asdict(self)
@@ -73,15 +100,12 @@ class Result:
 
 @dataclass(frozen=True)
 class Placements:
-    """The namespaces of a shard: the `active` ones a directory row names, those of them an
-    active legal hold keeps, and the `dropping` ones no directory row names."""
+    """The namespaces of a shard: the `active` ones a directory row names, and the
+    `dropping` ones no directory row names or, on a pooled shard, of an org being
+    deleted."""
 
     active: list[Entry]
-    held: set[tuple[int, int]]
     dropped: list[Placed]
-
-    def unheld(self) -> list[Entry]:
-        return [e for e in self.active if (e.org_id, e.ns_id) not in self.held]
 
 
 @dataclass(frozen=True)
@@ -122,10 +146,10 @@ def within() -> Iterator[None]:
 
 
 async def run(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default."""
+    """One pass over `shards`, every content shard no restore replaced by default."""
     result = Result()
     if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
+        shards = await content_directory.serving_shards()
     for shard_id in shards:
         pass_context.check_stop()
         try:
@@ -139,27 +163,29 @@ async def run(shards: Sequence[int] | None = None) -> Result:
     return result
 
 
-async def placements(c: ch.ContentShardClient) -> Placements:
-    """The namespaces of the shard behind `c` a pass works on (step 1)."""
+async def placements(c: ch.ContentShardClient, *, pooled: bool = False) -> Placements:
+    """The namespaces of the shard behind `c` a pass works on (step 1), on a `pooled` one
+    the `dropping` namespaces of the orgs being deleted among those it drops."""
     placed = [p for p in await content_placement.every(c) if p.state in ("active", DROPPING)]
     by_org: dict[str, list[Placed]] = defaultdict(list)
     for p in placed:
         by_org[p.org].append(p)
+    deleting = set()
+    if pooled and (ending := sorted({p.org for p in placed if p.state == DROPPING})):
+        deleting = set(await org_deletions.retired_orgs(ending))
     active: list[Entry] = []
-    held: set[tuple[int, int]] = set()
     dropped: list[Placed] = []
     for org, rows in sorted(by_org.items()):
         entries = {e.ns_id: e for e in await content_directory.org_entries(org)}
-        dropped += [p for p in rows if p.state == DROPPING and p.ns_id not in entries]
-        named = [
+        dropped += [
+            p for p in rows if p.state == DROPPING and (p.ns_id not in entries or org in deleting)
+        ]
+        active += [
             entries[p.ns_id]
             for p in rows
             if p.state == "active" and p.ns_id in entries and entries[p.ns_id].state == "active"
         ]
-        kept = await content_erasure.held_namespaces(org, [e.namespace for e in named])
-        held |= {(e.org_id, e.ns_id) for e in named if e.namespace in kept}
-        active += named
-    return Placements(active, held, dropped)
+    return Placements(active, dropped)
 
 
 def starts_from(
@@ -198,16 +224,16 @@ async def _window(
 
 
 async def mask_shard(shard_id: int, result: Result) -> None:
-    """One run of shard `shard_id` (steps 1 to 4)."""
+    """One run of shard `shard_id` (steps 1 to 5)."""
     ch.set_query_tag("content_masking")
     c = await content_directory.writer_client(shard_id)
     # Rows below a `dropped` row that a run cut short after its insert left.
     await _forget_below(c, await store.dropped_below(c))
-    found = await placements(c)
-    result.held += len(found.held)
+    shard = await content_directory.get_shard(shard_id)
+    found = await placements(c, pooled=shard.kind == "pooled")
     marks = await store.marks(c, [MASKING, TRAINING])
     lag_s = orphan_lag_s()
-    masked = [await _window(c, shard_id, e, marks, round(lag_s * 1e9)) for e in found.unheld()]
+    masked = [await _window(c, shard_id, e, marks, round(lag_s * 1e9)) for e in found.active]
     result.training += sum(not m.advance for m in masked)
     if not masked and not found.dropped:
         return
@@ -231,6 +257,8 @@ async def mask_shard(shard_id: int, result: Result) -> None:
         kinds = await store.staged(c, run)
     result.staged += sum(kinds.values())
     dropping = DROPPING in kinds
+    names = {e.org_id: e.org for e in found.active} | {p.org_id: p.org for p in found.dropped}
+    result.subtracted += await _subtract(c, shard_id, run, names, kinds, dropping)
     for table in store.DROPPED:
         states = [s for s in store.MASKED.get(table, ()) if s in kinds]
         if not states and not dropping:
@@ -240,8 +268,9 @@ async def mask_shard(shard_id: int, result: Result) -> None:
             await store.mask(c, table, run, states, dropping, cutoff=cutoff)
         result.deletes += 1
     if found.dropped:
-        await _finish_drops(c, found.dropped)
+        await finish_drops(c, shard_id, found.dropped)
         result.dropped += len(found.dropped)
+    await _org_lists(c, shard_id, found, result)
     await store.drop_run(c, run)
     await store.write_marks(
         c,
@@ -260,18 +289,92 @@ async def mask_shard(shard_id: int, result: Result) -> None:
     )
 
 
-async def _finish_drops(c: ch.ContentShardClient, dropped: Sequence[Placed]) -> None:
-    """Each dropped namespace's rows have left the shard: its restore markers, its batch
-    logs, its term statistics and its lease rows go, then its `placement` row turns
-    `dropped` one generation up with its names cleared, which keeps its ids from being
-    issued again, and the rows below it go. Until the `dropped` row is in, a run that failed
-    finds the namespace `dropping` again and repeats every step."""
+async def start_over(c: ch.ContentShardClient, entries: Sequence[Entry]) -> None:
+    """Each of `entries`' masking, compaction, evidence and retired-version purge
+    watermarks at the epoch, for a namespace a restore brought back: its first masking run
+    stages the ended versions of every head the restore left, whenever they were written,
+    the compaction pass looks at every erased head again, so an erasure whose earlier rows
+    the backup caught before their mask is found by its erased head, and the purge looks
+    at every superseded or deleted head again, so a version it had purged that the restore
+    brought back leaves again."""
+    await store.write_marks(
+        c,
+        [
+            store.mark_row(
+                e.org_id,
+                e.ns_id,
+                {"org": e.org, "namespace": e.namespace},
+                pass_,
+                EPOCH,
+                NO_NONCE,
+            )
+            for e in entries
+            for pass_ in (MASKING, COMPACTION, EVIDENCE, RETIRED_SUPERSEDED, RETIRED_DELETED)
+        ],
+    )
+
+
+async def _subtract(
+    c: ch.ContentShardClient,
+    shard_id: int,
+    run: int,
+    names: Mapping[int, str],
+    kinds: Collection[str],
+    dropping: bool,
+) -> int:
+    """Return how many versions it took out of the org lists' sums: those the run's delete
+    on `vector_codes_org` names by the staged `kinds`, before it runs
+    (`org_lists.subtract`), a page of versions at a time."""
+    states = [s for s in store.MASKED["vector_codes_org"] if s in kinds]
+    if not states and not dropping:
+        return 0
+    limit = settings.content_relist_page_rows
+    done, batch = 0, 0
+    after: SummedVersion | None = None
+    while True:
+        pass_context.check_stop()
+        with within():
+            page = await store.summed_versions(c, run, states, dropping, limit=limit, after=after)
+        if page:
+            done += await org_lists.subtract(
+                c, shard_id, names, page, run=run, step="ended", batch=batch
+            )
+        if len(page) < limit:
+            return done
+        after, batch = page[-1], batch + 1
+
+
+async def _org_lists(
+    c: ch.ContentShardClient, shard_id: int, found: Placements, result: Result
+) -> None:
+    """The org lists' steps after the deletes, for every active namespace: their sums lose
+    the members of models namespaces stopped serving and gain the members of re-listed
+    ones."""
+    with within():
+        result.retired += await org_lists.retire(c, shard_id, found.active)
+        orgs = {e.org_id: e.org for e in found.active}
+        result.summed += await org_lists.sum_relisted(c, shard_id, orgs)
+
+
+async def finish_drops(
+    c: ch.ContentShardClient, shard_id: int, dropped: Sequence[Placed], *, cell_rows: bool = True
+) -> None:
+    """Each dropped namespace's rows have left shard `shard_id`: its restore markers go and,
+    with `cell_rows`, its batch logs, its term statistics, its org lists' records on the
+    shard and its lease rows, then its `placement` row turns `dropped` one generation up
+    with its names cleared, which keeps its ids from being issued again, and the rows below
+    it go. Until the `dropped` row is in, a run that failed finds the namespace `dropping`
+    again and repeats every step. A restore passes `cell_rows` False for a namespace whose
+    directory row places it on another shard of the cell, which still writes those rows."""
     pairs = {(p.org_id, p.ns_id) for p in dropped}
+    orgs = {p.org for p in dropped}
     await store.forget_restores(c, pairs)
-    await store.forget_cell_rows({p.org for p in dropped}, pairs)
-    async with content_directory.writing() as w:
-        for p in dropped:
-            await content_directory.forget_leases(w, p.org_id, p.ns_id)
+    if cell_rows:
+        await store.forget_cell_rows(orgs, pairs)
+        await store.forget_org_lists(orgs, shard_id, pairs)
+        async with content_directory.writing() as w:
+            for p in dropped:
+                await content_directory.forget_leases(w, p.org_id, p.ns_id)
     await content_placement.insert(
         c,
         [Placed(p.org_id, p.ns_id, p.generation + 1, "dropped", p.cell, "", "") for p in dropped],

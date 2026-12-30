@@ -257,9 +257,9 @@ async def test_coarse_or_filtered_selections_exclude_marked_spend(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scoped", [False, True])
-async def test_only_a_flat_platform_admin_sees_marked_fine_spend(
-    world: CostWorld, monkeypatch: pytest.MonkeyPatch, scoped: bool
+@pytest.mark.parametrize("roles", [(Role.ORG_ADMIN,), (Role.ADMIN, Role.PLATFORM_ADMIN)])
+async def test_only_an_org_admin_sees_marked_fine_spend(
+    world: CostWorld, monkeypatch: pytest.MonkeyPatch, roles: tuple[Role, ...]
 ) -> None:
     await world.insert()
     await world.fold()
@@ -267,14 +267,14 @@ async def test_only_a_flat_platform_admin_sees_marked_fine_spend(
         subject="operator",
         org=world.org,
         namespaces=("notes",),
-        roles=(Role.PLATFORM_ADMIN,),
+        roles=roles,
         is_service_account=False,
-        ns_roles=(("notes", "admin"),) if scoped else (),
     )
     monkeypatch.setattr(context, "current_auth", lambda: auth)
     out = await world.summary(monkeypatch, group_by=["agent"])
-    assert out.total_cost_usd == (0.25 if scoped else 5.25)
-    assert out.total_ops == (2 if scoped else 4)
+    org_admin = Role.ORG_ADMIN in roles
+    assert out.total_cost_usd == (5.25 if org_admin else 0.25)
+    assert out.total_ops == (4 if org_admin else 2)
     assert out.total_errors == 1
 
 
@@ -295,37 +295,37 @@ async def test_marked_only_totals_have_no_latency_or_cache_samples(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operator", [False, True])
-async def test_a_marked_requests_unpriced_count_goes_to_a_platform_admin_alone(
-    world: CostWorld, monkeypatch: pytest.MonkeyPatch, operator: bool
+@pytest.mark.parametrize("org_admin", [False, True])
+async def test_a_marked_requests_unpriced_count_goes_to_an_org_admin_alone(
+    world: CostWorld, monkeypatch: pytest.MonkeyPatch, org_admin: bool
 ) -> None:
     """A namespace-day total and the budget fold a marked request's ops and spend in for
-    every reader, but its unpriced count derives from its model, which goes to a platform
-    admin alone."""
+    every reader, but its unpriced count derives from its model, which goes to an org admin
+    alone."""
     await world.insert()
     await world.fold()
-    if operator:
+    if org_admin:
         auth = AuthInfo(
-            subject="operator",
+            subject="owner",
             org=world.org,
             namespaces=("notes",),
-            roles=(Role.PLATFORM_ADMIN,),
+            roles=(Role.ORG_ADMIN,),
             is_service_account=False,
         )
         monkeypatch.setattr(context, "current_auth", lambda: auth)
     out = await world.summary(monkeypatch, group_by=["namespace", "day"])
-    assert out.total_ops == 4 and out.total_unpriced_ops == (2 if operator else 0)
+    assert out.total_ops == 4 and out.total_unpriced_ops == (2 if org_admin else 0)
     monkeypatch.setattr(ch_module, "get_client", lambda: world.reader)
     status = await handlers.handle_budget_status(
         BudgetStatusInput(org=world.org, namespace="notes")
     )
     assert status.spent_24h_usd == 5.25
-    assert (status.partial, status.unpriced_ops) == ((True, 2) if operator else (False, 0))
-    # An operator's scope of the org: all of it.
+    assert (status.partial, status.unpriced_ops) == ((True, 2) if org_admin else (False, 0))
+    # An org admin's scope of the org: all of it.
     org_wide = await cost.org_unpriced_ops_24h(
-        world.org, "", {}, include_marked=operator, ch=world.reader
+        world.org, "", {}, include_marked=org_admin, ch=world.reader
     )
-    assert org_wide == (3 if operator else 0)
+    assert org_wide == (3 if org_admin else 0)
 
 
 @pytest.mark.asyncio
@@ -340,10 +340,10 @@ async def test_each_rollup_row_carries_its_unpriced_count_under_the_limit(
     if folded:
         await world.fold()
     auth = AuthInfo(
-        subject="operator",
+        subject="owner",
         org=world.org,
         namespaces=("notes",),
-        roles=(Role.PLATFORM_ADMIN,),
+        roles=(Role.ORG_ADMIN,),
         is_service_account=False,
     )
     monkeypatch.setattr(context, "current_auth", lambda: auth)

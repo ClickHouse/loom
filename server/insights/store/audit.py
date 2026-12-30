@@ -200,7 +200,7 @@ async def list_page(
     resolver_memory_ids: list[str] | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
-    before: tuple[datetime, str, str | None] | None = None,
+    before: tuple[datetime, str] | None = None,
     write: tuple[datetime, str] | None = None,
     document: tuple[list[str], list[str]] | None = None,
     term: tuple[str, str | None] | None = None,
@@ -211,11 +211,10 @@ async def list_page(
     """One page of an org's events, newest first: at most `limit` rows
     inside the caller-visible `scope_where` (built by the handler's
     visibility decision), whose actor is exactly one of `actors` when
-    given, strictly older than the keyset `before` =
-    (ts, request_id, row_hash) of the previous page's last row. Two rows can share
-    a millisecond and a request id (one write's several audit rows), so the per-row
-    hash breaks the tie; a cursor without the hash (row_hash None) keysets on
-    (ts, request_id), and the handler then never ends a page inside one write.
+    given, strictly older than the keyset `before` = (ts, request_id) of the
+    previous page's last write. One write's several audit rows share a millisecond
+    and a request id, and their hashes need not differ (a legacy row has none), so the
+    reader never ends a page inside one write (`audit_pages.whole_writes`).
     `write` = (ts, request_id) keeps only that one write's rows. `document` =
     (address hashes, addresses) keeps only the DOCUMENT_EVENTS rows that name one of
     them: a hash in `address_sha256`, `address_sha256s` or `released_sha256s`, an
@@ -246,16 +245,9 @@ async def list_page(
         where += " AND ts < {until:DateTime64(3)}"
         params["until"] = until if until.tzinfo is not None else until.replace(tzinfo=UTC)
     if before is not None:
-        cur_ts, cur_rid, cur_hash = before
+        cur_ts, cur_rid = before
         # Keyset via tuple comparison.
-        if cur_hash is not None:
-            where += (
-                f" AND (ts, request_id, row_hash) < "
-                f"({_ts_sql(cur_ts)}, {{c_rid:String}}, {{c_hash:FixedString(64)}})"
-            )
-            params["c_hash"] = cur_hash
-        else:
-            where += f" AND (ts, request_id) < ({_ts_sql(cur_ts)}, {{c_rid:String}})"
+        where += f" AND (ts, request_id) < ({_ts_sql(cur_ts)}, {{c_rid:String}})"
         params["c_rid"] = cur_rid
     if write is not None:
         where += f" AND ts = {_ts_sql(write[0])} AND request_id = {{w_rid:String}}"

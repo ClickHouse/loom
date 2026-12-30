@@ -16,7 +16,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, NoReturn
 
-from server.core.naming import is_mirror_name, is_reserved_name, named
+from server.core.naming import is_mirror_name, is_reserved_name, named, target_of
 from server.erasure.domain.person_hash import (
     label_hashes,
     normalize_identifier,
@@ -297,8 +297,8 @@ def names_reserved(scope_type: str, scope_value: str) -> bool:
 
 
 def only_reserved(scope_type: str, scope_value: str) -> bool:
-    """Whether a namespace scope names reserved names and nothing else: such a saga is a
-    platform admin's to see."""
+    """Whether a namespace scope names reserved names and nothing else: such a saga is
+    Loom's own (a repository's retirement registers it), which no caller lists or reads."""
     names = _scope_namespaces(scope_type, scope_value)
     return bool(names) and all(is_reserved_name(ns) for ns in names)
 
@@ -393,19 +393,22 @@ def may_cover_links(scope_type: str, scope_value: str, namespace: str) -> bool:
 def may_cover_intake(
     scope_type: str, scope_value: str, namespace: str, sessions: Collection[str]
 ) -> bool:
-    """Whether an unfinished erasure may reach intake of rows of `namespace` whose session
-    ids are `sessions`: a session scope only its own session's rows (an unreadable one
-    every row), a speaker scope none (late extractor rows are the saga's to purge), any
-    other scope as `may_cover`."""
+    """Whether an unfinished erasure may reach intake of rows stored under `namespace`
+    whose session ids are `sessions`: a session scope only its own session's rows (an
+    unreadable one every row), a speaker scope none (late extractor rows are the saga's to
+    purge), any other scope as `may_cover`. A row stored in a derived shadow is judged as
+    one of its target: a namespace erasure erases the shadow with it (`erased_scope`), and
+    a session erasure the session's turns under both names."""
+    target = target_of(namespace)
     if scope_type == "speaker":
         return False
     if scope_type != "session":
-        return may_cover(scope_type, scope_value, namespace)
+        return may_cover(scope_type, scope_value, target)
     try:
         scope = parse_session_scope(scope_value)
     except ValueError:
         return True
-    return scope.namespace == namespace and scope.session_id in sessions
+    return scope.namespace == target and scope.session_id in sessions
 
 
 def _scope_object(scope_value: str) -> dict[str, Any] | None:

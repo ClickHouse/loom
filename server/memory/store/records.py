@@ -15,7 +15,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import label_scope, naming, pg
+from server.core import audit_label, label_scope, naming, pg
 from server.core.ch import late_send, query_step_tag, start_guard, write_limit_s
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
@@ -23,6 +23,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import PROPOSED_TAG, SCHEMA_NAME
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SHA
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.pr_block_select import KeyRowFacts
 from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT, current_record_sql
 from server.memory.domain.redaction_lineage import Version
@@ -193,7 +194,7 @@ LIMIT {{lim:UInt32}}"""
 _KIND_RECORD_HISTORY = """
 SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
   record_json, created_at, toString(status) AS state, valid_at, valid_to, version,
-  source_class
+  source_class, namespace, label_set_id, reach_removed
 FROM loom.memory_records FINAL
 WHERE org = {org:String} AND /*label*/ AND schema_name = {schema:String}
   AND status IN ('active', 'superseded') AND tombstoned_at IS NULL
@@ -216,6 +217,21 @@ SELECT memory_key, toString(record_id) AS rid, record_json, valid_at, created_at
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
   AND memory_key IN {{keys:Array(String)}}"""
+
+# The active record each key is judged by, its id and label columns alone and no content,
+# read whatever the request may read: one row a key on the sort key's prefix, the
+# extractor's when it holds one, else the first by writer, and of one writer's racing
+# records the newest (`decision_sample._preferred` orders a read's records alike).
+_JUDGED_RECORD_LABELS = f"""
+SELECT memory_key, toString(record_id) AS rid, label_set_id, reach_removed
+FROM loom.memory_records FINAL
+WHERE {_ACTIVE}
+  AND memory_key IN {{keys:Array(String)}}
+ORDER BY memory_key,
+  NOT (identity_agent = {{agent:String}} AND user_id = {{user_id:String}}
+       AND session_id = {{session_id:String}}),
+  identity_agent, user_id, session_id, version DESC, toString(record_id)
+LIMIT 1 BY memory_key"""
 
 
 # Decision record versions by (memory_key, record_id), active or superseded: a version a
@@ -512,6 +528,11 @@ class KindRecord(NamedTuple):
     # The class the record stores, by which a row a settle writes from it is stored
     # (`decision.kept_class`); '' for a record that stores none.
     source_class: str = ""
+    # Its label columns, which `kind_record_history` reads: the name it is stored under,
+    # its set there, and the removals its writer's row carried when it was written.
+    namespace: str = ""
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
 
 class WriterRecord(NamedTuple):
@@ -879,8 +900,9 @@ async def kind_record_history(
 ) -> list[KindRecord]:
     """Every active or superseded record of `schema` of each of `writers`, as (memory_key,
     agent, user_id, session_id), oldest first, the newest
-    `KIND_RECORD_HISTORY_PER_WRITER` of each; the writers bound a slice at a time. Read
-    from ClickHouse under either authority, as every record is."""
+    `KIND_RECORD_HISTORY_PER_WRITER` of each, with its label columns, which a read that
+    serves what a record states notes; the writers bound a slice at a time. Read from
+    ClickHouse under either authority, as every record is."""
     ch = ch or _default_client()
     per = KIND_RECORD_HISTORY_PER_WRITER
     params: dict[str, Any] = {"org": org, "schema": schema, "per": per}
@@ -904,6 +926,9 @@ async def kind_record_history(
                 r["valid_to"],
                 int(r["version"]),
                 str(r["source_class"]),
+                str(r["namespace"]),
+                int(r["label_set_id"]),
+                tuple(map(str, r["reach_removed"])),
             )
             for r in rows
         ),
@@ -989,10 +1014,13 @@ async def active_decision_records(
     namespace: str,
     keys: list[str],
     *,
+    own_rows: bool = False,
     ch: _CHClient | None = None,
 ) -> list[DecisionRecord]:
     """The active decision records under `keys`, each with its stored version, the keys
-    bound a slice at a time; under Postgres the keys' heads."""
+    bound a slice at a time; under Postgres the keys' heads, which the namespace itself
+    holds. With `own_rows`, the namespace's own records alone, none of its derived
+    shadow's (`label_scope.without_shadows`), as `scoped_record_rows` reads them."""
     if pg.enabled():
         rows = await pg_records.kind_heads(org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG)
     else:
@@ -1002,9 +1030,10 @@ async def active_decision_records(
             "keys": keys,
             "proposed": PROPOSED_TAG,
         }
-        sql = await label_scope.filled(
-            _ACTIVE_DECISION_RECORDS, params, org=org, targets=[namespace]
-        )
+        scope = await label_scope.scope(org, [namespace])
+        if own_rows:
+            scope = label_scope.without_shadows(scope)
+        sql = label_scope.fill(_ACTIVE_DECISION_RECORDS, scope, params)
         rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return [
         DecisionRecord(
@@ -1020,6 +1049,52 @@ async def active_decision_records(
         )
         for r in rows
     ]
+
+
+class JudgedRecord(NamedTuple):
+    """The active decision record a key is judged by (`judged_record_labels`): its id, and
+    whether it carries a label (`audit_label.label_of`)."""
+
+    record_id: str
+    carries_label: bool
+
+
+async def judged_record_labels(
+    org: str,
+    namespace: str,
+    keys: list[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, JudgedRecord]:
+    """The active decision record each of `keys` is judged by: the extractor's
+    (`EXTRACTOR_WRITER`) when it holds one at the key, else the first by writer, the
+    newest of one writer's racing records; under Postgres the key's one head, judged by its
+    writer's memory row at the key (`pg_records.head_labels`). A key with no active record
+    is absent. The statement takes no label condition, so it is the same whoever asks and
+    reads a record the request may not, and it reads the record's id and label columns
+    alone, never its content; the keys are bound a slice at a time, one row a key."""
+    if pg.enabled():
+        rows = await pg_records.head_labels(org, namespace, SCHEMA_NAME, keys)
+    else:
+        agent, user_id, session_id = EXTRACTOR_WRITER
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": namespace,
+            "schema": SCHEMA_NAME,
+            "keys": keys,
+            "agent": agent,
+            "user_id": user_id,
+            "session_id": session_id,
+        }
+        rows = await query_all_sliced(
+            ch or _default_client(), _JUDGED_RECORD_LABELS, params, "keys"
+        )
+    return {
+        str(r["memory_key"]): JudgedRecord(
+            str(r["rid"]), audit_label.label_of(r, namespace) is not None
+        )
+        for r in rows
+    }
 
 
 async def any_decision_record(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:

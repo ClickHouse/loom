@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api/guardrails";
 import * as terms from "../../api/screenTerms";
-import type { ExtractionPolicy, OrgModelCalls } from "../../api/guardrails";
+import type { ExtractionPolicy, OrgModelCalls, OrgPublicGrants } from "../../api/guardrails";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
 import { useStore } from "../../lib/state";
@@ -20,6 +20,8 @@ vi.mock("../../api/guardrails", async (importOriginal) => {
     clearExtractionPolicy: vi.fn(),
     getOrgModelCalls: vi.fn(),
     setOrgModelCalls: vi.fn(),
+    getOrgPublicGrants: vi.fn(),
+    setOrgPublicGrants: vi.fn(),
   };
 });
 vi.mock("../../api/screenTerms", () => ({ screenTermsList: vi.fn(), screenTermsSet: vi.fn() }));
@@ -38,7 +40,18 @@ const CALLS: OrgModelCalls = {
   locked: false,
   locked_by: "",
 };
+// Off, as an org that never set it, with three collections and a repository granted to `public`.
+const PUBLIC: OrgPublicGrants = {
+  enabled: false,
+  reason: "",
+  updated_by: "",
+  updated_at: null,
+  collections: 3,
+  repositories: 1,
+};
 const scope = { org: "acme", namespace: "team" };
+/** An org admin of acme on a token they use themselves. */
+const ORG_ADMIN = { authenticated: true, subject: "ops@acme.example", org: "acme", roles: ["org_admin"] };
 
 beforeEach(() => {
   useStore.setState({ identity: { ...scope, agent: "loom-ui" } });
@@ -46,6 +59,7 @@ beforeEach(() => {
     policy(s === "org" ? "Never store card numbers." : ""),
   );
   vi.mocked(api.getOrgModelCalls).mockResolvedValue(CALLS);
+  vi.mocked(api.getOrgPublicGrants).mockResolvedValue(PUBLIC);
 });
 afterEach(() => {
   cleanup();
@@ -130,6 +144,8 @@ describe("OrgGuardrails", () => {
 
   it("switches the org's model calls off only after a confirmation", async () => {
     vi.mocked(api.setOrgModelCalls).mockResolvedValue({ ...CALLS, enabled: false });
+    // Public grants on, so the one "Off" is the model calls'.
+    vi.mocked(api.getOrgPublicGrants).mockResolvedValue({ ...PUBLIC, enabled: true });
     render(<OrgGuardrails />);
     await userEvent.click(await screen.findByRole("switch", { name: "Model calls" }));
     expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ danger: true }));
@@ -138,12 +154,14 @@ describe("OrgGuardrails", () => {
     expect(await screen.findByText("Off")).toBeInTheDocument();
   });
 
-  it("lets a platform admin switch calls back on under the lock", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "root", org: "*", roles: ["platform_admin"] } });
+  it("holds the switch under the lock for an org admin who is also a platform admin", async () => {
+    // The page's op is the org admin's; the platform admin's switch is an admin route.
+    useStore.setState({
+      whoami: { authenticated: true, subject: "root", org: "acme", roles: ["org_admin", "platform_admin"] },
+    });
     vi.mocked(api.getOrgModelCalls).mockResolvedValue({ ...CALLS, enabled: false, locked: true, locked_by: "root" });
     render(<OrgGuardrails />);
-    expect(await screen.findByRole("switch", { name: "Model calls" })).toBeEnabled();
-    expect(screen.queryByText(/only they can switch them on/)).toBeNull();
+    expect(await screen.findByRole("switch", { name: "Model calls" })).toBeDisabled();
   });
 
   it("says a failed read failed, with Retry", async () => {
@@ -166,5 +184,107 @@ describe("OrgGuardrails", () => {
     expect(await screen.findByRole("switch", { name: "Model calls" })).toBeDisabled();
     expect(screen.getByText(/only they can switch them on/)).toBeInTheDocument();
     expect(screen.queryByLabelText("Reason (sent with the switch)")).toBeNull();
+  });
+
+  it("turns public grants on only after a confirmation that says who can then read what they name", async () => {
+    useStore.setState({ whoami: ORG_ADMIN });
+    vi.mocked(api.setOrgPublicGrants).mockResolvedValue({ ...PUBLIC, enabled: true, reason: "Partner docs" });
+    render(<OrgGuardrails />);
+    const toggle = await screen.findByRole("switch", { name: "Public grants" });
+    expect(toggle).not.toBeChecked();
+    expect(
+      screen.getByText("3 collections and 1 repository hold a public grant, which serves nothing while this is off."),
+    ).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Reason (sent with the public grants switch)"), "Partner docs");
+    await userEvent.click(toggle);
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Turn public grants on for acme?",
+        message:
+          "Collections and repositories granted readable outside the org can then be read by anyone a reply goes to, people outside the org included. 3 collections and 1 repository hold such a grant now. Labels whose removal depends on what the public reads may apply again, hiding some rows written from other places from readers who do not hold those places until this is turned back.",
+        confirmLabel: "Turn on",
+        danger: true,
+      }),
+    );
+    await waitFor(() => expect(api.setOrgPublicGrants).toHaveBeenCalledWith("acme", true, "Partner docs"));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Public grants on for acme", "ok"));
+    expect(await screen.findByRole("switch", { name: "Public grants" })).toBeChecked();
+  });
+
+  it("turns public grants off saying how many collections and repositories hold one", async () => {
+    vi.mocked(api.getOrgPublicGrants).mockResolvedValue({ ...PUBLIC, enabled: true });
+    vi.mocked(api.setOrgPublicGrants).mockResolvedValue(PUBLIC);
+    render(<OrgGuardrails />);
+    await userEvent.click(await screen.findByRole("switch", { name: "Public grants" }));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Turn public grants off for acme?",
+        message:
+          "Grants readable outside the org stop serving. 3 collections and 1 repository hold such a grant now. The grants stay, and serve again when public grants are turned back on. Labels whose removal depends on what the public reads may apply again, hiding some rows written from other places from readers who do not hold those places until this is turned back.",
+        confirmLabel: "Turn off",
+      }),
+    );
+    await waitFor(() => expect(api.setOrgPublicGrants).toHaveBeenCalledWith("acme", false, ""));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Public grants off for acme", "ok"));
+  });
+
+  it.each([
+    [{ collections: 0, repositories: 0 }, "No collection or repository holds a public grant."],
+    [
+      { collections: null, repositories: 1 },
+      "How many collections and repositories hold a public grant could not be read.",
+    ],
+  ])("says %o in words, and confirms with no count", async (counts, line) => {
+    useStore.setState({ whoami: ORG_ADMIN });
+    vi.mocked(api.getOrgPublicGrants).mockResolvedValue({ ...PUBLIC, ...counts });
+    vi.mocked(api.setOrgPublicGrants).mockResolvedValue({ ...PUBLIC, ...counts, enabled: true });
+    render(<OrgGuardrails />);
+    await userEvent.click(await screen.findByRole("switch", { name: "Public grants" }));
+    expect(screen.getByText(line)).toBeInTheDocument();
+    expect(confirmAction).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        message:
+          "Collections and repositories granted readable outside the org can then be read by anyone a reply goes to, people outside the org included. Labels whose removal depends on what the public reads may apply again, hiding some rows written from other places from readers who do not hold those places until this is turned back.",
+      }),
+    );
+    await userEvent.click(await screen.findByRole("switch", { name: "Public grants", checked: true }));
+    expect(confirmAction).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        message:
+          "Grants readable outside the org stop serving. The grants stay, and serve again when public grants are turned back on. Labels whose removal depends on what the public reads may apply again, hiding some rows written from other places from readers who do not hold those places until this is turned back.",
+      }),
+    );
+  });
+
+  it("says a failed read of the public grant setting failed, with Retry", async () => {
+    vi.mocked(api.getOrgPublicGrants).mockRejectedValueOnce(new Error("boom"));
+    render(<OrgGuardrails />);
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("switch", { name: "Public grants" })).toBeInTheDocument();
+    expect(api.getOrgPublicGrants).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves public grants as they are when the confirmation is declined", async () => {
+    useStore.setState({ whoami: ORG_ADMIN });
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    render(<OrgGuardrails />);
+    await userEvent.click(await screen.findByRole("switch", { name: "Public grants" }));
+    expect(confirmAction).toHaveBeenCalledTimes(1);
+    expect(api.setOrgPublicGrants).not.toHaveBeenCalled();
+    expect(screen.getByRole("switch", { name: "Public grants" })).not.toBeChecked();
+  });
+
+  it("lets an org admin on a scoped token turn public grants off, never on", async () => {
+    useStore.setState({ whoami: { ...ORG_ADMIN, ns_roles: { team: "admin" } } });
+    const { unmount } = render(<OrgGuardrails />);
+    expect(await screen.findByRole("switch", { name: "Public grants" })).toBeDisabled();
+    expect(
+      screen.getByText("Only an org admin signed in with their own account can turn public grants on."),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Reason (sent with the public grants switch)")).toBeNull();
+    unmount();
+    vi.mocked(api.getOrgPublicGrants).mockResolvedValue({ ...PUBLIC, enabled: true });
+    render(<OrgGuardrails />);
+    expect(await screen.findByRole("switch", { name: "Public grants" })).toBeEnabled();
   });
 });

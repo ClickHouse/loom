@@ -9,7 +9,11 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from server.code.domain.index.test_conventions import TS_TEST_VARIANT
+from server.code.domain.index.test_conventions import (
+    TS_TEST_DIR_PATTERN,
+    TS_TEST_VARIANT,
+    in_type_test_dir,
+)
 from server.code.domain.search_scope import SearchScope
 from server.core.ch_params import chunks
 
@@ -158,6 +162,7 @@ def is_test_path(path: str) -> bool:
         or ".test." in p
         or ".spec." in p
         or bool(TS_TEST_VARIANT.search(p))
+        or in_type_test_dir(p)
     )
 
 
@@ -171,7 +176,7 @@ def skip_tests_sql(col: str) -> str:
         f" AND NOT (startsWith({col}, 'tests/') OR {col} LIKE '%/tests/%'"
         f" OR {col} LIKE '%/test/%' OR {col} LIKE '%\\\\_test.%'"
         f" OR {col} LIKE '%.test.%' OR {col} LIKE '%.spec.%'"
-        f" OR match({col}, '{TS_TEST_VARIANT.pattern}'))"
+        f" OR match({col}, '{TS_TEST_VARIANT.pattern}|{TS_TEST_DIR_PATTERN}'))"
     )
 
 

@@ -1,12 +1,11 @@
 """OAuth 2.1 Authorization Server: sign-in for the CLI, the SDK and MCP clients.
 
-`router` (mounted whenever auth is on) serves the device grant (device.py),
-the token and revocation endpoints, the IdP callback and the dashboard's SSO
-sign-in; `connect_router` adds MCP one-click connect when
-`LOOM_OAUTH_ENABLED=true`. Loom issues its own JWTs; under
-`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP authenticates the person (oidc.py),
-and members of one of its groups (`LOOM_OIDC_PLATFORM_ADMIN_GROUP`) sign in as
-platform_admin. On an org's host, an org with its own sign-in connection
+`router` (mounted whenever auth is on) serves the device grant (device.py), the token and
+revocation endpoints, the IdP callback and the dashboard's SSO sign-in; `connect_router`
+adds MCP one-click connect when `LOOM_OAUTH_ENABLED=true`. Loom issues its own JWTs; under
+`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP authenticates the person (oidc.py), and members of
+one of its groups (`LOOM_OIDC_PLATFORM_ADMIN_GROUP`) sign in with platform_admin beside
+their member role. On an org's host, an org with its own sign-in connection
 (`org_connections`) signs in through its IdP instead, which calls back on that host and
 confers no platform role. State lives in oauth_store.py. The flows, sessions and threat
 model are in docs/architecture/security.md ("OIDC and OAuth").
@@ -50,7 +49,7 @@ from server.auth.attempts import (
     Busy,
     address_key,
     admit,
-    admit_all,
+    allow_all_or_busy,
     client_address,
     known_over,
     slot,
@@ -638,7 +637,7 @@ async def authorize_submit(request: Request) -> Response:
     except (OrgSuspendedError, OrgNotFoundError) as e:
         raise OAuthError("access_denied", 403, description=e.message) from None
     # Before the consent page or the code: either leads to a session.
-    await admit_password_session(resolved[1], resolved[0], address)
+    await admit_password_session(resolved, address=address)
     if client_metadata.is_url_client(client_id):
         # A public client reads as the person: they approve what it reads before any code.
         pending = {
@@ -1430,7 +1429,9 @@ async def _signed_in_as(
         # be finished after the operator changed or cleared the setting.
         matched = pending.get("matched_admin_group")
         if matched and matched == settings.oidc_platform_admin_group:
-            identity = (identity[0], identity[1], identity[2], ["platform_admin"])
+            from server.auth.login import with_platform_admin
+
+            identity = (identity[0], identity[1], identity[2], with_platform_admin(identity[3]))
     if verified_claims is not None:
         try:
             await sso_links.attest_domain(email, identity[1], identity[0], verified_claims)
@@ -2121,7 +2122,7 @@ async def password_session(identity: Identity, since: int, *, address: str) -> I
     limits could not be read or the session could not be issued in time, which the person
     retries."""
     subject, org, namespaces, roles = identity
-    await admit_password_session(org, subject, address)
+    await admit_password_session(identity, address=address)
     family = new_jti()
     grant: Grant = {
         "client_id": sign_in_client.CLIENT_ID,
@@ -2156,15 +2157,16 @@ async def password_session(identity: Identity, since: int, *, address: str) -> I
     return done
 
 
-async def admit_password_session(org: str, subject: str, address: str) -> None:
+async def admit_password_session(identity: Identity, *, address: str) -> None:
     """Count a good password that starts a session (a dashboard sign-in, a sign-up, the
     authorize form's, the device page's) against its account's and its client address's
     hourly limits, or raise: 429 past either, or while this process checks as many as it
     takes at once; 503 when the counts cannot be read, so an unread limit admits nothing."""
+    subject, org, _namespaces, _roles = identity
     account, by_address = f"{org}/{subject}", address_key(address)
     gates = [(_password_sessions_by_account, account), (_password_sessions_by_address, by_address)]
     try:
-        admitted = await admit_all(gates)
+        admitted = await allow_all_or_busy(gates)
     except Busy:
         raise _sessions_throttled("Too many sign-ins at once; try again in a second.", 1) from None
     except Exception as e:  # a limit that cannot be read admits no session
@@ -2679,7 +2681,7 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     if grant.get("kind") == "delegation":
         return await _refresh_delegation(grant)
     _refuse_lost_upstream(grant)  # first: a failure below puts the grant back
-    from server.auth.login import refreshed_roles
+    from server.auth.login import refreshed_roles, with_platform_admin
 
     # exp is always saved as mint time + _REFRESH_TTL.
     issued_at = int(grant["exp"]) - _REFRESH_TTL
@@ -2726,9 +2728,9 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     if connection is not None:
         roles = await _connection_roles(grant, connection, id_token, access_token)
     # Asked only when LOOM_PLATFORM_ADMINS did not keep the role, of a session that held it.
-    elif roles != ["platform_admin"] and "platform_admin" in grant["roles"]:
+    elif "platform_admin" not in roles and "platform_admin" in grant["roles"]:
         if await _still_in_group(grant, oidc.env(), id_token, access_token):
-            roles = ["platform_admin"]
+            roles = with_platform_admin(roles)
         else:
             log.info("oauth refresh: session %s refreshes without platform_admin", grant["family"])
     return await issue_tokens(

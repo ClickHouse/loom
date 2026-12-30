@@ -268,6 +268,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # extraction work past the deployment's bound. The read, org.model_calls, stays
         # callable.
         "org.set_model_calls",
+        # Its public-grant switch: on serves every collection and repository granted to
+        # public to anyone a reply goes to. The read, org.public_grants, stays callable.
+        "org.set_public_grants",
         # Its outbound screen terms: what every answer for a shared audience may not
         # carry, and a list an agent must not read. content.screen stays callable.
         "content.screen_terms.set",
@@ -295,6 +298,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "erasure.status",
         # Audit + cost dashboards.
         "audit.list",
+        # A platform admin's read of the mirror purges a backup purge needs, from the API or
+        # an SDK.
+        "audit.mirror_purges",
         # A paged browse of read receipts: an admin reads them on the dashboard or with
         # the CLI. A placement for the browse, not an access rule.
         "audit.reads",

@@ -3,10 +3,11 @@
 queued chunks to the content embedder and returns their vectors to their namespaces'
 writers.
 
-A pass gives the cell's shards turns, each an even share of the time the pass has left, from
-a shard this process's holder name picks, so the workers pods spread over them. A turn holds
-the shard's drain lease (`content-drain:<shard>`) and runs batches until its time is spent
-or the queue is empty; a shard another process drains is passed over.
+A pass gives every shard of the cell but those a restore replaced a turn, each an even share
+of the time the pass has left, from a shard this process's holder name picks, so the workers
+pods spread over them. A turn holds the shard's drain lease (`content-drain:<shard>`) and
+runs batches until its time is spent or the queue is empty; a shard another process drains
+is passed over.
 
 A turn's round-robin (`embed_drain.Fair`) runs over a window of the shard's orgs with queued
 chunks (`embed_queue.next_org`), from the org after the one it served last, as many as
@@ -22,8 +23,10 @@ window has handed out `content_embed_drain_read_chunks` chunks, or emptied, the 
 opens. Each batch picks up to `content_embed_drain_batch_chunks` and:
 
 1. reads the heads of its versions beside the segments their windows reach, then unwraps the
-   live versions' document keys in one key statement: a version whose head is no longer
-   `live` is opened for nothing, and its queue rows are deleted with their counts;
+   live versions' document keys in one key statement, a deleted source key a legal hold
+   keeps included, and a document hold's `held_keys` row where the source key is gone: a
+   version whose head is no longer `live`, or that neither opens, is opened for nothing,
+   and its queue rows are deleted with their counts;
 2. rebuilds each chunk's embedding input from its window's segments
    (`segments.stored_input`) and sends it once to each provider call its models need, a call
    of each org: the served embedder once for every prefix model, each cut from that one
@@ -73,10 +76,10 @@ from server.knowledge.domain.content_seal import DocumentKey
 from server.knowledge.domain.content_vectors import int8_of
 from server.knowledge.domain.embed_drain import Fair
 from server.knowledge.domain.segments import Segment
-from server.knowledge.store import content_metering, source_keys
+from server.knowledge.store import content_metering, shard_holds, source_keys
 from server.knowledge.store import embed_queue as store
 from server.knowledge.store.content_vectors import unembedded_metric
-from server.knowledge.store.embed_queue import ChunkKey, Cursor, Queued, VersionKey
+from server.knowledge.store.embed_queue import ChunkKey, Cursor, Queued, QueueRow, VersionKey
 from server.llm import customer
 from server.llm.identity import Attribution
 from server.settings import settings
@@ -207,15 +210,15 @@ def _rotated(shards: Sequence[int]) -> list[int]:
 
 
 async def drain(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default, each turn an even
-    share of the time the pass has left. A shard whose turn failed sits out the rest of the
-    pass; an embedder that failed ends it."""
+    """One pass over `shards`, every content shard no restore replaced by default, each turn
+    an even share of the time the pass has left. A shard whose turn failed sits out the rest
+    of the pass; an embedder that failed ends it."""
     result = Result()
     refused = await org_registry.work_refused()
     if refused is None:
         return result
     if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
+        shards = await content_directory.serving_shards()
     turns = _rotated(shards)
     pace = _Pace()
     left_work = failed = False
@@ -603,7 +606,7 @@ async def _drop_retired(batch: _Batch, retired: Sequence[Queued]) -> None:
     """Delete the queue rows of `retired`, chunks of an id their namespace's name no longer
     holds (a namespace erasure gives the name a fresh one), unsent. Their counts stay under
     that id, which no search reads."""
-    rows: dict[tuple[int, int], list[tuple[int, bytes, int, int, str]]] = defaultdict(list)
+    rows: dict[tuple[int, int], list[QueueRow]] = defaultdict(list)
     for q in retired:
         rows[q.org_id, q.key[1]] += [(at, *q.key[2:], m) for at, m in q.rows]
     for (org_id, ns_id), found in sorted(rows.items()):
@@ -616,19 +619,19 @@ async def _open(
     entries: Mapping[tuple[str, str], Entry],
 ) -> dict[ChunkKey, tuple[list[Segment], DocumentKey] | None]:
     """Each picked chunk's window opened, its segments with its version's document key, or
-    None where its version ended: its head is no longer `live`, its source key was erased,
-    or a segment its window reaches is missing. A chunk whose version the shard holds no
-    head of yet, whose writer's batch is still landing, is left out. One shard statement
-    reads the heads with each chunk's segment and the next, one key statement unwraps the
-    keys (`_documents`), and others read the further segments a window reaches
-    (`_windows`)."""
+    None where its version ended: its head is no longer `live`, its source key was erased
+    and no legal hold keeps it, or a segment its window reaches is missing. A chunk whose
+    version the shard holds no head of yet, whose writer's batch is still landing, is left
+    out. One shard statement reads the heads with each chunk's segment and the next, one
+    key statement unwraps the keys (`_documents`), and others read the further segments a
+    window reaches (`_windows`)."""
     if not picked:
         return {}
     asked: dict[VersionKey, set[int]] = defaultdict(set)
     for q in picked:
         asked[q.version] |= {q.key[4], q.key[4] + 1}
     rows = await store.segments(client, asked)
-    documents = await _documents(rows, entries)
+    documents = await _documents(client, rows, entries)
     ended: dict[ChunkKey, tuple[list[Segment], DocumentKey] | None] = {
         q.key: None for q in picked if q.version in rows and q.version not in documents
     }
@@ -638,23 +641,35 @@ async def _open(
 
 
 async def _documents(
+    client: ch.ContentShardClient,
     rows: Mapping[VersionKey, Sequence[Mapping[str, Any]]],
     entries: Mapping[tuple[str, str], Entry],
 ) -> dict[VersionKey, DocumentKey]:
     """The document key of each version of `rows` whose head is `live`, unwrapped with its
-    source key, every source key read in one key statement. A version whose source key was
-    erased has none."""
-    names = {(e.org_id, e.ns_id): (e.org, e.namespace) for e in entries.values()}
+    source key, every source key read in one key statement, a deleted one a legal hold
+    keeps included. A version whose source key is gone opens through the `held_keys` row a
+    document hold keeps of it, read on the shard behind `client`; with neither, it has
+    none."""
+    by_ids = {(e.org_id, e.ns_id): e for e in entries.values()}
     heads = {v: found[0] for v, found in rows.items() if found[0]["state"] == "live"}
-    refs = {v: (*names[v[:2]], h["source_id"], int(h["key_no"])) for v, h in heads.items()}
+    refs = {
+        v: (by_ids[v[:2]].org, by_ids[v[:2]].namespace, h["source_id"], int(h["key_no"]))
+        for v, h in heads.items()
+    }
     async with pg.connection() as conn:
         keys = await source_keys.read_org_keys(conn, set(refs.values()))
     documents: dict[VersionKey, DocumentKey] = {}
+    missing: dict[tuple[int, int], set[tuple[bytes, int]]] = defaultdict(set)
     for v, ref in refs.items():
         source = keys.get(ref)
-        if source is not None:
-            wrap_key, _ = content_seal.subkeys(source)
-            documents[v] = content_seal.unwrap(wrap_key, bytes.fromhex(heads[v]["wrapped_key"]))
+        if source is None:
+            missing[v[:2]].add(v[2:])
+            continue
+        wrap_key, _ = content_seal.subkeys(source)
+        documents[v] = content_seal.unwrap(wrap_key, bytes.fromhex(heads[v]["wrapped_key"]))
+    for ids, versions in sorted(missing.items()):
+        held = await shard_holds.held_document_keys(by_ids[ids], client, versions)
+        documents |= {(*ids, *version): key for version, key in held.items()}
     return documents
 
 
@@ -916,9 +931,7 @@ async def _settle(
     await store.meter(batch.client, metered)
 
 
-async def _backlog_rows(
-    batch: _Batch, entry: Entry, rows: Sequence[tuple[int, bytes, int, int, str]]
-) -> int:
+async def _backlog_rows(batch: _Batch, entry: Entry, rows: Sequence[QueueRow]) -> int:
     """How many of the namespace's queue rows `rows` are its org's backlog, which a sync
     turn's backpressure reads (`content_backpressure.backlog_models`): those under its
     serving model, or, while this process cannot embed that model, those under the model it
@@ -933,7 +946,7 @@ async def _backlog_rows(
     return len(mine)
 
 
-def _queue_rows(rows: Iterable[tuple[Queued, str]]) -> list[tuple[int, bytes, int, int, str]]:
+def _queue_rows(rows: Iterable[tuple[Queued, str]]) -> list[QueueRow]:
     """The queue rows of `rows`, each a chunk and one of its models, by their key after the
-    namespace: (queued at, doc_key, content_version, chunk, model)."""
+    namespace (`QueueRow`)."""
     return [(at, *q.key[2:], m) for q, m in rows for at, model in q.rows if model == m]

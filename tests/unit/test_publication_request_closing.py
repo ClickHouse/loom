@@ -16,9 +16,10 @@ every request naming the caller, and the Requests view lists every request namin
 reading the rows of one shadow in one read and their items in one read. The Requests view and
 the worklist leave out a request whose row's live head is not the version it names, and close
 it in one close, list one a sequentially consistent read finds on its version, and the
-worklist leaves out a declined request whose row has no live head. A check of a holder whose
-facts cannot be read admits no one and marks the reply the server's. A request ClickHouse
-stores carries every column of its table but the version a close leaves to the table."""
+worklist leaves out a declined request whose row has no live head kept for its person. A
+check of a holder whose facts cannot be read admits no one and marks the reply the server's.
+A request ClickHouse stores carries every column of its table but the version a close leaves
+to the table."""
 
 from __future__ import annotations
 
@@ -822,6 +823,40 @@ async def test_a_declined_request_of_a_removed_row_leaves_the_worklist(
     n, capped, entries = await publish_requests.declined_waiting("acme", "t", 10, None)
     assert (n, capped, [e.ref for e in entries]) == (1, False, ["r1"])
     assert seen["reads"] == [("t~derived", [ROW, GONE])] and seen["closed"] == []
+
+
+# Fails when the worklist lists a declined request whose row's live head in its shadow is not
+# kept for the caller: a share, or a disclosure's copy stored there, is the row's next version
+# under its id without the kept entry, and a head kept for a writer identity or for another
+# person is no row of the caller's. memory.publish_request answers each as a missing row.
+async def test_a_declined_request_of_a_row_that_is_not_kept_leaves_the_worklist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bots, theirs = (f"00000000-0000-4000-8000-{n:012d}" for n in (1, 2))
+    declined = [
+        replace(_request("r1", "t", store.DECLINED), closed_at=OPENED),
+        replace(_request("r2", "t", store.DECLINED), memory_id=OTHER, closed_at=OPENED),
+        replace(_request("r3", "t", store.DECLINED), memory_id=bots, closed_at=OPENED),
+        replace(_request("r4", "t", store.DECLINED), memory_id=theirs, closed_at=OPENED),
+    ]
+
+    async def declined_for(org: str, spellings: Any, limit: int) -> list[store.Request]:
+        return declined
+
+    # `OTHER`'s head is the row as its share stores it: its label without the kept entry.
+    # `bots`' head is kept for a writer identity and `theirs`' for another person.
+    heads = {
+        ROW: _head(),
+        OTHER: _head(memory_id=OTHER, input_namespaces=["t"]),
+        bots: _head(memory_id=bots, input_namespaces=["t", "user:bot:sa:helper#kept"]),
+        theirs: _head(memory_id=theirs, input_namespaces=["t", "user:y@acme.example#kept"]),
+    }
+    _serve(monkeypatch, heads)
+    monkeypatch.setattr(publish_requests.store, "declined_for", declined_for)
+    monkeypatch.setattr(publish_requests.labels, "request_person", lambda: X)
+    monkeypatch.setattr(publish_requests, "is_bot", lambda: False)
+    n, _, entries = await publish_requests.declined_waiting("acme", "t", 10, None)
+    assert (n, [e.ref for e in entries]) == (1, ["r1"])
 
 
 # Fails when the Requests view reads a row or a label set once per request, lists a request

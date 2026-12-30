@@ -152,7 +152,16 @@ class _Stalled:
 
 def _leg_ctx(**kw: Any) -> Any:
     return SimpleNamespace(
-        input=SimpleNamespace(org="o", namespace="n", agent="a", user_id="-", query="q", run_id=""),
+        input=SimpleNamespace(
+            org="o",
+            namespace="n",
+            agent="a",
+            user_id="-",
+            session_id=None,
+            session_ids=[],
+            query="q",
+            run_id="",
+        ),
         embedder=_Stalled(),
         actual_work={"embedding_calls": 0, "vector_queries": 0},
         namespaces=["n"],

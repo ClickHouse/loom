@@ -416,7 +416,7 @@ def registry_row(
         "evidence_threshold": int((existing or {}).get("evidence_threshold") or 5),
         # Preserved unless the form set it.
         "proposal_policy": (
-            _serialize_proposal_policy(input.proposal_policy)
+            _updated_policy(input.proposal_policy, existing)
             if input.proposal_policy is not None
             else str((existing or {}).get("proposal_policy") or "")
         ),
@@ -562,6 +562,14 @@ def _form_value_or_stored(
     return fresh if stored is None else stored
 
 
+def _updated_policy(policy: Any, existing: dict[str, Any] | None) -> str:
+    """A client editing only the proposal thresholds leaves the schedule alone."""
+    if existing and "maintenance" not in policy.model_fields_set:
+        saved = _parse_proposal_policy(existing.get("proposal_policy"))
+        policy = policy.model_copy(update={"maintenance": saved.maintenance})
+    return _serialize_proposal_policy(policy)
+
+
 def _serialize_proposal_policy(policy: Any) -> str:
     from server.memory.domain.proposal_policy import serialize_policy
 
@@ -572,6 +580,72 @@ def _parse_proposal_policy(raw: Any) -> Any:
     from server.memory.domain.proposal_policy import parse_policy
 
     return parse_policy(raw)
+
+
+async def _admit_promotion(row: dict[str, Any], existing: dict[str, Any] | None) -> None:
+    """A service token must never be able to opt a team into publication."""
+    from server.core.errors import AuthInsufficientError
+    from server.settings import settings
+
+    policy = _parse_proposal_policy(row["proposal_policy"])
+    if not policy.promotion and not policy.maintenance:
+        return
+    prior = _parse_proposal_policy((existing or {}).get("proposal_policy"))
+    resumes = (
+        curator.stored_mode((existing or {}).get("curator_mode")) == curator.MODE_OFF
+        and curator.stored_mode(row["curator_mode"]) != curator.MODE_OFF
+    )
+    reactivates = (
+        existing is not None and not existing.get("active", True) and row.get("active", True)
+    )
+    if policy.maintenance and (prior.maintenance != policy.maintenance or resumes or reactivates):
+        if policy.maintenance.mode != "paused" and (
+            curator.stored_mode(row["curator_mode"]) == curator.MODE_OFF
+            or not row.get("active", True)
+            or row.get("classification") == "restricted"
+        ):
+            raise ValidationError(
+                "Enable Curator in a shared, unrestricted memory namespace first."
+            )
+        if (
+            not existing
+            or not settings.auth_actually_required()
+            or not await reviewers.own_admin_call(row["org"], row["namespace"])
+        ):
+            raise AuthInsufficientError("Sign in as a team administrator to schedule maintenance.")
+    if (
+        policy.promotion
+        and (prior != policy or resumes)
+        and (
+            not existing
+            or not settings.auth_actually_required()
+            or not await reviewers.own_admin_call(row["org"], row["namespace"])
+        )
+    ):
+        raise AuthInsufficientError(
+            "Sign in as a team administrator to enable automatic publication."
+        )
+    if (
+        policy.promotion
+        and prior.model_copy(update={"maintenance": None})
+        != policy.model_copy(update={"maintenance": None})
+        and curator.stored_mode(row["curator_mode"]) == curator.MODE_OFF
+    ):
+        raise ValidationError("Choose a Curator mode before enabling automatic publication.")
+
+
+def _registration_mode(row: dict[str, Any], *, fresh: bool, requested: str | None) -> None:
+    """Only an explicit registration of a shared name starts scheduled findings."""
+    name = row["namespace"]
+    if (
+        fresh
+        and requested is None
+        and row["kind"] == "memory"
+        and not is_collection(name)
+        and not is_personal_namespace(name, claimed_at_signup=row["owner_email"] == name)
+    ):
+        row["curator_mode"] = curator.MODE_FINDINGS
+    refuse_curator_mode(row)
 
 
 def refuse_curator_mode(row: dict[str, Any]) -> None:
@@ -623,12 +697,7 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     the namespace or their own sign-in. Answers the person's actor, which the change's
     audit row names. The caller has passed `require_admin_of_existing`. Nothing is written
     on a refusal."""
-    from server.auth.authz import (
-        UnwieldedRefusal,
-        note_admitted,
-        restricted_refusal,
-        unwielded_note,
-    )
+    from server.auth.authz import note_admitted, restricted_refusal
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
     from server.settings import settings
@@ -664,11 +733,7 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
             "own there, and your sign-in or a token that names it; with this token you would "
             "lose access"
         )
-        # Where wielding a held platform_admin would pass, the gate says so.
-        noted = isinstance(refused, UnwieldedRefusal)
-        raise AuthInsufficientError(
-            unwielded_note(refusal, noted, person), reason="restrict_would_lock_out"
-        ) from refused
+        raise AuthInsufficientError(refusal, reason="restrict_would_lock_out") from refused
     # Decided here and not by the gate, which notes what it admits. An owner completing
     # the registration passed no admin check in `require_admin_of_existing`, so without
     # this note the call's stored answer would record none.
@@ -785,28 +850,26 @@ async def require_admin_of_existing(
     # A token with a role map that names no role here is refused first, in the words a
     # free or standard name gets: a restricted row's own refusal would tell it apart.
     if auth is not None and auth.has_ns_roles() and auth.effective_role(org, namespace) is None:
-        raise await registration.not_admin_error(org, namespace, caller)
+        raise registration.not_admin_error(org, namespace, caller)
     # A restricted row is updated only by a principal who passes the two-factor ADMIN
     # check for it — a flat admin whose claim is `*`, the auto-registered owner and an
     # inherited grant do not qualify — and it never becomes public.
     if str(existing.get("classification") or "standard") == "restricted":
-        from server.auth.authz import UnwieldedRefusal, restricted_refusal, unwielded_note
+        from server.auth.authz import restricted_refusal
         from server.core.errors import AuthInsufficientError
 
         if auth is not None and (
             refused := await restricted_refusal(auth, Role.ADMIN, org, namespace)
         ):
-            # Where wielding a held platform_admin would pass, the gate says so.
-            noted = isinstance(refused, UnwieldedRefusal)
             refusal = f"{quoted_name(caller)} cannot update {quoted_scope(org, namespace)}"
-            raise AuthInsufficientError(unwielded_note(refusal, noted, auth)) from refused
+            raise AuthInsufficientError(refusal) from refused
         if visibility == "public":
             raise AuthInsufficientError(
                 f"{quoted_scope(org, namespace)} is restricted and cannot be made public"
             )
     completes = owner_may_complete and await owner_completes(existing, org, namespace, caller)
     if not completes and not await _is_admin(auth, org, namespace, caller):
-        raise await registration.not_admin_error(org, namespace, caller)
+        raise registration.not_admin_error(org, namespace, caller)
 
 
 async def owner_completes(existing: dict[str, Any], org: str, namespace: str, caller: str) -> bool:
@@ -1064,7 +1127,7 @@ async def refuse_unreached_name(org: str, namespace: str, caller: str) -> None:
     `AUTH_INSUFFICIENT`. A path that asks this before its taken-name check gives a free
     name and a taken one outside the token's reach the same answer."""
     if not await reaches_new_name(org, namespace):
-        raise await registration.not_admin_error(org, namespace, caller)
+        raise registration.not_admin_error(org, namespace, caller)
 
 
 async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> None:
@@ -1076,7 +1139,7 @@ async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> N
     await refuse_unreached_name(org, namespace, caller)
     refuse_sso_name(namespace)
     if await registration.refused_as_in_use(org, namespace, ch=ch):
-        raise await registration.not_admin_error(org, namespace, caller)
+        raise registration.not_admin_error(org, namespace, caller)
     await refuse_new_name(org, namespace, ch=ch)
 
 
@@ -1319,7 +1382,8 @@ async def handle_namespace_register(
         )
         if opt_out is not None:
             row.update(opt_out.column())
-        refuse_curator_mode(row)
+        _registration_mode(row, fresh=existing is None, requested=input.curator_mode)
+        await _admit_promotion(row, existing)
         await namespace_lifecycle.admit(input.namespace, namespace_lifecycle.patch_of(input), ch)
         await answer_defaults.admit(row[answer_defaults.FIELD], existing, ch)
         await decision_categories.admit(decision_categories.patch_of(input), ch)
@@ -1641,20 +1705,19 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
     from server.auth.context import listing_hidden_from, readable_collections
     from server.code.domain.index.repos import derived_once
 
-    # A restricted namespace shows only to whom its gate admits at viewer, org and
-    # platform admins included, and one with a default label only to a request that holds
-    # it, as the gate answers it to any other as missing. Asked first, so with the
-    # restricted set unread nothing else is read.
+    # A restricted namespace shows only to whom its gate admits at viewer, org admins
+    # included, and one with a default label only to a request that holds it, as the gate
+    # answers it to any other as missing. Asked first, so with the restricted set unread
+    # nothing else is read.
     with derived_once():  # the gate is asked of each restricted or labelled namespace
         hidden = await listing_hidden_from(input.org)
     if hidden == ["*"]:
         # The answer lists no namespace; the note tells it from a filter nothing matches.
         degradations.partial("identity", "restricted_unread")
         return NamespaceListOutput(rows=[])
-    # A collection shows only to whom its grants reach, org admins included;
-    # a platform admin sees every one. A failed read leaves only the caller's own
-    # collection: the rest is listed, noted `collections_unread` and counted as the
-    # server's failure, as `restricted_unread` is.
+    # A collection shows only to whom its grants reach, org admins included. A failed read
+    # leaves only the caller's own collection: the rest is listed, noted
+    # `collections_unread` and counted as the server's failure, as `restricted_unread` is.
     readable, cut = await fail_closed.noting_failures(readable_collections(input.org))
     if cut:
         fail_closed.note_answered_unverified()

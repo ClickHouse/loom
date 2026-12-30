@@ -64,6 +64,7 @@ from datetime import datetime, timedelta
 from typing import Final, Literal, get_args
 
 from server.core.schema.table_rebuild import PRE_SUFFIX, TWIN_SUFFIX
+from server.settings.catalog import BACKUP_DESTINATION_RE
 
 Group = Literal["governance", "memory", "content"]
 GROUPS: Final[tuple[Group, ...]] = get_args(Group)
@@ -121,6 +122,9 @@ GOVERNANCE_TABLES: Final[frozenset[str]] = frozenset(
         "loom.org_admins",
         "loom.org_directory",
         "loom.org_retention",
+        # The org's public grants switch, whose turn off a restore must not lose past the
+        # hour (`MOVES`).
+        "loom.org_public_grants",
         "loom.service_accounts",
         "loom.sso_links",
         "loom.signing_keys",
@@ -209,6 +213,9 @@ MOVES: Final[tuple[Move, ...]] = (
     # Governed (`governance_fields.GOVERNED_FIELDS`), and a content table since before native
     # backups began.
     Move("loom.namespace_label_settings", "content", "governance", 1),
+    # Governed, and created after native backups began: the build before it backed the
+    # table up with content.
+    Move("loom.org_public_grants", "content", "governance", 2),
 )
 # The backup layout `loom backup run` writes: the newest move's. Layout 0 is a path with no
 # tag, as every build before the first move wrote.
@@ -359,15 +366,11 @@ class Restore:
         return sorted(t for t in named if self.source(t) == group)
 
 
-# `backup_destination`: a named collection on the deployment's bucket, or a backup disk.
-DESTINATION_RE: Final = re.compile(r"^(s3|disk):([A-Za-z_][A-Za-z0-9_]{0,127})$")
-
-
 def destination(setting: str, path: str) -> str:
     """The `BACKUP … TO` target for `path` under `backup_destination`. Both come from
     validated text: the setting's pattern and a path `backup_path` built, since a backup
     destination takes no query parameter."""
-    m = DESTINATION_RE.fullmatch(setting)
+    m = BACKUP_DESTINATION_RE.fullmatch(setting)
     if m is None or PATH_RE.fullmatch(path) is None:
         raise ValueError("a backup destination is s3:<named collection> or disk:<backup disk>")
     kind, name = m.groups()

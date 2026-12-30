@@ -264,9 +264,9 @@ async def test_a_worker_that_did_not_drain_is_not_started_twice(
 
 @pytest.mark.parametrize("ttl", [24, 30, 60, 120, 600])
 def test_the_lease_timings_fit_inside_the_ttl(monkeypatch: pytest.MonkeyPatch, ttl: int) -> None:
-    """renew T/6, retried every T/12, lose T/2, drain T/6, expiry T: the
-    workers are stopped before anyone can take over, and a renewal that hangs
-    for its whole timeout still leaves a retry before the holder gives up."""
+    """renew T/6, retried every T/12, lose T/2, drain T/6, expiry T: the drain ends before
+    anyone can take over, and a renewal that hangs for its whole timeout still leaves a
+    retry before the holder gives up."""
     from server.settings import settings
 
     monkeypatch.setattr(settings, "supervisor_lease_ttl_s", ttl)
@@ -484,7 +484,7 @@ async def test_a_holder_whose_lease_is_stale_starts_no_pass(
     monkeypatch.setattr(leader, "_CURRENT", lease)
     monkeypatch.setattr(sup, "_STALE_LEASE_RECHECK_SECONDS", 0.01)
     monkeypatch.setattr(status_store, "drain", _drained)
-    monkeypatch.setattr(sup, "_begin_loop", _no_stagger)
+    monkeypatch.setattr(sup, "_begin_loop", _no_boot_wait)
     s = sup.WorkerSupervisor()
     monkeypatch.setattr(sup, "enabled_workers", lambda: [WorkerSpec("w", 3600, _pass)])
     s.start_all()
@@ -495,7 +495,7 @@ async def test_a_holder_whose_lease_is_stale_starts_no_pass(
     await s.stop_all(drain_timeout_s=1)
 
 
-async def _no_stagger(_spec: Any) -> Any:
+async def _no_boot_wait(_spec: Any) -> Any:
     from types import SimpleNamespace
 
     return 0.0, SimpleNamespace(cursor=None)
@@ -566,8 +566,8 @@ async def test_a_process_that_becomes_the_leader_applies_the_retention_overrides
 
 
 async def test_shutdown_stops_the_supervisor_whatever_the_lease_says() -> None:
-    """Workers that did not drain after a lost lease still run at shutdown:
-    they are stopped first, and only then is the lease given up."""
+    """A workers pod's sharded workers still run at shutdown after a lost lease: they are
+    stopped first, and only then is the lease given up."""
     calls: list[str] = []
 
     class _Sup:
@@ -575,7 +575,7 @@ async def test_shutdown_stops_the_supervisor_whatever_the_lease_says() -> None:
             calls.append("stop")
 
     lease = _auto(_Lock([True]))
-    lease.held = False  # the lease was lost; a worker may still run
+    lease.held = False  # the lease was lost; a workers pod's sharded workers run on
     lease.release = lambda: calls.append("release")  # type: ignore[method-assign]
     await leader.shutdown(lease, _Sup())
     assert calls == ["stop", "release"]

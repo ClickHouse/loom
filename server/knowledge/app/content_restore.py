@@ -1,0 +1,1098 @@
+"""A content shard's restore, `loom content restore` (docs/architecture/content-shards.md
+#restore): a whole shard into a new one, or one org's namespaces of a shard in place, from
+the shard's backup and the batch logs written since, so no acknowledged write is lost and
+nothing erased comes back. Postgres mode only: ClickHouse-only and Loom Lite have no
+content shards.
+
+A run is resumable: its `loom.content_restores` row records each step it finished, and a
+namespace it brought back is `active` again, so a run started again picks up the rest.
+
+1. Every namespace it restores is set `restoring`, which reads leave out and name in
+   `coverage`, and every writer lease of theirs is handed to the run, or taken after the
+   full wait (`content_writer.operation_leases`). Their `placement` rows on the shard are
+   fenced `restoring` one generation up, so no holder lands a head insert there after the
+   replay starts. A per-org run then waits out the directory caches' staleness bound and
+   the longest statement, so no reader that still sees the namespace `active` reaches a
+   row the copy deletes.
+2. The rows come back. A whole shard: the shard's backup restored as a new database,
+   registered as a new shard; on ClickHouse Cloud the operator restores the service's backup
+   into a new service and the run registers it. Of what the backup holds, the namespaces the
+   directory no longer places on the shard, an erased namespace's old id, a deleted org's,
+   or one moved to another shard, and another cell's namespaces, which that cell's directory
+   still places on the lost shard, are deleted before anything serves, and the rest are
+   fenced as on the lost shard. One org: the backup restored into a scratch database of the
+   run's own on the shard's service, the org's rows deleted from the shard and copied back
+   from it, but for its `writer_epochs` and `metering` rows, which stay. Either way the org
+   lists' sets of this cell's orgs with rows in the backup go, since their sums may count
+   members the restored rows lack, and each org trains again
+   (`org_lists.after_shard_restore`).
+3. Each namespace in turn, smallest first: its writer buckets' batch logs since an hour
+   before the backup started are replayed a page at a time, every bucket's in the order they
+   were logged (`content_replay`), and a user erasure that may have missed a batch of
+   unknown outcome ends its versions again; each bucket gets an epoch above every head
+   replayed; a namespace with a legal hold record gets the hold rule's `erased` heads again,
+   which no batch log carries (`content_holds.rule_after_restore`); its pass watermarks
+   start at the epoch, so the first masking run looks at every head the restore left; its
+   listings are marked stale, and its permission feeds take a gap
+   (`permission_feeds.mark_restored`); its spaces keep their newest complete generation and
+   every vector without a code row gets one; its access bitmaps are rebuilt; its `term_df`
+   is recounted from its postings; its queue rows the drain has nothing to send for are
+   deleted and its counts of chunks without a vector recounted from its chunks; its count of
+   live documents is recounted from its heads; its term statistics are written whole; then
+   it is `active` two generations above the one it was restored at, on the new shard after a
+   whole shard's restore, and its leases go back.
+
+The shards a run restores or restores into are not backed up while it runs, and no backup
+of them that started before it ended is restored (`content_restores.restores`). A whole
+shard's run ends by setting the lost shard `replaced`, which no pass, backup or check
+reaches again (`content_directory.serving_shards`), and by dropping its database where
+its service still answers, or only this cell's rows there while another cell's namespaces
+serve from it (`leftover`); `loom doctor` names what is left (`content_backups.findings`),
+and a run on the replaced shard does that last step again.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import dataclasses
+import heapq
+import logging
+from collections import defaultdict
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final
+
+from server.clients import clickhouse_cloud
+from server.core import ch, content_backups, content_directory, content_placement, pg
+from server.core.content_directory import Entry, Shard, ShardRefused
+from server.core.datetimes import iso_utc_ms
+from server.core.listed_names import quoted_name
+from server.core.schema import content_migrate
+from server.erasure.app import content_masking
+from server.knowledge.app import (
+    content_holds,
+    content_recount,
+    content_term_stats,
+    content_vectors,
+    content_writer,
+    model_switch,
+    org_lists,
+    vector_training,
+)
+from server.knowledge.domain import content_batch as cb
+from server.knowledge.domain import content_metering as cm
+from server.knowledge.domain import content_replay
+from server.knowledge.store import (
+    access_groups,
+    batch_logs,
+    content_postings,
+    embed_queue,
+    mirrors,
+    permission_feeds,
+    shard_writes,
+    vector_codes,
+)
+from server.knowledge.store import content_backups as backup_store
+from server.knowledge.store import content_metering as metering_store
+from server.knowledge.store import content_restores as store
+from server.knowledge.store import content_vectors as vector_store
+from server.knowledge.store.content_restores import Run
+from server.settings import settings
+
+log = logging.getLogger(__name__)
+
+POLL_S: Final = 5.0  # not a setting: the pace of a wait's reads, which changes no outcome
+# The batch logs a replay reads start this long before the backup did: the margin covers
+# the writers' clocks against the service's (docs/architecture/content-shards.md#restore).
+LOG_MARGIN: Final = timedelta(hours=1)
+# The states a run restores a namespace from: a namespace being moved or dropped waits for
+# its operation.
+_RESTORABLE: Final = frozenset({"active", "restoring"})
+
+
+@dataclass
+class Report:
+    """What a run did."""
+
+    run_id: str
+    shard: int
+    target: int = 0
+    # Namespaces brought back by this invocation.
+    namespaces: int = 0
+    # Logged batches replayed, those among them whose outcome no record named, and the
+    # rows the replay inserted.
+    batches: int = 0
+    unknown: int = 0
+    rows: int = 0
+    # Namespaces the backup held that the run deleted: this cell's namespaces the directory
+    # no longer places on the shard, and another cell's namespaces.
+    dropped: int = 0
+    # What the replaced shard's database still holds on its service once the run ends, and
+    # what removes it; '' for nothing.
+    left_over: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+
+# -- the backup ---------------------------------------------------------------------------
+
+
+async def _backup_of(shard: Shard, backup: str) -> tuple[str, datetime]:
+    """The backup a run restores `shard` from, and when it started: on a Cloud warehouse
+    the service backup `backup` names, which must be complete; otherwise `backup`, or the
+    newest complete backup under the shard's directory. A backup that started before the
+    shard's last restore ended is refused: it lacks what that restore wrote back, and a
+    backup taken while a restore ran can lack rows older than the logs it replays."""
+    ended = (await store.restores()).ended.get(shard.shard)
+    warehouse = await content_directory.get_warehouse(shard.warehouse)
+    if warehouse.cloud_service:
+        if not backup:
+            raise ShardRefused("a Cloud warehouse's restore names the service backup it used")
+        found = await clickhouse_cloud.backup(warehouse.cloud_service, backup)
+        if found.status != "done":
+            raise ShardRefused(f"backup {backup} is {found.status}, not done")
+        if ended is not None and found.started_at < ended:
+            raise ShardRefused(f"backup {backup} {_before(shard, ended)}")
+        return found.id, found.started_at
+    dest = content_backups.destination(settings.content_backup_destination)
+    path = content_backups.shard_path(settings.cell_number, shard.shard)
+    done = sorted(
+        (b for b in await backup_store.listed(dest, path) if b.complete),
+        key=lambda b: b.started_at,
+    )
+    chosen = [b for b in done if b.name == backup] if backup else done[-1:]
+    if not chosen:
+        raise ShardRefused(f"no complete backup {backup or ''} of shard {shard.shard}".strip())
+    if ended is not None and chosen[0].started_at < ended:
+        raise ShardRefused(f"backup {chosen[0].name} {_before(shard, ended)}")
+    return chosen[0].name, chosen[0].started_at
+
+
+def _before(shard: Shard, ended: datetime) -> str:
+    return (
+        f"started before shard {shard.shard}'s last restore ended ({iso_utc_ms(ended)}): "
+        "restore from a backup taken since"
+    )
+
+
+def _source(shard: Shard, name: str) -> str:
+    """The `RESTORE … FROM` of `shard`'s backup `name` under the destination."""
+    dest = content_backups.destination(settings.content_backup_destination)
+    return dest.target(f"{content_backups.shard_path(settings.cell_number, shard.shard)}/{name}")
+
+
+async def plan(
+    shard_id: int, org: str = "", *, warehouse: str = "", database: str = "", backup: str = ""
+) -> dict[str, Any]:
+    """What a run of shard `shard_id` (one org's namespaces when `org` is named) would
+    restore, from which backup, and the step an unfinished run resumes after; on a shard a
+    whole shard's restore replaced, what its database still holds (`_drop_lost`). A dry
+    run's answer: it writes nothing, and on a replaced shard refuses the flags `--apply`
+    refuses."""
+    shard = await content_directory.get_shard(shard_id)
+    run = await store.open_run(shard_id, org)
+    if not org and _end_only(shard, run, warehouse=warehouse, database=database, backup=backup):
+        return {
+            "shard": shard_id,
+            "target": (await store.restores()).replaced.get(shard_id, 0),
+            "left_over": await _drop_lost(shard, remove=False),
+        }
+    if run is None:
+        name, started = await _backup_of(shard, backup)
+    else:
+        name, started = run.backup, run.backup_started_at
+    return {
+        "shard": shard_id,
+        "org": org,
+        "namespaces": [f"{e.org}/{e.namespace}" for e in await _on(shard_id, org)],
+        "backup": name,
+        "backup_started_at": iso_utc_ms(started),
+        "resumes_after": "" if run is None else run.step,
+    }
+
+
+def _end_only(shard: Shard, run: Run | None, *, warehouse: str, database: str, backup: str) -> bool:
+    """Whether a whole shard's run on `shard` does only the last step of the finished
+    restore that replaced it, again: a replaced shard is not restored again, so a
+    `--warehouse`, `--database` or `--backup` is refused."""
+    if run is not None or shard.state != content_directory.REPLACED:
+        return False
+    if warehouse or database or backup:
+        raise ShardRefused(
+            f"shard {shard.shard} was replaced by a restore already: a run without "
+            "--warehouse, --database or --backup removes what its database still holds"
+        )
+    return True
+
+
+# -- step 1: restoring, the leases and the fence ------------------------------------------
+
+
+async def _on(shard_id: int, org: str = "") -> list[Entry]:
+    """The directory rows of the namespaces on `shard_id`, of `org` alone when named."""
+    async with pg.connection() as conn:
+        found = await content_directory.namespaces_on(conn, shard_id)
+    return [e for e in found if not org or e.org == org]
+
+
+def _check_states(entries: Sequence[Entry]) -> None:
+    for e in entries:
+        if e.state not in _RESTORABLE:
+            raise ShardRefused(f"namespace {e.quoted()} is {e.state}: retry after it")
+
+
+async def _start(entries: Sequence[Entry], run: Run) -> list[Entry]:
+    """The namespaces a run still restores: before it is fenced, `entries` set `restoring`,
+    each checked under its row's lock (`content_directory.start_restore`), less those whose
+    row is gone; after, those still `restoring`."""
+    if run.past("fenced"):
+        return [e for e in entries if e.state == "restoring"]
+    async with content_directory.writing() as w:
+        started = [await content_directory.start_restore(w, e) for e in entries]
+    return [e for e in started if e is not None]
+
+
+async def _fence(c: ch.ContentShardClient, entries: Sequence[Entry]) -> None:
+    """Each namespace's `placement` row on the shard behind `c` `restoring` one generation
+    up: a holder's head insert there is refused from now on."""
+    rows = [content_placement.placed_row(e, "restoring", e.generation + 1) for e in entries]
+    await content_placement.insert(c, rows)
+
+
+class _Leases:
+    """The writer leases of the namespaces a run restores, each namespace's handed back
+    on its own once it serves again, the rest when the run ends."""
+
+    def __init__(self) -> None:
+        self.held: dict[tuple[str, str], contextlib.AsyncExitStack] = {}
+
+    async def take(self, entries: Sequence[Entry]) -> None:
+        """Every bucket's lease of each of `entries`, all at once, then those of any bucket
+        a change of count added before the namespaces were set `restoring`: such a change
+        read the count before the run took the leases."""
+        taken = {(e.org, e.namespace): e.writer_buckets for e in entries}
+        await self._take([(e, range(e.writer_buckets)) for e in entries])
+        grown = [
+            (e, range(taken[(e.org, e.namespace)], e.writer_buckets))
+            for e in await _again(entries)
+            if e.writer_buckets > taken[(e.org, e.namespace)]
+        ]
+        await self._take(grown)
+
+    async def _take(self, wanted: Sequence[tuple[Entry, range]]) -> None:
+        async def one(e: Entry, buckets: range) -> None:
+            stack = self.held.setdefault((e.org, e.namespace), contextlib.AsyncExitStack())
+            leases = content_writer.operation_leases(e.org, e.namespace, buckets, entry=e)
+            await stack.enter_async_context(leases)
+
+        found = await asyncio.gather(*(one(e, b) for e, b in wanted), return_exceptions=True)
+        failed = [f for f in found if isinstance(f, BaseException)]
+        if failed:
+            raise failed[0]
+
+    async def hand_back(self, e: Entry) -> None:
+        stack = self.held.pop((e.org, e.namespace), None)
+        if stack is not None:
+            await stack.aclose()
+
+    async def close(self) -> None:
+        for stack in self.held.values():
+            await stack.aclose()
+        self.held.clear()
+
+
+async def _again(entries: Sequence[Entry]) -> list[Entry]:
+    """`entries`' directory rows read again, those still `restoring`."""
+    keys = {(e.org, e.namespace) for e in entries}
+    shards = {r.shard for e in entries for r in e.shards}
+    found: dict[tuple[str, str], Entry] = {}
+    for shard_id in sorted(shards):
+        for e in await _on(shard_id):
+            if (e.org, e.namespace) in keys and e.state == "restoring":
+                found[(e.org, e.namespace)] = e
+    return list(found.values())
+
+
+# -- step 3: one namespace back -----------------------------------------------------------
+
+
+@dataclass
+class _Replayed:
+    """What a namespace's replay did: the logged batches it replayed, those among them
+    whose outcome no record named, and the rows it inserted; each bucket's epoch from now
+    on, above every head of it on the shard; the versions a replayed head moved to another
+    group or made live again, which are coded again (`content_replay.recoded`)."""
+
+    batches: int = 0
+    unknown: int = 0
+    rows: int = 0
+    epochs: dict[int, int] = field(default_factory=dict)
+    recoded: set[tuple[bytes, int]] = field(default_factory=set)
+
+
+async def _insert_missing(
+    c: ch.ContentShardClient, entry: Entry, found: Sequence[content_replay.Batch]
+) -> int:
+    """Insert what the shard lacks of the batches `found`, table by table in a batch's
+    order (`content_replay.missing`). The rows inserted."""
+    inserted = 0
+    for name in cb.INSERT_ORDER:
+        table = content_replay.TABLES.get(name)
+        rows = content_replay.candidates(table, found) if table is not None else []
+        if table is None or not rows:
+            continue
+        present: set[tuple[str, ...]] = set()
+        if table.rule in (content_replay.KEY, content_replay.HEAD):
+            leads = [table.lead_of(r) for r in rows]
+            present = await store.present(c, table, entry.org_id, entry.ns_id, leads)
+        todo = content_replay.missing(table, rows, present)
+        for group in cb.same_columns(todo):
+            await shard_writes.insert(c, name, group)
+        inserted += len(todo)
+    return inserted
+
+
+async def _erasures(org: str, since: datetime) -> content_replay.Erased:
+    """The user erasures of `org` that may have run after `since`: not failed, and not
+    completed before it. Each user's spellings as the erasure's step folds them."""
+    from server.erasure.app.saga_steps import folded_spellings
+
+    users: set[str] = set()
+    names: set[str] = set()
+    for user in await store.erasures_since(ch.get_client(), org, since):
+        users.add(user)
+        names |= {user.lower(), *await folded_spellings(org, user)}
+    return content_replay.Erased(frozenset(users), frozenset(names))
+
+
+async def _logged(
+    cell: ch.CHClient, entry: Entry, bucket: int, since: datetime, limit: int, max_bytes: int
+) -> AsyncIterator[content_replay.Batch]:
+    """Bucket `bucket`'s batches logged since `since`, in head order
+    (`content_replay.Reader`), read up to `limit` log rows and `max_bytes` of payload at a
+    time, each parsed only as it is taken."""
+    reader = content_replay.Reader()
+    after = None
+    while page := await batch_logs.page(
+        cell, entry.org_id, entry.ns_id, bucket, since, after, limit, max_bytes
+    ):
+        for b in reader.feed(page):
+            yield b
+        after = page[-1]
+    for b in reader.end():
+        yield b
+
+
+_NEVER: Final = datetime.min.replace(tzinfo=UTC)
+
+
+async def _in_log_order(
+    streams: Mapping[int, AsyncIterator[content_replay.Batch]],
+) -> AsyncIterator[tuple[int, content_replay.Batch]]:
+    """Every bucket's batches of `streams` in one order, by when each was logged, a
+    bucket's own in head order: each sorts at the latest log time of its bucket so far, as
+    a holder whose clock is behind the one before it still logged after it. So a key
+    logged by two buckets, as a document's rows are across a change of bucket count, goes
+    in at its newest last."""
+    heap: list[tuple[datetime, int, int, content_replay.Batch]] = []
+    latest: dict[int, datetime] = {}
+    order = 0
+
+    async def push(bucket: int) -> None:
+        nonlocal order
+        b = await anext(streams[bucket], None)
+        if b is None:
+            return
+        latest[bucket] = max(latest.get(bucket, _NEVER), b.written_at or _NEVER)
+        order += 1
+        heapq.heappush(heap, (latest[bucket], bucket, order, b))
+
+    for bucket in streams:
+        await push(bucket)
+    while heap:
+        _, bucket, _, b = heapq.heappop(heap)
+        yield bucket, b
+        await push(bucket)
+
+
+async def _replay(
+    c: ch.ContentShardClient, run: Run, entry: Entry, buckets: Sequence[int]
+) -> _Replayed:
+    """Replay `buckets`' batch logs since an hour before the backup started, and write
+    over each bucket's batches of unknown outcome what a later user erasure would have, in
+    the epoch its next holder starts above. The buckets share `content_restore_page_rows`
+    log rows and `content_restore_page_bytes` of payload a read, and the batches go in a
+    page at a time, once their logged payloads reach `content_restore_page_bytes`. Only the
+    head rows of the batches of unknown outcome are kept past their page."""
+    cell = ch.get_client()
+    since = run.backup_started_at - LOG_MARGIN
+    cap = settings.content_restore_page_bytes
+    share = max(1, len(buckets))
+    rows, size = max(1, settings.content_restore_page_rows // share), max(1, cap // share)
+    streams = {b: _logged(cell, entry, b, since, rows, size) for b in buckets}
+    out = _Replayed()
+    tops = dict.fromkeys(buckets, 0)
+    unknown: dict[int, list[content_replay.Batch]] = defaultdict(list)
+    page: list[content_replay.Batch] = []
+    filled = 0
+    async for bucket, batch in _in_log_order(streams):
+        tops[bucket] = max(tops[bucket], content_replay.top_epoch([batch]))
+        if not batch.recorded:
+            heads = {"heads": batch.rows.get("heads", [])}
+            unknown[bucket].append(dataclasses.replace(batch, rows=heads))
+        page.append(batch)
+        filled += batch.size
+        if filled >= cap:
+            await _insert_page(c, entry, page, out)
+            page, filled = [], 0
+    await _insert_page(c, entry, page, out)
+    for bucket in buckets:
+        held = await shard_writes.epochs(c, entry.org_id, entry.ns_id, bucket)
+        out.epochs[bucket] = max(held.top, tops[bucket]) + 1
+        out.rows += await _end_erased(c, entry, unknown[bucket], out.epochs[bucket])
+    return out
+
+
+async def _insert_page(
+    c: ch.ContentShardClient, entry: Entry, page: Sequence[content_replay.Batch], out: _Replayed
+) -> None:
+    """Insert what the shard lacks of `page`, then add the versions its heads moved to
+    another group or made live again, judged against every head the shard then holds of
+    their documents: the backup's and those replayed so far."""
+    if not page:
+        return
+    out.rows += await _insert_missing(c, entry, page)
+    out.batches += len(page)
+    out.unknown += sum(not b.recorded for b in page)
+    docs = {
+        bytes(r["doc_key"]) for b in page for r in b.rows.get("heads", ()) if r["state"] == "live"
+    }
+    if docs:
+        heads = await shard_writes.head_rows_of(c, entry.org_id, entry.ns_id, sorted(docs))
+        out.recoded |= content_replay.recoded(page, heads)
+
+
+async def _end_erased(
+    c: ch.ContentShardClient, entry: Entry, unknown: Sequence[content_replay.Batch], epoch: int
+) -> int:
+    """The heads a user erasure would have written over the batches `unknown` of one
+    bucket, whose outcome no record names, at the first head version of `epoch`. The
+    erasures read are those not completed before the earliest of them was logged, less the
+    margin of the writers' clocks against the service's, which `completed_at` is on. The
+    rows inserted."""
+    logged = content_replay.unknown_since(unknown)
+    if logged is None:
+        return 0
+    erased = await _erasures(entry.org, logged - LOG_MARGIN)
+    version = cb.head_version(epoch, 0)
+    heads = content_replay.erasure_heads(unknown, erased, version)
+    if not heads:
+        return 0
+    return await _insert_missing(c, entry, [content_replay.Batch(version, {"heads": heads})])
+
+
+async def _next_epochs(c: ch.ContentShardClient, entry: Entry, replayed: _Replayed) -> None:
+    """A `writer_epochs` row of each replayed bucket at its epoch from `_replay`, so its
+    next holder's heads sort above every head the shard holds of the namespace."""
+    rows = [
+        {
+            "org_id": entry.org_id,
+            "ns_id": entry.ns_id,
+            "org": entry.org,
+            "namespace": entry.namespace,
+            "writer_bucket": bucket,
+            "epoch": epoch,
+        }
+        for bucket, epoch in sorted(replayed.epochs.items())
+    ]
+    await shard_writes.insert(c, "writer_epochs", rows)
+
+
+async def _code_again(
+    c: ch.ContentShardClient, entry: Entry, again: Mapping[tuple[bytes, int], bytes]
+) -> int:
+    """Code each version of `again` from its stored vectors under the group it names, in
+    its writer bucket's index for that group, as the writer codes a narrowing. The rows
+    inserted."""
+    by_bucket: dict[int, dict[tuple[bytes, int], bytes]] = defaultdict(dict)
+    for version, group in again.items():
+        by_bucket[content_directory.doc_bucket(version[0], entry.writer_buckets)][version] = group
+    lists = content_vectors.SliceLists()
+    inserted = 0
+    for bucket, groups in sorted(by_bucket.items()):
+        index = await access_groups.stored_indexes(
+            c, entry.org_id, entry.ns_id, bucket, set(groups.values())
+        )
+        interned = {
+            "access_groups": [{"access_group": g, "group_index": i} for g, i in index.items()]
+        }
+        coded = await content_vectors.to_code(
+            c, entry.org_id, entry.ns_id, entry.models, interned, groups.keys(), groups
+        )
+        rows = await content_vectors.code_rows(lists, c, entry.org_id, entry.ns_id, coded)
+        await shard_writes.insert(c, "vector_codes", rows)
+        inserted += len(rows)
+    return inserted
+
+
+async def _vectors(c: ch.ContentShardClient, entry: Entry, recoded: set[tuple[bytes, int]]) -> None:
+    """The namespace's spaces as a writer leaves them: the newest complete generation kept
+    (`vector_training.keep_complete`), each version of `recoded` whose newest head is still
+    live coded again under the group it names, every vector left without a code row coded
+    (`vector_training.cover`), and every bitmap row rebuilt with its count of code rows."""
+    await vector_training.keep_complete(c, entry)
+    if recoded:
+        docs = sorted({doc for doc, _ in recoded})
+        heads = await shard_writes.head_rows_of(c, entry.org_id, entry.ns_id, docs)
+        await _code_again(c, entry, content_replay.coded_again(recoded, heads))
+    await vector_training.cover(c, entry)
+    indexes = await store.group_indexes(c, entry.org_id, entry.ns_id)
+    await vector_codes.rebuild_bitmaps(c, entry.org_id, entry.ns_id, indexes)
+
+
+async def _settle_queue(c: ch.ContentShardClient, entry: Entry) -> None:
+    """Delete the namespace's queue rows the drain has nothing to send for: their version is
+    not live, or their chunk has a vector or a parked row under their model. The replay puts
+    back the queue rows the drain deleted since the backup, as the drain's deletes are not
+    logged, and a backup copies `embed_queue` and `vectors` at different times; the drain
+    would embed such a chunk again, or take its count off below the exact read
+    `_count_unembedded` moves it to. Read `content_restore_queue_page_rows` rows at a
+    time."""
+    after = None
+    rows = settings.content_restore_queue_page_rows
+    while page := await store.queue_page(c, entry.org_id, entry.ns_id, after, rows):
+        settled = [row for row, done in page if done]
+        await embed_queue.settle(c, entry.org_id, entry.ns_id, settled)
+        after = page[-1][0]
+
+
+async def _count_unembedded(c: ch.ContentShardClient, entry: Entry) -> None:
+    """Move the namespace's `metering` count of chunks without a vector under each model
+    it queues under to an exact read of its chunks, as a change of model does: the batch
+    logs' deltas are not replayed (`content_replay.NOT_REPLAYED`)."""
+    for model in model_switch.queued_models(entry):
+        # One model on both sides: `unembedded` counts its live chunks without a vector.
+        found = await vector_store.backfill(c, entry.org_id, entry.ns_id, model, model)
+        delta = found.unembedded - found.counted_unembedded
+        if delta:
+            await vector_store.count_unembedded(
+                c, entry.org_id, entry.ns_id, model, delta, org=entry.org, namespace=entry.namespace
+            )
+
+
+async def _count_documents(c: ch.ContentShardClient, run: Run, entry: Entry) -> None:
+    """Move the namespace's running count of live documents to an exact read of its heads,
+    as the daily recount does: the batch logs' deltas are not replayed
+    (`content_replay.NOT_REPLAYED`), and the run holds its writer leases, so no batch moves
+    the count meanwhile."""
+    found = await content_postings.documents(c, entry.org_id, entry.ns_id)
+    delta = found.found - found.counted
+    if delta:
+        o, n = entry.org_id, entry.ns_id
+        row = metering_store.count_row(o, n, entry.org, entry.namespace, cm.DOCUMENTS, delta)
+        token = f"metering:restore:{run.run_id}:{o}:{n}:{cm.DOCUMENTS}:{delta}"
+        await metering_store.insert(c, [row], token)
+
+
+async def _bring_back(
+    c: ch.ContentShardClient,
+    run: Run,
+    entry: Entry,
+    leases: _Leases,
+    report: Report,
+    *,
+    lost: int,
+    into: int,
+) -> None:
+    """Replay `entry`'s buckets on shard `lost` onto shard `into` (behind `c`), make its
+    derived rows whole, and set it `active` on `into`, two generations above the one it was
+    restored at: its fence took the one above. The recount comes after the bitmaps are
+    rebuilt, since it reads which chunks the namespace-wide bitmap holds."""
+    buckets = [b for r in entry.shards if r.shard == lost for b in range(r.first, r.last + 1)]
+    replayed = await _replay(c, run, entry, buckets)
+    await _next_epochs(c, entry, replayed)
+    replayed.rows += await content_holds.rule_after_restore(c, entry, buckets)
+    await content_masking.start_over(c, [entry])
+    await mirrors.stale_listings(entry.org, [entry.namespace])
+    await permission_feeds.mark_restored(entry.org, [entry.namespace], datetime.now(UTC))
+    await _vectors(c, entry, replayed.recoded)
+    await content_recount.recount_now(c, entry.org_id, entry.ns_id, str(run.run_id))
+    await _settle_queue(c, entry)
+    await _count_unembedded(c, entry)
+    await _count_documents(c, run, entry)
+    await content_term_stats.refresh_namespace(c, entry, into, replaced=lost)
+    generation = entry.generation + 2
+    serving = content_placement.placed_row(entry, "active", generation)
+    for shard_id in sorted({into if r.shard == lost else r.shard for r in entry.shards}):
+        client = c if shard_id == into else await content_directory.writer_client(shard_id)
+        await content_placement.insert(client, [serving])
+    async with content_directory.writing() as w:
+        await content_directory.end_restore(w, entry, generation, lost=lost, into=into)
+    await leases.hand_back(entry)
+    report.namespaces += 1
+    report.batches += replayed.batches
+    report.unknown += replayed.unknown
+    report.rows += replayed.rows
+
+
+async def _bring_back_all(
+    c: ch.ContentShardClient,
+    run: Run,
+    entries: Sequence[Entry],
+    leases: _Leases,
+    report: Report,
+    *,
+    lost: int,
+    into: int,
+) -> None:
+    """Each of `entries` brought back, smallest first."""
+    sizes = await store.sizes(c, {(e.org_id, e.ns_id) for e in entries})
+    for entry in sorted(entries, key=lambda e: (sizes.get((e.org_id, e.ns_id), 0), e.ns_id)):
+        await _bring_back(c, run, entry, leases, report, lost=lost, into=into)
+
+
+# -- a whole shard ------------------------------------------------------------------------
+
+
+async def register_warehouse(name: str, writer: str, search: str, cloud_service: str) -> None:
+    """Warehouse `name` registered with its writer service, its search service (the
+    writer's when ''), and the ClickHouse Cloud service whose backups hold it, unless it is
+    registered already: the new service a Cloud shard's restore goes into."""
+    if name in (await content_directory.registry()).warehouses:
+        return
+    async with content_directory.writing() as w:
+        await content_directory.register_warehouse(
+            w, name, writer, search or writer, cloud_service=cloud_service
+        )
+
+
+async def restore_shard(
+    shard_id: int, warehouse: str = "", *, database: str = "", backup: str = ""
+) -> Report:
+    """Restore shard `shard_id` whole into database `database` of registered warehouse
+    `warehouse`, from backup `backup`, and point its namespaces there. On a Cloud warehouse
+    `warehouse` is the new service the operator restored the service backup `backup`
+    into, and `database` can only be the lost shard's; otherwise the run restores the
+    newest complete backup by default into `<database>_r<shard>` of `warehouse`, the lost
+    shard's own by default. A run started again restores into the shard it registered. On a
+    shard such a run replaced, only that run's last step runs again (`_drop_lost`)."""
+    ch.set_query_tag("content_restore")
+    lost = await content_directory.get_shard(shard_id)
+    run = await store.open_run(shard_id, "")
+    if _end_only(lost, run, warehouse=warehouse, database=database, backup=backup):
+        target = (await store.restores()).replaced.get(shard_id, 0)
+        return Report("", shard_id, target, left_over=await _drop_lost(lost))
+    warehouse, database = await _target_of(run, lost, warehouse, database)
+    if run is None or not run.target:
+        await _check_target(lost, warehouse, database)
+    if run is None:
+        _check_states(await _on(shard_id))
+        name, started = await _backup_of(lost, backup)
+        run = await store.start_run(shard_id, "", name, started)
+    report = Report(str(run.run_id), shard_id)
+    if not run.past("fenced"):
+        # Before the namespaces are read: no namespace is placed on the shard after.
+        async with content_directory.writing() as w:
+            await content_directory.set_shard_state(w, shard_id, "closed")
+    entries = await _start(await _on(shard_id), run)
+    leases = _Leases()
+    try:
+        await leases.take(entries)
+        if not run.past("fenced"):
+            try:
+                await _fence(await content_directory.writer_client(shard_id), entries)
+            except Exception as e:  # noqa: BLE001 — a lost service takes no write either
+                log.warning("content restore: shard %d not fenced: %s", shard_id, e)
+            run = await store.finish(run, "fenced")
+        if not run.past("restored"):
+            run = await _restore_database(run, lost, warehouse, database, report)
+        c = await content_directory.writer_client(run.target)
+        entries = await _again(entries)
+        await _bring_back_all(c, run, entries, leases, report, lost=shard_id, into=run.target)
+    finally:
+        await leases.close()
+    async with content_directory.writing() as w:
+        await content_directory.set_shard_state(w, run.target, "active")
+        await content_directory.set_shard_state(w, shard_id, content_directory.REPLACED)
+    report.left_over = await _drop_lost(lost)
+    await store.finish(run, "done")
+    report.target = run.target
+    return report
+
+
+async def _drop_lost(lost: Shard, *, remove: bool = True) -> str:
+    """Remove what the replaced shard `lost`'s database holds where its service still
+    answers, as a move drops its source copy: no erasure, org deletion or pass reaches a
+    replaced shard, so its rows would outlive them (`leftover`). Returns what is left with
+    what removes it, which a run (`remove` set) also logs:
+
+    - '' when the database holds nothing of this cell, or the run removed it;
+    - all of it on a dry run;
+    - all of it where its `placement` table was not read: whether another cell's
+      namespaces serve from it is then not known, so the run keeps it;
+    - the error, where its service did not answer.
+    """
+    try:
+        left = await leftover(lost)
+        if left is None:
+            return ""
+        if remove and not left.unread:
+            await left.remove()
+            if left.shared:
+                log.warning(
+                    "content restore: database %s of replaced shard %d on warehouse %s "
+                    "kept: another cell's namespaces serve from it; this cell's rows there "
+                    "are deleted",
+                    lost.database,
+                    lost.shard,
+                    lost.warehouse,
+                )
+            return ""
+        text = left.describe()
+    except Exception as e:  # noqa: BLE001 — a lost service need not answer; the run ends
+        text = (
+            f"database {lost.database} of replaced content shard {lost.shard} on warehouse "
+            f"{lost.warehouse} not read or removed ({e}): `loom doctor` names what is left "
+            "once its service answers"
+        )
+    if remove:
+        log.warning("content restore: %s", text)
+    return text
+
+
+@dataclass(frozen=True)
+class Leftover:
+    """What the database of a shard a whole shard's restore replaced still holds on its
+    service: all of it, or, where another cell's namespaces serve from it (`shared`), the
+    rows of this cell's namespaces whose `placement` rows are not `dropped` (`ours`). Where
+    its `placement` table was not read (`unread`, the error), whether another cell's
+    namespaces serve from it is not known, and nothing removes it."""
+
+    shard: Shard
+    admin: ch.ContentShardClient
+    shared: bool
+    ours: list[content_placement.Placed]
+    unread: str = ""
+
+    def describe(self) -> str:
+        """What is left, and what removes it, for `loom doctor` and the run's report."""
+        where = (
+            f"warehouse {self.shard.warehouse} still holds database {self.shard.database} of "
+            f"replaced content shard {self.shard.shard}"
+        )
+        if self.unread:
+            return (
+                f"{where}, whose placement table was not read ({self.unread}): once no other "
+                f"cell's namespaces serve from it, run {store.drop_sql(self.shard.database)} "
+                "on its writer service"
+            )
+        again = f"`loom content restore --shard {self.shard.shard} --apply`"
+        if not self.shared:
+            return f"{where}: {again} drops it"
+        pairs = ", ".join(f"({p.org_id}, {p.ns_id})" for p in self.ours)
+        return (
+            f"{where}, with this cell's (org_id, ns_id) {pairs} beside another cell's "
+            f"namespaces: {again} deletes their rows there"
+        )
+
+    async def remove(self) -> None:
+        """Drop the database, or, where shared, delete this cell's rows from it and set
+        their `placement` rows `dropped`: the namespaces serve elsewhere, and keep their
+        batch logs, term statistics and leases."""
+        if not self.shared:
+            await store.drop_database(self.admin, self.shard.database)
+            return
+        c = await content_directory.warehouse_client(self.shard.warehouse, self.shard.database)
+        pairs = {(p.org_id, p.ns_id) for p in self.ours}
+        await store.delete_pairs(
+            c, content_masking.DROPPED_TABLES, pairs, content_masking.PATCHED_TABLES
+        )
+        await content_masking.finish_drops(c, self.shard.shard, self.ours, cell_rows=False)
+
+
+async def leftover(lost: Shard) -> Leftover | None:
+    """What the replaced shard `lost`'s database still holds on its service (`Leftover`).
+    None when the service no longer holds the database, when a shard that serves is
+    registered in it (the target, or a later shard given the name its loss left free,
+    reached through any warehouse row), or when another cell shares it and it holds no row
+    of this cell. The databases are told apart by their UUIDs: a warehouse's name is not its
+    service, and a `RESTORE` gives the database it creates a new UUID. Raises what an
+    unanswering service raises."""
+    admin = await content_directory.warehouse_client(lost.warehouse)
+    held = await store.database_uuid(admin, lost.database)
+    if held is None or held in await _serving_uuids(lost):
+        return None
+    try:
+        c = await content_directory.warehouse_client(lost.warehouse, lost.database)
+        placed = await content_placement.every(c)
+    except Exception as e:  # noqa: BLE001 — a damaged database must still be reported
+        return Leftover(lost, admin, False, [], unread=str(e))
+    live = [p for p in placed if p.state != "dropped"]
+    shared = any(p.cell != settings.cell_number for p in live)
+    ours = [p for p in live if p.cell == settings.cell_number]
+    if shared and not ours:
+        return None
+    return Leftover(lost, admin, shared, ours)
+
+
+async def _serving_uuids(lost: Shard) -> set[str]:
+    """The UUIDs of the databases of `lost`'s name that a shard other than `lost` and not
+    `replaced` is registered in, each read through its own warehouse: such a database is
+    that shard's, whichever service it is on."""
+    registry = await content_directory.registry()
+    found: set[str] = set()
+    for s in registry.shards.values():
+        if s.shard == lost.shard or s.state == content_directory.REPLACED:
+            continue
+        if s.database != lost.database:
+            continue
+        admin = await content_directory.warehouse_client(s.warehouse)
+        uuid = await store.database_uuid(admin, s.database)
+        if uuid is not None:
+            found.add(uuid)
+    return found
+
+
+async def _target_of(
+    run: Run | None, lost: Shard, warehouse: str, database: str
+) -> tuple[str, str]:
+    """The warehouse and database a whole shard's run restores into: those of the shard an
+    earlier attempt registered, which a `warehouse` or `database` naming another refuses;
+    else those given, by default the lost shard's warehouse and `<database>_r<shard>`. On
+    Cloud the restored service holds every database under its old name, so the database is
+    the lost shard's and another is refused: the run drops the lost warehouse's other
+    shards' databases there."""
+    if run is not None and run.target:
+        target = await content_directory.get_shard(run.target)
+        if warehouse not in ("", target.warehouse) or database not in ("", target.database):
+            raise ShardRefused(
+                f"this restore registered shard {target.shard} in {target.warehouse}."
+                f"{target.database}: run it again without another --warehouse or --database"
+            )
+        return target.warehouse, target.database
+    old = await content_directory.get_warehouse(lost.warehouse)
+    if not old.cloud_service:
+        return warehouse or lost.warehouse, database or f"{lost.database}_r{lost.shard}"
+    if database not in ("", lost.database):
+        raise ShardRefused(
+            f"the restored service holds shard {lost.shard} in its own database "
+            f"{lost.database}: run it again without --database"
+        )
+    return warehouse or lost.warehouse, lost.database
+
+
+async def _check_target(lost: Shard, warehouse: str, database: str) -> None:
+    """Refuse a whole shard's target before the run takes anything out of service. On
+    ClickHouse Cloud, the operator's new service: a warehouse other than the lost one's,
+    holding no registered shard, whose restore has brought `database`, the lost shard's
+    (`_target_of`). Elsewhere a registered warehouse that does not hold `database` yet."""
+    old = await content_directory.get_warehouse(lost.warehouse)
+    admin = await content_directory.warehouse_client(warehouse)
+    held = await store.databases(admin)
+    if not old.cloud_service:
+        if database in held:
+            raise ShardRefused(f"warehouse {warehouse} already holds database {database}")
+        return
+    if warehouse == old.name:
+        raise ShardRefused(
+            "a Cloud warehouse's shard restores into the new service its backup was restored "
+            "into: name it with --warehouse"
+        )
+    registry = await content_directory.registry()
+    if any(s.warehouse == warehouse for s in registry.shards.values()):
+        raise ShardRefused(f"warehouse {warehouse} holds shards already: name the new service")
+    if database not in held:
+        raise ShardRefused(f"warehouse {warehouse} holds no database {database}")
+
+
+async def _register(run: Run, lost: Shard, warehouse: str, database: str) -> Run:
+    """The shard the run restores into, registered `closed` with the run's row naming it,
+    so it takes no new namespace before the run ends."""
+    async with content_directory.writing() as w:
+        target = await content_directory.register_shard(
+            w, lost.kind, lost.org, warehouse, database, lost.target_bytes
+        )
+        await content_directory.set_shard_state(w, target, "closed")
+        return await store.set_target(w.conn, run, target)
+
+
+async def _restore_database(
+    run: Run, lost: Shard, warehouse: str, database: str, report: Report
+) -> Run:
+    """Step 2 of a whole shard: its rows on the new shard, migrated, the org lists' sets of
+    their orgs dropped, less the namespaces no directory row places on the lost one, and the
+    rest fenced as on the lost shard."""
+    old = await content_directory.get_warehouse(lost.warehouse)
+    admin = await content_directory.warehouse_client(warehouse)
+    if not run.target:
+        run = await _register(run, lost, warehouse, database)
+    if old.cloud_service:
+        # The operator restored the lost service's backup into this warehouse's new
+        # service: every database the service held came with it. A database a shard of
+        # this warehouse is registered in stays.
+        registry = await content_directory.registry()
+        ours = {s.database for s in registry.shards.values() if s.warehouse == warehouse}
+        held = await store.databases(admin)
+        for s in registry.shards.values():
+            if s.warehouse == old.name and s.database in held - ours:
+                await store.drop_database(admin, s.database)
+    else:
+        # A copy an earlier attempt left is dropped and restored again.
+        await store.drop_database(admin, database)
+        source = _source(lost, run.backup)
+        await store.restore_database(admin, lost.database, database, source, POLL_S)
+    await content_migrate.apply_shard(run.target)
+    c = await content_directory.writer_client(run.target)
+    entries = await _on(lost.shard)
+    kept = {(e.org_id, e.ns_id): e for e in entries}
+    placed = await content_placement.every(c)
+    for p in placed:
+        if (p.org_id, p.ns_id) in kept:
+            content_placement.check_target(kept[(p.org_id, p.ns_id)], p)
+    # Before any row of the copy changes, the org lists' sets of the orgs it restores and of
+    # this cell's other orgs with a row here go, which waits out every writer and search of
+    # the cell. A run started again on a copy it does not restore again (a Cloud service's)
+    # reads no org of a row an earlier attempt turned `dropped`, so this comes first.
+    here = {
+        p.org_id: p.org for p in placed if p.cell == settings.cell_number and p.state != "dropped"
+    }
+    await org_lists.after_shard_restore({e.org_id: e.org for e in entries} | here)
+    report.dropped = await _keep_placed(c, lost.shard, placed, kept)
+    # The backup's `placement` rows say `active`: until the namespace serves again, the
+    # passes that read them leave it alone.
+    await _fence(c, [e for e in entries if e.state == "restoring"])
+    return await store.finish(run, "restored")
+
+
+async def _keep_placed(
+    c: ch.ContentShardClient,
+    lost: int,
+    placed: Sequence[content_placement.Placed],
+    kept: Collection[tuple[int, int]],
+) -> int:
+    """`placed` is the restored copy's `placement` rows, and `kept` the (org id, ns id) of
+    the namespaces whose rows come back. Delete the rows of every other namespace from the
+    copy behind `c`; its `placement` row stays, `dropped` with its names cleared. An id of
+    this cell no directory row names any more (an erasure's old id, a deleted org's) also
+    loses its batch logs, term statistics, org lists' records on shard `lost` and leases; an
+    id a directory row places on another shard keeps them, and so does another cell's
+    namespace, which that cell's directory still places on the lost shard. Returns how many
+    namespaces it dropped."""
+    # A `dropped` row's rows may be in the backup still: it copies the tables one at a time.
+    gone = [p for p in placed if (p.org_id, p.ns_id) not in kept]
+    if not gone:
+        return 0
+    pairs = {(p.org_id, p.ns_id) for p in gone}
+    await store.delete_pairs(
+        c, content_masking.DROPPED_TABLES, pairs, content_masking.PATCHED_TABLES
+    )
+    dropping = [p for p in gone if p.state != "dropped"]
+    ours = [p for p in dropping if p.cell == settings.cell_number]
+    async with pg.connection() as conn:
+        named = await content_directory.named_ns_ids(conn, {p.ns_id for p in ours})
+    forgotten = [p for p in ours if p.ns_id not in named]
+    elsewhere = [p for p in dropping if p.cell != settings.cell_number or p.ns_id in named]
+    if forgotten:
+        await content_masking.finish_drops(c, lost, forgotten)
+    if elsewhere:
+        await content_masking.finish_drops(c, lost, elsewhere, cell_rows=False)
+    return len(dropping)
+
+
+# -- one org ------------------------------------------------------------------------------
+
+
+def _scratch_name(shard: Shard, run: Run) -> str:
+    """The scratch database of a per-org run: its own, so two orgs of one shard restore at
+    once, and no shard's database."""
+    return f"{shard.database}_restore_{run.run_id.hex}"
+
+
+async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
+    """Restore `org`'s namespaces on shard `shard_id` in place from the shard's backup
+    `backup` (the newest complete one by default), every other org's rows serving
+    throughout. The backup goes into a scratch database on the shard's own service, so a
+    warehouse ClickHouse Cloud backs up, whose backups restore only into a new service,
+    is refused here."""
+    ch.set_query_tag("content_restore")
+    shard = await content_directory.get_shard(shard_id)
+    warehouse = await content_directory.get_warehouse(shard.warehouse)
+    if warehouse.cloud_service:
+        raise ShardRefused(
+            "one org of a ClickHouse Cloud warehouse's shard restores only through a scratch "
+            "service; restore the whole shard instead"
+        )
+    run = await store.open_run(shard_id, org)
+    if run is None:
+        entries = await _on(shard_id, org)
+        if not entries:
+            raise ShardRefused(f"org {quoted_name(org)} has no namespace on shard {shard_id}")
+        _check_states(entries)
+        name, started = await _backup_of(shard, backup)
+        run = await store.start_run(shard_id, org, name, started)
+    report = Report(str(run.run_id), shard_id, shard_id)
+    c = await content_directory.writer_client(shard_id)
+    entries = await _start(await _on(shard_id, org), run)
+    leases = _Leases()
+    try:
+        await leases.take(entries)
+        if not run.past("fenced"):
+            await _fence(c, entries)
+            # Readers whose cached directory still says `active` finish first.
+            await asyncio.sleep(
+                settings.acl_watermark_max_stale_seconds + settings.ch_timeout_read_s
+            )
+            run = await store.finish(run, "fenced")
+        entries = await _again(entries)
+        if not run.past("restored"):
+            await _copy_back(c, shard, run, entries)
+            await org_lists.after_shard_restore({e.org_id: e.org for e in entries})
+            run = await store.finish(run, "restored")
+        await _bring_back_all(c, run, entries, leases, report, lost=shard_id, into=shard_id)
+    finally:
+        await leases.close()
+    await store.finish(run, "done")
+    return report
+
+
+# Every table a per-org restore deletes and copies back. A namespace's `writer_epochs` stay,
+# so its next epoch is above every one its buckets had, and so do its `metering` rows: they
+# count the usage that happened, and its running counts are moved to exact reads.
+_KEPT: Final = frozenset({"writer_epochs", "metering"})
+_COPIED: Final = tuple(t for t in content_masking.DROPPED_TABLES if t not in _KEPT)
+
+
+async def _copy_back(
+    c: ch.ContentShardClient, shard: Shard, run: Run, entries: Sequence[Entry]
+) -> None:
+    """Step 2 of one org: the shard's backup restored into a scratch database, the org's
+    rows of `_COPIED` deleted from the shard and copied back from it, then the scratch
+    dropped."""
+    for e in entries:
+        found = await content_placement.rows(c, e.org_id, [e.ns_id])
+        content_placement.check_target(e, found.get(e.ns_id))
+    admin = await content_directory.warehouse_client(shard.warehouse)
+    scratch = _scratch_name(shard, run)
+    await store.drop_database(admin, scratch)
+    await store.restore_database(admin, shard.database, scratch, _source(shard, run.backup), POLL_S)
+    from_scratch = await content_directory.warehouse_client(shard.warehouse, scratch)
+    pairs = {(e.org_id, e.ns_id) for e in entries}
+    await store.delete_pairs(c, _COPIED, pairs, content_masking.PATCHED_TABLES)
+    for table in _COPIED:
+        held = set(await store.columns(from_scratch, table))
+        cols = [col for col in await store.columns(c, table) if col in held]
+        await store.copy_back(c, table, cols, scratch, pairs)
+    await store.drop_database(admin, scratch)
+
+
+__all__ = [
+    "Report",
+    "ShardRefused",
+    "plan",
+    "register_warehouse",
+    "restore_org",
+    "restore_shard",
+]

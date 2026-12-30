@@ -25,7 +25,7 @@ from loom import cli as sdk_cli
 from loom.cli_compliance import window_of
 
 from server.cli import app
-from server.insights.domain.compliance import MANIFEST_SENTENCES
+from server.insights.domain.compliance import SCOPE_STATEMENT
 from tests.unit.cli_notes import NOTED, NOTES, sdk_answers
 
 SERVER = "https://loom.example"
@@ -48,7 +48,7 @@ def _plan(sent: dict[str, Any]) -> dict[str, Any]:
         "until": sent["until"],
         "role": "org_admin",
         "scope": "caller_reach",
-        "scope_statement": MANIFEST_SENTENCES["org_admin"],
+        "scope_statement": SCOPE_STATEMENT,
         "sections": [{"section": "audit", "bytes": 2048}],
         "estimated_bytes": 2048,
         "max_bytes": 2 * 1024**3,

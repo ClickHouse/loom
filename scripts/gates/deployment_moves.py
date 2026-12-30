@@ -75,6 +75,10 @@ from scripts.gates.mixed_version import (  # noqa: E402
     clickhouse_options,
     container,
 )
+from scripts.gates.testsupport.fault_gate.object_store import (  # noqa: E402
+    S3_ENV,
+    S3_IMAGE,
+)
 from server.core.moved_away import lite_release  # noqa: E402
 
 JWT_SECRET = "deployment-moves-gate-secret-" + "0" * 32
@@ -100,14 +104,6 @@ VOLUME = {"users": 20, "memories": 1000, "documents": 24}
 # functions of names its own (`--code-files`).
 CODE = {"files": 120}
 CODE_NS = "code"
-# The S3-compatible store the consolidation stages keep originals in, as CI's object-store
-# tests run it.
-S3_IMAGE = "motoserver/moto@sha256:32d7805d8bd4c81db789c4fff2c36f96a8837cbd8e7a3853116b6516b9490dde"
-S3_ENV = {
-    "AWS_ACCESS_KEY_ID": "test",
-    "AWS_SECRET_ACCESS_KEY": "test",
-    "AWS_DEFAULT_REGION": "us-east-1",
-}
 
 
 class GateFailed(RuntimeError):
@@ -622,7 +618,7 @@ def verify_code(url: str, token: str, code: dict[str, Any]) -> None:
     if got.get("total") != n:
         raise GateFailed(f"code.files on {org}/{CODE_NS}: {got.get('total')} files, {n} indexed")
     for k in sorted({0, n // 2, n - 1}):
-        name = f"handler_{org}_{k}"
+        name = f"handler_{code.get('source_org', org)}_{k}"
         found = _call(url, token, "code.symbol", {**base, "name": name})
         if f"src/pkg_{k // 20}/mod_{k}.py" not in json.dumps(found):
             raise GateFailed(f"code.symbol {name} on {org}/{CODE_NS}: {json.dumps(found)[:400]}")
@@ -1045,12 +1041,15 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
     codes: dict[str, dict[str, Any]] = {}
     expected: dict[str, Path] = {}
     pw = {"LOOM_ABSORB_CH_PASSWORD": CH_PASSWORD}
-    later = {"org": "globex", "namespace": "team", "agent": "agent-g", "memory_key": "after-live"}
+    # The central team already holds this exact key with two revisions.
+    later = {"org": "globex", "namespace": "team", "agent": "agent-c", "memory_key": "fact-c-0"}
     hooli = work / "exp-h.json"
     # Retire each source before starting the next. The central server stays up for all
     # three transfers and must serve every org after its source stores are gone.
     for org, tag in (("globex", "g"), ("initech", "i")):
         on_base = org == "initech" and base != "current"
+        # The first team calls its org what the central deployment calls its own.
+        source_org = ORG if org == "globex" else org
         with stores.source() as source:
             ch = source.clickhouse(org, release_clickhouse(base) if on_base else CH_IMAGE)
             d = Deployment.clickhouse(org, work, ch)
@@ -1061,17 +1060,18 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
             exp = work / f"exp-{tag}.json"
             seed(
                 d.url,
-                functools.partial(mint, secret, org=org),
+                functools.partial(mint, secret, org=source_org),
                 "--org",
-                org,
+                source_org,
                 "--tag",
                 tag,
                 out=exp,
                 require_label=not on_base,
             )
-            codes[org] = seed_code(d, org, work, tree if on_base else ROOT)
+            code = seed_code(d, source_org, work, tree if on_base else ROOT)
+            codes[org] = {**code, "org": org, "source_org": source_org}
             expected[org] = exp
-            sli_history_seed(ch, org)
+            sli_history_seed(ch, source_org)
             url = f"http://loom@127.0.0.1:{ch}/loom"
             key_file = work / f"{org}.key"
             key_file.write_text(sealing_root(secret))
@@ -1108,15 +1108,24 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
                 )
                 sli_history_seed(ch, "hooli")
             started = time.monotonic()
+            selected = [*absorb, "--org", source_org]
             if org == "globex":
-                print(central.loom(*absorb, "--live", extra=pw)[-1500:])  # the plan
-                print(central.loom(*absorb, "--live", "--apply", extra=pw)[-1500:])
+                selected += ["--as-org", org]
+                print(central.loom(*selected, "--live", extra=pw)[-1500:])
+                print(central.loom(*selected, "--live", "--apply", extra=pw)[-1500:])
+                refused(
+                    functools.partial(
+                        central.loom, *absorb, "--org", source_org, "--live", extra=pw
+                    ),
+                    f"--org {source_org} --as-org {org}",
+                    "a retry that omitted the rename",
+                )
                 # Written after the pass: the last pass brings what changed since. A fresh
                 # token has read nothing, so the write declares content from outside Loom.
-                late = {**later, "value": "landed late", "labels": []}
-                _call(d.url, mint(secret, org=org), "memory.set", late)
+                late = {**later, "org": source_org, "value": "landed late", "labels": []}
+                _call(d.url, mint(secret, org=source_org), "memory.set", late)
             d.stop()
-            print(central.loom(*absorb, "--org", org, "--apply", extra=pw)[-2500:])
+            print(central.loom(*selected, "--apply", extra=pw)[-2500:])
             print(f"absorbed {org} in {time.monotonic() - started:.0f} s")
             if org == "initech":
                 _partly_absorbed(d, secret, hooli)
@@ -1157,15 +1166,17 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
             "--merged",
         )
         scenario("verify", central.url, mint(CENTRAL_SECRET), "--expect", str(own))
+        _verify_merged_history(central)
         for org, exp in expected.items():
             token = mint(CENTRAL_SECRET, org=org)
-            scenario("verify", central.url, token, "--expect", str(exp))
+            rename = ["--rename", f"{ORG}={org}"] if org == "globex" else []
+            scenario("verify", central.url, token, "--expect", str(exp), *rename)
             verify_code(central.url, token, codes[org])
         scenario("verify", central.url, mint(CENTRAL_SECRET, org="hooli"), "--expect", str(hooli))
         got = _call(central.url, mint(CENTRAL_SECRET, org="globex"), "memory.get", later)
         if "landed late" not in json.dumps(got):
             raise GateFailed(f"the write after the live pass did not land: {got}")
-        print("✓ a write made after the live pass landed with the last pass")
+        print("✓ the late write landed under its new org and the central key kept its history")
         for org in ("globex", "initech", "hooli"):
             sli_history_verify(central_ch, org)
 
@@ -1356,6 +1367,25 @@ def _absorb_api(central: Deployment, body: dict[str, Any], **flags: Any) -> dict
 def _merge_one(central: Deployment, stores: Stores, work: Path) -> Path:
     """A third team merged in by its address while it serves, under another org name: the
     plan first, then the plan reviewed (`loom instance merge`). What it seeded, to verify."""
+    target = {"org": ORG, "namespace": "team-west"}
+    _call(
+        central.url,
+        mint(CENTRAL_SECRET),
+        "namespace.register",
+        {**target, "owner_email": "", "conversation_logging_enabled": True},
+    )
+    _call(
+        central.url,
+        mint(CENTRAL_SECRET),
+        "memory.set",
+        {
+            **target,
+            "agent": "agent-m",
+            "memory_key": "fact-m-0",
+            "value": "Central team value",
+            "labels": [],
+        },
+    )
     team = Deployment.clickhouse("massive", work, stores.clickhouse("massive"))
     secret = "massive-root-secret-0123456789abcdef"
     team.use_roots(secret)
@@ -1399,8 +1429,153 @@ def _merge_one(central: Deployment, stores: Stores, work: Path) -> Path:
     print(central.loom(*merge, "--apply", "--expect-plan", digest.group(1))[-1500:])
     if (work / "merge-massive").exists():
         raise GateFailed("the merge left its work directory behind after it applied")
+    _seed_owned_activity(team, "massive")
     team.stop()
+    _merge_with_history(central, team, work, "massive")
     return exp
+
+
+def _seed_owned_activity(team: Deployment, org: str) -> None:
+    """The transfer must preserve a saved turn and stop a second worker taking a claim."""
+    base = {"org": org, "namespace": "team", "agent": "agent-m"}
+    token = mint(team.env["LOOM_JWT_SECRET"], org=org)
+    _call(
+        team.url,
+        token,
+        "conversation.save_message",
+        {
+            **base,
+            "conversation_id": "thread-m",
+            "message_id": "saved-turn",
+            "user_id": "reader",
+            "role": "user",
+            "content": "Saved by the incoming team",
+        },
+    )
+    _call(
+        team.url,
+        token,
+        "task.create",
+        {**base, "inbox": "inbox-m-team", "kind": "todo", "title": "Work in progress"},
+    )
+    task_id = ch_sql(
+        int(team.env["LOOM_CH_PORT"]),
+        f"SELECT task_id FROM loom.tasks FINAL WHERE org = '{org}' "
+        "AND namespace = 'team' AND title = 'Work in progress'",
+    )
+    _call(team.url, token, "task.claim", {**base, "task_id": task_id, "lease_seconds": 3600})
+
+
+def _merge_with_history(central: Deployment, team: Deployment, work: Path, org: str) -> None:
+    """Bring a namespace into an org that already holds the source namespace's name."""
+    bundle = work / "history-bundle"
+    team.loom(
+        "instance",
+        "export",
+        "--org",
+        org,
+        "--namespace",
+        "team",
+        "--with-memory-history",
+        "--with-activity",
+        "--out",
+        str(bundle),
+    )
+    mapping = work / "history-map.yaml"
+    mapping.write_text(
+        f"namespaces:\n  {org}/team: {{merge: team-west}}\n"
+        f"subjects:\n  {org}/viewer-m: drop\n  {org}/moves-gate: drop\n"
+        f"  {org}/user:reader: 'user:reader-west'\n"
+    )
+    merge = [
+        "instance",
+        "merge",
+        "--from-bundle",
+        str(bundle),
+        "--org",
+        f"{org}={ORG}",
+        "--map",
+        str(mapping),
+        "--work",
+        str(work / "history-merge"),
+    ]
+    planned = central.loom(*merge)
+    digest = re.search(r"^plan (\S+)$", planned, re.M)
+    if digest is None:
+        raise GateFailed(f"the history import named no plan: {planned[-800:]}")
+    receipt = central.loom(*merge, "--apply", "--expect-plan", digest.group(1))
+    for section, n in (("turns_imported", 3), ("tasks_created", 1), ("tasks_for_review", 1)):
+        if not re.search(rf'"{section}":\s*{n}\b', receipt):
+            raise GateFailed(f"missing imported activity {section}: {receipt[-1600:]}")
+    print(receipt[-1500:])
+
+
+def _verify_merged_history(central: Deployment) -> None:
+    history = _call(
+        central.url,
+        mint(CENTRAL_SECRET),
+        "memory.history",
+        {"org": ORG, "namespace": "team-west", "agent": "agent-m", "memory_key": "fact-m-0"},
+    )
+    if not all(f"revision {n}" in json.dumps(history) for n in (1, 2)):
+        raise GateFailed(f"the namespace merge lost a memory revision: {history}")
+    if not history.get("rows") or history["rows"][0]["value"] != "Central team value":
+        raise GateFailed("memory.history lost the current destination value")
+    current = _call(
+        central.url,
+        mint(CENTRAL_SECRET),
+        "memory.get",
+        {"org": ORG, "namespace": "team-west", "agent": "agent-m", "memory_key": "fact-m-0"},
+    )
+    if "Central team value" not in json.dumps(current):
+        raise GateFailed("a source revision replaced the current destination value")
+    print("✓ the current value and both histories survived the merge")
+    _verify_merged_activity(central)
+
+
+def _verify_merged_activity(central: Deployment) -> None:
+    """Find the ids assigned by the importer and read the work as the destination."""
+    port = int(central.env["LOOM_CH_PORT"])
+    scope = f"WHERE org = '{ORG}' AND namespace = 'team-west'"
+    thread = ch_sql(port, f"SELECT DISTINCT thread_id FROM loom.conversations {scope}")
+    task = ch_sql(
+        port,
+        f"SELECT task_id FROM loom.tasks FINAL {scope} AND from_subject = '' AND status = 'todo'",
+    )
+    if not thread or not task or "\n" in thread + task:
+        raise GateFailed("the activity merge must land one thread and one unclaimed task")
+    base = {"org": ORG, "namespace": "team-west", "agent": "agent-m"}
+    turns = _call(
+        central.url,
+        mint(CENTRAL_SECRET),
+        "conversation.get",
+        {**base, "thread_id": thread, "include_messages": True},
+    )
+    todo = _call(central.url, mint(CENTRAL_SECRET), "task.get", {**base, "task_id": task})
+    if not all(text in json.dumps(turns) for text in ("hello m", "reply cvmx")):
+        raise GateFailed("the merged thread lost a message")
+    if "scenario task m" not in json.dumps(todo):
+        raise GateFailed("the merged task is unreadable")
+    _verify_owned_activity(port, "team-west")
+    print("✓ the merged turns and task read back on the destination")
+
+
+def _verify_owned_activity(port: int, namespace: str) -> None:
+    scope = f"WHERE org = '{ORG}' AND namespace = '{namespace}'"
+    saved = ch_sql(
+        port,
+        f"SELECT user_id FROM loom.conversations {scope} AND msg_id = 'saved-turn' "
+        "AND is_saved AND isNotNull(saved_at)",
+    )
+    if saved != "reader-west":
+        raise GateFailed("the saved turn did not follow its owner")
+    review = ch_sql(
+        port,
+        f"SELECT status FROM loom.tasks FINAL {scope} AND title = 'Work in progress' "
+        "AND empty(owner) AND lease_until IS NULL AND fence = 0 AND attempt = 0",
+    )
+    if review != "triage":
+        raise GateFailed("the transferred claim must wait for the new owner to accept it")
 
 
 def _released_absorbed(d: Deployment, secret: str) -> None:
@@ -1414,9 +1589,9 @@ def _released_absorbed(d: Deployment, secret: str) -> None:
     try:
         r = httpx.post(
             f"{d.url}/v1/memory.list",
-            json={"org": "globex", "namespace": "team", "agent": "agent-g", "limit": 1},
+            json={"org": ORG, "namespace": "team", "agent": "agent-g", "limit": 1},
             timeout=60,
-            headers={"Authorization": f"Bearer {mint(secret, org='globex')}"},
+            headers={"Authorization": f"Bearer {mint(secret, org=ORG)}"},
         )
     finally:
         d.stop()

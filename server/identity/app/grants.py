@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from server.auth import aliases, bot_flags, field_access, namespace_labels
 from server.auth.context import current_auth
 from server.auth.grant_claims import admins_change, grant_change, group_change
-from server.core import grant_cache, label_scope, pg, pg_grants, pg_registry
+from server.core import grant_cache, label_scope, pg, pg_grants, pg_registry, public_grants
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import to_naive_utc_second
 from server.core.errors import (
@@ -264,19 +264,19 @@ def _check_platform_subject(namespace: str, subject: str) -> None:
 
 async def _check_platform(input: GrantsCreateInput, expiry: datetime | None) -> None:
     """A grant to an operator (`platform:<subject>`, a platform grant) is the org's consent to
-    support access, so only an org admin of the org gives it, on its own token with
-    org_admin itself among its roles (`authz.holds_org_admin`: never a platform admin's
-    token of the org); at viewer or writer; never on a restricted namespace, which the org
-    keeps from support too; with a reason and an expiry at most `PLATFORM_GRANT_DAYS` out.
-    The subject's form and the namespace's kind are the grant target's rule
-    (`enforce_principal_target`). `expiry`: the sent `expires_at` as the row stores it."""
+    support access, so only an org admin of the org gives it, on a token its principal uses
+    itself (`authz.org_reach`: platform_admin gives no one that reach); at viewer or writer;
+    never on a restricted namespace, which the org keeps from support too; with a reason and
+    an expiry at most `PLATFORM_GRANT_DAYS` out. The subject's form and the namespace's kind
+    are the grant target's rule (`enforce_principal_target`). `expiry`: the sent
+    `expires_at` as the row stores it."""
     from server.auth import authz
     from server.auth.directory import ClassificationUnavailable, directory
     from server.core.errors import AuthInsufficientError
     from server.core.grant_sql import PLATFORM_GRANT_DAYS, PLATFORM_GRANT_ROLES
 
     auth = current_auth()
-    if auth is None or not authz.holds_org_admin(auth, input.org):
+    if auth is None or not authz.org_reach(auth, input.org):
         raise AuthInsufficientError(
             f"only an org admin of {quoted_name(input.org)} gives a platform grant, on its own "
             "token"
@@ -810,18 +810,18 @@ def _pending_entry(r: PendingGrant) -> _PendingForMeEntry:
 def _claim_names(auth: AuthInfo, org: str) -> list[str] | None:
     """The namespaces of `org` with no admin a flat token's claim reaches at admin, as the
     gate's `can_write` reads it (`write_namespaces`, else `namespaces`): None (every one)
-    for a claim of `*` in the token's own org, and for a token whose platform or org admin
-    authority reaches past its claim (`authz.own_reach`) unless it names
-    `write_namespaces`, which hold even that authority; [] for a claim of no namespace, or
-    a token of another org that no such authority carries, which admit nothing. The
-    statement then reads no namespace the gate would refuse for the claim alone."""
+    for a claim of `*` in the token's own org, and for an org admin's own token whose reach
+    passes its claim (`authz.org_reach`) unless it names `write_namespaces`, which hold even
+    that reach; [] for a claim of no namespace, or a token of another org, which admit
+    nothing. The statement then reads no namespace the gate would refuse for the claim
+    alone."""
     from server.auth import authz
 
-    platform = not auth.write_namespaces and authz.own_reach(auth, org)
-    if not auth.claims_org(org) and not platform:
+    if not auth.claims_org(org):
         return []
+    reach = not auth.write_namespaces and authz.org_reach(auth, org)
     names = list(auth.write_namespaces or auth.namespaces)
-    return None if "*" in names or platform else names
+    return None if "*" in names or reach else names
 
 
 async def _decidable(
@@ -1540,9 +1540,11 @@ async def forget_granter(org: str, granter: str) -> int:
 async def collections_without_reader(org: str, lineages: dict[str, list[str]]) -> set[str]:
     """The collections of `lineages` (each with its ancestors) on which no person, group,
     agent or everyone holds a live, active grant: a service account's alone opens a
-    collection to no reader. One store call for every name."""
+    collection to no reader, and a grant to the public none while the org's public grants
+    are off. One store call for every name. A failed read raises, of the grants or of the
+    switch (`public_grants.enabled`): an unread switch is never taken as off here."""
     names = sorted({name for lineage in lineages.values() for name in lineage})
-    counts = await grants_repo.reader_counts(org, names)
+    counts = await grants_repo.reader_counts(org, names, public=await public_grants.enabled(org))
     return {
         collection
         for collection, lineage in lineages.items()

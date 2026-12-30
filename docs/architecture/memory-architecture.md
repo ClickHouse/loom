@@ -116,8 +116,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    ([labels](labels.md#storing-a-labelled-write)).
    Pending proposals carry `requires_review` through revisions, rejection, deletion and
    snapshots. The storage commit checks the locked current head before activating it or
-   clearing that bit. Only `memory.proposal_decide` can grant a permit for the exact
-   source and destination revisions, after an independent authenticated human
+   clearing that bit. The proposal decision path grants a permit for the exact
+   source and destination revisions. An explicit [team publication rule](curator.md#publication-of-team-copies)
+   can authorize a graded copy without human verification. For a manual decision,
+   `memory.proposal_decide` grants the permit after an independent authenticated human
    administrator supplies the hash of the content reviewed, or, in a namespace that is
    the caller's own, after the writer of a session memory (an `extracted` proposal of
    one of its sessions) supplies the hash of its own text. Linked subjects count as
@@ -140,7 +142,7 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    `conflicted`. A pinned, locked or definition row is listed with `by_edit`: the keep
    flags it, and only an edit of it replaces it. Keys that share their first 56
    characters count as one key here, so a writer's two such keys replace each other.
-   Automatic grading can reject or mark a proposal ready, but never accepts one.
+   Automatic grading can reject a proposal, mark it ready or publish an eligible [team copy](curator.md#publication-of-team-copies).
    The storage commit admits its rows through one function
    (`server/memory/domain/admission.py::admit`), in a fixed order: the pending-content
    permit, then the namespace's [memory protection](security.md#memory-protection), then
@@ -2021,9 +2023,11 @@ and shared duplicate selection by phrase completion.
    entities one hop over `entity_edges` and `entity_triples`, where a pair or a relation
    counts only while a live row states it (`store/graph_reads.py`). The summary legs
    (`summaries.py`, over `session_summaries` and `entity_summaries`) start as side
-   tasks. Each namespace then runs `vector_search` (`search.py`), which gathers its legs
-   concurrently. Across several unordered namespaces, private ones are searched first
-   and public ones only when no private hit clears the relevance floor.
+   tasks; a search bounded to a session or a session set starts no entity-summary leg
+   and reads no entity vector for its boost (`side_legs._session_bounded`), as neither
+   table stores a session. Each namespace then runs `vector_search` (`search.py`), which
+   gathers its legs concurrently. Across several unordered namespaces, private ones are
+   searched first and public ones only when no private hit clears the relevance floor.
 
    | Leg              | Module                       | Reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
    | ---------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -2064,8 +2068,10 @@ and shared duplicate selection by phrase completion.
    it (`pool.py`, `fold_set_chunks`): one read of the writer's served rows of the key with
    the newest vectors over `memory_embeddings` (`memory_search_set_chunk_rows` of them),
    then keyed reads of their values over `memory` (the rows' heads under the Postgres
-   authority, in the namespace and in each shadow the label scope reads, keyed by the
-   namespace as the served rows are), a form field at a time, only under private scope.
+   authority), a form field at a time, only under private scope. A row there is the one
+   stored in its namespace, so a person's kept version in the shadow and the shared row of
+   its identity in the namespace each take their own value, and a chunk, stored with its
+   row, is named by the row in its own namespace and folds onto that row's hit.
    With two ClickHouse slots free, one for the reads and one for stage 2, and under
    Postgres a free connection, the reads start once stage 1 of the chunk leg returns, for
    the writer keys of its set chunks, and run beside stage 2 (`SetRowsAhead`); otherwise,
@@ -3411,6 +3417,12 @@ and content. `server/memory/domain/review_state.py` holds every fold, with no I/
   `memory.get_by_id`) also serves the review actions the caller may take, from the same
   `allowed_actions`, with the sentence of each refusal; a read that could not decide them
   offers none.
+- **Editing a decision.** The editor requests `include_review_text` on `memory.get_by_id`.
+  The same read that checks the actions supplies the active record of the row's writer.
+  It returns `review_text` only when the caller may correct that decision and its
+  statement and source still match the row the caller can read. A private decision
+  stays in the mirror. The response names the collection. The text is absent when the
+  value is withheld. The editor checks the ID, namespace, key and hash before opening.
 - **Attestations no record explains.** A build without records, or `namespace.restore`,
   can leave an attestation with no record behind it. Every read folds it as an `upgrade`
   record of its actor (`adopted`), whose id is a UUIDv5 of the decision, the content, the
@@ -3909,10 +3921,12 @@ through `guidance_heads`, which reads Postgres heads there.
   there are: a bound list of them would outgrow one form field at about 3,000 ids. A
   `LIMIT 1` probe of the same subquery, behind the cached answer of whether the org holds
   any ref, answers an empty page without reading `loom.memory` when no memory is in the
-  state, and a poll whose namespace version has not moved reads no ref. `marker` lists the
-  memory whose id starts with the marker's 12 hex digits and reads `loom.memory` only,
-  since a marker in an open rules pull request has no ref yet. Both are refused beside a
-  time field: they read today's state.
+  state. A `known_version` poll under `instruction_state` is never answered `unchanged`: a
+  sync writes refs and no version of the namespace, so the namespace version stands while
+  the memories the filter matches change. `marker` lists the memory whose id starts with
+  the marker's 12 hex digits and reads `loom.memory` only, since a marker in an open rules
+  pull request has no ref yet. Both are refused beside a time field: they read today's
+  state.
 - **Authorization.** The op names a list of namespaces, so the transport only checks that
   the token reads somewhere in the org (`row_scoped`, role viewer); the handler records
   only in the namespaces where `row_reach` admits the caller at writer, failing closed,
@@ -4566,9 +4580,11 @@ both tables (`server/memory/app/webhook_boot.py`).
   `source_class_for`). A request may only
   downgrade to `derived`, `external` or `imported`. A `memory.pin` that restates the
   live value and names no class and no other trace keeps the class the row stores:
-  Reinforce restates a belief; it is not evidence of a new origin. One write path sets
-  an actor that is not the caller's: a worker subject's upload inside a proved turn on an
-  assigned source ([who a copy names](document-sources.md#a-worker-subjects-turn)).
+  Reinforce restates a belief; it is not evidence of a new origin. Two write paths set
+  an actor that is not the caller's, the sync worker's on a source's copy: a worker
+  subject's upload inside a proved turn on an assigned source, and a job that holds the
+  source's turn lease, which writes a worker original's transcript or a namespace
+  admin's mail upload for a mailbox ([who a copy names](document-sources.md#a-worker-subjects-turn)).
 - A worker with no auth context writes as its pipeline actor (`pipeline_actor` in
   `server/memory/domain/provenance.py`). `worker:<name>` is a kind no token maps to:
   `principals.actor_for` yields only `human:` or `process:`. `profile.structured` and the

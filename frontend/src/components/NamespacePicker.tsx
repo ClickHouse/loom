@@ -91,6 +91,7 @@ export function NamespacePicker() {
               setOpen(false);
               setDialog({ create: true });
             }}
+            onShare={(org, share) => setDialog({ org, share })}
             onInvite={(ns, kind) => {
               setOpen(false);
               setDialog({ invite: ns, kind });

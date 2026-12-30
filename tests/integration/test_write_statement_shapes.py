@@ -40,12 +40,13 @@ A request that retires an orphan row or reads a shared row's consent replaces it
 tag for the rest of the request, and a user erasure's email alias step replaces it for
 that step's statements only (`_SWITCHED_TAGS`): the statements under one of those tags
 carry no request id. The schema guard's ledger read, a refresh read, has a tag of its
-own. They are read by the tag and by the time between the send and the answer, so
-`memory.demote`'s file holds its writes. The statements read that started before the
-answer must be at least as many as the request's `Server-Timing` header counts, so a tag
-missing from `_SWITCHED_TAGS` fails the case. The header is built before the statements
-the request sends after its handler (its audit row, its tail), so a missing tag of no
-more statements than those still passes.
+own. An erasure sets the key of each write mark it moves in its handler, under the
+key's own tag (`_OP_SWITCHED_TAGS`). They are read by the tag and by the time between the
+send and the answer, so `memory.demote`'s file holds its writes. The statements read that
+started before the answer must be at least as many as the request's `Server-Timing`
+header counts, so a tag missing from `_SWITCHED_TAGS` fails the case. The header is built
+before the statements the request sends after its handler (its audit row, its tail), so a
+missing tag of no more statements than those still passes.
 
 An op is sent in a fresh org: once to fill the per-process caches (a table's column
 types are read once per process), then again with a request id of its own. A cache
@@ -884,6 +885,11 @@ _SWITCHED_TAGS = [
     "ch.schema_guard",
     "auth.audience",
 ]
+# The tags one op alone switches to. An erasure sets the key of each write mark it moves
+# in its handler (`namespace_write_marks.bump`), so its `Server-Timing` counts them; a
+# write's key is set by a detached task its request does not count, and is no line of its
+# file.
+_OP_SWITCHED_TAGS = {"erasure.request": ["namespace_write_marks.key"]}
 # The ClickHouse-authority control: a set takes its insert fences in Keeper, a step the
 # Postgres authority does not run.
 _CONTROL_OP = "memory.set"
@@ -949,12 +955,16 @@ def _micros(seconds: float) -> int:
     return int(seconds * 1_000_000)
 
 
-async def _logged(ch_client: Any, tag: str, sent: float, answered: float) -> list[dict[str, Any]]:
+async def _logged(
+    ch_client: Any, tag: str, sent: float, answered: float, op_tags: tuple[str, ...] = ()
+) -> list[dict[str, Any]]:
     """Every ended statement of the request tagged `tag`, sent at `sent` and answered
     at `answered`, once none is running and none was added for `_QUIET_S`: a request
-    may leave statements running after its answer, and start others."""
+    may leave statements running after its answer, and start others. `op_tags` are the
+    tags its op alone switches to."""
     # A statement digest may follow the tag.
-    params: dict[str, Any] = {"tag": tag, "tag_sp": f"{tag} ", "switched": _SWITCHED_TAGS}
+    switched = [*_SWITCHED_TAGS, *op_tags]
+    params: dict[str, Any] = {"tag": tag, "tag_sp": f"{tag} ", "switched": switched}
     params.update(sent=_micros(sent), answered=_micros(answered))
     deadline = time.monotonic() + _SETTLE_S
     seen, quiet_since = -1, time.monotonic()
@@ -1050,7 +1060,8 @@ async def _sent_once(
     sent = time.time()
     answer = await post(wire_op, read, request_id, token)
     answered = time.time()
-    rows = await _logged(ch_client, f"{wire_op} {request_id}", sent, answered)
+    op_tags = tuple(_OP_SWITCHED_TAGS.get(wire_op, ()))
+    rows = await _logged(ch_client, f"{wire_op} {request_id}", sent, answered, op_tags)
     counted = _COUNTED.search(answer.headers.get("Server-Timing", ""))
     ran = int(counted[1]) if counted else 0
     before = sum(1 for r in rows if r["started_us"] <= _micros(answered))

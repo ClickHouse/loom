@@ -903,13 +903,26 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
 (7-day TTL). The key is per model, over the org the client serves, the system prompt, user
 prompt, `max_tokens`, `response_format` and extra arguments, so one org is never served
 another's answer; a client built with no org calls the provider. Only a non-empty answer
-from the requested model is stored, so a fallback answer is never cached. Each row records
-the memory keys whose text the prompt carried (`window_keys`), so erasure and redaction can
-delete it by key. A user erasure also deletes the rows that carried a summary of the
-user's memories (tagged `consolidated` and `src:<key>`), since that summary quotes them
-under another identity's key. A `memory.ask` whose plan source access marks answers
-under [private work](live-broker.md#private-work) and `llm.cache.bypass()`, so its calls
-neither read nor write the cache (`server/memory/app/ask/source_context.py`), as [the
+from the requested model is stored, so a fallback answer is never cached. Each row lists
+the memory keys its prompt was written from (`window_keys`), so erasure and redaction can
+delete it by key. A `memory.ask` publishes one list of keys when its window is settled
+(`server/memory/app/ask/synthesis.py`), and every model response it caches from then on
+lists it: the keys of each row of the window and of each ranked row the window leaves out.
+An ask starts with an empty list, and a synthesis that prints memory rows while the list is
+empty runs outside the cache. A hit is listed under its own key and, where it carries them,
+under the keys of the memories it quotes: a chunk's parent memory (`parent_memory_key`),
+the memories a session digest compressed, and the memory a current-state observation
+repeats. The parent of a chunk of a long value is the memory it was cut from. The parent of
+a session passage is the first memory its extraction served; the other memories that
+extraction served are linked in `loom.memory_chunk_sources` and not on the hit, so the row
+does not list them. A synthesis prompt stands for the ranked rows the window leaves out
+with one line (their count, a date span and some of their keys), the choice of the facts
+whose source turns to open prints them as candidates, and the consistency judge reads an
+answer written from such a prompt. A user erasure also deletes the rows that carried a
+summary of the user's memories (tagged `consolidated` and `src:<key>`), since that summary
+quotes them under another identity's key. A `memory.ask` whose plan source access marks
+answers under [private work](live-broker.md#private-work) and `llm.cache.bypass()`, so its
+calls neither read nor write the cache (`server/memory/app/ask/source_context.py`), as [the
 mirror's rule](document-sources.md#the-mirror) asks of every cache shared across readers. A
 model call of `memory.ask` whose prompt holds a raw session turn (a turn read from the
 evidence rows or from a batch still waiting for extraction), a source passage, the
@@ -919,8 +932,13 @@ sent such a prompt: a memory key names a memory row, never the evidence row a tu
 passage is the text of, a recent turn or a run's note, so `window_keys` cannot name what
 such a response was written from
 ([`memory.ask`](../features/memory/search-and-ask.md#memoryask)). A session chunk or digest
-hit is no raw turn for this rule: a call that prints one stays cached, its row listing the
-hit's own key.
+hit is no raw turn for this rule: a call that prints one stays cached. A hit that carries
+no key of a memory row (an entity summary, a computed row, a typed record or a session
+passage with no parent memory) is listed under its own key: a `user_id` erasure deletes the
+rows that list the key of a row it deletes, in the step that deletes that row
+([erasure](../features/memory/retention-and-erasure.md#erasure)), and a delete by one
+memory's key (`memory.redact`) finds a row written from such a hit through the other rows
+of its window, the row otherwise leaving with its TTL.
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |
@@ -1293,7 +1311,7 @@ records no pass of theirs:
   that long in place of its interval, failed-leg retry or failure hold, so an LLM saved
   from the dashboard starts the running ones within a minute of being in force (for a
   save that queues an embedding rebuild, after the rebuild commits), without a restart.
-- One held at boot skips its boot stagger, which runs up to an interval (a week for
+- One held at boot skips its boot wait, which runs up to an interval (a week for
   `code_summary`): its first look comes within that wait, offset by its name so an LLM
   coming into force does not start them all at once.
 - A step of theirs that calls no model waits with them: `link_suggestions` ends no stale

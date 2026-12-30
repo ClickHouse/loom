@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from server.core import content_directory
+from server.core import ch, content_directory
 from server.core.content_directory import Entry
 from server.knowledge.domain import access_groups as groups_domain
 from server.knowledge.domain.content_seal import doc_address
@@ -87,9 +87,10 @@ async def _newest(
         sql = _LISTS.format(heads=_HEADS) if lists else _HEADS
         params = {"org_id": entry.org_id, "ns": [entry.ns_id], "keys": keys}
         client = await content_directory.search_client(shard)
-        return await shard_reads.run(
-            client, f"{HEADS} {shard_reads.placed(sql)}", params, shard_reads.keyed()
-        )
+        with ch.namespaces_tag([entry.ns_id]):
+            return await shard_reads.run(
+                client, f"{HEADS} {shard_reads.placed(sql)}", params, shard_reads.keyed()
+            )
 
     resolution = await content_directory.resolve(org, [namespace])
     read = await shard_reads.read_shards(org, resolution, statement, shards=shards)

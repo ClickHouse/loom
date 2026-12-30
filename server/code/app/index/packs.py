@@ -13,12 +13,17 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.code.domain.symbol_body import UNMAPPABLE_SOURCE_ENDINGS
 from server.code.store.index import CodeRepo
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_BUDGET_TOKENS = 0
+
+# Every character `str.splitlines` ends a line at, as `repr` writes it (`\n`, `\x0c`,
+# `\u2028`): a text the build reads stays on the line the build writes it on.
+_LINE_ENDS = {ord(c): repr(c)[1:-1] for c in ("\n", *UNMAPPABLE_SOURCE_ENDINGS)}
 
 
 # Section name -> the H2 header build_pr_pack renders. code.context_pack's
@@ -131,7 +136,12 @@ async def build_pr_pack(
     degrades to absence rather than failing the pack. `unlisted_files` counts the changed
     files whose symbols are not among `changed_symbols`: those an earlier pass wrote, for a
     commit too big for one, and those the walk kept that a later commit changed again
-    (`newer_content`)."""
+    (`newer_content`). Each element the build joins is one line of the pack: a signature is
+    written with every run of whitespace as one space and none at its ends, and where the
+    build joins its elements a character `str.splitlines` ends a line at is written as its
+    escape (`\\n`, `\\x0c`, `\\u2028`) and every other character as it is. The head line is
+    stripped at its ends before the join, so whitespace at the end of a title is left
+    out."""
     header = (
         f"merge commit: {commit_sha[:12]} · files changed: {len(changed_paths)}"
         f" · symbols touched: {len(changed_symbols)}"
@@ -156,7 +166,7 @@ async def build_pr_pack(
         if env_line:
             lines.append(env_line)
         for s in changed_symbols[:30]:
-            sig = str(s.get("signature") or "")
+            sig = " ".join(str(s.get("signature") or "").split())
             if sig.startswith("(scip:"):
                 sig = ""  # overload hash, not a human signature
             q = str(s["qualified_name"])
@@ -211,7 +221,8 @@ async def build_pr_pack(
     if len(changed_paths) > 15:
         lines.append(f"- … and {len(changed_paths) - 15} more (the diff has them all)")
 
-    text = "\n".join(lines)
+    # each element is one line of the pack, whatever its texts hold
+    text = "\n".join(line.translate(_LINE_ENDS) for line in lines)
     # Budget: trim whole sections from the bottom until it fits.
     while token_budget and estimate_tokens(text) > token_budget and "\n## " in text:
         text = text[: text.rfind("\n## ")]
@@ -296,9 +307,20 @@ async def tracker_on_loom_store(org: str, ns: str) -> bool:
 
 
 def without_tracker_section(pack: str) -> str:
-    """`pack` with its header lines and every section `SECTION_HEADERS` names but `qa`, in
-    pack order: a stored pack as it is served where the tracker answers each caller from
-    its own reach. A section under a header this build does not name is left out too."""
+    """`pack` as it is served where the tracker answers each caller from its own reach. The
+    tracker section is cut by position, whatever its lines hold: every line from the first
+    line that is the `qa` header up to, not including, the last line of the pack that is
+    the `files` header, which the build writes last; with no such line after the `qa`
+    header, every line to the end. Of the rest, the header lines and every section
+    `SECTION_HEADERS` names but `qa` are kept in pack order, and a section under a header
+    this build does not name is left out too."""
+    lines = pack.split("\n")
+    marks = [line.rstrip() for line in lines]  # a header line as `filter_sections` reads one
+    if SECTION_HEADERS["qa"] in marks:
+        start = marks.index(SECTION_HEADERS["qa"])
+        files = SECTION_HEADERS["files"]
+        last = len(marks) - 1 - marks[::-1].index(files) if files in marks else -1
+        pack = "\n".join(lines[:start] + (lines[last:] if last > start else []))
     return filter_sections(pack, [name for name in SECTION_HEADERS if name != "qa"])
 
 
@@ -327,7 +349,10 @@ async def _tracker_lines(
     """The `qa` section, or [] (absence, never a failed pack). The reads and the
     restricted-namespace gate are tracker_section_rows'; a pack is stored, so only
     `served` rows enter it, and a binding on Loom's store, whose rows are `caller` ones,
-    is not read."""
+    is not read. The section holds one line per row, `- <fact line>` or
+    `- open #N [<severity>, bisect <outcome>]: <title>`: every run of whitespace in a row's
+    text, a line break of any kind included, is written as one space, with none at the
+    row's end."""
     try:
         if await tracker_on_loom_store(org, ns):
             return []
@@ -349,7 +374,8 @@ async def _tracker_lines(
             )
     if not out:
         return []
-    return ["", SECTION_HEADERS["qa"], *out]
+    # each row is one line of the pack: every run of whitespace in its text is one space
+    return ["", SECTION_HEADERS["qa"], *(" ".join(line.split()) for line in out)]
 
 
 async def _envelope_line(

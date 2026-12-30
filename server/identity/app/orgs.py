@@ -1,8 +1,9 @@
-"""Handlers of the `org.*` operations: a platform admin's org administration. The first cell
-of a router serves them from the router's org directory with its own router credential
-(docs/architecture/cells.md, "The org directory"), and an org's own cell serves
-`add_org_admin` and `remove_org_admin` for it; with the router unreachable they answer 503
-and the cell keeps serving from its loom.orgs. With no router under the ClickHouse
+"""Handlers of the `org.*` operations: a platform admin's org administration, and an org
+admin's deletion of its own org. The first cell of a router serves them from the router's
+org directory with its own router credential (docs/architecture/cells.md, "The org
+directory"), and an org's own cell serves `org.get`, `add_org_admin`, `remove_org_admin` and
+its org admin's `org.delete` for it; with the router unreachable they answer 503 and the
+cell keeps serving from its loom.orgs. With no router under the ClickHouse
 authority, the ClickHouse-only default, every process serves them from the deployment's own
 directory in ClickHouse (`server.auth.local_orgs`). A Postgres deployment with no router has no
 directory: every org op answers 503 `ORG_REGISTRY_UNAVAILABLE`.
@@ -15,33 +16,45 @@ the mail server took it. A create keeps the address as the org's owner address
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import secrets
 from datetime import datetime
 from typing import Any
 
 from server.auth import authz, local_orgs, org_claims
-from server.auth.context import current_caller
+from server.auth.context import current_auth, current_caller
 from server.auth.self_signup import valid_signup_email
 from server.core import cell, org_admins, org_names
 from server.core.errors import (
+    AuthInsufficientError,
     BackendUnavailableError,
+    NotFoundError,
     OrgRegistryRequiredError,
     OrgRegistryUnavailableError,
     PreconditionFailedError,
     ValidationError,
 )
 from server.core.listed_names import quoted_name
+from server.core.principals import subject_in
+from server.erasure.app import org_delete
 from server.identity.api.models_org import (
     Org,
     OrgClaimed,
     OrgCreateInput,
+    OrgDeleted,
     OrgDeleteInput,
     OrgGetInput,
+    OrgLegalHold,
     OrgListInput,
     OrgListOutput,
     OrgUpdateInput,
+    OrgWithDeletion,
 )
-from server.identity.app import mail, org_admin_changes
+from server.identity.app import invites, mail, org_admin_changes
+from server.identity.app.org_admin import one_org
+from server.identity.app.org_deletion_receipt import RECEIPT_PATH
 from server.identity.store import org_replica
+from server.knowledge.app import legal_holds
 from server.memory.app.provenance import writer_actor
 from server.observability import audit
 from server.observability.budget_shape import note_budget_shape
@@ -72,29 +85,42 @@ def _admin(*, any_cell: bool = False) -> str:
             "org ops: retry"
         )
     if not first and not any_cell:
-        raise OrgRegistryUnavailableError(
-            f"cell {settings.cell!r} is not the first cell, which serves the org ops"
-        )
+        raise _not_first()
     return writer_actor()
 
 
-def _org(row: dict[str, Any]) -> Org:
-    # A router of the build before suspension answers no `suspended_at`.
-    return Org(name=row["org"], **{k: row[k] for k in Org.model_fields if k in row})
+def _not_first() -> OrgRegistryUnavailableError:
+    return OrgRegistryUnavailableError(
+        f"cell {settings.cell!r} is not the first cell, which serves the org ops"
+    )
+
+
+def _fields(row: dict[str, Any]) -> dict[str, Any]:
+    """A directory row's `Org` fields. A router of the build before suspension answers no
+    `suspended_at`."""
+    return {"name": row["org"], **{k: row[k] for k in Org.model_fields if k in row}}
+
+
+def _at_host(row: dict[str, Any], path: str) -> str:
+    """`path` at the org's cell's host, which a router's row answers, else from
+    LOOM_PUBLIC_BASE_URL, never a Host; a path alone where none is set."""
+    if row.get("host"):
+        return f"https://{row['host']}{path}"
+    return f"{settings.public_base_url.strip().rstrip('/')}{path}"
 
 
 def claim_url(row: dict[str, Any]) -> str:
-    """Where the org's owner claims it: at its cell's host, which a router's row answers,
-    else from LOOM_PUBLIC_BASE_URL, never a Host; a path alone where none is set."""
-    if row.get("host"):
-        return f"https://{row['host']}{org_claims.CLAIM_PATH}"
-    return f"{settings.public_base_url.strip().rstrip('/')}{org_claims.CLAIM_PATH}"
+    """Where the org's owner claims it."""
+    return _at_host(row, org_claims.CLAIM_PATH)
+
+
+def receipt_url(row: dict[str, Any]) -> str:
+    """Where the org's deletion receipt is opened."""
+    return _at_host(row, RECEIPT_PATH)
 
 
 def _with_claim(row: dict[str, Any], claim: str, *, emailed: bool = False) -> OrgClaimed:
-    return OrgClaimed(
-        **_org(row).model_dump(), owner_claim=claim, claim_url=claim_url(row), emailed=emailed
-    )
+    return OrgClaimed(**_fields(row), owner_claim=claim, claim_url=claim_url(row), emailed=emailed)
 
 
 def _owner_email(given: str) -> str:
@@ -155,15 +181,26 @@ async def handle_create(inp: OrgCreateInput) -> OrgClaimed:
     return _with_claim(row, "", emailed=bool(claim))
 
 
-async def handle_get(inp: OrgGetInput) -> Org:
-    _admin()
-    return _org(await org_claims.directory_row(inp.name))
+async def handle_get(inp: OrgGetInput) -> OrgWithDeletion:
+    """The org's row with its deletion's receipt. The first cell serves it for any org, and
+    the org's own cell for it, which holds the deletion's record: the first cell answers
+    only the schedule of a deletion on another cell. Another cell refuses it as for any
+    org op, since the router reads an org placed elsewhere to it as missing."""
+    _admin(any_cell=True)
+    try:
+        row = await org_claims.directory_row(inp.name)
+    except NotFoundError:
+        if org_admins.local() or cell.is_first():
+            raise
+        raise _not_first() from None
+    return OrgWithDeletion(**_fields(row), deletion=await org_delete.receipt(row))
 
 
 async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
     """At its version: rename an org's display name, reissue its owner claim, make an
     account of the org an org admin, revoke an org admin, ending its org admin tokens in the
-    org, or suspend or reactivate the org. One change a call."""
+    org, or suspend or reactivate the org. A reactivation cancels a scheduled deletion, and
+    suspending an active org leaves none. One change a call."""
     admin_change = bool(inp.add_org_admin or inp.remove_org_admin)
     actor = _admin(any_cell=admin_change)
     changes = [
@@ -198,9 +235,11 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
                 reason="version",
             )
         if inp.add_org_admin:
+            await _refuse_unless_open(inp.name)
             await org_admin_changes.add(inp.name, inp.add_org_admin, actor)
         else:
-            await org_admin_changes.remove(inp.name, inp.remove_org_admin, actor, keep_one=False)
+            # Never the last row: emptied of admins, the org would open to the steps above.
+            await org_admin_changes.remove(inp.name, inp.remove_org_admin, actor, keep_one=True)
         return _with_claim(row, "")
     if inp.reissue_owner_claim:
         email = _owner_email(inp.owner_email)
@@ -217,6 +256,22 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
     return _with_claim(answer, "")
 
 
+async def _refuse_unless_open(org: str) -> None:
+    """Refuse a platform admin's org admin in an org that is not open to the caller
+    (`org_claims.open_to`): making oneself org admin is a path to content. The caller's rows
+    and grants are read under who it is in the org (`principals.subject_in`), so a token of
+    another org passes none off as its own that a member of the same handle holds. Such an
+    org gets its first admin from the host (`loom org admin add`)."""
+    auth = current_auth()
+    subject = subject_in(auth, org) if auth is not None else ""
+    if not await org_claims.open_to(org, subject):
+        raise PreconditionFailedError(
+            f"org {quoted_name(org)} has an admin, or holds rows or grants of others: its "
+            "org admins add one (org.admin.add), or the host does (`loom org admin add`)",
+            reason="org_not_open",
+        )
+
+
 def audit_subject(inp: OrgCreateInput | OrgUpdateInput, response: Any) -> dict[str, Any]:
     """The input's audit subject, with whether it named an owner address in place of the
     address: `loom.audit_log` outlives the org's erasure, whose tombstone keeps none."""
@@ -225,13 +280,79 @@ def audit_subject(inp: OrgCreateInput | OrgUpdateInput, response: Any) -> dict[s
     return subject
 
 
-async def handle_delete(inp: OrgDeleteInput) -> Org:
-    """Start the deletion of a suspended org: it moves to `deleting`, and the org_delete
-    job of its cell (with no router, of the deployment) erases its rows and moves it to
-    `deleted` (docs/architecture/cells.md, "Deleting an org"). A resend answers the
-    deletion under way."""
-    actor = _admin()
+# not a setting: the operator's window to cancel an org admin's deletion, whatever
+# LOOM_ORG_DELETE_GRACE_DAYS says; a stolen sign-in must not lose the org at once.
+ORG_ADMIN_GRACE_FLOOR_DAYS = 1
+
+
+async def _deleter(inp: OrgDeleteInput) -> tuple[str, dict[str, Any], int]:
+    """The caller's actor, the org's row and the grace in days, where the caller may delete
+    org `inp.name`: a platform admin where the org ops are served, or the org's own org
+    admin (`authz.org_reach`), which is refused `immediate` and gets at least
+    ORG_ADMIN_GRACE_FLOOR_DAYS of grace. A token that is both, in the org, is its org
+    admin."""
+    auth = current_auth()
+    grace_days = settings.org_delete_grace_days
+    own = auth is not None and authz.org_reach(auth, inp.name)
+    if authz.is_platform_admin(auth) and not own:
+        actor = _admin()
+        if current_caller()[1] == inp.name:
+            raise ValidationError(
+                f"this token acts in org {quoted_name(inp.name)}, so it could not cancel the "
+                "deletion: delete it with a token of another org"
+            )
+        return actor, await org_claims.directory_row(inp.name), grace_days
+    one_org(inp.name)
+    if not settings.auth_actually_required() or auth is None:
+        raise AuthInsufficientError("deleting an org needs a server with sign-in on")
+    if not own:
+        raise AuthInsufficientError(
+            f"deleting org {quoted_name(inp.name)} needs a platform admin, or an org admin "
+            "of it signed in itself"
+        )
+    if inp.immediate:
+        raise ValidationError(
+            "immediate is a platform admin's alone, on a token of another org: a delete from "
+            "the org's own org admin takes the grace, in which the operator can cancel it"
+        )
+    if not org_admins.kept():
+        raise OrgRegistryUnavailableError(
+            "this deployment has no org directory: under LOOM_STORAGE_AUTHORITY=postgres it "
+            "is kept by a router (LOOM_CELL set)"
+        )
+    row = await org_admin_changes.org_here(inp.name, asked="the deletion")
+    return writer_actor(), row, max(grace_days, ORG_ADMIN_GRACE_FLOOR_DAYS)
+
+
+async def _mail_receipt(row: dict[str, Any], receipt: str) -> bool:
+    """Whether the receipt went to the caller's own sign-in address too, under the mail
+    limits, where this server sends mail. No address is stored for it."""
+    auth = current_auth()
+    if auth is None or not mail.can_send():
+        return False
+    to = await invites.admins_to_mail(
+        auth.org, invites.mail_maker(auth.org), [auth.subject], what="org deletion receipt mail"
+    )
+    if not to:
+        return False
+    return await mail.send_deletion_receipt(
+        to[0], org=row["org"], receipt=receipt, url=receipt_url(row)
+    )
+
+
+async def handle_delete(inp: OrgDeleteInput) -> OrgDeleted:
+    """Suspend an org and schedule its deletion `LOOM_ORG_DELETE_GRACE_DAYS` out, which
+    org.update state=active cancels, or with a platform admin's `immediate` start it now.
+    The answer carries a receipt that opens the deletion's progress with no token, and the
+    org's active legal holds. A resend answers the deletion under way with no receipt;
+    `reissue_receipt` answers a new one in place of the first (docs/architecture/cells.md,
+    "Deleting an org")."""
+    actor, found, grace_days = await _deleter(inp)
     reason = inp.reason.strip()
+    if inp.reissue_receipt and (inp.immediate or reason):
+        raise ValidationError(
+            "reissue_receipt changes only the receipt: it takes no immediate or reason"
+        )
     if inp.immediate and not reason:
         raise ValidationError("an immediate delete states its reason")
     # On a cell a deleted org has no live registry row, which only a required registry
@@ -241,12 +362,32 @@ async def handle_delete(inp: OrgDeleteInput) -> Org:
             f"the org registry of cell {settings.cell!r} is not required yet, so the cell would "
             "serve a deleted org: make it required first"
         )
-    grace_s = settings.org_delete_grace_days * 86400
-    # The directory writes the audit row with the state, so a resend writes none.
+    holds = None
+    if found["cell"] == settings.cell:  # the org's rows are this deployment's
+        held = await legal_holds.active_in_org(inp.name)
+        holds = [OrgLegalHold(namespace=ns, hold_id=h) for ns, h in held]
+    receipt = secrets.token_hex(32)
+    digest = hashlib.sha256(receipt.encode()).hexdigest()
+    # The directory writes the audit row with the change it makes.
     row = await org_claims.org_directory().delete(
-        inp.name, actor, grace_s=grace_s, immediate=inp.immediate, reason=reason
+        inp.name,
+        actor,
+        grace_s=grace_days * 86400,
+        immediate=inp.immediate,
+        reason=reason,
+        receipt_sha256=digest,
+        reissue=inp.reissue_receipt,
     )
-    return _org(row)
+    if row.get("delete_receipt_sha256") != digest:
+        receipt = ""  # a resend, or a start of a scheduled deletion, keeps the first receipt
+    emailed = bool(receipt) and await _mail_receipt(row, receipt)
+    return OrgDeleted(
+        **_fields(row),
+        receipt=receipt,
+        receipt_url=receipt_url(row),
+        emailed=emailed,
+        legal_holds=holds,
+    )
 
 
 async def handle_list(inp: OrgListInput) -> OrgListOutput:
@@ -265,7 +406,7 @@ async def handle_list(inp: OrgListInput) -> OrgListOutput:
         origin=inp.origin,
         unclaimed_before=at,
     )
-    rows = [_org(r) for r in found]
+    rows = [Org(**_fields(r)) for r in found]
     # With a router its backfill registers every org a cell held before the directory.
     first = not (inp.cursor or inp.state or inp.cell or inp.origin or inp.unclaimed_before)
     return OrgListOutput(

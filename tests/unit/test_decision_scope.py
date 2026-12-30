@@ -576,10 +576,8 @@ def check_plan(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
 SERVES = per_item_scope.PerItemScope(per_item_scope.Items.ADMITTED, per_item_scope.Rows.ADMITTED)
 
 
-def _admit(records: dict[str, dict[str, Any]], *, counting: bool = False) -> set[str]:
-    return asyncio.run(
-        decision_mirror.admit("acme", COLLECTION, MIRROR, records, counting=counting)
-    )
+def _admit(records: dict[str, dict[str, Any]]) -> set[str]:
+    return asyncio.run(decision_mirror.admit("acme", COLLECTION, MIRROR, records))
 
 
 RECORDS = {
@@ -603,12 +601,10 @@ def test_the_request_is_marked_only_once_a_decision_is_admitted(check_plan: dict
     """Fails when the check marks the request as one that read a mirror for a refused
     decision, which would tell it apart from a key nobody holds (the MCP answer's
     `mirrored` flag, the store parts of `Server-Timing`), or does not mark it for an
-    admitted one; or when a check that counts marks it."""
+    admitted one."""
     assert _admit(REFUSED) == set()
     assert (check_plan["marks"], check_plan["checks_rows"]) == (0, [True])
     assert _admit(RECORDS) == {"decision:aaaaaaaaaaaaaaaa~1111111111111111"}
-    assert check_plan["marks"] == 1
-    assert _admit(RECORDS, counting=True) == {"decision:aaaaaaaaaaaaaaaa~1111111111111111"}
     assert check_plan["marks"] == 1
 
 
@@ -617,10 +613,8 @@ def test_each_decision_a_check_serves_is_noted_as_a_read_of_its_item(
 ) -> None:
     """Fails when a decision a check admits for a read that serves it leaves the run's
     record without its governing item, so what the reader writes from it reaches readers
-    that item's list does not admit, or when a refused decision, or one a check only
-    counts, is noted."""
+    that item's list does not admit, or when a refused decision is noted."""
     with request_work.collect_served() as served:
-        assert _admit(RECORDS, counting=True) == {"decision:aaaaaaaaaaaaaaaa~1111111111111111"}
         assert _admit(REFUSED) == set()
         assert served.items == set()
         assert _admit(RECORDS) == {"decision:aaaaaaaaaaaaaaaa~1111111111111111"}
@@ -757,6 +751,53 @@ def test_a_leg_under_a_plan_whose_read_failed_fails(
             )
     assert reads == ([] if where == "unread" else [5, 5])
     assert check_plan["marks"] == 0
+
+
+def test_a_principal_s_request_checks_each_item_once_and_a_failed_check_again(
+    check_plan: dict[str, Any],
+) -> None:
+    """Fails when a later read of the same items by one principal of a request checks their
+    lists again, when a failed check is kept, or when another principal bound in the
+    request is answered from the first one's checks."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    first, both = dict(list(RECORDS.items())[:1]), dict(list(RECORDS.items())[:2])
+
+    async def admits(subject: str, records: dict[str, dict[str, Any]]) -> set[str]:
+        auth = AuthInfo(
+            subject=subject,
+            org="acme",
+            namespaces=(COLLECTION,),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+        set_current_auth(auth)
+        return await decision_mirror.admit("acme", COLLECTION, MIRROR, records)
+
+    async def run() -> list[set[str]]:
+        check_plan["failed"] = True
+        out = [await decision_mirror.admit("acme", COLLECTION, MIRROR, first)]
+        check_plan["failed"] = False
+        out.append(await decision_mirror.admit("acme", COLLECTION, MIRROR, first))
+        out.append(await decision_mirror.admit("acme", COLLECTION, MIRROR, both))
+        out.append(await decision_mirror.admit("acme", COLLECTION, MIRROR, both))
+        out.append(await admits("bo@example.com", first))
+        return out
+
+    async def as_ana() -> list[set[str]]:
+        await admits("ana@example.com", {})
+        return await run()
+
+    admitted = {"decision:aaaaaaaaaaaaaaaa~1111111111111111"}
+    assert asyncio.run(as_ana()) == [set(), admitted, admitted, admitted, admitted]
+    assert [copies for _, copies in check_plan["asked"]] == [
+        [(MIRROR, ITEM)],
+        [(MIRROR, ITEM)],
+        [(MIRROR, OTHER)],
+        [(MIRROR, ITEM)],
+    ]
 
 
 # ---- the item that governs once its own left ----------------------------------------------

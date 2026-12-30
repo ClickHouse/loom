@@ -222,14 +222,15 @@ MEDIA_WAIT_FALLBACK_S = 7_200.0
 
 
 # The name of a transcript upload in Loom's JSON form, whose file carries its own title.
-_TRANSCRIPT_JSON = ".transcript.json"
+# The ends of the names of the files the server titles itself: a JSON transcript by its
+# own `title`, else by its name, and each thread of a mail file by its subject.
+_SERVER_TITLED = (".transcript.json", ".eml", ".mbox")
 
 
 def _default_title(name: str) -> str:
     """The title `ingest_file` gives a file when its caller gives none: its name less the
-    extension; '' for a `.transcript.json` file, which the server titles by the file's
-    own `title`, else by its name."""
-    return "" if name.casefold().endswith(_TRANSCRIPT_JSON) else Path(name).stem
+    extension; '' for a file the server titles itself (`_SERVER_TITLED`)."""
+    return "" if name.casefold().endswith(_SERVER_TITLED) else Path(name).stem
 
 
 def _source_fields(source_link: str | None, source_modified_at: str | None) -> dict[str, str]:
@@ -1111,6 +1112,9 @@ class KnowledgeClient:
         source_modified_at: str | None = None,
         source_class: str | None = None,
         transcription: dict[str, Any] | None = None,
+        mailbox: str = "",
+        mail_source: str = "",
+        own_mail: bool = False,
     ) -> dict[str, Any]:
         """Extract an uploaded file and publish it as the next revision of
         `source_uri`, as a job: returns `{"ingestion_id", "state", "source_uri",
@@ -1123,7 +1127,16 @@ class KnowledgeClient:
         an audio or video upload (`language`, `diarize`, `vocabulary`, `participants`,
         `recording_link`, `started_at`). Sent with any other file, or to a server that
         does not transcribe, it is not applied: the job is queued without it and then
-        `NotAppliedError` is raised (`stored` True), so a retry queues a second job."""
+        `NotAppliedError` is raised (`stored` True), so a retry queues a second job.
+        A `.eml` or `.mbox` file takes one of two targets (422 for both or neither):
+        `mailbox` and `mail_source`, sent together by a namespace admin (403 for anyone
+        else), write its threads as the copies of the mail source that names the
+        mailbox; `own_mail` writes each thread one of your verified addresses took part
+        in as your own document, labelled with your login handle, so no other reader of
+        the namespace reads it. A server that does not thread mail stores the file as
+        one text document every reader of the namespace reads and `NotAppliedError` is
+        raised (`stored` True): cancel that job with `ingest_cancel`. Each thread's
+        address starts with `source_uri`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -1143,6 +1156,12 @@ class KnowledgeClient:
             payload["source_class"] = source_class
         if transcription is not None:
             payload["transcription"] = transcription
+        if mailbox:
+            payload["mailbox"] = mailbox
+        if mail_source:
+            payload["mail_source"] = mail_source
+        if own_mail:
+            payload["own_mail"] = True
         return await self._agent.transport.post("/v1/knowledge.ingest", payload)
 
     async def ingest_status(self, ingestion_id: str) -> dict[str, Any]:
@@ -1205,9 +1224,11 @@ class KnowledgeClient:
         """Upload a local file and ingest it, named as the ingest CLI names it:
         `source_uri` defaults to its `file://` path and `title` to its name less
         the extension, or for a `.transcript.json` file to the file's own `title`,
-        else its name. With `wait`, returns the job's final `ingest_status`;
+        else its name; a `.eml` or `.mbox` file is sent with none, since each of its
+        threads takes its subject. With `wait`, returns the job's final `ingest_status`;
         without, the `ingest` answer. `ingest_args` are `ingest`'s keywords,
-        `source_link`, `source_modified_at` and `source_class` among them.
+        `source_link`, `source_modified_at` and `source_class` among them, and for a
+        mail file `mailbox` with `mail_source`, or `own_mail`.
 
         `language`, `diarize`, `vocabulary` and `participants` set how an audio or
         video file is transcribed (`ingest`'s `transcription`, merged over one given

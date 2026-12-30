@@ -25,15 +25,16 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Any, Final, Literal, get_args
+from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import note_answered_unverified, noting_unverified
 from server.code.app.coding_session_reach import session_reach
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
-from server.core import org_registry, turn_labels
+from server.core import audit_label, label_scope, org_registry, turn_labels
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import UNIX_EPOCH, iso_utc_ms, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
+from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -46,6 +47,7 @@ from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
 from server.memory.app import (
+    key_holders,
     private_echo,
     private_notes,
     run_feedback,
@@ -54,6 +56,7 @@ from server.memory.app import (
 )
 from server.memory.app.labels import NO_LINE, Line, WriteContext, line_label, one_call
 from server.memory.domain import labels
+from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
 from server.memory.domain.trust import subject_of
@@ -118,6 +121,9 @@ from server.tasks.domain.states import RunStatus
 from server.tasks.store import run_state
 from server.tasks.store import runs as runs_store
 from server.tasks.store.rows import RunLedgerRow
+
+if TYPE_CHECKING:
+    from server.memory.app.proposals import PolicyDecision
 
 log = logging.getLogger(__name__)
 
@@ -501,6 +507,22 @@ async def _recalled_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str] |
     if not settings.search_trace_log_enabled:
         return None
     return await runs_store.traced_recall_keys(ch, org, ns, run_id)
+
+
+async def _hide_item_keys(runs: list[RunRow], org: str, namespace: str) -> None:
+    """Drop from the recalled keys each of `runs` stores every per-item decision's key
+    (`decision_schema.is_item_key`) at which the namespace holds no row the caller reads:
+    such a decision is in the namespace's mirror, served only to the people its item's list
+    admits. A begin and a close leave such a key out (`private_notes.split_keys`); a read
+    holds to the same rule whatever a row holds. No such key, no read."""
+    stored = [_key_list(run.metadata, RECALLED) for run in runs]
+    items = {k for keys in stored for k in keys if is_item_key(k)}
+    if not items:
+        return
+    hidden = items - await key_holders.keys_held(org, namespace, list(items))
+    for run, keys in zip(runs, stored, strict=True):
+        if hidden.intersection(keys):
+            run.metadata[RECALLED] = [k for k in keys if k not in hidden]
 
 
 def _run_in_scope(run: RunLedgerRow) -> bool:
@@ -1308,7 +1330,8 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     from server.tasks.app import run_progress  # run_progress imports this module
 
     # The run's row, its reflection and its credit are the team's to read: they name the
-    # team's memories, and no key that may be a person's private note.
+    # team's memories, and no key that may be a person's private note or a per-item
+    # decision of the team's mirror.
     _drop_unlisted_recall(input)
     whose = await private_notes.split_keys(
         "run.complete", input.org, input.namespace, _named_keys(input)
@@ -1894,8 +1917,9 @@ async def _runs_to_grade(ch: Any, input: RunGradeInput) -> list[RunLedgerRow]:
 
 
 async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
-    """Write a verdict onto closed runs, then let the namespace owner's proposal policy
-    (auto mode only) act on the proposals those runs used.
+    """Grade closed runs and apply the namespace's rules to proposals those runs used.
+    Automatic rejection needs auto mode. A separate publication rule can accept
+    eligible team copies in either mode.
 
     The grade is a new version of each run row carrying every column, so a
     regrade replaces the verdict and the per-memory counts (derived from the
@@ -1903,8 +1927,6 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
     it writes no usage events: a self-reported `completed` and a graded pass
     are different signals, and folding both into `evidence` would count a run
     twice."""
-    from server.memory.app import proposals as _proposals
-
     if not (input.run_id or input.session_id):
         raise ValidationError("pass exactly one of run_id or session_id")
     ch = get_client()
@@ -1943,27 +1965,95 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
         to_write.append(row)
     if to_write:
         await runs_store.insert_runs(ch, to_write)
-    decided: list[Any] = []
-    # Every grade call re-applies the policy: an owner who turned `auto` on
-    # after the runs were graded gets the decision on the next grade.
-    if counted:
-        try:
-            decided = await _proposals.apply_policy(
-                input.org, input.namespace, sorted(counted), ch=ch
-            )
-        except Exception as e:  # noqa: BLE001 — the grade landed; the policy retries on the next
-            log.warning("run.grade: proposal policy failed for %s: %s", input.namespace, e)
+    # Reapply the policy even on an unchanged grade so a newly enabled rule can act.
+    keys = sorted(counted)
+    label = await _grader_scope(input.org, input.namespace) if keys else None
+    decided = await _policy_apart(input.org, input.namespace, keys, ch)
     return RunGradeOutput(
         graded=len(to_write),
         run_ids=[str(r["run_id"]) for r in to_write],
         skipped_active=skipped_active,
         unchanged=unchanged,
         memories_counted=len(counted),
-        proposals_decided=[
-            RunGradeProposal(memory_key=k, decision=d, passes=c.passes, fails=c.fails)
-            for k, d, c in decided
-        ],
+        proposals_decided=_decisions_served(decided, label),
     )
+
+
+async def _grader_scope(org: str, namespace: str) -> label_scope.LabelScope | None:
+    """The caller's label scope over `namespace`, which narrows the answer's decisions
+    (`_decisions_served`), read before the rules run and whatever they find: the request's
+    memo of it (`namespace_labels.scope_memo`) then answers the rules' own read. So the
+    request's statements and whether it is marked unverified do not depend on a hidden
+    proposal waiting at a graded key, and the read is the request's own work: its
+    statements count in the request's parts, its loader logs, and a scope that rests on a
+    grant check that could not be verified marks the request unverified. None when it
+    cannot be read, which marks the request unverified too."""
+    try:
+        return await label_scope.scope(org, [namespace])
+    except Exception as e:  # noqa: BLE001 — the grade landed; an unread label scope names no decision
+        log.warning("run.grade: label scope of %s unread: %s", namespace, e)
+        note_answered_unverified()
+        return None
+
+
+async def _policy_apart(org: str, namespace: str, keys: list[str], ch: Any) -> list[PolicyDecision]:
+    """`proposals.apply_policy` over the keys the graded runs used, apart from the grading
+    request. The rules decide for the namespace whatever the grader reads, and any writer
+    grades, so nothing of their work tells the caller of a row it is not served. They run
+    as private work: their statements count in no part of `Server-Timing` or of the
+    request's ledger row, and their log lines are dropped. The rows they decide are noted
+    for no audit or ledger row of the request (`audit_label.unnoted`); the decisions' own
+    audit rows carry their rows' labels (`proposals._audit_decisions`). Their `degraded`
+    notes stay off the answer and are logged once the private work ends, and so is a
+    failure, caught inside the read `noting_unverified` hears so that a check they could
+    not verify before it still marks the request unverified: the grade landed, and the
+    next grade applies the rules again."""
+    from server.memory.app import proposals as _proposals
+
+    if not keys:
+        return []
+    failed: list[Exception] = []
+
+    async def rules() -> list[PolicyDecision]:
+        try:
+            return await _proposals.apply_policy(org, namespace, keys, ch=ch)
+        except Exception as e:  # noqa: BLE001 — the grade landed; the policy retries on the next
+            failed.append(e)
+            return []
+
+    with degradations.scoped() as notes, audit_label.unnoted(), private_work():
+        decided, unverified = await noting_unverified(rules())
+    for e in failed:
+        log.warning("run.grade: proposal policy failed for %s: %s", namespace, e)
+    if noted := [n for n in notes if isinstance(n, str)]:
+        log.warning("run.grade: proposal policy of %s degraded: %s", namespace, noted)
+    if unverified:
+        note_answered_unverified()
+    return decided
+
+
+def _decisions_served(
+    decided: Sequence[PolicyDecision], label: label_scope.LabelScope | None
+) -> list[RunGradeProposal]:
+    """The decisions of `decided` whose row the caller's label scope `label` admits
+    (`label_scope.admits`, `_grader_scope`): a decision on a row the caller is not served
+    is left out, with its key and counts, and every decision when the scope could not be
+    read (None). A labelled row the answer names is noted (`audit_label.note`), as a read
+    that serves it would note it."""
+    if label is None:
+        return []
+    served = [d for d in decided if label_scope.admits(d.row, label)]
+    for d in served:
+        audit_label.note(d.row)
+    return [
+        RunGradeProposal(
+            memory_key=d.memory_key,
+            decision=d.decision,
+            passes=d.counts.passes,
+            fails=d.counts.fails,
+        )
+        for d in served
+    ]
 
 
 async def fill_summary_from_brief(
@@ -2238,6 +2328,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     (existing,) = await per_item.lines_as_read(input.org, [existing], per_item.RUN_TEXT)
     run = _row_to_model(existing)
     await hide_store_writes([run], input.org, input.namespace)
+    await _hide_item_keys([run], input.org, input.namespace)
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
     written, observations, recalled, story, signals = await asyncio.gather(
@@ -2540,6 +2631,8 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     read = await per_item.lines_as_read(input.org, rows, per_item.RUN_TEXT, shown=shown)
     runs = [_row_to_model(r) for r in read]
     await hide_store_writes(runs, input.org, input.namespace)
+    if shown is None or "metadata" in shown:
+        await _hide_item_keys(runs, input.org, input.namespace)
     project_rows(runs, RunRow, input.fields, always=_RUN_LIST_ALWAYS)
     out = RunListOutput(runs=runs, total=total, coverage=coverage)
     await _list_private_signals(input, out)

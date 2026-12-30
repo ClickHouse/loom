@@ -359,9 +359,14 @@ export function servedMemoryRows(body) {
   );
 }
 
-/** The keys of those memories that the run may name: no private note's. */
+/** Whether a run may name the served memory `row`: not a per-item decision
+ *  (`access: per_item`), which only the people its item's list admits may read, while every
+ *  viewer of the namespace reads the run. */
+export const runMayName = (row) => row.access !== "per_item";
+
+/** The keys of those memories that the run may name, less the private notes'. */
 export function servedMemoryKeys(body) {
-  const rows = servedMemoryRows(body).filter((row) => !row.private);
+  const rows = servedMemoryRows(body).filter((row) => !row.private && runMayName(row));
   return [...new Set(rows.map((row) => row.memory_key))];
 }
 

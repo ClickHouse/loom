@@ -9,6 +9,7 @@ and check flags only when said in the item it governs from."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -65,17 +66,22 @@ def _mirror_of(monkeypatch: pytest.MonkeyPatch, mirror: str = MIRROR) -> list[st
 
 
 def _admitting(
-    monkeypatch: pytest.MonkeyPatch, admitted: set[str], *, binds: bool = True
+    monkeypatch: pytest.MonkeyPatch,
+    admitted: set[str],
+    *,
+    binds: bool = True,
+    marks: bool = False,
 ) -> list[tuple[Any, ...]]:
     """The caller is admitted to the per-item decisions at `admitted`, by key
     (`admitted_keys`) or in a leg (`read_leg`), under a read plan that binds a source unless
-    `binds` is false; each check's collection, mirror, keys and whether it counted."""
+    `binds` is false; each check's collection, mirror, keys and whether it counted. With
+    `marks` only the copies' lists are faked (`_open_keys`), so the check runs as served
+    and marks the request once it admits a decision; its count flag is then not known
+    (None)."""
     calls: list[tuple[Any, ...]] = []
 
-    async def admitted_keys(
-        org: str, collection: str, mirror: str, keys: Any, *, counting: bool = False
-    ) -> set[str]:
-        calls.append((collection, mirror, list(keys), counting))
+    async def admitted_keys(org: str, collection: str, mirror: str, keys: Any) -> set[str]:
+        calls.append((collection, mirror, list(keys), False))
         return {k for k in keys if k in admitted}
 
     async def plan(org: str, collection: str, *, counting: bool) -> object:
@@ -90,10 +96,17 @@ def _admitting(
         calls.append((collection, mirror, list(items), counting))
         return {k for k in items if k in admitted}
 
-    monkeypatch.setattr(decision_mirror, "admitted_keys", admitted_keys)
+    async def opened(plan: object, collection: str, mirror: str, items: Any) -> set[str]:
+        calls.append((collection, mirror, list(items), None))
+        return {k for k in items if k in admitted}
+
     monkeypatch.setattr(decision_mirror, "_plan", plan)
     monkeypatch.setattr(decision_mirror, "_records", records)
-    monkeypatch.setattr(decision_mirror, "_admitted", checked)
+    if marks:
+        monkeypatch.setattr(decision_mirror, "_open_keys", opened)
+    else:
+        monkeypatch.setattr(decision_mirror, "admitted_keys", admitted_keys)
+        monkeypatch.setattr(decision_mirror, "_admitted", checked)
     return calls
 
 
@@ -248,6 +261,29 @@ async def test_an_ids_holders_are_read_once_a_request(monkeypatch: pytest.Monkey
     assert reads == [memory_id]
 
 
+async def test_a_mirrors_collection_is_read_once_a_request_as_private_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `collection_of` reads the registry again for a mirror the request
+    already resolved, as the review rights, the trust fields and a read by id each ask
+    for it, or counts its read in the request's statements."""
+    from server.core import request_work
+    from server.core.diagnostics import codes_only
+    from server.knowledge.app import mirrors
+
+    reads: list[bool] = []
+
+    async def home_of(org: str, mirror: str) -> str:
+        reads.append(codes_only())
+        return COLLECTION
+
+    monkeypatch.setattr(mirrors, "home_of", home_of)
+    with request_work.bind(request_work.RequestWork()):
+        for _ in range(3):
+            assert await decision_mirror.collection_of(ORG, MIRROR) == COLLECTION
+    assert reads == [True]
+
+
 async def test_a_row_read_by_id_in_a_mirror_is_served_only_as_an_admitted_decision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -263,6 +299,222 @@ async def test_a_row_read_by_id_in_a_mirror_is_served_only_as_an_admitted_decisi
     assert await handlers._per_item_admitted(ORG, COLLECTION, MIRROR, decision) == f"item-{KEY}"
     refused = SimpleNamespace(memory_type="decision", memory_key=KEY + "0")
     assert await handlers._per_item_admitted(ORG, COLLECTION, MIRROR, refused) == ""
+
+
+@dataclass
+class _Checked:
+    """What `_checked_plan`'s stubs saw: each read's name, whether it ran as private work
+    and whether its scope checks rows alone (`PerItemScope.checks_rows`); each plan
+    prepared; and the plan each check of the copies' lists was handed."""
+
+    reads: list[tuple[str, bool, bool]] = field(default_factory=list)
+    plans: list[Any] = field(default_factory=list)
+    checked: list[Any] = field(default_factory=list)
+
+
+def _checked_plan(
+    monkeypatch: pytest.MonkeyPatch, *, unread: bool = False, fails: int = 0
+) -> _Checked:
+    """The real `_plan` over a stubbed registry: a plan that binds a source of the
+    collection (its read failed when `unread`), a decision at KEY governing from ITEM, and
+    a check that admits every copy, whose read fails at its `fails`th call (none at 0).
+    The check runs its own reads as private work (`source_documents.admitted_copies`), so
+    what it is handed is the plan alone."""
+    from server.core.diagnostics import codes_only
+
+    seen = _Checked()
+
+    def note(name: str) -> None:
+        seen.reads.append((name, codes_only(), per_item_scope.current().checks_rows))
+
+    async def prepare(org: str, namespaces: list[str], **_: Any) -> Any:
+        note("plan")
+        seen.plans.append(
+            SimpleNamespace(sources={("s1", MIRROR): COLLECTION}, failed=False, unread=unread)
+        )
+        return seen.plans[-1]
+
+    async def active_decision_records(org: str, mirror: str, keys: list[str], **_: Any) -> Any:
+        note("records")
+        body = json.dumps({"scope": "C0456", "origin_item": ITEM})
+        return [SimpleNamespace(memory_key=k, record_json=body) for k in keys]
+
+    async def admitted_copies(plan: Any, collection: str, copies: Any) -> list[Any]:
+        seen.checked.append(plan)
+        plan.failed = len(seen.checked) == fails
+        return [SimpleNamespace(document={"namespace": m, "source_uri": u}) for m, u in copies]
+
+    monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)
+    monkeypatch.setattr(decision_mirror.source_access, "serves_copies", lambda names: True)
+    monkeypatch.setattr(decision_mirror, "active_decision_records", active_decision_records)
+    monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
+    return seen
+
+
+@pytest.mark.parametrize("scope", [DEFAULT, DASHBOARD], ids=["serves none", "serves them"])
+async def test_a_count_of_admitted_decisions_marks_nothing_and_notes_no_item(
+    monkeypatch: pytest.MonkeyPatch, scope: per_item_scope.PerItemScope
+) -> None:
+    """Through the real `_plan`. Fails when a report's checks of the per-item copies and
+    decisions a caller is admitted to, under one `counting_plan`, mark the request as one
+    that read a mirror, note a governing item as served, which would attribute the
+    caller's later writes to it, prepare or read outside private work, check only under a
+    scope that serves per-item content, or prepare the plan again for the second check."""
+    from server.core import request_work
+
+    seen = _checked_plan(monkeypatch)
+    per_item_scope.bind(scope)
+    with request_work.bind(request_work.RequestWork()), request_work.collect_served():
+        plan = await decision_mirror.counting_plan(ORG, COLLECTION)
+        copies = await decision_mirror.counted_copies(plan, COLLECTION, [ITEM_AT])
+        assert copies == decision_mirror.CountedCopies(frozenset({ITEM_AT}))
+        held = await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
+        assert ([r.memory_key for r in held.admitted], held.unconfirmed) == ([KEY], frozenset())
+        assert not request_work.mirror_marked()
+        assert request_work.served_items() == []
+    assert seen.reads == [("plan", True, True), ("records", True, False)]
+    # Both checks are handed the one plan the report prepared.
+    assert seen.checked == [seen.plans[0], seen.plans[0]]
+
+
+@pytest.mark.parametrize("where", ["plan", "copy check", "decision check"])
+async def test_a_failed_plan_fails_a_count_and_admits_none_to_a_read_that_serves(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Fails when a check that counts reads a plan whose read failed, when it was
+    prepared or during a check, as one that admits nothing, which a report would store as
+    a refusal, or when a read that serves the decisions answers anything but none for it,
+    as every mirror read fails closed."""
+    from server.core.errors import BackendUnavailableError
+
+    _checked_plan(
+        monkeypatch,
+        unread=where == "plan",
+        fails={"copy check": 1, "decision check": 2}.get(where, 0),
+    )
+    per_item_scope.bind(DASHBOARD)
+    with pytest.raises(BackendUnavailableError):
+        plan = await decision_mirror.counting_plan(ORG, COLLECTION)
+        await decision_mirror.counted_copies(plan, COLLECTION, [ITEM_AT])
+        await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
+    if where == "plan":
+        assert await decision_mirror.admitted_keys(ORG, COLLECTION, MIRROR, [KEY]) == set()
+
+
+# A source id as a mirrored copy's address and tags carry it, and an item of that source.
+SOURCE_ID = "00000000-0000-4000-8000-0000000000aa"
+ITEM_OF_SOURCE = f"{ITEM_SERVED}#{SOURCE_ID}"
+
+
+def _recheck_plan(monkeypatch: pytest.MonkeyPatch, *, past_age: bool) -> Any:
+    """A real read plan of one source whose copies a recheck must confirm past 10 minutes,
+    its listing read 20 minutes ago when `past_age`, else 1: every copy's list admits the
+    caller, no source is asked, as under an audience, so a copy past its age gets no live
+    answer, and every decision of the mirror governs from ITEM_OF_SOURCE."""
+    from server.knowledge.app import permission_recheck, source_access
+
+    at = datetime(2026, 12, 1, 9, tzinfo=UTC)
+    listed = at - (timedelta(minutes=20) if past_age else timedelta(minutes=1))
+    plan = source_access.ReadPlan(
+        ORG,
+        sources={(MIRROR, SOURCE_ID): COLLECTION},
+        listing_starts={(MIRROR, SOURCE_ID): listed},
+        recheck_ages={(MIRROR, SOURCE_ID): source_access.RecheckAge(600, "slack")},
+    )
+
+    async def prepare(org: str, namespaces: list[str], **_: Any) -> Any:
+        return plan
+
+    async def active_decision_records(org: str, mirror: str, keys: list[str], **_: Any) -> Any:
+        body = json.dumps({"scope": "C0456", "origin_item": ITEM_OF_SOURCE})
+        return [SimpleNamespace(memory_key=k, record_json=body) for k in keys]
+
+    async def admitted_copies(p: Any, collection: str, copies: Any) -> list[Any]:
+        # Every copy's list admits the caller; the live recheck is the plan's own.
+        tags = [f"source-id:{SOURCE_ID}"]
+        return await p.confirm(
+            [
+                source_access.Admitted(
+                    collection,
+                    {"namespace": m, "source_uri": u},
+                    {"namespace": m, "source_uri": u, "tags": tags},
+                )
+                for m, u in copies
+            ]
+        )
+
+    monkeypatch.setattr(source_access, "now", lambda: at)
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(source_access, "serves_copies", lambda names: True)
+    monkeypatch.setattr(permission_recheck, "asks", lambda auth: False)
+    monkeypatch.setattr(decision_mirror, "active_decision_records", active_decision_records)
+    monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
+    return plan
+
+
+@pytest.mark.parametrize("check", ["copy check", "decision check"])
+@pytest.mark.parametrize("past_age", [True, False])
+async def test_a_copy_past_its_recheck_age_no_source_answers_for_is_named_unconfirmed(
+    monkeypatch: pytest.MonkeyPatch, check: str, past_age: bool
+) -> None:
+    """Through the real `ReadPlan.confirm`. Fails when a report's check reads a copy the
+    caller's list admits, past its source's recheck age and with no live answer from the
+    source (withheld as `recheck_unavailable`), as admitted, or as one the list refuses with
+    no word of it, or refuses the whole count; whether it is a per-item item's copy or the
+    copy of the item a per-item decision governs from. Such a copy is left out and named
+    unconfirmed, so the report can say so in `caller_unchecked`. Within the age the same
+    copy counts."""
+    plan = _recheck_plan(monkeypatch, past_age=past_age)
+    per_item_scope.bind(DASHBOARD)
+    assert await decision_mirror.counting_plan(ORG, COLLECTION) is plan
+
+    copy = (MIRROR, ITEM_OF_SOURCE)
+    if check == "copy check":
+        copies = await decision_mirror.counted_copies(plan, COLLECTION, [copy])
+        held = {copy}
+        assert (copies.admitted, copies.unconfirmed) == (
+            (set(), held) if past_age else (held, set())
+        )
+    else:
+        records = await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
+        admitted = [r.memory_key for r in records.admitted]
+        assert (admitted, records.unconfirmed) == (([], {KEY}) if past_age else ([KEY], set()))
+
+
+@pytest.mark.parametrize(("scope", "mode"), [(SDK_TRUE, "ask"), (DEFAULT, "count")])
+@pytest.mark.parametrize("past_age", [True, False])
+async def test_a_list_that_counts_names_no_count_when_its_check_could_not_confirm_a_copy(
+    monkeypatch: pytest.MonkeyPatch, scope: per_item_scope.PerItemScope, mode: str, past_age: bool
+) -> None:
+    """Through the real `ReadPlan.confirm`. Fails when a list that counts the per-item
+    decisions it leaves out states a count, 0 here, though its check withheld the copy of
+    the item they govern from as `recheck_unavailable` (past its source's recheck age,
+    with no live answer from the source): those decisions are neither admitted nor
+    refused, so the entry names no count (`left_out: null`), as after a failed read. Within
+    the age the same decisions are counted, and the list serves none of them either way."""
+    from server.memory.app.query import _Leg, _per_item_leg
+
+    _recheck_plan(monkeypatch, past_age=past_age)
+    _mirror_of(monkeypatch)
+    _mirror_rows(monkeypatch, _decisions(6))
+    per_item_scope.bind(scope)
+    leg = await _per_item_leg(_list(limit=5), mode, {}, 0)  # type: ignore[arg-type]
+    assert leg == _Leg(folds=False)
+    entry = per_item_scope.applied_entry()
+    assert entry is not None and entry.left_out == (None if past_age else 3)
+
+
+async def test_no_counting_plan_admits_nothing_and_reads_no_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a count under no plan, as for a caller whose plan binds no source, checks
+    a copy, reads a record of the mirror, or admits anything."""
+    seen = _checked_plan(monkeypatch)
+    nothing = decision_mirror.CountedCopies()
+    assert await decision_mirror.counted_copies(None, COLLECTION, [ITEM_AT]) == nothing
+    none = await decision_mirror.counted_records(None, ORG, COLLECTION, MIRROR, [KEY])
+    assert none == decision_mirror.CountedRecords()
+    assert (seen.reads, seen.checked) == ([], [])
 
 
 @pytest.mark.parametrize("past", [False, True])
@@ -730,15 +982,18 @@ def test_a_mirror_cursor_reads_back_only_for_its_caller_and_filters(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a list's mirror cursor shows its position, in its text or its length, or
-    reads back for another caller or under other filters, where the position would tell
-    how many decisions those filters matched, refused ones included; or when a page of
-    another size or offset cannot read it back."""
+    reads back for another caller (an operator of another org that shares a member's name
+    included) or under other filters, where the position would tell how many decisions
+    those filters matched, refused ones included; or when a page of another size or offset
+    cannot read it back."""
     import base64
 
     from server.core.errors import ValidationError
     from server.memory.app import query
 
-    monkeypatch.setattr(query, "current_auth", lambda: SimpleNamespace(subject="x"))
+    monkeypatch.setattr(
+        query, "current_auth", lambda: SimpleNamespace(subject="x", wields_platform_admin=False)
+    )
     asked = _list(prefix="decision:", mirror_cursor="")
     near, far = query._mirror_cursor(asked, 3), query._mirror_cursor(asked, 987_654)
     assert len(near) == len(far)
@@ -750,9 +1005,16 @@ def test_a_mirror_cursor_reads_back_only_for_its_caller_and_filters(
             query._mirror_position(asked.model_copy(update={"mirror_cursor": near, **other}))
     with pytest.raises(ValidationError):
         query._mirror_position(asked.model_copy(update={"mirror_cursor": "not-a-cursor"}))
-    monkeypatch.setattr(query, "current_auth", lambda: SimpleNamespace(subject="r"))
+    member = SimpleNamespace(subject="r", wields_platform_admin=False)
+    monkeypatch.setattr(query, "current_auth", lambda: member)
     with pytest.raises(ValidationError):
         query._mirror_position(paged)
+    # In another org an operator is `platform:<subject>`, never the member sharing its name.
+    shared = asked.model_copy(update={"mirror_cursor": query._mirror_cursor(asked, 3)})
+    operator = SimpleNamespace(subject="r", org="ops", wields_platform_admin=True)
+    monkeypatch.setattr(query, "current_auth", lambda: operator)
+    with pytest.raises(ValidationError):
+        query._mirror_position(shared)
 
 
 def test_a_mirror_cursor_reads_back_across_a_build_that_adds_a_defaulted_field(
@@ -769,7 +1031,9 @@ def test_a_mirror_cursor_reads_back_across_a_build_that_adds_a_defaulted_field(
     class NextBuild(MemoryListInput):
         newer_filter: str = ""
 
-    monkeypatch.setattr(query, "current_auth", lambda: SimpleNamespace(subject="x"))
+    monkeypatch.setattr(
+        query, "current_auth", lambda: SimpleNamespace(subject="x", wields_platform_admin=False)
+    )
     asked = _list(prefix="decision:", mirror_cursor="")
     sent = asked.model_dump(exclude_unset=True)
     older = query._mirror_cursor(asked, 3)
@@ -827,36 +1091,40 @@ def _flagged(model: Any) -> None:
     ]
 
 
-async def test_a_folded_page_serves_a_per_item_decision_with_no_check_flags(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when memory.list serves a per-item decision it folds in with check flags,
-    which carry its words and its recording's times and might be said in another item,
-    since a list reads no quoted document; or takes them from a collection row."""
+def _decision_row(namespace: str, key: str) -> Any:
+    from server.memory import store as memory_repo
+
+    return memory_repo.MemoryRow(
+        memory_id=f"m-{namespace}",
+        org=ORG,
+        namespace=namespace,
+        agent="loom-decisions",
+        user_id="-",
+        session_id="-",
+        memory_key=key,
+        memory_type="decision",
+        value="Ship on Friday",
+        confidence=1.0,
+        version=1,
+        pinned=False,
+        created_at=AT,
+        expires_at=None,
+    )
+
+
+def _folding_list(monkeypatch: pytest.MonkeyPatch, *, own: bool = True) -> None:
+    """A dashboard list of the collection folds in the decision at KEY from its mirror: the
+    collection holds a decision of its own unless `own` is false, its rows read no trust
+    flag, instruction or protection mark, and its counts are read afresh."""
     from server.core import label_scope
     from server.core.label_scope import LabelScope
     from server.memory import store as memory_repo
     from server.memory.app import query
 
-    def row(namespace: str, key: str, at: datetime) -> Any:
-        return memory_repo.MemoryRow(
-            memory_id=f"m-{namespace}",
-            org=ORG,
-            namespace=namespace,
-            agent="loom-decisions",
-            user_id="-",
-            session_id="-",
-            memory_key=key,
-            memory_type="decision",
-            value="Ship on Friday",
-            confidence=1.0,
-            version=1,
-            pinned=False,
-            created_at=at,
-            expires_at=None,
-        )
-
-    held = {COLLECTION: [row(COLLECTION, "decision:own", AT)], MIRROR: [row(MIRROR, KEY, AT)]}
+    held = {
+        COLLECTION: [_decision_row(COLLECTION, "decision:own")] if own else [],
+        MIRROR: [_decision_row(MIRROR, KEY)],
+    }
 
     async def scope(org: str, targets: list[str]) -> LabelScope:
         return LabelScope(targets=(COLLECTION,))
@@ -868,32 +1136,69 @@ async def test_a_folded_page_serves_a_per_item_decision_with_no_check_flags(
         return held[identity.namespace][:limit]
 
     async def count_by_namespace(identity: Any, **_: Any) -> int:
-        return 1
+        return len(held[identity.namespace])
 
-    async def trust(org: str, pairs: Any, **_: Any) -> None:
-        for entry, _row in pairs:
-            _flagged(entry)
+    async def no_op(*_: Any, **__: Any) -> None:
+        return None
 
     async def no_refs(*_: Any) -> dict[str, Any]:
         return {}
-
-    async def unmarked(*_: Any) -> None:
-        return None
 
     query.reset_list_counts_cache()
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
     monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
     monkeypatch.setattr(memory_repo, "count_by_namespace", count_by_namespace)
-    monkeypatch.setattr(query, "apply_page_trust", trust)
+    monkeypatch.setattr(query, "apply_page_trust", no_op)
     monkeypatch.setattr(query, "_instruction_refs", no_refs)
-    monkeypatch.setattr(query, "mark_protected", unmarked)
+    monkeypatch.setattr(query, "mark_protected", no_op)
     _mirror_of(monkeypatch)
-    _admitting(monkeypatch, {KEY})
     per_item_scope.bind(DASHBOARD)
+
+
+async def test_a_folded_page_serves_a_per_item_decision_with_no_check_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.list serves a per-item decision it folds in with check flags,
+    which carry its words and its recording's times and might be said in another item,
+    since a list reads no quoted document; or takes them from a collection row."""
+    from server.memory.app import query
+
+    async def trust(org: str, pairs: Any, **_: Any) -> None:
+        for entry, _row in pairs:
+            _flagged(entry)
+
+    _folding_list(monkeypatch)
+    monkeypatch.setattr(query, "apply_page_trust", trust)
+    _admitting(monkeypatch, {KEY})
     out = await query._handle_memory_list(_list(mirror_cursor=""), None)
     served = {e.memory_key: (e.access, len(e.check_flags)) for e in out.entries}
     assert served == {"decision:own": ("", 1), KEY: ("per_item", 0)}
+
+
+@pytest.mark.parametrize(("own", "filed"), [(True, [["decision:own"]]), (False, [])])
+async def test_a_marked_list_files_exposure_rows_without_the_decisions_it_folds_in(
+    monkeypatch: pytest.MonkeyPatch, own: bool, filed: list[list[str]]
+) -> None:
+    """Fails when memory.list, marked as a read of a mirror once its check admits the
+    per-item decision it folds in, names that decision in an exposure row, or files no
+    row for the collection's own decision served beside it; a marked list that served
+    nothing else files no row at all."""
+    from server.core import request_work
+    from server.memory.app import exposure_ledger, query
+    from server.settings import settings
+
+    written: list[dict[str, Any]] = []
+    monkeypatch.setattr(settings, "memory_exposure_ledger_enabled", True)
+    monkeypatch.setattr(exposure_ledger.EXPOSURES, "enqueue", written.extend)
+    _admitting(monkeypatch, {KEY}, marks=True)
+    _folding_list(monkeypatch, own=own)
+    with request_work.bind(request_work.RequestWork()):
+        out = await query.handle_memory_list(_list(mirror_cursor=""))
+        assert request_work.mirror_marked()
+    served = {(e.memory_key, e.access) for e in out.entries}
+    assert served == {(KEY, "per_item")} | ({("decision:own", "")} if own else set())
+    assert [row["returned_keys"] for row in written] == filed
 
 
 # --- a key read in the mirror -------------------------------------------------------------
@@ -944,6 +1249,57 @@ async def test_a_per_item_get_reads_in_the_mirror_and_audits_under_the_collectio
     assert MIRROR not in out.model_dump_json()
 
 
+@pytest.mark.parametrize("op", ["memory.get", "memory.list"])
+async def test_a_served_per_item_decision_is_recorded_in_no_exposure_row(
+    monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when memory.get or memory.list records a per-item decision it serves in the
+    collection's exposure ledger, whose counts `memory.exposure_summary` gives the
+    collection's admins, whom the decision's item list may leave out; or when it stops
+    recording the collection's own rows."""
+    from server.memory.api.models_crud import (
+        MemoryGetInput,
+        MemoryGetOutput,
+        MemoryListInput,
+        MemoryListOutput,
+        _MemoryListEntry,
+    )
+    from server.memory.app import exposure_ledger, handlers, query
+
+    exposed: list[tuple[str, str, list[str]]] = []
+    monkeypatch.setattr(
+        exposure_ledger,
+        "record_exposure",
+        lambda **row: exposed.append((row["operation"], row["namespace"], row["keys"])),
+    )
+
+    async def get(input: Any, **_: Any) -> MemoryGetOutput:
+        per_item = input.memory_key == KEY
+        return MemoryGetOutput(found=True, access=decision_mirror.PER_ITEM if per_item else "")
+
+    def entry(key: str, access: str) -> _MemoryListEntry:
+        return _MemoryListEntry(
+            memory_key=key, access=access, memory_type="decision", confidence=1.0, version=1,
+            created_at=AT,
+        )  # fmt: skip
+
+    async def listed(input: Any, decision_filter: Any, *, code_states: bool) -> MemoryListOutput:
+        entries = [entry("decision:own", ""), entry(KEY, decision_mirror.PER_ITEM)]
+        return MemoryListOutput(entries=entries, truncated=False)
+
+    monkeypatch.setattr(handlers, "_handle_memory_get", get)
+    monkeypatch.setattr(query, "_handle_memory_list", listed)
+    monkeypatch.setattr(query, "_cap_viewer_list_limit", lambda i: i)
+    if op == "memory.get":
+        for key in (KEY, "decision:own"):
+            await handlers.handle_memory_get(
+                MemoryGetInput(org=ORG, namespace=COLLECTION, memory_key=key)
+            )
+    else:
+        await query.handle_memory_list(MemoryListInput(org=ORG, namespace=COLLECTION, agent="a"))
+    assert exposed == [(op, COLLECTION, ["decision:own"])]
+
+
 # Record times a minute apart, as epoch nanoseconds, oldest first.
 _STAMPS = [int(AT.replace(tzinfo=UTC).timestamp()) * 10**9 + i * 60 * 10**9 for i in range(3)]
 
@@ -952,21 +1308,26 @@ _STAMPS = [int(AT.replace(tzinfo=UTC).timestamp()) * 10**9 + i * 60 * 10**9 for 
 class _Histories:
     """The namespaces `list_history` read, in order; the namespace each decision's
     versions were read in with the item they are named by; the namespace each page's
-    sensitive reads were audited under; the keys `by_key` was asked for."""
+    sensitive reads were audited under with the item they name; the keys `admitted_item` was
+    asked for."""
 
     read: list[str] = field(default_factory=list)
     decided: list[tuple[str, str]] = field(default_factory=list)
-    audited: list[str] = field(default_factory=list)
+    audited: list[tuple[str, str]] = field(default_factory=list)
     asked: list[str] = field(default_factory=list)
 
 
 def _histories(
     monkeypatch: pytest.MonkeyPatch,
     held: dict[str, list[int]],
-    found: tuple[str, str] | None = (MIRROR, ITEM),
+    item: str = ITEM,
+    *,
+    hidden: bool = False,
+    mirror: str = MIRROR,
 ) -> _Histories:
     """memory.history over the versions `held` names in each namespace, newest first,
-    each version's text the store that holds it; `by_key` answers `found`."""
+    each version's text the store that holds it. The guard may hide the collection's
+    revisions. Admission to the mirror copy answers `item`."""
     import server.memory.store as memory_repo
     from server.core import pg
     from server.memory.app import curation, decision_history
@@ -1017,14 +1378,23 @@ def _histories(
         return decision_history.NO_HISTORY
 
     async def guard(org: str, namespace: str, memory_key: str, *_: Any) -> HistoryGuard:
-        return HistoryGuard(memory_key, frozenset(), {}, frozenset())
+        withheld = {("a", "-", "-", memory_key)} if hidden and namespace == COLLECTION else set()
+        return HistoryGuard(memory_key, frozenset(withheld), {}, frozenset())
 
-    async def audit(input: Any, rows: Any, guard: Any, decided: Any, namespace: str) -> None:
-        seen.audited.append(namespace)
+    async def audit(
+        input: Any, rows: Any, guard: Any, decided: Any, namespace: str, governed_by: str = ""
+    ) -> None:
+        seen.audited.append((namespace, governed_by))
 
-    async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] | None:
+    async def ready() -> bool:
+        return True
+
+    async def one(org: str, collection: str) -> str:
+        return mirror
+
+    async def admitted_item(org: str, collection: str, mirror: str, memory_key: str) -> str:
         seen.asked.append(memory_key)
-        return found
+        return item
 
     async def unfenced(*_: Any, **__: Any) -> bool:
         return False
@@ -1035,7 +1405,10 @@ def _histories(
     monkeypatch.setattr(decision_history, "versions", versions)
     monkeypatch.setattr(curation, "history_guard", guard)
     monkeypatch.setattr(curation, "_audit_high_history", audit)
-    monkeypatch.setattr(decision_mirror, "by_key", by_key)
+    per_item_scope.bind(DASHBOARD)
+    monkeypatch.setattr(decision_mirror.decision_gates, "per_item_ready", ready)
+    monkeypatch.setattr(decision_mirror.mirrors, "single_live_mirror", one)
+    monkeypatch.setattr(decision_mirror, "admitted_item", admitted_item)
     return seen
 
 
@@ -1063,14 +1436,42 @@ async def test_a_per_item_history_of_a_key_the_collection_holds_never_reads_the_
     assert [r.value for r in out.rows] == ([] if period else ["collection"] * 2)
 
 
+@pytest.mark.parametrize("mirror", ["", MIRROR])
+async def test_a_hidden_history_and_a_missing_one_withhold_the_same_store_parts(
+    monkeypatch: pytest.MonkeyPatch, mirror: str
+) -> None:
+    """Fails when database counts distinguish a decision moved into the collection
+    whose revisions the history guard hides from a key nobody holds, or the hidden
+    key admits the caller to its copy in the mirror."""
+    from server.core import request_work
+    from server.memory.app import curation
+
+    for revisions in ([], _STAMPS):
+        seen = _histories(
+            monkeypatch,
+            {COLLECTION: revisions, MIRROR: _STAMPS},
+            item="",
+            hidden=True,
+            mirror=mirror,
+        )
+        with request_work.bind(request_work.RequestWork()):
+            out = await curation.handle_memory_history(_history_input())
+            assert out.rows == [] and out.access == ""
+            assert request_work.store_parts_withheld() == bool(mirror)
+            assert not request_work.mirror_marked()
+        assert MIRROR not in seen.read
+        assert seen.asked == ([KEY] if mirror and not revisions else [])
+
+
 async def test_a_per_item_history_pages_in_the_mirror_under_the_call_as_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when memory.history of a per-item key the collection holds none of does not
     read the mirror, issues a cursor the collection's read refuses on the next page, audits
-    under the mirror, names the decision's sources by any but the item it governs from, or
-    reads the mirror for a decision `by_key` refuses; or reads the collection again, or asks
-    the mirror, for the key of a decision of the whole collection."""
+    under the mirror or without the item it governs from, names the decision's sources by
+    any but that item, or reads the mirror for a decision `admitted_item` refuses; or reads the
+    collection again, or asks the mirror, for the key of a decision of the whole
+    collection."""
     from server.memory.app import curation
 
     seen = _histories(monkeypatch, {MIRROR: _STAMPS})
@@ -1078,11 +1479,11 @@ async def test_a_per_item_history_pages_in_the_mirror_under_the_call_as_sent(
     assert first.access == "per_item" and first.next_cursor is not None
     assert [r.version for r in first.rows] == [_STAMPS[2]]
     assert seen.decided == [(COLLECTION, ""), (MIRROR, ITEM)]
-    assert seen.audited == [COLLECTION, COLLECTION]
+    assert seen.audited == [(COLLECTION, ""), (COLLECTION, ITEM)]
     second = await curation.handle_memory_history(_history_input(limit=1, cursor=first.next_cursor))
     assert second.access == "per_item" and [r.version for r in second.rows] == [_STAMPS[1]]
     assert MIRROR not in first.model_dump_json() + second.model_dump_json()
-    seen = _histories(monkeypatch, {MIRROR: _STAMPS}, found=None)
+    seen = _histories(monkeypatch, {MIRROR: _STAMPS}, item="")
     refused = await curation.handle_memory_history(_history_input(limit=1))
     assert (refused.access, refused.rows, seen.read) == ("", [], [COLLECTION, COLLECTION])
     assert seen.asked == [KEY]
@@ -1422,3 +1823,187 @@ async def test_a_collections_mirror_is_kept_until_this_process_registers_one(
     assert await mirrors._register_mirror(ORG, COLLECTION) == MIRROR
     assert await mirrors.single_live_mirror(ORG, COLLECTION) == MIRROR
     assert reads == [[COLLECTION], [COLLECTION]]
+
+
+# --- the audit row of a sensitive read ----------------------------------------------------
+
+
+def _item_labels() -> list[dict[str, Any]]:
+    """The labels the audit row of a sensitive read of a per-item decision carries: the
+    entry of the item of the mirror its reader's list check admitted, by the keyed hash of
+    its address (`decision_mirror.item_hmac`), which `audit.list` checks each of its readers
+    against through the decision."""
+    return [
+        {
+            "namespace": f"{COLLECTION}~derived",
+            "input_namespaces": [],
+            "label_set_id": 0,
+            "reach_removed": [],
+            "items": [{"mirror": MIRROR, "address_hmac": decision_mirror.item_hmac(MIRROR, ITEM)}],
+        }
+    ]
+
+
+class _Audited(Exception):
+    """Raised by a stand-in audit writer once it has what a case asks."""
+
+
+async def test_a_per_item_decisions_sensitive_read_by_key_names_its_item(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.get of a `high` per-item decision files its audit row under the
+    collection without the item it was read through, which leaves the row to every viewer
+    of the collection, or when the read of an ordinary row names an item."""
+    from server.core import audit_label
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app import handlers, per_item_marks
+    from server.observability import audit
+    from tests.unit.test_memory_get_if_version import _row
+
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event_type: str, **row: Any) -> str:
+        assert event_type == "memory.sensitive_read"
+        emitted.append(row)
+        raise _Audited
+
+    async def served(*_: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(per_item_marks, "served", served)
+    decision = _row(sensitivity="high").model_copy(
+        update={"memory_type": "decision", "namespace": MIRROR, "memory_key": KEY}
+    )
+    in_mirror = MemoryGetInput(org=ORG, namespace=MIRROR, memory_key=KEY)
+    with pytest.raises(_Audited):
+        await handlers._row_get(
+            in_mirror, "identity", decision, audited_in=COLLECTION, governed_by=ITEM
+        )
+    assert emitted[-1]["namespace"] == COLLECTION
+    assert emitted[-1]["subject"][audit_label.FIELD] == _item_labels()
+    assert ITEM_SERVED not in json.dumps(emitted[-1]["subject"])
+    plain = _row(sensitivity="high").model_copy(update={"namespace": COLLECTION})
+    with pytest.raises(_Audited):
+        await handlers._row_get(
+            MemoryGetInput(org=ORG, namespace=COLLECTION, memory_key="plan"), "identity", plain
+        )
+    assert emitted[-1]["namespace"] == COLLECTION
+    assert emitted[-1]["subject"][audit_label.FIELD] == []
+
+
+async def test_a_per_item_decisions_sensitive_read_by_id_names_its_item(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.get_by_id of an admitted `high` per-item decision files its audit
+    row under the collection without the item its check admitted."""
+    import server.memory.store as memory_repo
+    from server.core import audit_label
+    from server.memory.api.models_crud import MemoryGetByIdInput
+    from server.memory.app import handlers, id_namespace
+    from server.observability import audit
+    from tests.unit.test_memory_get_if_version import _row
+
+    row = _row(sensitivity="high").model_copy(
+        update={"memory_type": "decision", "namespace": MIRROR, "memory_key": KEY}
+    )
+    emitted: list[dict[str, Any]] = []
+
+    async def emit(event_type: str, **fields: Any) -> str:
+        assert event_type == "memory.sensitive_read"
+        emitted.append(fields)
+        raise _Audited
+
+    async def namespace_for_id(org: str, mid: str, **_: Any) -> None:
+        return None
+
+    async def collection_of_id(org: str, mid: str) -> tuple[str, str]:
+        return COLLECTION, MIRROR
+
+    async def get_by_id(mid: str, *, namespace: str, **_: Any) -> Any:
+        return row if namespace == MIRROR else None
+
+    async def admitted_item(org: str, collection: str, mirror: str, key: str) -> str:
+        return ITEM
+
+    monkeypatch.setattr(audit, "emit", emit)
+    monkeypatch.setattr(id_namespace, "namespace_for_id", namespace_for_id)
+    monkeypatch.setattr(decision_mirror, "collection_of_id", collection_of_id)
+    monkeypatch.setattr(decision_mirror, "admitted_item", admitted_item)
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    with pytest.raises(_Audited):
+        await handlers.handle_memory_get_by_id(
+            MemoryGetByIdInput(org=ORG, memory_id=row.memory_id), to_reader=True
+        )
+    (audited,) = emitted
+    assert audited["namespace"] == COLLECTION
+    assert audited["subject"][audit_label.FIELD] == _item_labels()
+    assert ITEM_SERVED not in json.dumps(audited["subject"])
+
+
+async def test_a_per_item_history_names_the_item_on_each_sensitive_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.history of a `high` per-item decision audits a served version, or
+    a decision version whose statement it serves, under the collection without the item
+    it was read through, or names an item on the audit row of an ordinary key's
+    history."""
+    import server.memory.store as memory_repo
+    from server.core import audit_label
+    from server.memory.app import curation, decision_history
+    from server.memory.app.past_time import HistoryGuard
+    from server.memory.store.history import HistoryVersion
+    from server.observability import audit
+
+    emitted: list[dict[str, Any]] = []
+
+    async def emit_many(event_type: str, **fields: Any) -> None:
+        assert event_type == "memory.sensitive_read"
+        emitted.append(fields)
+
+    async def no_more(*_: Any, **__: Any) -> set[str]:
+        return set()
+
+    memory_id = "6f1f0a52-6f5b-4f0c-9d5e-0d4b8f1f2a10"
+
+    def version(namespace: str) -> HistoryVersion:
+        return HistoryVersion.from_row(
+            {
+                "memory_id": memory_id,
+                "version": _STAMPS[0],
+                "value": "Ship on Friday.",
+                "agent": "a",
+                "confidence": 1.0,
+                "source_trace": "",
+                "source_class": "",
+                "namespace": namespace,
+                "created_at": AT,
+                "sensitivity": "high",
+            }
+        )
+
+    monkeypatch.setattr(audit, "emit_many", emit_many)
+    monkeypatch.setattr(memory_repo, "high_memory_ids", no_more)
+    guard = HistoryGuard(KEY, frozenset(), {}, frozenset())
+    # A decision version whose statement no memory version holds is audited by its id.
+    decided = decision_history.DecisionHistory(memory_id, (), (("v0", ()),))
+    await curation._audit_high_history(
+        _history_input(namespace=MIRROR),
+        [version(MIRROR)],
+        guard,
+        decided,
+        COLLECTION,
+        governed_by=ITEM,
+    )
+    await curation._audit_high_history(
+        _history_input(), [version(COLLECTION)], guard, decision_history.NO_HISTORY, COLLECTION
+    )
+    per_item, ordinary = emitted
+    assert (per_item["namespace"], ordinary["namespace"]) == (COLLECTION, COLLECTION)
+    assert [(s.get("version"), s.get("version_id")) for s in per_item["subjects"]] == [
+        (_STAMPS[0], None),
+        (None, "v0"),
+    ]
+    assert [s[audit_label.FIELD] for s in per_item["subjects"]] == [_item_labels()] * 2
+    assert ITEM_SERVED not in json.dumps(per_item["subjects"])
+    assert [s[audit_label.FIELD] for s in ordinary["subjects"]] == [[]]

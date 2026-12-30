@@ -16,6 +16,7 @@ import pytest
 
 from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError
+from server.core.listed_names import LISTED_BYTES
 from server.erasure.app import saga, saga_steps
 from server.erasure.app.saga_steps import ErasureStepError
 from server.erasure.domain.step_claims import StepClaimBusy
@@ -32,8 +33,6 @@ A, B = ("docs", "kb://a.md"), ("team", "kb://b.md")
 WAIT_S = SOURCE_CLAIM_S + saga_steps._CLAIM_MARGIN_S
 # Every tag of saga e1's mutations, as a read of system.mutations matches it.
 E1_COMMANDS = "%erasure:e1:%"
-# The bytes of the longest list of names a line holds, as `quoted_name` bounds one name.
-LISTED_BYTES = 2_046
 
 
 def _command(reason: str = "", *, done: bool = False) -> dict[str, Any]:

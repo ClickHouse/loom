@@ -473,7 +473,17 @@ def _last_pass(row: Any) -> CuratorLastPass:
     metadata = run.pass_metadata(row)
     mode, outcome, counts = codes.pass_facts(metadata)
     model, llm_calls, spend_usd = codes.model_facts(metadata)
+    maintenance = metadata.get("maintenance")
     return CuratorLastPass(
+        maintenance={
+            key: value
+            for key, value in maintenance.items()
+            if key in ("preview", "matched", "changed", "skipped", "incomplete")
+            and type(value) is int
+            and 0 <= value <= 100
+        }
+        if isinstance(maintenance, dict)
+        else {},
         run_id=str(row["run_id"]),
         started_at=_at(row["started_at"]),
         status=str(row["status"]),
@@ -525,6 +535,8 @@ async def count_sections(
 
 async def _proposals(org: str, ns: str) -> CuratorProposals:
     """The queue in counts, with what was accepted and rejected over 7 and 30 days.
+    Decisions under more labels than one count judges are not counted: the decision
+    counts are 0 and `decided_unavailable` says why, and the queue's counts are served.
     The decisions against the model's opinion are the handler's to add: a scheduled
     pass, which stores these counts, reads neither the stored opinions nor a decision
     row for them."""
@@ -533,16 +545,16 @@ async def _proposals(org: str, ns: str) -> CuratorProposals:
         store.proposals_filed(org, ns),
         store.proposal_decisions(org, ns),
     )
-    return CuratorProposals(
+    proposals = CuratorProposals(
         pending=queue["pending"],
         oldest_days=queue["oldest_days"],
         filed_7d=filed,
-        decided_7d=decided["accepted_7d"] + decided["rejected_7d"],
         over_scan_cap=queue["pending"] > settings.memory_proposals_scan_cap,
-        accepted_7d=decided["accepted_7d"],
-        rejected_7d=decided["rejected_7d"],
-        accepted_30d=decided["accepted_30d"],
-        rejected_30d=decided["rejected_30d"],
+    )
+    if decided is None:
+        return proposals.model_copy(update={"decided_unavailable": codes.TOO_LARGE})
+    return proposals.model_copy(
+        update={**decided, "decided_7d": decided["accepted_7d"] + decided["rejected_7d"]}
     )
 
 

@@ -40,9 +40,12 @@ keys, so no document changes shard, and inserts the new buckets' lease rows rele
 
 A row's `state` is `active`, `moving` (its `target` holds the move's entries, in `shard`'s
 form), `restoring` or `dropping`; `target` is empty in every state but `moving`. A move's
-target names shards the namespace may use: never another org's dedicated shard or a closed
-one. A row changes only with its namespace's placement: creation, a move, a split, a change
-of writer buckets, a drop or a restore. A write batch never changes it.
+target names shards the namespace may use: never another org's dedicated shard or one that
+is not `active`. A shard is `active`, `closed` (it takes no new namespace) or `replaced`: a
+[whole shard's restore](content-shards.md#restore) moved its namespaces to the shard it
+registered, and no pass, backup or check reaches it again. A row changes only with its
+namespace's placement: creation, a move, a split, a change of writer buckets, a drop or a
+restore. A write batch never changes it.
 
 ## Ids
 
@@ -234,8 +237,10 @@ administration](../operations/cell-administration.md#size-a-content-warehouses-s
 ## Org deletion and the census
 
 The four tables hold no memory content and are in `PG_NO_MEMORY_CONTENT`. Org deletion
-keeps `content_namespaces`, `content_orgs` and `content_shards` (`PG_ORG_KEPT`): their
-rows name the org's rows on its content shards, which outlive them otherwise. The released
+deletes the org's rows of `content_namespaces`, its dedicated `content_shards`, the
+warehouses they leave empty and `content_orgs` last (`forget_org`, `PG_ORG_CONTENT`), once
+its rows on every content shard are gone ([deleting an
+org](content-shards.md#deleting-an-org)): until then they name those rows. The released
 lease rows of a namespace's old `ns_id` are deleted once its rows on the shards are gone
 (`forget_leases`). The in-use check of a new name does not read `content_namespaces`: no
 namespace has a row there before the switch to content shards. A namespace erasure gives

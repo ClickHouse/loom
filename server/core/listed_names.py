@@ -48,6 +48,10 @@ def bounded_json_string_size(value: str, budget: int) -> int | None:
 # The ", " between echoed names, counted for each name.
 _NAME_SEPARATOR_BYTES = 2
 
+# The bytes of the longest list of names as it is written, one name alone included: the
+# last name of a list writes no separator.
+LISTED_BYTES = _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES
+
 
 def names_fit(names: Iterable[str]) -> bool:
     """Whether `names` can be listed: none is empty, each encodes as UTF-8, and together
@@ -163,7 +167,7 @@ def quoted_name(name: Any) -> str:
     if shown is None:
         return NAME_NOT_SHOWN
     quoted = f"'{_escaped(shown)}'"
-    fits = len(quoted.encode()) <= _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES
+    fits = len(quoted.encode()) <= LISTED_BYTES
     return quoted if fits else NAME_NOT_SHOWN
 
 
@@ -178,7 +182,7 @@ def quoted_names(names: Iterable[Any]) -> str | None:
     if NAME_NOT_SHOWN in quoted or not names_fit(named):
         return None
     listed = ", ".join(quoted)
-    fits = len(listed.encode()) <= _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES
+    fits = len(listed.encode()) <= LISTED_BYTES
     return listed if fits else None
 
 
@@ -193,7 +197,7 @@ def leading_names(written: Iterable[str]) -> tuple[str, int]:
     of them and counts the rest."""
     entries = list(written)
     listed: list[str] = []
-    left = _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES
+    left = LISTED_BYTES
     for entry in entries:
         size = len(entry.encode()) + (_NAME_SEPARATOR_BYTES if listed else 0)
         if size > left:

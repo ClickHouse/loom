@@ -46,6 +46,7 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
     ChecksRequiredError,
+    ClaimLostError,
     DerivationPendingError,
     HoldsUnreadableError,
     ModelCallDeferred,
@@ -490,40 +491,51 @@ class TableMedia:
         *,
         job: Mapping[str, Any],
     ) -> Outcome:
-        """The copy written under the source's turn lease, kept renewed while the write
-        runs, as the source's work (`source_sync.as_source`: its org's model calls, the
-        sync's actor, its query tag), charged where the job lives (`charged_to`), as a
-        turn's adapter writes (`_write_turn`). SourceBusy while the worker's turn holds the
-        lease, when the lease is lost, and when the source cannot take the copy yet
-        (`_NOT_YET`, the suppression or the opt-out list unread, the label's entries not
-        stored, the model gateway asking for a wait): the job waits with its transcript."""
-        from server.knowledge.app import (
-            attribution_optout,
-            source_sync,  # it imports this module
-            suppression,
-        )
-
-        not_yet: tuple[type[Exception], ...] = (
-            *_NOT_YET,
-            LeaseBusy,
-            LeaseLost,
-            ModelCallDeferred,
-            DerivationPendingError,
-            suppression.SuppressionUnreadable,
-            attribution_optout.OptOutUnreadable,
-        )
-        name = turn_lease_name(src.org, src.namespace, src.name)
+        """The copy written under the source's turn lease (`under_turn_lease`), charged
+        where the job lives (`charged_to`), as a turn's adapter writes (`_write_turn`):
+        SourceBusy leaves the job waiting with its transcript."""
         holder = f"media:{job['ingestion_id']}"
-        try:
-            with source_sync.as_source(src, MEDIA_WRITE_WORKER):
-                lease = await leases.take(name, ttl_s=MEDIA_WRITE_LEASE_S, holder=holder)
-                if lease is None:
-                    raise SourceBusy()
-                async with lease.renewed(), charged_to(job):
-                    guard = functools.partial(_lease_guard, src, name, holder)
-                    return await _write_original(src, ref, transcript, by, coverage, job, guard)
-        except not_yet as e:
-            raise SourceBusy() from e
+        async with under_turn_lease(src, holder), charged_to(job):
+            name = turn_lease_name(src.org, src.namespace, src.name)
+            guard = functools.partial(_lease_guard, src, name, holder)
+            return await _write_original(src, ref, transcript, by, coverage, job, guard)
+
+
+@contextlib.asynccontextmanager
+async def under_turn_lease(src: KnowledgeSource, holder: str) -> AsyncIterator[None]:
+    """A job's writes as `src`'s copies, run under its turn lease taken as `holder` and
+    kept renewed, as the source's work (`source_sync.as_source`: its org's model calls,
+    the sync's actor, its query tag), so they never race a worker's turn. SourceBusy while
+    a worker's turn holds the lease, once the job lost it, and while the source cannot take
+    a copy yet (`_NOT_YET`, the suppression or the opt-out list unread, the label's
+    entries not stored, the model gateway asking for a wait): the job waits, and what it
+    wrote before stays written."""
+    from server.knowledge.app import (
+        attribution_optout,
+        source_sync,  # it imports this module
+        suppression,
+    )
+
+    not_yet: tuple[type[Exception], ...] = (
+        *_NOT_YET,
+        LeaseBusy,
+        LeaseLost,
+        ClaimLostError,
+        ModelCallDeferred,
+        DerivationPendingError,
+        suppression.SuppressionUnreadable,
+        attribution_optout.OptOutUnreadable,
+    )
+    name = turn_lease_name(src.org, src.namespace, src.name)
+    try:
+        with source_sync.as_source(src, MEDIA_WRITE_WORKER):
+            lease = await leases.take(name, ttl_s=MEDIA_WRITE_LEASE_S, holder=holder)
+            if lease is None:
+                raise SourceBusy()
+            async with lease.renewed():
+                yield
+    except not_yet as e:
+        raise SourceBusy() from e
 
 
 @contextlib.asynccontextmanager
@@ -1180,5 +1192,6 @@ __all__ = [
     "submit",
     "transcribed_metadata",
     "transcribes",
+    "under_turn_lease",
     "write_job",
 ]

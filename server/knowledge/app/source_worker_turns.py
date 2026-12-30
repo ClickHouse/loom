@@ -1508,12 +1508,8 @@ async def current(
             # tier rewrites the row, ended above): the turn ends here, and the lease with it.
             await _release(lease_name, holder)
             raise source_tiers.claim_lost()
-        stored = await source_ops._read_state(src)
-        home = await mirrors.assigned_home(src)
-    if src.access == MIRRORED_ACCESS and home:
-        src = dataclasses.replace(src, mirror=home)  # `domain.home` reads it
-    bound = copy_bound_s(src, config)
-    detail = domain.json_object(stored.get("detail", ""))
+    turn = await turn_at(src, config, holder, claimed)
+    detail = turn.detail
     if claimed == IDENTITIES:
         identities = schedule.identity_state(detail)
         ended = identities.turn == _turn_id(version, holder) and identities.done
@@ -1525,7 +1521,7 @@ async def current(
         # until it lapses, and a turn that ended lists and uploads nothing.
         if ended_ok:
             source_context.note(src.source_id)
-            return Turn(src, config, holder, None, stored, detail, home, bound, claimed)
+            return turn
         raise _lost()
     try:
         row = await store.turn_holder(lease_name)
@@ -1536,7 +1532,23 @@ async def current(
         raise _lost()
     # The call's ledger row books to the source whose turn it proved.
     source_context.note(src.source_id)
-    return Turn(src, config, holder, row.acquired_at, stored, detail, home, bound, claimed)
+    return turn._replace(claimed_at=row.acquired_at)
+
+
+async def turn_at(
+    src: KnowledgeSource, config: AssignedSourceConfig, holder: str, kind: TurnKind = DOCUMENTS
+) -> Turn:
+    """A turn of `src` under its assignment `config`, held as `holder` and recorded as no
+    lease's (`claimed_at` None): its sync state and where its copies live read at
+    sequential consistency, a mirrored source's mirror set from that home (`domain.home`
+    reads it), and its bound on a list."""
+    with sequential_reads():
+        stored = await source_ops._read_state(src)
+        home = await mirrors.assigned_home(src)
+    if src.access == MIRRORED_ACCESS and home:
+        src = dataclasses.replace(src, mirror=home)
+    detail = domain.json_object(stored.get("detail", ""))
+    return Turn(src, config, holder, None, stored, detail, home, copy_bound_s(src, config), kind)
 
 
 async def _release(lease_name: str, holder: str) -> None:
@@ -1591,10 +1603,11 @@ def _contract_report(
 ) -> dict[str, Any]:
     """The table contract a turn's last commit reports, stored with the profile it ran on
     and when, which the source shows while it stays assigned on that profile
-    (`sources._table_contract`); {} keeps what the last turn sent."""
+    (`sources._table_contract`); {} keeps what the last turn sent. Its `acl_columns` goes
+    to the source's card (`_acl_reported`)."""
     if not input.done or input.table_contract is None:
         return {}
-    reported = input.table_contract.model_dump()
+    reported = input.table_contract.model_dump(exclude={"acl_columns"})
     at = now.replace(microsecond=0).isoformat()
     return {"table_contract": {**reported, "profile_digest": profile_digest, "at": at}}
 
@@ -1710,9 +1723,10 @@ async def _commit(
         _refuse_absence_cut(
             turn, input, full=full, absent_before=state.absent_seen if same_turn else 0
         )
-        # Before anything is written: a card a later build wrote refuses the commit. A
-        # revoked one stores no evidence, so no mail read keeps its copies served.
-        mail_state = {} if revoked else await _mailboxes_reported(src, detail, input)
+        # Before anything is written: a card a later build wrote, or one that cannot be
+        # read, refuses the commit. A revoked one stores no evidence, so no mail read keeps
+        # its copies served.
+        mail_state = {} if revoked else await _card_reports(src, detail, input)
         whole = _whole_listing(turn, input, full=full)
         # Whether every copy the listing did not name was judged: a listing whose
         # absence check did not run, as one resumed from a checkpoint, judged none.
@@ -2096,6 +2110,29 @@ async def _mailboxes_reported(
     return {} if entries is None else {mail_guard.STATE_KEY: entries}
 
 
+async def _card_reports(
+    src: KnowledgeSource, detail: Mapping[str, Any], input: KnowledgeSourceWorkerCommitInput
+) -> dict[str, Any]:
+    """What an unrevoked commit reports that the source's card decides, before any other
+    write: the mailbox entries of a mail source (`_mailboxes_reported`), which it answers,
+    then the table's access columns (`_acl_reported`), where a table that ignores them
+    withholds a source no person acknowledged."""
+    entries = await _mailboxes_reported(src, detail, input)
+    await _acl_reported(src, input)
+    return entries
+
+
+async def _acl_reported(src: KnowledgeSource, input: KnowledgeSourceWorkerCommitInput) -> None:
+    """What the commit's table contract says of the profile's access columns, recorded on
+    the source's card and stamping a source no person acknowledged due
+    (`collection_wide_ack.table_reported`); nothing for a commit that reports none, as an
+    older worker's or a reader without a table contract."""
+    contract = input.table_contract
+    if contract is None or contract.acl_columns is None:
+        return
+    await collection_wide_ack.table_reported(src, contract.acl_columns, done=input.done)
+
+
 def _unread(
     src: KnowledgeSource,
     input: KnowledgeSourceWorkerCommitInput,
@@ -2378,9 +2415,13 @@ def _ends_with_set_upkeep(turn: Turn) -> bool:
 async def _keep_sets(turn: Turn) -> None:
     """The access sets of the mirror the turn's copies live in kept after its last
     commit (`mirror_access_sets.upkeep`), under the turn's own lease, so no move of
-    the source's documents runs beside those of the audit, then that lease given up,
-    to the end even when the task is cancelled. The lease is never renewed: the audit's
-    moves end before it is about to lapse."""
+    the source's documents runs beside those of the audit, then, for a mail source, the
+    lists of the threads mail uploads wrote renewed from their mailboxes'
+    (`mail_ingest.keep_lists`), then that lease given up, to the end even when the task
+    is cancelled. The lease is never renewed: the audit's moves end before it is about to
+    lapse."""
+    from server.knowledge.app import mail_ingest  # it builds on this module
+
     src = turn.src
     assert turn.claimed_at is not None  # a retry of the last commit starts no upkeep
     # The lease's TTL runs from its taking, on the lease store's clock; this process's
@@ -2389,6 +2430,7 @@ async def _keep_sets(turn: Turn) -> None:
     lapses_at = time.monotonic() + settings.knowledge_source_sync_max_pass_seconds - age_s
     try:
         await mirror_access_sets.upkeep(src.org, turn.home, src.source_id, lapses_at=lapses_at)
+        await mail_ingest.keep_lists(turn, lapses_at=lapses_at)
     finally:
         await shielded(
             _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder),
@@ -2940,11 +2982,15 @@ async def _threads_listed(turn: Turn, rows: Sequence[Mapping[str, Any]]) -> list
     """Whether `stored` lists each of `rows` searchable, None for one it leaves out: an
     email thread is listed once, at its first part, searchable only while the copy of
     every later part is live, searchable and at the first part's revision, so the worker
-    sends the thread again when a cut or stopped write left any part unwritten. One read
-    of the later parts of the threads whose first part `rows` hold."""
+    sends the thread again when a cut or stopped write left any part unwritten. A thread a
+    mail upload wrote is never listed: no upstream holds it, so the worker would report
+    it absent, and it is the upload's to write again. One read of the later parts of the
+    threads whose first part `rows` hold."""
     src = turn.src
     firsts: dict[str, Mapping[str, Any]] = {}  # each later part's address: its first part
     for row in rows:
+        if row.get("uploaded"):
+            continue
         for n in range(1, email_thread.parts_of(_thread_place(row))):
             firsts[copy_uri(src, email_thread.part_id(row["document_id"], n))] = row
     current: set[str] = set()
@@ -2956,7 +3002,7 @@ async def _threads_listed(turn: Turn, rows: Sequence[Mapping[str, Any]]) -> list
     cut = {str(first["source_uri"]) for uri, first in firsts.items() if uri not in current}
     return [
         None
-        if email_thread.later_part(_thread_place(row))
+        if row.get("uploaded") or email_thread.later_part(_thread_place(row))
         else bool(row["searchable"]) and row["source_uri"] not in cut
         for row in rows
     ]

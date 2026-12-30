@@ -1201,9 +1201,11 @@ def _init_lineage_instruments(meter: Any) -> None:
     )
     _decision_rederive = meter.create_counter(
         name="loom.decision.rederive",
-        description="Decision versions a privacy removal stripped while another source "
-        "still supports them that ended, by outcome: done (stated again from the remaining "
-        "sources) or purged (in the removal's pass, past the deadline or gone meanwhile)",
+        description="Decision versions a privacy removal or a narrowing stripped while "
+        "another source still supports them that ended, by outcome: done (stated again from "
+        "the remaining sources), moved (a narrowing's version not stated again, whose copy "
+        "the mirror holds) or purged (in the removal's pass, past the deadline or gone "
+        "meanwhile)",
         unit="1",
     )
 
@@ -1452,13 +1454,16 @@ def _init_run_instruments(meter: Any) -> None:
     )
     # Namespaces a reply's record took without their served rows' label columns, one per
     # namespace and reply, which it records from what any row of the namespace could
-    # carry, by kind (`shadow`, `target`): a read path that does not select the columns
-    # shows here.
+    # carry, by kind (`shadow`, `target`) and op. A receipted answer's items count on
+    # each reply; past them, a read outside the receipts wrapper that does not select the
+    # columns, a receipted handler that notes a row without them in a namespace no item
+    # names, a replayed stored answer, and a handler that served nothing for an op with no
+    # `run_reads._SERVED_IN` entry count, and `op` names the op.
     _run_reads_label_fallback = meter.create_counter(
         name="loom.run.reads_label_fallback",
         description=(
             "Namespaces a reply's record took from their labels for want of their rows' "
-            "label columns, by kind"
+            "label columns, by kind and op"
         ),
         unit="1",
     )
@@ -4779,13 +4784,13 @@ def count_run_reads_recorded(rows: int) -> None:
 
 
 @public_only
-def count_run_reads_label_fallback(kind: str) -> None:
+def count_run_reads_label_fallback(kind: str, op: str) -> None:
     """Count one namespace a reply's record took without its rows' label columns, by kind
-    (`shadow`, `target`)."""
+    (`shadow`, `target`) and the op that served the reply."""
     if _run_reads_label_fallback is None:
         return
     try:
-        _run_reads_label_fallback.add(1, attributes={"kind": kind})
+        _run_reads_label_fallback.add(1, attributes={"kind": kind, "op": op})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -5278,8 +5283,9 @@ def _init_org_delete_instruments(meter: Any) -> None:
     # No org attribute: one series each, however many orgs are deleted.
     _org_delete_waiting = meter.create_gauge(
         name="loom.org_delete.waiting_orgs",
-        description="Orgs due for the org_delete job's ClickHouse delete past the 1,000 a pass "
-        "names, left for the next pass",
+        description="Orgs left for the org_delete job's next pass: due for its ClickHouse delete "
+        "past the 1,000 a pass names, whose content key step ran out of its time, or whose "
+        "content shard step waits",
         unit="1",
     )
     _org_delete_stuck = meter.create_gauge(

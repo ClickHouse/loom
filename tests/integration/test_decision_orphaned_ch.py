@@ -101,23 +101,20 @@ def test_a_writer_is_refused_and_the_kind_is_listed_to_admins(control_plane_url:
     writer = person(org, [a], "writer-a", "writer")
     refused = _dry_run(control_plane_url, writer, org, a)
     assert refused.status_code == 403, refused.text[:300]
-    listed = ok(
-        control_plane_url,
-        writer,
-        "namespace.worklist",
-        {"org": org, "namespace": a, "kinds": ["decision_orphaned"]},
-    )
-    assert [(n["kind"], n["cause"], n["listing_role"]) for n in listed["not_listed"]] == [
-        ("decision_orphaned", "role", "admin")
+    request = {"org": org, "namespace": a, "kinds": [ORPHANED]}
+    # A badge counts only the kind it names. A full worklist counts all kinds.
+    badge = ok(control_plane_url, writer, "namespace.worklist", {**request, "count_only": True})
+    assert [(n["kind"], n["cause"], n["listing_role"]) for n in badge["not_listed"]] == [
+        (ORPHANED, "role", "admin")
     ]
+    assert badge["kinds"] == []
+    listed = ok(control_plane_url, writer, "namespace.worklist", request)
+    assert [n for n in listed["not_listed"] if n["kind"] == ORPHANED] == badge["not_listed"]
+    assert not any(n["kind"] == ORPHANED for n in listed["kinds"] + listed["entries"])
     admin = person(org, [a], "admin-a", "admin")
-    counted = ok(
-        control_plane_url,
-        admin,
-        "namespace.worklist",
-        {"org": org, "namespace": a, "kinds": ["decision_orphaned"]},
-    )
-    assert [e for e in counted["entries"] if e["kind"] == "decision_orphaned"] == []
+    counted = ok(control_plane_url, admin, "namespace.worklist", request)
+    assert [k["total"] for k in counted["kinds"] if k["kind"] == ORPHANED] == [0]
+    assert [e for e in counted["entries"] if e["kind"] == ORPHANED] == []
 
 
 async def _orphaned_listed(world: ItemDecisions) -> tuple[list[Any], list[Any]]:

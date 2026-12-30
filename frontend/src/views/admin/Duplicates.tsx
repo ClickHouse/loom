@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -23,13 +23,14 @@ import { deleteAdds, restingNow } from "../../lib/upstream";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useRestingOn } from "../../lib/useRestingOn";
 import { useAbortableEffect } from "../../lib/hooks";
-import { useMemoryById } from "../../lib/useMemoryById";
+import type { ListedOriginal } from "../../lib/place";
+import { matchesMemoryId, useMemoryById } from "../../lib/useMemoryById";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
 import { ListState } from "../../components/ui/ListState";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { Loading, Panel, SectionHeading } from "../../components/ui";
-import { DuplicateReview } from "./DuplicateReview";
+import { DuplicateReview, duplicateLabels } from "./DuplicateReview";
 import { queueReadSignal } from "./queueReadSignal";
 import { NearDuplicateMerges } from "./NearDuplicateMerges";
 import { MemoryKey, useMemoryLookup } from "./ReviewMemoryKey";
@@ -140,6 +141,7 @@ function MemoryDuplicates({
     listMemoryDuplicates(scope, { signal }).then((r) => r.clusters ?? []),
   );
   const section = useRef<HTMLElement>(null);
+  const identify = useMemo(() => duplicateLabels(list.rows ?? []), [list.rows]);
   const copies = () => Array.from(section.current?.querySelectorAll<HTMLElement>("[data-copy-id]") ?? []);
   const markShown = useLastPageFocus({
     loading: list.busy,
@@ -164,7 +166,7 @@ function MemoryDuplicates({
       ) : (
         <>
           <CopyCount groups={list.rows} />
-          {list.rows.slice(0, visible).some((c) => c.canonical_key && c.duplicates.length > 0) && (
+          {list.rows.slice(0, visible).some((c) => hasOriginal(c) && c.duplicates.length > 0) && (
             <p className="mb-2 text-sm text-text-muted">
               The original is the canonical memory Loom keeps in search. Open a copy to compare both texts.
             </p>
@@ -174,6 +176,7 @@ function MemoryDuplicates({
           <ul className="space-y-3">
             {list.rows.slice(0, visible).map((c) => (
               <MemoryCluster
+                identify={identify}
                 beginLookup={beginLookup}
                 key={c.canonical_id || c.duplicates[0]?.memory_id}
                 scope={scope}
@@ -201,7 +204,15 @@ function MemoryDuplicates({
   );
 }
 
+// A live original can have an empty key. Deleted originals lose the timestamp too.
+function hasOriginal(group: MemoryDuplicateCluster) {
+  return Boolean(group.canonical_id && (group.canonical_key || group.canonical_created_at));
+}
+
+type Identify = ReturnType<typeof duplicateLabels>;
+
 function MemoryCluster({
+  identify,
   beginLookup,
   scope,
   cluster,
@@ -210,6 +221,7 @@ function MemoryCluster({
 }: {
   scope: Scope;
   cluster: MemoryDuplicateCluster;
+  identify: Identify;
   beginLookup: () => AbortSignal;
   /** The list is being read again: a decided pair's buttons stay off until it answers. */
   held: boolean;
@@ -217,13 +229,10 @@ function MemoryCluster({
 }) {
   const [working, setWorking] = useState(false);
   const busy = working || held;
-  // Read when the pair shows, so a delete's confirm can say what rests on the row it deletes.
-  useRestingOn(
-    scope,
-    cluster.canonical_key ? [cluster.canonical_key, ...cluster.duplicates.map((d) => d.memory_key)] : [],
-  );
-  // The canonical was deleted: its duplicates point at nothing and no pair can be settled.
-  if (!cluster.canonical_key) {
+  // memory.dedup_resolve checks confirm_canonical_key in Unicode characters.
+  const canDecide = hasOriginal(cluster) && !!cluster.canonical_key && Array.from(cluster.canonical_key).length <= 256;
+  useRestingOn(scope, canDecide ? [cluster.canonical_key, ...cluster.duplicates.map((d) => d.memory_key)] : []);
+  if (!hasOriginal(cluster)) {
     return (
       <li tabIndex={-1} data-copy-id={cluster.duplicates[0]?.memory_id}>
         <Panel>
@@ -232,7 +241,7 @@ function MemoryCluster({
             {cluster.canonical_id ? "a deleted memory" : "an unavailable memory"}
             {cluster.dup_count > cluster.duplicates.length && `, ${cluster.duplicates.length} listed`}:{" "}
             <span className="font-mono text-xs [overflow-wrap:anywhere]">
-              {cluster.duplicates.map((d) => d.memory_key).join(", ")}
+              {cluster.duplicates.map((d) => identify(d.memory_key, d.memory_id)).join(", ")}
             </span>
           </p>
           {cluster.canonical_id && (
@@ -287,20 +296,27 @@ function MemoryCluster({
       <Panel>
         <p className="text-xs text-text-muted [overflow-wrap:anywhere]">
           {cluster.dup_count + 1} memories · Original{" "}
-          <span className="font-mono text-text">{cluster.canonical_key}</span> · {cluster.canonical_agent}
+          <span className="font-mono text-text">{identify(cluster.canonical_key, cluster.canonical_id)}</span> ·{" "}
+          {cluster.canonical_agent || "Unnamed writer"}
           {cluster.dup_count > cluster.duplicates.length &&
             ` · ${cluster.duplicates.length} of its ${cluster.dup_count} duplicates shown`}
         </p>
+        {!canDecide && (
+          <p className="mt-1 text-xs text-text-muted">
+            Compare only. To resolve these copies, Loom needs an original key of 1 to 256 characters.
+          </p>
+        )}
         <ul className="mt-2 space-y-2">
           {cluster.duplicates.map((d) => (
             <DuplicateRow
+              identify={identify}
               beginLookup={beginLookup}
               key={d.memory_id}
               scope={scope}
               cluster={cluster}
               duplicate={d}
               busy={busy}
-              decide={decide}
+              decide={canDecide ? decide : undefined}
             />
           ))}
         </ul>
@@ -312,6 +328,7 @@ function MemoryCluster({
 /** One duplicate of a pair: its key, which opens its text beside the canonical's, its agent,
  *  and the decisions on the pair. */
 function DuplicateRow({
+  identify,
   beginLookup,
   scope,
   cluster,
@@ -321,12 +338,14 @@ function DuplicateRow({
 }: {
   scope: Scope;
   cluster: MemoryDuplicateCluster;
+  identify: Identify;
   beginLookup: () => AbortSignal;
   duplicate: MemoryDuplicateCluster["duplicates"][number];
   busy: boolean;
-  decide: (copy: MemoryDuplicateCluster["duplicates"][number], decision: MemoryDuplicateDecision) => Promise<void>;
+  decide?: (copy: MemoryDuplicateCluster["duplicates"][number], decision: MemoryDuplicateDecision) => Promise<void>;
 }) {
   const [comparing, setComparing] = useState(false);
+  const label = identify(d.memory_key, d.memory_id);
   const controls = useRef<HTMLDivElement>(null);
   const texts = useId();
   // Retry leaves with the failure it answers: the focus waits on the row's key, not on the page.
@@ -352,43 +371,51 @@ function DuplicateRow({
           className="col-span-full flex min-w-0 cursor-pointer items-center gap-1 text-left font-mono text-xs text-text underline-offset-2 hover:underline sm:col-span-1 pointer-coarse:min-h-11"
         >
           <Icon name={comparing ? "chevron-down" : "chevron-right"} size="xs" aria-hidden="true" className="shrink-0" />
-          <span className="min-w-0 [overflow-wrap:anywhere]">{d.memory_key}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
         </button>
-        <span className="min-w-0 text-xs text-text-muted [overflow-wrap:anywhere]">Agent {d.agent}</span>
-        <Button
-          type="secondary"
-          htmlType="button"
-          disabled={busy}
-          aria-label={`Keep both: ${d.memory_key}`}
-          onClick={() => void decide(d, "keep_both")}
-        >
-          Keep both
-        </Button>
-        <RowMenu
-          name={d.memory_key}
-          items={[
-            {
-              label: "Delete original…",
-              disabled: busy,
-              danger: true,
-              onSelect: () => void decide(d, "keep_duplicate"),
-            },
-            {
-              label: "Delete this copy…",
-              disabled: busy,
-              danger: true,
-              onSelect: () => void decide(d, "keep_canonical"),
-            },
-          ]}
-        />
+        <span className="min-w-0 text-xs text-text-muted [overflow-wrap:anywhere]">
+          {d.agent ? `Agent ${d.agent}` : "Unnamed writer"}
+        </span>
+        {decide && (
+          <>
+            <Button
+              type="secondary"
+              htmlType="button"
+              disabled={busy}
+              aria-label={`Keep both: ${label}`}
+              onClick={() => void decide(d, "keep_both")}
+            >
+              Keep both
+            </Button>
+            <RowMenu
+              name={label}
+              items={[
+                {
+                  label: "Delete original…",
+                  disabled: busy,
+                  danger: true,
+                  onSelect: () => void decide(d, "keep_duplicate"),
+                },
+                {
+                  label: "Delete this copy…",
+                  disabled: busy,
+                  danger: true,
+                  onSelect: () => void decide(d, "keep_canonical"),
+                },
+              ]}
+            />
+          </>
+        )}
       </div>
       {comparing && (
-        <div id={texts} className="mt-2 grid gap-2 sm:grid-cols-2">
+        <div id={texts} className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
           <MemoryText
             beginLookup={beginLookup}
             scope={scope}
             memoryId={cluster.canonical_id}
             memKey={cluster.canonical_key}
+            agent={cluster.canonical_agent}
+            displayKey={identify(cluster.canonical_key, cluster.canonical_id)}
             label="Original"
             refocus={refocus}
           />
@@ -397,6 +424,13 @@ function DuplicateRow({
             scope={scope}
             memoryId={d.memory_id}
             memKey={d.memory_key}
+            agent={d.agent}
+            listedOriginal={{
+              memoryId: cluster.canonical_id,
+              memoryKey: cluster.canonical_key,
+              agent: cluster.canonical_agent,
+            }}
+            displayKey={label}
             label="Duplicate"
             refocus={refocus}
           />
@@ -414,6 +448,9 @@ const COMPARED_CHARS = 600;
  *  that reads nothing, or a row of another namespace, is not this pair's to show: the read
  *  answers nothing too when more than one namespace the caller reads holds the id. */
 function MemoryText({
+  listedOriginal,
+  agent,
+  displayKey,
   beginLookup,
   scope,
   memoryId,
@@ -425,6 +462,9 @@ function MemoryText({
   beginLookup: () => AbortSignal;
   memoryId: string;
   memKey: string;
+  agent: string;
+  listedOriginal?: ListedOriginal;
+  displayKey: string;
   label: string;
   refocus: () => void;
 }) {
@@ -432,8 +472,24 @@ function MemoryText({
   return (
     <Panel tone="surface-2" padding="sm">
       <div className="text-xs text-text-muted">{label}</div>
+      <div className="my-1 text-xs text-text-muted [overflow-wrap:anywhere]">
+        <span>{agent ? `Writer ${agent}` : "Unnamed writer"}</span>
+        {memKey === displayKey && (
+          <>
+            {" "}
+            · <span className="font-mono">ID {memoryId}</span>
+          </>
+        )}
+      </div>
       <div className="mb-1">
-        <MemoryKey memoryId={memoryId} memKey={memKey} beginLookup={beginLookup} />
+        <MemoryKey
+          memoryId={memoryId}
+          memKey={memKey}
+          agent={agent}
+          listedOriginal={listedOriginal}
+          includeId={displayKey !== memKey}
+          beginLookup={beginLookup}
+        />
       </div>
       {error ? (
         <p className="m-0 flex flex-wrap items-center gap-2 text-sm">
@@ -441,7 +497,7 @@ function MemoryText({
           <Button
             type="secondary"
             htmlType="button"
-            aria-label={`Retry reading ${memKey}`}
+            aria-label={`Retry reading ${displayKey}`}
             onClick={() => {
               refocus();
               retry();
@@ -451,11 +507,8 @@ function MemoryText({
           </Button>
         </p>
       ) : row === undefined ? (
-        <Loading label={`Reading ${memKey}`} layout="inline" />
-      ) : row === null ||
-        row.namespace !== scope.namespace ||
-        row.memory_id !== memoryId ||
-        row.memory_key !== memKey ? (
+        <Loading label={`Reading ${displayKey}`} layout="inline" />
+      ) : row === null || !matchesMemoryId(row, scope.namespace, memoryId, memKey, agent) ? (
         <p className="m-0 text-sm text-text-muted">Its text cannot be read here.</p>
       ) : row.sensitivity === "high" ? (
         <p className="m-0 text-sm text-text-muted">{SENSITIVE_READ_BY_KEY}</p>

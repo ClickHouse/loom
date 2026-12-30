@@ -197,11 +197,14 @@ POSTGRES: Mapping[str, Table] = {
         "mcp_worker_accounts mcp_worker_approvals mcp_worker_enrollment_challenges "
         "mcp_worker_source_readers org_oidc_connections org_token_issuers",
     ),
-    # The content directory and its shard keys: an org whose documents live in content
-    # shards, which a move does not carry.
+    # The content directory, its shard keys, its shards' restores and its mirrored sources'
+    # permission feeds: an org whose documents live in content shards, which a move does not
+    # carry.
     **_all(
         "refused",
-        "content_namespaces content_orgs content_shards content_source_keys content_speaker_keys",
+        "content_hold_keys content_hold_source_keys content_namespaces content_orgs "
+        "content_restores content_shards content_source_keys content_speaker_keys "
+        "permission_feeds",
     ),
     "content_warehouses": Table("cell", finder=_CELL),
 }
@@ -400,6 +403,7 @@ _CH_FENCED = (
     "org_identity_groups",
     "org_identity_people",
     "org_model_calls",
+    "org_public_grants",
     "org_retention",
     "other_hnsw",
     "other_vector_state",
@@ -553,11 +557,12 @@ CLICKHOUSE: Mapping[str, Table] = {
         f"loom.{n}": Table("refused", finder="the transfers X's instance_transfer_orgs rows name")
         for n in ("instance_transfer_parts", "instance_transfers")
     },
-    # The content writers' batch logs and the content slices' term statistics: an org whose
-    # documents live in content shards, which Postgres content_orgs refuses.
+    # The content writers' batch logs, the content slices' term statistics and the org's
+    # IVF lists: an org whose documents live in content shards, which Postgres content_orgs
+    # refuses.
     **{
         f"loom.{n}": Table("refused", finder="the org id X's content_orgs row holds")
-        for n in ("content_batch_logs", "content_term_stats")
+        for n in ("content_batch_logs", "content_term_stats", "content_org_lists")
     },
     **{f"loom.{n}": Table("cell") for n in ("oauth_state", "org_directory")},
     **{

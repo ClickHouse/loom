@@ -6,6 +6,7 @@ the one the hash names, and each result names the row it judged."""
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +28,8 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_id, memory_key, value, value_json, "
-    "status, requires_review, actor, content_sha256, version, tombstoned_at, created_at"
+    "status, requires_review, actor, content_sha256, version, tombstoned_at, created_at, "
+    "reach_removed"
 )
 _REVIEWER = "human:t"
 
@@ -52,17 +54,19 @@ def _row(
     version: int = 1,
     sha: str | None = None,
     deleted: bool = False,
+    removed: Sequence[str] = (),
 ) -> str:
     """One `loom.memory` row as a write stores it: the hash of the value as written
     (`sha` stores another), a string as raw text and an object in the JSON column, which
-    drops a null field. `deleted` makes it the tombstone a deletion writes."""
+    drops a null field. `deleted` makes it the tombstone a deletion writes. `removed`: the
+    removal entries the row carries, which hide it from a reader who holds none of them."""
     text = value if isinstance(value, str) else json.dumps(value)
     stored = "{}" if isinstance(value, str) else text
     review = int(status in ("proposed", "rejected"))
     return (
         f"('o', 'n', 'a', '{user}', '-', '{_id(n)}', '{key}', '{text}', '{stored}', "
         f"'{status}', {review}, '{actor}', '{sha256_value(value) if sha is None else sha}', "
-        f"{version}, {'now()' if deleted else 'NULL'}, '{_CREATED_AT}')"
+        f"{version}, {'now()' if deleted else 'NULL'}, '{_CREATED_AT}', {list(removed)})"
     )
 
 
@@ -440,7 +444,9 @@ async def test_the_owner_policy_leaves_a_shared_key_to_a_person(
         _row(3, "shared", "failed for another", user="u2", version=2),
     )
     rejected = await p.apply_policy("o", "n", ["lone", "shared"], ch=bench.ch)
-    assert [(key, decision) for key, decision, _ in rejected] == [("lone", "reject")]
+    assert [(d.memory_key, d.decision, d.row.memory_id) for d in rejected] == [
+        ("lone", "reject", _id(1))
+    ]
     table = await bench.table()
     assert table[("lone", _id(1))][0] == "rejected"
     assert table[("shared", _id(2))] == ("proposed", 1)
@@ -457,6 +463,431 @@ async def test_the_owner_policy_leaves_a_shared_key_to_a_person(
     )
     assert (left.decided, left.code) == (False, "ambiguous")
     assert left.reason == "several pending proposals of this key match"
+
+
+# A removal entry the proposal on trial carries: a grader who does not hold it is not
+# served the row.
+_REMOVAL = "finance#0:default_label"
+# The label of the proposal on trial, as an audit row carries it.
+_TRIAL_LABEL = {
+    "namespace": "n",
+    "input_namespaces": [],
+    "label_set_id": 0,
+    "reach_removed": [_REMOVAL],
+}
+# What each statement reports in its response summary.
+_SUMMARY = {"read_rows": "1", "read_bytes": "1000", "elapsed_ns": "1000000"}
+
+
+def _grading(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, case: str
+) -> Callable[..., Awaitable[tuple[Any, Any]]]:
+    """`run.grade` of one closed run that used the key `trial`, under an owner policy that
+    rejects a proposal at two failed runs, on the bench: each call binds a fresh request
+    and answers its answer and work bag. Every statement the bench, the read of the runs
+    and the label scope's loader send counts on the request as the ClickHouse client
+    counts it (`ch_request_cost.note_result_summary`). The grader's label scope (`case`):
+    `hidden` holds no entry of `_REMOVAL`, `admitted` holds it; `unreadable` cannot be read
+    the first time, for the answer, and holds it after; `unverified` rests on a grant check
+    that could not be verified and holds no entry; `unverified_in_policy` holds it, and
+    rests on such a check when the rules read it to pick a row (`whole_rows`)."""
+    from types import SimpleNamespace
+
+    from server.auth import fail_closed
+    from server.core import label_scope, request_work
+    from server.core.ch_request_cost import note_result_summary
+    from server.core.errors import OverloadedError
+    from server.core.label_scope import LabelScope
+    from server.memory import store as memory_repo
+    from server.observability import degradations
+    from server.tasks.api.models_run import RunGradeInput
+    from server.tasks.app import run as run_handlers
+    from server.tasks.store import runs as runs_store
+
+    def count() -> None:
+        note_result_summary(SimpleNamespace(summary=_SUMMARY))
+
+    def counting(sent: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def counted(*a: Any, **k: Any) -> Any:
+            out = await sent(*a, **k)
+            count()
+            return out
+
+        return counted
+
+    for name in ("query_all", "query_one", "execute", "insert"):
+        monkeypatch.setattr(bench.ch, name, counting(getattr(bench.ch, name)))
+    policy = pp.ProposalPolicy(mode="auto", reject_after_fails=2)
+
+    async def auto(*_a: Any, **_k: Any) -> pp.ProposalPolicy:
+        return policy
+
+    async def failed(*_a: Any, **_k: Any) -> dict[str, p.GradedCounts]:
+        return {"trial": p.GradedCounts(fails=2)}
+
+    monkeypatch.setattr(p, "policy_for", auto)
+    monkeypatch.setattr(p, "graded_counts", failed)
+    no_text_history(monkeypatch)
+
+    picking: list[bool] = []  # set while the rules read the rows they pick
+    whole_rows = memory_repo.whole_rows
+
+    async def picked(*a: Any, **k: Any) -> Any:
+        picking.append(True)
+        try:
+            return await whole_rows(*a, **k)
+        finally:
+            picking.pop()
+
+    loads = 0
+
+    async def grader_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        nonlocal loads
+        count()  # the loader reads the removals and the grants
+        loads += 1
+        if case == "unreadable" and loads == 1:
+            raise OverloadedError("the grants could not be read")
+        if case == "unverified" or (case == "unverified_in_policy" and picking):
+            fail_closed.note_answered_unverified()
+        if case in ("hidden", "unverified"):
+            return LabelScope(targets=targets, unheld={t: (_REMOVAL,) for t in targets or ()})
+        return LabelScope(targets=targets)
+
+    monkeypatch.setattr(memory_repo, "whole_rows", picked)
+    monkeypatch.setattr(label_scope, "_loader", grader_scope)
+    run = {c: "" for c in runs_store.RUN_COLUMNS} | {
+        "org": "o",
+        "namespace": "n",
+        "run_id": "r1",
+        "session_id": "trial",
+        "status": "completed",
+        "memories_used": ["trial"],
+        "graded_at": None,
+        "completed_at": None,
+        "started_at": None,
+    }
+
+    async def to_grade(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        count()
+        return [run]
+
+    async def insert_runs(_ch: Any, rows: list[dict[str, Any]]) -> None:
+        assert [r["grade"] for r in rows] == ["fail"]
+
+    monkeypatch.setattr(runs_store, "runs_to_grade", to_grade)
+    monkeypatch.setattr(runs_store, "insert_runs", insert_runs)
+    monkeypatch.setattr(run_handlers, "get_client", lambda: bench.ch)
+
+    async def grade(**target: str) -> tuple[Any, Any]:
+        bag = request_work.begin()
+        degradations.begin()
+        out = await run_handlers.handle_run_grade(
+            RunGradeInput(org="o", namespace="n", grade="fail", source="ci", **target)
+        )
+        return out, bag
+
+    return grade
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "case", ["hidden", "admitted", "unreadable", "unverified", "unverified_in_policy"]
+)
+async def test_a_grade_names_only_the_decided_proposals_its_caller_reads(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """The owner policy rejects a proposal its graded runs used, whose row carries a
+    removal entry. The rejection is the namespace's: it is written and audited whatever
+    the grader reads, and its audit row carries the row's label. `run.grade` names it
+    only to a grader whose label scope admits the row, and its own audit row, which names
+    the session `trial`, and its ledger row then take the row's label; to any other grader
+    nothing of the decision shows, in the answer, those rows or `degraded`. A scope that
+    cannot be read or rests on a grant check that could not be verified marks the request
+    unverified. Fails when a grader the label hides learns of the decision."""
+    from server.auth import fail_closed
+    from server.core import audit_label, request_work
+    from server.observability import audit, degradations
+    from server.tasks.api.models_run import RunGradeInput
+    from server.tasks.api.ops_run import run_grade
+
+    shown = case in ("admitted", "unverified_in_policy")
+    grade = _grading(bench, monkeypatch, case)
+    await bench.seed(_row(1, "trial", "a fact on trial", removed=[_REMOVAL]))
+    out, _bag = await grade(session_id="trial")
+    assert (await bench.table())[("trial", _id(1))][0] == "rejected"
+    [decided] = bench.audits[0]
+    assert (decided["memory_key"], decided["event"]) == ("trial", "memory.proposal_reject")
+    assert decided[audit_label.FIELD] == [_TRIAL_LABEL]
+    assert out.memories_counted == 1
+    named = [(d.memory_key, d.decision, d.passes, d.fails) for d in out.proposals_decided]
+    assert named == ([("trial", "reject", 0, 2)] if shown else [])
+    assert fail_closed.answered_unverified() is (case not in ("hidden", "admitted"))
+    assert degradations.current() == []
+    assert request_work.touched_labelled() is shown
+    sent = RunGradeInput(org="o", namespace="n", session_id="trial", grade="fail", source="ci")
+    own = audit_label.stored_subject("o", "n", audit.op_subject(run_grade, sent, None))
+    assert own.get(audit_label.FIELD) == ([_TRIAL_LABEL] if shown else None)
+    if case != "unreadable":
+        subject = json.dumps({k: v for k, v in decided.items() if k != "event"})
+        assert await audit_label.served("o", [subject]) == [shown]
+
+
+@needs_clickhouse
+async def test_a_grade_counts_the_same_work_whether_or_not_a_hidden_proposal_waits(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The key a graded run used holds nothing, then a pending proposal the grader is not
+    served, which the owner policy rejects. The grade's `Server-Timing` and its request's
+    statement counters read the same both times: the label scope's read for the answer
+    counts on every grade whose runs used a memory, and the rules' statements on none.
+    Fails when they differ, which tells the grader a hidden proposal waits at the key."""
+    from server.transport.http import server_timing_header
+
+    grade = _grading(bench, monkeypatch, "hidden")
+
+    async def work() -> tuple[int, int, str]:
+        out, bag = await grade(run_id="r1")
+        assert out.proposals_decided == []
+        return bag.ch_statements, bag.ch_read_bytes, server_timing_header(0, narrowed=False)
+
+    unused = await work()
+    await bench.seed(_row(1, "trial", "a fact on trial", removed=[_REMOVAL]))
+    assert await work() == unused
+    assert (await bench.table())[("trial", _id(1))][0] == "rejected"
+    # The read of the runs and the read of the label scope.
+    assert unused == (2, 2000, 'app;dur=0, ch;dur=2.0;desc="2 statements, 2 kB"')
+
+
+@needs_clickhouse
+async def test_a_grade_reads_its_label_scope_once_and_is_marked_alike_whether_a_proposal_waits(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The grader's label scope rests on a grant check that could not be verified, under
+    the loader a server installs (`namespace_labels.request_scope`). The key a graded run
+    used holds nothing, then a pending proposal the scope hides, which the rules reject.
+    Each grade builds the scope once, before the rules, and the request's memo answers the
+    rules' read of it under the same key; each is marked unverified, so its ledger row
+    files the same status. Fails when the mark depends on whether the hidden proposal
+    waits, which a namespace administrator reads in the ledger."""
+    from server.auth import context, fail_closed, namespace_labels
+    from server.auth.jwt import AuthInfo
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    grade = _grading(bench, monkeypatch, "hidden")
+    grader = principal(subject="t", service_account=False)
+    monkeypatch.setattr(context, "current_auth", lambda: grader)
+    keys: list[Any] = []  # the memo key of each read of the scope
+    built: list[str] = []
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        keys.append(namespace_labels.scope_key(org, targets))
+        return await namespace_labels.request_scope(org, targets)
+
+    async def removals(_org: str) -> Any:
+        return namespace_labels._Removals(())
+
+    async def unverified(
+        _auth: AuthInfo, org: str, targets: tuple[str, ...] | None, _removals: Any
+    ) -> LabelScope:
+        built.append(org)
+        fail_closed.note_answered_unverified()  # a grant check that could not be verified
+        return LabelScope(targets=targets, unheld={t: (_REMOVAL,) for t in targets or ()})
+
+    async def no_shadows(_org: str, found: LabelScope) -> LabelScope:
+        return found
+
+    monkeypatch.setattr(namespace_labels, "_removals", removals)
+    monkeypatch.setattr(namespace_labels, "_scope", unverified)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", no_shadows)
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+    async def marked() -> tuple[bool, int, int]:
+        keys.clear()
+        built.clear()
+        namespace_labels.scope_memo.set(None)  # a new request's memo, as a bound caller's
+        out, bag = await grade(run_id="r1")
+        assert out.proposals_decided == []
+        assert len(set(keys)) == 1
+        return bag.answered_unverified, len(keys), len(built)
+
+    assert await marked() == (True, 1, 1)
+    await bench.seed(_row(1, "trial", "a fact on trial", removed=[_REMOVAL]))
+    assert await marked() == (True, 2, 1)
+    assert (await bench.table())[("trial", _id(1))][0] == "rejected"
+
+
+@needs_clickhouse
+async def test_a_grade_logs_the_outage_of_label_removals_its_scope_meets(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The grader's label scope, under the loader a server installs, is the first read of
+    the process to meet an org whose label removals cannot be read. The loader's one
+    warning of that outage is logged, as the grade reads the scope as its own work. Fails
+    when the read runs as private work, which drops the warning, after which the process
+    warns of the outage no more until a read succeeds."""
+    import logging
+
+    from server.auth import context, namespace_labels
+    from server.core import diagnostics, label_scope
+    from server.core.label_scope import LabelScope
+
+    grade = _grading(bench, monkeypatch, "hidden")
+    grader = principal(subject="t", service_account=False)
+    monkeypatch.setattr(context, "current_auth", lambda: grader)
+
+    async def down(_org: str) -> Any:
+        raise RuntimeError("the removals could not be read")
+
+    async def no_shadows(_org: str, found: LabelScope) -> LabelScope:
+        return found
+
+    monkeypatch.setattr(namespace_labels, "_unread_at", {})
+    monkeypatch.setattr(namespace_labels, "_load_removals", down)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", no_shadows)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    namespace_labels.scope_memo.set(None)  # a new request's memo, as a bound caller's
+    caplog.handler.addFilter(diagnostics.public_log)  # as the server's logging config does
+    with caplog.at_level(logging.WARNING):
+        out, _bag = await grade(run_id="r1")
+    assert (out.memories_counted, out.proposals_decided) == (1, [])
+    warned = [r.getMessage() for r in caplog.records]
+    assert len([m for m in warned if m.startswith("label removals of org o unread")]) == 1
+    assert namespace_labels.removals_unread("o")
+
+
+@needs_clickhouse
+async def test_a_grade_whose_rules_fail_after_an_unverified_check_stays_unverified(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The rules read the grader's label scope to pick the proposal on trial, and it rests
+    on a grant check that could not be verified; then the rejection's insert fails. The
+    grade answers with no decision and nothing in `degraded`, the failure is logged once
+    the private work ends, and the request stays marked unverified. Its own work is noted
+    again after it: a labelled row noted then labels the audit row that names it, and a
+    check that could not be verified marks the request. Fails when the failure drops that
+    mark, which files the grade as answered whole."""
+    import logging
+
+    from server.auth import fail_closed
+    from server.core import audit_label, diagnostics
+    from server.memory import store as memory_repo
+    from server.observability import degradations
+
+    async def refused(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("the insert failed")
+
+    grade = _grading(bench, monkeypatch, "unverified_in_policy")
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", refused)
+    await bench.seed(_row(1, "trial", "a fact on trial", removed=[_REMOVAL]))
+    caplog.handler.addFilter(diagnostics.public_log)  # as the server's logging config does
+    with caplog.at_level(logging.WARNING):
+        out, bag = await grade(session_id="trial")
+    assert (await bench.table())[("trial", _id(1))][0] == "proposed"
+    assert (out.memories_counted, out.proposals_decided) == (1, [])
+    assert degradations.current() == []
+    assert [r.getMessage() for r in caplog.records] == [
+        "run.grade: proposal policy failed for n: the insert failed"
+    ]
+    assert bag.answered_unverified
+    trial = {"memory_key": "trial"}
+    assert audit_label.FIELD not in audit_label.stored_subject("o", "n", trial)
+    audit_label.note({"org": "o", "memory_key": "trial", **_TRIAL_LABEL})
+    assert audit_label.stored_subject("o", "n", trial)[audit_label.FIELD] == [_TRIAL_LABEL]
+    bag.answered_unverified = False
+    fail_closed.note_answered_unverified()
+    assert bag.answered_unverified
+
+
+async def test_a_policy_that_cannot_be_read_reads_as_manual_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed read of the namespace's proposal policy reads as manual with
+    nothing in `degraded`, which turns the owner's rules off unseen."""
+    from server.core import pg
+    from server.observability import degradations
+
+    class _Down:
+        async def query_one(self, *_a: Any, **_k: Any) -> None:
+            raise RuntimeError("the registry could not be read")
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    with degradations.scoped() as notes:
+        assert await p.policy_for("o", "n", ch=_Down(), fresh=True) == pp.ProposalPolicy()
+    assert notes == ["memory: proposal_policy_unread (RuntimeError)"]
+
+
+async def _unflagged(*_a: Any, **_k: Any) -> None:
+    raise RuntimeError("the peers could not be written")
+
+
+async def test_peers_an_accept_could_not_flag_are_noted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the peers of an accepted proposal that could not be flagged `conflicted`
+    leave nothing in `degraded`, so the answer reads as if they were flagged."""
+    from types import SimpleNamespace
+
+    from server.memory.store import protection_gate
+    from server.observability import degradations
+
+    monkeypatch.setattr(protection_gate, "rejudged_apart", _unflagged)
+    row = SimpleNamespace(memory_id=_id(1), memory_key="k", namespace="n")
+    with degradations.scoped() as notes:
+        await p._surface_conflicts("o", [(row, [_id(2)])])
+    assert notes == ["memory: conflict_peers_unflagged (RuntimeError)"]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("failure", ["policy", "conflicts"])
+async def test_a_grade_logs_what_its_rules_left_undone_and_answers_none_of_it(
+    bench: _Bench,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failure: str,
+) -> None:
+    """The rules under a grade cannot read the namespace's policy, or cannot flag the
+    peers of a proposal they accept. The step notes it in `degraded` and logs it, a line
+    dropped as private work; the grade logs the note once the private work ends and keeps
+    it off the grader's `degraded`. Fails when such a failure leaves no line, or reaches
+    the grader."""
+    import logging
+    from types import SimpleNamespace
+
+    from server.core import diagnostics, pg
+    from server.memory.store import protection_gate
+    from server.observability import degradations
+
+    policy_for = p.policy_for
+    grade = _grading(bench, monkeypatch, "admitted")
+    if failure == "policy":
+        query_one = bench.ch.query_one
+
+        async def registry_down(sql: str, *a: Any, **k: Any) -> Any:
+            if "loom.namespaces" in sql:
+                raise RuntimeError("the registry could not be read")
+            return await query_one(sql, *a, **k)
+
+        monkeypatch.setattr(p, "policy_for", policy_for)
+        monkeypatch.setattr(pg, "enabled", lambda: False)
+        monkeypatch.setattr(bench.ch, "query_one", registry_down)
+        noted = "memory: proposal_policy_unread (RuntimeError)"
+    else:
+
+        async def accept(org: str, namespace: str, *_a: Any, **_k: Any) -> list[Any]:
+            row = SimpleNamespace(memory_id=_id(1), memory_key="trial", namespace=namespace)
+            await p._surface_conflicts(org, [(row, [_id(2)])])
+            return []
+
+        monkeypatch.setattr(p, "apply_policy", accept)
+        monkeypatch.setattr(protection_gate, "rejudged_apart", _unflagged)
+        noted = "memory: conflict_peers_unflagged (RuntimeError)"
+    caplog.handler.addFilter(diagnostics.public_log)  # as the server's logging config does
+    with caplog.at_level(logging.WARNING):
+        out, _bag = await grade(run_id="r1")
+    assert out.proposals_decided == []
+    assert degradations.current() == []
+    assert [r.getMessage() for r in caplog.records] == [
+        f"run.grade: proposal policy of n degraded: [{noted!r}]"
+    ]
 
 
 @needs_clickhouse
@@ -1027,3 +1458,151 @@ async def test_an_unread_rule_refuses_the_proposers_batch(
     with over_http():
         [theirs] = await bench.decide("accept", {"theirs": _BOTH["theirs"]})
     assert theirs.decided and rule.asked == 1
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "case", ["usual", "regraded", "scheduled", "bounded", "ambiguous", "untagged"]
+)
+async def test_graded_copy_is_published_once_across_member_keys(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Exercise grouping, reading and committing the exact row on the memory table."""
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+
+    from server.core.ch import sequential_reads_active
+    from server.memory.app import team_promotion as team
+    from server.memory.domain.delete_marks import copy_rule_trace
+
+    single = case in ("ambiguous", "untagged")
+    policy = pp.ProposalPolicy(
+        promotion=pp.TeamPromotion(
+            key_prefix="tips/", topic="lesson", min_contributors=1 if single else 2
+        )
+    )
+    keys = ["tips/a", "tips/b", "tips/c", "tips/d"]
+    consent = set()
+    for n, key in enumerate(keys, 1):
+        if single and n in (2, 4):
+            continue
+        origin = copy_rule_trace(f"member-{n}", 1)
+        consent.add((origin, f"notes-{n}", f"member-{n}"))
+        value = "Check replica lag before the rollout." if n <= 2 else "Check the replica queue."
+        row = _row(n, key, value, actor=f"human:member-{n}").replace("'a',", "'-',", 1)
+        await bench.ch.execute(
+            f"INSERT INTO loom.memory ({_COLUMNS}, memory_type, tags, source_trace, "
+            "cross_promoted_from_namespace, cross_promoted_from_memory_id) VALUES "
+            f"{row[:-1]}, 'semantic', ['share-with-team','auto-publish','lesson'], "
+            f"'{origin}', 'notes-{n}', '{_id(n + 20)}')"
+        )
+    no_text_history(monkeypatch)
+    grades = {k: p.GradedCounts(passes=2) for k in keys}
+    reads = []
+
+    async def read_grades(*args: Any, **kwargs: Any) -> dict[str, p.GradedCounts]:
+        # A replica could still show a pass after a run was regraded as a failure.
+        assert sequential_reads_active()
+        reads.append({k: kwargs["floors"][k] for k in args[3]})
+        if case == "regraded" and len(reads) == 2:
+            return {keys[0]: p.GradedCounts(passes=1, fails=1)}
+        return {k: grades[k] for k in args[3]}
+
+    async def permitted(*args: Any) -> bool:
+        # A change to the team's mode must also reach the final permission check.
+        assert sequential_reads_active()
+        return True
+
+    monkeypatch.setattr(p, "policy_for", AsyncMock(return_value=policy))
+    monkeypatch.setattr(p, "graded_counts", read_grades)
+    monkeypatch.setattr(team, "permitted", permitted)
+
+    monkeypatch.setattr(team.leases, "holding", lambda *a, **kw: nullcontext(True))
+    monkeypatch.setattr(team, "_consents", AsyncMock(return_value=consent))
+    # A harm report on the second group must leave the first group eligible.
+    monkeypatch.setattr(team.usage, "usage_totals", AsyncMock(return_value={_id(4): (0, 1, 0)}))
+    if single or case in ("scheduled", "bounded"):
+        monkeypatch.setattr(team.settings, "memory_proposals_scan_cap", 2)
+    if case == "ambiguous":
+        # Another identity holds a pending proposal on the second key.
+        await bench.seed(_row(5, keys[2], "An unrelated proposal."))
+        published = await p.apply_policy(
+            "o", "n", publication_page={keys[0]: 1, keys[2]: 1}, ch=bench.ch
+        )
+        assert [(d.memory_key, d.decision, d.counts) for d in published] == [
+            (keys[0], "accept", grades[keys[0]])
+        ]
+        heads = await bench.table()
+        assert heads[(keys[0], _id(1))][0] == "active"
+        for n in (3, 5):
+            assert heads[(keys[2], _id(n))] == ("proposed", 1)
+        return
+    if case in ("scheduled", "untagged"):
+        from server.core import ch
+        from server.memory.workers import curator as worker
+
+        monkeypatch.setattr(ch, "get_client", lambda: bench.ch)
+        monkeypatch.setattr(worker.store, "_default_client", lambda: bench.ch)
+        monkeypatch.setattr(worker.gates, "mode_on", AsyncMock(return_value=True))
+        if case == "untagged":
+            # An identical untagged copy holds its own group without using the other slot.
+            await bench.seed(_row(5, "tips/z", "Check replica lag before the rollout."))
+            assert await worker._publish("o", "n", 0) == (1, 0)
+            assert await worker._publish("o", "n", 0) == (0, 0)
+            assert bench.mirrored == [keys[2]]
+            assert (await bench.table())[(keys[0], _id(1))] == ("proposed", 1)
+            return
+        # The newer pair has a harm report. The next pass reaches the older pair.
+        published, offset = await worker._publish("o", "n", 0)
+        assert published == 0 and offset == 1
+        assert await worker._publish("o", "n", offset) == (1, 0)
+        assert (await bench.table())[(keys[0], _id(1))][0] == "active"
+        assert bench.mirrored == [keys[0]]
+        return
+    judged = [keys[0], keys[2]] if case == "bounded" else keys
+    decisions = await p.apply_policy("o", "n", judged, ch=bench.ch)
+    if case == "regraded":
+        assert decisions == [] and not bench.audits
+        assert reads[1] == {keys[0]: reads[0][keys[0]]}
+        assert (await bench.table())[(keys[0], _id(1))] == ("proposed", 1)
+        return
+    # The accepted row is the group's first copy, which the answer of a grade judges.
+    assert [(d.memory_key, d.decision, d.counts, d.row.memory_id) for d in decisions] == [
+        (keys[0], "accept", grades[keys[0]], _id(1))
+    ]
+    assert await p.apply_policy("o", "n", keys, ch=bench.ch) == []
+    heads = await bench.table()
+    assert heads[(keys[0], _id(1))][0] == "active"
+    for n in (2, 3, 4):
+        assert heads[(keys[n - 1], _id(n))] == ("proposed", 1)
+    assert bench.mirrored == [keys[0]] and bench.audits[0][0]["policy_accepted"]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("status", ["proposed", "active", "rejected", "collision"])
+async def test_publication_rechecks_identical_copies_under_the_claim(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """A second publisher may already have accepted a newly arrived earlier key."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from server.memory.app import team_promotion as team
+
+    value = "Check replica lag before the rollout."
+    digest = sha256_value(value)
+    await bench.seed(_row(1, "tips/b", value))
+    first = SimpleNamespace(memory_id=_id(1), memory_key="tips/b", content_sha256=digest)
+    selected = {"tips/b": [first]}
+    monkeypatch.setattr(team.leases, "holding", lambda *a, **kw: nullcontext(True))
+    monkeypatch.setattr(team, "permitted", AsyncMock(return_value=True))
+    monkeypatch.setattr(team, "_supported", AsyncMock(return_value={first.memory_id}))
+    async with team.publication("o", "n", selected, bench.ch) as guards:
+        assert guards == {}
+    if status == "collision":
+        await bench.seed(_row(2, "tips/b", "Different text.", user="member"))
+    else:
+        await bench.seed(_row(2, "tips/a", value, status=status))
+    async with team.publication("o", "n", selected, bench.ch) as guards:
+        assert guards is None

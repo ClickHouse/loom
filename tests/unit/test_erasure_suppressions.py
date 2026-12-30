@@ -21,7 +21,7 @@ from server.auth import context as auth_context
 from server.auth import sharing
 from server.auth.jwt import AuthInfo
 from server.core import ch as ch_core
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.errors import NotFoundError, ValidationError
 from server.core.label_scope import LabelScope
 from server.erasure.api.models_speaker import (
@@ -350,7 +350,7 @@ async def test_a_view_a_failed_read_cut_serves_no_requester_and_says_so(
         fail_closed.note_unreadable()  # the grant on a restricted namespace was unread
         return ["vault"]
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(speaker_authz, "note_answered_unverified", lambda: marks.append(None))
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _hidden)
     out = {e.entry_id: e for e in (await _list()).entries}
@@ -377,10 +377,11 @@ async def test_a_scope_the_parser_refuses_serves_its_requester_to_an_org_admin_i
 ) -> None:
     """Fails when the requester of an erasure whose stored scope the parser refuses is
     served by the caller's role alone, or decided as one whose namespaces the parser reads:
-    as `saga_view` serves such an erasure, an org-wide admin reads it through a view
-    that reaches every namespace it holds, or, when they cannot be read, through a view
-    that hides nothing. An admin of a namespace it names reads it under no view. A cut view
-    serves no requester, a parsable erasure's included, and marks the answer once."""
+    as `saga_view` serves such an erasure, an org-wide admin reads it through a view that
+    reaches every namespace it holds, and nobody when they cannot be read, since every view
+    leaves out the collections its caller may not read. An admin of a namespace it names
+    reads it under no view. A cut view serves no requester, a parsable erasure's included,
+    and marks the answer once."""
     from contextvars import ContextVar
 
     from server.auth import authz, fail_closed
@@ -404,11 +405,11 @@ async def test_a_scope_the_parser_refuses_serves_its_requester_to_an_org_admin_i
     # The fixture's whole view hides `vault`: the unreadable scope may name it.
     out = {e.entry_id: e.requester for e in (await _list()).entries}
     assert out == {ANA_ENTRY: dana, BEN_ENTRY: "", CAL_ENTRY: "", DEE_ENTRY: ""}
-    # A platform admin's view that hides nothing serves all three.
-    monkeypatch.setattr(auth_context, "current_auth", lambda: _auth((Role.PLATFORM_ADMIN,)))
+    # An org admin's view that hides no namespace serves the two whose namespaces it reads.
+    monkeypatch.setattr(auth_context, "current_auth", lambda: _auth((Role.ORG_ADMIN,)))
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _no_hidden)
     out = {e.entry_id: e.requester for e in (await _list()).entries}
-    assert out == {ANA_ENTRY: dana, BEN_ENTRY: dana, CAL_ENTRY: dana, DEE_ENTRY: ""}
+    assert out == {ANA_ENTRY: dana, BEN_ENTRY: dana, CAL_ENTRY: "", DEE_ENTRY: ""}
 
     async def _admin_of_eng(org: str, ns: str, role: Role, **_k: Any) -> bool:
         return ns == NS
@@ -439,7 +440,7 @@ async def test_a_scope_the_parser_refuses_serves_its_requester_to_an_org_admin_i
     await kept.execute("TRUNCATE TABLE loom.erasure_requests")
     await kept.insert("loom.erasure_requests", [*refused, _ledger(DEE, [NS])])
     monkeypatch.setattr(auth_context, "current_auth", _auth)
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _cut)
     monkeypatch.setattr(speaker_authz, "note_answered_unverified", lambda: marks.append(None))
     out = {e.entry_id: e.requester for e in (await _list()).entries}

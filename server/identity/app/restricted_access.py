@@ -18,7 +18,9 @@ source) is named in an answer only to a caller who reads that namespace as a
 viewer, whether it is restricted or not: `reads_named_namespace` asks for one
 name and `named_namespaces` for several. Both make the viewer check, which can
 read the caller's grants, and a restricted namespace that passes leaves the
-audit row a read of it leaves. The admins a label settings change's audit row
+audit row a read of it leaves (`note_named_namespace`, which an answer whose
+checks left none calls once for each namespace it names). The admins a label
+settings change's audit row
 names are answered only to an admin of the row's namespace
 (`administered_namespaces`).
 """
@@ -139,7 +141,7 @@ async def note_restricted_access(
                 **({"act": auth.act} if auth.act else {}),
                 "roles": [r.name.lower() for r in roles],
                 # The roles the checks counted, where they differ from the minted ones: a
-                # platform_admin the token does not wield counts as writer, so no platform
+                # platform_admin the token does not wield counts as nothing, so no platform
                 # authority admitted the request.
                 **(
                     {"wielded_roles": [r.name.lower() for r in counted]} if counted != roles else {}
@@ -197,39 +199,58 @@ async def note_platform_access(auth: AuthorizationClaims | None, *, op: str, tra
         return 0
 
 
-async def reads_named_namespace(org: str, namespace: str, *, op: str, transport: str) -> bool:
+async def reads_named_namespace(
+    org: str, namespace: str, *, op: str, transport: str, notes: bool = True
+) -> bool:
     """Whether the current principal reads `namespace` as a viewer: the one gate for a
     namespace a reference names. A refusal that could not be verified marks the request,
     since it decides what the reference answers. A restricted namespace that passes leaves
     one audit row: the transport's gate wrote the row of the scope it admitted, and this
-    writes the row of any other."""
+    writes the row of any other. With `notes` false it leaves none, for a check that only
+    decides which rows an answer serves: the answer's own check of the rows it serves
+    leaves the row. Either way the check keeps a platform grant's admission for its
+    `namespace.platform_access` row (`authz.check_authorized`): a caller whose checks only
+    decide which rows a page reads it serves keeps it off around them, as an export's
+    naming of a person's rows runs inside `audit_pages.decided`, and one that checks the
+    rows it serves keeps it (`audit._caller_rows`)."""
     from server.auth import authz
-    from server.auth.context import current_auth
-    from server.core import request_work
 
     if not await authz.row_in_scope(org, namespace, authz.Role.VIEWER):
         return False
+    if notes:
+        await note_named_namespace(org, namespace, op=op, transport=transport)
+    return True
+
+
+async def note_named_namespace(org: str, namespace: str, *, op: str, transport: str) -> None:
+    """The audit row an answer that names `namespace`, which the current principal reads
+    as a viewer (`reads_named_namespace`), leaves when it is restricted: none for the scope
+    the transport's gate admitted, whose row the gate wrote."""
+    from server.auth.context import current_auth
+    from server.core import request_work
+
     if (org, namespace) != request_work.admitted_scope():
         await note_restricted_access(
             current_auth(), op=op, org=org, namespace=namespace, transport=transport
         )
-    return True
 
 
 async def named_namespaces(
-    org: str, namespaces: Iterable[str], *, op: str, transport: str
+    org: str, namespaces: Iterable[str], *, op: str, transport: str, notes: bool = True
 ) -> frozenset[str]:
     """The namespaces among `namespaces` that an answer may name to the current
-    principal: those it reads as a viewer (`reads_named_namespace`), each distinct one
-    asked once, `_CHECKS_AT_ONCE` at a time. A check that fails or cannot be verified
-    leaves its namespace out and marks the request, and a failure logs the error's class,
-    so it withholds a name and never fails the answer."""
+    principal: those it reads as a viewer (`reads_named_namespace`, which takes `notes`),
+    each distinct one asked once, `_CHECKS_AT_ONCE` at a time. A check that fails or
+    cannot be verified leaves its namespace out and marks the request, and a failure logs
+    the error's class, so it withholds a name and never fails the answer."""
     from server.auth.fail_closed import note_answered_unverified
     from server.core.errors import LoomServerError
 
     async def named(namespace: str) -> bool:
         try:
-            return await reads_named_namespace(org, namespace, op=op, transport=transport)
+            return await reads_named_namespace(
+                org, namespace, op=op, transport=transport, notes=notes
+            )
         except LoomServerError as e:
             note_answered_unverified()
             log.warning(

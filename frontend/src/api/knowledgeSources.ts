@@ -65,10 +65,12 @@ export interface KnowledgeSourceParsedLink {
 
 export interface KnowledgeSourceUpdateChanges {
   /** Sent alone: answer the acknowledgement the source takes now (`exposure`,
-   *  `reader_count`, `ack_hash`) and change nothing. */
+   *  `reader_count`, `ack_hash`) and change nothing; beside a github source's
+   *  `private_repositories_attested` and its item changes, the one that update takes. */
   dry_run?: boolean;
   /** Sent alone: the `ack_hash` of the caller's own dry run, which renews the source's
-   *  acknowledgement at the reader count its collection has now. */
+   *  acknowledgement at the reader count its collection has now; beside a github source's
+   *  `private_repositories_attested` and its item changes, the hash of that update's. */
   collection_wide_ack?: string;
   add_items?: Record<string, unknown>[];
   add_links?: string[];
@@ -975,11 +977,27 @@ export interface MailboxVerdict {
   owner: string;
 }
 
+/** A kept decision a narrowing splits that has a version that moves or is stated again:
+ *  its versions that move to decisions only each document's readers see, those that
+ *  stay, and those of them re-derived from the collection's other sources. */
+export interface AffectedDecision {
+  memory_key: string;
+  /** "" for a sensitive decision, and for one whose row the caller does not read. */
+  scenario: string;
+  moving: string[];
+  staying: string[];
+  rederive: string[];
+}
+
 /** The decisions mined from a source's copies that a switch of its access concerns: those
  *  people confirmed, pinned or edited (`move`) and the unreviewed ones (`retire`). */
 export interface DecisionSwitchPreview {
   move: number;
   retire: number;
+  /** With a narrowing: the kept decisions with a version that moves or is stated again,
+   *  at most 100, and how many there are. Absent from an older server. */
+  affected?: AffectedDecision[];
+  affected_total?: number;
 }
 
 /** What an assignment would do: whether it makes or changes the source, who reads the

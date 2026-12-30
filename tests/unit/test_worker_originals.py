@@ -78,6 +78,7 @@ from server.knowledge.domain.worker_originals import (
     ORIGINALS,
     WORKER_ORIGINALS_MIGRATION,
     kind_of,
+    original_format,
 )
 from server.knowledge.store import blobs, ingestions
 from server.memory.domain.labels import LabelSet
@@ -143,6 +144,14 @@ def _original(
 )
 def test_a_format_is_transcribed_converted_or_extracted(fmt: str, kind: str) -> None:
     assert kind_of(fmt) == kind
+
+
+def test_a_mail_file_a_worker_sends_is_read_as_text() -> None:
+    """Fails when a worker's `.eml` original is threaded as an ingest's mail file is: a
+    worker sends its mail as email thread records."""
+    assert original_format("note.eml", "message/rfc822") == "text"
+    assert kind_of(original_format("box.mbox", "")) == "document"
+    assert original_format("call.vtt", "") == "transcript"
 
 
 _SECRET = "acme-board-minutes.pdf"
