@@ -775,14 +775,21 @@ _HEAD_REACH = ("namespace", "revision", "label_set_id", "input_namespaces", "rea
 
 
 async def head_reach(
-    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    deleted: bool = False,
+    own_write: bool = True,
+    ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Each live source's newest row as `get_many_by_uris` finds it with `own_write`,
-    `_HEAD_REACH` only, no text (`head_columns`). A write's label reads the documents it
-    cites, so each statement is a decision statement."""
+    """Each source's newest row as `get_many_by_uris` finds it, a deleted one only with
+    `deleted`, `_HEAD_REACH` only, no text (`head_columns`), read as an own write unless
+    `own_write` is False, for a read that holds its own consistency. A write's label reads
+    the documents it cites, so each statement is a decision statement."""
     with query_step_tag("label_heads"), decision_reads():
         return await head_columns(
-            org, namespace, source_uris, _HEAD_REACH, deleted=False, own_write=True, ch=ch
+            org, namespace, source_uris, _HEAD_REACH, deleted=deleted, own_write=own_write, ch=ch
         )
 
 

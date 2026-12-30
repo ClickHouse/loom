@@ -25,7 +25,6 @@ from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import SUPERSESSIONS_TABLE, live_chunk_at_sql
 from server.knowledge.store import lexical
 
-_NS = "org = {org:String} AND namespace = {ns:String}"
 # The namespace and the derived shadows its reader may read (`label_scope.read_names`).
 _NAMES = "org = {org:String} AND namespace IN {nss:Array(String)}"
 # Live at the stamp asked, under any embedding model and any of the names bound as `nss`:
@@ -72,7 +71,10 @@ async def restores_after(
     a document stored with a label counts for a reader whose label scope admits it.
     `absent` and `unrecorded` hold whatever the label: each speaks for the ingestions
     stored under its `namespace` at its address, which a read leaves out or marks only
-    when it would serve one. `records` is the number of rows read, the same on every
+    when it would serve one. A record filed under a shadow would so leave out or mark the
+    shadow's ingestions at its address for a reader whose scope does not admit the
+    record's label too; no build files one there, since `knowledge.restore` restores the
+    namespace's own document. `records` is the number of rows read, the same on every
     row; above `RESTORES_BOUND` the read was cut. The table is ordered by (org,
     namespace, event_type, ts)."""
     names = label_scope.read_names(await label_scope.scope(org, [namespace]))
@@ -217,7 +219,8 @@ async def passages_named(
     """The chunks named by `passages`, each a (source_uri, doc_version, chunk_idx), one
     row a chunk under whichever embedding model holds it, with its text; and for each
     ingestion of `wholes`, a (source_uri, doc_version), its first chunk without text,
-    which says the ingestion is stored. Retired ingestions are read; a chunk an erasure
+    which says the ingestion is stored, each with the name it is stored under, the
+    namespace or its derived shadow. Retired ingestions are read; a chunk an erasure
     stamped is not. A hidden chunk's text is '': no agent read serves it. The inner flag
     has a name of its own: an outer alias of its name would stand for the aggregate
     inside the other aggregate."""
@@ -234,10 +237,11 @@ async def passages_named(
         f"""
         SELECT source_uri, doc_version, chunk_idx,
                argMax(if(asked AND hidden = 0, content, ''), embedding_model) AS content,
-               max(asked) AS named, any(user_id) AS user_id, min(ingested_at) AS ingested_at
+               max(asked) AS named, any(user_id) AS user_id, min(ingested_at) AS ingested_at,
+               any(namespace) AS namespace
         FROM (
             SELECT source_uri, doc_version, chunk_idx, content, hidden, embedding_model,
-                   user_id, ingested_at,
+                   user_id, ingested_at, namespace,
                    (source_uri, doc_version, chunk_idx)
                        IN {{passages:Array(Tuple(String, UInt64, UInt32))}} AS asked
             FROM loom.chunks
@@ -419,12 +423,17 @@ async def retained_from(org: str, namespace: str, *, ch: _CHClient | None = None
 
 
 async def holds_imported(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether the namespace holds a document row of class `imported`, the class whose
-    replaced versions the retired-version purge deletes. No `FINAL`: a row of that class
-    a later write replaced counts until a merge drops it, which only adds a gap."""
+    """Whether the namespace, or a derived shadow of it the request reads, holds a document
+    row of class `imported` the label condition admits, the class whose replaced versions
+    the retired-version purge deletes under every name; a row the request may not read
+    adds no gap. No `FINAL`: a row of that class a later write replaced counts until a
+    merge drops it, which only adds a gap."""
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await (ch or _default_client()).query_one(
-        f"SELECT 1 AS held FROM loom.documents WHERE {_NS} AND source_class = 'imported' LIMIT 1",
-        params={"org": org, "ns": namespace},
+        "SELECT 1 AS held FROM loom.documents WHERE org = {org:String} AND "
+        f"{names} AND source_class = 'imported' LIMIT 1",
+        params=params,
     )
     return row is not None
 

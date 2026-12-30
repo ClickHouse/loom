@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from server.core import naming, pg
+from server.core import audit_label, naming, pg
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import AsOfAmbiguousError, PastTimeUnsupportedError, ValidationError
@@ -69,7 +69,6 @@ from server.knowledge.app import (
 )
 from server.knowledge.domain import doc_lines
 from server.knowledge.domain.chunk_metadata import read_structure
-from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import past_time as store
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import labels as write_labels
@@ -170,7 +169,8 @@ async def _coverage(org: str, namespace: str, asked: _Asked, found: _Found) -> C
     # A chunk the window removed is gone, and so is a restore's record: either may have
     # left since a time older than its window. So may a replaced version of a document
     # of class `imported`: it was live at the time asked and the purge deletes it once
-    # the window has passed, in a namespace that holds such a document.
+    # the window has passed, in a namespace or derived shadow that holds such a document
+    # the request reads.
     windows = (timedelta(days=chunk_days), timedelta(days=audit_days))
     purge = timedelta(seconds=int(settings.knowledge_retired_version_purge_seconds))
     if any(window and at < now - window for window in windows) or (
@@ -387,10 +387,12 @@ async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput
     )
     # A delete a restore undid in the second asked left no retirement row to count.
     undone = int(uri in restores.in_second)
+    # A restore that recorded no delete time speaks for the name it is filed under, so it
+    # marks the answer when a row the answer serves is stored there.
+    named = {(str(r["namespace"]), uri) for r in _served_rows(input, rows)}
     found = _Found(
         cut=restores.cut,
-        # A restore that recorded no delete time speaks for the name it is filed under.
-        unrecorded=int(any((str(r["namespace"]), uri) in restores.unrecorded for r in rows)),
+        unrecorded=int(bool(named & restores.unrecorded)),
         in_second=undone or await store.retired_in_second(org, ns, asked.k_s, source_uri=uri),
     )
     return await _identified(input, head, rows, asked, found)
@@ -410,6 +412,14 @@ async def _get_revision(input: KnowledgeGetInput, revision: int) -> KnowledgeGet
     # The block names the ingestion's stamp as the instant used.
     newest = max(int(r["doc_version"]) for r in rows)
     return await _identified(input, head, rows, _Asked.stamped(newest), _Found())
+
+
+def _served_rows(input: KnowledgeGetInput, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows of `rows` whose passages an answer serves: those the original did not hide,
+    or every one a person asked for (`include_hidden`); every row when the original hid
+    them all, as the answer still names the ingestion whose passages it counts."""
+    shown = [r for r in rows if input.include_hidden or not r["hidden"]]
+    return shown or rows
 
 
 async def _identified(
@@ -457,28 +467,29 @@ async def _identified(
         p for p, r in zip(passages, rows, strict=True) if input.include_hidden or not r["hidden"]
     ]
     omitted = len(passages) - len(shown)
-    newest = max(passages, key=lambda p: p.doc_version)
+    # The ingestion the answer names, its fields and label come from the rows it serves.
+    served = _served_rows(input, rows)
+    version = max(int(r["doc_version"]) for r in served)
     # The rows of the ingestion served: its write time and class, not the head row's.
-    ingestion = [r for r in rows if int(r["doc_version"]) == newest.doc_version]
-    retired = (await store.retirements(org, ns, [uri], [newest.doc_version])).get(
-        (uri, newest.doc_version)
-    )
+    ingestion = [r for r in served if int(r["doc_version"]) == version]
+    revision = read_structure(ingestion[0]["chunk_metadata"]).revision
+    retired = (await store.retirements(org, ns, [uri], [version])).get((uri, version))
     deleted = head.superseded_at is not None
     since: Since = (
         "deleted"
         if deleted
         else "current"
-        if retired is None and newest.revision == head.revision
+        if retired is None and revision == head.revision
         else "changed"
     )
     # Each row read under the name it is stored under, with its label: the head, whose
     # fields the answer names, and the passages; the newest ingestion is the receipt.
-    note_served_rows([head, *rows])
+    note_served_rows([head, *served])
     note_document(
         str(ingestion[0]["namespace"]),
         uri,
-        revision=newest.revision,
-        doc_version=newest.doc_version,
+        revision=revision,
+        doc_version=version,
         **row_label(ingestion[0]),
     )
     found.todays_count = 0 if deleted else 1
@@ -496,12 +507,12 @@ async def _identified(
         superseded=retired is not None,
         doc_id=head.doc_id,
         source_class=fenced_class(str(ingestion[0]["source_class"])),
-        revision=newest.revision,
+        revision=revision,
         as_recorded="identified",
         passages=shown,
         hidden_omitted=omitted,
-        doc_version=newest.doc_version,
-        recorded_at=bound_time(newest.doc_version),
+        doc_version=version,
+        recorded_at=bound_time(version),
         since=since,
         superseded_at=None if retired is None else as_aware_utc(retired),
         restored_since=bool(found.unrecorded),
@@ -511,8 +522,8 @@ async def _identified(
     output._stored_in = head.namespace
     # The derived shadow's `labelled` is narrower than any namespace's audience
     # (`audience_label`): an answer that serves a row stored there carries it.
-    served = [head.namespace, *(p._stored_at[0] for p in shown if p._stored_at)]
-    output._labelled_in = next((n for n in served if naming.is_shadow(n)), head.namespace)
+    names = [head.namespace, *(str(r["namespace"]) for r in served)]
+    output._labelled_in = next((n for n in names if naming.is_shadow(n)), head.namespace)
     return output
 
 
@@ -532,6 +543,9 @@ class ServedPassages:
     live: dict[str, tuple[int, int]]
     # When each ingestion of `stored` was retired, by (source_uri, doc_version).
     retired: dict[tuple[str, int], datetime]
+    # The name each ingestion of `stored` is stored under, the namespace or its derived
+    # shadow, by (source_uri, doc_version): its text is masked for the document there.
+    stored_in: dict[tuple[str, int], str]
 
 
 async def passages_as_served(
@@ -543,11 +557,11 @@ async def passages_as_served(
     a document an unfinished erasure may cover, and a copy of an assigned source nobody
     verified within the bound are not returned, and answer as passages never stored.
     A retired ingestion is read: its text is what the run was served. Each document is
-    judged by its heads under the namespace and its derived shadow, as a read at a past
-    time judges it (`_head`): its live revision is that of the live head the request is
-    served under either name (`source_claims.served_documents`), and one with none whose
-    heads the label condition leaves out (`documents.label_split`) answers as one never
-    stored, as at every time. The whole document's text is not read:
+    judged by the head the request is served under the namespace or its derived shadow,
+    a deleted one included, by the rule of a read at a past time (`_head`,
+    `source_claims.served_heads`): one with none, hidden by the label condition or never
+    stored, answers as one never stored, as at every time, and its live revision is that
+    head's when it is live. The whole document's text is not read:
     `knowledge.get(revision=...)` returns it.
 
     Under the Postgres authority the read starts once ClickHouse holds what the
@@ -558,13 +572,8 @@ async def passages_as_served(
     served = await copy_freshness.served(org, namespace, list(named))
     async with pg_validation.published_reads(org, [namespace]):
         with sequential_reads(), query_tag("knowledge.past_time.as_served"):
-            heads = await source_claims.served_documents(org, namespace, served)
-            # A document served a live head is not hidden; one with none is deleted now,
-            # never stored, or hidden by the label condition under both names.
-            _, unseen = await documents_repo.label_split(
-                org, namespace, [uri for uri in served if uri not in heads]
-            )
-            uris = [uri for uri in served if uri not in unseen]
+            heads = await source_claims.served_heads(org, namespace, served, own_write=False)
+            uris = [uri for uri in served if uri in heads]
             passages = [(uri, v, idx) for uri in uris for v, idx in named[uri] if idx >= 0]
             wholes = [(uri, v) for uri in uris for v, idx in named[uri] if idx < 0]
             rows = await store.passages_named(org, namespace, passages, wholes)
@@ -590,10 +599,13 @@ async def passages_as_served(
         live={
             uri: (int(head["revision"]), int(head["version"]))
             for uri, head in heads.items()
-            if uri not in hidden
+            if uri not in hidden and head.get("superseded_at") is None
         },
         # The retirements carry no label column: only those of ingestions read are kept.
         retired={key: at for key, at in retired.items() if key[0] not in hidden and key in stored},
+        stored_in={
+            (str(r["source_uri"]), int(r["doc_version"])): str(r["namespace"]) for r in kept
+        },
     )
 
 
@@ -675,13 +687,12 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 cut=restores.cut,
             )
             kept, heads = await _kept(input, asked, query.embedding_model, hits, restores)
-            # A restore that recorded no delete time speaks for the name it is filed under.
-            unrecorded = frozenset(
-                (h.source_uri, h.doc_version)
-                for h in kept
-                if (h.namespace, h.source_uri) in restores.unrecorded
+            # Each hit under the name its chunk is stored under, as a search of today names
+            # it: its label, masking, document fields and discussion are read there, and the
+            # reply names the namespace.
+            results = live._as_search_hits(
+                live._grouped(kept, [ns]), literal=input.contains is not None
             )
-            results = live._as_search_hits([(ns, kept)], literal=input.contains is not None)
             results.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
             reranked_by = ""
             reranked: list[_SearchHit] = []
@@ -705,7 +716,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             top = live.machine_order(results, input.machine_authored)[: input.top_k]
             if input.narrow_spans and top:
                 await live._narrow_spans(embedder, query_vec, top)
-            await _mark(org, ns, top, unrecorded, heads, found)
+            await _mark(org, ns, top, restores, heads, found)
             # Before the discussion, which then describes the part a snippet serves.
             hit_evidence.place_snippets(
                 top,
@@ -806,7 +817,7 @@ async def _left_out(
     read: it does not count, but it takes a place among those judged. The ingestions are
     judged a step at a time and a kept one ends the judging. More of them than one read
     takes, none kept, is a read cut at its bound. No address and no number of them
-    reaches the answer."""
+    reaches the answer, and no head judged is noted for the request's audit rows."""
     ch = _default_client()
     where, params = await search._where(query, ch, other_models=True)
     unread = await store.other_model_ingestions(where, params, limit=store.UNREAD_BOUND + 1, ch=ch)
@@ -817,11 +828,15 @@ async def _left_out(
         for uri, version in unread[: store.UNREAD_BOUND]
     ]
     kept: list[Any] = []
-    for start in range(0, len(keys), store.UNREAD_STEP):
-        step = keys[start : start + store.UNREAD_STEP]
-        kept, _heads = await _kept(input, asked, query.embedding_model, step, restores, unread=True)
-        if kept:
-            break
+    # No head judged here is served, so none is noted for the request's audit rows.
+    with audit_label.unnoted():
+        for start in range(0, len(keys), store.UNREAD_STEP):
+            step = keys[start : start + store.UNREAD_STEP]
+            kept, _heads = await _kept(
+                input, asked, query.embedding_model, step, restores, unread=True
+            )
+            if kept:
+                break
     found.unsearched = bool(kept)
     found.cut = found.cut or (not kept and len(unread) > store.UNREAD_BOUND)
 
@@ -840,10 +855,11 @@ async def _kept(
     documents withheld, fenced, or with no live head the request is served under the
     namespace or its derived shadow now, deleted or left out by the label condition (as
     at every time, `_head`); and those heads, by address, with their version, revision
-    and label columns (`source_claims.served_documents`), so a document stored in the
-    shadow alone is judged by its row there. `model` is the embedding model the search
-    legs read. `unread` judges ingestions found under another model (`_left_out`): one
-    with chunks under `model` too is dropped, as the legs read it."""
+    and label columns (`source_claims.served_documents`, at the read's own consistency),
+    so a document stored in the shadow alone is judged by its row there. `model` is the
+    embedding model the search legs read. `unread` judges ingestions found under another
+    model (`_left_out`): one with chunks under `model` too is dropped, as the legs read
+    it."""
     from server.knowledge.app import source_claims
 
     org, ns = input.org, input.namespace
@@ -852,7 +868,7 @@ async def _kept(
     uris = await copy_freshness.served(org, ns, dict.fromkeys(h.source_uri for h in hits))
     if not uris:
         return [], {}
-    heads = await source_claims.served_documents(org, ns, uris)
+    heads = await source_claims.served_documents(org, ns, uris, own_write=False)
     ingestions = await store.ingestions_at(
         org, ns, model, uris, asked.k, asked.k_s, gone=restores.gone(uris)
     )
@@ -887,14 +903,13 @@ async def _mark(
     org: str,
     namespace: str,
     top: list[_SearchHit],
-    unrecorded: frozenset[tuple[str, int]],
+    restores: _Restores,
     heads: dict[str, dict[str, Any]],
     found: _Found,
 ) -> None:
     """Set on each served hit what it says about the ingestion it serves, and today's
-    title, link and date of its document. `unrecorded` holds each ingestion, as
-    (source_uri, doc_version), stored under a name a restore that recorded no delete
-    time names at its address."""
+    title, link and date of its document. A restore that recorded no delete time marks a
+    hit stored under the name it is filed under."""
     from server.knowledge.app import hit_documents
 
     if not top:
@@ -911,7 +926,7 @@ async def _mark(
         hit.superseded_at = None if at is None else as_aware_utc(at)
         current = at is None and head is not None and int(head["revision"]) == hit.revision
         hit.since = "current" if current else "changed"
-        hit.restored_since = (hit.source_uri, hit._doc_version) in unrecorded
+        hit.restored_since = (hit.namespace, hit.source_uri) in restores.unrecorded
     found.todays_count = sum(1 for hit in top if hit.since != "current")
     found.unrecorded = len({hit.source_uri for hit in top if hit.restored_since})
 

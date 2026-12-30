@@ -374,7 +374,7 @@ async def test_the_passages_a_run_was_served_of_a_hidden_head_answer_as_never_st
         ingested = datetime(2026, 1, 1)
         return [
             {"source_uri": u, "doc_version": v, "chunk_idx": i, "content": "The plan."}
-            | {"named": 1, "user_id": "-", "ingested_at": ingested}
+            | {"named": 1, "user_id": "-", "ingested_at": ingested, "namespace": NS}
             for u, v, i in passages
         ]
 

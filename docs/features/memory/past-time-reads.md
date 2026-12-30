@@ -765,7 +765,8 @@ is stored under, so a labelled document deleted or replaced by then is not serve
 `knowledge.restore` writes are read under the same names (deleted and restored, below).
 An answer carries the `label` of today's row, and `labelled` as its audience label when
 that row or a passage it serves is stored in the shadow; each passage is masked for the
-document stored where its chunk is.
+document stored where its chunk is. A search hit is read where its chunk is stored too:
+its audience label, masking, title and link are its stored document's.
 
 | Operation          | Answers at `known_as_of`                                  | Block              |
 | ------------------ | --------------------------------------------------------- | ------------------ |
@@ -796,9 +797,10 @@ document stored where its chunk is.
   `before_retained_history`: the time is before the oldest stored ingestion the caller
   may read, in the namespace or its derived shadow. `retention_window`: the time is
   older than the chunk retention window, the audit log's, or, in a namespace that holds
-  a document of class `imported`, the time a replaced version of such a document is
-  kept (`LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, seven days by default), so a
-  chunk or a restore's record of then may be gone.
+  a document of class `imported` the caller may read, there or in its derived shadow,
+  the time a replaced version of such a document is kept
+  (`LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, seven days by default), so a chunk or
+  a restore's record of then may be gone.
   `below_precision`: a retirement is stamped in the second asked, the precision a
   retirement is recorded to. It counts only when the caller is served the ingestion it
   retired, judged by that ingestion's own chunks under the label condition the document
