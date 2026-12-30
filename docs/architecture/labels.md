@@ -2830,12 +2830,14 @@ listed. A receipt read that answers more than 5,000 items is read again without 
 items, so the other items listed and `truncated` do not follow how many memory items there
 were. Whether the memory items answer unread follows the wait, the count of items and keys,
 the rows stored at those keys and the namespace's rows, never which of them are hidden. The
-bounds count the items and keys of every namespace whose scope hides no row, those the
-judgment leaves out among them: a key whose rows are no longer stored, and a per-item
-decision's key whose live row is in the mirror. By varying `namespaces` and `keys` near
-5,000 items or keys, such a caller can roughly count a run's items of those two kinds. A
-caller whose scope may hide a row is handed no memory item there, and the bound gives it no
-such note. The receipt read stays under the caller-shaped ceilings, which count every
+bounds count, before the judgment, the items and keys of every namespace whose scope hides
+no row: the item bound counts the documents, skills and catch-up positions the read takes
+beside the memory items, and both count two kinds of key the judgment then leaves out, a key
+no row holds now and a per-item decision's key whose live row is in the mirror. By varying
+`namespaces` and `keys` near 5,000 items or keys, such a caller can roughly count a run's
+keys of those two kinds, and a run past a bound answers its memory items unread. That
+residual is accepted, as `run.list`'s is. A caller whose scope may hide a row is handed no
+memory item there, and the bound gives it no such note. The receipt read stays under the caller-shaped ceilings, which count every
 receipt of the run, those of hidden keys included, so whether it is refused with 422 follows
 the run's receipts as a whole. With `include_content` each listed revision's text is read
 through its history's own label check.
