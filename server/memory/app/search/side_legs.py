@@ -100,8 +100,7 @@ def _launch_entity_boost(
     # Entity-store ANN read, launched concurrently with the main vector
     # legs (depends only on query entities + namespaces). Catches semantic
     # entity matches (query "lab" → memory entity "laboratory") that the
-    # entity_filter hasAny() path misses. Not for a read bounded to a session or a session
-    # set (`_session_bounded`).
+    # entity_filter hasAny() path misses.
     _entity_boost_task: asyncio.Task[dict[tuple[str, str], float]] | None = None
     if ctx.effective_entity_filter and not _session_bounded(ctx):
         actual_work["entity_ann_queries"] = len(ctx.effective_entity_filter)

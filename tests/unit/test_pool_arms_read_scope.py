@@ -158,33 +158,29 @@ def _ctx(request: MemorySearchInput, **extra: Any) -> Any:
     )
 
 
-async def _observation(request: MemorySearchInput) -> str:
+async def _observation(request: MemorySearchInput) -> None:
     task = side_legs._launch_observation_leg(_ctx(request, stated_value_update=True))
     assert task is not None
     await task
-    return ""
 
 
-async def _date_difference(request: MemorySearchInput) -> str:
+async def _date_difference(request: MemorySearchInput) -> None:
     spec = {"operands": ["a", "b"], "to_observation": False}
     ctx = _ctx(request, temporal_diff_cache={}, temporal_diff_spec=spec, obs_date=None)
     assert await computed._maybe_temporal_diff(ctx) is None
-    return ""
 
 
-async def _session_digests(request: MemorySearchInput) -> str:
+async def _session_digests(request: MemorySearchInput) -> None:
     assert await side_legs._launch_summary_leg(_ctx(request)) == []
-    return ""
 
 
-async def _records(request: MemorySearchInput) -> str:
+async def _records(request: MemorySearchInput) -> None:
     # The records leg has no launcher: `vector_search` calls it with its own client and
     # the query the fact leg reads.
     assert await _search_memory_records(side_legs.get_client(), _query(request)) == []
-    return "r."
 
 
-async def _derived_aggregate(request: MemorySearchInput) -> str:
+async def _derived_aggregate(request: MemorySearchInput) -> None:
     ctx = _ctx(
         request,
         derived_aggregate_cache={},
@@ -195,12 +191,17 @@ async def _derived_aggregate(request: MemorySearchInput) -> str:
         llm_free=True,
     )
     assert await computed._maybe_derived_aggregate(ctx) is None
-    return ""
 
 
-# Each leg run as its search runs it; it answers the alias its statement reads the row by.
-_Leg = Callable[[MemorySearchInput], Awaitable[str]]
-_SIDE_LEGS = [_observation, _date_difference, _session_digests, _records, _derived_aggregate]
+# Each leg run as its search runs it, with the alias its statement reads the row by.
+_Leg = Callable[[MemorySearchInput], Awaitable[None]]
+_SIDE_LEGS = [
+    (_observation, ""),
+    (_date_difference, ""),
+    (_session_digests, ""),
+    (_records, "r."),
+    (_derived_aggregate, ""),
+]
 
 
 @pytest.fixture
@@ -217,14 +218,14 @@ def statements(monkeypatch: pytest.MonkeyPatch) -> _Statements:
     return ch
 
 
-@pytest.mark.parametrize("leg", _SIDE_LEGS)
+@pytest.mark.parametrize(("leg", "col"), _SIDE_LEGS)
 async def test_each_leg_beside_the_fact_leg_carries_the_read_scope(
-    leg: _Leg, statements: _Statements
+    leg: _Leg, col: str, statements: _Statements
 ) -> None:
     """Fails when a statement of a leg beside the fact leg leaves out the read's session,
     its session set or its user: the leg's hit would rest on a row outside the read's user
     and session bounds."""
-    col = await leg(_input(**_SCOPED))
+    await leg(_input(**_SCOPED))
     assert statements.calls
     for sql, params in statements.calls:
         assert _bound(sql, params, f"{col}session_id =") == "s1"
@@ -262,14 +263,12 @@ async def test_no_entity_summary_is_read_for_a_search_bounded_to_sessions(
     assert read == ["vocabulary"]
 
 
-@pytest.mark.parametrize("bound", [{"session_id": "s1"}, {"session_ids": ["s1", "s2"]}])
-async def test_no_entity_boost_is_read_for_a_search_bounded_to_sessions(
-    bound: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+async def test_the_entity_boost_reads_the_vectors_of_the_reads_user(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An entity vector names its memory's key and stores no session its statement could
-    test, so a search bounded to a session or to a session set opens no entity boost and
-    counts no entity query or embedding call for one; one bounded to a user alone does,
-    over that user's vectors."""
+    """The entity boost of a search bounded to a user reads that user's entity vectors.
+    That a session or a session set closes it is pinned through the vector legs
+    (`test_memory_fanout_windows.py`)."""
     read: list[str | None] = []
 
     async def _boosts(*, user_id: str | None, **_kw: Any) -> dict[tuple[str, str], float]:
@@ -277,16 +276,8 @@ async def test_no_entity_boost_is_read_for_a_search_bounded_to_sessions(
         return {}
 
     monkeypatch.setattr(side_legs, "_ann_entity_boosts", _boosts)
-
-    def ctx(**scope: Any) -> Any:
-        return _ctx(_input(user_id="u1", **scope), identity_by_ns={})
-
-    bounded = ctx(**bound)
-    assert side_legs._launch_entity_boost(bounded) is None
-    assert bounded.actual_work == {"embedding_calls": 0}
-    unbounded = ctx(read_scope="own_user")
-    task = side_legs._launch_entity_boost(unbounded)
+    request = _input(user_id="u1", read_scope="own_user")
+    task = side_legs._launch_entity_boost(_ctx(request, identity_by_ns={}))
     assert task is not None
     await task
     assert read == ["u1"]
-    assert unbounded.actual_work == {"embedding_calls": 1, "entity_ann_queries": 1}
