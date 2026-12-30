@@ -27994,7 +27994,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1096. **A citation check, an outline and a proposal's document source read a labelled
+1097. **A citation check, an outline and a proposal's document source read a labelled
       document where `knowledge.get` serves it, and a proposal or a correction item for
       the whole namespace may not cite a document of one user the writer is served from
       the derived shadow** (no migration, no wire field, no stored form;
