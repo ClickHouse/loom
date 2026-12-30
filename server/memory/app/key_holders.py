@@ -22,7 +22,7 @@ from server.memory.app import link_ends
 from server.memory.app.digest_chain import DIGEST_KEY_PREFIX
 from server.memory.app.search import pg_validation
 from server.memory.domain.search_types import TraceHit, split_chunk_key
-from server.memory.store.reads import HiddenKeys, ReadChunk, WriterKey
+from server.memory.store.reads import SHADOW_ROW_TABLES, HiddenKeys, ReadChunk, WriterKey
 
 # The keys of the hits a search computes from the rows it read, which name no row
 # (`search.evidence`).
@@ -268,12 +268,12 @@ async def trace_hits_read(
                 # found is listed now, whatever the scope's cached copy of the sets holds. A
                 # row of a set no longer stored, which a user's erasure leaves, is read by
                 # no one: the shadow's rows in the tables these hits are judged by tell.
-                stored = await namespace_labels.live_set_ids(org, shadow)
+                live_sets = await namespace_labels.live_set_ids(org, shadow)
                 if (
-                    stored is None
-                    or not label.hides_none_of(namespace, stored)
+                    live_sets is None
+                    or not label.hides_none_of(namespace, live_sets)
                     or await memory_repo.shadow_holds_other_sets(
-                        org, shadow, stored, _judged_tables(keys, chunk_at, entity_of)
+                        org, shadow, live_sets, _judged_tables(keys, chunk_at, entity_of)
                     )
                 ):
                     by_name = set()
@@ -305,14 +305,14 @@ def _judged_tables(
     keys: Collection[str], chunk_at: Mapping[str, Any], entity_of: Mapping[str, str]
 ) -> set[str]:
     """The tables whose shadow rows the hits of `keys`, judged by their names, are judged
-    by: a key's memory rows, a chunk's parent's included; a chunk's rows; an entity's
-    summaries."""
-    tables = {"loom.memory_chunks"} if chunk_at else set()
+    by (`SHADOW_ROW_TABLES`): a key's memory rows, a chunk's parent's included; a chunk's
+    rows; an entity's summaries."""
+    kinds = {"chunk"} if chunk_at else set()
     if entity_of:
-        tables.add("loom.entity_summaries")
+        kinds.add("entity_summary")
     if set(keys) - entity_of.keys():
-        tables.add("loom.memory")
-    return tables
+        kinds.add("key")
+    return {SHADOW_ROW_TABLES[kind] for kind in kinds}
 
 
 class RunKeys(NamedTuple):

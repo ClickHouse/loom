@@ -3012,9 +3012,27 @@ async def read_entity_summaries(
     return out
 
 
-# The tables whose rows a trace hit judged by its name is judged by: the memory rows of a
-# key (a chunk's parent too), a chunk's own rows, an entity's summaries.
-SHADOW_ROW_TABLES: Final = ("loom.memory", "loom.memory_chunks", "loom.entity_summaries")
+# The table whose shadow rows each kind of trace hit judged by its name is judged by: a
+# key's memory rows (a digest's, a computed hit's and a chunk's parent's too), a chunk's own
+# rows, an entity's summaries (`key_holders.trace_hits_read`).
+SHADOW_ROW_TABLES: Final = MappingProxyType(
+    {"key": "loom.memory", "chunk": "loom.memory_chunks", "entity_summary": "loom.entity_summaries"}
+)
+# Each table's read of `shadow_holds_other_sets`: one row of the shadow outside the sets.
+_OTHER_SETS_SQL: Final = {
+    "loom.memory": (
+        "SELECT 1 FROM loom.memory WHERE org = {org:String} AND namespace = {shadow:String}"
+        " AND /*outside*/ LIMIT 1"
+    ),
+    "loom.memory_chunks": (
+        "SELECT 1 FROM loom.memory_chunks WHERE org = {org:String}"
+        " AND namespace = {shadow:String} AND /*outside*/ LIMIT 1"
+    ),
+    "loom.entity_summaries": (
+        "SELECT 1 FROM loom.entity_summaries WHERE org = {org:String}"
+        " AND namespace = {shadow:String} AND /*outside*/ LIMIT 1"
+    ),
+}
 
 
 async def shadow_holds_other_sets(
@@ -3025,25 +3043,26 @@ async def shadow_holds_other_sets(
     *,
     ch: _CHClient | None = None,
 ) -> bool:
-    """Whether `shadow` holds, in any of `tables` (`SHADOW_ROW_TABLES`), a row of a label
-    set other than `sets`: a row of a set that is no longer stored, such as one a user's
-    erasure took while the rows that carry it stay, or of a set stored after `sets` were
-    read. Every stored version is read, with no merge, so a version a merge has not yet
-    replaced counts too. One statement, each table read in the shadow's range of its sort
-    key and stopped at its first such row; no table, no statement. A decision read."""
-    names = [t for t in SHADOW_ROW_TABLES if t in tables]
-    if not names:
-        return False
+    """Whether `shadow` holds, in any of `tables` (values of `SHADOW_ROW_TABLES`), a row of
+    a label set other than `sets`: a row of a set that is no longer stored, such as one a
+    user's erasure took while the rows that carry it stay, or of a set stored after `sets`
+    were read. Every stored version is read, with no merge, so a version a merge has not
+    yet replaced counts too. One statement, each table read in the shadow's range of its
+    sort key and stopped at its first such row. It reads label set ids alone and returns
+    no row. Raises ValueError, sending nothing, for no table or a table it does not read.
+    A decision read."""
+    if not tables or not set(tables) <= _OTHER_SETS_SQL.keys():
+        raise ValueError(f"no shadow row table among {sorted(tables)!r}")
     outside, bound = ch_params.none_of("label_set_id", sorted(sets), "sets", of="UInt64")
     parts = [
-        f"(SELECT 1 FROM {t} WHERE org = {{org:String}} AND namespace = {{shadow:String}}"
-        f" AND {outside} LIMIT 1)"
-        for t in names
+        f"({sql.replace('/*outside*/', outside)})"
+        for table, sql in _OTHER_SETS_SQL.items()
+        if table in tables
     ]
-    sql = f"SELECT 1 FROM ({' UNION ALL '.join(parts)}) LIMIT 1"
+    statement = f"SELECT 1 FROM ({' UNION ALL '.join(parts)}) LIMIT 1"
     with query_step_tag("shadow_holds_other_sets"), decision_reads():
         rows = await (ch or _default_client()).query_all(
-            sql, {"org": org, "shadow": shadow, **bound}
+            statement, {"org": org, "shadow": shadow, **bound}
         )
     return bool(rows)
 
