@@ -376,10 +376,8 @@ class ValidationError(LoomServerError):
     `max_bytes` when the estimate passes `compliance_export_max_bytes`: narrow the window or
     drop sections. A pack that grows past it while it streams stops there instead.
     `audit.list` answers it with `reason` `term_kind_missing` and `field` `term_name` for a
-    `term_name` sent without `term_kind`, with `term_beside_document` and `field`
-    `term_kind` for a term sent beside `document`, `document_source` or `document_day`,
-    and with `mirror_purges_without_namespace` and `field` `mirror_purges` for
-    `mirror_purges` sent without `namespace`.
+    `term_name` sent without `term_kind`, and with `term_beside_document` and `field`
+    `term_kind` for a term sent beside `document`, `document_source` or `document_day`.
     `grants.create` answers it with `reason` `public_grant_restricted`, `public_grant_role`
     or `public_grant_field_classes` for a grant to `public` of a restricted collection, of a
     role above viewer or that lists `field_classes`; nothing was written.

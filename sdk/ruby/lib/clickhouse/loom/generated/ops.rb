@@ -20,7 +20,8 @@ module ClickHouse
         "assistant.feedback.close" => OpSpec.new("assistant.feedback.close", "assistant", "feedback_close", true, false, "admin", "experimental", %w[org run_id labeler].freeze, %w[org run_id labeler].freeze),
         "assistant.feedback.list" => OpSpec.new("assistant.feedback.list", "assistant", "feedback_list", true, false, "admin", "experimental", %w[audience org namespace since until labels labeler_kind run_id include_notes open_only limit cursor include_per_item].freeze, %w[org namespace].freeze, false),
         "assistant.feedback.submit" => OpSpec.new("assistant.feedback.submit", "assistant", "feedback_submit", true, false, "viewer", "stable", %w[org run_id label note].freeze, %w[org run_id label].freeze, false),
-        "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type resolver_memory_ids actor since until limit cursor fields document document_source document_day term_kind term_name mirror_purges].freeze, %w[org].freeze),
+        "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace event_type resolver_memory_ids actor since until limit cursor fields document document_source document_day term_kind term_name].freeze, %w[org].freeze),
+        "audit.mirror_purges" => OpSpec.new("audit.mirror_purges", "audit", "mirror_purges", true, false, "platform_admin", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace since until limit cursor fields].freeze, %w[org namespace].freeze),
         "audit.reads" => OpSpec.new("audit.reads", "audit", "reads", true, true, "viewer", "experimental", %w[reply_chars org namespace actor bot person source_id item request_id run since until limit cursor].freeze, %w[org].freeze),
         "blacklist.add" => OpSpec.new("blacklist.add", "blacklist", "add", true, false, "writer", "experimental", %w[org namespace pattern pattern_type scope reason created_by sweep].freeze, %w[org namespace pattern].freeze),
         "blacklist.list" => OpSpec.new("blacklist.list", "blacklist", "list", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace scope limit include_per_item].freeze, %w[org namespace].freeze),
@@ -539,7 +540,7 @@ module ClickHouse
         "org.scim.revoke" => OpSpec.new("org.scim.revoke", "org", "scim_revoke", true, false, "org_admin", "experimental", %w[org token_id].freeze, %w[org].freeze),
         "org.set_identity_source" => OpSpec.new("org.set_identity_source", "org", "set_identity_source", true, false, "org_admin", "experimental", %w[org namespace name clear].freeze, %w[org].freeze),
         "org.set_inherited_ontology" => OpSpec.new("org.set_inherited_ontology", "org", "set_inherited_ontology", true, false, "org_admin", "experimental", %w[audience org kind name action if_match_sha256 dry_run include_per_item].freeze, %w[org kind name action].freeze),
-        "org.set_model_calls" => OpSpec.new("org.set_model_calls", "org", "set_model_calls", true, false, "org_admin", "experimental", %w[audience org enabled reason locked include_per_item].freeze, %w[org enabled].freeze),
+        "org.set_model_calls" => OpSpec.new("org.set_model_calls", "org", "set_model_calls", true, false, "org_admin", "experimental", %w[audience org enabled reason include_per_item].freeze, %w[org enabled].freeze),
         "org.set_public_grants" => OpSpec.new("org.set_public_grants", "org", "set_public_grants", true, false, "org_admin", "experimental", %w[audience org enabled reason include_per_item].freeze, %w[org enabled].freeze),
         "org.set_retention" => OpSpec.new("org.set_retention", "org", "set_retention", true, false, "org_admin", "experimental", %w[org retention_days].freeze, %w[org retention_days].freeze),
         "org.sso.delete" => OpSpec.new("org.sso.delete", "org", "sso_delete", true, false, "org_admin", "experimental", %w[org connection_id].freeze, %w[org connection_id].freeze),
@@ -693,7 +694,7 @@ module ClickHouse
       # written entries[].<name>.
       APPLIED_FIELDS = {
         "assistant.ask" => { "live" => "live", "namespaces" => "namespaces_read", "audience" => "audience", "answer_chars" => "", "charts" => "", "citation_retry" => "", "clarify" => "", "effort" => "", "history" => "", "history_budget_chars" => "", "include_per_item" => "", "question" => "", "require_quotes" => "", "turn_key" => "" }.freeze,
-        "audit.list" => { "document" => "", "document_day" => "", "document_source" => "", "mirror_purges" => "", "term_kind" => "", "term_name" => "", "reply_offset" => "" }.freeze,
+        "audit.list" => { "document" => "", "document_day" => "", "document_source" => "", "term_kind" => "", "term_name" => "", "reply_offset" => "" }.freeze,
         "code.bisect_candidates" => { "page" => "", "audience" => "audience" }.freeze,
         "code.context_pack" => { "page" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "code.review_brief" => { "order" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -795,6 +796,7 @@ module ClickHouse
         "agents.connected" => { "reply_offset" => "" }.freeze,
         "assistant.feedback.list" => { "audience" => "audience" }.freeze,
         "assistant.feedback.submit" => { "label" => "", "note" => "" }.freeze,
+        "audit.mirror_purges" => { "reply_offset" => "" }.freeze,
         "blacklist.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "calibration.get" => { "reply_offset" => "" }.freeze,
         "code.agent_sessions" => { "reply_offset" => "" }.freeze,
@@ -1217,6 +1219,12 @@ module ClickHouse
         # Required: org.
         def list(body = nil, request_options: nil, **fields)
           call_op("audit.list", body, fields, request_options)
+        end
+
+        # `audit.mirror_purges` (platform_admin, Idempotency-Key, experimental).
+        # Required: org, namespace.
+        def mirror_purges(body = nil, request_options: nil, **fields)
+          call_op("audit.mirror_purges", body, fields, request_options)
         end
 
         # `audit.reads` (viewer, read-only, experimental).
@@ -3021,7 +3029,7 @@ module ClickHouse
         end
 
         # `knowledge.source.exclude` (writer, experimental).
-        # Keep documents of one source out of it, or let them back in. `add` and `remove`
+        # Keep documents of one source out of it, or let them back in. `add` and `remove` name
         # Required: org, namespace, name.
         def source_exclude(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.exclude", body, fields, request_options)

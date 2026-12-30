@@ -540,13 +540,12 @@ def _view_cut(view: org_view.OrgWideView | None) -> tuple[str, dict[str, Any]]:
     """The condition that keeps a consent `view` reaches a namespace of, and its
     parameters; `view` None cuts nothing (auth off). Every listing of consents states its
     cut through this, so a person's and an org admin's answers cut alike."""
-    readable = None if view is None else view.readable
     return _IN_VIEW, {
         "v_all": int(view is None),
         "v_hidden": sorted(view.hidden) if view else [],
-        "v_all_col": int(readable is None),
+        "v_all_col": int(view is None),
         "v_col_prefix": COLLECTION_PREFIX,
-        "v_col_readable": sorted(readable or ()),
+        "v_col_readable": sorted(view.readable) if view else [],
     }
 
 
@@ -1541,11 +1540,10 @@ async def offered(m: machines.Machine, person: AuthInfo) -> list[tuple[str, str]
     """What the authorization page shows and a consent records: each namespace the bot holds
     a live role on that the person reads themself, in the bot's order, at the highest role
     up to the bot's (viewer for a read-only bot) that the person's own grants and claims
-    admit there (`authz.CachedGate.admits_without_reach`). An org or platform admin's reach
-    past their grants counts for nothing: the bot reads as the person, not as their office.
-    A namespace the person may not read is left out, named and counted nowhere. The gate
-    reads the bound caller: bind `person` first. ConsentUnavailable when a read the answer
-    needs fails."""
+    admit there (`authz.CachedGate.admits_without_reach`). An org admin's reach past their
+    grants counts for nothing: the bot reads as the person, not as their office. A namespace
+    the person may not read is left out, named and counted nowhere. The gate reads the bound
+    caller: bind `person` first. ConsentUnavailable when a read the answer needs fails."""
     # An unverified refusal is heard below (`fail_closed.unreadable`) and refuses the whole
     # answer with a 503, the server's on its own.
     gate = authz.CachedGate(person, m["org"], hides_answer=False)

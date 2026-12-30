@@ -264,19 +264,19 @@ def _check_platform_subject(namespace: str, subject: str) -> None:
 
 async def _check_platform(input: GrantsCreateInput, expiry: datetime | None) -> None:
     """A grant to an operator (`platform:<subject>`, a platform grant) is the org's consent to
-    support access, so only an org admin of the org gives it, on its own token with
-    org_admin itself among its roles (`authz.holds_org_admin`: never a platform admin's
-    token of the org); at viewer or writer; never on a restricted namespace, which the org
-    keeps from support too; with a reason and an expiry at most `PLATFORM_GRANT_DAYS` out.
-    The subject's form and the namespace's kind are the grant target's rule
-    (`enforce_principal_target`). `expiry`: the sent `expires_at` as the row stores it."""
+    support access, so only an org admin of the org gives it, on a token its principal uses
+    itself (`authz.org_reach`: platform_admin gives no one that reach); at viewer or writer;
+    never on a restricted namespace, which the org keeps from support too; with a reason and
+    an expiry at most `PLATFORM_GRANT_DAYS` out. The subject's form and the namespace's kind
+    are the grant target's rule (`enforce_principal_target`). `expiry`: the sent
+    `expires_at` as the row stores it."""
     from server.auth import authz
     from server.auth.directory import ClassificationUnavailable, directory
     from server.core.errors import AuthInsufficientError
     from server.core.grant_sql import PLATFORM_GRANT_DAYS, PLATFORM_GRANT_ROLES
 
     auth = current_auth()
-    if auth is None or not authz.holds_org_admin(auth, input.org):
+    if auth is None or not authz.org_reach(auth, input.org):
         raise AuthInsufficientError(
             f"only an org admin of {quoted_name(input.org)} gives a platform grant, on its own "
             "token"
@@ -810,18 +810,18 @@ def _pending_entry(r: PendingGrant) -> _PendingForMeEntry:
 def _claim_names(auth: AuthInfo, org: str) -> list[str] | None:
     """The namespaces of `org` with no admin a flat token's claim reaches at admin, as the
     gate's `can_write` reads it (`write_namespaces`, else `namespaces`): None (every one)
-    for a claim of `*` in the token's own org, and for a token whose platform or org admin
-    authority reaches past its claim (`authz.own_reach`) unless it names
-    `write_namespaces`, which hold even that authority; [] for a claim of no namespace, or
-    a token of another org that no such authority carries, which admit nothing. The
-    statement then reads no namespace the gate would refuse for the claim alone."""
+    for a claim of `*` in the token's own org, and for an org admin's own token whose reach
+    passes its claim (`authz.org_reach`) unless it names `write_namespaces`, which hold even
+    that reach; [] for a claim of no namespace, or a token of another org, which admit
+    nothing. The statement then reads no namespace the gate would refuse for the claim
+    alone."""
     from server.auth import authz
 
-    platform = not auth.write_namespaces and authz.own_reach(auth, org)
-    if not auth.claims_org(org) and not platform:
+    if not auth.claims_org(org):
         return []
+    reach = not auth.write_namespaces and authz.org_reach(auth, org)
     names = list(auth.write_namespaces or auth.namespaces)
-    return None if "*" in names or platform else names
+    return None if "*" in names or reach else names
 
 
 async def _decidable(
