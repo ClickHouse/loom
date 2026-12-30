@@ -1135,7 +1135,11 @@ The other labelled tables follow the same placement:
   it counts a lagging Postgres head: `memory.link` keeps the edge and notes no
   `upstream_unknown`, a re-point keeps the old edge, a record op lists the key neither
   unknown nor gone, and the key's decision state reads live (`upstream_settle.key_rows`,
-  `decision_targets.key_states`). `memory.chain`, which shows one row, reads the same
+  `decision_targets.key_states`). The worklist's change read, which picks the keys the
+  ladder then judges, reads by the names alone and compares a row's versions under each
+  name alone and under both names together (`upstream_reads.changed_upstreams`), so a
+  kept version under one name never hides a change the other name's versions hold.
+  `memory.chain`, which shows one row, reads the same
   lists (`ladder_versions_by_name`) and selects the label columns whatever the condition
   reads, since it notes each version, but each list's end cuts that list alone, a hidden
   head's too: the chain times and judges a row by its own name's versions, so a version

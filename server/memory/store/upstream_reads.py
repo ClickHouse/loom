@@ -521,6 +521,13 @@ _STATE_HOLDERS = """(agent, user_id, session_id, memory_key) IN (
                     AND memory_type = 'decision' AND hasAny(tags, {aside:Array(String)})/*scope*/
               )/*scope*/"""
 
+# Each version read twice, once under its own name and once under '' for both names, and
+# the window that compares each with the one before it in the same row and leg.
+_LEGS = """
+            ARRAY JOIN [toString(namespace), ''] AS leg
+            WINDOW w AS (PARTITION BY leg, memory_key, memory_id ORDER BY version
+                         ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)"""
+
 # The keys whose rows changed state (hash, status, deleted, or when the row stops being
 # served) after the key's `since`, or whose expiry or stated end passed since then; each
 # with its newest such time. A version whose state equals the one before it (a touch, a
@@ -528,6 +535,12 @@ _STATE_HOLDERS = """(agent, user_id, session_id, memory_key) IN (
 # new expiry or stated end is a new state: a row re-set after its expiry passed is served
 # again under the same id and hash. A tuple holding a NULL compares as NULL, so the two
 # times are read as 0 when unset. `{keys}` and `{sinces}` are parallel arrays.
+# Each row's versions are compared twice (`_LEGS`): under each name alone, as a reader of
+# one name reads them, and under both names together, as the rule runs a reader's history
+# of both. A kept version and the shared one beside it hold one memory id, so a shared
+# version that matches the kept one before it changed against its own, and one that
+# matches its own changed against the kept one between. Each name's list is limited apart,
+# as the ladder limits it.
 _CLAIM_CHANGES_SQL = (
     """
         SELECT memory_key, max(ev) AS newest
@@ -535,7 +548,8 @@ _CLAIM_CHANGES_SQL = (
             SELECT memory_key, ev, since, expires_at, valid_to, on_expire,
                    state, lagInFrame(state) OVER w AS before, row_number() OVER w AS n
             FROM (
-                SELECT memory_key, memory_id, version, expires_at, valid_to, on_expire,
+                SELECT namespace, memory_key, memory_id, version, expires_at, valid_to,
+                       on_expire,
                        transform(memory_key, {keys:Array(String)}, {sinces:Array(DateTime)},
                                  toDateTime(0)) AS since,
                        greatest(fromUnixTimestamp64Nano(toInt64(version)),
@@ -551,10 +565,11 @@ _CLAIM_CHANGES_SQL = (
     + _HOLDERS
     + """
                 ORDER BY memory_key, version DESC
-                LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
+                LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
             )
-            WINDOW w AS (PARTITION BY memory_key, memory_id ORDER BY version
-                         ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+            """
+    + _LEGS
+    + """
         )
         WHERE (ev > since AND (n = 1 OR state != before))
            OR (on_expire != 'demote' AND expires_at > since AND expires_at <= now())
@@ -570,7 +585,8 @@ _CLAIM_CHANGES_SQL = (
 # (`upstream.reinstated_changes`), but for a decision restored since it was set aside: it
 # holds no `set-aside:` tag for `_STATE_HOLDERS` to find, so the `reinstated` notes of
 # rows resting on it show on reads only. `{declared}` (epoch microseconds, 0 for none) is
-# parallel to `{keys}`.
+# parallel to `{keys}`. Each row's runs are read under each name alone and under both names
+# together (`_LEGS`), as the claim changes are.
 _STATE_CHANGES_SQL = (
     """
         SELECT memory_key, if(head_state != '', run_start, ended) AS newest
@@ -580,10 +596,10 @@ _STATE_CHANGES_SQL = (
                    maxIf(ev, n > 1 AND kind_state = '' AND before != '') AS ended,
                    any(since) AS since, any(declared) AS declared
             FROM (
-                SELECT memory_key, memory_id, version, ev, since, declared, kind_state,
+                SELECT leg, memory_key, memory_id, version, ev, since, declared, kind_state,
                        lagInFrame(kind_state) OVER w AS before, row_number() OVER w AS n
                 FROM (
-                    SELECT memory_key, memory_id, version,
+                    SELECT namespace, memory_key, memory_id, version,
                            fromUnixTimestamp64Nano(toInt64(version)) AS ev,
                            transform(memory_key, {keys:Array(String)},
                                      {sinces:Array(DateTime)}, toDateTime(0)) AS since,
@@ -600,12 +616,13 @@ _STATE_CHANGES_SQL = (
     + _STATE_HOLDERS
     + """
                     ORDER BY memory_key, version DESC
-                    LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
+                    LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
                 )
-                WINDOW w AS (PARTITION BY memory_key, memory_id ORDER BY version
-                             ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+                """
+    + _LEGS
+    + """
             )
-            GROUP BY memory_key, memory_id
+            GROUP BY leg, memory_key, memory_id
         )
         WHERE (head_state != '' AND (run_start > since OR run_start < declared))
            OR (head_state = '' AND ended > since)
@@ -667,7 +684,11 @@ async def changed_upstreams(
     `declared`, or ended after it. Every key whose claim or state can differ from what a
     dependent stood behind is listed, unless `limit` cuts it, or it is a decision restored
     since it was set aside: it holds no `set-aside:` tag for `_STATE_HOLDERS` to find, so
-    the `reinstated` notes of rows resting on it show on reads only."""
+    the `reinstated` notes of rows resting on it show on reads only. A row's versions are
+    compared under each name alone and under both names together (`_LEGS`), so a version
+    under one name, such as a kept version a reader may not read, never hides a change
+    the other name's versions hold; a change only one comparison shows lists the key all
+    the same, and the ladder then judges it."""
     params: dict[str, Any] = {"org": org, "per": LADDER_VERSIONS + 1, "limit": int(limit)}
     columns: tuple[str, ...] = ("keys", "sinces")
     rows_in: list[tuple[Any, ...]] = sorted(since.items())
