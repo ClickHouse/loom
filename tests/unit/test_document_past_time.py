@@ -3,7 +3,9 @@ instant it names is settled, whether a delete in the second asked decides the an
 and whether a search left out a document it could return because its passages of then
 are stored under another embedding model. A document read leaves no such ingestion
 out: it serves each one live then under whichever model stores it. A read by revision
-answers today's description beside today's title, and the block says so.
+answers today's description beside today's title, and the block says so. For a reader of
+the namespace's derived shadow, an ingestion stored there is judged by the retirements
+filed under the shadow's name.
 
 The cases that read the ingestions under another model run the statements on
 clickhouse-local against the real `loom.chunks` and `loom.chunk_supersessions`; they
@@ -15,7 +17,8 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -41,7 +44,7 @@ from server.knowledge.store import datasets as datasets_store
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import past_time as past_store
 from server.knowledge.store.documents import DocumentRow, RevisionHead
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.withheld_copies import withhold
 
@@ -780,7 +783,9 @@ def _chunk(
     )
 
 
-def _retired(uri: str, version: int, model: str, at: datetime, namespace: str = NS) -> str:
+def _retired(uri: str, version: int, model: str, at: datetime, *, namespace: str = NS) -> str:
+    """The retirement of the ingestion of `uri` at the stamp `version` under `model`, filed
+    under `namespace` at the second `at`."""
     return (
         "INSERT INTO loom.chunk_supersessions (org, namespace, embedding_model, source_uri, "
         f"doc_version, superseded_at) VALUES ('{ORG}', '{namespace}', '{model}', '{uri}', "
@@ -1061,9 +1066,6 @@ async def test_an_ingestion_the_label_condition_hides_is_never_replaced_by_an_ol
     time or the search's ingestions serve the older ingestion of the first in place of the
     hidden one, serve the hidden older ingestion of the second, or change anything for a
     reader who holds the entry."""
-    from server.core import label_scope
-    from server.core.label_scope import LabelScope
-
     entry, other = "r#0:default_label", "notes/older.md"
     asked = past_time._Asked.at(now - timedelta(days=1))
     old, new = asked.k - 10, asked.k - 5
@@ -1108,6 +1110,289 @@ async def test_an_ingestion_the_label_condition_hides_is_never_replaced_by_an_ol
         (URI, old, new),
         (URI, new, new),
     ]
+
+
+# ------------------------------------------- a document stored in the derived shadow
+
+# A label set of the derived shadow no reader in these cases holds.
+_UNREAD_SET = 8
+_SHADOWED, _IN_SECOND = "notes/shadowed.md", "notes/in-second.md"
+
+
+def _reads_shadow(shadow: bool) -> None:
+    """Install a label scope that reads each target and, with `shadow`, the label set
+    `_READ_SET` of its derived shadow, never `_UNREAD_SET`."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        sets = {naming.shadow_of(t): (_READ_SET,) for t in targets or ()} if shadow else {}
+        return LabelScope(targets=targets, shadows=sets)
+
+    label_scope.install(loader)
+
+
+def _in_shadow(
+    uri: str,
+    version: int,
+    model: str = TODAYS,
+    content: str = "text",
+    *,
+    label_set_id: int = _READ_SET,
+    of: str = NS,
+) -> str:
+    """`_chunk` of `uri` stored in the derived shadow of `of` under the label set
+    `label_set_id`, the readable one unless a case says otherwise."""
+    return _chunk(
+        uri,
+        version,
+        model,
+        namespace=naming.shadow_of(of),
+        content=content,
+        label_set_id=label_set_id,
+    )
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("newest_only", [False, True], ids=["clickhouse", "postgres"])
+async def test_a_shadow_ingestion_retired_by_then_is_not_read_as_live(newest_only: bool) -> None:
+    """The statements on the real tables, for a reader of the namespace's derived shadow.
+    One document has an ingestion under the namespace live at the time asked and a newer
+    one in the shadow retired an hour before it; another document's shadow ingestion is
+    live then, and a third's was retired in the second asked. Each retirement is filed
+    under the shadow's name, as a delete or a write of the address files it. Fails when
+    the document read or the search's ingestions read a shadow ingestion retired by then
+    as live, or leave out the one live then; when the document's retirements miss one
+    filed under the shadow; when the count of documents retired in the second asked
+    misses the shadow's; or when a reader who may not read the shadow reads any of it,
+    its retirements in the second asked among them."""
+    asked = past_time._Asked.at(utc_now() - timedelta(days=1))
+    at, k = asked.k_s, asked.k
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _chunk(URI, k - 10, TODAYS, content="kept"),
+        _in_shadow(URI, k - 5, content="retired"),
+        _retired(URI, k - 5, TODAYS, at - timedelta(hours=1), namespace=_SHADOW),
+        _in_shadow(_SHADOWED, k - 5, content="shadowed"),
+        _retired(_SHADOWED, k - 5, TODAYS, at + timedelta(hours=1), namespace=_SHADOW),
+        _in_shadow(_IN_SECOND, k - 5, content="retired in the second"),
+        _retired(_IN_SECOND, k - 5, TODAYS, at, namespace=_SHADOW),
+    )
+    uris = [URI, _SHADOWED, _IN_SECOND]
+
+    async def read(uri: str) -> list[str]:
+        rows = await past_store.passages_at(
+            ORG, NS, TODAYS, uri, k, at, newest_only=newest_only, ch=tables
+        )
+        return [str(r["content"]) for r in rows]
+
+    async def ingestions() -> list[tuple[str, int, int]]:
+        rows = await past_store.ingestions_at(ORG, NS, TODAYS, uris, k, at, ch=tables)
+        return sorted((str(r["source_uri"]), int(r["doc_version"]), int(r["newest"])) for r in rows)
+
+    async def retired() -> list[tuple[str, int]]:
+        return sorted(await past_store.retirements(ORG, NS, uris, ch=tables))
+
+    async def in_second(uri: str = "") -> int:
+        return await past_store.retired_in_second(ORG, NS, at, source_uri=uri, ch=tables)
+
+    _reads_shadow(True)
+    assert await read(URI) == ["kept"]
+    assert await read(_SHADOWED) == ["shadowed"]
+    assert await read(_IN_SECOND) == []
+    assert await ingestions() == [(URI, k - 10, k - 10), (_SHADOWED, k - 5, k - 5)]
+    assert await retired() == [(_IN_SECOND, k - 5), (URI, k - 5), (_SHADOWED, k - 5)]
+    assert (await in_second(), await in_second(_IN_SECOND), await in_second(URI)) == (1, 1, 0)
+    _reads_shadow(False)
+    assert await read(URI) == ["kept"]
+    assert await read(_SHADOWED) == [] and await read(_IN_SECOND) == []
+    assert await ingestions() == [(URI, k - 10, k - 10)]
+    assert await retired() == []
+    assert (await in_second(), await in_second(_IN_SECOND)) == (0, 0)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("retired_at", "block"),
+    [(timedelta(hours=-1), _COMPLETE), (timedelta(hours=1), _LEFT_OUT)],
+    ids=["retired by then", "retired since"],
+)
+async def test_a_search_judges_a_shadow_ingestion_by_the_retirements_of_the_shadow(
+    now: datetime,
+    monkeypatch: pytest.MonkeyPatch,
+    retired_at: timedelta,
+    block: tuple[list[tuple[str, int | None]], str],
+) -> None:
+    """The statements on the real tables, for a reader of the namespace's derived shadow:
+    a document's ingestion in the shadow, stored under another embedding model than the
+    legs read, retired an hour before or after the time asked, its retirement filed under
+    the shadow's name. Fails when the search lists `cut` for the ingestion retired by
+    then, or lists none for the one live then."""
+    at = now - timedelta(days=1)
+    written = record_bound_ns(at) - 5
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _in_shadow(_SHADOWED, written, EARLIER),
+        _retired(_SHADOWED, written, EARLIER, at + retired_at, namespace=_SHADOW),
+    )
+    world = _Search(monkeypatch, now, tables)
+    _reads_shadow(True)
+    assert _block(await world.run()) == block
+
+
+@needs_clickhouse
+async def test_a_retirement_in_a_shadow_set_the_reader_does_not_hold_is_not_counted() -> None:
+    """The statement on the real tables, for a reader of one label set of the namespace's
+    derived shadow: an ingestion of another set of that shadow, retired in the second
+    asked, its retirement filed under the shadow's name. The retirement table holds no
+    label column, so a count over it learns of rows of every set. Fails when the count of
+    documents retired in the second asked, over the namespace or of that document,
+    counts it."""
+    asked = past_time._Asked.at(utc_now() - timedelta(days=1))
+    at, k = asked.k_s, asked.k
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _in_shadow(_IN_SECOND, k - 5, label_set_id=_UNREAD_SET),
+        _retired(_IN_SECOND, k - 5, TODAYS, at, namespace=_SHADOW),
+    )
+    _reads_shadow(True)
+    assert await past_store.retired_in_second(ORG, NS, at, ch=tables) == 0
+    assert await past_store.retired_in_second(ORG, NS, at, source_uri=_IN_SECOND, ch=tables) == 0
+
+
+@needs_clickhouse
+async def test_where_the_history_starts_counts_the_shadow_ingestions_the_reader_reads() -> None:
+    """The statement on the real tables: where a document read's history starts, the
+    oldest stored ingestion the reader's label condition admits under the namespace and
+    its derived shadow. One namespace holds an ingestion newer than its shadow's readable
+    one, beside an older one of a set the reader does not hold; another holds none of its
+    own, only a readable one in its shadow. Fails when the start leaves out the readable
+    shadow ingestion (the block would list `before_retained_history` for a time the
+    answer is served from), counts the one of the unread set, or counts the shadow for a
+    reader who may not read it."""
+    k = record_bound_ns(utc_now() - timedelta(days=1))
+    empty = "empty"
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        _chunk(URI, k - 5, TODAYS),
+        _in_shadow(URI, k - 50),
+        _in_shadow(URI, k - 100, label_set_id=_UNREAD_SET),
+        _in_shadow(URI, k - 30, of=empty),
+    )
+
+    async def starts() -> tuple[int, int]:
+        return (
+            await past_store.retained_from(ORG, NS, ch=tables),
+            await past_store.retained_from(ORG, empty, ch=tables),
+        )
+
+    _reads_shadow(True)
+    assert await starts() == (k - 50, k - 30)
+    _reads_shadow(False)
+    assert await starts() == (k - 5, 0)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("scope", "oldest"),
+    [(_HIDES_REMOVAL, 5), (_NO_SHADOW, 100), (None, 100)],
+    ids=["removal unheld", "holds the removal", "no caller"],
+)
+async def test_where_the_history_starts_leaves_out_the_chunks_a_removal_hides(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, oldest: int
+) -> None:
+    """The statement on the real tables: the namespace's oldest ingestion carries a
+    removal entry and a newer one carries none. Fails when the history of a reader who
+    does not hold the removal starts at the ingestion it hides (the block would date the
+    answer from a chunk the reader is never served), or when a reader who holds it, or a
+    request with no caller, does not start at that ingestion."""
+    _scoped(monkeypatch, scope)
+    k = record_bound_ns(utc_now() - timedelta(days=1))
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        _chunk(URI, k - 100, TODAYS, reach_removed=(_REMOVAL,)),
+        _chunk(URI, k - 5, TODAYS),
+    )
+    assert await past_store.retained_from(ORG, NS, ch=tables) == k - oldest
+
+
+def _shadow_revisions(tmp_path: Path, k: int, at: datetime) -> KeptCH:
+    """A document's ingestions on the real tables: one under the namespace and one in its
+    derived shadow retired at `at`, the namespace's filed under its name and the shadow's
+    under the shadow's, one in the shadow live, and one of a shadow set the reader does
+    not hold, retired too."""
+    return KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _chunk(URI, k - 30, TODAYS),
+        _retired(URI, k - 30, TODAYS, at),
+        _in_shadow(URI, k - 20),
+        _retired(URI, k - 20, TODAYS, at, namespace=_SHADOW),
+        _in_shadow(URI, k - 10),
+        _in_shadow(URI, k - 5, label_set_id=_UNREAD_SET),
+        _retired(URI, k - 5, TODAYS, at, namespace=_SHADOW),
+    )
+
+
+@needs_clickhouse
+async def test_an_inspect_report_dates_a_shadow_ingestions_retirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`knowledge.inspect`'s revisions, on the real tables, for a reader of one label set
+    of the namespace's derived shadow (`_shadow_revisions`). Fails when the shadow
+    ingestion retired under the shadow's name reads as live, or when the ingestion of the
+    set the reader does not hold is listed."""
+    from server.knowledge.api.models_inspect import InspectDocument, KnowledgeInspectInput
+    from server.knowledge.app import inspect as ki
+
+    k = record_bound_ns(utc_now() - timedelta(days=1))
+    at = (utc_now() - timedelta(hours=1)).replace(microsecond=0, tzinfo=None)
+    tables = _shadow_revisions(tmp_path, k, at)
+    monkeypatch.setattr(past_store, "_default_client", lambda: tables)
+    monkeypatch.setattr(ki.document_drafts, "published_notes", AsyncMock(return_value={}))
+    monkeypatch.setattr(ki.store, "head_notes", AsyncMock(return_value={}))
+    _reads_shadow(True)
+    report = ki._Inspect(KnowledgeInspectInput(org=ORG, namespace=NS))
+    doc = InspectDocument.model_construct(source_uri=URI)
+    await report.revisions([doc])
+    assert not report.skipped and doc.revisions is not None
+    retired = at.replace(tzinfo=UTC)
+    assert [(r.doc_version, r.retired_at) for r in doc.revisions] == [
+        (k - 10, None),
+        (k - 20, retired),
+        (k - 30, retired),
+    ]
+
+
+@needs_clickhouse
+async def test_passages_as_served_date_a_shadow_ingestions_retirement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The passages a run was served, as the run-reliance read takes them, on the real
+    tables, for a reader of one label set of the namespace's derived shadow
+    (`_shadow_revisions`), with receipts naming each shadow ingestion. Fails when the
+    shadow ingestion retired under the shadow's name has no retirement, or when the
+    ingestion of the set the reader does not hold is stored or dated."""
+    k = record_bound_ns(utc_now() - timedelta(days=1))
+    at = (utc_now() - timedelta(hours=1)).replace(microsecond=0, tzinfo=None)
+    tables = _shadow_revisions(tmp_path, k, at)
+    monkeypatch.setattr(past_store, "_default_client", lambda: tables)
+    monkeypatch.setattr(documents_store, "label_hidden", AsyncMock(return_value=set()))
+    monkeypatch.setattr(documents_store, "revision_heads", AsyncMock(return_value={}))
+    monkeypatch.setattr(past_time, "_fenced", AsyncMock(return_value=False))
+    _reads_shadow(True)
+    named = {URI: [(k - 20, 0), (k - 10, 0), (k - 5, 0)]}
+    read = await past_time.passages_as_served(ORG, NS, named)
+    assert sorted(read.stored) == [(URI, k - 20), (URI, k - 10)]
+    assert read.retired == {(URI, k - 20): at}
 
 
 # ------------------------------------------- a search and what ranked its lexical leg

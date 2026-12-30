@@ -27718,6 +27718,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `frontend/src/views/admin/Curator.test.tsx` check N's side; the mixed-version gate
       does not check this rule.
 
+1089. **A `conflicts.list` row names the class its text is read by, and keeps `memory_id`
+      under `fields`** (no migration, no setting; one optional output field,
+      `source_class`, on `_ConflictRow` in `server/memory/api/models_conflicts.py`;
+      `list_conflicted` in `server/memory/store/conflicts.py`; `UNCLASSED_PEOPLE_UNDER` in
+      `server/memory/domain/prompt_fence.py`). N names `source_class` on a
+      `conflicts.list` row whose memory stores `imported` or `external`, `imported` for
+      one that stores no class or one it does not know, and on a decision's row served
+      with its record's people the stricter copied class of the row and that record, so an
+      MCP reply fences the row's `value`, `memory_type` and people as on any row that
+      names a copied class; N-1 names no class on the row and fences its people alone. N
+      keeps `memory_id` and that class on every row under `fields`, and fences a person
+      with no basis on a row under `rows` that holds `memory_id`, as on one that holds
+      `memory_key`, which a lean reply leaves out when it is empty; N-1 keeps `memory_key`
+      and `sensitivity` alone and tells the row by its key. N-1 refuses a `fields` list
+      that names `source_class` (422 `unknown_field`); a caller never needs to name it,
+      since N keeps it under every projection. Both builds read the same stored columns, N
+      the class with the rows its listing already locates, and nothing is stored: the
+      class is named and the fence applied when the reply is written. The field is
+      optional and left out for a row written in Loom. So during the upgrade the same call
+      names the class or not, and the same MCP reply holds those markers or not, by the
+      build that serves it, and a row that names no class is no sign that it was written
+      in Loom until every replica runs N. A `cut.next` of a `conflicts.list` reply names
+      the digest of its rows (`reply_set`), which holds every field of every row, so a
+      continuation of a page one build cut is served by the other with `set_changed: true`
+      where a row names a class or the call names `fields`, though no row changed. A
+      rollback needs no step. `tests/unit/test_conflicts_list.py`,
+      `tests/unit/test_high_rows_sql.py`, `tests/unit/test_untrusted_fence.py` and
+      `tests/integration/test_memory_conflicts.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
