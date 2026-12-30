@@ -144,10 +144,10 @@ _NOTE_DROPPED = f"tags = arrayFilter(t -> NOT startsWith(t, '{SET_ASIDE_NOTE}'),
 # Each rewrite is spelled out per table, so the mutation inventory test sees it.
 _MEMORY_SCRUB = f"""ALTER TABLE loom.memory UPDATE
     value = '"[REDACTED]"', value_json = '{{}}', evidence = '', rejection_reason = '',
-    entities = [], concepts = [], {_NOTE_DROPPED}"""
+    entities = [], concepts = [], applies_when = [], {_NOTE_DROPPED}"""
 _VERSIONS_SCRUB = f"""ALTER TABLE loom.memory_versions UPDATE
     value = '"[REDACTED]"', value_json = '{{}}', evidence = '', rejection_reason = '',
-    entities = [], concepts = [], {_NOTE_DROPPED}"""
+    entities = [], concepts = [], applies_when = [], {_NOTE_DROPPED}"""
 # The derived rows that do not serve the live head are deleted, not rewritten:
 # an UPDATE of memory_embeddings leaves patch parts that switch the fact leg's
 # codes-first read off, and the erasure purges delete these tables the same
@@ -809,7 +809,8 @@ async def key_derivative_scrubs(
     # Never a fence: it holds no text (no excerpt, no terms, a placeholder vector) and
     # keeps an older vector in flight hidden under a 'high' head.
     not_fence = (
-        "NOT (content_excerpt = '' AND embedding_dim = 0 AND empty(entities) AND empty(concepts))"
+        "NOT (content_excerpt = '' AND embedding_dim = 0 AND empty(entities)"
+        " AND empty(concepts) AND empty(applies_when))"
     )
     stale = f"((({other_text}) AND {not_newer}) OR {redacted}) AND {not_fence}"
     stale_chunk = "content_sha256 NOT IN {live:Array(FixedString(64))}"

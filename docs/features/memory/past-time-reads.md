@@ -473,9 +473,9 @@ The search reads the version history of the addressed namespace and nothing else
    that version or a later one, when any of its versions is `high`, and when a
    consolidation wrote it.
 2. **Two legs rank the set.** The vector leg orders the stored vectors of the keys
-   whose text is unchanged since, by distance to the query: a vector is kept only for a
-   key's current text, so a key edited since has none for its old text. The words leg
-   scores the first 2,048 characters of each version's text against the query's words.
+   whose value and `applies_when` phrases still match, by distance to the query.
+   A key keeps only its current vector. The words leg scores the phrases and the
+   first 2,048 characters of the value from the version held at the record time.
    The two orders are fused by reciprocal rank. `search_mode` `semantic` or `lexical`
    keeps one leg.
 3. **The guards of a read by key** then judge the candidates in rank order: the head

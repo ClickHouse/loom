@@ -4,6 +4,7 @@ and a procedure's situation."""
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from server.memory.domain.excerpt import build_excerpt
@@ -42,16 +43,22 @@ def key_axis_text(memory_key: str) -> str:
     return key.replace("_", " ").strip().lower()
 
 
+def with_cues(text: str, applies_when: Sequence[str] | None) -> str:
+    """Prefix retrieval text only. The stored answer and its display excerpt stay clean."""
+    return "\n".join((*applies_when, text)) if applies_when else text
+
+
 def _build_embed_text(
     serialized_value: str,
     *,
     memory_key: str = "",
     question_topic: str = "",
     read_escapes: bool = True,
+    applies_when: Sequence[str] | None = None,
 ) -> str:
     """The text we EMBED — distinct from the display/lexical excerpt.
 
-    Display, BM25 columns, and conflict-check keep the clean
+    Display and conflict-check keep the clean
     `build_excerpt`; only the embedding vector sees topic-keying. When
     `memory_embed_answer_topic` is on and `question_topic` is set (extractor
     marks genuine assistant-direct-answer facts), prepend the topic so a
@@ -72,11 +79,16 @@ def _build_embed_text(
         topic_words = re.findall(r"[a-z0-9]+", topic.lower())
         if topic_words and not all(w in base_words for w in topic_words):
             prefix = f"[topic: {topic}] "
-    return prefix + base if prefix else base
+    return with_cues(prefix + base, applies_when)
 
 
 def embedding_texts(
-    memory_type: str, value: Any, serialized_value: str, memory_key: str
+    memory_type: str,
+    value: Any,
+    serialized_value: str,
+    memory_key: str,
+    *,
+    applies_when: Sequence[str] | None = None,
 ) -> tuple[str, str, str]:
     """(excerpt, embed text, key-axis text) of one memory row — the texts memory.set stores
     and embeds, and every path that re-embeds a row must reproduce.
@@ -92,6 +104,8 @@ def embedding_texts(
     read_escapes = not procedure  # a procedure's text is no JSON: a backslash in it is written
     return (
         build_excerpt(text_source, memory_key=memory_key, read_escapes=read_escapes),
-        _build_embed_text(text_source, memory_key=memory_key, read_escapes=read_escapes),
+        _build_embed_text(
+            text_source, memory_key=memory_key, read_escapes=read_escapes, applies_when=applies_when
+        ),
         key_axis_text(memory_key),
     )

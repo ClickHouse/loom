@@ -700,6 +700,7 @@ def _only_reinforces(w: _SetWrite) -> bool:
         and _whole_seconds(row.get("valid_to")) == _whole_seconds(existing.valid_to)
         and str(row.get("sensitivity") or "") == str(existing.sensitivity or "")
         and sorted(row.get("files") or []) == sorted(existing.files or [])
+        and (row.get("applies_when") or []) == (getattr(existing, "applies_when", None) or [])
         and str(row.get("source_resource_id") or "") == str(existing.source_resource_id or "")
         and str(row.get("source_class") or "") == str(existing.source_class or "")
     )
@@ -1117,7 +1118,11 @@ async def _set_embed(w: _SetWrite, embedder: Any) -> None:
     # excerpt the procedure's text only (situation, name, steps); the verbatim value column
     # is untouched.
     excerpt, embed_text, key_text = embedding_texts(
-        input.memory_type, input.value, serialized_value, input.memory_key
+        input.memory_type,
+        input.value,
+        serialized_value,
+        input.memory_key,
+        applies_when=w.memory_row.get("applies_when"),
     )
     retired = restates.set_retired_text(w)
     texts = [embed_text, key_text] if key_text else [embed_text]

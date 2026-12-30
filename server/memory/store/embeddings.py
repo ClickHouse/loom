@@ -579,7 +579,7 @@ async def stub_heads(
             ch,
             keys[start : start + _HEAD_READ_BATCH],
             sequential,
-            ("sensitivity", "memory_type", "value", "content_sha256"),
+            ("sensitivity", "memory_type", "value", "content_sha256", "applies_when"),
         )
         heads |= {identity_key(r): r for r in rows}
     return heads
@@ -727,10 +727,20 @@ async def queue_heads_for_embedding(
             ch,
             [identity_key(h) for h in batch],
             sequential=sequential,
-            columns=(*IDENTITY_COLUMNS, "scope", "embedding_model", "content_sha256"),
+            columns=(
+                *IDENTITY_COLUMNS,
+                "scope",
+                "embedding_model",
+                "content_sha256",
+                "applies_when",
+            ),
         )
         mirrored = {
-            (identity_key(e), hash_text(e.get("content_sha256")))
+            (
+                identity_key(e),
+                hash_text(e.get("content_sha256")),
+                tuple(e.get("applies_when") or ()),
+            )
             for e in held
             if e.get("scope") == _STUB_SCOPE and e.get("embedding_model") == embedding_model
         }
@@ -752,12 +762,17 @@ async def queue_heads_for_embedding(
     return queued
 
 
-def _mirrored(head: Mapping[str, Any], mirrored: set[tuple[IdentityKey, str]]) -> bool:
-    """A live embedding row in the stub's slot carries the head's content hash. A head
+def _mirrored(
+    head: Mapping[str, Any], mirrored: set[tuple[IdentityKey, str, tuple[str, ...]]]
+) -> bool:
+    """A live embedding row in the stub's slot carries the head's content hash and cues. A head
     stored without a hash is never taken as mirrored (two defaults prove no shared text):
     its stub is built, and the insert refuses it."""
     sha = hash_text(head.get("content_sha256"))
-    return is_content_hash(sha) and (identity_key(head), sha) in mirrored
+    return (
+        is_content_hash(sha)
+        and (identity_key(head), sha, tuple(head.get("applies_when") or ())) in mirrored
+    )
 
 
 def _unproven_retirement(row: Mapping[str, Any], overrides: Mapping[str, Any] | None) -> bool:
@@ -1324,7 +1339,7 @@ async def published_vectors(
     ch: _CHClient | None = None,
 ) -> list[list[float] | None]:
     """The live vector of `model` of each revision's key (`live_vectors`) when it is one of
-    the revision's text, by content hash: what a semantic admission measures a gap's
+    the revision's text, by content hash and cues: what a semantic admission measures a gap's
     published rows by. An empty vector when ClickHouse holds none of that text: the key has
     no live row (deleted since, or never held, as for a key a restore brings back), or its
     live row is a stub, or another text's, such as the one a restore replaced until the
@@ -1345,7 +1360,7 @@ async def published_vectors(
         held = hash_text(row["content_sha256"])
         if not (is_content_hash(sha) and is_content_hash(held)):
             out.append(None)
-        elif held != sha:
+        elif held != sha or row.get("applies_when", []) != r.get("applies_when", []):
             out.append([])
         else:
             out.append(list(row["embedding"]))
@@ -1369,7 +1384,8 @@ async def _live_vector_rows(
     return await query_all_sliced(
         ch or _default_client(),
         f"""
-        SELECT agent, user_id, session_id, memory_key, content_sha256, embedding_dim, embedding
+        SELECT agent, user_id, session_id, memory_key, content_sha256, applies_when,
+               embedding_dim, embedding
         FROM loom.memory_embeddings FINAL
         PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND embedding_model = {{model:String}}

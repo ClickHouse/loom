@@ -5837,6 +5837,7 @@ CREATE TABLE IF NOT EXISTS loom.memory
     `verified_via` LowCardinality(String) DEFAULT '',
     `confirmed_at` Nullable(DateTime) DEFAULT NULL,
     `capture_demote_days` Nullable(UInt32) DEFAULT NULL,
+    `applies_when` Array(String) DEFAULT [],
     INDEX type_skip memory_type TYPE set(8) GRANULARITY 4,
     INDEX pinned_skip pinned TYPE set(2) GRANULARITY 4,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -6260,7 +6261,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     `valid_at` Nullable(DateTime) DEFAULT NULL,
     `valid_to` Nullable(DateTime) DEFAULT NULL,
     `invalid_at` Nullable(DateTime) DEFAULT NULL,
-    `content_excerpt_lc` String MATERIALIZED lower(content_excerpt) CODEC(ZSTD(3)),
+    `content_excerpt_lc` String MATERIALIZED lower(arrayStringConcat(arrayPushBack(applies_when, content_excerpt), ' ')) CODEC(ZSTD(3)),
     `memory_key_embedding` Array(BFloat16) DEFAULT [] CODEC(Quantized('rabitq', 3072, 0)),
     `memory_key_embedding_dim` UInt16 DEFAULT 0,
     `reinforcement_count` UInt32 DEFAULT 1,
@@ -6269,7 +6270,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     `source_resource_id` String DEFAULT '',
     `source_class` LowCardinality(String) DEFAULT '',
     `verified` UInt8 DEFAULT 0,
-    `content_excerpt_stem` String MATERIALIZED arrayStringConcat(arrayMap(t -> stem(t, 'en'), splitByNonAlpha(lower(content_excerpt))), ' ') CODEC(ZSTD(3)),
+    `content_excerpt_stem` String MATERIALIZED arrayStringConcat(arrayMap(t -> stem(t, 'en'), splitByNonAlpha(content_excerpt_lc)), ' ') CODEC(ZSTD(3)),
     `content_excerpt_lemma` String DEFAULT '' CODEC(ZSTD(3)),
     `expires_at` Nullable(DateTime) DEFAULT NULL,
     `content_sha256` String DEFAULT '',
@@ -6279,6 +6280,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     `warm_days` UInt16 DEFAULT 0,
     `label_set_id` UInt64 DEFAULT 0,
     `reach_removed` Array(String) DEFAULT [],
+    `applies_when` Array(String) DEFAULT [],
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX conflict_checked_at_skip conflict_checked_at TYPE minmax GRANULARITY 4,
     INDEX tags_skip tags TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -7098,6 +7100,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `verified_via` LowCardinality(String) DEFAULT '',
     `confirmed_at` Nullable(DateTime) DEFAULT NULL,
     `capture_demote_days` Nullable(UInt32) DEFAULT NULL,
+    `applies_when` Array(String) DEFAULT [],
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -11860,7 +11863,8 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `pinned_by` LowCardinality(String),
     `verified_via` LowCardinality(String),
     `confirmed_at` Nullable(DateTime),
-    `capture_demote_days` Nullable(UInt32)
+    `capture_demote_days` Nullable(UInt32),
+    `applies_when` Array(String)
 )
 AS SELECT
     org,
@@ -11939,7 +11943,8 @@ AS SELECT
     pinned_by,
     verified_via,
     confirmed_at,
-    capture_demote_days
+    capture_demote_days,
+    applies_when
 FROM loom.memory;
 
 -- loom.session_brief_revisions_mv

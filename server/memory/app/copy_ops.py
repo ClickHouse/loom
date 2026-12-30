@@ -175,7 +175,11 @@ async def search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | N
     # Before the version row lands beside an embedding the coded table refuses.
     await codes_state.refuse_width("memory_embeddings", embedder.dim)
     excerpt, embed_text, key_text = embedding_texts(
-        row["memory_type"], value, row["value"], row["memory_key"]
+        row["memory_type"],
+        value,
+        row["value"],
+        row["memory_key"],
+        applies_when=row.get("applies_when"),
     )
     vectors = await document_vectors(
         embedder, [embed_text, key_text] if key_text else [embed_text], path="memory"

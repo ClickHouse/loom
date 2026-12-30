@@ -709,3 +709,22 @@ def test_the_snapshot_status_is_the_memory_status_column() -> None:
     assert set(typing.get_args(_SnapshotMemoryRow.model_fields["status"].annotation)) == set(
         re.findall(r"'([a-z]+)'", enum)
     )
+
+
+def test_cues_travel_through_snapshot_restore_and_instance_merge() -> None:
+    from server.cli.instance_import import _bulk_entry
+    from server.memory.app import snapshot_rows
+
+    row = _ch_row("plain_string", raw_json_column=False)
+    row["applies_when"] = ["alert fires twice"]
+    fields = snapshot_rows.snapshot_fields(row, _SnapshotMemoryRow.model_fields)
+    memory = _SnapshotMemoryRow.model_validate(fields)
+    (restored,) = snapshot_rows.restore_rows(
+        [snapshot_rows.RestoredRow.as_sent(memory)],
+        org="o",
+        target_namespace="n",
+        rebind_agent=None,
+        version_base=100,
+        actor="alice",
+    )
+    assert restored["applies_when"] == _bulk_entry(memory)["applies_when"] == row["applies_when"]

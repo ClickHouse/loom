@@ -197,6 +197,7 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
         memory_type=input.memory_type or source.memory_type,
         value=source.value if input.value is None else input.value,
         tags=tags,
+        applies_when=source.applies_when,
         entities=list(source.entities or []) if input.entities is None else list(input.entities),
         confidence=float(source.confidence),
         # A row an older build restored from a delete_version tombstone still holds its

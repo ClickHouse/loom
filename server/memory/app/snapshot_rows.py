@@ -147,7 +147,16 @@ _INT_COLUMNS = frozenset(
     {"version", "evidence_count", "recall_count", "reinforcement_count", "char_limit"}
 )
 _LIST_COLUMNS = frozenset(
-    {"tags", "entities", "conflict_with", "files", "concepts", "input_namespaces", "reach_removed"}
+    {
+        "tags",
+        "entities",
+        "conflict_with",
+        "files",
+        "concepts",
+        "applies_when",
+        "input_namespaces",
+        "reach_removed",
+    }
 )
 
 

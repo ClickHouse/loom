@@ -243,6 +243,7 @@ class MemoryRow(BaseModel):
     # (functions / symbols / libraries / error tokens).
     files: list[str] = Field(default_factory=list)
     concepts: list[str] = Field(default_factory=list)
+    applies_when: list[str] = Field(default_factory=list)
 
     @classmethod
     def from_snapshot(cls, source: Any, **overrides: Any) -> MemoryRow:
@@ -420,6 +421,7 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "content_sha256",
     "files",
     "concepts",
+    "applies_when",
     "verified_by",
     "verified_at",
     "verified_sha256",
@@ -609,6 +611,7 @@ def build_memory_version_row(
             "conflict_with",
             "files",
             "concepts",
+            "applies_when",
             "input_namespaces",
             "reach_removed",
         ):
@@ -761,6 +764,7 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     "tags": [],
     "files": [],
     "concepts": [],
+    "applies_when": [],
     "valid_at": None,
     "valid_to": None,
     "char_limit": None,
@@ -861,6 +865,7 @@ EMBEDDING_PERSISTED_COLS: dict[str, Any] = {
     "verified": 0,
     "files": [],
     "concepts": [],
+    "applies_when": [],
     # The memory row's label set and removals (`label_scope.DEPENDENT_COLUMNS`), which a
     # read of this row without its head applies.
     "label_set_id": 0,
@@ -888,9 +893,12 @@ def build_embedding_row(**overrides: Any) -> dict[str, Any]:
     # server-side <lemmatizers> dictionary (unavailable on ClickHouse Cloud).
     # Same 'en' model the query side uses, so stored and query lemmas agree.
     if not row.get("content_excerpt_lemma"):
+        from server.memory.domain.embed_text import with_cues
         from server.memory.domain.lemmatize import lemmagen_lemma_text
 
-        row["content_excerpt_lemma"] = lemmagen_lemma_text(row.get("content_excerpt") or "")
+        row["content_excerpt_lemma"] = lemmagen_lemma_text(
+            with_cues(row.get("content_excerpt") or "", row.get("applies_when"))
+        )
     now = naive_utc_now()
     for col in _EMBEDDING_NONNULL_DATETIMES:
         if row.get(col) is None:
@@ -964,6 +972,7 @@ def search_document_row(
         created_at=naive_utc_now(),
         tags=list(memory_row.get("tags") or []),
         files=memory_row["files"],
+        applies_when=memory_row.get("applies_when") or [],
         entities=memory_row["entities"],
         source_resource_id=memory_row["source_resource_id"],
         valid_at=memory_row.get("valid_at"),
@@ -1256,6 +1265,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         source_resource_id=row.get("source_resource_id", "") or "",
         files=[str(x) for x in (row.get("files") or [])],
         concepts=[str(x) for x in (row.get("concepts") or [])],
+        applies_when=[str(x) for x in (row.get("applies_when") or [])],
         verified_by=row.get("verified_by", "") or "",
         verified_at=row.get("verified_at"),
         verified_sha256=row.get("verified_sha256", "") or "",

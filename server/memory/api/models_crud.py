@@ -32,6 +32,7 @@ from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
     AS_OF_HELP,
     KNOWN_AS_OF_HELP,
+    AppliesWhen,
     FileRefs,
     HoldsPrivateNotes,
     IdentityName,
@@ -773,6 +774,9 @@ class MemorySetInput(
     # Unset = detected from the value; a rewrite that detects none keeps the
     # row's; [] clears.
     files: FileRefs | None = None
+    applies_when: Annotated[AppliesWhen | None, LEDGER_WITHHELD] = Field(
+        default=None, json_schema_extra=MCP_HIDDEN
+    )
     # The writer's own confidence in the fact, 0..1 (1.0 = certain).
     confidence: float = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known

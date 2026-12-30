@@ -25,6 +25,7 @@ from server.memory.api.models_common import (
     AS_OF_HELP,
     HIGH_TEXT,
     KNOWN_AS_OF_HELP,
+    AppliesWhen,
     ChecksHeld,
     MemorySetPeer,
     MemoryType,
@@ -147,6 +148,7 @@ class _BulkSetEntry(LabelFields):
     # tokens) from the extraction path, persisted as array filters for
     # "what touches this file" / "what fixed this error".
     files: list[str] = Field(default_factory=list, fail_fast=True)
+    applies_when: AppliesWhen | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     concepts: list[str] = Field(default_factory=list, fail_fast=True)
     # Concept phrases the fact is ABOUT (extractor `topics`).
     # Graph-only: they become co-occurrence nodes and `about` triples, not a

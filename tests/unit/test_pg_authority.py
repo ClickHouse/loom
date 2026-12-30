@@ -8511,6 +8511,7 @@ async def test_a_search_document_is_built_only_while_the_head_serves_it(
         "redacted": {**newer, "memory_key": "redacted", "redacted_at": "2026-01-01 00:00:00"},
         "high": {**newer, "memory_key": "high", "sensitivity": "high"},
         "other": {**newer, "memory_key": "other", "content_sha256": "b" * 64},
+        "cues": {**newer, "memory_key": "cues", "applies_when": ["another symptom"]},
         "unhashed": {**newer, "memory_key": "unhashed", "content_sha256": ""},
     }
 

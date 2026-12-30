@@ -154,6 +154,12 @@ class _Held:
     undecided: bool = False
     step: _Step | None = None
 
+    @property
+    def applies_when(self) -> list[str]:
+        if isinstance(self.row, dict):
+            return self.row.get("applies_when") or []
+        return getattr(self.row, "applies_when", None) or []
+
 
 @dataclass
 class BatchRetry:
@@ -265,6 +271,7 @@ class _BulkWriteState:
     value_updates_linked: int = 0
     # (row_idx, embed_text, excerpt, key_text) per searchable kept entry.
     pending: list[tuple[int, str, str, str]] = field(default_factory=list)
+    embedder: Any = None
     # (entry, serialized_value, tags, entities, expires_at) per kept entry.
     entry_metas: list[tuple[Any, str, list[str], list[str], datetime | None]] = field(
         default_factory=list
@@ -679,6 +686,8 @@ def _says_otherwise(state: _BulkWriteState, entry: Any, held: _Held, session: st
     not to a row a person stands behind (`protection_gate.holds`). A `decided` entry whose
     own tags read undecided (a rule only the assistant said) says otherwise only by the
     `decision:proposed` it removes."""
+    if entry.applies_when is not None and entry.applies_when != held.applies_when:
+        return True
     said = entry.tags or ()
     if entry._branch_unknown:
         said = fact_scope.without_fallback(said, held.tags)
@@ -855,6 +864,7 @@ def _bulk_append_pending(state: _BulkWriteState, entry: Any, serialized_value: s
                 serialized_value,
                 memory_key=entry.memory_key,
                 question_topic=entry_topic,
+                applies_when=state.memory_rows[-1].get("applies_when"),
             ),
             build_excerpt(
                 serialized_value,
@@ -975,8 +985,15 @@ async def _settle_step(
         return StepOutcome.PROTECTED
     if _changes_locked_expiry(state, step.entry, sha, expires_at):
         return StepOutcome.LOCKED
-    if step.verdict is not None and fact_scope.scope_key(row["tags"], session) != judged_scope:
-        # A verdict reached on the peers of another scope says nothing of this row's.
+    changed_cues = step.embedding is not None and step.embedding.get("applies_when", []) != row.get(
+        "applies_when", []
+    )
+    if changed_cues:
+        await _correct_cues(state, step)
+    if step.verdict is not None and (
+        changed_cues or fact_scope.scope_key(row["tags"], session) != judged_scope
+    ):
+        # The earlier verdict used a different vector or a different scope.
         step.verdict = await judge(step)
     target = verdict_target(step.verdict)
     step.stale = bool(target) and target in rewritten
@@ -1021,6 +1038,33 @@ def _evidence_class(state: _BulkWriteState, entry: Any, entry_sha: str, held: _H
     return stated or (held.evidence_class if held.sha == entry_sha else "")
 
 
+async def _correct_cues(state: _BulkWriteState, step: _Step) -> None:
+    """A prior entry of this key did not land. Retry only the vector that used its cues."""
+    from server.memory.store import build_embedding_row
+
+    doc = step.embedding
+    assert doc is not None
+    cues = step.row["applies_when"]
+    text = _build_embed_text(
+        step.row["value"],
+        memory_key=step.entry.memory_key,
+        question_topic=step.entry.question_topic or "",
+        applies_when=cues,
+    )
+    # Keep any contextualizer prefix already added to this entry.
+    excerpt = build_excerpt(
+        step.row["value"],
+        memory_key=step.entry.memory_key,
+        is_answer=bool((step.entry.question_topic or "").strip()),
+    )
+    text = doc["content_excerpt"].removesuffix(excerpt) + text
+    (vector,) = await state.embedder.embed_many(
+        await fit_inputs(state.embedder, [text], path="memory")
+    )
+    doc.update(applies_when=cues, embedding=list(vector), content_excerpt_lemma="")
+    step.embedding = build_embedding_row(**doc)
+
+
 def _relabel(state: _BulkWriteState, step: _Step, held: _Held) -> None:
     """Give a built row the level, expiry, tags and evidence class it takes over what its
     key holds now. It was built over the key's latest row in the batch, which may not have
@@ -1028,6 +1072,8 @@ def _relabel(state: _BulkWriteState, step: _Step, held: _Held) -> None:
     row = step.row
     sha = str(row["content_sha256"])
     row["evidence_class"] = _evidence_class(state, step.entry, sha, held)
+    if step.entry.applies_when is None:
+        row["applies_when"] = held.applies_when
     labels = _labels(state, step.entry, sha, step.own_level, held)
     level, expires_at, on_expire = labels
     tags = _row_tags(state, step.entry, sha, step.base_tags, level, held)
@@ -1341,6 +1387,9 @@ async def _bulk_build_rows(
             # derives columns from rows[0].keys(), and under RMT FINAL an omitted
             # array would zero a prior facet on overwrite.
             "files": list(getattr(entry, "files", None) or []),
+            "applies_when": entry.applies_when
+            if entry.applies_when is not None
+            else held.applies_when,
             "concepts": list(getattr(entry, "concepts", None) or []),
             # Grounding: the grade and quote ride on every row
             # for the same rows[0].keys() reason as the facets above.
@@ -1474,6 +1523,7 @@ async def _bulk_embed_rows(
         {ent for entry in input.entries for ent in entity_list(entry.entities or [])}
     )
     entity_embeddings: dict[str, list[float]] = {}
+    state.embedder = embedder
     state.pending = await _bulk_contextualize(input, state.pending, clock, state.retry.contexts)
     if state.pending:
         # ONE batched embed call: value texts first, key texts appended.
@@ -1535,6 +1585,7 @@ async def _bulk_embed_rows(
                     tags=e_tags,
                     entities=e_ents,
                     files=list(getattr(entry, "files", None) or []),
+                    applies_when=state.memory_rows[idx].get("applies_when") or [],
                     concepts=list(getattr(entry, "concepts", None) or []),
                     temporal_anchor=parse_iso_dt(entry.temporal_anchor),
                     temporal_confidence=(

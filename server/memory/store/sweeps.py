@@ -278,7 +278,7 @@ async def _stub_rows(
         f"""
         SELECT org, namespace, agent, user_id, session_id, memory_key,
                memory_type, scope, content_excerpt, embedding_model, created_at,
-               embed_attempts, run_id, entities, tags, files, concepts,
+               embed_attempts, run_id, entities, tags, files, concepts, applies_when,
                valid_at, valid_to, invalid_at, expires_at,
                temporal_anchor, temporal_confidence,
                reinforcement_count, last_reinforced_at,
@@ -321,6 +321,7 @@ EMBEDDING_MIRROR: dict[str, str] = {
             "tags",
             "files",
             "concepts",
+            "applies_when",
             "valid_at",
             "valid_to",
             "expires_at",

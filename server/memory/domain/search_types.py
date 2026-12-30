@@ -285,7 +285,7 @@ class SearchQuery:
     # or extracted row from being boosted like something the user said.
     source_class_boost_eligible: list[str] | None = None
     # A search at another time: the statement that selects `(agent, user_id, session_id,
-    # memory_key, content hash)` of each key's head at the record bound, and its
+    # memory_key, content hash, applies_when)` of each key's head at the record bound, and its
     # parameters. When set, the fact leg ranks only the stored vectors that statement
     # names, in place of its live-state tests and its filters. None = today's rows.
     as_of_set: tuple[str, dict[str, Any]] | None = None

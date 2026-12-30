@@ -116,6 +116,7 @@ async def test_a_published_vector_measures_only_a_revision_of_its_own_text() -> 
         "n",
         [
             revision("k1", a),
+            {**revision("k1", a), "applies_when": ["other symptom"]},
             revision("k1", b),
             revision("k1", ""),
             revision("k2", a),
@@ -131,6 +132,7 @@ async def test_a_published_vector_measures_only_a_revision_of_its_own_text() -> 
     )
     assert [None if v is None else set(v) for v in got] == [
         {1.0},
+        set(),
         set(),
         None,
         None,

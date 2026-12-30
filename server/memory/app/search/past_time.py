@@ -759,11 +759,11 @@ async def _shared_hits(
 
 async def _measure_words_hits(
     input: MemorySearchInput,
-    hits: Sequence[_MemorySearchHit],
+    served: Sequence[_Served],
     vector: list[float] | None,
     model: str,
 ) -> None:
-    """Gives each of `hits` that only the words leg returned the distance of its text's
+    """Gives each served hit that only the words leg returned the distance of its text's
     stored vector, when the text has one: the vector leg ranked it past its limit, or the
     codes-first shortlist (`store.codes_settings`) left it out. The hit is then given that
     vector's similarity and `matched_on: vector`, and keeps its rank score and place; a hit
@@ -771,14 +771,18 @@ async def _measure_words_hits(
     (`answer_first.similarity_unmeasured`). One read of each kind, of the served hits
     alone, a form field's worth of them per statement."""
     words = {
-        (*h._row_identity, h.memory_key): h
-        for h in hits
+        (*h._row_identity, h.memory_key): (h, row)
+        for h, row in served
         if h.matched_on == "words" and h._row_identity is not None
     }
     if vector is None or not words:
         return
-    held = [(key, h._row_content_sha256) for key, h in words.items() if not _is_shared(key)]
-    pairs = [(h.memory_key, h.version) for key, h in words.items() if _is_shared(key)]
+    held = [
+        (key, h._row_content_sha256, row.applies_when)
+        for key, (h, row) in words.items()
+        if row is not None and not _is_shared(key)
+    ]
+    pairs = [(h.memory_key, h.version) for key, (h, _) in words.items() if _is_shared(key)]
     org = input.org
     label = await label_scope.scope(org, [input.namespace])
     found: list[Candidate] = []
@@ -788,7 +792,7 @@ async def _measure_words_hits(
         if pairs:
             found += await store.shared_stored_distances(org, model, vector, pairs, label=label)
     distances = {c.key: c.measure for c in found}
-    for key, h in words.items():
+    for key, (h, _) in words.items():
         if (distance := distances.get(key)) is not None:
             h.distance, h.similarity = distance, max(0.0, 1.0 - distance)
             h.matched_on = "vector"
@@ -845,7 +849,7 @@ async def search_at(
     served = sorted(served + shared_served, key=lambda pair: -pair[0].rank_score)
     served = served[: int(input.top_k)]
     hits = [hit for hit, _ in served]
-    await _measure_words_hits(input, hits, vector, model)
+    await _measure_words_hits(input, served, vector, model)
     for _, row in served:
         if row is not None:
             note_row(row)  # the revision this search served with its text

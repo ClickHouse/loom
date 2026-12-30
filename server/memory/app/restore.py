@@ -679,6 +679,7 @@ async def _restore_embedding_mirror(
             files=list(getattr(existing, "files", None) or []),
             content_sha256=served_content_sha256(existing.value),
             concepts=list(getattr(existing, "concepts", None) or []),
+            applies_when=list(getattr(existing, "applies_when", None) or []),
             status=status,
             temporal_anchor=existing.temporal_anchor,
             temporal_confidence=getattr(existing, "temporal_confidence", 0.0),

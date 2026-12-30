@@ -685,9 +685,9 @@ async def test_bm25_hybrid_uses_aligned_bm25_tokens() -> None:
     assert params["query_tokens"] == ["deploy", "deploys"]
     assert params["bm25_idfs"] == [1.0, 2.0]
 
-    words = f"arrayMap(t -> lowerUTF8(t), {bm25.words_sql('e.content_excerpt')})"
+    words = f"arrayMap(t -> lowerUTF8(t), {bm25.words_sql('e.content_excerpt_lc')})"
     assert bm25.token_counts_sql(words, "{query_tokens:Array(String)}") in sql
-    assert "countSubstringsCaseInsensitive(e.content_excerpt, tok)" not in sql
+    assert "countSubstringsCaseInsensitive(e.content_excerpt_lc, tok)" not in sql
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -707,7 +707,7 @@ def test_bm25_hybrid_counts_whole_words_not_substrings() -> None:
     rows = run(
         [],
         f"SELECT e.content_excerpt, {expr} AS score "
-        "FROM (SELECT arrayJoin({rows:Array(String)}) AS content_excerpt) AS e",
+        "FROM (SELECT arrayJoin({rows:Array(String)}) AS content_excerpt, lower(content_excerpt) AS content_excerpt_lc) AS e",
         params,
     )
     mid, steep = _bm25_sigmoid_params(len(tokens), sum(idfs) * (bm25.K1 + 1))

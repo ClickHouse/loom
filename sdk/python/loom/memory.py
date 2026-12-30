@@ -1157,12 +1157,13 @@ class MemoryClient:
         confidence: float,
         source_trace: str,
         labels: list[str] | None = None,
+        applies_when: list[str] | None = None,
         **options: Any,
     ) -> dict[str, Any]:
         """The `memory.set` / `memory.pin` body. An option rides only when set:
         None, False and an empty string or list are unset; 0 is a value.
         `labels` rides whenever it is not None: `[]` declares content from
-        outside Loom."""
+        outside Loom. An empty `applies_when` clears prior cues."""
         payload = self._identity(user_id, session_id, run_id=run_id, agent_id=agent_id)
         payload.update(
             {
@@ -1183,6 +1184,8 @@ class MemoryClient:
             payload[name] = v
         if labels is not None:
             payload["labels"] = list(labels)
+        if applies_when is not None:
+            payload["applies_when"] = list(applies_when)
         return payload
 
     async def get(
@@ -1262,6 +1265,7 @@ class MemoryClient:
         tags: list[str] | None = None,
         entities: list[str] | None = None,
         files: list[str] | None = None,
+        applies_when: list[str] | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
@@ -1295,11 +1299,10 @@ class MemoryClient:
         strings ("ops", "critical", "team-foo"). `memory_type` defaults to
         `"semantic"` and is rarely worth setting explicitly.
 
-        `entities` seeds named things (identifiers, error codes, symbols)
-        on the row directly, so `entity_filter` search and `memory.timeline`
-        find them immediately — without waiting on server-side LLM extraction
-        (which skips point writes under a keyless/fake provider). Stored
-        lowercased.
+        `entities` stores lowercased identifiers, error codes and symbols immediately
+        for `entity_filter` and `memory.timeline`, even when LLM extraction is off.
+
+        `applies_when` holds up to eight short recall phrases. Omit to keep, [] to clear.
 
         `files`: repository-relative references for file context and code linking.
         A code namespace or explicit `repo:<id>` tag selects the repository.
@@ -1421,6 +1424,7 @@ class MemoryClient:
             source_trace=source_trace,
             tags=tags,
             entities=entities,
+            applies_when=applies_when,
             ttl_seconds=ttl_seconds,
             on_expire=on_expire,
             expire_reason=expire_reason,
@@ -1558,6 +1562,7 @@ class MemoryClient:
         *,
         tags: list[str] | None = None,
         entities: list[str] | None = None,
+        applies_when: list[str] | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
@@ -1606,6 +1611,7 @@ class MemoryClient:
             source_trace=source_trace,
             tags=tags,
             entities=entities,
+            applies_when=applies_when,
             ttl_seconds=ttl_seconds,
             on_expire=on_expire,
             expire_reason=expire_reason,

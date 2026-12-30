@@ -2034,6 +2034,7 @@ def _bulk_entry(m: Any) -> dict[str, Any]:
         "char_limit": m.char_limit,
         "files": m.files,
         "concepts": m.concepts,
+        "applies_when": m.applies_when,
         "evidence": "" if cited else m.evidence,
         "grounding": "" if cited else m.grounding,
         "sensitivity": m.sensitivity,

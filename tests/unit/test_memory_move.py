@@ -277,13 +277,14 @@ def _redirect_row(ch: _CH) -> dict[str, Any]:
 def test_plain_move_writes_the_destination_through_memory_set_with_the_sources_columns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    h = _Harness(monkeypatch, source=_source())
+    h = _Harness(monkeypatch, source=_source(applies_when=["replica lag"]))
     out = _move(_inp())
 
     assert len(h.set_inputs) == 1
     s = h.set_inputs[0]
     assert (s.memory_key, s.value, s.memory_type) == (_TO, _OLD_VALUE, "semantic")
     assert (s.tags, s.entities, s.confidence) == (["alert", "replica"], ["ch-3"], 0.9)
+    assert s.applies_when == ["replica lag"]
     assert (s.valid_at, s.source_resource_id) == (datetime(2026, 9, 15), "res-1")
     assert s.source_trace == "observed://alertmanager"
     # the rename stays with the row's writer

@@ -1392,6 +1392,7 @@ type BulkSetEntry struct {
 	CharLimit           Optional[int64]               `json:"char_limit,omitempty"`
 	Pinned              *bool                         `json:"pinned,omitempty"`
 	Files               *[]string                     `json:"files,omitempty"`
+	AppliesWhen         Optional[[]string]            `json:"applies_when,omitempty"`
 	Concepts            *[]string                     `json:"concepts,omitempty"`
 	Topics              *[]string                     `json:"topics,omitempty"`
 	QuestionTopic       *string                       `json:"question_topic,omitempty"`
@@ -22538,6 +22539,7 @@ type MemorySetInput struct {
 	Relations           *[][3]string                `json:"relations,omitempty"`
 	EntityTypes         Optional[map[string]string] `json:"entity_types,omitempty"`
 	Files               Optional[[]string]          `json:"files,omitempty"`
+	AppliesWhen         Optional[[]string]          `json:"applies_when,omitempty"`
 	Confidence          *float64                    `json:"confidence,omitempty"`
 	SourceTrace         *string                     `json:"source_trace,omitempty"`
 	SourceClass         Optional[string]            `json:"source_class,omitempty"`
@@ -31347,6 +31349,7 @@ type SnapshotLabelledRow struct {
 	OnExpire                   *string          `json:"on_expire,omitempty"`
 	ExpireReason               *string          `json:"expire_reason,omitempty"`
 	Files                      *[]string        `json:"files,omitempty"`
+	AppliesWhen                *[]string        `json:"applies_when,omitempty"`
 	Concepts                   *[]string        `json:"concepts,omitempty"`
 	InputNamespaces            *[]string        `json:"input_namespaces,omitempty"`
 	ReachRemoved               *[]string        `json:"reach_removed,omitempty"`
@@ -31419,6 +31422,7 @@ type SnapshotMemoryRow struct {
 	OnExpire                   *string          `json:"on_expire,omitempty"`
 	ExpireReason               *string          `json:"expire_reason,omitempty"`
 	Files                      *[]string        `json:"files,omitempty"`
+	AppliesWhen                *[]string        `json:"applies_when,omitempty"`
 	Concepts                   *[]string        `json:"concepts,omitempty"`
 	InputNamespaces            *[]string        `json:"input_namespaces,omitempty"`
 	ReachRemoved               *[]string        `json:"reach_removed,omitempty"`

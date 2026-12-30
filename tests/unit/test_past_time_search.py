@@ -163,7 +163,9 @@ async def test_a_hit_only_the_words_leg_returned_takes_its_texts_stored_vector(
     [hit] = out.results
     assert (hit.matched_on, hit.similarity) == (matched_on, similarity)
     assert hit.distance == (1.0 if stored is None else stored)
-    assert [(p["keys"], p["held"], p["leg_limit"]) for p in asked] == [([KEY], [(*KEY, "abc")], 1)]
+    assert [(p["keys"], p["held"], p["leg_limit"]) for p in asked] == [
+        ([KEY], [(*KEY, "abc", [])], 1)
+    ]
 
 
 async def test_a_hit_given_its_stored_vector_keeps_the_place_its_words_gave_it(
@@ -423,13 +425,13 @@ def test_the_as_of_set_reads_the_history_alone_and_leaves_out_what_meaning_may_n
 def test_the_as_of_set_reads_a_head_as_two_values_ordered_by_one_number(
     served: tuple[str, ...] | None,
 ) -> None:
-    """Each key's head is read as its content hash and whether it passes the head test,
+    """Each key's head is read as its embedding inputs and whether it passes the head test,
     in the order of one number. Fails when the statement reads a head column by column
     or orders the rows of a key by a pair again: either form costs every search a
     multiple of the statement's time."""
     sql = _as_of(served=served).sql
     assert sql.count("argMaxIf(") == 2, sql
-    assert "AS head_sha" in sql and "AS head_passes" in sql
+    assert "AS head_text" in sql and "AS head_passes" in sql
     assert "(head_differs OR head_passes)" in sql
     assert "(version, cityHash64(" not in sql and "(version, bitNot(" not in sql
 
@@ -439,6 +441,8 @@ def test_the_vector_leg_orders_todays_vectors_of_the_set_by_distance() -> None:
     sql, params = store.vector_leg(as_of, "o", "n", "m", [0.1, 0.2], 60, label=_LABEL)
     assert "FROM loom.memory_embeddings AS e FINAL" in sql
     assert "ORDER BY value_distance ASC" in sql and "LIMIT {leg_limit:UInt32}" in sql
+    assert "e.content_sha256, e.applies_when" in sql
+    assert "toStringCutToZero(content_sha256), applies_when" in sql
     assert as_of.by_hash() in sql and params["leg_limit"] == 60
     where = sql.split("WHERE", 1)[1]
     for live in ("e.tombstoned_at", "e.expires_at", "e.status", "e.valid_to"):
@@ -500,6 +504,7 @@ def test_the_stored_vectors_read_answers_a_text_asked_for_that_has_its_vector() 
     setup = [
         *clickhouse_local.EMBEDDINGS,
         put("same", "s1", 1),
+        put("cleared", "s2", 1),
         put("changed", "c1", 1),
         put("changed", "c2", 2),
         put("other", "o1", 1, model="m2"),
@@ -509,8 +514,11 @@ def test_the_stored_vectors_read_answers_a_text_asked_for_that_has_its_vector() 
         put("unasked", "u1", 1),
     ]
     asked = ("same", "s1"), ("changed", "c1"), ("other", "o1"), ("removed", "r1")
-    held = [(("a", "-", "-", key), sha) for key, sha in (*asked, ("elsewhere", "e1"))]
-    held.append((("a", "-", "-", "shadowed"), "h1"))
+    held: list[tuple[KeyId, str, list[str]]] = [
+        (("a", "-", "-", key), sha, []) for key, sha in (*asked, ("elsewhere", "e1"))
+    ]
+    held.append((("a", "-", "-", "shadowed"), "h1", []))
+    held.append((("a", "-", "-", "cleared"), "s2", ["old cue"]))
     sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_SHADOWED)
     rows = clickhouse_local.run(setup, sql, params)
     assert sorted(
@@ -540,7 +548,9 @@ def test_a_version_in_the_namespace_and_its_shadow_answers_once() -> None:
 
     setup = [*clickhouse_local.EMBEDDINGS, put("same", "n"), put("same", _SHADOW)]
     setup.append(put("then", _SHADOW))
-    held = [(("a", "-", "-", key), "h") for key in ("same", "then", "none")]
+    held: list[tuple[KeyId, str, list[str]]] = [
+        (("a", "-", "-", key), "h", []) for key in ("same", "then", "none")
+    ]
     sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_SHADOWED)
     rows = clickhouse_local.run(setup, sql, params)
     assert sorted(r["memory_key"] for r in rows) == ["same", "then"]
@@ -568,7 +578,7 @@ async def test_the_stored_vectors_read_takes_the_request_s_label_scope(
 
 async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time() -> None:
     """500 served hits (`SEARCH_TOP_K_MAX`), each a key of 120 characters under a user
-    and a session id, with its hash: about 140 KB rendered, past the 128 KiB a ClickHouse
+    and a session id, with its hash and a multibyte cue, past the 128 KiB a ClickHouse
     form field carries. Each statement's two lists fit one field (`ch_params.FIELD_BYTES`),
     its versions those of its keys, and together they name every version once; so for
     shared copies with their versions. Fails when a read binds the whole page in one
@@ -577,8 +587,11 @@ async def test_the_stored_vectors_of_a_full_page_are_read_a_form_field_at_a_time
     from tests.unit.ch_fake import RecordingCH
 
     user, session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427", "6fa459ea-ee8a-3ca4-894e-db77e160355e"
-    held = [(("a", user, session, f"{i:04d}-" + "k" * 115), f"{i:064x}") for i in range(500)]
-    versions = [(*key, sha) for key, sha in held]
+    held = [
+        (("a", user, session, f"{i:04d}-" + "k" * 115), f"{i:064x}", ["部署" * 80])
+        for i in range(500)
+    ]
+    versions = [(*key, sha, cues) for key, sha, cues in held]
     assert len(ch_params.format_bind_value(versions).encode()) > 128 * 1024
     ch = RecordingCH(strict=False)
     await store.stored_distances("o", "m", [0.1], held, label=_LABEL, ch=ch)
@@ -684,7 +697,9 @@ def test_the_stored_vectors_reads_pass_by_the_granules_of_other_users(tmp_path: 
     pairs = [(f"s{i}", 300) for i in (17, 900, 1900)]
     sql, params = store.shared_stored_vectors("o", "m", [0.1] * 3072, pairs, label=_LABEL)
     assert ch.rows_read(sql, params) < 3000
-    held = [(("b", f"u{i}", "-", "k"), "sha") for i in (17, 4000, 7900)]
+    held: list[tuple[KeyId, str, list[str]]] = [
+        (("b", f"u{i}", "-", "k"), "sha", []) for i in (17, 4000, 7900)
+    ]
     sql, params = store.stored_vectors("o", "m", [0.1] * 3072, held, label=_LABEL)
     assert ch.rows_read(sql, params) < 3000
 
@@ -692,7 +707,7 @@ def test_the_stored_vectors_reads_pass_by_the_granules_of_other_users(tmp_path: 
 def test_the_words_leg_reads_the_text_of_the_versions_of_the_set() -> None:
     as_of = _as_of()
     sql, params = store.words_leg(as_of, "length(content_excerpt)", 60, label=_LABEL)
-    assert "value_preview AS content_excerpt" in sql and "loom.memory_versions" in sql
+    assert "arrayPushBack(applies_when, value_preview)" in sql and "loom.memory_versions" in sql
     assert "loom.memory_embeddings" not in sql and "loom.memory " not in sql
     assert "score > 0" in sql and "ORDER BY score DESC" in sql
     assert params["k"] == as_of.params["k"] and params["leg_limit"] == 60
@@ -1288,7 +1303,7 @@ async def test_a_private_hit_and_a_shared_copy_of_one_key_take_each_its_own_stor
     monkeypatch.setattr(store, "candidates", _candidates)
     with degradations.unit():
         out = await past_time.search_at(_asked(), INSTANTS)
-    assert read == [("held", [(*KEY, "abc")]), ("copies", [("k", 300)])]
+    assert read == [("held", [(*KEY, "abc", [])]), ("copies", [("k", 300)])]
     served = [
         (h.agent, h.user_id, h.session_id, h.memory_key, h.matched_on, h.similarity, h.distance)
         for h in out.results

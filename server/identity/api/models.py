@@ -41,7 +41,7 @@ from server.identity.domain.facet_grouping import GroupingPolicy
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
-from server.memory.api.models_common import ChecksHeld
+from server.memory.api.models_common import AppliesWhen, ChecksHeld
 from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
@@ -1184,6 +1184,7 @@ class _SnapshotMemoryRow(BaseModel):
     on_expire: str = ""
     expire_reason: Annotated[str, CONTENT] = ""
     files: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
+    applies_when: Annotated[AppliesWhen, CONTENT] = Field(default_factory=list)
     concepts: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     # The row's label (docs/architecture/labels.md): the entries a reader must hold, and
     # the removal entries of the namespaces its readers lose. A restore stores a row with
