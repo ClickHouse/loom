@@ -12,6 +12,7 @@ from server.core.background import create_deferred_task
 from server.core.ch import get_client
 from server.core.errors import VectorInputTooLargeError
 from server.core.vectors.private_first import each
+from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import identity as identity_app
 from server.memory.app.search import type_check
 from server.memory.app.search.ann_entity_boosts import _ann_entity_boosts
@@ -81,11 +82,12 @@ def _seed_entity_summary_entities(
     return out
 
 
-def _session_bounded(ctx: SearchContext) -> bool:
+def _session_bounded(input: MemorySearchInput) -> bool:
     """The read is bounded to a session or a session set. An entity summary restates rows
     of every session and an entity vector names its memory's key; neither stores a session
-    its statement could test, so neither leg opens for such a read."""
-    return ctx.input.session_id is not None or bool(ctx.input.session_ids)
+    its statement could test, so neither leg opens for such a read, and the work estimate
+    counts no entity vector read for it (`plan._size_candidate_pool`)."""
+    return input.session_id is not None or bool(input.session_ids)
 
 
 def _launch_entity_boost(
@@ -102,7 +104,7 @@ def _launch_entity_boost(
     # entity matches (query "lab" → memory entity "laboratory") that the
     # entity_filter hasAny() path misses.
     _entity_boost_task: asyncio.Task[dict[tuple[str, str], float]] | None = None
-    if ctx.effective_entity_filter and not _session_bounded(ctx):
+    if ctx.effective_entity_filter and not _session_bounded(ctx.input):
         actual_work["entity_ann_queries"] = len(ctx.effective_entity_filter)
         actual_work["embedding_calls"] = int(actual_work["embedding_calls"]) + len(
             ctx.effective_entity_filter
@@ -204,7 +206,7 @@ async def _launch_entity_summary_leg(ctx: SearchContext) -> asyncio.Task[Any] | 
         and not type_check.asked(input)
         and hard_tag_filter(input) is None
         and input._serve_line is None
-        and not _session_bounded(ctx)
+        and not _session_bounded(input)
     ):
         from server.memory.app.retrieval import summary_entities_present
 

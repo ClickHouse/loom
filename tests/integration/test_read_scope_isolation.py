@@ -2150,6 +2150,80 @@ def test_older_lists_no_memory_of_another_session_under_own_session(
         assert (nonce in json.dumps(out)) == (tok == whole), out
 
 
+def test_a_session_bound_search_states_and_dates_from_its_own_session(
+    control_plane_url: str, seed: _Seed
+) -> None:
+    """One user's rows in two sessions: each session states how many bikes the user owns,
+    at the key `bikes` both hold, and dates the two events a date-difference question
+    names. The other session's rows carry the canary in their text, and its two dated rows
+    in their keys. A token narrowed to its session asks the stated-value question and the
+    date-difference question, with and without the tiers and the usage counters: nothing
+    the search answers, its hits, the current-state observation and the computed date
+    difference among them, carries the canary, and the stated-value question is served
+    the session's own `bikes` row. Positive control: a namespace-wide token lists the
+    other session's rows for the same user."""
+    ns, nonce = f"rs-legs-{uuid.uuid4().hex[:8]}", f"OTHER{uuid.uuid4().hex[:10]}"
+    whole = _mint(seed.org, ns)
+    narrowed = _mint(seed.org, ns, read_scope="own_session", read_user_id=U)
+    reader = {"org": seed.org, "namespace": ns, "agent": "a", "user_id": U}
+
+    def saved(session: str, key: str, value: str, anchor: str) -> None:
+        body = reader | {"session_id": session, "memory_key": key, "value": value}
+        body |= {"memory_type": "semantic", "temporal_anchor": f"{anchor}T00:00:00"}
+        _write(control_plane_url, whole, "memory.set", body)
+
+    saved("sess-1", "bikes", "I own 2 bikes now, both kept in the hallway", "2026-01-10")
+    saved("sess-1", "dog", "The day I adopted the dog was 3 January", "2026-01-03")
+    saved("sess-1", "lisbon", "The day I moved to Lisbon was 20 January", "2026-01-20")
+    saved("sess-2", "bikes", f"I own 9 bikes now, counted at the {nonce} garage", "2026-02-10")
+    saved(
+        "sess-2",
+        f"{nonce}/dog",
+        f"The day I adopted the dog from {nonce} was 1 February",
+        "2026-02-01",
+    )
+    saved(
+        "sess-2",
+        f"{nonce}/lisbon",
+        f"The day I moved to Lisbon with {nonce} was 27 February",
+        "2026-02-27",
+    )
+
+    listing = reader | {"session_id": "*"}
+    listed = _write(control_plane_url, whole, "memory.list", listing)
+    assert nonce in json.dumps(listed), "the other session's rows are unreachable at all"
+
+    questions = (
+        "How many bikes do I own now?",
+        "How many days passed between the day I adopted the dog and the day I moved to Lisbon?",
+    )
+    extras: tuple[dict[str, Any], ...] = (
+        {},
+        {"recent_first": 3, "include_usage": True, "mention_boost": 0.5},
+        {"anchor_first": 3},
+    )
+
+    def search(question: str, extra: dict[str, Any]) -> dict[str, Any]:
+        body = reader | {"session_id": "sess-1", "query": question, "top_k": 10}
+        body |= {"observation_date": "2026-03-01"} | extra
+        return _write(control_plane_url, narrowed, "memory.search", body)
+
+    def served(out: dict[str, Any]) -> set[str]:
+        return {hit["memory_key"] for hit in out["results"]}
+
+    wait_until(
+        lambda: "bikes" in served(search(questions[0], {})),
+        max_wait=30.0,
+        description="the session's own bikes row to be searchable",
+    )
+    for question in questions:
+        for extra in extras:
+            out = search(question, extra)
+            assert nonce not in json.dumps(out), (question, extra, out)
+            if question == questions[0]:
+                assert "bikes" in served(out), (extra, out)
+
+
 def _mark_superseded(org: str, ns: str, user: str, key: str, successor_id: str) -> None:
     """A newer version of the user's row under `key` (row and search mirror) as
     `superseded` by `successor_id`."""
