@@ -226,17 +226,29 @@ grants and ownership bring along. They also check every namespace
 named by an exported memory label. A namespace, namespace
 list or session erasure must name only other ordinary namespaces. A user
 or speaker erasure, an unreadable scope or a reserved name still stops the
-export. A whole-org export or rename requires every erasure to finish.
+export. A whole-org export or ClickHouse absorb requires every erasure
+in the selected source orgs to finish, including when the org names stay
+the same.
 
 By default the command stops immediately on an unfinished request that
 can affect the transfer. For `instance export`, `instance merge --from-env`
-or `instance absorb --as-org`, add
+or `instance absorb` with ClickHouse alone, add
 `--wait-for-erasures 300` to wait up to five minutes. If the export finds
 an affected account or label later, it discards the partial bundle, uses
 the remaining time to wait and starts the copy again.
 The command only checks progress. Leave the source worker running so it
-can finish the erasure. For a rename, use the wait on a `--live` pass
+can finish the erasure. For an absorb, use the wait on a `--live` pass
 and stop the source before the final pass. A timeout stops the transfer.
+
+On the ClickHouse destination, `instance import` and `instance merge`
+check every org that receives a namespace. Let its erasures finish before
+planning. A new erasure changes the plan while its receipt is visible,
+even when the request has completed. The check covers session requests
+for six days. Other receipts expire after 90 days. For an old plan,
+export again and review the contents against any intervening deletions.
+Keep erasures paused during the write. If one starts during apply,
+the import can stop before it records completion. Check any rows already
+written against the request before retrying.
 
 Check `turns_imported`, `tasks_created` and `tasks_for_review` in the apply
 receipt. A retry uses the same message and task keys. Use a whole-org
@@ -277,7 +289,10 @@ against a verified account or alias, a linked sign-in address or a
 verified discussion participant. A pending alias, password account or
 unverified participant can supply an address when its exact identifier
 already appears in source address history, the identity directory, a
-suppression or a completed receipt. The rename leaves the verification
+suppression or a completed receipt. A participant whose own stored person
+key matches its email can also supply that address for translating the
+key alone. A different participant's email cannot establish that match.
+The rename leaves the verification
 state unchanged. It grants no access based on that match.
 For person keys, pass `--source-secret-file` on both runs. Both deployments
 must already hold readable entity keys. The destination uses its own key
@@ -883,9 +898,10 @@ a few minutes old (503, `retry_after_s` 300), and an upload whose bundle holds s
 org fails: upload it again once each completes and is a few minutes old. A failed
 erasure that has used up its attempts runs again only when an operator resumes it:
 `loom erasure-re-verify` lists the failed ones, `--resume` runs each once more, and one
-waiting for a replay after a restore runs with `loom reconcile`. An import already
-applying when such an erasure is requested still writes the rest of its bundle, as any
-write after an erasure lands: the worker logs the erasures to request again.
+waiting for a replay after a restore runs with `loom reconcile`. A ClickHouse
+import already writing when an erasure starts can stop partway through
+the bundle. The worker logs which erasures to request again for rows
+written after the first request counted them.
 
 A session erasure, a writer's delete of one of their sessions, is an erasure of the org
 too: it drops the org's stored bundles and fails a running export, upload or import,

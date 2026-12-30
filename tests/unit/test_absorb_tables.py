@@ -27,29 +27,34 @@ from tests.unit._absorb_client import FakeClient, opening
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration_client
 
 
-def test_rename_waits_only_for_source_org_and_stops_on_timeout_or_lost_lease(monkeypatch):
-    from types import SimpleNamespace
-
-    pending = [(1,)]
+def test_absorb_waits_only_for_selected_orgs_and_stops_on_timeout_or_lost_lease(monkeypatch):
+    orgs = ["west", "east"]
+    pending = [("west", "one", False), ("east", "two", True)]
     sleeps = []
 
     class Ledger:
         def query(self, sql, parameters, settings):
             assert "erasure_requests FINAL" in sql and "status != 'completed'" in sql
-            assert parameters == {"org": "west"} and settings == cc.FRESH_READS
+            assert instance_absorb.LIVE_SESSION_ROWS in sql
+            assert parameters == {"orgs": orgs} and settings == cc.FRESH_READS
             return SimpleNamespace(result_rows=pending)
 
     def pause(delay):
         sleeps.append(delay)
-        pending.clear()
+        pending[-1] = ("east", "two", False)
 
     monkeypatch.setattr(instance_absorb, "time", SimpleNamespace(monotonic=lambda: 1, sleep=pause))
     wait = instance_absorb._wait_for_erasures
     with pytest.raises(instance_absorb.AbsorbRefused, match="stopped"):
-        wait(Ledger(), "example", "west", 5, lambda: True)
+        wait(Ledger(), "example", orgs, 5, lambda: True)
+    with pytest.raises(instance_absorb.AbsorbRefused, match="have not completed"):
+        wait(Ledger(), "example", orgs, 0, lambda: False)
     with pytest.raises(instance_absorb.AbsorbRefused, match="timed out"):
-        wait(Ledger(), "example", "west", 0, lambda: False)
-    wait(Ledger(), "example", "west", 5, lambda: False)
+        ticks = iter((1, 3))
+        monkeypatch.setattr(instance_absorb.time, "monotonic", lambda: next(ticks))
+        wait(Ledger(), "example", orgs, 1, lambda: False)
+    monkeypatch.setattr(instance_absorb.time, "monotonic", lambda: 1)
+    assert wait(Ledger(), "example", orgs, 5, lambda: False) == {("west", "one"), ("east", "two")}
     assert sleeps == [1.0]
 
 
@@ -555,6 +560,8 @@ class _Source:
             found = [tuple(_naive(row)[c] for c in MOVE_COLUMNS)] if self.moved else []
         elif "org_directory" in sql:
             found = [tuple(r[c] for c in COLUMNS) for r in self.rows.values()]
+        elif "erasure_requests FINAL" in sql:
+            found = []
         else:
             found = [(o,) for o in self.orgs]
         return argparse.Namespace(result_rows=found)
@@ -807,6 +814,8 @@ def test_a_rerun_leaves_the_fence_another_deployment_wrote_after_this_absorb_lan
         (None, ["copying", "revocations", "moved", "fence"]),
         ("while it copies", ["copying"]),
         ("after its commit", ["copying", "revocations"]),
+        ("erasure during copy", ["copying"]),
+        ("erasure after commit", ["copying", "revocations"]),
     ],
 )
 def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhile(
@@ -835,6 +844,16 @@ def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhi
     class Fence:
         def write(self, landed: dict[str, Any], orgs: list[str]) -> None:
             events.append("fence")
+
+    def erasures(src, database, orgs, seconds, stop):
+        assert orgs == ["acme"] and not seconds
+        if fenced == "erasure during copy" or (
+            fenced == "erasure after commit" and "revocations" in events
+        ):
+            return frozenset({("acme", "completed-between-checks")})
+        return frozenset()
+
+    monkeypatch.setattr(instance_absorb, "_wait_for_erasures", erasures)
 
     def refuse_moved_away(*_: Any) -> None:
         if taken["now"]:
@@ -870,6 +889,9 @@ def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhi
     request = instance_absorb.Request(clickhouse="http://source:8123", dry_run=False)
     if fenced is None:
         assert landing.run(request, {}, {}, lambda line: None, lambda: False).landed
+    elif fenced.startswith("erasure"):
+        with pytest.raises(instance_absorb.AbsorbRefused, match="an erasure was requested"):
+            landing.run(request, {}, {}, lambda line: None, lambda: False)
     else:
         with pytest.raises(
             instance_absorb.AbsorbRefused,

@@ -638,7 +638,7 @@ async def test_the_plan_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch)
 
     def build_plan(*_: Any) -> Any:
         planned_in.append(threading.current_thread())
-        return SimpleNamespace()
+        return SimpleNamespace(namespaces=[])
 
     async def load_target(ch: Any, orgs: list[str]) -> Any:
         return {}, {}
@@ -754,7 +754,7 @@ async def test_the_plan_reads_every_section_before_any_write() -> None:
     async def nothing(*_: Any) -> Any:
         return {}, {}
 
-    plan = SimpleNamespace(problems=[], digest="d1")
+    plan = SimpleNamespace(problems=[], digest="d1", namespaces=[])
     bundle = SimpleNamespace(
         manifest={"namespaces": {"a": ["n"]}, "source": AT_THIS_VERSION}, arecords=arecords
     )
@@ -3701,7 +3701,7 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     async def accept(**kw: Any) -> None:
         accepted.append(kw)
 
-    plan = SimpleNamespace(problems=[], digest="d1")
+    plan = SimpleNamespace(problems=[], digest="d1", namespaces=[])
     # The orgs the plan reads are the manifest's namespaces', whatever its orgs list says.
     manifest = {"orgs": ["a"], "namespaces": {"a": ["n"], "b": ["m"]}, "source": AT_THIS_VERSION}
     opened = SimpleNamespace(manifest=manifest, arecords=lambda _: _aiter([]))

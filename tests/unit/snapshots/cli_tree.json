@@ -74935,7 +74935,7 @@
            "nargs": null,
            "type": "server.cli.instance_wait:_seconds",
            "required": false,
-           "help": "With --as-org. Wait up to this many seconds for erasures to finish on the source before reading content (default: refuse immediately)",
+           "help": "With ClickHouse alone. Wait up to this many seconds for erasures to finish on the source before reading content (default: refuse immediately)",
            "metavar": "SECONDS"
           },
           {

@@ -52,6 +52,7 @@ from server.cli.instance_export import (
     org_revoked,
     revocations,
     revoked_among,
+    target_erasures,
 )
 from server.cli.instance_plan import (
     NsDecision,
@@ -2619,6 +2620,21 @@ def check_source_version(source: Mapping[str, Any]) -> None:
         raise TransferRefused(why)
 
 
+async def _destination_erasures(ch: Any, p: Plan) -> set[tuple[str, str]]:
+    if pg.enabled():
+        return set()
+    orgs = sorted({d.target_org for d in p.namespaces if d.action != "skip"})
+    return await target_erasures(ch, orgs) if orgs else set()
+
+
+async def _check_erasures(ch: Any, p: Plan) -> None:
+    if await _destination_erasures(ch, p) - p.erasures:
+        raise TransferRefused(
+            "an erasure was requested on the destination since the import was planned. "
+            "Check any rows already written and review the bundle before planning again"
+        )
+
+
 async def plan_import(
     ch: Any, bundle: Bundle, rules: MapFile, *, defer_wider_access: bool = False
 ) -> Planned:
@@ -2635,6 +2651,7 @@ async def plan_import(
     # A scan of the bundle's sections, which holds no await: off the event loop.
     p = await in_thread(build_plan, bundle, rules, targets, signs_in)
     p.defer_wider_access = defer_wider_access
+    p.erasures = await _destination_erasures(ch, p)
     await check(ch, bundle, p, targets)
     if carries_activity(bundle.manifest):
         from server.cli import instance_activity
@@ -2689,6 +2706,7 @@ async def _apply(
         todo.append(d)
     run.by_source = {(d.source_org, d.source): d for d in todo}
     content = carried(bundle)
+    await _check_erasures(ch, p)
     landed: list[tuple[NsDecision, int]] = []  # created namespaces with content, own retention
     for d in todo:  # every landing and its refusals before any content
         with _for(d):
@@ -2706,6 +2724,8 @@ async def _apply(
     await _await_clauses(
         run, landed, owns_store=owns_store, activity=carries_activity(bundle.manifest)
     )
+    # Installing retention clauses can take long enough for a new erasure to finish.
+    await _check_erasures(ch, p)
     await _load_labels(run, bump=True)
     await _memories(run)
     await _merged_history(run)
@@ -2715,6 +2735,7 @@ async def _apply(
 
         await instance_activity.transfer(run, dry=False)
     await _deletion_refusals(run)
+    await _check_erasures(ch, p)
     for d in todo:  # a row-only landing stays unfinished: a later bundle brings its content
         if (d.source_org, d.source) in content and (d.source_org, d.source) not in p.deferred:
             await run.audit(DONE, d.target_org, d.target, run.key(d.source_org, d.source))
