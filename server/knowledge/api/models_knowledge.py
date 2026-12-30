@@ -430,9 +430,6 @@ class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput, PerItemOutcomeField):
     # its caller is not served (`writes._labelled`): a hold on one refuses the write once
     # it would remove it (`writes._other_name_held`). Never on the wire.
     _unserved_elsewhere: tuple[Any, ...] = PrivateAttr(default=())
-    # Whether the write replaces a document under the other name (`_Labelled.elsewhere`):
-    # one not yet published retires it under its own claim (`writes.commit_text`).
-    _retires_other_name: bool = PrivateAttr(default=False)
 
 
 class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho, PerItemRow, PerItemApplied):

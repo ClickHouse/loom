@@ -2170,14 +2170,16 @@ async def test_a_hold_placed_since_on_a_served_other_name_document_refuses_befor
     assert "removed" not in store.log
 
 
-async def test_a_served_other_name_document_found_only_under_the_claim_goes_once_published(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("pending", [False, True], ids=["published", "not yet published"])
+async def test_a_served_other_name_document_found_only_under_the_claim_goes_after_the_row(
+    monkeypatch: pytest.MonkeyPatch, pending: bool
 ) -> None:
     """Fails when a live document under the other name of a write's address that its
     caller is served, stored there since the write read the address and before its
-    claim, stays beside the published row: the claim's read, over which a hold on it
-    refuses the write 423, decides that the write retires it, as the read before the
-    claim does."""
+    claim, stays beside the row: the claim's read, the one a hold on it refuses the write
+    423 by, decides that the write retires it, once the row is published, or for a row
+    committed but not yet published, under the write's own claim before it answers."""
+    from server.core.pg_lease import PublicationPending
     from server.memory.domain.labels import Pair
     from tests.unit.document_store_fake import DocumentWrites
 
@@ -2194,9 +2196,18 @@ async def test_a_served_other_name_document_found_only_under_the_claim_goes_once
     body = KnowledgeUpsertInput(
         org=ORG, namespace=NS, source_uri=URI, content="new text", title="T"
     )
+    if pending:
+        insert = documents_repo.insert_many
+
+        async def unpublished(rows: list[Any], **kw: Any) -> int:
+            await insert(rows, **kw)
+            raise PublicationPending
+
+        monkeypatch.setattr(documents_repo, "insert_many", unpublished)
     # The read before the claim found nothing under either name.
     answer, _ = await _upsert_sent(monkeypatch, Pair(None, (), ()), [], body)
-    assert answer["outcome"] == "published"
+    outcome = answer["code"] if pending else answer["outcome"]
+    assert outcome == ("PUBLICATION_PENDING" if pending else "published")
     stored = store.documents[URI]
     assert (stored.namespace, stored.content, stored.superseded_at) == (NS, "new text", None)
     assert apart[URI].superseded_at is not None
@@ -2256,7 +2267,10 @@ async def test_an_unfinished_erasure_answers_a_write_over_a_hidden_document_as_a
     other, otherwise than a write at an empty address: the removal of that document under
     the claim meets the erasure first, and worded as a delete its 503 says the document is
     there. Each is 503, worded as the write's own store words it, holding the whole
-    namespace back, and stores no row, leaving the hidden document as it was."""
+    namespace back, and stores no row, leaving the hidden document as it was. Their
+    statements differ, as a removal's own do: at an empty address the write sends its
+    chunk and side rows before the store's check refuses its row, and over a hidden
+    document it stops at the removal, before them."""
     from server.erasure.domain import stored_hold
     from server.knowledge.store import erasure_hold
     from server.memory.domain.labels import Pair
@@ -2510,6 +2524,56 @@ async def test_a_hold_on_a_document_under_the_other_name_refuses_only_a_write_th
             }
     else:
         assert answer == _ROW_KEY_HELD
+
+
+@pytest.mark.legal_holds  # the target's holds read as stored
+@pytest.mark.parametrize("refusal", ["quota", "checks required"])
+async def test_a_write_refused_before_it_stores_answers_alike_over_a_held_other_name_document(
+    monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """Fails when a write that the org's documents limit or a required regression suite
+    refuses before it stores anything answers otherwise over a held live document under
+    the other name of its address that its caller is not served than at an address with
+    no such document: the hold, which refuses only a write that would remove the document,
+    is checked once nothing but storing the write is left, so the caller learns of it only
+    at the cost of a write that would otherwise be stored. Both send the same statements
+    and store nothing."""
+    from server.core import org_quota
+    from server.core.errors import ChecksRequiredError, QuotaExceededError
+    from server.knowledge.app import document_gate
+    from server.memory.domain.labels import Pair
+    from tests.unit.document_store_fake import DocumentWrites
+
+    _labelled_upsert(monkeypatch, apart=False)  # lands in the target
+    if refusal == "quota":
+
+        async def refuse(*_: Any, **__: Any) -> None:
+            raise QuotaExceededError("documents", 1, 1, 1, "2024-05-01T10:00:00+00:00")
+
+        monkeypatch.setattr(org_quota, "refuse", refuse)
+    else:
+
+        async def require(*_: Any) -> Any:
+            raise ChecksRequiredError(())
+
+        monkeypatch.setattr(document_gate, "require", require)
+    store = DocumentWrites(monkeypatch)
+    apart = _shadow_apart(monkeypatch, store, None)
+    body = KnowledgeUpsertInput(
+        org=ORG, namespace=NS, source_uri=URI, content="new text", title="T"
+    )
+    empty, empty_sent = await _upsert_sent(monkeypatch, Pair(None, (), ()), [], body)
+    hidden = _doc(SHADOW, 1, "source:crm")
+    apart[URI] = hidden
+    pair = Pair(None, (hidden,), (hidden,))
+    held, held_sent = await _upsert_sent(
+        monkeypatch, pair, [_hold(("source", "crm", "src-1"))], body
+    )
+    code = QuotaExceededError.code if refusal == "quota" else ChecksRequiredError.code
+    assert held == empty and empty["code"] == code
+    assert held_sent == empty_sent
+    assert (store.embedder.texts, store.document_inserts) == ([], 0)
+    assert (store.documents, apart) == ({}, {URI: hidden})
 
 
 # The request reads the target, but not a target row carrying the removal entry `r1`, and
