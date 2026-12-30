@@ -43,6 +43,7 @@ from datetime import datetime
 from typing import Any, Final
 
 import server.memory.store as store
+from server.auth import namespace_labels
 from server.core import audit_label, label_scope, leases, naming, pg, request_work
 from server.core.background import TaskSet
 from server.core.ch import op_named
@@ -95,6 +96,20 @@ async def leaves_out(org: str, name: str) -> bool:
     whose head the caller does not read (`roll_back_apart`). The answer depends on the
     caller's scope alone."""
     return (await reads_scope(org, name)).leaves_out(name)
+
+
+async def refuse_unverified(org: str, namespace: str) -> None:
+    """503 `label_state_unavailable` while the caller's scope of `namespace` is
+    `removals_unverified`: the removals could not be read, or the gate check that holds a
+    lapsed entry could not verify. Such a scope hides rows the caller may read, so an
+    applied rollback would tombstone a key whose version then is one of them where a
+    healthy read sets it back. Decided by the removal summary alone, never by rows. A scope
+    past `label_removals_max` hides every row that carries a removal too, but no read
+    clears it, so that rollback runs by the rows the scope admits."""
+    if (await reads_scope(org, namespace)).removals_unverified:
+        raise namespace_labels.LabelStateUnavailable(
+            "The namespace's removal entries could not be read; nothing was rolled back."
+        )
 
 
 async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
@@ -678,6 +693,7 @@ async def apply_rollback(
                 applied_at=applied_at,
                 applied=applied,
                 stub=_stub,
+                exact=exact,
                 ch=ch,
             ),
             again=(_Moved,),
@@ -724,14 +740,16 @@ async def _remove(
     applied_at: datetime,
     applied: Applied,
     stub: Callable[..., dict[str, Any]],
+    exact: bool,
     ch: Any,
 ) -> None:
     """Each key of `part` is tombstoned (`apply_rollback`), with its `stub` embedding row
-    when it is embedded: a key born after `as_of`, and of a name whose rows the caller may
-    not read whole (`leaves_out`) also one that goes out of the caller's reads or, in the
-    pass, one whose version then is a delete the caller reads. Of such a name, a head other
-    than the one the plan read is left, as one gone already: it may carry a label or a
-    removal the caller does not read, which the tombstone would carry too."""
+    when it is embedded, written with `exact` (`_write`): a key born after `as_of`, and of a
+    name whose rows the caller may not read whole (`leaves_out`) also one that goes out of
+    the caller's reads or, in the pass, one whose version then is a delete the caller reads.
+    Of such a name, a head other than the one the plan read is left, as one gone already: it
+    may carry a label or a removal the caller does not read, which the tombstone would carry
+    too."""
     from server.memory.domain.memory_types import is_embedded
 
     leaves = await protection_gate.skipper(org, namespace, "delete", ch=ch)
@@ -763,7 +781,7 @@ async def _remove(
         batch,
         ch=ch,
         landed=_landed(applied, batch, applied.add_removed),
-        exact=await leaves_out(org, namespace),
+        exact=exact,
     )
     applied.remove_protected += len(kept)
     applied.noted(*kept)
@@ -774,11 +792,10 @@ class Applied:
     """The keys a rollback reinstated and removed so far, those of each part of the plan it
     left because they turned protected since, the keys to reinstate of a name whose rows
     the caller may not read whole (`leaves_out`) it left because their head was written
-    since the plan (`reinstate_moved`), and, of a
-    pass (`roll_back_apart`), those a check left as they were (`left`). With `labels`,
-    also the label entry of each row written, left or kept protected and of each head it
-    was written over or left on, once each (`audit_label.label_of`): those its audit row
-    carries."""
+    since the plan (`reinstate_moved`), and, of a pass (`roll_back_apart`), those a check
+    left as they were (`left`). With `labels`, also the label entry of each row written,
+    left or kept protected and of each head it was written over or left on, once each
+    (`audit_label.label_of`): those its audit row carries."""
 
     reinstated: int = 0
     removed: int = 0
@@ -1051,21 +1068,20 @@ def roll_back_apart(
     the caller reads is the call's, its version then read or not (`svc.plan_rollback`). The
     pass reads a range of `_PAGE` heads' keys of one name at a time in key order, each
     range's rows once, to the last key, the namespace's first. One pass of a namespace runs
-    at a time on every replica. The pass of a call that named no key,
-    `whole`, takes the namespace's mark as it is spawned; any pass writes nothing when
-    the pass of a later such call was spawned first (`_one_pass`), and a running pass
-    reads the mark before each page and stops when one took it (`_overtaken`). A pass
-    leaves every head written since its call, an earlier call's pass's write too, so
-    what an earlier call's pass wrote between a later call's instant and the take of the
-    mark by that call's pass, and in the page it was writing then, stays at the earlier
-    instant until the later rollback is sent again once the earlier pass ended; so do
-    the keys a later call named that a pass of an earlier call reaches after the later
-    call was made, whether running then or spawned later, since such a call takes no
-    mark. A task of the request's own (`TaskSet.spawn`) that runs as private work, so
-    neither the answer, its time, its counted statements nor the request's trace depend
-    on what it finds. A shutdown waits for it a while, then stops it (`drain_passes`);
-    the next rollback of the namespace to the same instant writes what it left
-    (`_roll_back_apart`)."""
+    at a time on every replica. The pass of a call that named no key, `whole`, takes the
+    namespace's mark as it is spawned; any pass writes nothing when the pass of a later such
+    call was spawned first (`_one_pass`), and a running pass reads the mark before each page
+    and stops when one took it (`_overtaken`). A pass leaves every head written since its
+    call, an earlier call's pass's write too, so what an earlier call's pass wrote between a
+    later call's instant and the take of the mark by that call's pass, and in the page it
+    was writing then, stays at the earlier instant until the later rollback is sent again
+    once the earlier pass ended; so do the keys a later call named that a pass of an earlier
+    call reaches after the later call was made, whether running then or spawned later, since
+    such a call takes no mark. A task of the request's own (`TaskSet.spawn`) that runs as
+    private work, so neither the answer, its time, its counted statements nor the request's
+    trace depend on what it finds. A shutdown waits for it a while, then stops it
+    (`drain_passes`); the next rollback of the namespace to the same instant writes what it
+    left (`_roll_back_apart`)."""
     task = _PASSES.spawn(
         _roll_back_apart(
             org,

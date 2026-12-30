@@ -2499,7 +2499,7 @@ past the read's bound: then one read takes the labels of every named key that co
 the caller's reads (`store.rollback_incoming_labels`), so the audit row carries
 the same labels whatever the bound. These reads run on an applied call alone, as private
 work, and its store parts are withheld. The call logs one line, with the counts it
-answers. The rollback waits for the publication of every row of the shadow as of the
+answers. The rollback waits for the publication of every row of the shadow and of the
 namespace (`namespace_rollback.wait_published`), so its 503 `PROJECTION_BEHIND` can follow
 writes to rows the caller does not read, in the shadow or in the namespace where a removal
 hides them.
@@ -2516,6 +2516,16 @@ head written since its plan whatever it carries; and the oldest version that bou
 `as_of` is of the versions the caller reads. A key whose every row carries such a removal
 changes no count, name, statement the request counts, audit row the caller is served or
 write of the call. A caller who reads the namespace whole plans it by every row.
+
+An applied rollback answers 503 `label_state_unavailable` (`retry_after_s` 5) before it
+plans while the caller's scope is `removals_unverified`: the removals could not be read,
+or the gate check that holds a lapsed entry could not verify
+(`namespace_rollback.refuse_unverified`). Such a scope hides rows the caller may read, so
+the call would tombstone a key whose version then is one of them where a healthy read sets
+it back. The refusal follows the removal summary alone, never the rows. A dry run answers
+by the rows the scope admits. A scope past `label_removals_max` hides every row that
+carries a removal too, but no read clears it: that rollback runs, by the rows the scope
+admits.
 
 The keys whose head the caller does not read, those that come into its reads among them,
 of the shadow and of the namespace where a removal hides rows, the namespace's first, are

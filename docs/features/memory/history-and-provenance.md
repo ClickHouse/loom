@@ -1369,7 +1369,9 @@ version it was written over, and the rollback's audit row names who rolled back
   does not read, and every rule here for the shadow's keys holds for the namespace's: a key
   whose rows all carry the removal is in no count, name or check, and the call does not
   write it. A caller who reads every row of the namespace has every key of it counted,
-  named and written by the call.
+  named and written by the call. While the removals could not be read, or a grant that
+  decides which of them the caller holds could not be verified, an applied rollback answers
+  503 `label_state_unavailable` and writes nothing; send it again. A dry run still answers.
 - In the shadow, and in the namespace when a removal hides rows of it from the caller, the
   call writes a key only over the live row it read: it deletes a key created after
   `as_of`, or one that goes out of the caller's reads, and sets a key back to its version
