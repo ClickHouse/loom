@@ -3737,6 +3737,18 @@
           "type": "boolean",
           "description": "Whether a content search runs the glossary leg when its request sends no `glossary` (docs/architecture/content-shards.md#the-glossary-leg): on, each one scores a matched governed definition's other names as its term's words in its lexical leg; off, only a request that sends `glossary: true` does. On: on a measured corpus the leg raised alias recall@10 from 0.15 to 0.39 and kept canonical recall@10 (0.79 to 0.82)."
         },
+        "content_shard_chunks": {
+          "default": 1000000000,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Chunks a content shard holds: an org whose chunks pass a tenth of them while it has chunks on pooled shards is reported for dedicated shards by `loom content status`, and by `loom doctor` while it has none (docs/architecture/content-directory.md#dedicated-shards). The default is an estimate, not yet measured on a shard."
+        },
+        "content_shard_target_bytes": {
+          "default": 3675000000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Bytes a content shard is registered to hold when `loom content shard add` names no `--target-bytes`: placement weighs the bytes it stores against them (docs/architecture/content-directory.md#placement-at-creation). The default, 10^9 chunks at 3,675 B a chunk, is an estimate, not yet measured on a shard."
+        },
         "content_shared_read_budgets": {
           "default": 4.0,
           "maximum": 100,
