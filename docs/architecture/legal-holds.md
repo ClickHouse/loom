@@ -68,10 +68,9 @@ preserves what the address holds when it is placed, and the text of a rewrite ma
 the hold is already gone.
 
 Under the Postgres authority a read by address (the refusal of a delete, a move, a retag or
-a retirement, a sync turn's retirements, a source's thread retention and its rolling
-purges, the attribution opt-out, a person's erasure, its preview and its purge of the
-decisions just mined from a held document,
-`speaker_saga.after_mined`) also counts the
+a retirement, a sync turn's retirements, a source's thread retention and its rolling purges
+and stamps, the attribution opt-out, a person's erasure, its preview and its purge of the
+decisions just mined from a held document, `speaker_saga.after_mined`) also counts the
 `source:<name>` tags of the head committed in Postgres at the address, published to
 ClickHouse or not, live or deleted (`legal_holds.held_documents`,
 `legal_holds.assert_not_held`): such a read takes a document as held when either head
@@ -293,9 +292,9 @@ Four passes of a source read the holds by address beside each batch they rewrite
 stamp (`legal_holds.held_documents`), whatever set each read at its start: the governance
 pass before it rewrites a chunk of at most 50 chat threads and before each purge call of at
 most 1,000 addresses, the rolling sweep before each purge call of at most 1,000 and before
-it stamps each page of at most 10,000 decision edges
-([rolling sources](source-governance.md#rolling-sources)), a rolling turn (a folder, mirror
-or crawl turn) before its purge of at most 200, and a
+it stamps each page of at most 10,000 decision edges, or the edges citing the addresses it
+kept, which it reads alone ([rolling sources](source-governance.md#rolling-sources)), a
+rolling turn (a folder, mirror or crawl turn) before its purge of at most 200, and a
 [Slack turn](document-sources.md#governance-on-a-slack-turn) before each of its two purge
 calls of at most 100 addresses (older versions, then retired moved days whole) and before it
 writes a thread without its messages past retention: one read for each thread it is about to
