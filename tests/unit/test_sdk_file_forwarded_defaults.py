@@ -439,12 +439,13 @@ def _check_bindings(
     expected: tuple[str, ...] = (),
     *,
     receiver: str = _RECEIVER,
+    receiver_path: str = _PAIR[1],
     **extra: str,
 ) -> None:
     receiver = receiver.replace(
         "class Parcel:", "class Parcel:\n    def __init__(self, order): pass"
     )
-    files = {_PAIR[0]: source, _PAIR[1]: receiver, "shop/__init__.py": initializer, **extra}
+    files = {_PAIR[0]: source, receiver_path: receiver, "shop/__init__.py": initializer, **extra}
     for mode in "empty", "omitted":
         catalog = _omitted(files, mode)
         read = Mock(return_value=files)
@@ -733,5 +734,106 @@ def test_a_required_boolean_uses_the_forwarded_value(
         .replace(
             "    parcel =", "    if not validate: raise RuntimeError('disabled')\n    parcel ="
         )
+    )
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize("before", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "statement,expected",
+    [
+        ("order.limit = None", ()),
+        ("alias = order\n    alias.limit = None", ()),
+        ("setattr(order, 'limit', None)", ()),
+        ("order.__dict__['limit'] = None", ()),
+        ("order = other", ()),
+        ("order.weight = None", _PAIR),
+    ],
+)
+def test_a_direct_attribute_argument_must_be_unchanged(
+    before: str, statement: str, expected: tuple[str, ...]
+) -> None:
+    _check_bindings(_SOURCE.replace(before, statement + "\n    " + before), expected=expected)
+
+
+@pytest.mark.parametrize(
+    "test,expected",
+    [
+        ("strict is not True", ()),
+        ("True is not strict", ()),
+        ("strict != True", ()),
+        ("not (strict is True)", ()),
+        ("not strict or order.bad", ()),
+        ("True", ()),
+        ("strict is True", _PAIR),
+        ("strict != False", _PAIR),
+        ("strict or order.bad", _PAIR),
+    ],
+)
+def test_a_known_exit_can_prevent_the_guarded_call(test: str, expected: tuple[str, ...]) -> None:
+    source = _SOURCE.replace("verify=False", "verify=False, strict=False").replace(
+        "    parcel =", f"    if {test}: raise RuntimeError('disabled')\n    parcel ="
+    )
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "",
+        "Parcel.validate = lambda self, order, limit, check_labels: None",
+        "alias = Parcel\nalias.validate = replacement",
+        "setattr(Parcel, 'validate', replacement)",
+        "Parcel.inspect = replacement",
+    ],
+)
+def test_the_callers_package_can_replace_either_method(change: str) -> None:
+    path = "shop/models/parcel.py"
+    _check_bindings(
+        _SOURCE.replace(".parcel", ".models.parcel"),
+        "from .models.parcel import Parcel\n" + change + "\n",
+        () if change else (_PAIR[0], path),
+        receiver_path=path,
+        **{"shop/models/__init__.py": ""},
+    )
+
+
+@pytest.mark.parametrize("prefix,expected", [("", _PAIR), ("order.limit = None\n    ", ())])
+def test_a_local_can_copy_a_changed_attribute(prefix: str, expected: tuple[str, ...]) -> None:
+    source = _SOURCE.replace("limit=order.limit", "limit=cap").replace(
+        "parcel = Parcel", prefix + "cap = order.limit\n    parcel = Parcel"
+    )
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize(
+    "exit_step,expected",
+    [
+        ("if not strict:\n        if strict is False: raise RuntimeError", ()),
+        ("if strict:\n        pass\n    elif strict != True: raise RuntimeError", ()),
+        ("if order.bad: raise RuntimeError\n    else: raise ValueError", ()),
+        ("if strict in (False,): raise ValueError", ()),
+        ("if strict:\n        raise RuntimeError\n    elif order.bad: raise ValueError", _PAIR),
+    ],
+)
+def test_the_wrapper_must_be_able_to_reach_the_forwarded_call(
+    exit_step: str, expected: tuple[str, ...]
+) -> None:
+    source = _SOURCE.replace("verify=True", "verify=True, strict=False").replace(
+        "return ship_order", exit_step + "\n    return ship_order"
+    )
+    _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize("prefix,expected", [("", _PAIR), ("cap = None\n    ", ())])
+def test_a_forwarded_literal_cannot_be_reassigned_before_a_guard(
+    prefix: str, expected: tuple[str, ...]
+) -> None:
+    source = (
+        _SOURCE.replace("verify=True", "verify=True, cap=2")
+        .replace("verify=False", "verify=False, threshold=None")
+        .replace("return ship_order", prefix + "return ship_order")
+        .replace("verify=verify)", "verify=verify, threshold=cap)")
+        .replace("    parcel =", "    if threshold is None: raise ValueError\n    parcel =")
     )
     _check_bindings(source, expected=expected)

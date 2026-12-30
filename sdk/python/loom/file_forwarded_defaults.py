@@ -131,51 +131,97 @@ def _bind(fn: _Function, value: ast.expr | None) -> dict[str, ast.expr]:
     return bound
 
 
+def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool | None:
+    """Decide simple tests on unchanged literals. A runtime input leaves both paths open."""
+    if depth > 8:
+        return None
+    match test:
+        case ast.UnaryOp(ast.Not(), operand):
+            result = _truth(operand, known, depth + 1)
+            return None if result is None else not result
+        case ast.BoolOp(op, parts):
+            decisive = isinstance(op, ast.Or)
+            unknown = False
+            for part in parts:
+                result = _truth(part, known, depth + 1)
+                if result is decisive:
+                    return decisive
+                unknown |= result is None
+            return None if unknown else not decisive
+
+    def literal(expr: ast.expr) -> object:
+        return expr.value if isinstance(expr, ast.Constant) else known.get(_name(expr), expr)
+
+    if isinstance(test, ast.Compare) and len(test.ops) == 1:
+        left, right = literal(test.left), literal(test.comparators[0])
+        if isinstance(left, ast.expr) or isinstance(right, ast.expr):
+            return None
+        operator = test.ops[0]
+        if isinstance(operator, (ast.Eq, ast.NotEq)):
+            return (left == right) != isinstance(operator, ast.NotEq)
+        if isinstance(operator, (ast.Is, ast.IsNot)) and (
+            left is None or right is None or isinstance(left, bool) or isinstance(right, bool)
+        ):
+            return (left is right) != isinstance(operator, ast.IsNot)
+        return None
+    value = literal(test)
+    return None if isinstance(value, ast.expr) else bool(value)
+
+
+def _blocked(body: list[ast.stmt], known: Mapping[str, object], depth: int = 0) -> bool:
+    if depth > 8:
+        return True
+    for step in body:
+        if isinstance(step, ast.Raise):
+            return True
+        if not isinstance(step, ast.If):
+            continue
+        exits = {
+            branch
+            for branch, steps in ((True, step.body), (False, step.orelse))
+            if _blocked(steps, known, depth + 1)
+        }
+        if not exits:
+            continue
+        choice = _truth(step.test, known)
+        if choice in exits or len(exits) == 2:
+            return True
+        # A condition made only of known values must be decidable.
+        if choice is None and all(
+            node.id in known for node in ast.walk(step.test) if isinstance(node, ast.Name)
+        ):
+            return True
+    return False
+
+
 def _unobstructed(
     fn: _Function, writes: Counter[str], values: Mapping[str, object], flag: str, *names: str
 ) -> bool:
     # Even an unchanged boolean default can select an earlier exit.
-    flags = {key: value for key, value in values.items() if isinstance(value, bool)}
-    for step in fn.body[:-1]:
-        if not isinstance(step, ast.If):
-            continue
-        match step.test:
-            case ast.Name(key):
-                expected = True
-            case ast.UnaryOp(ast.Not(), ast.Name(key)):
-                expected = False
-            case ast.Compare(
-                ast.Name(key), [ast.Is() | ast.Eq()], [ast.Constant(bool() as expected)]
-            ):
-                pass
-            case _:
-                continue
-        if key in flags:
-            branch = step.body if flags[key] is expected else step.orelse
-            if branch and isinstance(branch[0], ast.Raise):
-                return False
+    flags = {key for key, value in values.items() if isinstance(value, bool)}
+    known = {k: v for k, v in values.items() if writes[k] == 1 and not isinstance(v, ast.expr)}
     return (
         not fn.decorator_list
         and not fn.args.posonlyargs
         and all(writes[n] == 1 for n in (*flags, *names))
+        and not _blocked(fn.body[:-1], known)
         and sum(_name(n) == flag for n in ast.walk(fn)) == 1
         and not any(
             isinstance(n, (ast.Global, ast.Nonlocal, ast.Yield, ast.YieldFrom, ast.Return))
             for step in fn.body[:-1]
             for n in ast.walk(step)
         )
-        and not any(isinstance(step, ast.Raise) for step in fn.body[:-1])
     )
 
 
-def _computed(fn: _Function, name: str, writes: int) -> bool:
+def _computed(fn: _Function, name: str, writes: int) -> set[str]:
     """A local can supply a measured value if all paths assign an attribute."""
-    known = False
+    values: list[ast.expr | None] = []
     for step in fn.body[:-2]:
         key, value = _assigned(step)
         if key == name:
             writes -= 1
-            known = isinstance(value, ast.Attribute)
+            values = [value]
         elif isinstance(step, ast.If):
             branches = [
                 [v for child in body for k, v in [_assigned(child)] if k == name]
@@ -183,9 +229,16 @@ def _computed(fn: _Function, name: str, writes: int) -> bool:
             ]
             if all(branches):
                 writes -= sum(map(len, branches))
-                known = all(isinstance(values[-1], ast.Attribute) for values in branches)
+                values = [branch[-1] for branch in branches]
     # A one-sided branch or a nested write leaves the value uncertain.
-    return known and writes == 0
+    if writes or not all(isinstance(v, ast.Attribute) for v in values):
+        return set()
+    return {v.attr for v in values if isinstance(v, ast.Attribute)}
+
+
+class _Arguments(NamedTuple):
+    literals: dict[str, ast.Constant]
+    fields: set[str]
 
 
 def _keyword_literals(
@@ -195,20 +248,27 @@ def _keyword_literals(
     call: ast.Call,
     outer: Counter[str],
     inner: Counter[str],
-) -> dict[str, ast.Constant] | None:
+) -> _Arguments | None:
     """Carry explicit values and defaults through unchanged parameters."""
     names = {k.arg: k.value.id for k in call.keywords if k.arg and isinstance(k.value, ast.Name)}
-    if not names:
-        return {}
-    if len(names) > 16:
+    if len(call.keywords) > 16:
         return None
     left, right = _defaults(wrapper), _defaults(direct)
     params = {a.arg for a in wrapper.args.args + wrapper.args.kwonlyargs}
+    fields = set()
+    for kw in call.keywords:
+        if isinstance(kw.value, ast.Attribute):
+            name = _name(kw.value.value)
+            source = _name(passed.get(name))
+            if inner[name] != 1 or source not in params or source in left or outer[source] != 1:
+                return None
+            fields.add(kw.value.attr)
     literals = {}
     for key, name in names.items():
         if name not in passed and name not in right:
-            if not _computed(direct, name, inner[name]):
+            if not (measured := _computed(direct, name, inner[name])):
                 return None
+            fields.update(measured)
             continue
         if inner[name] != 1:
             return None
@@ -236,12 +296,10 @@ def _keyword_literals(
         if not isinstance(supplied, ast.Constant):
             return None
         literals[key] = supplied
-    return literals
+    return _Arguments(literals, fields)
 
 
-def _guard(
-    wrapper: _Function, direct: _Function
-) -> tuple[ast.Call, ast.expr, dict[str, ast.Constant]] | None:
+def _guard(wrapper: _Function, direct: _Function) -> tuple[ast.Call, ast.expr, _Arguments] | None:
     match wrapper.body[-1], direct.body[-2:]:
         case ast.Return(forward), [
             ast.If(test, [ast.Expr(invocation)], []),
@@ -264,9 +322,12 @@ def _guard(
     changes = set()
     effective = dict(right)
     for key, argument in passed.items():
-        actual = argument.value if isinstance(argument, ast.Constant) else left.get(_name(argument))
-        if isinstance(actual, bool):
-            effective[key] = actual
+        actual = (
+            argument.value
+            if isinstance(argument, ast.Constant)
+            else left.get(_name(argument), argument)
+        )
+        effective[key] = actual
         if (
             key in right
             and (isinstance(actual, bool) or isinstance(right[key], bool))
@@ -284,6 +345,7 @@ def _guard(
     if (
         outer[direct.name]
         or inner[_name(direct.returns)]
+        or any(outer[name] != 1 for arg in passed.values() if (name := _name(arg)) in left)
         or not _unobstructed(wrapper, outer, left, flag)
         or not _unobstructed(direct, inner, effective, flag, receiver)
         or not (call := _call(invocation))
@@ -302,8 +364,8 @@ def _guard(
         if name == receiver and isinstance(expr, ast.Call):
             if isinstance(expr.func, ast.Attribute) and inner[_name(expr.func.value)]:
                 return None
-            literals = _keyword_literals(wrapper, direct, passed, call, outer, inner)
-            return (expr, invocation, literals) if literals is not None else None
+            arguments = _keyword_literals(wrapper, direct, passed, call, outer, inner)
+            return (expr, invocation, arguments) if arguments else None
     return None
 
 
@@ -685,12 +747,12 @@ def sites(
     delegate_check = cache(partial(_delegate, catalog, trees))
     pending = []
     paths = set(sources)
-    for outer, inner, owner, constructor, value, literals in routes:
+    for outer, inner, owner, constructor, value, arguments in routes:
         call = _call(value)
         if not call or not (resolved := _resolve(catalog, trees, value)):
             continue
         row, cls, method, bound = resolved
-        bound.update(literals)
+        bound.update(arguments.literals)
         items = tuple((k.arg, bound[k.arg]) for k in call.keywords if k.arg)
         if (
             row.path != owner.path
@@ -728,13 +790,13 @@ def sites(
                     bindings.add(helper)
                 if isinstance(constructor.func, ast.Attribute):
                     bindings.update((_name(constructor.func.value), constructor.func.attr))
-                pending.append((site, (outer, inner, row, delegate), bindings))
+                pending.append((site, (outer, inner, row, delegate), bindings, arguments.fields))
     if not pending:
         return ()
     # Only check for replacements once the whole chain is known.
     if scope is None:
-        watched = frozenset(row.name for _, chain, _ in pending for row in chain).union(
-            *(bindings for _, _, bindings in pending)
+        watched = frozenset(row.name for _, chain, _, _ in pending for row in chain).union(
+            *(bindings | fields for _, _, bindings, fields in pending)
         )
         scope = file_local_calls.method_scope(sources, trees, watched=watched)
         if scope is None:
@@ -743,10 +805,12 @@ def sites(
     written = {field.rpartition("::")[2] for fields in scope.packages.values() for field in fields}
     return tuple(
         site
-        for site, (outer, inner, row, delegate), bindings in pending
+        for site, (outer, inner, row, delegate), bindings, fields in pending
         if bindings.isdisjoint(written)
-        and not scope.hidden(row)
-        and not scope.hidden(delegate)
+        and fields.isdisjoint(scope.packages[_package(inner.path)])
         and not scope.replaced(Link(outer, inner, "calls"))
-        and not scope.replaced(Link(inner, row, "calls"))
+        and all(
+            not scope.hidden(target) and not scope.replaced(Link(inner, target, "calls"))
+            for target in (row, delegate)
+        )
     )
