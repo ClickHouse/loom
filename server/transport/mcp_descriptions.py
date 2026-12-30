@@ -2104,10 +2104,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # One paragraph: the compact and plugin profiles keep the first paragraph alone, and
     # the bundle is how a session reads a directory.
     "code.read": (
-        "Read a line range of an indexed file. Pass path:start-end or path + [[start,end]]. "
-        "Pin ranges with `expected_commit`. "
-        "`prefix` reads one bundle within `token_budget`, whole files or outlines with top bodies. "
-        "`count_only` sizes it."
+        "Read `ranges` as path:start-end strings or path + [[start,end]]. "
+        "Omit `token_budget` for ranges. Pin with `expected_commit`. "
+        "For one bundle use `prefix` with `token_budget`. `count_only` sizes it."
     ),
     "code.files": (
         "Indexed files by NAME: an rg-style glob "
@@ -2273,11 +2272,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "says what was cut and how to narrow."
     ),
     "code.context_pack": (
-        "Briefing at the START of a task, instead of exploring file by file. "
-        "`task` (a change to make, e.g. 'add a new tracker op', or a whole issue): "
-        "where it lives, the files such a change also touches, merged PRs "
-        "that made one, related tests. `pr_number`: a merged PR's precomputed "
-        "pack (files, callers, tests). Neither: a repo orientation map."
+        "For repository orientation use {} once. Answer from the returned tour of "
+        "entry points, call paths, numbered source and tests. In JavaScript read "
+        "`result.structuredContent.context`. Follow up only for a missing requirement. "
+        "Use `task` for a specific change or `pr_number` for a merged PR."
     ),
     "code.review_brief": (
         "A merged PR's review brief, built at merge (and again on a read of "
@@ -3215,7 +3213,7 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         f"`presence: true` also takes a `repo_group`{_GROUP_SOURCE}."
     ),
     "code.grep": (
-        "Find exact text in indexed code and tests. "
+        "Find `pattern` in indexed code and tests. "
         "Batch exact code and test literals with path_globs. Keep default bodies for edits; "
         "the `lead` lists callers, tests, PRs. "
         "For excerpts, set `include_body: false` and `context_lines`. "
