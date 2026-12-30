@@ -960,6 +960,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "the scope it builds decides what is served, and it serves no row"
     ),
     "server.identity.app.namespace_validate:meaning": _DETAIL,
+    "server.identity.app.namespace_validate:_severity": (
+        "reads the severity kept beside each check's statement without running the statement"
+    ),
     "server.memory.store.entities:held_entity_spellings": _SPELLINGS,
     **dict.fromkeys(
         (

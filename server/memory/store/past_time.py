@@ -1135,8 +1135,8 @@ async def namespaces_of_id(org: str, memory_id: str, *, ch: _CHClient | None = N
     answers as for an id held by none. A reserved namespace is not named: the caller
     reads each namespace named under its label condition. The statement reads the
     versions of namespaces the caller cannot reach too, so inside a request it runs
-    uncounted in it (`ch.uncounted_in_request`), as `reads.live_heads` reads an id's live
-    holders."""
+    uncounted in it (`ch.uncounted_in_request`), as the read of an id's live holders does
+    (`id_namespace._apart_read`)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "mid": memory_id, "cap": NAMESPACES_PER_ID}
     sql = await label_scope.filled(

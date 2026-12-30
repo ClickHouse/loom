@@ -1081,21 +1081,39 @@ The org-wide read of an id's holders takes every namespace's heads of the id, a 
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
 namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolve an op
 addressed by id through, and `past_time.namespaces_of_id`, which a read by id at a past
-time looks in. Inside a request it runs uncounted (`ch.uncounted_in_request`), both
-statements under either authority, and so do the reach checks of the namespaces it finds
-(`id_namespace._holders_verdicts`): the check of a namespace the caller holds no grant in
-reads its grant rows, which the check of one it reaches does not. A namespace an
+time looks in. It builds the label scope of each namespace found holding the id, a derived
+shadow's target's among them, and the reach checks of the holders follow, so inside a
+request the lookup runs apart from it (`id_namespace._apart_read`,
+`id_namespace._holders_verdicts`). Its statements count in none of the request's figures
+(`ch.uncounted_in_request`), both under either authority. It reads and fills copies of
+the request's memos and of those bound to its principal, which every lookup of the request
+shares (`request_work.memos_apart`, `context.request_memos_apart`), so a gate check, an
+item load, an item's collection or the publication requests that a holder's scope read
+makes no later read of the request skip a statement, and the item rows those scopes load
+are charged to the copies' `LABEL_ITEM_ROWS_LOADED_MAX`. It notes no shadow its scopes let
+in on the run's record (`request_work.uncollected`), and nothing its scopes count or leave
+out reaches the answer's per-item entry (`per_item_scope.bound` with `carries` False). What
+the scopes' builds note stays in the lookup too: no handler check, no platform grant and no
+audience cut (`request_work.handler_checks_unnoted`, `request_work.platform_access_held`,
+`reach.noted_apart`), and a check they could not verify is heard by neither the request nor
+its caller (`fail_closed.noting_unverified` with `apart`). The scope of the holder the
+caller reaches is built again, counted, by the read that serves its row. The reach checks
+of the holders keep on the request what they note of the caller's handler checks, platform
+grants and audience, and one that answered as refused because a read it needed failed
+marks the request answered unverified once they end
+(`fail_closed.noting_unverified_private`): the check of a namespace the caller holds no
+grant in reads its grant rows, which the check of one it reaches does not. A namespace an
 in-process caller of an op by id names comes from no such lookup, and its check counts
-(`id_namespace.namespace_named`). So a `memory.get_by_id` under the plain filter keeps its
-figures, the same with and without either row. The org-wide scope the lookup reads under
-is built counted, before its statements, and follows the caller alone: a gate check its
-build could not verify marks the request answered unverified
-(`fail_closed.note_answered_unverified`), as does a reach check that answered as refused
-because a read it needed failed (`fail_closed.noting_unverified`). A failure noted while
-the scopes of the holders are built inside the lookup does not mark the request. A read of
-the publication requests naming the caller that fails there is not kept
-(`namespace_labels.requested`), so the counted reads after the lookup read them again and
-mark the request themselves.
+(`id_namespace.namespace_named`). So a `memory.get_by_id` keeps its figures, its answer
+and its run's record the same with and without either row, and a miss whose only holder is
+a shadow the caller cannot reach records what a miss of an id no namespace holds records.
+The org-wide scope the lookup reads under and the open publication requests naming the
+caller follow the caller alone, so they are read counted before the lookup
+(`id_namespace._lookup_scope`): a gate check the scope's build could not verify, or
+requests that could not be read, mark the request answered unverified
+(`fail_closed.note_answered_unverified`) whatever the id's holders are. A failed read of
+the requests is not kept (`namespace_labels.requested`): the reads after it read them
+again.
 
 A read of a key's or an id's heads whatever its caller reads holds the figures back in an
 org that may hold a labelled row (`request_work.withhold_store_parts_in`, which asks
@@ -2641,10 +2659,13 @@ Other reads take the scope of the name a row is stored under, a shadow's own nam
 included, and so keep every row stored there: a key read by `get_by_key`
 (`reads._get_by_key`, `pg_memory.head_by_key`) and a history read by
 `history.list_history`. Of the callers that pass them a shadow's name, the delete-version
-worker's recheck of a delete and a speaker erasure's end of a derived row act for the
-system, which must find the row whatever its label. In a request, the recheck of a delete
+worker's recheck of a delete acts for the system, which must find the row whatever its
+label. A speaker erasure's end of a derived row (`derived_erasure._head`) reads the head
+with `get_by_key_for_write` under the name the row is stored in, the namespace or its
+shadow, whatever its requester reads. In a request, the recheck of a delete
 (`handlers._strong_head`) and the undo of `memory.apply_everywhere` (`_undo_tags`) read
-the same way, so each may decide on a shadow version the caller does not read.
+the same way as the worker's recheck, so each may decide on a shadow version the caller
+does not read.
 
 A namespace the caller reads and a narrowed audience does not is noted as cut by the
 audience. A set of no items whose every entry the caller holds under no audience (each
