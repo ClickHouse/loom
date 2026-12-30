@@ -3186,7 +3186,7 @@ async def insert_many(
         # its documents step (`erasure_hold`). Under the Postgres authority the commit
         # reads it on its transaction. A removal's records go once this passed.
         for org, ns in dict.fromkeys((str(r["org"]), str(r["namespace"])) for r in rows):
-            await erasure_hold.hold(org, ns, what="A document write", ch=ch)
+            await erasure_hold.hold(org, ns, what=erasure_hold.DOCUMENT_WRITE, ch=ch)
         await governance_journal.record_pending()
         try:
             await publish(rows, ch=ch, retire_older=retire_older)
