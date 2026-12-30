@@ -103,6 +103,24 @@ _OWED = (
 )
 
 
+def owed_sql(orgs: str, stopped: float | None) -> str:
+    """The rows of `_OWED` of the orgs in the SQL list `orgs`. A settled memory delivery is
+    published, and stays until no earlier insert of it can still land. The settled ones
+    committed after `stopped` (Unix time) are left out, whoever wrote them: the workers go on
+    rewriting memories (the entity extractor each minute), so some are always there. Nothing
+    is missed: their rows are in ClickHouse, one not settled still counts, and a late copy has
+    the version of the first, which it collapses into."""
+    late = (
+        "" if stopped is None else f" AND (NOT settled OR committed_at <= to_timestamp({stopped}))"
+    )
+    counts = (
+        f"(SELECT count(*) FROM {t} WHERE org {orgs}"
+        f"{late if t == 'loom.memory_deliveries' else ''})"
+        for t in _OWED
+    )
+    return "SELECT " + " + ".join(counts)
+
+
 class GateError(RuntimeError):
     """Setup or a step could not do what the schedule says: the run fails, apart from the
     oracle's violations."""
@@ -558,8 +576,9 @@ class Deployment:
         """`org`'s deletion record's D and stop_from, for the report."""
         return ""
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
-        """What the stores still owe each other for `orgs` once the writers stopped."""
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
+        """What the stores still owe each other for `orgs`; `stopped`, for a quiesce, as
+        `owed_sql` takes it."""
         return 0
 
     def retirements_owed(self) -> int:
@@ -784,7 +803,7 @@ class ClickHouseDeployment(ReplicatedDeployment):
         )
         return "|".join(str(v) for v in rows[0]) if rows else ""
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
         """With one store nothing is owed between stores: the replicas' backlog, so every
         replica shows each row."""
         logs = {replica: self.ch_query(replica, _LOGS) for replica in (1, 2)}
@@ -853,6 +872,8 @@ class PostgresDeployment(ReplicatedDeployment):
             "LOOM_PUBLIC_BASE_URL": f"https://{self.router_host}",
             # The one certificate every process trusts: nothing else here is HTTPS.
             "SSL_CERT_FILE": str(self.router_cert),
+            # The cell's own number: a cell issues no content id under 0.
+            "LOOM_CELL_NUMBER": "1",
         }
 
     def pg_dsn(self, port: int | None = None, db: str = "loom") -> str:
@@ -994,12 +1015,11 @@ class PostgresDeployment(ReplicatedDeployment):
             self.primary, f"SELECT d_s, stop_from FROM loom.org_deletions WHERE org = '{org}'"
         )
 
-    def owed(self, orgs: tuple[str, ...]) -> int:
+    def owed(self, orgs: tuple[str, ...], stopped: float | None = None) -> int:
         """The rows of `orgs` still owed ClickHouse: deliveries, markers and staged
         vectors."""
         listed = ", ".join(f"'{o}'" for o in orgs)
-        counts = " + ".join(f"(SELECT count(*) FROM {t} WHERE org IN ({listed}))" for t in _OWED)
-        return int(self.psql(self.primary, f"SELECT {counts}") or 0)
+        return int(self.psql(self.primary, owed_sql(f"IN ({listed})", stopped)) or 0)
 
     def retirements_owed(self) -> int:
         sql = "SELECT count(*) FROM loom.content_key_retirements WHERE owed_since IS NOT NULL"
@@ -1210,10 +1230,8 @@ class ContentDeployment(PostgresDeployment):
         self._read_at = 0
 
     def base_env(self) -> dict[str, str]:
-        # The cell's own number: a cell issues no content id under 0.
         return {
             **super().base_env(),
-            "LOOM_CELL_NUMBER": "1",
             # A server refuses to start once shards are registered and this is unset.
             "LOOM_CONTENT_BACKUP_DESTINATION": self.backup_destination,
             **S3_ENV,

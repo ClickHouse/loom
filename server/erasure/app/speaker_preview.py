@@ -222,11 +222,11 @@ async def authorized_namespaces(
     view_needed = False
     if caller is not None:
         if star or len(named) > 1:
-            if not authz.org_wide_admin(caller, org):
+            if not authz.org_reach(caller, org):
                 raise AuthInsufficientError(across_namespaces(org))
             view_needed = True
         elif not await authz.row_in_scope(org, named[0], Role.ADMIN):
-            if not authz.org_wide_admin(caller, org):
+            if not authz.org_reach(caller, org):
                 raise _needs_admin(named[0])
             view_needed = True
     view, cut = (
@@ -723,7 +723,7 @@ class _Ctx:
     # a searched repository namespace whose history is read elsewhere -> (its repository,
     # where from): the logins given do not search it
     elsewhere: Mapping[str, tuple[str, str]]
-    counts_mirrors: bool  # a platform admin: a mirror line carries the person's count there
+    counts_mirrors: bool  # auth off: a mirror line carries the person's count there
     # The person keys a decision's owner and decision maker are matched by: the emails'
     # and those of the records the upstream ids name (`_upstream_keys`)
     person_keys: frozenset[str] = frozenset()
@@ -831,7 +831,7 @@ async def speaker_preview(
         record=record,
         ids=ids,
         elsewhere={ns: h for ns, h in elsewhere.items() if ns in in_search},
-        counts_mirrors=caller is None or caller.has_role(Role.PLATFORM_ADMIN),
+        counts_mirrors=caller is None,
         person_keys=email_keys.union(upstream_keys),
     )
 
@@ -844,9 +844,7 @@ async def speaker_preview(
 
     blocks = await bounded_gather(PREVIEW_CONCURRENCY, [one(ns) for ns in searched])
     answered = [b for b in blocks if b is not None]
-    await _derived(
-        ctx, answered, finders, org_reach=caller is None or authz.org_wide_admin(caller, org)
-    )
+    await _derived(ctx, answered, finders, org_reach=caller is None or authz.org_reach(caller, org))
     # Closes the record: every row is written before the answer.
     added = await _person_and_added(
         input, caller, (preview_id, record), person, ids, answered, carried
@@ -1057,7 +1055,7 @@ def _may_erase(
     notes say so: the row is labelled `not_erased_outside`, and a preview made once the
     grant reads labels it again."""
     known: dict[str, bool] = dict.fromkeys(searched, True)
-    org_wide = caller is None or authz.org_wide_admin(caller, org)
+    org_wide = caller is None or authz.org_reach(caller, org)
 
     async def may(ns: str) -> bool:
         if ns not in known:
@@ -1125,7 +1123,7 @@ async def _left_outside(
     what its confirmation reaches (an org-wide caller's, every namespace, as
     `speaker_saga.authorize` decides), and the rows earlier erasures of the person left,
     read in every namespace for an org-wide caller and in those it names for another."""
-    org_wide = caller is None or authz.org_wide_admin(caller, org)
+    org_wide = caller is None or authz.org_reach(caller, org)
     left = await speaker_outside.preview(org, person, None if org_wide else namespaces, may_admin)
     return {
         "decisions_reach": "org" if org_wide else "scope",
@@ -1223,11 +1221,11 @@ async def _derived(
     the mirrors their lines offer. A row in a mirror the request leaves is counted
     outside the reach at the confirmation. The per-item rows the caller may not see are
     counted on the mirror lines of the answered blocks, every one in reach, and each line
-    carries its figure (`derived`) for a platform admin only. A field class hidden from
-    the request in the namespace of a derived document a block would list refuses the
-    preview (`speaker_added.refuse_hidden_classes`): its summary is the document's title
-    and the start of its text, unmasked. A document listed is one the caller administers,
-    in a namespace the preview may not have searched."""
+    carries its figure (`derived`) with auth off only. A field class hidden from the
+    request in the namespace of a derived document a block would list refuses the preview
+    (`speaker_added.refuse_hidden_classes`): its summary is the document's title and the
+    start of its text, unmasked. A document listed is one the caller administers, in a
+    namespace the preview may not have searched."""
     blocks = {b.namespace: b for b in answered}
     reached = set(blocks) | {m.code for b in answered for m in b.mirrors}
     picked = [f for ns, f in finders.items() if ns in blocks]
@@ -2092,8 +2090,8 @@ def _matched_ids(
 
 async def _mirror_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[SpeakerMirrorLine]:
     """One line per mirror of the namespace's per-item sources, whether or not the person
-    has items there: the person's count there for a platform admin only, so the line
-    itself tells nobody else anything."""
+    has items there: the person's count there with auth off only, so the line itself tells
+    no reader anything of a mirror its source may not admit it to."""
     out: list[SpeakerMirrorLine] = []
     for code, names in sorted(ctx.srcs.mirrors.get(ns, {}).items()):
         count = None

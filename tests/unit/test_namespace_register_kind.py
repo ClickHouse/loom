@@ -195,14 +195,14 @@ def test_a_dry_run_of_kind_bench_on_a_registered_namespace_answers_its_preview(
 def _over_mcp(
     monkeypatch: pytest.MonkeyPatch, arguments: dict[str, Any], *, loom_op: bool
 ) -> dict[str, Any]:
-    """The result of `namespace.register` called over MCP by a platform admin, by the
-    op's tool name or through `loom_op`."""
+    """The result of `namespace.register` called over MCP by an org admin, by the op's
+    tool name or through `loom_op`."""
     serve_probe(monkeypatch)
     root = AuthInfo(
         subject="root",
         org=ORG,
         namespaces=("*",),
-        roles=(Role.PLATFORM_ADMIN,),
+        roles=(Role.ORG_ADMIN,),
         is_service_account=False,
     )
     params: dict[str, Any] = {"name": OP.mcp_tool_name, "arguments": arguments}
@@ -223,7 +223,7 @@ def test_the_same_call_over_mcp_answers_the_refusal(
 ) -> None:
     """Fails when `kind: bench` sent over MCP to a registered memory namespace, by the
     op's tool name or through `loom_op`, is not the error result `VALIDATION_FAILED`,
-    or writes a row. The caller is a platform admin, whom the handler's own check admits."""
+    or writes a row. The caller is an org admin, whom the handler's own check admits."""
     result = _over_mcp(monkeypatch, _body("b", kind="bench"), loom_op=loom_op)
     assert result["isError"] is True, result
     shown = result["structuredContent"]

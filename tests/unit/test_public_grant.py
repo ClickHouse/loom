@@ -206,7 +206,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     monkeypatch.setattr(namespace_classification, "is_restricted", is_restricted)
     monkeypatch.setattr(public_grant, "current_auth", lambda: object())
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: w.org_admin)
     monkeypatch.setattr(authz, "check_authorized", check_authorized)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(public_grants, "_enabled", switch)

@@ -3,7 +3,9 @@ counts each fault's refusals and resumption within its own window, the report na
 erasure request, the late-send check reads each replica off the loop the workload sends on,
 F1b's reconcile may miss its recovery target only for the journal in the Postgres that failed
 over, a command passes on the exit codes its caller names, a replica that has not copied the
-only entry of a table's log has not caught up, and a heal's wait ends under load."""
+only entry of a table's log has not caught up, and a heal's wait ends under load. The
+restarts around the leakage file publish the embedder while no server runs, and the file runs
+in the seed's order."""
 
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ import asyncio
 import dataclasses
 import itertools
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -21,19 +24,23 @@ from typing import Any, cast
 
 import pytest
 
+from scripts.gates.testsupport.fault_gate import faults, hosted, schedule
 from scripts.gates.testsupport.fault_gate.deployment import (
+    _OWED,
     CatchUp,
     ClickHouseDeployment,
     GateError,
+    PostgresDeployment,
     ReplicatedDeployment,
     behind,
 )
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, unproven, write_artifact
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.schedule import Phase, Step
-from scripts.gates.testsupport.fault_gate.workload import Workload
+from scripts.gates.testsupport.fault_gate.workload import TIMEOUT_S, Workload
 from server.cli.journal_replay import PG_JOURNAL_RESTORED, REISSUE
 from server.cli.restore_report import text_path
+from server.erasure.store import org_deletions
 
 
 def _write(n: int, sent: float, status: int, **kw: Any) -> Write:
@@ -437,6 +444,103 @@ def test_a_wait_that_ends_short_says_what_is_left() -> None:
         _Waited(short, done).catch_up(1, 0)
 
 
+@pytest.mark.parametrize("stopped", [None, 1000.0])
+def test_a_quiesce_leaves_out_the_deliveries_the_workers_published_since(
+    stopped: float | None,
+) -> None:
+    """The workers rewrite memories for as long as they run, so a settled delivery of theirs
+    is always there; one still to be published counts whoever wrote it."""
+    asked: list[str] = []
+
+    def psql(_container: str, sql: str) -> str:
+        asked.append(sql)
+        return "3"
+
+    d = object.__new__(PostgresDeployment)
+    d.primary, d.psql = "pg", psql  # type: ignore[method-assign]
+    assert d.owed(("fg-a", "fg-b"), stopped) == 3
+    (sql,) = asked
+    assert sql.count("org IN ('fg-a', 'fg-b')") == len(_OWED)
+    memory = "FROM loom.memory_deliveries WHERE org IN ('fg-a', 'fg-b')"
+    if stopped is None:
+        assert f"{memory})" in sql and "settled" not in sql
+    else:
+        since = "(NOT settled OR committed_at <= to_timestamp(1000.0))"
+        assert f"{memory} AND {since})" in sql and sql.count("settled") == 1
+
+
+async def test_a_quiesce_asks_what_is_owed_as_of_the_writers_stop(tmp_path: Path) -> None:
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    asked: list[float] = []
+
+    def owed(_orgs: tuple[str, ...], stopped: float) -> int:
+        asked.append(stopped)
+        return 0
+
+    runner = Runner(cast(Any, SimpleNamespace(owed=owed)), load, 7)
+    before = time.time()
+    await runner.quiesce()
+    await load.client.close()
+    assert len(asked) == 1 and before + TIMEOUT_S <= asked[0] <= time.time() + TIMEOUT_S
+    assert runner.violations == []
+
+
+class _Deleted(ReplicatedDeployment):
+    """An org deletion at `step`, with nothing else owed."""
+
+    profile = "postgres"
+
+    def __init__(self, step: str) -> None:  # no container, no log folder
+        self.step = step
+
+    def org_deletion_step(self, org: str) -> str:
+        return self.step
+
+    def deletion_record(self, org: str) -> str:
+        return ""
+
+    def retirements_owed(self) -> int:
+        return 0
+
+    def ch_query(self, replica: int, sql: str, **params: Any) -> list[tuple[Any, ...]]:
+        return [(1,)]
+
+
+def _wait(monkeypatch: pytest.MonkeyPatch, step: str, *states: str) -> Runner:
+    """A runner past the wait's end with one erasure in each of `states`."""
+    erasures = [Erasure(n, "user_id", "fg-a", f"u-{n}", 1.0, state=s) for n, s in enumerate(states)]
+    ledger = SimpleNamespace(erasures=erasures)
+    runner = Runner(_Deleted(step), cast(Workload, SimpleNamespace(ledger=ledger)), 0)
+    clock = itertools.count(0, 4000)
+    monkeypatch.setattr(faults, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    return runner
+
+
+async def test_the_f4_wait_leaves_failed_erasures_to_the_oracle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past its end the wait passes with failed erasures alone, which the oracle reports. One
+    still running, or an org deletion short of done, fails it with every open one counted."""
+    await _wait(monkeypatch, org_deletions.DONE, "failed", "failed").wait_f4_done()
+    with pytest.raises(GateError, match="2 erasures open"):
+        await _wait(monkeypatch, org_deletions.DONE, "failed", "in_progress").wait_f4_done()
+    with pytest.raises(GateError, match="2 erasures open, org D at purging"):
+        await _wait(monkeypatch, "purging", "failed", "failed").wait_f4_done()
+
+
+async def test_the_hosted_f4_wait_leaves_failed_erasures_to_the_oracle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def runner(*states: str) -> Any:
+        waiting = _wait(monkeypatch, "", *states)
+        monkeypatch.setattr(hosted, "time", faults.time)
+        return waiting
+
+    await hosted.HostedRunner.wait_f4_done(runner("failed", "failed"))
+    with pytest.raises(GateError, match="2 erasures open"):
+        await hosted.HostedRunner.wait_f4_done(runner("failed", "in_progress"))
+
+
 async def test_the_wait_for_the_sagas_asks_again_after_a_refused_list() -> None:
     erasure = Erasure(1, "user_id", "fg-a", "u-1", 1.0)
     answers = [None, "", "in_progress"]
@@ -478,3 +582,106 @@ async def test_the_wait_for_a_judged_read_ends_at_the_first_one_or_after_a_minut
     slept.clear()
     await runner.wait_judged("F5")
     assert sum(slept) == pytest.approx(60)
+
+
+class _Servers(ReplicatedDeployment):
+    """Three servers and the CLI that record what they are asked, under the embedder then."""
+
+    def __init__(self) -> None:  # no container, no process
+        modes = {"A": "off", "B": "auto", "C": "auto"}
+        self.servers = cast(Any, {n: SimpleNamespace(workers=m) for n, m in modes.items()})
+        self.plan_env = {}
+        self.calls: list[tuple[str, ...]] = []
+
+    def _embedder(self) -> str:
+        return self.plan_env.get("LOOM_EMBEDDING_PROVIDER", "stub")
+
+    def start_mirror_sender(self) -> Any:
+        return SimpleNamespace(stop=lambda: self.calls.append(("sender stopped",)))
+
+    def stop_server(self, name: str) -> None:
+        self.calls.append(("stop", name))
+
+    def start_server(self, name: str, *, workers: str) -> None:
+        self.servers[name].workers = workers
+        self.calls.append(("start", name, workers, self._embedder()))
+
+    def loom(self, *args: str, **_: Any) -> Any:
+        self.calls.append((*args, self._embedder()))
+
+
+async def test_the_leakage_restarts_publish_the_embedder_while_no_server_runs() -> None:
+    """A server whose embedder is not the published one refuses every request, so each
+    restart stops all three, publishes, then starts them; the second brings the stub back."""
+    servers = _Servers()
+    runner = Runner(servers, cast(Workload, None), 0)
+    stops = [("stop", n) for n in "ABC"]
+    await runner.restart_for_leakage()
+    publish = ("deployment", "publish", "--yes")
+    assert servers.calls == [
+        *stops,
+        (*publish, "fake"),
+        *(("start", n, "off", "fake") for n in "ABC"),
+    ]
+    servers.calls.clear()
+    await runner.restart_after_leakage()
+    assert servers.plan_env == {}
+    assert servers.calls == [
+        *stops,
+        (*publish, "stub"),
+        ("start", "A", "off", "stub"),
+        *(("start", n, "auto", "stub") for n in "BC"),
+        ("sender stopped",),
+    ]
+
+
+@pytest.mark.parametrize("profile", [ClickHouseDeployment, PostgresDeployment])
+async def test_the_leakage_file_runs_in_the_seeds_order_with_no_case_left_out_unnamed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, profile: type[ReplicatedDeployment]
+) -> None:
+    """The profiles on Postgres deselect the cases that need ClickHouse's own authority, by
+    name; a file that fails is a violation."""
+
+    class _Deployment(profile):  # type: ignore[misc, valid-type]
+        def __init__(self) -> None:  # no container, no process
+            self.logs = tmp_path
+            self.extras = []
+
+        def leakage_env(self) -> dict[str, str]:
+            return {}
+
+    ran: list[tuple[list[str], float]] = []
+    ends: list[int | None] = [1, None]
+    stopped: list[str] = []
+
+    class _Proc:
+        def __init__(self, name: str, argv: list[str], *_: Any) -> None:
+            self.name, self.argv, self.popen = name, argv, self
+
+        def start(self) -> None: ...
+
+        def stop(self) -> None:
+            stopped.append(self.name)
+
+        def wait(self, timeout: float) -> int:
+            ran.append((self.argv, timeout))
+            end = ends.pop(0)
+            if end is None:
+                raise subprocess.TimeoutExpired(self.argv, timeout)
+            return end
+
+    monkeypatch.setattr(faults, "Proc", _Proc)
+    runner = Runner(_Deployment(), cast(Workload, None), 31)
+    await runner.leakage()
+    ((argv, timeout),) = ran
+    assert timeout == 60 * schedule.LEAKAGE_KILL_MIN[profile.profile]
+    assert "--randomly-seed=31" in argv and argv[argv.index("randomly") - 1] == "-p"
+    left_out = [a.split("::")[1] for a in argv if a.startswith("--deselect=")]
+    alone = profile is PostgresDeployment
+    assert left_out == (list(schedule.LEAKAGE_CLICKHOUSE_ALONE) if alone else [])
+    assert [v.invariant for v in runner.violations] == ["I3"]
+    # Killed at the limit with its process group, it is a violation too, and does not end the
+    # run.
+    await runner.leakage()
+    assert "killed after" in runner.violations[-1].detail
+    assert stopped == ["leakage", "leakage"]

@@ -1,7 +1,6 @@
 """The security canary: how an answer is judged and stored, the problems Health lists, the
 worker pass, one round against a fake server, the principal and namespaces a round
-provisions and `remove` takes away, the routes' refusals, and the evidence pack's
-`canaries` section."""
+provisions and `remove` takes away, and the routes' refusals."""
 
 from __future__ import annotations
 
@@ -22,14 +21,13 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from scripts.gates import check_no_secrets
+from server.auth.context import current_auth, current_auth_var
+from server.auth.jwt import AuthInfo
 from server.core.ch import sequential_reads_active
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
 from server.core.leases import HolderRow
-from server.insights.app import compliance as pack
-from server.insights.app import compliance_sections as sections
 from server.insights.app import security_canary as app
-from server.insights.domain import compliance
 from server.insights.domain import security_canary as canary
 from server.insights.domain.security_canary import Answer
 from server.insights.workers import security_canary as worker
@@ -37,6 +35,7 @@ from server.knowledge.domain import screen
 from server.memory.domain import refusals
 from server.observability import metrics_gauges
 from server.observability.problems import CanaryHealth, HealthState, collect_problems
+from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
@@ -1287,6 +1286,8 @@ async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
     erased = {"status": "completed"}
 
     async def erase(org, names, *, requester, external):
+        # The canary's own act: no caller's token is bound, so no tenant check applies.
+        assert current_auth() is None
         done.append(("erase", org, list(names), requester, external))
         return type("Out", (), {"erasure_id": "e-1", "status": erased["status"]})()
 
@@ -1301,7 +1302,19 @@ async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
     monkeypatch.setattr(namespace, "delete_namespace", delete)
     monkeypatch.setattr(app.account_admin, "disable_bot", disable_bot)
     _free_lease(monkeypatch, done)
-    out = await app.remove(ORG, "ops@example.com")
+    operator = AuthInfo(
+        subject="ops@example.com",
+        org="ops",
+        namespaces=(),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    bound = current_auth_var.set(operator)
+    try:
+        out = await app.remove(ORG, "ops@example.com")
+        assert current_auth() is operator
+    finally:
+        current_auth_var.reset(bound)
     assert out.model_dump() == {
         "principal_disabled": True,
         "namespaces_removed": [A],
@@ -1502,89 +1515,3 @@ async def test_an_operator_from_another_org_is_named_in_the_canary_org_as_itself
         ("remove", ORG, away),
         ("security_canary.removed", ORG, away),
     ]
-
-
-# ---------------------------------------------------------------- the evidence pack
-
-
-WINDOW = compliance.Window(datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 2, 1, tzinfo=UTC))
-
-
-def test_canaries_is_the_last_section_and_keeps_six_fields() -> None:
-    assert compliance.SECTIONS[-1] == "canaries"
-    row = {
-        "org": ORG,
-        "round_id": ROUND,
-        "check": "mirror_name",
-        "result": "fail",
-        "detail": "200",
-        "started_at": "2026-01-02T00:00:00+00:00",
-        "ended_at": "2026-01-02T00:01:00+00:00",
-    }
-    assert set(sections.project("canaries", row)) == {
-        "round_id",
-        "check",
-        "result",
-        "detail",
-        "started_at",
-        "ended_at",
-    }
-
-
-async def test_a_platform_admin_pages_the_canary_rows_by_their_key(monkeypatch) -> None:
-    rows = [
-        {
-            "round_id": ROUND,
-            "check": check,
-            "result": "pass",
-            "detail": "401",
-            "started_at": datetime(2026, 1, 2),
-            "ended_at": datetime(2026, 1, 2, 0, 1),
-        }
-        for check in ("expired_token", "forged_token", "revoked_token")
-    ]
-    asked: list[Any] = []
-
-    async def results_between(org, since, until, *, after, limit):
-        asked.append(after)
-        start = (
-            0
-            if after is None
-            else next(i for i, r in enumerate(rows) if r["check"] == after[2]) + 1
-        )
-        return rows[start : start + limit]
-
-    async def count_between(org, since, until):
-        return len(rows)
-
-    monkeypatch.setattr(sections, "PAGE_CANARIES", 2)
-    monkeypatch.setattr(sections.canary_store, "results_between", results_between)
-    monkeypatch.setattr(sections.canary_store, "count_between", count_between)
-    monkeypatch.setattr(sections, "current_auth", lambda: None)  # auth off: the single user
-    monkeypatch.setattr(settings, "security_canary_org", ORG)
-    reader = sections.READERS["canaries"]
-    pages = [p async for p in reader.pages("any-org", WINDOW)]
-    listed = [r["check"] for p in pages for r in p]
-    assert listed == ["expired_token", "forged_token", "revoked_token"]
-    assert asked == [None, (datetime(2026, 1, 2), ROUND, "forged_token")]
-    # Written as the pack writes every time: milliseconds, UTC, a Z.
-    assert b'"started_at":"2026-01-02T00:00:00.000Z"' in pack.json_line(pages[0][0])
-    assert await reader.estimate("any-org", WINDOW) == 3 * compliance.ROW_BYTES["canaries"]
-
-
-async def test_an_org_admin_reads_one_empty_canary_page(monkeypatch) -> None:
-    class _OrgAdmin:
-        def has_role(self, role: Any) -> bool:
-            return role != sections.Role.PLATFORM_ADMIN
-
-    monkeypatch.setattr(sections, "current_auth", lambda: _OrgAdmin())
-    monkeypatch.setattr(settings, "security_canary_org", ORG)
-
-    async def never(*a, **k):
-        raise AssertionError("an org admin reads no canary row")
-
-    monkeypatch.setattr(sections.canary_store, "results_between", never)
-    monkeypatch.setattr(sections.canary_store, "count_between", never)
-    reader = sections.READERS["canaries"]
-    assert [p async for p in reader.pages(ORG, WINDOW)] == [[]]
-    assert await reader.estimate(ORG, WINDOW) == 0

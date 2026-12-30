@@ -88,11 +88,18 @@ def tokens(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 @pytest.fixture(autouse=True)
-def _platform_admin():
-    """The ops change how the org's people are provisioned: a platform admin calls them here
-    (`org_admin.own_authority`); test_org_admin_reach.py holds who else may."""
-    with acting_as(principal("PLATFORM_ADMIN", service_account=False)):
+def _org_admin():
+    """The ops change how the org's people are provisioned: an org admin of the org, signed
+    in itself, calls them here (`org_admin.own_authority`); test_org_admin_reach.py holds
+    who else may."""
+    with acting_as(principal("ORG_ADMIN", service_account=False)):
         yield
+
+
+def _admin_of(org: str) -> Any:
+    """An org admin of `org`, signed in itself, for a call in another org than the one the
+    fixture acts in."""
+    return acting_as(principal("ORG_ADMIN", org=org, service_account=False))
 
 
 async def _on_host(org: str, presented: str) -> str | None:
@@ -140,14 +147,16 @@ async def test_a_token_is_answered_once_stored_as_its_hash_and_revoked(tokens: _
         OrgScimRevokeInput(org="beta", token_id=issued.token_id),
         OrgScimRevokeInput(org="acme", token_id=second.token.removeprefix("lsco_")),
     ):
-        answer = (await revoke(other)).model_dump()
+        with _admin_of(other.org):
+            answer = (await revoke(other)).model_dump()
         assert org_scim.revoke_audit_subject(other, answer) == {
             "org": other.org,
             "token_id": None,
             "revoked": 0,
         }
     # Another org's revoke reaches none of this org's tokens; an empty id revokes them all.
-    assert (await revoke(OrgScimRevokeInput(org="beta"))).revoked == 0
+    with _admin_of("beta"):
+        assert (await revoke(OrgScimRevokeInput(org="beta"))).revoked == 0
     every = OrgScimRevokeInput(org="acme")
     answer = (await revoke(every)).model_dump()
     assert answer == {"revoked": 1}
@@ -179,7 +188,7 @@ async def test_an_org_whose_name_is_no_dns_label_takes_no_token_and_no_orgs_key(
         assert not revocation.is_revoked("ana@example.com", issued_at=now, org=org)
         assert not revocation.revoked_outright_any_case("ana@example.com", org)
         jwt._check_org_scim({"sub": "ana@example.com", "iat": now}, org)
-        with pytest.raises(PreconditionFailedError, match="has no org host"):
+        with _admin_of(org), pytest.raises(PreconditionFailedError, match="has no org host"):
             await org_scim.handle_issue(OrgScimIssueInput(org=org))
     assert not tokens.rows
 
@@ -193,7 +202,7 @@ async def test_an_org_whose_name_is_reserved_takes_no_token(
     for org in ("admin", "acme"):
         assert revocation.scim_org(org) == org
         assert not org_host.serves(org)
-        with pytest.raises(PreconditionFailedError, match="has no org host"):
+        with _admin_of(org), pytest.raises(PreconditionFailedError, match="has no org host"):
             await org_scim.handle_issue(OrgScimIssueInput(org=org))
     assert not tokens.rows
 

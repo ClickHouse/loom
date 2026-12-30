@@ -64,7 +64,7 @@ def test_a_rows_switches_are_boolean_settings(row: registry._Worker) -> None:
 def test_a_rows_cadences_use_numbers_or_numeric_settings(row: registry._Worker) -> None:
     if isinstance(row.interval, int):
         assert row.interval > 0
-        assert registry._spec_for(row).interval_seconds == row.interval
+        assert registry.worker_spec(row.name).interval_seconds == row.interval
         assert registry.worker_meta()[row.name]["interval_seconds"] == row.interval
     names = [row.idle_interval, row.max_pass_setting, row.interval]
     for name in (n for n in names if isinstance(n, str)):
@@ -96,7 +96,7 @@ def test_a_workers_spec_takes_its_cadence_from_its_setting(
     interval = _CADENCE_SETTINGS[name]
     assert row.interval == interval
     monkeypatch.setattr(settings, interval, 7)
-    assert registry._spec_for(row).interval_seconds == 7
+    assert registry.worker_spec(name).interval_seconds == 7
 
 
 def test_only_the_always_on_worker_runs_with_every_switch_off() -> None:
@@ -176,7 +176,7 @@ def test_a_workers_spec_takes_its_pass_deadline_from_its_setting(
     (row,) = [w for w in _ROWS if w.name == name]
     assert row.max_pass_setting == _DEADLINE_SETTINGS[name]
     monkeypatch.setattr(settings, row.max_pass_setting, 42.0)
-    assert registry._spec_for(row).max_pass_seconds == 42.0
+    assert registry.worker_spec(name).max_pass_seconds == 42.0
 
 
 # The clang tier's budget is `None` here because it is not a number in the row: it
@@ -207,7 +207,7 @@ def test_a_compiler_tiers_pass_deadline_covers_its_checkout_move(
         attempts = compiler_tier.checkout_move_attempts()
     monkeypatch.setattr(settings, harness_setting, 3500.0)
     monkeypatch.setattr(settings, "code_git_fetch_timeout_s", 3600.0)
-    spec = registry._spec_for(_row(name))
+    spec = registry.worker_spec(name)
     assert spec.git_fetch_budgets == attempts
     assert spec.deadline_seconds() == 3500.0 + registry._TIER_HEADROOM_S + attempts * 3600.0
 
@@ -217,10 +217,9 @@ def test_the_extraction_queue_keeps_four_intervals_while_its_deadline_is_unset(
 ) -> None:
     from server.settings import settings
 
-    row = _row("extraction_queue")
     monkeypatch.setattr(settings, "extraction_queue_max_pass_seconds", 0.0)
     monkeypatch.setattr(settings, "extraction_queue_interval_seconds", 60)
-    assert registry._spec_for(row).deadline_seconds() == 240.0
+    assert registry.worker_spec("extraction_queue").deadline_seconds() == 240.0
 
 
 def test_a_pass_deadline_is_a_setting_or_derived_in_its_worker() -> None:

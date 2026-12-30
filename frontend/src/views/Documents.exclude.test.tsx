@@ -165,7 +165,7 @@ describe("Library: excluding a document from its source", () => {
     await confirmExclusion(user);
     expect(
       await screen.findByText(
-        "Only the subject that assigned notes, or a platform administrator, can change what it excludes. Nothing was excluded.",
+        "Only the subject that assigned notes, or an org admin, can change what it excludes. Nothing was excluded.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Actions for Runbook" })).toBeInTheDocument();
