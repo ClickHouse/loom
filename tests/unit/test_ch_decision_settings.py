@@ -227,6 +227,7 @@ from server.knowledge.store import (
     document_removals,
     documents,
     entity_catalog_state,
+    erasure_hold,
     held_items,
     ingestions,
     item_links,
@@ -332,6 +333,7 @@ from server.memory.store import (
     label_sets,
     publication_requests,
     record_query,
+    refusals,
     review_gate,
     withheld_writer_keys,
 )
@@ -1564,19 +1566,17 @@ def _sequential(
 
 
 async def _retired_purge_candidates(client: _SettingsRecorder) -> None:
-    """The documents a retired-version purge may purge, with hold parameters and
-    without: one statement each at sequential consistency."""
-    for holds in (held_params("org-a", ["a"], owners={}), None):
-        await retired_purge.purgeable_documents(
-            client,  # type: ignore[arg-type]
-            "org-a",
-            "a",
-            ["doc://made-up/one"],
-            deleted_before=datetime(2026, 1, 1),
-            written_before=1,
-            holds=holds,
-        )
-    assert len(client.sent) == 2
+    """The documents a retired-version purge may purge: one statement at sequential
+    consistency."""
+    await retired_purge.purgeable_documents(
+        client,  # type: ignore[arg-type]
+        "org-a",
+        "a",
+        ["doc://made-up/one"],
+        deleted_before=datetime(2026, 1, 1),
+        written_before=1,
+    )
+    assert len(client.sent) == 1
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
@@ -2979,7 +2979,7 @@ async def _placement_target(client: _SettingsRecorder) -> None:
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
     ) -> dict[str, Any]:
         await one(sql, params, settings, **kw)
-        return stored if "FROM loom.memory_records" in sql else head
+        return record if "FROM loom.memory_records" in sql else head
 
     hit = decision_lineage_write._Found(_DECISION[4], "m1", "", "", 1.0, _HEAD)
     with pytest.MonkeyPatch.context() as patch:
@@ -3085,17 +3085,27 @@ async def _duplicate_preview(client: _SettingsRecorder) -> None:
 
     read = client.query_all
 
-    async def rows(sql: str, **kwargs: Any) -> list[dict[str, Any]]:
+    async def rows(sql: str, params: Any = None, **kwargs: Any) -> list[dict[str, Any]]:
         assert ch.sequential_reads_active()
-        await read(sql, **kwargs)
+        await read(sql, params, **kwargs)
         if "AS dup_count" in sql:
             return [{"canonical_id": "00000000-0000-0000-0000-000000000001", "dup_count": 1}]
+        if "AS head_status" in sql:
+            return [
+                {
+                    "namespace": "ns",
+                    "id": "00000000-0000-0000-0000-000000000001",
+                    "deleted_at": None,
+                    "head_status": "active",
+                    "redacted": False,
+                }
+            ]
         return []
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", rows)
         await handle_memory_dedup_list(MemoryDedupListInput(org="acme", namespace="ns"))
-    assert len(client.sent) == 2
+    assert len(client.sent) == 3  # groups, original labels and all live holders of the IDs
     assert not ch.sequential_reads_active()
 
 
@@ -3164,6 +3174,14 @@ async def _record_writers(client: _SettingsRecorder) -> None:
             ["00000000-0000-4000-8000-00000000000b"],
             ch=client,  # type: ignore[arg-type]
         )
+
+
+async def _record_history_start(client: _SettingsRecorder) -> None:
+    """Where the record history starts, for a past-time record query whose label scope
+    leaves out a removal: it leaves out the records whose writer's memory row carries one,
+    judged as `hidden_records` judges them."""
+    label = LabelScope(targets=("team",), unheld={"team": ("ops#0:default_label",)})
+    await record_query.record_history_start("acme", "team", label, ch=client)  # type: ignore[arg-type]
 
 
 async def _accountable_reread(client: _SettingsRecorder) -> None:
@@ -3341,6 +3359,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "instance export erasures": lambda c: instance_export._erasures(c, ["acme"]),
     "instance export owed deletions": lambda c: instance_export._refuse_owed_deletions(
         c, {"acme": ["team"]}
+    ),
+    # Whether an unfinished erasure holds back a document, a conversation turn, its vector
+    # or a working-memory block before it is stored.
+    "stored rows' erasure hold": lambda c: erasure_hold.hold(
+        "acme",
+        "team",
+        what="A write",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "working memory's erasure hold": lambda c: refusals.hold_stored(
+        "acme",
+        "team",
+        what="A write",
+        ch=c,  # type: ignore[arg-type]
     ),
     # Whether the restored row of an erasure a reconcile holds back still runs.
     "erasure left to a reconcile": lambda c: ledger.leave_to_reconcile(
@@ -3582,6 +3614,18 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker added step": _speaker_added_step,
     "person export per-item added rows": _person_export_per_item_added,
     "hold release residue": _hold_release_residue,
+    # The rows a person's removal erases, and the grants it revokes under each spelling in
+    # any case (`person.remove`).
+    "rows a person owns": lambda c: namespaces_repo.owned_by(
+        "acme",
+        ["ada", "ada@example.com"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "grant spellings of a person": lambda c: grants_store.grant_spellings_in_org(
+        "acme",
+        ["ada", "ada@example.com"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The live grants a person's spellings fold onto, which decide the grants a reconciler
     # writes (`grants.resolve`).
     "grants a spelling folds onto": lambda c: grants_store.covering(
@@ -4819,6 +4863,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # Which active records a record read leaves out by their writer's memory row.
     "writers of the records a record read judges": _record_writers,
+    # The record history's start leaves out those records by the same rows.
+    "record history start under a removal": _record_history_start,
     # The heads a write revises pick the version it keeps the label of.
     "label heads of revised keys": lambda c: label_heads_by_identity_keys(
         [("acme", "team", "a", "-", "-", "k1")],
@@ -5171,6 +5217,8 @@ _STOOD_IN: dict[str, pytest.MarkDecorator | tuple[pytest.MarkDecorator, ...]] = 
     "worker-fed sources' cards": pytest.mark.source_controls,
     "sources' windows": pytest.mark.source_controls,
     "rolling sweep's deferred copies": pytest.mark.legal_holds,
+    "stored rows' erasure hold": pytest.mark.erasure_hold,
+    "working memory's erasure hold": pytest.mark.erasure_hold,
 }
 
 

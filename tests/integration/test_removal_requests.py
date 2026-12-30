@@ -324,6 +324,8 @@ async def test_a_request_about_a_decision_reads_the_row_of_the_namespace_it_name
         )
         return str(asked["report_id"])
 
+    # `namespace.delete` closes a registered name's row, which the direct writes above leave out.
+    await post(operator, "namespace.register", namespace=ns, owner_email=ANA)
     snapshot = await post(operator, "namespace.snapshot", namespace=ns)
     restored = await post(operator, "namespace.restore", target_namespace=copy, payload=snapshot)
     assert restored["restored"] is True, restored

@@ -179,7 +179,7 @@ async def test_pass_submits_one_loom_only_list_saga_per_batch(
         status = "completed"
         residue_count = 0
 
-    async def _fake_request(inp):
+    async def _fake_request(inp, **_):
         submitted.append(inp)
         return _Out()
 
@@ -217,7 +217,7 @@ async def test_sagas_per_pass_bounds_the_work(monkeypatch: pytest.MonkeyPatch) -
         status = "completed"
         residue_count = 0
 
-    async def _fake_request(inp):
+    async def _fake_request(inp, **_):
         submitted.append(inp)
         return _Out()
 
@@ -240,7 +240,7 @@ async def test_a_saga_that_does_not_complete_stops_the_pass(
         status = "failed"
         residue_count = 500
 
-    async def _fake_request(inp):
+    async def _fake_request(inp, **_):
         return _Out()
 
     import server.erasure.app.handlers as erasure_mod
@@ -257,7 +257,7 @@ async def test_a_busy_long_session_leaves_the_candidates_to_the_next_pass(
 ) -> None:
     from server.core import pg
 
-    async def _busy(inp):
+    async def _busy(inp, **_):
         raise pg.PgSessionBusyError("every long Postgres session of this process is open")
 
     import server.erasure.app.handlers as erasure_mod
@@ -272,7 +272,7 @@ async def test_a_busy_long_session_leaves_the_candidates_to_the_next_pass(
 async def test_dry_run_submits_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.erasure.app.handlers as erasure_mod
 
-    async def _boom(inp):
+    async def _boom(inp, **_):
         raise AssertionError("dry run must not submit")
 
     monkeypatch.setattr(erasure_mod, "handle_erasure_request", _boom)

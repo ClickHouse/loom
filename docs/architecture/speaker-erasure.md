@@ -725,6 +725,11 @@ participants leaves the text unchanged, and a guarded write of the same text sto
 nothing; `read_version` still refuses a write over a newer one. An answer that stored
 nothing is taken as a moved head: the head is read again and planned anew, once.
 
+A rewrite in a namespace that another unfinished erasure may reach (of the namespace, or
+of a list that names it) is held back by the funnel with `ErasureUnfinished` and fails the
+step, and the run counts no attempt: no namespace, list or session step writes through a
+held path, so that erasure ends, and the recovery worker runs the speaker saga again.
+
 Under the Postgres authority a removal the privacy removal funnel refuses over a head at a
 version ClickHouse does not hold fails its step with `SpeakerHeadsUnpublished`, as
 `speaker.rewrite` fails before it records a listed document: `speaker.derived` and
@@ -787,9 +792,13 @@ of a removed turn's words reads the item's own text alone: a page a kept turn li
 holds its host's words, even where the person quoted them. A Slack channel's name is
 never rewritten: Slack owns it. A held document is listed and left: its wait row has the
 hold's release erase it
-([legal holds and release](#legal-holds-and-release)). When the head written since still
-has something to change, the rewrite's second try reads the holds and that head's source
-tags again, and lists and leaves a head a hold covers the same way.
+([legal holds and release](#legal-holds-and-release)). `speaker.rewrite` reads the holds
+beside each page of at most 20 documents it loads and beside each page of deleted
+documents it removes (`legal_holds.held_documents`), one keyed read of the namespace's
+active holds a page, after one registry read in a mirror, so a document a hold covers at
+its page's read is listed and left. When the head written since still has something to
+change, the rewrite's second try reads the holds and that head's source tags again, and
+lists and leaves a head a hold covers the same way.
 
 ### Versions below the head
 
@@ -1493,21 +1502,22 @@ caller no longer reads, or never did, is left out of the list, its text unread, 
 added it. So is a row carrying a removal the caller's label scope does not hold, by the
 removals the record kept, a row deleted since included (`speaker_added._shown`), and a
 row a read withholds from the caller now, a copy or a row its label scope leaves out: a
-key sent now would answer `missing`, so the list names it no more than a read would. A
-call reads one page of 500 recorded rows: a page the caller is shown none of lists none
+key sent now would answer `missing`, so the list names it no more than a read would. The
+listing reads one page of 500 recorded rows: a page the caller is shown none of lists none
 and still names the next, so the list never ends early and no call reads more than a
-page's heads. The cursor in `added_next` holds the last row read, sealed for its purpose
-under the signing root (`secrets_at_rest.seal_handle`), so it names no row to whoever
-holds it, and opens only for the preview it was issued for. The hash still covers every
-recorded row. A namespace whose grant could
-not be read is read as one the caller does not read: its keys answer `missing` and its
-rows are left out, and the answer's `degraded` notes say rows went unchecked, the request
-counted as the server's failure. A memory id sent with no namespace whose holder's grant
-could not be read answers `missing` with the same note, which names no id. A call that
-only lists a later page (`added_cursor` and no pages) answers `preview_sha256` `''` and
-counts the rows without reading them, so a client that follows every page reads the
-record once: it keeps the hash of the call that added the last pages, which covers every
-row.
+page's heads. A call with `preview_id` that adds rows reads the same page once more before
+it records one, for its cursor and the field classes
+([field classes](sharing.md#field-classes)). The cursor in `added_next` holds the last row
+read, sealed for its purpose under the signing root (`secrets_at_rest.seal_handle`), so it
+names no row to whoever holds it, and opens only for the preview it was issued for. The
+hash still covers every recorded row. A namespace whose grant could not be read is read as
+one the caller does not read: its keys answer `missing` and its rows are left out, and the
+answer's `degraded` notes say rows went unchecked, the request counted as the server's
+failure. A memory id sent with no namespace whose holder's grant could not be read answers
+`missing` with the same note, which names no id. A call that only lists a later page
+(`added_cursor` and no pages) answers `preview_sha256` `''` and counts the rows without
+reading them, so a client that follows every page reads the record once: it keeps the hash
+of the call that added the last pages, which covers every row.
 
 A labelled row is answered `missing` as well. It is stored in its target's derived shadow
 and served under the target's name to a reader of every namespace it was derived from
@@ -1999,34 +2009,36 @@ since `speaker.decisions` changed one stored before the entry and the mining tha
 it one stored since ([suppression](#suppression)). The rewrite step judges a decision
 mined from a document's current text since `speaker.decisions` ran as that step does,
 purging or keeping and changing it. It then rewrites a live head that holds them and
-purges the versions below every live head. A deleted head that holds the person, by a
-turn, a participant or a title to neutralize, or the deleted document an `erased` record
-names, is removed for good with every version. Below any other deleted head every row is
-purged and the head stays, as below a live one: a document written at the address during
-the hold is not the one held. A live head the release is rewriting that is deleted or
-purged after it loaded the page waits for the next try, which judges what is there, and
-one written over after the load is judged at once by the rewrite's second try, which
-first reads the holds again: a head a hold covers waits for the next try. A deleted
-head written after the load waits for the next try only where the release was removing
-the deleted head it loaded (`remove_deleted` answers the address `moved`). Where it
-purges below a deleted head that stays, at the revision it loaded, or below a loaded
-live head, rewritten or not, at whatever head is there then, the address finishes
-without judging a head written since; the keep-out entry covers that later write. Every
-row of a document recorded `erased` with no head left is purged, once the decisions mined
-from any of its versions that quote the person, judged by the entry as below a head, are
-purged. The keys of the
-decisions it finds are written on the wait row (`decision_keys`) before the purge, which
-deletes their heads first: a key the purge leaves unconfirmed is found by no later read,
-so each pass purges the keys its row names as well as those it finds, and the document
-keeps its text and waits until every one is confirmed. A
-document that conflicts twice, whose removal a hold defers, or that still holds the
-person stays waiting. Under the Postgres authority a document whose head is at a version
-ClickHouse does not hold waits for the next try with its decisions and every row of its
-address, as `speaker.rewrite` fails for one ([steps](#steps)), until a reconcile
-publishes or deletes that head.
-When the entry is gone (a namespace erasure removed it with the
-namespace's documents), the runner rewrites nothing and still purges the keys its rows
-name, which may lie in other namespaces of the entry's reach.
+purges the versions below every live head. That purge runs in calls of at most 500
+addresses, each after a read of the holds by address (`legal_holds.held_documents`): an
+address a hold covers at that read keeps its versions and waits for the next try, and an
+`erased` document with no head left is read the same way before its rows go, by its
+address, the source its wait row names and the source tags of a head written at the
+address since. A deleted head that holds the person, by a turn, a participant or a title
+to neutralize, or the deleted document an `erased` record names, is removed for good with
+every version. Below any other deleted head every row is purged and the head stays, as
+below a live one: a document written at the address during the hold is not the one held.
+A live head the release is rewriting that is deleted or purged after it loaded the page
+waits for the next try, which judges what is there, and one written over after the load
+is judged at once by the rewrite's second try, which first reads the holds again: a head
+a hold covers waits for the next try. A deleted head written after the load waits for the
+next try only where the release was removing the deleted head it loaded (`remove_deleted`
+answers the address `moved`). Where it purges below a deleted head that stays, at the
+revision it loaded, or below a loaded live head, rewritten or not, at whatever head is
+there then, the address finishes without judging a head written since; the keep-out entry
+covers that later write. Every row of a document recorded `erased` with no head left is
+purged, once the decisions mined from any of its versions that quote the person, judged
+by the entry as below a head, are purged. The keys of the decisions it finds are written
+on the wait row (`decision_keys`) before the purge, which deletes their heads first: a
+key the purge leaves unconfirmed is found by no later read, so each pass purges the keys
+its row names as well as those it finds, and the document keeps its text and waits until
+every one is confirmed. A document that conflicts twice, whose removal a hold defers, or
+that still holds the person stays waiting. Under the Postgres authority a document whose
+head is at a version ClickHouse does not hold waits for the next try with its decisions
+and every row of its address, as `speaker.rewrite` fails for one ([steps](#steps)), until
+a reconcile publishes or deletes that head. When the entry is gone (a namespace erasure
+removed it with the namespace's documents), the runner rewrites nothing and still purges
+the keys its rows name, which may lie in other namespaces of the entry's reach.
 
 The purges of the saga and of the release runner delete an original or extraction
 artifact only where no stored version of a document under an active hold names it
@@ -2143,11 +2155,11 @@ The record decides what each section holds:
 
 A high-sensitivity memory in `derived_rows`, `decisions` or `added_rows` is served with
 its value beside `sensitivity: high` and its key, id and version, and the page that serves
-it writes a `memory.sensitive_read` row for it, as a read by key does. Each page's
-`erasure.exported` row is filed under `-` with the request's preview id, namespaces and
-identifier hashes; an org-wide audit read shows it only to a reader from whom none of
-those namespaces is hidden and who reads every collection it names, as a person
-erasure's request row.
+it writes a `memory.sensitive_read` row for it, as a read by key does, once every section
+of the page is read. Each page's `erasure.exported` row is filed under `-` with the
+request's preview id, namespaces and identifier hashes; an org-wide audit read shows it
+only to a reader from whom none of those namespaces is hidden and who reads every
+collection it names, as a person erasure's request row.
 
 The first page also answers `matched_ids`, each upstream id the preview matched in the
 exported namespaces as its `kind`, `id_sha256` and the `step` that found it, never in

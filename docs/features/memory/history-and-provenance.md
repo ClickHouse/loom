@@ -46,9 +46,10 @@ rules' reasons. It changes no step: the label a printed line carries says the me
 no rule, and the reader asks the user before acting on it. A decision mined from a source that
 no person confirmed adds `discussion_unconfirmed` after it, a decision whose owner or decision
 maker no person confirmed `people_unconfirmed`, which a `memory.get` or `memory.get_by_id`
-lists only when it serves the people fields or a field of the review, and a decision with a
-check flag nobody reviewed `check_flags_open`; a decision whose document was removed while a
-person kept it reads `source_removed` instead of a source recheck
+lists only when it serves the people fields or a field of the review and never for a `high`
+decision it serves without its value, and a decision with a check flag nobody reviewed
+`check_flags_open`; a decision whose document was removed while a person kept it reads
+`source_removed` instead of a source recheck
 ([unconfirmed decisions are leads](../tasks-and-decisions.md#unconfirmed-decisions-are-leads)).
 
 A person or process attests to a content hash. A missing hash gives `unknown`;
@@ -951,7 +952,19 @@ and a reviewer's `note` are served only to writers of the namespace. `loom revie
 `decision.review` is a person's review of one decision, by its `memory_id`. `confirm`,
 `correct`, `reject` and `accept` name the `content_sha256` the person read in
 `if_match_sha256`; a review of other content than that hash answers 409 and writes
-nothing.
+nothing. The hash covers the statement. An edit to the owner, due date or decision maker
+can leave it unchanged. Read `memory.get_by_id` with `include_review_text` set to
+`true`. Send both versions from the same answer when you preview or save a review.
+
+- `if_version` takes `version_text` and checks the memory row.
+- `if_record_version` takes `review_record_version` and checks the assignment record.
+  Send the string unchanged. It identifies both the record and its version.
+  A record write or restoring an earlier revision can change who owns the decision
+  while the memory row stays the same. The value `absent` checks that the writer
+  still has no active record.
+
+A mismatch returns 409 without writing a review. Reload the decision and check the new
+details before trying again.
 
 - `action=confirm` says the decision is right as written. A confirm of a decision mined
   from a discussion (a meeting, a chat conversation, an email thread or an issue) says the
@@ -1847,10 +1860,25 @@ operation.
   `loom call memory.publish_decline`. Not served over MCP: declining is a person's
   decision.
 - `memory.publish_request`
-  ([reference](../../reference/operations/memory.md#memorypublish_request)): in the
-  dashboard, the memory drawer → Request publication…, which shows who could publish the
-  memory first; `loom call memory.publish_request`. Not served over MCP: who is asked is a
-  person's decision.
+  ([reference](../../reference/operations/memory.md#memorypublish_request)) lets
+  you ask someone who can check the sources to publish a memory kept for you.
+  Open the memory, choose **Request publication…** and pick the destination.
+  Loom shows who can publish there before you send the request. You can also
+  use `loom call memory.publish_request`. This action requires a person and is
+  unavailable over MCP.
+
+  Choose **Check request status** in the open memory to see the result.
+  Loom checks the original by ID. After publication, opening that key in
+  the destination shows the shared copy. To check the original from the
+  command line, pass its `memory_id`, the destination as `target` and
+  `dry_run=true` to `memory.publish_request`.
+
+  If the last eligible reviewer loses access, you can still see what
+  happened to your request. A preview for that
+  destination (`dry_run=true`) returns the earlier request with an empty
+  `holders` list. Sending another request needs someone who can publish there.
+  If the reviewers change on a request to another namespace, choose
+  **Update request** for that namespace. Check the names before sending it again.
 
 ## Limits
 

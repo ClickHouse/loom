@@ -102,7 +102,8 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
         overlay=ctx.overlays.get(ns),
         # A pass whose hits join its parent's answer (the quality recipe's retry) leaves
         # the report to the parent's own fact statements.
-        reports_vector_leg=not getattr(input, "_merged_into_parent", False),
+        reports_vector_leg=ctx.reports_vector_legs
+        and not getattr(input, "_merged_into_parent", False),
     )
 
 

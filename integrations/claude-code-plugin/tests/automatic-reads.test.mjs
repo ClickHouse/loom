@@ -29,6 +29,7 @@ import {
   PROTECTED_LINE,
   PROTECTION_ENV,
   SHELL_ROOT_ENV,
+  SessionProtectionUnavailable,
   UNKEPT_ROOT,
   bindProtectionAlias,
   createProtectionRoot,
@@ -354,6 +355,20 @@ test("an answer that carries only the caller's own rows leaves the session unfla
   assert.equal(sent.length, 2);
 });
 
+test("a marked answer of an op that answers no content leaves the hook's session unflagged", POSIX, async () => {
+  for (const op of NO_FIELD) {
+    const payload = hookPayload();
+    startHookFor(payload);
+    const { sent, fetchImpl } = recording(() => ({ mirrored: true }));
+    assert.equal((await requestJson(`http://h/v1/${op}`, { body: {}, fetchImpl })).status, 200);
+    assert.equal(sessionProtection("claude-code", payload.session_id).protected, false, op);
+    // The hooks' next read goes, and its marked answer flags the session.
+    await requestJson("http://h/v1/context.pack", { body: {}, fetchImpl });
+    assert.equal(sent.length, 2, op);
+    assert.equal(sessionProtection("claude-code", payload.session_id).protected, true, op);
+  }
+});
+
 test(
   "a mirrored answer flags the session before its hook reads it; then only the ledger mark goes",
   POSIX,
@@ -486,8 +501,13 @@ test("where no root is kept, a Loom tool's answer holds the session's next hook 
   // The session's Stop, in a process of its own, reads the hold the first one wrote.
   const stop = { session_id: payload.session_id, cwd: payload.cwd, hook_event_name: "Stop" };
   assert.equal((await hookProcess(stop, {}, windows)).gate, "protected");
-  // No root was bound to it.
-  assert.equal(findProtectionAlias("claude-code", payload.session_id, { base: base() }), undefined);
+  // No root was bound to it. On Windows itself the look for one refuses.
+  if (!protectionKept())
+    assert.throws(
+      () => findProtectionAlias("claude-code", payload.session_id, { base: base() }),
+      SessionProtectionUnavailable,
+    );
+  else assert.equal(findProtectionAlias("claude-code", payload.session_id, { base: base() }), undefined);
 });
 
 test("a session resumed from another session's shell flags that session whenever it is flagged", POSIX, async () => {

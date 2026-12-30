@@ -51,10 +51,12 @@ NOT_A_MEMORY = {
 }
 # Who holds a grant on a document collection, a source or a place for documents.
 DOCUMENT_SHARING = (
+    "frontend/src/flows/FileIngest.tsx",
     "frontend/src/flows/MoveDocumentsDialog.tsx",
     "frontend/src/flows/WorkerSourceAdd.tsx",
     "frontend/src/views/CollectionSharing.tsx",
     "docs/features/knowledge.md",
+    "sdk/python/loom/knowledge.py",
 )
 
 

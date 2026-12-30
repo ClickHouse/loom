@@ -249,8 +249,10 @@ def _child_env() -> dict[str, str]:
 
 
 def _uris(out: SearchOutput) -> set[str]:
-    """The addresses of the indexed documents a search's reply kept."""
-    return {str(dict(hit).get("source_uri")) for hit in out.knowledge.get("results", [])}
+    """The addresses of the indexed documents a search's reply kept, those of the same
+    text folded under one hit among them."""
+    hits = [dict(hit) for hit in out.knowledge.get("results", [])]
+    return {str(d["source_uri"]) for h in hits for d in (h, *(h.get("alternates") or []))}
 
 
 async def test_a_rate_limit_and_an_outage_pause_every_process_notify_once_and_lose_nothing(

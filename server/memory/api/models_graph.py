@@ -128,6 +128,8 @@ class _DedupDuplicate(BaseModel):
     memory_key: str
     agent: str
     created_at: datetime | None = None
+    # Send this as if_match_pair to decide only the two versions on this page.
+    pair_revision: str = ""
 
 
 # The longest key `confirm_canonical_key` takes; bulk review offers no group whose original's
@@ -143,6 +145,8 @@ class _DedupCluster(BaseModel):
     canonical_created_at: datetime | None = None
     # Identifies the versions previewed. Empty when bulk review is unavailable.
     bulk_revision: str = ""
+    # IDs that cannot identify one original and one copy, for example after a restore.
+    ambiguous_ids: list[str] = Field(default_factory=list)
     dup_count: int
     duplicates: list[_DedupDuplicate] = Field(default_factory=list)
 
@@ -179,6 +183,8 @@ class MemoryDedupResolveInput(BaseModel):
     decision: Literal["keep_canonical", "keep_duplicate", "keep_both"]
     # Must equal the canonical row's key, else 400 CONFIRM_CANONICAL_KEY_MISMATCH.
     confirm_canonical_key: str = Field(..., min_length=1, max_length=MAX_DEDUP_CONFIRM_KEY)
+    # Send the copy's pair_revision from memory.dedup_list to refuse a changed pair.
+    if_match_pair: str = Field(default="", max_length=64)
     # Removed, as a key does not name one row: accepted, unused and named in `ignored_args`.
     canonical_key: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Removed, as a key does not name one row: accepted, unused and named in `ignored_args`.

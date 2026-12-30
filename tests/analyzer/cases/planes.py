@@ -492,6 +492,7 @@ _HANDLER_ROWS = rows_by_substring(
                 "kind": "conflict",
                 "id": _UUID,
                 "memory_key": "k1",
+                "namespace": NS,
                 "agent": AGENT,
                 "user_id": "-",
                 "session_id": "-",
@@ -567,7 +568,6 @@ _MEMORY_ROW = {
 }
 _MEMORY_LOOKUPS = rows_by_substring(
     {
-        "SELECT created_at, memory_key": [_MEMORY_ROW],
         "value AS value_text": [_MEMORY_ROW],
     }
 )
@@ -1672,7 +1672,7 @@ async def _class_graph_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         await conversation_search.vector_search(query, ch=ch)  # type: ignore[arg-type]
         summary: dict[str, Any] = {"org": ORG, "namespace": NS, "agent": AGENT, "user_id": None}
         summary.update(query_vec=SMALL_VEC, embedding_model=MODEL)
-        await fetch_session_summaries(ch, **summary)
+        await fetch_session_summaries(ch, **summary, session_id=None, session_ids=[])
         await fetch_entity_summaries(ch, **summary, entity_filter=["nate"])
         await _ann_entity_boosts(
             org=ORG,
@@ -1990,6 +1990,34 @@ async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import conflicts as C
 
     await C.allowlist_remove(ORG, NS, "k1", "k2", reason="note", removed_by="me", ch=ch)
+
+
+async def _belief_source_retry(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The repair's read of the rows a failed evidence link names: a capture's, under its
+    user and session or adopted by id, or those stored apart, by id (the case answers the
+    read, so the retry goes on to link them)."""
+    from server.memory.app import projection_failures as PF
+
+    failure = PF.ProjectionFailureRow(
+        failure_id=_UUID,
+        org=ORG,
+        namespace=NS,
+        agent=AGENT,
+        projection=PF.BELIEF_SOURCES_APART if c["apart"] else "memory_belief_sources",
+        source_operation="memory.set_from_messages",
+        source_resource_id="memory.set_from_messages:s1:-",
+        memory_keys=["k1"],
+        error_type="RuntimeError",
+        error_message="insert failed",
+        payload={
+            "evidence_ids": [_UUID],
+            "user_id": "alice",
+            "session_id": "s1",
+            "memory_ids": [_UUID],
+            "adopted": [["k2", _UUID]],
+        },
+    )
+    await PF._retry_belief_sources(failure, ch=ch)
 
 
 async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3724,11 +3752,28 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.rows_tagged(ORG, NS, "source-changed", statuses=("active",), limit=20, ch=ch)
     pin = "00000000-0000-0000-0000-000000000001"
     await store.pinned_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
-    await store.shown_chars(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
+    revision = {
+        "id": pin,
+        "version": 1,
+        "namespace": NS,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k1",
+    }
+    await store.shown_chars(ORG, NS, [revision], ch=ch)
     await store.citing_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
-    await store.cited_evidence(ORG, NS, [{"id": pin, "version": 1}], ch=ch)
+    await store.cited_evidence(ORG, NS, [revision], ch=ch)
     # The worklist's ranking with the facts whose cited document changed among its kinds.
-    await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, evidence_ids=[pin], ch=ch)
+    await worklist.ranked(
+        ORG,
+        NS,
+        _DT.date(),
+        20,
+        scope=WHOLE_NAMESPACE,
+        evidence_rows=[(pin, NS, "agent", "-", "-", "fact")],
+        ch=ch,
+    )
     # The ranking outside the caller's own namespace: the captures of others left out.
     await worklist.ranked(ORG, NS, _DT.date(), 20, scope=WHOLE_NAMESPACE, visible_to="a", ch=ch)
     await store.served_days(ORG, NS, window_days=7, min_days=3, limit=20, ch=ch)
@@ -4021,7 +4066,8 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     of each value kind so every term renders over both the field rows and the record JSON,
     then the erasure fence and the start of the record history. In the `at_fenced` case
     the fence holds a user, and the history start leaves that user's records out. The
-    decision schema picks the record that applied by its interval, any other by its start."""
+    decision schema picks the record that applied by its interval, a requirement's in each
+    writer's line, any other by its start."""
     from server.core.past_time import Instants
     from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
     from server.memory.app import past_time_records
@@ -4043,8 +4089,9 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time_records.query_at(query, Instants("world", record_ns, world=_DT))
 
 
-# The decision schema and one other: `query_at` picks each one's decider by its schema.
-_RECORD_SCHEMAS = ("decision", "vendor")
+# The decision schema, a per-writer kind's and one other: `query_at` picks each one's
+# decider by its schema.
+_RECORD_SCHEMAS = ("decision", "requirement", "vendor")
 
 # An unfinished user erasure the ledger read answers: the fence of `query_at` holds the user.
 _USER_ERASURE_ROWS = rows_by_substring(
@@ -4614,8 +4661,29 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     pairs = [("k1", "a" * 64), ("k2", "b" * 64)]
     await receipt_reads.readers_by_key(ORG, NS, pairs, since=_DT, ch=ch)
     await rows_at_keys(ORG, "n2", ["k1", "k2"], label=LabelScope(targets=("n2",)), ch=ch)
+    # A copy rule's read of every row, each saying whether the caller's scope admits it:
+    # a set of the shadow it reads, and one it reads on its own rows alone.
+    every = LabelScope(targets=("n2", shadow_of("n2")))
+    caller = LabelScope(
+        targets=("n2",),
+        shadows={shadow_of("n2"): (7,)},
+        own_only={shadow_of("n2"): frozenset({8})},
+        own_actor="human:alice",
+    )
+    await rows_at_keys(ORG, "n2", ["k1"], label=every, served=caller, ch=ch)
     source_id = "00000000-0000-4000-8000-000000000001"
     await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
+
+    # The copies a caller reads under that scope.
+    async def reads_the_shadow(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(caller, targets=targets)
+
+    loader = label_scope._loader
+    label_scope._loader = reads_the_shadow
+    try:
+        await store.copies(ORG, "n2", "runbooks", NS, [source_id], listed=100, ch=ch)
+    finally:
+        label_scope._loader = loader
 
 
 async def _copy_rule_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -6272,6 +6340,19 @@ def cases() -> list[Case]:
             {},
             rows=lambda sql, _p: (
                 [{"1": 1}] if "SELECT 1 FROM loom.conflict_allowlist" in sql else []
+            ),
+        ),
+        Case(
+            "belief_source_retry",
+            "server.memory.app.projection_failures",
+            _belief_source_retry,
+            {"apart": (False, True)},
+            rows=rows_by_substring(
+                {
+                    "FROM loom.memory FINAL": [
+                        {"memory_key": "k1", "memory_id": _UUID, "session_id": "s1"}
+                    ]
+                }
             ),
         ),
         Case(

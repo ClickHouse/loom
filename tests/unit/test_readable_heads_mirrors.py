@@ -20,7 +20,7 @@ from server.auth.namespace_labels import (
     ShadowSet,
     ShadowSets,
 )
-from server.core import label_scope, naming, per_item_scope, request_work
+from server.core import label_scope, naming, per_item_scope, pg, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.app import copy_freshness, document_reads, source_access, source_documents
 from server.knowledge.app.source_access import Admitted
@@ -30,6 +30,8 @@ ORG, NS = "acme", "docs"
 SHADOW = naming.shadow_of(NS)
 MIRROR_A, MIRROR_B = "acl-a", "acl-b"
 OWN, ONE, TWO = "guide.md", "plan.md", "notes.md"
+# The store's head read as written, before the fixture replaces it.
+_store_head_reach = documents_repo.head_reach
 
 
 def _head(namespace: str, uri: str, **label: Any) -> dict[str, Any]:
@@ -94,19 +96,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def head_reach(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
         state["head_reads"].append((namespace, sorted(uris)))
         held = state["heads"].get(namespace, set())
-        found = {
+        return {
             u: _head(namespace, u, **state["labelled"].get((namespace, u), {}))
             for u in uris
             if u in held
         }
-        # One statement, and under the Postgres authority one more for each head found
-        # (`documents._newest`), on the request's counted work.
-        request_work.note_ch_summary(
-            {"read_rows": len(found), "read_bytes": 100 * len(found), "elapsed_ns": 1000}
-        )
-        for _ in found:
-            request_work.note_pg_statement(1.0)
-        return found
 
     async def scope(org: str, names: Any) -> LabelScope:
         assert list(names) == [NS]
@@ -328,21 +322,40 @@ async def test_a_shadow_head_the_scope_does_not_admit_reads_as_a_missing_one(
 
 
 async def test_the_shadows_statements_count_in_no_work_of_the_request(
-    world: dict[str, Any],
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the shadow's head read counts its statements on the request: under the
-    Postgres authority a head found there takes more statements (`documents._newest`), so
-    a hidden one would change the call's `Server-Timing` counts and bytes. The
-    namespace's own read counts as before."""
+    """Fails when the shadow's head read counts its statements on the request: what it
+    costs depends on what the shadow holds (`documents._newest`), so a hidden head would
+    change the call's `Server-Timing` counts and bytes. The namespace's own read counts as
+    before. The heads are read through the store, each name's in one statement of
+    `loom.documents` that finds 100 bytes for each row."""
     world["scope"] = LabelScope(targets=(NS,), shadows={SHADOW: (8,)})
     world["sets"] = SETS
+
+    async def read(
+        org: str, namespace: str, uris: list[str], include_superseded: bool, *_: Any
+    ) -> list[dict[str, Any]]:
+        held = world["heads"].get(namespace, set())
+        found = [
+            _head(namespace, u, **world["labelled"].get((namespace, u), {}))
+            for u in uris
+            if u in held
+        ]
+        request_work.note_ch_summary(
+            {"read_rows": len(found), "read_bytes": 100 * len(found), "elapsed_ns": 1000}
+        )
+        return found
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(documents_repo, "head_reach", _store_head_reach)
+    monkeypatch.setattr(documents_repo, "_read", read)
 
     async def counted(shadow: set[str]) -> tuple[int, int, int, int]:
         world["heads"][SHADOW] = shadow
         bag = request_work.RequestWork()
-        with request_work.bind(bag):
+        with request_work.http_owner({}), request_work.bind(bag):
             await document_reads.readable_heads(ORG, NS, [OWN, ONE])
         return bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes, bag.pg_statements
 
     world["labelled"][(SHADOW, ONE)] = LABELLED
-    assert await counted({ONE}) == await counted(set()) == (1, 1, 100, 1)
+    assert await counted({ONE}) == await counted(set()) == (1, 1, 100, 0)

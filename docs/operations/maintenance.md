@@ -173,7 +173,7 @@ operator step.
 | `loom demote-activity-narration` | finds extracted facts that narrate tool activity with no durable outcome and demotes or labels them through `memory.apply`; never deletes                                                                  | `--apply`  |
 | `loom namespaces-adopt`          | gives namespaces with live memory and no registry row an owner row                                                                                                                                         | `--apply`  |
 | `loom namespaces-gc`             | finds idle benchmark namespaces by prefix (or runs one `namespace_gc` pass with `--worker-pass`); submits their erasure                                                                                    | `--erase`  |
-| `loom audit-namespace`           | reports how a namespace is used (exact-key reads vs searches, oversized or double-encoded values, version churn); read-only; exit 1 on a critical finding                                                  | read-only  |
+| `loom audit-namespace`           | reports how a namespace is used (exact-key reads vs searches, oversized or double-encoded values, version churn); read-only; exit 1 when it is not healthy                                                 | read-only  |
 
 The integrity gauges these repairs answer are listed in
 [monitoring](./monitoring.md#integrity-invariants). Reworking a namespace whose rows

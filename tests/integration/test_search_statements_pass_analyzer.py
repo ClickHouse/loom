@@ -905,6 +905,8 @@ async def test_digest_leg_statement_passes_the_analyzer_without_limit_by(ch_clie
             user_id="u",
             query_vec=[0.1] * 3072,
             embedding_model="text-embedding-3-large",
+            session_id=None,
+            session_ids=[],
         )
         assert len(ch.query_all_calls) == 1
         sql, params = ch.query_all_calls[0]
@@ -1345,6 +1347,8 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
             query_embedding=[0.1] * 3072,
             scope="private",
             agent="*",
+            session_id=None,
+            session_ids=[],
             ch=ch,
         )
         kw.update(v)
@@ -1370,6 +1374,8 @@ async def test_identifier_read_statements_pass_the_analyzer(ch_client) -> None:
         agent="bot",
         ch=ch,
         markers=["root cause"],
+        session_id=None,
+        session_ids=[],
     )
     calls += ch.query_all_calls
     assert len(calls) == 6 + 1

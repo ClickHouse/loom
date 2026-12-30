@@ -9,15 +9,32 @@ import dataclasses
 from contextlib import AbstractContextManager
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.auth import authz, reach
-from server.knowledge.api.models_knowledge import KnowledgeGetOutput, _KnowledgeListEntry
+from server.core import label_scope, naming
+from server.core.label_scope import LabelScope
+from server.knowledge.api.models_knowledge import (
+    KnowledgeGetInput,
+    KnowledgeGetOutput,
+    KnowledgeListInput,
+    _KnowledgeListEntry,
+)
 from server.knowledge.api.models_sources import KnowledgeSourceDocument
-from server.knowledge.app import document_reads, legal_holds
+from server.knowledge.app import (
+    copy_freshness,
+    document_reads,
+    document_rules,
+    legal_holds,
+    source_access,
+)
+from server.knowledge.domain.document_review import NO_RULES
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import legal_holds as store
+from server.knowledge.store.documents import DocumentRow
 from tests.unit.legal_holds_fake import NS, ORG, HoldsWorld
 from tests.unit.legal_holds_fake import world as world  # the fixture
 
@@ -87,6 +104,128 @@ def test_a_namespace_past_the_hold_limit_leaves_only_its_fields_out(held: HoldsW
     rows = [*_rows(), _other("docs://o/1")]
     asyncio.run(legal_holds.fill_document_rows(ORG, rows))
     assert rows[0].on_hold is True and rows[-1].on_hold is None
+
+
+# ============================================================
+# A document stored in the target's derived shadow
+# ============================================================
+
+SHADOW = naming.shadow_of(NS)
+
+
+@pytest.fixture
+def target_admin(held: HoldsWorld, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The caller administers the target `NS` alone, as no grant names its shadow; the
+    namespaces the gate was asked the admin role on."""
+    seen: list[str] = []
+
+    async def row_reach(org: str, ns: str, role: Any = None) -> bool:
+        seen.append(ns)
+        return ns == NS
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    return seen
+
+
+def _list_row(namespace: str, uri: str) -> dict[str, Any]:
+    return {
+        "namespace": namespace,
+        "source_uri": uri,
+        "title": "A",
+        "source_class": "",
+        "tags": [],
+        "ingested_at": datetime(2026, 12, 3),
+        "superseded_at": None,
+        "chunk_count": 1,
+    }
+
+
+def _shadow_doc(uri: str, *tags: str) -> DocumentRow:
+    return DocumentRow(
+        org=ORG,
+        namespace=SHADOW,
+        source_uri=uri,
+        doc_id="11111111-1111-1111-1111-111111111111",
+        title="A",
+        content="text",
+        tags=list(tags),
+        version=1,
+        revision=1,
+        ingested_at=datetime(2026, 12, 3),
+        label_set_id=7,
+    )
+
+
+def test_a_list_shows_a_shadow_documents_hold_to_an_admin_of_the_target(
+    held: HoldsWorld, target_admin: list[str]
+) -> None:
+    """A delete of a document stored in the shadow is refused by its target's holds: fails
+    when a list page or a directory listing reads the holds of the shadow, which holds
+    none, and shows such a document as held by nothing, or shows no hold field to an
+    admin of the target."""
+    page = [
+        {**_list_row(SHADOW, "docs://a/1"), "tags": ["source:a"]},
+        _list_row(SHADOW, "docs://c/1"),
+        _list_row(NS, "docs://b/1"),
+    ]
+    input = KnowledgeListInput(org=ORG, namespace=NS)
+    held_sets = asyncio.run(legal_holds.admin_held_sets(ORG, [r["namespace"] for r in page]))
+    renderer = document_reads._ListRenderer(
+        document_reads.ListRequest(input, (NS,), None), held=held_sets
+    )
+    rows = renderer.render(cast(Any, page), []).rows
+    directory = [
+        SimpleNamespace(namespace=SHADOW, source_uri=uri, tags=tags, on_hold=None, hold_ids=None)
+        for uri, tags in (("docs://a/1", ["source:a"]), ("docs://c/1", []))
+    ]
+    asyncio.run(legal_holds.fill_document_rows(ORG, directory))
+    shown = [(r.source_uri, r.on_hold, r.hold_ids) for r in (*rows, *directory)]
+    assert shown == [
+        ("docs://a/1", True, ["H-7"]),
+        ("docs://c/1", False, []),
+        ("docs://b/1", True, ["H-9"]),
+        ("docs://a/1", True, ["H-7"]),
+        ("docs://c/1", False, []),
+    ]
+    assert set(target_admin) == {NS} and held.active_reads == [[NS], [NS]]
+
+
+def test_a_get_shows_a_shadow_documents_hold_to_an_admin_of_the_target(
+    held: HoldsWorld, target_admin: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `knowledge.get` of a document stored in the shadow answers no hold field
+    to an admin of the target, whose holds refuse its delete, as for a mirrored copy."""
+    doc = _shadow_doc("docs://a/1", "source:a")
+
+    async def get_one(org: str, namespace: str, uri: str, **_: Any) -> DocumentRow | None:
+        return doc if (namespace, uri) == (SHADOW, doc.source_uri) else None
+
+    async def shown(*_: Any) -> bool:
+        return False
+
+    async def rules_for_reader(org: str, namespaces: Any, **_: Any) -> dict[str, Any]:
+        return dict.fromkeys(namespaces, NO_RULES)
+
+    monkeypatch.setattr(documents_repo, "get_one", get_one)
+    monkeypatch.setattr(copy_freshness, "hidden", shown)
+    monkeypatch.setattr(
+        source_access, "prepare", AsyncMock(return_value=SimpleNamespace(marked=False))
+    )
+
+    async def reads_the_shadow(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        names = tuple(targets or ())
+        shadows = {SHADOW: (doc.label_set_id,)} if NS in names else {}
+        return LabelScope(targets=names, shadows=shadows, loaded={SHADOW: frozenset({7})})
+
+    monkeypatch.setattr(document_rules, "rules_for_reader", rules_for_reader)
+    monkeypatch.setattr(label_scope, "_loader", reads_the_shadow)
+    got = asyncio.run(
+        document_reads.handle_knowledge_get(
+            KnowledgeGetInput(org=ORG, namespace=NS, source_uri=doc.source_uri)
+        )
+    )
+    assert (got.found, got.on_hold, got.hold_ids) == (True, True, ["H-7"])
+    assert set(target_admin) == {NS}
 
 
 def test_a_source_reads_its_holds_and_documents(

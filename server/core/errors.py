@@ -1695,6 +1695,8 @@ class PreconditionFailedError(LoomServerError):
     in; `"not_disputed"` for an adjudication of an item whose labels agree; and
     `"not_seated"` for a label or adjudication by a holder of the set past the seats it
     needs, whose claim earlier claims outrank.
+    `person.remove` answers it with `reason: "ambiguous_email"` for an email verified for
+    two accounts: send the login handle of the one to remove. Nothing changed.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -2989,7 +2991,10 @@ class BackendUnavailableError(LoomServerError):
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
     could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the
-    refusal is `retryable`.
+    refusal is `retryable`. `person.remove` answers it with `reason: "erasure_unfinished"`
+    and a 30 s wait when an erasure it started failed, or handed what was left to recovery
+    near its deadline: the message names the erasure, whose receipt erasure.status reads,
+    and no namespace was released. Send the removal again; each step repeats harmlessly.
 
     A call whose rate limiter failed answers it with `reason: "rate_limiter_unavailable"`
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.
@@ -3026,7 +3031,7 @@ class BackendUnavailableError(LoomServerError):
 
     code = "BACKEND_UNAVAILABLE"
     status_code = 503
-    failure_dependency = "store"  # a background pass holds on it, charging no item
+    failure_dependency: str | None = "store"  # a background pass holds on it, charging no item
 
     def __init__(
         self,
@@ -3121,6 +3126,25 @@ class DerivationPendingError(BackendUnavailableError):
         self.extra["category"] = "configuration"
         # No resend passes, so the row's retry step does not apply.
         self.extra["next_step"] = RUN_INCOMPLETE_NEXT_STEP
+
+
+class ErasureUnfinished(BackendUnavailableError):
+    """503 `BACKEND_UNAVAILABLE`, retryable: an unfinished erasure may reach the rows a
+    write would store, so nothing was stored. Memory intake waits so
+    (`server.memory.store.refusals`), and so does a document, a working-memory block, a
+    context offload, and a conversation turn, its vector or its save, stored under a
+    namespace that an unfinished erasure of its target, of a list that names it, or of the
+    turn's own session may reach (`server.erasure.domain.stored_hold`). Raised before
+    anything is sent: the write was not tried and no store is down (no
+    `failure_dependency`), so a background writer holds back only that scope.
+    `whole_namespace` is false only when session erasures refuse it, which reach their own
+    sessions' rows: a send of the namespace's other sessions may land."""
+
+    failure_dependency = None  # the store answered: a background pass holds only that scope
+
+    def __init__(self, message: str = "", *, whole_namespace: bool = False) -> None:
+        super().__init__(message)
+        self.whole_namespace = whole_namespace
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):

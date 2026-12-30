@@ -241,7 +241,7 @@ async def test_the_release_leg_reaches_content_shards_under_the_postgres_authori
     assert ran == ["holds", "waits"] and (done.holds, done.waits, done.left) == (1, 2, False)
 
 
-async def test_a_content_release_that_fails_is_noted_and_left_for_the_next_pass(
+async def test_a_content_release_that_fails_is_noted_and_left_for_a_later_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     noted: list[str] = []
@@ -338,6 +338,8 @@ async def test_a_hold_whose_release_fails_is_noted_and_the_others_are_let_go(
 ) -> None:
     noted: list[str] = []
     monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
+    # The read starts at the hold that fails, so the other hold is read after a failure.
+    monkeypatch.setattr(content_holds.secrets, "randbits", lambda _bits: 0)
     let_go.keys = [("acme", "team", 1), ("zeta", "docs", 1)]
     let_go.fails = {"acme"}
     result = content_holds.Released()
@@ -350,6 +352,28 @@ async def test_a_hold_whose_release_fails_is_noted_and_the_others_are_let_go(
     await content_holds.release_holds(again, FOREVER)
     assert (again.holds, again.failed) == (1, []) and let_go.keys == []
     assert noted == ["content hold release"]
+
+
+async def test_a_hold_let_go_under_unreadable_holds_is_counted_and_not_noted(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when holds that cannot be read are noted on the pass as a failure, or stop the
+    holds read after them: the hold let go is counted `unreadable` and keeps its key."""
+    noted: list[str] = []
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
+    monkeypatch.setattr(content_holds.secrets, "randbits", lambda _bits: 0)
+
+    async def read(entry: Entry) -> content_holds.Holds:
+        if entry.org == "acme":
+            raise content_holds.unreadable(entry.namespace)
+        return content_holds.Holds(entry.namespace)
+
+    monkeypatch.setattr(content_holds, "read", read)
+    let_go.keys = [("acme", "team", 1), ("zeta", "docs", 1)]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert (result.unreadable, result.holds, result.failed) == (1, 1, [])
+    assert noted == [] and let_go.keys == [("acme", "team", 1)]
 
 
 async def test_a_page_of_holds_that_never_finish_leaves_the_later_holds_to_be_let_go(
@@ -373,18 +397,16 @@ async def test_a_page_of_holds_that_never_finish_leaves_the_later_holds_to_be_le
 
 
 async def test_the_read_of_the_holds_let_go_sends_its_limit_and_its_start() -> None:
-    sent: list[tuple[str, tuple[Any, ...]]] = []
+    sent: list[tuple[Any, ...]] = []
 
     class Conn:
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-            sent.append((sql, args))
+            sent.append(args)
             return [{"org": "acme", "namespace": "team", "hold_no": 3}]
 
     assert await hold_keys.let_go(Conn(), 100, 2**62) == [("acme", "team", 3)]
-    [(sql, args)] = sent
-    assert args == (100, 2**62)
-    # Those from the start first (false sorts first), then from the first key.
-    assert sql.rstrip().endswith("ORDER BY n < $2::bigint % total, n\nLIMIT $1")
+    # What the statement returns for a start is held on Postgres, by the integration case.
+    assert sent == [(100, 2**62)]
 
 
 # -- a step's keys -------------------------------------------------------------------------
@@ -746,6 +768,59 @@ async def test_a_finished_wait_leaves_by_key_a_page_at_a_time() -> None:
     c = _Shard(keys)
     assert await shard_store.forget_done(c, NOW, 2) == 5  # type: ignore[arg-type]
     assert c.deleted == [keys[0:2], keys[2:4], keys[4:5]]
+
+
+# A shard orders a UUID by its second half first: the first id sorts before the second
+# there, and after it in Python.
+_EARLY = uuid.UUID("ffffffff-ffff-ffff-0000-000000000000")
+_LATE = uuid.UUID("00000000-0000-0000-ffff-ffffffffffff")
+
+
+def _wait_values(ns_id: int, key: tuple[int, uuid.UUID, bytes], done: int) -> str:
+    hold, erasure, doc_key = key
+    return (
+        f"(7, {ns_id}, {hold}, '{erasure}', unhex('{doc_key.hex()}'), {done}, 'acme', 'ann', "
+        f"toDateTime64({1 + done}, 3))"
+    )
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_the_waits_reads_draw_a_wait_of_each_namespace_and_stop_at_a_key(
+    tmp_path: Path,
+) -> None:
+    """On a shard's `hold_waits` table: the namespaces read counts each namespace's waiting
+    rows and names one of them, another under another salt, a done row outranking its wait;
+    the page read past one key and up to another splits a namespace's waits in the shard's
+    key order, which is not Python's for the erasure ids."""
+    c = clickhouse_local.KeptCH(tmp_path, _shard_table("hold_waits"))
+    keys = [(h, e, bytes([n]) * 16) for h in (1, 2) for e in (_EARLY, _LATE) for n in (1, 2, 3)]
+    held = [k for k in keys if k[0] == 2]
+    # The team's twelve rows wait; the lab's six of hold 1 are done.
+    rows = [_wait_values(ns_id, k, 0) for ns_id in (11, 21) for k in keys]
+    rows += [_wait_values(21, k, 1) for k in keys if k not in held]
+    c.create(
+        "INSERT INTO hold_waits (org_id, ns_id, hold, erasure, doc_key, done, org, user_id, "
+        "ins_time) VALUES " + ", ".join(rows)
+    )
+
+    drawn = set()
+    for salt in range(4):
+        team, lab = await shard_store.waiting_namespaces(c, salt)
+        assert (team.org_id, team.ns_id, team.org, team.waits) == (7, 11, "acme", 12)
+        assert (lab.org_id, lab.ns_id, lab.org, lab.waits) == (7, 21, "acme", 6)
+        assert team.drawn in keys and lab.drawn in held
+        drawn.add(team.drawn)
+    assert len(drawn) > 1
+
+    async def read(after: Any, upto: Any, limit: int = 100) -> list[tuple[int, uuid.UUID, bytes]]:
+        waits = await shard_store.waiting(c, 7, 11, limit, after, upto)
+        assert {w.user_id for w in waits} <= {"ann"}
+        return [(w.hold, w.erasure, w.doc_key) for w in waits]
+
+    start, end = shard_store.WAIT_START, shard_store.WAIT_END
+    assert await read(start, end) == keys and sorted(keys) != keys
+    assert await read(keys[4], end) == keys[5:] and await read(start, keys[4]) == keys[:5]
+    assert await read(keys[4], end, 3) == keys[5:8]
 
 
 # -- a version a document hold keeps -------------------------------------------------------

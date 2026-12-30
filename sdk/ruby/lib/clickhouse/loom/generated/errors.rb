@@ -440,6 +440,16 @@ module ClickHouse
       CODE = "DATE_RANGE_EMPTY"
     end
 
+    # `DEDUP_AMBIGUOUS_ID`: Server code
+    class DedupAmbiguousId < Error
+      CODE = "DEDUP_AMBIGUOUS_ID"
+    end
+
+    # `DEDUP_PAIR_CHANGED`: Server code
+    class DedupPairChanged < Error
+      CODE = "DEDUP_PAIR_CHANGED"
+    end
+
     # `DEDUP_PAIR_NOT_FOUND`: Server code
     class DedupPairNotFound < Error
       CODE = "DEDUP_PAIR_NOT_FOUND"
@@ -1155,7 +1165,7 @@ module ClickHouse
       CODE = "PROVIDER_UNAVAILABLE"
     end
 
-    # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and the delivery worker publishes its rows; it is not to be made again.
+    # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and its rows follow; do not repeat the call: send again only the entries in `refused_entries`; for `outcome_unknown` or `not_tried`, read the key first.
     class PublicationPending < Error
       CODE = "PUBLICATION_PENDING"
     end
@@ -1804,6 +1814,8 @@ module ClickHouse
       "CURSOR_VERSION_UNKNOWN" => CursorVersionUnknown,
       "DATABASE_SPELLING_LOST" => DatabaseSpellingLost,
       "DATE_RANGE_EMPTY" => DateRangeEmpty,
+      "DEDUP_AMBIGUOUS_ID" => DedupAmbiguousId,
+      "DEDUP_PAIR_CHANGED" => DedupPairChanged,
       "DEDUP_PAIR_NOT_FOUND" => DedupPairNotFound,
       "DEFAULT_NAMESPACE_REFUSED" => DefaultNamespaceRefused,
       "DEFINITION_CEILING" => DefinitionCeiling,

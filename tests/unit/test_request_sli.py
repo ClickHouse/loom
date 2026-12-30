@@ -1858,7 +1858,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # which counts as the server's, and writes nothing.
         ("server/memory/app/snapshot_rows.py", "_by_version", never),
         # A source is listed either way; this picks whether its pending changes and
-        # exclusion rules are shown, which only an admin of the namespace sees.
+        # exclusion rules are shown, which only an admin of the namespace sees; a card
+        # write is stored either way, and this picks the view of its answer.
         ("server/knowledge/app/source_controls.py", "is_admin", never),
         # A document is listed and restored either way; this picks which of the decisions
         # mined from it, in namespaces Loom finds on its own, are counted.

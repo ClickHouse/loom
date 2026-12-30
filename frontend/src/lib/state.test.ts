@@ -201,6 +201,13 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(window.location.pathname + window.location.search).toBe("/admin/suites?suite=finance&revision=2");
   });
 
+  // Fails if a reload or a copied link of Users → Bots lands on People.
+  it("Users owns ?tab=: boot keeps the open tab", () => {
+    setLocation("/admin/users?tab=bots");
+    useStore.getState().bootView("admin:users");
+    expect(window.location.pathname + window.location.search).toBe("/admin/users?tab=bots");
+  });
+
   // Fails if a reload, a copied link or a navigation on the page drops the collection whose
   // suites it reads, or the key rides into the Library's address, which names its own
   // collection under another key.

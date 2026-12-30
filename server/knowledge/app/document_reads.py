@@ -489,8 +489,8 @@ class _ListRenderer:
     facts: ListFacts = field(default_factory=ListFacts)
     living: Living | None = None
     stale_cursor: str | None = None  # the stale_since order's cursor past the page
-    # The held set of each namespace of the page the caller administers; None when the
-    # rows carry no hold fields.
+    # The held set of each namespace of the page whose target the caller administers (a
+    # shadow's rows are held by its target's holds); None when the rows carry no hold fields.
     held: Mapping[str, HeldSet] | None = None
 
     def render(
@@ -798,7 +798,7 @@ async def _ordinary_rows(
         cursor=request.cursor,
         limit=input.limit + 1,
         exclude_replaced=input.exclude_replaced,
-        exclude=selection.exclude(input.org, namespaces, withheld.sql),
+        exclude=await selection.exclude(input.org, namespaces, withheld.sql),
         property_equals=input.property_equals,
         hidden=list_living.hidden_filters(input),
     )
@@ -918,7 +918,7 @@ def list_entries(
                 facts.replaced_by.get((r["namespace"], r["source_uri"]))
             ),
             **(living.fields(r, facts.rules) if living is not None else {}),
-            **_row_protection(r, facts.rules.get(r["namespace"], NO_RULES)),
+            **_row_protection(r, facts.rules.get(naming.target_of(r["namespace"]), NO_RULES)),
         )
         for r, (link, date) in zip(page, served, strict=True)
     ]
@@ -1335,10 +1335,12 @@ async def _current_answer(
         # source evidence beside the marks, not after them.
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
-            here = row.namespace == input.namespace
+            # A document stored in a shadow is judged by its target's rules, as its writes are.
+            judged_by = naming.target_of(row.namespace)
+            here = judged_by == input.namespace
             page, rules, (output.discussion, turn_map), evidence, _, facets = await asyncio.gather(
                 _page_marks(input.org, stored, marks_task if stored == key else None),
-                _review_rules(input.org, row.namespace, rules_task if here else None),
+                _review_rules(input.org, judged_by, rules_task if here else None),
                 _discussion(input, row, start, persons=persons, cuts=output._hidden_cuts),
                 _source_evidence(input, row, output.metadata or {}, mirrored=mirrored),
                 _verify_own(input, row, output, mirrored),
@@ -1364,7 +1366,8 @@ async def _current_answer(
         _price_person_read(input, output.discussion)
         if not mirrored:  # a mirrored copy holds no drafts
             await _drafts(input.org, output, row, reads)
-        if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
+        # A mirrored copy is held by none; a document in the shadow, by its target's holds.
+        if row is not None and naming.target_of(row.namespace) == input.namespace:
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
         if row is not None:  # from where the row is stored: a copy's mirror, a shadow
             await item_labels.label_answer(input.org, output, row.namespace, row.source_uri)
@@ -1974,8 +1977,8 @@ async def _marks(org: str, stored: tuple[str, str]) -> PageMarks:
 async def _review_rules(
     org: str, namespace: str, started: asyncio.Task[dict[str, ReviewRules]] | None
 ) -> ReviewRules:
-    """The review rules of `namespace`, where the document is stored: from the read
-    `started` beside the row's, else read now (`rules_for_reader`)."""
+    """The review rules of `namespace`, the target of the name the document is stored
+    under: from the read `started` beside the row's, else read now (`rules_for_reader`)."""
     if started is not None:
         return (await started)[namespace]
     return (await document_rules.rules_for_reader(org, [namespace], op="knowledge.get"))[namespace]
@@ -2207,9 +2210,8 @@ async def readable_heads(
     else the admitted copy of a mirror the namespace marks (`_admitted_copy_heads`); an
     address that holds neither is left out. So a document stored under a label passes that
     label on, and one the scope leaves out reads as a missing one. The shadow's heads are
-    read each time, without their text, as private work: under the Postgres authority a
-    head found there can take more statements (`documents._newest`), and a hidden one
-    must not show in the call's counted work. Of the sets that carry items, the scope
+    read each time, without their text, uncounted in the request, as a request's every
+    read of a shadow through `documents._newest` is. Of the sets that carry items, the scope
     checks those the shadow's heads carry alone, and reads by id those of them the
     shadow's loaded copy lacks (`namespace_labels.citing`). Raises `StampsUnread` when
     what the namespace withholds could not be read (`copy_freshness.served` with
@@ -2222,16 +2224,11 @@ async def readable_heads(
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
-    async def shadow_heads(name: str, uris: list[str]) -> dict[str, dict[str, Any]]:
-        # A hidden head here must not add to the call's counted statements or bytes.
-        with private_work():
-            return await documents_repo.head_reach(org, name, uris)
-
     served = await copy_freshness.served(org, namespace, source_uris, strict=True)
     shadow = None if naming.is_reserved_name(namespace) else naming.shadow_of(namespace)
     read = await asyncio.gather(
         documents_repo.head_reach(org, namespace, served),
-        *([] if shadow is None else [shadow_heads(shadow, served)]),
+        *([] if shadow is None else [documents_repo.head_reach(org, shadow, served)]),
     )
     cited = [row for heads in read[1:] for row in heads.values()]
     found: dict[str, dict[str, Any]] = {}

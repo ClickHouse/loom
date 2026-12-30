@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -64,7 +64,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def _fleet_at(ch: Any, migration: int) -> bool:
         return True
 
-    async def _exposure(src: Any, *, credential: str = "", adding: bool) -> Exposure:
+    async def _exposure(
+        src: Any, *, credential: str = "", adding: bool, mailboxes: Sequence[str] = ()
+    ) -> Exposure:
         return Exposure((), more_roots=0, other=0, counted=0, complete=True, roots_digest="")
 
     monkeypatch.setattr(mirror_readiness, "serving", _serving)

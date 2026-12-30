@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from server.core.pg_lease import PublicationPending
 from server.core.read_envelope import Applied
 from server.identity.domain.ontology_notes import Note
 from server.memory.domain.extraction_prompts import ExtractProfile
@@ -15,6 +16,17 @@ from server.memory.domain.labels import Outcome
 
 if TYPE_CHECKING:
     from server.identity.domain.ontology_layers import OntologySnapshot
+    from server.memory.store.rows import KeyInNamespace
+
+
+@dataclass(frozen=True, slots=True)
+class AdoptionTarget:
+    """The exact idea shown to the verifier. A restore can reuse its ID."""
+
+    memory_id: str
+    namespace: str
+    key: KeyInNamespace
+    version: int
 
 
 @dataclass
@@ -143,9 +155,9 @@ class WorkflowState:
     llm_cache_hits: int = 0
     llm_cache_misses: int = 0
 
-    # Populated by verify_durable step: (fact, memory_id) of each stored undecided
+    # Populated by verify_durable step: (fact, target) of each stored undecided
     # memory a user's decision adopts, one fact per memory.
-    adopting: list[tuple[dict[str, Any], str]] = field(default_factory=list)
+    adopting: list[tuple[dict[str, Any], AdoptionTarget]] = field(default_factory=list)
 
     # Populated by bulk_write step
     written: list[dict[str, Any]] = field(default_factory=list)
@@ -190,6 +202,9 @@ class WorkflowState:
     # (`fix_records.activity_of` reads them); empty for any other capture.
     session_changes: tuple[str, ...] = ()
     errors: list[str] = field(default_factory=list)
+    # The bulk write's PublicationPending when its rows are committed but not yet in
+    # ClickHouse: the handler raises it once what follows the write is done.
+    unpublished: PublicationPending | None = None
     # Drop accounting (see memory/app/drops.py for the durable ledger):
     # fact objects the parser discarded, facts the judge graded WRONG, and
     # extracted keys that collided after sanitisation (disambiguated, not

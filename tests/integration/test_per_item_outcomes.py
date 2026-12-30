@@ -29,15 +29,20 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import instances
 from server.core.label_scope import ItemRef
 from server.knowledge.domain.access_list import AccessList, to_json
+from server.memory.app import run_reads
 from server.settings import settings
 from tests.integration import _mirrored_copy
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     AGENT,
     ENG,
+    KEY,
+    SESSION,
     SHADOW,
     Writes,
+    administer,
     detail,
     kept_entries,
     per_item,
@@ -171,6 +176,68 @@ async def test_a_bots_write_past_the_item_width_is_read_by_the_bot_alone(
     assert await writes.served("wr", "bot-wide")
     for who in ("x", "l", "r", "b"):
         assert not await writes.served(who, "bot-wide"), who
+
+
+@pytest.mark.usefixtures("notes")
+@pytest.mark.parametrize("own", [True, False], ids=["personal review", "shared review rule"])
+async def test_a_restricted_capture_stays_out_of_review(
+    writes: Writes,  # noqa: F811
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    own: bool,
+) -> None:
+    """A person requests review at home. A bot writes to a team that requires review."""
+    w = writes.w
+    await administer(w, mint_test_token, "x", SESSION)
+    namespace = "x" if own else ENG
+    await w.ok(
+        "xa",
+        "namespace.register",
+        {
+            "namespace": namespace,
+            "owner_email": "x",
+            "review_policy": "off" if own else "independent",
+        },
+    )
+    body: dict[str, Any] = {
+        "org": w.org,
+        "namespace": namespace,
+        "agent": AGENT,
+        "messages": [{"role": "user", "content": SAID}],
+    }
+    if own:
+        # The item recorder checks the current heartbeats as well as the cached fleet version.
+        monkeypatch.setattr(instances, "live_rows", lambda: [instances.row()])
+        source = await w.ok(
+            "xa",
+            "knowledge.get",
+            {"namespace": ENG, "source_uri": w.p.public_uri, "include_per_item": True},
+        )
+        assert source["found"] and w.p.content.strip() in source["content"]
+        reads = await run_reads.marked_reads(w.org, KEY, chain=False)
+        assert {entry.item for entry in reads.items} == {w.item_p}
+        token = w.tokens["xa"]
+        headers: dict[str, str] = {}
+        body.update(proposed=True, session_id=CAPTURE["session_id"])
+    else:
+        headers = await writes.bot_run("capture-review", w.item_p)
+        token = w.tokens["wr"]
+    response = await w.http.post(
+        "/v1/memory.set_from_messages",
+        json=body,
+        headers={"Authorization": f"Bearer {token}", **headers},
+    )
+    assert response.status_code == 403, response.text[:400]
+    error = detail(response)
+    assert (error["code"], error["reason"]) == ("AUTH_INSUFFICIENT", "review_required")
+    for key in FACTS:
+        assert await writes.heads(key) == []
+    message = error["message"]
+    assert w.item_p.source_uri not in message and w.p.public_uri not in message
+    assert "Keep the capture private with all source references" in message
+    assert ("your review" if own else "namespace admin") in message
+    assert "without proposed" not in message
+    assert "under a user or a session" not in message
 
 
 @pytest.mark.usefixtures("notes")

@@ -995,7 +995,7 @@ def _stub(monkeypatch: pytest.MonkeyPatch, failing: str, *, served: bool = False
         "bounds_and_heads": (past_time.store, "bounds_and_heads", held["bounds_and_heads"]),
         "holders_at": (past_time.store, "holders_at", {}),
         "history_start": (past_time.store, "before_retained_history", False),
-        "earliest": (past_time.history_store, "earliest_version_in_namespace", 0),
+        "earliest": (past_time.store, "oldest_version", 0),
         "whole_probe": (past_time.refusal_store, "refused_values", False),
     }
     for name, (owner, attr, value) in stubs.items():
@@ -1068,7 +1068,7 @@ async def test_the_oldest_version_of_the_namespace_is_read_only_when_the_setting
     async def _oldest(*_a: Any, **_k: Any) -> int:
         return INSTANTS.record_ns + 5
 
-    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    monkeypatch.setattr(past_time.store, "oldest_version", _oldest)
     dated = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], INSTANTS)
     assert [g.reason for g in dated.coverage.gaps] == ["before_retained_history"]
     assert dated.coverage.kinds[0].retained_from is not None
@@ -2999,7 +2999,7 @@ async def test_coverage_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -
         return INSTANTS.record_ns - 5
 
     monkeypatch.setattr(pg_validation, "admit", _admit)
-    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    monkeypatch.setattr(past_time.store, "oldest_version", _oldest)
     read = await past_time.scope_coverage("o", "ns", INSTANTS)
     assert read.at.kinds[0].retained_from == bound_time(INSTANTS.record_ns - 5)
     assert delivered == [("o", ["ns"], pg_memory.MEMORY_ROW)] and sent == [True]
@@ -3030,7 +3030,7 @@ async def test_coverage_reads_the_oldest_version_whatever_the_setting(
     async def _oldest(*_a: Any, **_k: Any) -> int:
         return oldest
 
-    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    monkeypatch.setattr(past_time.store, "oldest_version", _oldest)
     assert past_time.settings.past_time_retained_from is False
     world = Instants("both", INSTANTS.record_ns, NOW - timedelta(days=3))
     read = await past_time.scope_coverage("o", "ns", world)
@@ -3079,7 +3079,7 @@ async def test_coverage_is_the_block_of_a_content_read_at_the_same_scope_and_tim
     async def _no_counts(*_a: Any, **_k: Any) -> dict[str, int]:
         return {}
 
-    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    monkeypatch.setattr(past_time.store, "oldest_version", _oldest)
     monkeypatch.setattr(past_time.store, "keys_at", _none)
     monkeypatch.setattr(past_time.store, "changed_keys", _no_page)
     monkeypatch.setattr(past_time.store, "change_counts", _no_counts)
@@ -3158,7 +3158,7 @@ async def test_coverage_under_an_erasure_is_that_of_the_namespace_without_its_ro
     async def _counts(query: ChangeQuery, **_k: Any) -> dict[str, int]:
         return {"added": 1} if query.fenced_users else {"added": 4, "deleted": 2}
 
-    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    monkeypatch.setattr(past_time.store, "oldest_version", _oldest)
     monkeypatch.setattr(past_time.store, "change_counts", _counts)
     since = Instants("record", INSTANTS.record_ns - 500)
     read = await past_time.scope_coverage("o", "ns", INSTANTS, since=since)
@@ -3372,7 +3372,7 @@ async def test_coverage_over_a_ceiling_says_what_a_caller_can_narrow(
         ch_core._raise_if_caller_cap(over)
         raise over
 
-    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _capped)
+    monkeypatch.setattr(past_time.store, "oldest_version", _capped)
     with pytest.raises(ValidationError) as refused:
         await past_time.scope_coverage("o", "ns", INSTANTS)
     hint = str(refused.value)

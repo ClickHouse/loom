@@ -126,6 +126,8 @@ async function routeReviewText(page: Page, people: Record<string, string> = {}) 
         ...people,
         memory_type: "decision",
         found: true,
+        version_text: "1152921504606846977",
+        review_record_version: "a".repeat(64),
         review_text: { outcome: row.outcome, reasoning: "The market is ready", alternatives: [] },
       },
     });
@@ -487,8 +489,8 @@ for (const width of [1400, 375]) {
     await page.goto("/memories");
     await page.locator("[data-memory-open]").first().click();
     const drawer = page.getByRole("dialog");
-    await drawer.getByRole("button", { name: "Share with readers its items admit" }).click();
-    const dialog = page.getByRole("dialog", { name: "Share with readers its items admit" });
+    await drawer.getByRole("button", { name: "Share with eligible readers" }).click();
+    const dialog = page.getByRole("dialog", { name: "Share with eligible readers" });
     await expect(dialog.getByText(`3 readers of ${NAMESPACE} will not see it; the others will.`)).toBeVisible();
     expect(await violations(page)).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);

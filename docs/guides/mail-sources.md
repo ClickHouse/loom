@@ -37,9 +37,9 @@ every live process reads mail sources: until then the call answers 503 `OVERLOAD
 
 The preview, `knowledge.source.worker_assign_preview`, answers each mailbox's verdict and
 writes nothing. The assignment and the update answer `mailboxes` with each mailbox's
-verdict decided at the call; only a pass's last commit stores one. `knowledge.source.list`
-and `knowledge.source.inspect` show the mailboxes to a namespace admin, decided on the
-evidence the server holds.
+verdict decided at the call; only a pass's last commit stores one. An update narrowed to
+an audience leaves `mailboxes` out. `knowledge.source.list` and `knowledge.source.inspect`
+show the mailboxes to a namespace admin, decided on the evidence the server holds.
 
 ## The rules
 
