@@ -1491,10 +1491,13 @@ HoldKey = tuple[str, str, str, str, str]
 
 
 class Hold(NamedTuple):
-    """What keeps a memory's rank from moving with its use or its age."""
+    """What keeps a memory's rank from moving with its use or its age, and the memory a
+    row's newest version is: a fold counts for the row only when it was written for that
+    memory (`reinforcement.apply_folded_reinforcement`)."""
 
     pinned: bool
     held: bool  # under a lock in force, or attested at its current text
+    memory_id: str = ""
 
 
 def hold_key(row: Mapping[str, Any]) -> HoldKey:
@@ -1511,17 +1514,19 @@ async def fetch_holds(
     *,
     ch: _Reads,
 ) -> dict[HoldKey, Hold]:
-    """The hold of the newest version of each row of `idents`, each in the namespace it is
-    stored in among `label`'s names on `loom.memory` (a shadow whose sets are read on the
-    reader's own rows alone included, as the fact leg reads it), read by the table's sort
-    key without FINAL. A row of the target and one of its shadow under the same identity
-    are two rows: a version the reader's labels hide answers for its own row alone."""
+    """The hold and the memory id of the newest version of each row of `idents`, each in
+    the namespace it is stored in among `label`'s names on `loom.memory` (a shadow whose
+    sets are read on the reader's own rows alone included, as the fact leg reads it), read
+    by the table's sort key without FINAL. A row of the target and one of its shadow under
+    the same identity are two rows: a version the reader's labels hide answers for its own
+    row alone."""
     params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
     rows = await query_all_sliced(
         ch,
         f"""
         SELECT namespace, agent, user_id, session_id, memory_key,
-               argMax((pinned, {locked_predicate()} OR {attested_sql()}), version) AS hold
+               argMax((pinned, {locked_predicate()} OR {attested_sql()}), version) AS hold,
+               toString(argMax(memory_id, version)) AS mid
         FROM loom.memory
         WHERE org = {{org:String}} AND {label_scope.key_sql(label, params, table="loom.memory")}
           AND (namespace, agent, user_id, session_id, memory_key)
@@ -1531,7 +1536,7 @@ async def fetch_holds(
         params,
         "idents",
     )
-    return {hold_key(r): Hold(*map(bool, r["hold"])) for r in rows}
+    return {hold_key(r): Hold(bool(r["hold"][0]), bool(r["hold"][1]), str(r["mid"])) for r in rows}
 
 
 async def key_heads_across_sessions(
@@ -3872,34 +3877,42 @@ async def _overlay_usage_totals(row: MemoryRow, ch: _CHClient) -> MemoryRow:
 async def overlay_usage_totals_many(
     rows: list[MemoryRow], *, ch: _CHClient | None = None
 ) -> list[MemoryRow]:
-    """`_overlay_usage_totals` for rows of one namespace, in one statement."""
+    """`_overlay_usage_totals` for rows of one org, in one statement: each row's own
+    credits, those of its id under the name it is stored in."""
     if not rows:
         return rows
-    by_id = await usage_totals_by_id(
-        rows[0].org, rows[0].namespace, [str(r.memory_id) for r in rows], ch=ch
+    totals = await usage_totals_of_rows(
+        rows[0].org, [(r.namespace, str(r.memory_id)) for r in rows], ch=ch
     )
     return [
-        r.model_copy(update=usage_counters.raised(dict(r), by_id.get(str(r.memory_id))))
+        r.model_copy(
+            update=usage_counters.raised(dict(r), totals.get((r.namespace, str(r.memory_id))))
+        )
         for r in rows
     ]
 
 
-async def usage_totals_by_id(
-    org: str, namespace: str, memory_ids: list[str], *, ch: _CHClient | None = None
-) -> dict[str, dict[str, Any]]:
-    """The summed usage totals of the namespace's `memory_ids`, by memory_id, as
-    `usage_counters.raised` takes them; none when the read fails (noted as
-    `memory: usage_totals_unread`)."""
-    if not memory_ids:
+async def usage_totals_of_rows(
+    org: str, rows: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """The summed usage totals of `rows`, each given as (stored namespace, memory id), by
+    that pair, as `usage_counters.raised` takes them: the credits recorded under the pair.
+    Empty when the read fails (noted as `memory: usage_totals_unread`)."""
+    if not rows:
         return {}
     try:
         totals = await (ch or _default_client()).query_all(
-            usage_counters.TOTALS_BY_ID, params={"org": org, "ns": namespace, "ids": memory_ids}
+            usage_counters.TOTALS_BY_NAME,
+            params={
+                "org": org,
+                "nss": sorted({ns for ns, _mid in rows}),
+                "ids": sorted({mid for _ns, mid in rows}),
+            },
         )
     except Exception as e:  # noqa: BLE001 — usage totals are optional; keep the rows
         degradations.partial("memory", "usage_totals_unread", e)
         return {}
-    return {str(t["memory_id"]): t for t in totals}
+    return usage_counters.owned_totals(totals, {(ns, mid): (ns, mid) for ns, mid in rows})
 
 
 # The memory rows the inventory counts: not tombstoned and in a served status

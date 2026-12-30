@@ -52,6 +52,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.tenant_pool import TenantPool, current_key
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
@@ -147,10 +148,12 @@ class _Section:
 
 @dataclass(frozen=True, slots=True)
 class _Pin:
-    """A pinned fact and the tokens its value spends at startup."""
+    """A pinned fact, the name it is stored in and the tokens its value spends at
+    startup."""
 
     memory_id: str
     tokens: int
+    namespace: str
 
 
 # The calls a process computes at once; a call past them waits its turn. A call that
@@ -434,8 +437,8 @@ async def _running(org: str, ns: str) -> _Running:
         cadence_s=int(settings.curator_cadence_seconds),
     )
     # The pass counted every row of the namespace: a caller whose labels leave some out
-    # reads none of its counts (`run.passes_withheld`), as `run.get` serves the row.
-    withheld = row is not None and await run.passes_withheld(org, ns)
+    # reads none of its counts, as `run.get` serves the row.
+    withheld = row is not None and await label_scope.leaves_out_rows(org, ns)
     return _Running(
         mode=mode,
         state=state,
@@ -741,13 +744,14 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
         return _Section(unavailable=codes.TOO_LARGE)
     days = {str(s["id"]): int(s["days"]) for s in served}
     counted = by_row or {}
-    wide = [i for i, (readers, _) in counted.items() if readers >= codes.PIN_MIN_READERS]
-    candidates = await store.unpinned_ids(org, ns, sorted({*days, *wide}), statuses=SERVED_STATUSES)
+    wide = {i for i, (readers, _) in counted.items() if readers >= codes.PIN_MIN_READERS}
+    # The served-days read returns candidates alone: live, not pinned, with a served status.
+    # The others are read by the name each is stored in, where its served days are too.
+    others = await store.unpinned_ids(org, ns, sorted(wide - set(days)), statuses=SERVED_STATUSES)
+    candidates = set(days) | {i for _name, i in others}
     # A fact that qualifies by its readers alone was served on fewer days than the day
     # rule reads, or on none the log holds.
-    days |= await store.served_days_of(
-        org, ns, sorted(candidates - set(days)), window_days=codes.PIN_WINDOW_DAYS
-    )
+    days |= await store.served_days_of(org, sorted(others), window_days=codes.PIN_WINDOW_DAYS)
     listed = []
     for i in candidates:
         readers, sessions = counted.get(i, (None, None))
@@ -810,8 +814,12 @@ async def _pins(org: str, ns: str, rows: list[dict[str, Any]]) -> list[_Pin]:
     the order given. A pin revised after it was listed can have no row left at the
     version listed; it is left out, since its text was not measured."""
     chars = await store.shown_chars(org, ns, rows)
-    ids = [str(r["id"]) for r in rows]
-    return [_Pin(i, tokens_of(chars[i])) for i in ids if i in chars]
+    shown = [(str(r["namespace"]), str(r["id"]), int(r["version"])) for r in rows]
+    return [
+        _Pin(i, tokens_of(chars[(name, i, v)]), name)
+        for name, i, v in shown
+        if (name, i, v) in chars
+    ]
 
 
 def _guide_shown(guide: NamespaceGuideGetOutput) -> str:
@@ -844,22 +852,27 @@ async def _primer(org: str, ns: str, pins: list[_Pin] | None) -> CuratorPrimer:
 async def _unpin(org: str, ns: str, pins: list[_Pin] | None, limit: int) -> _Section:
     """The pins with no `used` label in the window, in key order, then, while the pins
     left are over their startup budget, the least used of those first. Where no fact of
-    the namespace has a `used` label, a pin without one is not known to be unused, so
-    the section lists nothing and says why."""
+    the namespace the caller reads has a `used` label, a pin without one is not known to
+    be unused, so the section lists nothing and says why. A label on a pin answers that
+    already, so the namespace is probed only when no pin has one."""
     if pins is None:
         return _Section(unavailable=codes.TOO_LARGE)
     if not pins:
         return _Section()
-    if not await store.usage_labelled(org, ns):
-        return _Section(unavailable=codes.NO_USAGE_LABELS)
     used = await store.used_since(
-        org, ns, [p.memory_id for p in pins], days=codes.UNPIN_UNUSED_DAYS
+        org, [(p.namespace, p.memory_id) for p in pins], days=codes.UNPIN_UNUSED_DAYS
     )
-    listed = [_Listed(p.memory_id, codes.UNUSED_PIN) for p in pins if p.memory_id not in used]
-    kept = [(p.memory_id, p.tokens, used[p.memory_id]) for p in pins if p.memory_id in used]
+    if not used and not await store.usage_labelled(org, ns):
+        return _Section(unavailable=codes.NO_USAGE_LABELS)
+    # Each pin counts the labels recorded under its own name and spends its own tokens: a
+    # person can hold two pins of one id, the shared row's and their kept version, so a
+    # pin is told apart by its place in the list.
+    uses = [(p, used.get((p.namespace, p.memory_id), 0)) for p in pins]
+    listed = [_Listed(p.memory_id, codes.UNUSED_PIN) for p, n in uses if not n]
+    kept = [(i, p.tokens, n) for i, (p, n) in enumerate(uses) if n]
     listed += [
-        _Listed(memory_id, codes.OVER_BUDGET_PIN, count=used[memory_id])
-        for memory_id in codes.over_budget(kept)
+        _Listed(uses[i][0].memory_id, codes.OVER_BUDGET_PIN, count=uses[i][1])
+        for i in codes.over_budget(kept)
     ]
     return _Section(tuple(listed[:limit]))
 

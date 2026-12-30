@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
 from server.core.errors import OverloadedError
 from server.knowledge.api.models_schema_checks import SchemaCheckListInput
 from server.knowledge.app import copy_freshness, marks_read, schema_checks
@@ -98,6 +99,15 @@ class Counted:
     stale: dict[str, tuple[int, datetime | None]] = field(default_factory=dict)
     # The agents' document drafts waiting in a namespace: (count, the oldest's time).
     document_drafts: dict[str, tuple[int, datetime]] = field(default_factory=dict)
+    # The targets whose removal summary holds a lapsed entry; None when the label state
+    # cannot be read.
+    lapsed: frozenset[str] | None = frozenset()
+
+    async def lapsed_targets(self, org: str) -> frozenset[str]:
+        assert org == ORG
+        if self.lapsed is None:
+            raise namespace_labels.LabelStateUnavailable()
+        return self.lapsed
 
     def _read(self, read: str, org: str, namespace: str) -> None:
         assert org == ORG
@@ -226,6 +236,7 @@ def counted(land: Field, monkeypatch: pytest.MonkeyPatch) -> Iterator[Counted]: 
     monkeypatch.setattr(finding_counts.curator_gates, "deployment_on", held.deployment_on)
     monkeypatch.setattr(finding_counts.curator_gates, "mode_on", held.mode_on)
     monkeypatch.setattr(finding_counts.store, "stored_days", held.stored_days)
+    monkeypatch.setattr(finding_counts.namespace_labels, "lapsed_targets", held.lapsed_targets)
     # The table starts empty: a test attaches the checks it reads.
     held.checks.rows.clear()
     monkeypatch.setattr(schema_checks.store, "attached", held.attached)
@@ -506,6 +517,39 @@ async def test_a_row_older_than_two_cadences_is_not_read_and_the_task_says_findi
     counted.findings["team"] = _stored(*critical, computed_at=NOW - 2 * cadence)
     fresh = await app.waiting(ORG, "team", NOW)
     assert (fresh["findings_not_stored"], fresh["audit_critical"]) == (0, 1)
+
+
+@pytest.mark.parametrize("lapsed", [frozenset({"team"}), None], ids=["lapsed", "unread"])
+async def test_finding_counts_a_reader_may_not_read_in_full_are_not_sent(
+    counted: Counted, lapsed: frozenset[str] | None
+) -> None:
+    """The pass counted under the plain filter, and the reminder has no one reader. Fails
+    when its audit and validation numbers are sent while the namespace's removal summary
+    holds a lapsed entry or cannot be read: they then count rows some reader does not read,
+    and differ, and post or not, by whether the namespace holds such a row."""
+    await counted.land.add("team", SETTLED)
+    counted.worker_on = True
+    counted.lapsed = lapsed
+    graded = {"audit.exact_key_store": "critical", "validate.orphan_vectors": "error"}
+    answers = []
+    for hidden in (True, False):
+        counts = {"audit.exact_key_store": int(hidden), "validate.orphan_vectors": int(hidden)}
+        counted.findings["team"] = _stored(counts, graded)
+        answers.append(await app.waiting(ORG, "team", NOW))
+    assert answers[0] == answers[1] == {**ZEROS, "findings_not_stored": 0, "findings_withheld": 1}
+    # The flag alone causes no post, and the objective says the counts are not shown.
+    assert not rules.anything_waits({}, 0, answers[0])
+    assert rules.objective("team", {}, 0, answers[0]) == (
+        "Waiting in team: daily finding counts are not shown here."
+    )
+    # Every reader reads every row once no entry lapsed: the numbers are sent.
+    counted.lapsed = frozenset({"other"})
+    counted.findings["team"] = _stored(
+        {"audit.exact_key_store": 1, "validate.orphan_vectors": 2}, graded
+    )
+    sent = await app.waiting(ORG, "team", NOW)
+    assert (sent["audit_critical"], sent["validate_errors"]) == (1, 2)
+    assert "findings_withheld" not in sent
 
 
 async def test_a_namespace_that_stores_no_findings_gets_no_findings_key(counted: Counted) -> None:

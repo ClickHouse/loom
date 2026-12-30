@@ -28292,26 +28292,125 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_model_call_recovery.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1104. **The curator's counts depend only on the rows their caller reads** (no migration,
+1104. **A usage credit is recorded under the name its row is stored in** (no migration,
+      setting or wire field; a `loom.memory_usage_events` row of a labelled memory names
+      another namespace by build). N records each credit of `memory.outcome`,
+      `run.complete`, a batch's merge and restatement and a capture's dropped restatement
+      under the name of the row it credits, a labelled row's under its namespace's derived
+      shadow, as both builds record the recall touch and the usage fold's `acted`;
+      `memory.set`'s merge and `memory.outcome_run` record under the namespace's name on
+      both builds, since the rows they credit are stored there. N-1 records those credits
+      under the namespace's name. N counts a credit for the row of its id stored under
+      the name it was recorded under and for no other, so on N a credit N-1 recorded for
+      a labelled row counts for the namespace's row of its id, if one holds it. A kept
+      version keeps the shared row's id, and so does a person's labelled revision of
+      their kept version, so N-1's credit of either counts on N for the shared row, as
+      N-1 counts it. A credit of any other labelled row, whose id no row of the
+      namespace holds, counts for no row: an undercount while N-1 serves, and no leak.
+      N-1's reads of a credit N recorded under the shadow: a search hit's counters
+      (`include_usage`) take it on the labelled row's hit and on the hit of the
+      namespace's row of the same id, as N-1 takes the recall and `acted` credits there;
+      `memory.get` and the usage fold take it for the labelled row, and `memory.bulk_get`
+      and `memory.list` for a page whose first row is in the shadow; the stack,
+      `memory.list` by score, `memory.outcome`'s answer, `memory.proposals`, the namespace
+      worklist, team promotion and the curator read the namespace's name, so N-1 shows no
+      count of it on the labelled row (team promotion can promote a labelled row whose
+      harm N recorded); `memory.health` and the owner report match a row's totals by its
+      name and id on both builds, so both show it on the labelled row alone. N-1's
+      `run.retract_credit` reads the namespace's name alone: it leaves N's labels of
+      labelled rows standing, and a retraction on N, which reads both names and writes each
+      compensation under its label's name, cancels them. A report sent again labels a
+      memory once more only across builds: N reads a row's labels under its stored name
+      and a kept version's under the namespace's name too, so a report N-1 labelled is not
+      labelled again on N for a kept version and is labelled once under the shadow for any
+      other labelled row; N-1 reads the namespace's name alone, so a report N labelled is
+      labelled again on N-1 under the namespace's name, which counts on N as any credit
+      N-1 recorded, and N's retraction of the run cancels both. N-1's quarantine counts
+      the rejections recorded under the namespace's name and rejects the namespace's rows
+      of the reported row's identity and key, so a report of a labelled row it serves can
+      quarantine the namespace's row of that key and never the labelled row; N counts the
+      served row's rejections under its stored name and, in a shadow, rejects that row
+      alone, by its id and label set, so it counts none N-1 recorded for a labelled row.
+      An OKF import's check for an evidence event it already recorded reads the
+      namespace's name on N-1 and the row's stored name on N, so a batch served by the
+      other build can add one event to a row of the shadow it merged into or restated.
+      Every count differs by build only in which rows it names, and no reader is served a
+      count of a row it cannot read that N-1 alone would not serve. A rollback keeps the
+      credits N recorded: N-1 then reads them as above, and a later N reads them as its
+      own. No operator step is needed.
+      `tests/unit/test_usage_credit_stored_names.py`,
+      `tests/unit/test_search_usage_copies.py` and `tests/unit/test_negative_escalation.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1105. **A folded usage count boosts only the memory it was folded for, and no row of the
+      derived shadow; a curator count counts only the rows its reader reads** (no
+      migration, setting or wire field). The statements that change: the search's holds
+      read (`reads.fetch_holds`) also selects the memory each row holds, and runs beside
+      the fold read whenever that runs, with no wait bound and no free-slot check;
+      `usage_counters.folded_join` joins a folded row by its namespace and memory id;
+      `include_usage` reads no folded row under a shadow's name; and the curator's
+      `flagged`, `pin`, `unpin` and `primer` reads bind each total, label, served day and
+      pin to the live rows the reader reads, under the name each is stored in
+      (`curator._read_rows`, `curator.used_since`, `curator.served_days_of`,
+      `curator.shown_chars`). Two readers of N's search take a row of
+      `loom.memory_reinforcement`: the fact leg's rank (`reinforcement.takes_fold`) and a
+      hit's `reinforcement_count` under `include_usage`. N takes a row only for a row of
+      the namespace that holds the memory it names: in the fact leg the memory the ranked
+      row holds, and under `include_usage` a copy of the key the read serves. A row that
+      names no memory, which a build before migration 164 wrote and the refold of rule 711
+      did not reach, boosts no memory on N, and a row of the derived shadow takes none and
+      ranks and is served by its write-time base. N-1's search takes every row by its
+      identity, its agent, user and key, stamped or not, for a row of either name. N-1's
+      score orders of `memory.list` and the stack join the namespace's folded rows to a
+      kept version by the shared row's id, and its instructions plan gives a rule of the
+      shadow the folded row stamped with its memory; N gives a row of the shadow none in
+      either. N-1's `flagged`, `pin` and `unpin` sections count the harm reports, served
+      days and `used` labels of an id under both names, the rows its reader does not read
+      included, and its `unpin` section probes the totals for a label of any such row; N
+      counts and probes only the rows the reader reads. While both builds serve, a memory
+      whose identity's folded row was written for another copy or names no memory ranks by
+      its write-time base on N and by that row's count on N-1, a row of the shadow ranks
+      by its base on N, and on N-1 can move with a copy its reader is not served, and
+      `curator.status` and the scheduled pass can list and count a fact on N-1 that N
+      leaves out. Rows of the shadow exist only with labels. Rollback: nothing is stored,
+      and N-1 ranks and counts as before. `tests/unit/test_reinforcement_own_memory.py`,
+      `tests/unit/test_search_usage_copies.py`, `tests/unit/test_usage_counter_reads.py`,
+      `tests/unit/test_instructions_plan.py` and `tests/unit/test_curator_usage_rows.py`
+      check N's side; the mixed-version gate does not check this rule.
+
+1106. **The curator's counts depend only on the rows their caller reads** (no migration,
       no setting, no wire field; the values of the `pin` section of `curator.status`, of
-      its `last_pass`, and of a curator pass row's `metadata` from `run.get` and
-      `run.list` differ by build). N counts a served day and a receipt for the one row
-      each names, by the name the row is stored under and its memory id, and only for a
-      row the caller's label condition admits: a day or a receipt of a row the caller's
-      labels hide counts for no row, and the day rule lists only rows the caller reads
-      ([the curator's counts](labels.md#the-curators-counts)). N serves a scheduled
-      pass's counts, model work, opinions, questions and corrections only to a viewer
-      whose label scope leaves out no row of the namespace, and to any other viewer the
-      pass with no count and every section `unreadable`. N-1 counts a key's receipts for
-      the one live row the caller reads under the key, those of a row the caller's
-      labels hide included, and for none where the caller reads several; its day rule
-      takes the days of every memory id the served log holds under the namespace's name,
-      so a kept version takes the days of the shared row; and it serves a pass's counts
-      to every viewer. While both serve, two calls of one caller can differ by the facts
-      the section lists, their counts, the statements it sends, and whether a pass's
-      counts are served. A rollback needs no step, and the upgrade needs no operator
-      step. `tests/unit/test_curator_pin_hidden_rows_local_ch.py`,
-      `tests/unit/test_curator_pass_counts_readable.py` and
+      its `last_pass`, of a curator pass row's `metadata` from `run.get` and `run.list`,
+      of `namespace.findings_history`, of an instruction line's `served_days` from
+      `memory.instructions_plan`, and the `waiting` counts of the weekly reminder differ by
+      build). N counts a receipt for the one row whose version it names, by the name the
+      row is stored under and its memory id, and only for a row the caller's label
+      condition admits; its breadth read joins the receipts to those versions and is
+      refused past 10,000,000 rows read
+      ([the curator's counts](labels.md#the-curators-counts)). N's instructions plan reads
+      a line's served days under its row's target and only while the caller's label
+      condition admits the target's row of that id, a deleted one included. N serves a
+      scheduled pass's counts, model work, opinions, questions and corrections, and the
+      stored finding counts, only to a caller whose label scope leaves out no row of the
+      namespace; any other caller gets the pass with no count and every section
+      `unreadable`, and the stored days with every key in `not_shown`. N's reminder sends
+      no audit or validation count while the namespace's removal summary holds a lapsed
+      entry or cannot be read, and sends `findings_withheld: 1` in their place. N-1 counts
+      a key's receipts for the one live row the caller reads under the key, those of a
+      row the caller's labels hide included, and for none where the caller reads several;
+      its instructions plan reads a line's days under the name its row is stored in with
+      no label condition, so a removed line of a row the caller does not read takes that
+      row's days; and it serves a pass's counts, the stored finding counts and the
+      reminder's counts to every reader. While both serve, two calls of one caller can
+      differ by the facts the `pin` section lists, their counts, the statements it sends,
+      a line's served days, and whether a pass's or a day's counts are served. N-1's
+      dashboard shows a reminder's `findings_withheld` as a count of 1 by its name, and
+      names every withheld key of the stored counts as not shown to the caller's role.
+      A rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_curator_pin_hidden_rows_local_ch.py`,
+      `tests/unit/test_curator_pass_counts_readable.py`,
+      `tests/unit/test_findings_history.py`,
+      `tests/unit/test_namespace_reminder_waiting.py` and
       `tests/unit/test_curator_status.py` check N's side; the mixed-version gate does not
       check this rule.
 

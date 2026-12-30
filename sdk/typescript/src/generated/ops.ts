@@ -26276,7 +26276,7 @@ export interface NamespaceFindingsHistoryOutput {
   codes: StoredFindingCode[];
   /** The stored days of the window, newest first; a day with no row is absent. */
   days: StoredFindingDay[];
-  /** The stored keys of worklist kinds whose count the caller is not shown: named, and in no other list or map of the answer. */
+  /** The stored keys whose count the caller is not shown: named, and in no other list or map of the answer. Worklist kinds the caller may not list, or every key… */
   not_shown: string[];
 }
 

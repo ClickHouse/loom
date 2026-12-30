@@ -94,9 +94,11 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
     validation errors, each present, zero included, only when its report ran in that
     pass, and `findings_not_stored`, 1 when the newest row is older than two cadences
     and 0 beside a fresh one; none of the three for a namespace whose counts are not
-    stored or never were. `schema_checks_failing` is the number of attached schema
-    checks in `drift`, `unable` or `out_of_date` (`schema_checks.failing_count`), zero
-    included, and absent while a live replica predates the check table.
+    stored or never were. Where a reader of the namespace may not read every row the
+    pass counted, neither number is sent and `findings_withheld` is 1.
+    `schema_checks_failing` is the number of attached schema checks in `drift`, `unable`
+    or `out_of_date` (`schema_checks.failing_count`), zero included, and absent while a
+    live replica predates the check table.
     `sources_withheld` is the number of assigned sources whose copies are withheld with
     their deletion still ahead and `sources_delete_at` the earliest of those deletion
     times in epoch seconds (`copy_freshness.waiting_counts`), both absent when no source
@@ -146,6 +148,8 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
             counts["document_drafts_oldest_days"] = days
     if alert is not None:
         counts["findings_not_stored"] = int(alert.stale)
+        if alert.withheld:
+            counts["findings_withheld"] = 1
         # A report that did not run sends no number: an absent key is not a zero.
         if alert.audit_critical is not None:
             counts["audit_critical"] = alert.audit_critical

@@ -282,10 +282,13 @@ _RUNS_COST_SQL = (
     .replace("{run_labelled}", _RUN_LABELLED)
 )
 
-# The bounds of `broad_readers`, which reads every memory receipt a namespace wrote in
-# the months of its window. A read past either is refused.
+# The bounds of `broad_readers`, which reads the memory receipts a namespace wrote in the
+# months of its window twice, its live heads under the label condition, and the versions of
+# its history in the granules the receipts' keys pass: a namespace of 500,000 rows with
+# 5,000,000 versions and 1,000,000 receipts in its window reads about 7,500,000 rows in
+# 0.75 s. A read past either is refused.
 # not a setting: the op's p99 budget is 1,500 ms
-BREADTH_MAX_ROWS = 4_000_000
+BREADTH_MAX_ROWS = 10_000_000
 # not a setting: the op's p99 budget is 1,500 ms, and this read is one part of the answer
 BREADTH_MAX_SECONDS = 1
 
@@ -307,39 +310,49 @@ _READERS_BY_KEY_SQL = f"""
     GROUP BY item_key, content_sha256
 """
 
-# The readers, the sessions and the days of the recall reads since `since` of each served
-# row of a namespace the request reads. The (org, namespace, kind) prefix of the sort key
-# bounds the receipts to the namespace's memory receipts, and the monthly partitions to the
-# months of the window. A receipt names a key and the version the answer carried, and each
-# version is a row's: it is joined to the version of that key stored under the receipt's
-# name, so a receipt counts for the one row it names, by that name and the row's memory id,
-# and only when the label condition admits the row. A receipt of a row the request does not
-# read, another holder of the key's included, counts for no row. The ordinary table holds no
-# reserved name, so only rows stored under the namespace itself are counted. A receipt that
-# names no version (a passage of a row) names no row. The history holds no label column the
-# condition reads (`LABELLED_HISTORY`), so it takes the names alone, and its versions are
-# matched to a live head by name and id together, since one id can be live under both names
-# (a person's kept version beside the shared row). A session is one reader's: the same
-# session id under two readers is two.
-_BROAD_READERS_SQL = """
+# The receipts `broad_readers` counts: the namespace's memory receipts of recall reads since
+# `since` that name a version. The (org, namespace, kind) prefix of the sort key bounds them
+# to the namespace's memory receipts, and the monthly partitions to the months of the window.
+# A receipt with no version (a passage of a row) names no row.
+_BROAD_RECEIPTS = """
+    SELECT namespace, item_key, version, {reader} AS reader, session_id,
+           toDate(ts, 'UTC') AS day
+    FROM loom.read_receipts
+    WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'memory'
+      AND ts >= {since:DateTime} AND operation IN {recall_ops:Array(String)}
+      AND {served} AND version != 0
+"""
+
+# The readers, the sessions and the days of those receipts for each served row of the
+# namespace the request reads. A receipt names a key and the version the answer carried,
+# and each version is a row's: it is joined to the version of that key stored under the
+# receipt's name, so a receipt counts for the one row it names, by that name and the row's
+# memory id. A receipt of a row the request does not read, another holder of the key's
+# included, counts for no row. The label condition decides on the live head, not on an old
+# version's labels, so the history is matched to a head the condition admits by name and
+# memory id together: one id can be live under both names (a person's kept version beside
+# the shared row). The ordinary table holds no reserved name, so the history is read under
+# the receipts' own (namespace, key, version) triples alone, which bound it to the
+# namespace's name and pass the granules of the key's skip index that hold a key read; the
+# heads are read over a range of their sort key for each name the condition takes. A session
+# is one reader's: the same session id under two readers is two.
+_BROAD_READERS_SQL = (
+    """
     SELECT toString(v.memory_id) AS id,
            uniqExact(r.reader) AS readers,
            uniqExactIf((r.reader, r.session_id), r.session_id != '-') AS sessions,
            uniqExact(r.day) AS days
-    FROM (
-        SELECT namespace, item_key, version, {reader} AS reader, session_id,
-               toDate(ts, 'UTC') AS day
-        FROM loom.read_receipts
-        WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'memory'
-          AND ts >= {since:DateTime}
-          AND operation IN {recall_ops:Array(String)}
-          AND {served}
-          AND version != 0
-    ) AS r
+    FROM ("""
+    + _BROAD_RECEIPTS
+    + """) AS r
     INNER JOIN (
         SELECT namespace, memory_key, version, memory_id
         FROM loom.memory_versions
-        WHERE org = {org:String} AND /*key*/
+        WHERE org = {org:String}
+          AND (namespace, memory_key, version) IN (
+              SELECT namespace, item_key, version FROM ("""
+    + _BROAD_RECEIPTS
+    + """))
           AND (namespace, memory_id) IN (
               SELECT namespace, memory_id FROM loom.memory FINAL
               WHERE org = {org:String} AND /*label*/
@@ -351,6 +364,7 @@ _BROAD_READERS_SQL = """
     ORDER BY readers DESC, id
     LIMIT {lim:UInt32}
 """
+)
 
 
 # The bound of `runs_behind_keys`, which reads every receipt of the listed keys in the

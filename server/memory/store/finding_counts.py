@@ -63,7 +63,9 @@ async def store(
 RETENTION_DAYS = 400
 
 # A key is hidden from a narrowed read when it is a worklist kind's and the read does not
-# list it; the hidden keys leave every map and list before a day is compared. A key rose
+# list it, and every key is hidden from a read whose caller's label scope leaves out rows
+# the pass counted (`withheld`); the hidden keys leave every map and list before a day is
+# compared. A key rose
 # when both days counted it under one rule version and the later count is higher; its
 # rule changed when both counted it under different versions. A key a map lacks reads as
 # version 0. `not_run` holds the keys an answered day counted that this day did not. A
@@ -94,8 +96,8 @@ _STORED_DAYS_SQL = """
                )) AS not_run,
                arraySort(groupUniqArrayArray(withheld) OVER ()) AS not_shown
         FROM (
-            WITH k -> ({narrow:Bool} AND startsWith(k, 'worklist.')
-                       AND NOT has({shown:Array(String)}, k)) AS hidden
+            WITH k -> ({withheld:Bool} OR ({narrow:Bool} AND startsWith(k, 'worklist.')
+                       AND NOT has({shown:Array(String)}, k))) AS hidden
             SELECT day, computed_at,
                    mapFilter((k, n) -> NOT hidden(k), counts) AS seen,
                    mapFilter((k, v) -> NOT hidden(k), severity) AS seen_severity,
@@ -125,6 +127,7 @@ async def stored_days(
     since: date,
     limit: int,
     shown_worklist: Sequence[str] | None = None,
+    withheld: bool = False,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's stored days from `since` on, newest first. Each
     holds its `day`, `computed_at` and `complete`; `counts`, the keys counted above zero;
@@ -133,7 +136,8 @@ async def stored_days(
     `rose` and `rule_changed`. `not_run` are the keys another answered day counted and
     this one did not. With `shown_worklist`, a worklist kind's key outside it is in no
     map or list, a day that skipped only such keys is `complete`, and `not_shown` names
-    every such key the days read held; with None every key is shown."""
+    every such key the days read held; with None every key is shown. With `withheld`
+    every key is held back so."""
     return await get_client().query_all(
         _STORED_DAYS_SQL,
         params={
@@ -143,5 +147,6 @@ async def stored_days(
             "lim": limit,
             "narrow": shown_worklist is not None,
             "shown": list(shown_worklist or ()),
+            "withheld": withheld,
         },
     )

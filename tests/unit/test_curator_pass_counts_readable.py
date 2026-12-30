@@ -35,6 +35,13 @@ STARTED = datetime(2026, 12, 29, 9, 0, 0)
 ENTRY = "elsewhere#1:exclude"
 NARROWED = LabelScope(targets=(NS,), unheld={NS: (ENTRY,)})
 WHOLE = LabelScope(targets=(NS,))
+# Each way a scope leaves out rows of the namespace: a removal entry the viewer does not
+# hold, a removal summary that could not be read, and a scope of the derived shadows alone.
+LEAVING_OUT = {
+    "unheld": NARROWED,
+    "summary_unread": LabelScope(targets=(NS,), summary_unread=True),
+    "shadows_only": LabelScope(targets=(NS,), shadows_only=True),
+}
 
 
 def _metadata(*, hidden: bool) -> dict[str, Any]:
@@ -154,14 +161,15 @@ _WITHHELD = {
 }
 
 
+@pytest.mark.parametrize("scope", list(LEAVING_OUT.values()), ids=list(LEAVING_OUT))
 @pytest.mark.parametrize("read", [_listed, _got], ids=["run.list", "run.get"])
 async def test_a_narrowed_viewer_reads_no_count_a_hidden_row_moves(
-    monkeypatch: pytest.MonkeyPatch, read: Any
+    monkeypatch: pytest.MonkeyPatch, read: Any, scope: LabelScope
 ) -> None:
     """Fails when the ledger serves a pass's counts, its opinions or its other figures to
     a viewer whose labels hide rows the pass counted: they then differ by whether the
     namespace holds such a row."""
-    _viewer(monkeypatch, NARROWED)
+    _viewer(monkeypatch, scope)
     with_hidden = await read(monkeypatch, hidden=True)
     without = await read(monkeypatch, hidden=False)
     assert with_hidden == without == _WITHHELD
@@ -173,6 +181,32 @@ async def test_a_viewer_of_every_row_reads_the_pass_as_stored(
 ) -> None:
     _viewer(monkeypatch, WHOLE)
     assert await read(monkeypatch, hidden=True) == _metadata(hidden=True)
+
+
+async def test_a_list_that_leaves_out_the_metadata_reads_no_label_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `run.list` reads the viewer's label scope for a page whose `fields`
+    leave out the metadata: it then spends a label state read on counts it never serves."""
+    loaded: list[tuple[str, ...] | None] = []
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        loaded.append(targets)
+        return NARROWED
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    _ledger(monkeypatch, hidden=True)
+    out = await run_app.handle_run_list(
+        RunListInput(org=ORG, namespace=NS, fields=["run_id", "status"])
+    )
+    assert [r.run_id for r in out.runs] == [PASS]
+    assert loaded == []
+    # With the metadata asked for, the scope is read once and the counts are withheld.
+    out = await run_app.handle_run_list(
+        RunListInput(org=ORG, namespace=NS, fields=["run_id", "metadata"])
+    )
+    assert loaded == [(NS,)]
+    assert dict(out.runs[0].metadata) == _WITHHELD
 
 
 async def _last_pass(monkeypatch: pytest.MonkeyPatch, *, hidden: bool) -> Any:

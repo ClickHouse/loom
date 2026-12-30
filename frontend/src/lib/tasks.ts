@@ -656,6 +656,7 @@ export const WAITING_LABEL: Record<string, string> = {
  *  set: a count row would print the flag as the number 1. */
 export const WAITING_FLAG: Record<string, string> = {
   findings_not_stored: "Daily findings are no longer stored.",
+  findings_withheld: "Daily finding counts are not shown here.",
 };
 
 /** A reminder's brief in the parts the panel draws. */

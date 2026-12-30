@@ -443,7 +443,7 @@ days a review is due in. Open marks are counted the same way: the number holds m
 code and labelled body changes too, so the objective words it as "3 document sections to
 recheck (oldest 15 days)", and only the age of the oldest mark that alarms causes a post.
 
-Three more keys come from the newest row of
+Four more keys come from the newest row of
 [the finding counts](curator.md#the-finding-counts) the curator's scheduled pass stored
 for the namespace:
 
@@ -452,14 +452,20 @@ for the namespace:
 | `audit_critical`      | The audit findings graded `critical` in that pass: the `criticals` of `namespace.audit`.           | At one or more.  | The audit did not run in that pass, or the row is older than two cadences.      |
 | `validate_errors`     | The rows flagged by checks of severity `error` in that pass: the `errors` of `namespace.validate`. | At one or more.  | The validation did not run in that pass, or the row is older than two cadences. |
 | `findings_not_stored` | 1 when the newest row is older than two cadences of the curator's pass, 0 beside a fresh one.      | At 1.            | No count is meant to be stored, or none ever was.                               |
+| `findings_withheld`   | 1 when a reader of the namespace may not read every row the pass counted.                          | Never.           | Every reader reads them, the row is older than two cadences, or none is stored. |
 
-None of the three is in the map while the curator worker is off or the namespace's
+None of the four is in the map while the curator worker is off or the namespace's
 curator mode is `off` (the table is then not read), or before the namespace's first
 pass stored a row: turning the mode on tells nobody that counts stopped. A count is
 present with 0 when its report ran and found none, and absent when it did not run, so an
 absent key never reads as zero. A warning, an info finding and a worklist kind are in
-neither number. The objective words the three as "2 critical audit findings",
-"1 validation error" and "daily findings are no longer stored".
+neither number. The pass counts under the plain filter, rows that carry a label removal
+included, and a reminder has no one reader, so where the namespace's removal summary
+holds an entry whose removal lapsed, or the label state cannot be read, neither number
+is sent and `findings_withheld` is 1 ([the curator's counts](labels.md#the-curators-counts)).
+The choice reads the label state alone, never whether a row carries such an entry. The
+objective words the keys as "2 critical audit findings", "1 validation error", "daily
+findings are no longer stored" and "daily finding counts are not shown here".
 
 One key counts the namespace's [schema checks](schema-checks.md#in-the-weekly-reminder):
 
@@ -606,8 +612,8 @@ links to the reminder task.
 On the Tasks page a reminder's panel shows the objective, the counts above zero under
 **When posted** with the time the task was posted, the accounts that should act with
 their number of items, and a link to **Owners & review dates**. Each count the objective has
-words for is labelled in words, in the objective's order, and `findings_not_stored` is a
-sentence under the counts, not a number. The counts are those of the moment the task was
+words for is labelled in words, in the objective's order, and `findings_not_stored` and
+`findings_withheld` are sentences under the counts, not numbers. The counts are those of the moment the task was
 posted and are not refreshed. While it is blocked a reminder offers
 two moves: **Dismiss**, which is `task.wont_do` with the reason `dismissed` and asks
 for none, and **Cancel task**. A drag onto Closed dismisses it. The page offers no

@@ -959,12 +959,64 @@ row in its shadow, and only for the hits the legs' condition admitted. So do the
 rank or explain a hit: the pin, lock or attestation that holds its boost
 (`reads.fetch_holds`, the newest version of the row in the namespace it is stored in, never
 a row of the same identity under the other name) and its `entity_via`
-(`output._fill_entity_via`). A procedure's key vector comes from the newest row of its key
-that holds one and that the whole condition admits within the request's read scope, named
-by the target (`procedure._load_key_embeddings`). Under the Postgres authority the chunk
-leg reads a chunk's parent head in the namespace the chunk is stored in
+(`output._fill_entity_via`). `loom.memory_reinforcement` holds one row an agent, user and
+key of a namespace, with no session and no label column, the values of the memory the fold
+wrote last. So a row of the derived shadow takes no folded count: not in the fact leg's rank
+(`reinforcement.takes_fold`), the score order of `memory.list` and of the stack's recent
+section (`usage_counters.folded_join`), the instructions plan's order of a namespace's rules
+(`instructions_plan._read_helped`), nor a hit's `reinforcement_count` under `include_usage`.
+It ranks and is served by its write-time base, the same whether or not a copy its reader is
+not served was folded since. A kept version, which keeps the shared row's id, takes none of
+the shared row's either. In the fact leg a row of the namespace takes the folded row written
+for the memory it holds, which the holds read names beside its hold, so a copy in another
+session lends it no count. A hit's `reinforcement_count` under `include_usage` is its key's:
+the largest folded count written for any copy of the key the read serves, so two hits of one
+key in two sessions show the same count. A folded row that names no memory, as a build
+before the fold stamped the id wrote it, may hold any copy's use, a hidden one's too, so it
+counts for no row in any of these reads ([rolling upgrades](rolling-upgrades.md), rule
+1099). A known gap: the table is keyed by identity and not by memory, so a fold of another
+copy of a served row's identity, a hidden copy included, replaces the row's own, and the row
+then ranks by its write-time base. A served row's rank thus depends on whether a hidden copy
+of its identity was folded after it, and no read of the table can tell; closing that takes a
+change of the table's key. A procedure's key vector comes from the newest
+row of its key that holds one and that the whole condition admits within the request's read
+scope, named by the target (`procedure._load_key_embeddings`). Under the Postgres authority
+the chunk leg reads a chunk's parent head in the namespace the chunk is stored in
 (`pg_memory.parent_heads`) and drops the chunk when that head is not served, as ClickHouse's
-`NOT IN loom.memory FINAL` keyed by the chunk's namespace does. A `bodies="source"`
+`NOT IN loom.memory FINAL` keyed by the chunk's namespace does. A hit's usage counters
+(`include_usage`) are its own copy's: a ledger credit counts for the row of its id stored
+under the name the credit was recorded under, and for no other (`payload._credit_owners`).
+Every writer of a usage credit (`memory.outcome`, `memory.outcome_run`, `run.complete`, a
+batch's merge and restatement, a capture's dropped restatement, the recall touch and the
+usage fold) records it under the name the credited row is stored in, a labelled row's
+under its shadow, so a kept version's credit is told apart from the shared row's of its
+id; a batch and a capture name each row by that name and its id together. `memory.set`'s
+merge records its evidence under the write's namespace: only a write stored there bumps
+the row it merged into, and it is judged beside the namespace's own rows alone
+(`label_scope.beside_write`). The reads of a row's usage totals (`memory.get`,
+`memory.list`, the stack, the outcome's answer, `memory.proposals`, team promotion, the
+namespace worklist, `memory.health` and the owner report) and the quarantine's count take
+the same rule, by the row's stored name and id. The quarantine rejects under the name the
+row is stored in, and in a shadow only the row the reporter was served, by its id and
+label set: the shadow's other copies of its key can carry labels the reporter does not
+read, and a relabel between the read and the reject moves the row to a set the reporter
+was not served. When the head it finds has moved, or the id is held under another key, the
+reject leaves it and answers that nothing was quarantined. A credit recorded under the
+target's name for a row of its shadow counts for no row of the shadow. The check that a
+report sent again labels nothing twice reads a row's labels under its name, and a kept
+version's under its target's name too, where a build that recorded every label under the
+namespace's name put them. The curator's harm, use and served-day reads (`curator.harmed`,
+`curator.usage_labelled`, `curator.served_days`) count a credit or a served day for the live
+row the request reads under the name it was recorded under (`curator._read_rows`), and
+`curator.used_since` and `curator.served_days_of` read a pin's labels and a candidate's days
+under the name `curator.pinned_rows` or `curator.unpinned_ids` returned for it, each with no
+version an open publication request lets in and with the request's own rows of a set it
+reads on those alone: a kept version's credit or served day, or a hidden row's, neither
+lists an id, counts toward the read's bound nor decides whether the namespace labels usage.
+A kept version's harm reports count for its own person, who reads it, summed with the
+shared row's on the id.
+A retraction reads the namespace's labels under both names and cancels each under the name
+it was recorded under. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against
@@ -2660,23 +2712,36 @@ it names, never for another row under the same key. A served day names a memory 
 the name its row is stored under, and counts for the live row that name and id name
 together, when the request's label condition (`/*label*/`) admits it. A receipt names a
 key and the version the answer carried, and counts for the row that version of the key in
-`loom.memory_versions` is of, under the receipt's name, matched the same way. A day or a
+`loom.memory_versions` is of, under the receipt's name, when the condition admits that
+row's live head: it decides on the head, not on an old version's labels. A day or a
 receipt of a row the caller's labels hide counts for no row: not for the caller's row
 under the same key, and not for a person's kept version, which shares the memory id of the
-shared row. So the section sends the same statements, reaches the same bounds and lists
-the same facts with the same counts as in a namespace without that row
-([pin](curator.md#pin)).
+shared row. So the section sends the same statements and lists the same facts with the
+same counts as in a namespace without that row, and its caps of 2,000 rows and 2,000 ids
+count only the rows the caller reads. The row and time bounds of the breadth statement are
+physical: they count what the statement reads, a hidden row's receipts and versions
+included, so they follow the namespace's volume ([pin](curator.md#pin)). The days an
+instruction plan's line was served are read under its target's name, where a read records
+them, so a line of a kept version reads those of the shared row of its id: they count
+while the request's label condition admits the target's row of that id at its newest
+version, a deleted one included, so a removed line keeps the days its row was served, and
+a row the caller's labels hide counts none.
 
-A scheduled pass reads its namespace as the worker, under the plain filter, so the
-section counts its pass row holds cover rows that carry a removal the viewer does not
-hold. `run.get`, `run.list` and the `last_pass` of `curator.status` serve those counts
-only to a viewer whose label scope leaves out no row of the namespace
-(`LabelScope.leaves_out`: no unheld entry, removals read, and the namespace's own rows
-read). Any other viewer reads the pass with no count and every section `unreadable`
-(`curator.withheld_pass`), and without its model work, opinions, questions and
-corrections ([the pass row](curator.md#the-pass-row)). The choice reads the viewer's scope
-alone, so a viewer reads the same form whether or not the namespace holds a row its labels
-hide.
+A scheduled pass reads its namespace as the worker, under the plain filter, so the counts
+its pass row holds, and the finding counts it stores, cover rows that carry a removal a
+viewer may not hold. `run.get`, `run.list`, the `last_pass` of `curator.status` and
+`namespace.findings_history` serve those counts only to a viewer whose label scope leaves
+out no row of the namespace (`label_scope.leaves_out_rows`: no unheld entry, removals
+read, and the namespace's own rows read). Any other viewer reads the pass with no count
+and every section `unreadable` (`curator.withheld_pass`), and without its model work,
+opinions, questions and corrections ([the pass row](curator.md#the-pass-row)), and reads
+every stored finding key in `not_shown` ([stored findings](../features/namespaces-and-sharing.md#stored-findings)).
+The choice reads the viewer's scope alone, so a viewer reads the same form whether or not
+the namespace holds a row its labels hide. The weekly reminder has no one reader: it sends
+the critical audit findings and the validation errors only while the namespace's removal
+summary holds no lapsed entry and the label state can be read, so that every reader reads
+each row they count, and otherwise says the counts are not shown
+([reminders](stewardship.md#reminders)).
 
 ### The request ledger of labelled rows
 
@@ -4793,18 +4858,21 @@ the person, the holders and the state, `open`, `declined`, `published`, `withdra
 `gone`. While it is open, each holder reads that version alone: `LabelScope.requested`
 carries its (memory id, label set, content hash) triple, which a read under `admitted` of
 the live heads, `loom.memory`, renders as one more term of the shadow
-(`label_scope.REQUESTED_TABLES`); a ClickHouse read of heads by id (`reads.live_heads`), which
-resolves each key's head before it tests it, selects the head's content hash while the scope
-holds a requested row. The triple is bound as `Array(Tuple(UUID, UInt64,
-FixedString(64)))` in ClickHouse and as `unnest(uuid[], bigint[], text[])` in Postgres. No
-other version of the row, no older version a rollback brings back under the same label set
-with other content, no other row of its label set, no history read, no search and no read
-that leaves per-item rows out serves it. A read that reports on a namespace's rows or reads
-beside a code answer (`namespace.validate`'s checks, a finding's evidence, a code answer's
-lessons, the memory heads a hit's code links and the out-of-date marks are read from,
-`code_links.served_heads` and `heads_by_identity`) reads no requested version either
-(`label_scope.without_requested`). The worklist's stale verifications and duplicates, and
-`memory.dedup_list`, report on the namespace's rows too, and list no requested version,
+(`label_scope.REQUESTED_TABLES`); a ClickHouse read of heads by id (`reads.live_heads`),
+which resolves each key's head before it tests it, selects the head's content hash while
+the scope holds a requested row. The triple is bound as
+`Array(Tuple(UUID, UInt64, FixedString(64)))` in ClickHouse and as
+`unnest(uuid[], bigint[], text[])` in Postgres. No other version of the row, no older
+version a rollback brings back under the same label set with other content, no other row of
+its label set, no history read, no search and no read that leaves per-item rows out serves
+it. A read that reports on a namespace's rows or reads beside a code answer
+(`namespace.validate`'s checks, a finding's evidence, a code answer's lessons, the memory
+heads a hit's code links and the out-of-date marks are read from, `code_links.served_heads`
+and `heads_by_identity`) reads no requested version either
+(`label_scope.without_requested`), nor does a search: the scope its legs read under
+(`retrieval.label.labelled`), the usage counters of its hits and a parked page's label test
+(`guidance._label_denied`) hold none. The worklist's stale verifications and duplicates,
+and `memory.dedup_list`, report on the namespace's rows too, and list no requested version,
 and `memory.dedup_resolve` settles none. `memory.inspect`, `memory.lineage`, the curator's
 and the mentor's reads, a namespace's summary, taxonomy and tuning reads, `memory.ask`'s
 lookups and `memory.aggregate` read no requested version either, nor does a read that picks
@@ -4816,14 +4884,14 @@ while the request stays open. A caller named in no request issues no statement f
 the org's open requests by holder are one value of the grant cache
 (`grant_cache.PUBLICATION_REQUESTS`), which opening or closing a request drops in its
 process and moves the watermark of for every other, with no grant map dropped and no policy
-moved. `memory.get_by_id` and the disclosure
-read of `memory.update_by_id` find the row by its id through the request
-(`namespace_for_id(..., via_request=True)`), then serve it only when a grant of the caller
-reaches its namespace or it is the requested version (`id_namespace.requested_only`); every
-other op addressed by id, an as-of read among them, answers the row as missing. Like every
-op by id, the lookup through the request leaves out a soft-deleted namespace, whose
-shadow's requests `namespace.delete` leaves open. A read of the requests or a check of a
-holder that fails admits no one, and marks the reply the server's.
+moved. `memory.get_by_id` and the disclosure read of `memory.update_by_id` find the row by
+its id through the request (`namespace_for_id(..., via_request=True)`), then serve it only
+when a grant of the caller reaches its namespace or it is the requested version
+(`id_namespace.requested_only`); every other op addressed by id, an as-of read among them,
+answers the row as missing. Like every op by id, the lookup through the request leaves out
+a soft-deleted namespace, whose shadow's requests `namespace.delete` leaves open. A read of
+the requests or a check of a holder that fails admits no one, and marks the reply the
+server's.
 
 `/v1/whoami` answers `publication_requests`, the open requests naming the caller (at most
 100), and leaves `declassifies` as it is, so a holder who is only a writer of the target

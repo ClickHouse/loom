@@ -32,7 +32,7 @@ import { ask, cardReads, newConversation, save, startIn, useChat } from "../chat
 import { randomId, type Turn } from "../conversations";
 import { narrowedToken, tokenReadScope } from "../../../lib/readScope";
 import type { LastCorrectionRead } from "./lastCorrection";
-import { type OverTimeRead, overTime } from "./overTime";
+import { countsWithheld, type OverTimeRead, overTime } from "./overTime";
 import { starterOf, starterQuestion } from "./starterCatalog";
 import type { CardArgs, CardOp, TurnCard } from "./types";
 
@@ -119,7 +119,8 @@ export const overTimeDaysOf = (args: CardArgs): number | undefined =>
  *  with none chosen, the op's default window, which the request then does not name. The
  *  server refuses them to a token narrowed to one user or session, so such a token is not
  *  asked. A server that does not serve the op adds nothing; any other failure is said in
- *  the card and never fails it. */
+ *  the card and never fails it. Counts the server held back from the caller's labels are
+ *  said, not shown as days with nothing above zero. */
 function readOverTime(
   scope: { org: string; namespace: string },
   days: number | undefined,
@@ -127,7 +128,10 @@ function readOverTime(
 ): Promise<OverTimeRead> {
   if (narrowedToken(storedToken())) return Promise.resolve({ over_time_unread: "narrowed" });
   return namespaceFindingsHistory(scope, { days, signal })
-    .then((history): OverTimeRead => ({ over_time: overTime(history) }))
+    .then(
+      (history): OverTimeRead =>
+        countsWithheld(history) ? { over_time_unread: "withheld" } : { over_time: overTime(history) },
+    )
     .catch((e: unknown): OverTimeRead => (isOpAbsent(e) ? {} : { over_time_unread: "failed" }));
 }
 

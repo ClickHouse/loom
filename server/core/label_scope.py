@@ -2323,13 +2323,6 @@ async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     return await _loader(org, key)
 
 
-async def _current(org: str, targets: Iterable[str] | None, requested: bool) -> LabelScope:
-    """`scope(org, targets)`, with no requested version (`without_requested`) when
-    `requested` is False."""
-    current = await scope(org, targets)
-    return current if requested else without_requested(current)
-
-
 def every_row(*namespaces: str) -> LabelScope:
     """The plain filter of `namespaces`, which leaves out no row of them: what a write reads
     of the rows it decides on, whatever its caller may read, so each rewrite carries the
@@ -2361,6 +2354,22 @@ async def hides(org: str, namespace: str, row: object) -> bool:
     return row is not None and not await admits_row(org, namespace, row)
 
 
+async def leaves_out_rows(org: str, namespace: str) -> bool:
+    """Whether the current request's scope over `namespace` leaves out rows of the namespace
+    itself (`LabelScope.leaves_out`), so a count a worker made under the plain filter, such
+    as a scheduled pass's, counts rows the caller does not read: such a caller is served the
+    count's unread form. Decided by the scope alone, never by whether such a row exists. A
+    request with no caller reads the plain filter, which leaves out no row."""
+    return (await scope(org, [namespace])).leaves_out(namespace)
+
+
+async def _current(org: str, targets: Iterable[str] | None, requested: bool) -> LabelScope:
+    """The current request's `scope(org, targets)`; with `requested` False, that scope with
+    no requested version (`without_requested`)."""
+    current = await scope(org, targets)
+    return current if requested else without_requested(current)
+
+
 async def where(
     params: dict[str, Any],
     *,
@@ -2376,9 +2385,8 @@ async def where(
 ) -> str:
     """`namespaces_sql` of the current request's `scope(org, targets)`; with `requested`
     False, of that scope with no requested version (`without_requested`)."""
-    current = await _current(org, targets, requested)
     return namespaces_sql(
-        current,
+        await _current(org, targets, requested),
         params,
         column=column,
         alias=alias,
@@ -2446,8 +2454,8 @@ async def filled(
     table: str = "",
     requested: bool = True,
 ) -> str:
-    """`fill` of the current request's `scope(org, targets)`; `requested` False fills it with
-    no requested version (`without_requested`), as `terms` renders it."""
+    """`fill` of the current request's `scope(org, targets)`; with `requested` False, of
+    that scope with no requested version (`without_requested`)."""
     return fill(
         sql, await _current(org, targets, requested), params, per_item=per_item, table=table
     )
@@ -2469,9 +2477,8 @@ async def where_pg(
     """`pg_namespaces` of the current request's `scope(org, targets)`, each value appended
     to `args` and named by its `$n`; with `requested` False, of that scope with no
     requested version (`without_requested`), as `where` renders it."""
-    current = await _current(org, targets, requested)
     return pg_namespaces(
-        current,
+        await _current(org, targets, requested),
         binder(args),
         column=column,
         row=row,

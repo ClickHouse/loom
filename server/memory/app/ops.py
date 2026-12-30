@@ -15,7 +15,7 @@ from server.core import audit_label, label_scope, usage_counters, write_deadline
 from server.core.ch import own_write_reads
 from server.core.datetimes import end_of_second, naive_utc_now
 from server.core.errors import RequestDeadlineError, SelfLinkError, ValidationError
-from server.core.naming import named
+from server.core.naming import is_shadow, named
 from server.embedding.documents import document_vectors
 from server.embedding.outage import refused_text
 from server.identity.app.request_scope import request_scope
@@ -113,6 +113,9 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
     if row is None:
         return MemoryOutcomeOutput(recorded=False, evidence_count_after=0)
     memory_id = str(row.memory_id)
+    # Every credit is recorded under the name the row is stored in, a labelled row's
+    # derived shadow, so a kept version's is told apart from the shared row's of its id.
+    stored = row.namespace
     # The label belongs to the run the transport bound this request to, if any, and to
     # the caller's principal: `run.retract_credit` cancels it by either.
     run_id, actor = current_ledger_run(), label_actor()
@@ -121,7 +124,7 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
         await memory_repo.record_usage_event(
             memory_id=memory_id,
             org=input.org,
-            namespace=input.namespace,
+            namespace=stored,
             event_type=event_type,
             event_count=count,
             run_id=run_id,
@@ -166,7 +169,7 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                     {
                         "memory_id": memory_id,
                         "org": input.org,
-                        "namespace": input.namespace,
+                        "namespace": stored,
                         "event_type": "rejection",
                         "event_count": int(input.weight),
                         "agent": "",
@@ -175,21 +178,31 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                 ],
                 settings={"async_insert": 0, "wait_for_async_insert": 1},
             )
-            rejections = await rejection_count(input.org, input.namespace, memory_id, ch=ch)
+            rejections = await rejection_count(input.org, stored, memory_id, ch=ch)
             # A locked memory, or a definition's namespace-wide row, is not quarantined; the
             # reject skips every copy that is either, and every one only a person may reject.
             if rejections >= threshold and not refuses_retirement(row):
                 leaves = await protection_gate.skipper(input.org, input.namespace, "reject", ch=ch)
-                # The row resolved above, as the authority holds it.
+                # In a shadow only the served row is rejected, by its id and label set: the shadow's
+                # other copies of the key can carry labels the reporter does not read, and a relabel
+                # since the read moves the row to a set the reporter was not served. The reject then
+                # leaves it, and the answer says nothing was quarantined.
+                served = (memory_id, int(row.label_set_id or 0)) if is_shadow(stored) else None
+
+                def skips(copy: Any) -> bool:
+                    if served and (str(copy.memory_id), int(copy.label_set_id or 0)) != served:
+                        return True
+                    return refuses_retirement(copy) or leaves(copy)
+
                 try:
                     rejected = await reject_by_identity(
                         input.org,
-                        input.namespace,
+                        stored,
                         row.agent,
                         row.user_id,
                         row.memory_key,
                         f"auto-quarantine: {rejections} negative outcomes",
-                        skip=lambda copy: refuses_retirement(copy) or leaves(copy),
+                        skip=skips,
                         ch=ch,
                     )
                     # Only if the named row itself was rejected: a lock or a delete since
@@ -201,8 +214,10 @@ async def handle_memory_outcome(input: MemoryOutcomeInput) -> MemoryOutcomeOutpu
                     log.warning("memory.outcome: quarantine of %s contended, left", memory_id)
 
     # The evidence count memory.get serves: the row's raised to its usage totals.
-    totals = await memory_repo.usage_totals_by_id(input.org, input.namespace, [memory_id], ch=ch)
-    raised = usage_counters.raised({"evidence_count": row.evidence_count}, totals.get(memory_id))
+    totals = await memory_repo.usage_totals_of_rows(input.org, [(stored, memory_id)], ch=ch)
+    raised = usage_counters.raised(
+        {"evidence_count": row.evidence_count}, totals.get((stored, memory_id))
+    )
     from server.memory.app.recall_credit import note_closer_from_request
 
     note_closer_from_request(input.org)  # this consumer closes loops
@@ -962,7 +977,8 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
             await memory_repo.record_usage_event(
                 memory_id=r["memory_id"],
                 org=input.org,
-                namespace=input.namespace,
+                # the name the row is stored in (`_recalled_rows` reads the namespace's own)
+                namespace=str(r["namespace"]),
                 event_type=event_type,
                 event_count=int(input.weight),
                 run_id=run_id,

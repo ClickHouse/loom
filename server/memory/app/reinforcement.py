@@ -8,7 +8,10 @@ lazy step. The fact leg reads this table after its fetch for
 the candidates it returned and recomputes the decayed boost here, in Python,
 with the same formula the SQL rank expression uses for the write-time base.
 A pinned row takes no boost and a locked or verified one does not decay
-(`reads.Hold`).
+(`reads.Hold`). The table holds one row per identity with no session and no label column,
+so two memories of one identity, in two sessions or under two label sets, share a row: a
+row of the namespace takes it only when it was folded for the memory the row holds, which
+the hold read names, and a row of the derived shadow takes none (`_own_fold`).
 
 Everything that touches the table is in this module: the column set (the
 RMT rule — every column on every row), the insert funnel, the keyed lookup
@@ -25,9 +28,10 @@ from typing import Any, NamedTuple
 
 from server.core.datetimes import naive_utc_now
 from server.core.datetimes import to_naive_utc as _naive
+from server.core.naming import is_shadow
 from server.core.repo_base import query_all_sliced
 from server.memory.store.reads import Hold, HoldKey, hold_key
-from server.memory.store.rows import next_version
+from server.memory.store.rows import next_version, uuid_or_none
 
 log = logging.getLogger(__name__)
 
@@ -154,12 +158,6 @@ def _raw_reinforcement(
     return math.log1p(n) * math.exp(-days / max(half_life, 1.0))
 
 
-# Row planes the fold knows. A row without `plane` is a fact
-# row from the dense leg; a chunk pseudo-row carries `plane="chunk"` and the
-# `parent_memory_key` its reinforcement is joined through.
-PLANE_FACT = "fact"
-PLANE_CHUNK = "chunk"
-
 _NO_HOLD = Hold(pinned=False, held=False)
 
 
@@ -171,21 +169,32 @@ class _Plan(NamedTuple):
     hold: Hold
 
 
-def _row_plane(r: dict[str, Any]) -> str:
-    return str(r.get("plane") or PLANE_FACT)
+def takes_fold(namespace: str, fold: Folded, memory_ids: Collection[str]) -> bool:
+    """Whether a row stored in `namespace` that holds one of `memory_ids` takes `fold`, the
+    folded row of its identity.
+
+    The fold writes one row per identity with no session and no label column, the values
+    of the memory it folded last, so a row of the derived shadow takes none: whether a copy
+    the reader is not served was folded since would move it, and it ranks by its write-time
+    base. The fold's rows read for the namespace are its own, which a kept version in the
+    shadow, keeping the shared row's id, never takes either.
+
+    A row of the namespace itself takes the folded row written for a memory it holds, so a
+    copy in another session never lends it its count, and a row with no hold takes none.
+    A folded row that names no memory, as a build before the fold stamped the id wrote it,
+    is taken by no row: it may be any copy's, a hidden one's too. `usage_counters.folded_join`
+    joins it to none either."""
+    if is_shadow(namespace) or not uuid_or_none(fold.memory_id):
+        return False
+    return fold.memory_id in memory_ids
 
 
-def _folded_by_key(folded: Mapping[FoldKey, Folded]) -> dict[str, Folded]:
-    """The fold keyed by memory_key alone — the newest, largest count over
-    the (agent, user_id) rows of a key. A chunk row joins its parent's
-    reinforcement through this: the chunk table has
-    no user_id column, so the triple lookup cannot apply."""
-    out: dict[str, Folded] = {}
-    for (_agent, _user, key), hit in folded.items():
-        cur = out.get(key)
-        if cur is None or (hit.score, _naive(hit.last)) > (cur.score, _naive(cur.last)):
-            out[key] = hit
-    return out
+def _own_fold(folded: Mapping[FoldKey, Folded], ident: HoldKey, hold: Hold) -> Folded | None:
+    """The folded row of `ident`'s fold identity that the row takes (`takes_fold`), by the
+    memory its hold names, else None."""
+    namespace, agent, user, _session, key = ident
+    hit = folded.get((agent, user, key))
+    return hit if hit is not None and takes_fold(namespace, hit, (hold.memory_id,)) else None
 
 
 def _plan_rows(
@@ -193,18 +202,14 @@ def _plan_rows(
     folded: Mapping[FoldKey, Folded],
     holds: Mapping[HoldKey, Hold],
 ) -> list[_Plan]:
-    """Every row's count, clock and hold: a row with no folded entry keeps its
-    write-time base (the pool's zero when it has none), which a restatement
+    """Every row's count, clock and hold: a row with no folded entry of its own memory
+    keeps its write-time base (the pool's zero when it has none), which a restatement
     raises, so its hold counts too."""
-    by_key = _folded_by_key(folded) if any(_row_plane(r) == PLANE_CHUNK for r in rows) else {}
     plan: list[_Plan] = []
     for r in rows:
-        # The fold's keys have no session.
-        _namespace, agent, user, _session, key = ident = hold_key(r)
-        if _row_plane(r) == PLANE_CHUNK:
-            hit = by_key.get(str(r.get("parent_memory_key") or ""))
-        else:
-            hit = folded.get((agent, user, key))
+        ident = hold_key(r)
+        hold = holds.get(ident, _NO_HOLD)
+        hit = _own_fold(folded, ident, hold)
         base_count = int(r.get("reinforcement_base") or 1)
         base_last = r.get("last_reinforced_base")
         last: datetime | None = base_last if isinstance(base_last, datetime) else None
@@ -215,7 +220,7 @@ def _plan_rows(
             if isinstance(base_last, datetime) and _naive(base_last) > _naive(last):
                 last = base_last
         created = _parse_created(r.get("created_at"))
-        plan.append(_Plan(r, count, last, created, holds.get(ident, _NO_HOLD)))
+        plan.append(_Plan(r, count, last, created, hold))
     return plan
 
 
@@ -238,7 +243,7 @@ def apply_folded_reinforcement(
     weight: float,
     half_life_days: float,
     use_scale: float = 0.0,
-    holds: Mapping[HoldKey, Hold] | None = None,
+    holds: Mapping[HoldKey, Hold],
     eligible: Collection[str] | None = None,
     now: datetime | None = None,
 ) -> int:
@@ -247,14 +252,15 @@ def apply_folded_reinforcement(
     mean share and scaled by `weight`. The term ranks within the pool
     whatever the counts' absolute scale (the SQL term saturates at its cap
     past a count of ~29), never exceeds `weight`, and lifts the pool by zero
-    net. The SQL's own boost is replaced. Rows carrying `plane="chunk"` join
-    through `parent_memory_key`. `holds` names the pinned rows, which
-    get no boost, and the held ones, which do not decay. A row whose
-    `source_class` is not in `eligible` counts as unused (None: every class may earn a
-    boost). Returns the number of rows re-scored."""
+    net. The SQL's own boost is replaced. `holds` names the pinned rows, which
+    get no boost, and the held ones, which do not decay, and the memory each row holds,
+    which decides the folded row it takes (`_own_fold`): a row of the derived shadow takes
+    none and keeps its write-time base. A row whose `source_class` is not in `eligible`
+    counts as unused (None: every class may earn a boost). Returns the number of rows
+    re-scored."""
     if weight <= 0.0:
         return 0
-    plan = _plan_rows(rows, folded, holds or {})
+    plan = _plan_rows(rows, folded, holds)
     # The pool is centred on its mean: in it, a pinned row at a share of 0 would be pushed
     # down and move the others.
     pool = [p for p in plan if not p.hold.pinned]
@@ -297,8 +303,6 @@ def _parse_created(v: Any) -> datetime | None:
 
 
 __all__ = [
-    "PLANE_CHUNK",
-    "PLANE_FACT",
     "REINFORCEMENT_PERSISTED_COLS",
     "TABLE",
     "FoldKey",
@@ -308,4 +312,5 @@ __all__ = [
     "fetch_reinforcement",
     "insert_reinforcement_rows",
     "reinforcement_lookup_sql",
+    "takes_fold",
 ]

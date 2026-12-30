@@ -5,7 +5,6 @@ side legs run concurrently, then the hits are merged, fused and finished.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, cast
@@ -13,8 +12,8 @@ from typing import Any, cast
 from clickhouse_connect.driver.external import ExternalData
 
 from server.core import leg_work, tenant_slots
-from server.core.background import gather_or_cancel
-from server.core.ch import pool_has_room, stops_when_cut
+from server.core.background import gather_or_cancel, gather_pair_or_cancel
+from server.core.ch import stops_when_cut
 from server.core.hashing import hash_text
 from server.core.repo_base import _default_client
 from server.memory.app.retrieval import memory_vector_leg
@@ -59,9 +58,6 @@ from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
 
-# not a setting: what the holds, an optional correction of the boost, may add to a search
-HOLDS_WAIT_S = 0.25
-
 
 def speaker_from_tags(tags: Any) -> str:
     """The `speaker:<name>` tag as a speaker name, "" when
@@ -95,18 +91,9 @@ def _split_gathered(
 async def _read_holds(
     ch: _CHClient, q: SearchQuery, rows: Sequence[dict[str, Any]]
 ) -> dict[HoldKey, Hold]:
-    """The rows' holds; none when the ClickHouse pool has no slot free for the read, or it
-    fails or takes longer than `HOLDS_WAIT_S`, so every row is boosted and decays."""
-    if not pool_has_room(1):
-        degradations.partial("memory.search", "reinforcement_unread", "no free ClickHouse slot")
-        return {}
-    try:
-        with stops_when_cut():
-            async with asyncio.timeout(HOLDS_WAIT_S):
-                return await fetch_holds(q.org, label_of(q), map(hold_key, rows), ch=ch)
-    except Exception as e:  # noqa: BLE001 — a hold shapes the boost, never the leg
-        degradations.partial("memory.search", "reinforcement_unread", e)
-        return {}
+    """The rows' holds, each with the memory the row holds, under the request's label
+    scope (`reads.fetch_holds`)."""
+    return await fetch_holds(q.org, label_of(q), map(hold_key, rows), ch=ch)
 
 
 async def _fold_reinforcement_into_rows(
@@ -115,24 +102,27 @@ async def _fold_reinforcement_into_rows(
     rows: list[dict[str, Any]],
 ) -> int:
     """Read loom.memory_reinforcement for the rows' keys, beside the rows' holds, and
-    re-score them. Never raises: a replica that cannot serve the read keeps the SQL's
-    write-time base, the value an unfolded row carries."""
+    re-score them. The holds name the memory each row holds, which decides the folded row
+    it takes, so the two are one read: a failure of either cuts the other. Never raises: a
+    replica that cannot serve the read keeps the SQL's write-time base, the value an
+    unfolded row carries."""
     global _reinforcement_read_failures
     from server.memory.app.reinforcement import apply_folded_reinforcement, fetch_reinforcement
 
     keys = [str(r.get("memory_key") or "") for r in rows]
-    reads: tuple[Awaitable[Any], ...] = (
-        fetch_reinforcement(ch, org=q.org, namespace=q.namespace, memory_keys=keys),
-        _read_holds(ch, q, rows),
-    )
     try:
-        folded, holds = await gather_or_cancel(*reads)
+        with stops_when_cut():
+            folded, holds = await gather_pair_or_cancel(
+                fetch_reinforcement(ch, org=q.org, namespace=q.namespace, memory_keys=keys),
+                _read_holds(ch, q, rows),
+            )
     except Exception as e:  # noqa: BLE001 — the fold is a boost, never the leg
         degradations.partial("memory.search", "reinforcement_unread", e)
         _reinforcement_read_failures += 1
         if _reinforcement_read_failures <= 3 or _reinforcement_read_failures % 100 == 0:
             log.warning(
-                "memory_reinforcement read failed (%d so far); rows keep the write-time base: %s",
+                "memory_reinforcement or holds read failed (%d so far); rows keep the "
+                "write-time base: %s",
                 _reinforcement_read_failures,
                 str(e)[:200],
             )

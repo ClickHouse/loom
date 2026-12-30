@@ -438,6 +438,10 @@ describe("the weekly reminder (kind namespace_reminder)", () => {
     expect(said.counts).toEqual([{ label: "Open reports", n: 2 }]);
     expect(said.flags).toEqual(["Daily findings are no longer stored."]);
     expect(reminderBrief({ waiting: { findings_not_stored: 0, reports_open: 2 } }).flags).toEqual([]);
+    // Counts held back from the reminder are said, never shown as a count.
+    const held = reminderBrief({ waiting: { findings_not_stored: 0, findings_withheld: 1 } });
+    expect(held.counts).toEqual([]);
+    expect(held.flags).toEqual(["Daily finding counts are not shown here."]);
   });
 
   // Fails when a key another build adds is dropped or breaks the panel.

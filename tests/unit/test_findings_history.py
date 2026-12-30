@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.identity.api.models_findings_history import (
     NamespaceFindingsHistoryInput,
     NamespaceFindingsHistoryOutput,
@@ -306,6 +308,61 @@ async def test_two_sources_with_one_code_name_are_two_codes(
     assert check.meaning and kind.meaning and check.meaning != kind.meaning
     assert out.days[0].counts == {keys[0]: 2, keys[1]: 7}
     assert out.days[0].rose == [keys[1]]
+
+
+def _counted(*, hidden: bool) -> list[str]:
+    """Three stored days of a pass that counted every row of the namespace. With `hidden`
+    the namespace holds one more row, which carries a removal some reader does not hold:
+    the pass counted it, so its counts and what rose differ."""
+    extra = int(hidden)
+    return [
+        _stored(0, {"audit.a": 2 + extra, "validate.b": extra, SEALED: 1}),
+        _stored(1, {"audit.a": 2, "validate.b": 0, SEALED: 1}),
+        _stored(2, {"audit.a": 1, "validate.b": 0}, skipped=("validate.c",)),
+    ]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "scope",
+    [
+        LabelScope(targets=(NS,), unheld={NS: ("elsewhere#1:exclude",)}),
+        LabelScope(targets=(NS,), summary_unread=True),
+        LabelScope(targets=(NS,), shadows_only=True),
+    ],
+    ids=["unheld", "summary_unread", "shadows_only"],
+)
+async def test_a_caller_whose_labels_leave_out_rows_is_shown_no_count(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope
+) -> None:
+    """The pass counts under the plain filter. Fails when a caller whose label scope
+    leaves out rows of the namespace is answered a code, a count, a key that rose or a
+    skipped rule: the answer then differs by whether the namespace holds a row the
+    caller's labels hide."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(worklist, "KINDS", (*worklist.KINDS, ADMIN_KIND))
+    monkeypatch.setattr(label_scope, "_loader", load)
+    with_hidden = await _read(monkeypatch, _counted(hidden=True))
+    without = await _read(monkeypatch, _counted(hidden=False))
+    assert with_hidden == without
+    assert with_hidden.codes == []
+    assert with_hidden.not_shown == ["audit.a", "validate.b", "validate.c", SEALED]
+    assert [d.day for d in with_hidden.days] == [_ago(n) for n in range(3)]
+    for day in with_hidden.days:
+        assert (day.counts, day.rose, day.rule_changed, day.not_run) == ({}, [], [], [])
+        assert (day.rules_skipped, day.complete) == ([], True)
+
+    # A caller who reads every row is answered the counts as stored.
+    async def whole(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=(NS,))
+
+    monkeypatch.setattr(label_scope, "_loader", whole)
+    days = _by_day(await _read(monkeypatch, _counted(hidden=True)))
+    assert days[0].counts == {"audit.a": 3, "validate.b": 1, SEALED: 1}
+    assert days[0].rose == ["audit.a", "validate.b"]
 
 
 def _sealed_rows() -> list[str]:

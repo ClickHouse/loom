@@ -527,20 +527,13 @@ async def _hide_item_keys(runs: list[RunRow], org: str, namespace: str) -> None:
             run.metadata[RECALLED] = [k for k in keys if k not in hidden]
 
 
-async def passes_withheld(org: str, namespace: str) -> bool:
-    """Whether the caller reads a curator pass's row of the namespace without what the
-    pass counted (`curator_codes.withheld_pass`): its label scope leaves out rows of the
-    namespace (`LabelScope.leaves_out`), and a pass counts every one of them, a row that
-    carries a removal included. Decided by the scope alone, never by whether the
-    namespace holds such a row."""
-    return (await label_scope.scope(org, [namespace])).leaves_out(namespace)
-
-
 async def _passes_as_read(runs: Sequence[RunRow], org: str, namespace: str) -> None:
-    """Withhold from each curator pass among `runs` what its pass counted and named, for a
-    caller `passes_withheld` holds for. No pass among them, no scope is read."""
+    """Withhold from each curator pass among `runs` what its pass counted and named
+    (`curator_codes.withheld_pass`) for a caller whose label scope leaves out rows of the
+    namespace (`label_scope.leaves_out_rows`): a pass counts every one of them, a row that
+    carries a removal included. No pass among them, no scope is read."""
     passes = [run for run in runs if is_pass_run_id(run.run_id)]
-    if passes and await passes_withheld(org, namespace):
+    if passes and await label_scope.leaves_out_rows(org, namespace):
         for run in passes:
             run.metadata = curator_codes.withheld_pass(run.metadata)
 

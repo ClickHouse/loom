@@ -2,19 +2,21 @@
 hide and the same world without that row, on clickhouse-local. The section's answer and
 the statements it sends are the same in both: a read receipt and a served day count only
 for the row they name, by the name it is stored under and its memory id, and only when the
-caller reads that row."""
+caller reads that row. So do the served days an instruction plan gives its lines."""
 
 from __future__ import annotations
 
 import uuid
 from pathlib import Path
+from types import MethodType, SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
-from server.memory.app import curator_status
+from server.memory.api.models_instructions import InstructionLine
+from server.memory.app import curator_status, instructions_plan
 from server.memory.store import curator as curator_store
 from server.memory.store import receipt_reads as receipt_store
 from server.settings import settings
@@ -186,3 +188,89 @@ async def test_a_reader_of_every_row_counts_each_row_by_its_own_receipts(
     section, _ = await _pin(tmp_path, monkeypatch, hidden=True)
     # The other row's two readers on one day are under the breadth rule: not counted.
     assert _listed(section) == [(HIDDEN, 3, None, None), (SHOWN, 0, 3, 0)]
+
+
+# The rows whose served days an instruction plan reads: a live row, a row deleted since it
+# was served, a row the reader's labels hide and a kept version of a hidden shared row.
+GONE, KEPT = (str(uuid.UUID(int=i)) for i in (3, 4))
+
+
+async def _plan_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: bool) -> _Sent:
+    """`SHOWN` served on two days and `GONE`, deleted since, on one. With `hidden` the
+    namespace also holds `HIDDEN`, which carries a removal the reader does not hold, and
+    the shared row of `KEPT`, which carries it too: each was served on three days. `KEPT`
+    is stored in the shadow either way, under the shared row's identity and memory id."""
+    ch = _Sent(tmp_path, ddl("memory"), ddl("memory_served_daily"))
+    rows = [
+        _row(SHOWN, agent="a", version=11),
+        _row(GONE, agent="g", version=1),
+        _row(KEPT, agent="k", version=12, namespace=SHADOW, label_set=LABEL_SET),
+    ]
+    served = [(SHOWN, 0), (SHOWN, 1), (GONE, 2)]
+    if hidden:
+        rows += [
+            _row(HIDDEN, agent="b", version=20, removed=True),
+            _row(KEPT, agent="k", version=11, removed=True),
+        ]
+        served += [(i, d) for i in (HIDDEN, KEPT) for d in range(3)]
+    await ch.execute(f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {', '.join(rows)}")
+    await ch.execute(
+        f"INSERT INTO loom.memory ({_COLUMNS}, tombstoned_at) "
+        f"VALUES {_row(GONE, agent='g', version=2)[:-1]}, now())"
+    )
+    values = ", ".join(
+        f"('{ORG}', '{NS}', '{i}', 'agent', today() - {d}, 1, now())" for i, d in served
+    )
+    await ch.execute(f"INSERT INTO loom.memory_served_daily VALUES {values}")
+    monkeypatch.setattr(curator_store, "_default_client", lambda: ch)
+    return ch
+
+
+def _line(memory_id: str, namespace: str) -> InstructionLine:
+    return InstructionLine(memory_id=memory_id, marker="m", key="k", namespace=namespace)
+
+
+async def _plan_days(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: bool
+) -> tuple[dict[str, int], list[tuple[str, str]]]:
+    """The served days the plan's labelling step gives an added, a removed and a stated
+    line of each row, as it groups them by the namespace each is stored in."""
+    ch = await _plan_world(tmp_path / str(hidden), monkeypatch, hidden=hidden)
+
+    async def own(org: str, namespace: str) -> bool:
+        return False
+
+    monkeypatch.setattr(instructions_plan, "namespace_is_own", own)
+    out = SimpleNamespace(
+        added=[_line(SHOWN, NS)],
+        updated=[],
+        removed=[_line(GONE, NS), _line(HIDDEN, NS)],
+        already_stated=[_line(KEPT, SHADOW)],
+        close=[],
+    )
+    planner = SimpleNamespace(org=ORG, out=out)
+    planner._label_in = MethodType(instructions_plan._Planner._label_in, planner)
+    await instructions_plan._Planner._label_entries(planner)  # type: ignore[arg-type]
+    entries = [*out.added, *out.removed, *out.already_stated]
+    return {e.memory_id: e.served_days for e in entries}, sorted(ch.sent)
+
+
+async def test_the_plans_served_days_count_only_rows_the_caller_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a line's served days count a row the caller's labels hide, the shared
+    row of the caller's kept version among them, or when a removed line loses the days
+    its deleted row was served: the plan then differs, and sends other statements, by
+    whether the namespace holds such a row."""
+    _reader(
+        monkeypatch,
+        LabelScope(targets=(NS,), unheld={NS: (ENTRY,)}, shadows={SHADOW: (LABEL_SET,)}),
+    )
+    with_hidden, sent_with = await _plan_days(tmp_path, monkeypatch, hidden=True)
+    without, sent_without = await _plan_days(tmp_path, monkeypatch, hidden=False)
+    assert with_hidden == without == {SHOWN: 2, GONE: 1, HIDDEN: 0, KEPT: 0}
+    assert sent_with == sent_without
+    # A reader of every row reads each row's days, a kept version's under its target.
+    _reader(monkeypatch, LabelScope(targets=(NS,), shadows={SHADOW: (LABEL_SET,)}))
+    whole, _ = await _plan_days(tmp_path / "whole", monkeypatch, hidden=True)
+    assert whole == {SHOWN: 2, GONE: 1, HIDDEN: 3, KEPT: 3}

@@ -112,8 +112,9 @@ function Controls({
   if (card.op === "namespace.audit") {
     const read = card.data as OverTimeRead | undefined;
     // The Over time window is offered where the section shows a read that ran: not before
-    // the first answer, to a narrowed token, where the server does not serve the stored
-    // counts, or on a card stored without them.
+    // the first answer, to a narrowed token, to a caller whose labels the counts are held
+    // back from, where the server does not serve the stored counts, or on a card stored
+    // without them.
     const counted = read?.over_time !== undefined || read?.over_time_unread === "failed";
     return (
       <div className="flex flex-wrap items-end gap-3">

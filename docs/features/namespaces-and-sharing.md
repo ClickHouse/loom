@@ -2903,12 +2903,16 @@ A day with no stored row is absent from `days`: a gap, never a zero. Each count 
 computed at its report's default inputs, so it equals what the report answers a caller
 who sets none; a call with another window or scope answers other numbers. A token whose
 read scope is narrower than the namespace is refused (403 `AUTH_INSUFFICIENT`): a stored
-count has no user or session to narrow by.
+count has no user or session to narrow by. The pass counts under the plain filter, rows
+that carry a label removal included, so a caller whose label scope leaves out rows of the
+namespace is shown no count: every stored key is in `not_shown`, and `days` and `codes`
+hold none of them ([the curator's counts](../architecture/labels.md#the-curators-counts)).
 
 A namespace that named a reminder inbox is also told once a week: the
 [weekly reminder](../architecture/stewardship.md#reminders) carries the critical audit
 findings and the validation errors of the newest stored day, and says so when the
-counts stopped being stored. One critical finding or one validation error causes the
+counts stopped being stored or are not shown because a reader of the namespace may not
+read every row they count. One critical finding or one validation error causes the
 week's post. A warning, an info finding, a worklist kind and a count that rose cause
 none. The alert is weekly, and it needs the reminder inbox, the curator worker and the
 namespace's curator mode.

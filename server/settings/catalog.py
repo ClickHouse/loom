@@ -11133,10 +11133,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # and a tag read over the namespace's rows, beside the namespace-wide facts that cite
     # a document, then the documents their stored citations name and the heads of those
     # documents; a GROUP BY over the served days of the
-    # last 7 days beside one over the namespace's memory receipts of those days, refused
-    # past 4,000,000 rows or 1 second, then the rows under the keys it returned, which
-    # of the ids are not pinned and the served days of the facts listed for their
-    # readers; the pinned rows, the lengths of their values,
+    # last 7 days beside one over the namespace's memory receipts of those days, joined to
+    # the versions they name of the rows the caller reads and refused past 10,000,000 rows
+    # or 1 second, then which of the ids are not pinned and the served days of the facts
+    # listed for their readers; the pinned rows, the lengths of their values,
     # the guide, the usage probe and the pins' `used` labels of the last 30 days. Then
     # the revisions and hashed values of the facts the lists show, beside the newest
     # correction on each listed report when a reported fact is listed. In every mode, three

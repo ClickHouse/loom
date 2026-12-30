@@ -157,7 +157,11 @@ async def test_a_repeat_that_names_no_level_is_not_a_label_change(monkeypatch) -
     state, _plan = await _settled(
         monkeypatch,
         _stored(value),
-        {0: ConflictResult(verdict="merge", peers=[], existing_memory_id="X")},
+        {
+            0: ConflictResult(
+                verdict="merge", peers=[], existing_memory_id="X", existing_namespace="n"
+            )
+        },
         {"memory_key": "k", "value": value, "sensitivity": "high"},
         {"memory_key": "k", "value": value, "entities": ["Alice"]},
     )
@@ -242,7 +246,7 @@ async def test_a_relabelling_repeat_still_reinforces_the_row(monkeypatch) -> Non
     ):
         state, _plan = await _settled(monkeypatch, _stored(value), {}, entry)
         assert [s.outcome for s in state.steps] == [StepOutcome.RELABEL]
-        assert state.restated_ids == [STORED_ID]
+        assert state.restated == [("n", STORED_ID)]
 
 
 async def test_a_ttl_only_repeat_on_a_read_only_row_is_locked(monkeypatch) -> None:
@@ -254,7 +258,7 @@ async def test_a_ttl_only_repeat_on_a_read_only_row_is_locked(monkeypatch) -> No
         monkeypatch, stored, {"memory_key": "k", "value": value, "ttl_seconds": 60}
     )
     assert state.memory_rows == [] and state.skipped_locked == ["k"]
-    assert state.skipped_unchanged == 0 and state.restated_ids == []
+    assert state.skipped_unchanged == 0 and state.restated == []
     assert state.results[0].conflict_verdict == "locked"
 
 
@@ -287,6 +291,7 @@ async def test_only_a_landed_expiry_supersedes_a_capture_timer(
         verdict=verdict,
         peers=[],
         existing_memory_id="X" if verdict == "merge" else "",
+        existing_namespace="n" if verdict == "merge" else "",
         pinned_blocker_id="X" if verdict == "rejected" else "",
     )
     state, plan = await _settled(monkeypatch, stored, {0: decision}, first, again)
@@ -313,7 +318,9 @@ async def test_a_repeat_of_a_retired_stored_value_leaves_it(monkeypatch, status)
     state, plan = await _settled(monkeypatch, stored, {}, again)
     assert plan.memory_rows == [] and state.skipped_unchanged == 1
     other = {"memory_key": "k", "value": "Alice lives in Paris"}
-    merge = {0: ConflictResult(verdict="merge", peers=[], existing_memory_id="X")}
+    merge = {
+        0: ConflictResult(verdict="merge", peers=[], existing_memory_id="X", existing_namespace="n")
+    }
     state, plan = await _settled(monkeypatch, stored, merge, other, again)
     assert [s.outcome for s in state.steps] == [StepOutcome.KEPT_OUT, StepOutcome.UNCHANGED]
     assert plan.memory_rows == []
@@ -356,7 +363,9 @@ async def test_the_retention_window_alone_leaves_a_repeat_unchanged(monkeypatch)
     state, plan = await _settled(monkeypatch, stored, {}, {"memory_key": "k", "value": value})
     assert plan.memory_rows == [] and state.skipped_unchanged == 1
     other = {"memory_key": "k", "value": "Alice lives in Paris"}
-    merge = {0: ConflictResult(verdict="merge", peers=[], existing_memory_id="X")}
+    merge = {
+        0: ConflictResult(verdict="merge", peers=[], existing_memory_id="X", existing_namespace="n")
+    }
     state, plan = await _settled(
         monkeypatch, stored, merge, other, {"memory_key": "k", "value": value}
     )
@@ -388,12 +397,14 @@ async def test_a_repeat_after_a_value_that_did_not_land_keeps_the_stored_labels(
     soon = (NOW + timedelta(days=10)).replace(tzinfo=None, microsecond=0)
     stored = _stored(value, sensitivity="high", expires_at=soon)
     other = {"memory_key": "k", "value": "Alice lives in Paris"}
-    merge = {0: ConflictResult(verdict="merge", peers=[], existing_memory_id="X")}
+    merge = {
+        0: ConflictResult(verdict="merge", peers=[], existing_memory_id="X", existing_namespace="n")
+    }
     again = {"memory_key": "k", "value": value}
     state, plan = await _settled(monkeypatch, stored, merge, other, again)
     assert plan.memory_rows == [] and plan.embedding_rows == []
     assert [r.version for r in state.results] == [0, 0]
-    assert state.skipped_unchanged == 1 and state.restated_ids == [STORED_ID]
+    assert state.skipped_unchanged == 1 and state.restated == [("n", STORED_ID)]
     state, plan = await _settled(monkeypatch, stored, merge, other, {**again, "pinned": True})
     (row,) = plan.memory_rows
     assert row["sensitivity"] == "high" and "sensitivity:high" in row["tags"]
@@ -414,7 +425,12 @@ async def test_a_repeat_of_a_batch_value_that_did_not_land_takes_no_labels_from_
     first = {"memory_key": "k", "value": value, "ttl_seconds": 600, "sensitivity": "medium"}
     pin = {"memory_key": "k", "value": value, "pinned": True}
     for verdict in ("merge", "rejected"):
-        dropped = {0: ConflictResult(verdict=verdict, peers=[], existing_memory_id="X")}
+        merged_into = "n" if verdict == "merge" else ""
+        dropped = {
+            0: ConflictResult(
+                verdict=verdict, peers=[], existing_memory_id="X", existing_namespace=merged_into
+            )
+        }
         state, plan = await _settled(monkeypatch, None, dropped, first, pin)
         (row,) = plan.memory_rows
         assert row["expires_at"] is None and row["pinned"] == 1

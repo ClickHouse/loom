@@ -774,6 +774,23 @@ describe("Assistant: the audit card", () => {
     expect(screen.getAllByTestId("audit-finding")).toHaveLength(3);
   });
 
+  it("says the stored counts are held back when the labels leave out rows", async () => {
+    // Every key is in `not_shown`, and the days carry no count.
+    vi.mocked(namespaceFindingsHistory).mockResolvedValueOnce({
+      ...HISTORY,
+      codes: [],
+      days: HISTORY.days.map((d) => ({ ...d, counts: {}, rose: [], rule_changed: [], not_run: [] })),
+      not_shown: ["audit.exact_key_store", "worklist.proposal"],
+    });
+    await openAudit();
+    const section = overTimeSection();
+    expect(section).toHaveTextContent(
+      "Stored counts are not shown to you: the curator counted rows your labels leave out.",
+    );
+    expect(section).not.toHaveTextContent("No finding was above zero");
+    expect(within(section).queryByRole("table")).toBeNull();
+  });
+
   it("leaves the section out when the server does not serve the op", async () => {
     vi.mocked(namespaceFindingsHistory).mockRejectedValueOnce(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
     const card = await openAudit();

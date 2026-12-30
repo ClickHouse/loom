@@ -58,7 +58,11 @@ WAITING_WORDS: dict[str, tuple[str, str]] = {
     ),
 }
 # The keys that are flags, each with the clause it adds when set, after the counted ones.
-WAITING_FLAGS: dict[str, str] = {"findings_not_stored": "daily findings are no longer stored"}
+WAITING_FLAGS: dict[str, str] = {
+    "findings_not_stored": "daily findings are no longer stored",
+    # No trigger: the numbers it holds back would count rows some readers do not read.
+    "findings_withheld": "daily finding counts are not shown here",
+}
 # The keys a clause states in brackets, the days its oldest has waited, by the key of
 # the clause; neither has a clause of its own.
 OLDEST_PROPOSAL = "proposals_oldest_days"

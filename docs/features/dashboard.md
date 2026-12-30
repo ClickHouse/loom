@@ -3210,7 +3210,9 @@ to **Namespaces**, where the mode is set in the namespace's Settings; where coun
 stopped, the stored days stay under "Counts are not being stored now."; where the
 first pass has not run yet, it says when the first count is stored. The table needs a
 token for the whole namespace: a token limited to one user or session is not asked
-for it, and the card says so under the audit. A failed read of the counts is said
+for it, and the card says so under the audit. Where the caller's labels leave out rows
+of the namespace, which the pass counted, the server answers no count, and the section
+says the stored counts are not shown to the caller in place of the table. A failed read of the counts is said
 in the section and leaves the audit as it is; in front of a server that does not
 serve the counts yet the card has no such section. A card restored from History shows
 the table it stored.

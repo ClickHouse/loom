@@ -1466,8 +1466,9 @@ def _score_identity(
     `*` on an identity axis drops that axis from WHERE, the rule the recency path
     (`memory_repo.list_by_namespace`) applies; comparing `agent = '*'` literally would return
     0 rows for every namespace-wide caller. The fold's table has no session column, so its
-    join is narrowed by the writer's predicates alone, and the kept rows sit in the derived
-    shadow, which the join does not read."""
+    join is narrowed by the writer's predicates alone. The kept rows sit in the derived
+    shadow, whose rows the join gives no folded score (`usage_counters.folded_join`): they
+    are ordered by their own rows' counts."""
     scope = request_scope()
     writer = user_where(scope, params)
     statement = list(writer)
@@ -1546,10 +1547,13 @@ async def _counted_page(input: MemoryListInput, rows: list[dict[str, Any]]) -> l
 
     if pg.enabled():
         return await memory_repo.served_rows_counted(rows)
-    totals = await memory_repo.usage_totals_by_id(
-        input.org, input.namespace, [str(r["memory_id"]) for r in rows], ch=get_client()
+    totals = await memory_repo.usage_totals_of_rows(
+        input.org, [(str(r["namespace"]), str(r["memory_id"])) for r in rows], ch=get_client()
     )
-    return [{**r, **usage_counters.raised(r, totals.get(str(r["memory_id"])))} for r in rows]
+    return [
+        {**r, **usage_counters.raised(r, totals.get((str(r["namespace"]), str(r["memory_id"]))))}
+        for r in rows
+    ]
 
 
 def _within_quotas(

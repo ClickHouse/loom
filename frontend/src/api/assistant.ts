@@ -599,7 +599,8 @@ export interface NamespaceFindingsHistory {
   codes: StoredFindingCode[];
   /** The stored days of the window, newest first; a day with no stored count is absent. */
   days: StoredFindingDay[];
-  /** The stored keys of worklist kinds whose count the caller is not shown: named, with no count. */
+  /** The stored keys whose count the caller is not shown: named, with no count. Worklist kinds
+   *  the caller may not list, or every key when its labels leave out rows the pass counted. */
   not_shown: string[];
 }
 

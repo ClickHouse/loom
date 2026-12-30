@@ -131,7 +131,8 @@ class NamespaceFindingsHistoryOutput(BaseModel):
     )
     not_shown: list[str] = Field(
         description=(
-            "The stored keys of worklist kinds whose count the caller is not shown: named, "
-            "and in no other list or map of the answer."
+            "The stored keys whose count the caller is not shown: named, and in no other "
+            "list or map of the answer. Worklist kinds the caller may not list, or every key "
+            "when the caller's labels leave out rows of the namespace, which the pass counted."
         )
     )

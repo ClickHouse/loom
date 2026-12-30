@@ -47,8 +47,13 @@ export interface OverTime {
  *  stored counts were not read. Neither, in front of a server that does not serve them. */
 export interface OverTimeRead {
   over_time?: OverTime;
-  over_time_unread?: "failed" | "narrowed";
+  over_time_unread?: "failed" | "narrowed" | "withheld";
 }
+
+/** Whether the server held back every stored count: the caller's labels leave out rows of
+ *  the namespace, which the pass counted, so `not_shown` names keys beyond worklist kinds. */
+export const countsWithheld = (history: NamespaceFindingsHistory): boolean =>
+  history.not_shown.some((key) => !key.startsWith("worklist."));
 
 const SOURCE_ORDER = ["audit", "validate", "worklist"];
 
