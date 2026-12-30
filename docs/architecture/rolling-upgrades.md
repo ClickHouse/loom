@@ -28832,6 +28832,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_hold_stored_rows.py` checks N's side; the mixed-version
       gate does not check this rule.
 
+1120. **A blacklist sweep says nothing of the matches its caller cannot read** (no
+      migration, no setting, no stored form, no wire field;
+      `blacklist_sweep.sweep_pattern`, `blacklist_sweep._Tombstoner.tombstone`). N's
+      `blacklist.sweep`, and `blacklist.add` with `sweep`, hold their store figures back:
+      `Server-Timing` has no `ch` and no `pg` part, and the ledger row carries no
+      statement count, rows or bytes read. N runs the tombstones of matches its caller
+      cannot read as private work, under the op's name with no request id. N-1 sends the
+      figures in `Server-Timing`, writes them to the ledger row and counts those
+      tombstones in them. Under the ClickHouse authority N writes the sweep's governance
+      removal record whatever it matched; N-1 writes none for a sweep that matched
+      nothing, so `loom reconcile` after a restore lists more sweep records for the
+      operator once N serves. Both builds tombstone the same rows and answer the same
+      fields, so a rollback needs no step, and the upgrade needs no operator step.
+      `tests/unit/test_blacklist_sweep.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

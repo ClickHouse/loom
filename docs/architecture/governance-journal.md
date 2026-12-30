@@ -86,8 +86,8 @@ hold; `namespace.delete` of a held namespace, whose hold check and record both r
 the lock a hold's placement takes; a branch of `code.repo.remove` or
 `code.repo.remove_all` that cannot be retired, is under a legal hold or is too close to
 the call's write deadline, since each branch records its own removal under the same
-locks once those checks pass; a ClickHouse `memory.demote` of a key with no live shared
-row and a ClickHouse blacklist sweep that matched nothing. A connected account's stop
+locks once those checks pass; and a ClickHouse `memory.demote` of a key with no live
+shared row. A connected account's stop
 records once the stop is allowed, before its fence moves and before its row and its
 sources stop. A directory's delete of an owner records the removal of the owner's source
 worker accounts, enrollment challenges, reader links and worker source rows
@@ -99,7 +99,10 @@ outbox was restored with those rows. A removal whose read runs inside its own wr
 records even when it finds nothing: a working-memory block delete, a blacklist sweep's
 Postgres pages and the delete of a revoked owner's source worker rows, which records for
 an owner that holds none. An allowed `knowledge.bulk_delete` records every source it
-names, found or not. Replaying such a record removes nothing.
+names, found or not. Replaying such a record removes nothing. A blacklist sweep records
+whatever it matched under the ClickHouse authority too: it also removes matches its
+caller cannot read, and a record written only when it matched would say whether there
+were any.
 
 The identity columns of a record name the scope the removal was asked for. A
 `memory.clear` stores `*` on each open axis, in its body and its identity columns alike:

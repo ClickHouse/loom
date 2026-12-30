@@ -10,13 +10,15 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.ch import sequential_reads_active
 from server.core.lease_writes import FenceUnavailableError
 from server.memory.app import blacklist_sweep as bs
 from server.memory.store import pg_memory
 from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.pg_memory import AdmissionContendedError
+from server.observability.event_args import request_work_columns
+from server.transport.http import server_timing_header
 
 
 def test_sweep_where_mirrors_the_in_process_matcher() -> None:
@@ -750,3 +752,209 @@ async def test_a_busy_fence_stops_the_sweep_without_a_split(monkeypatch) -> None
     assert store.calls == [["m0", "m1"], ["m2", "m3"]]
     assert (res.matched, res.tombstoned) == (6, 2) and res.error
     assert store.announced == ["m0", "m1"] and store.drops == [("a", 2)]
+
+
+def _statement(rows: int = 0, *, postgres: bool = False) -> None:
+    """One statement of the request, counted as the store's client counts it."""
+    if postgres:
+        request_work.note_pg_statement(1.0)
+    else:
+        request_work.note_ch_summary(
+            {"read_rows": rows, "read_bytes": 100 * rows, "elapsed_ns": 1_000_000}
+        )
+
+
+class _Store:
+    """A pattern's matches, each statement over them counted on the request as a store
+    client counts it: the match query reads bytes by the rows it returns, and each
+    protection read, tombstone, parked page and record write is a statement. Holds what the
+    sweep recorded, announced and dropped, and what it tombstoned."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        matched: list[dict[str, Any]],
+        parked: list[Any],
+        *,
+        postgres: bool,
+    ) -> None:
+        from server.core import governance_journal, pg
+        from server.memory.app.search import pg_validation
+
+        self.matched, self.parked, self.postgres = matched, parked, postgres
+        self.records: list[tuple[Any, ...]] = []
+        self.tombstoned: list[tuple[str, str]] = []
+        self.announced: list[str] = []
+        self.drops: list[tuple[str, int]] = []
+
+        async def admitted(*_a: Any, **_k: Any) -> None:
+            _statement(postgres=True)
+
+        async def reads_target(*_a: Any, **_k: Any) -> label_scope.LabelScope:
+            return label_scope.LabelScope(targets=("a",))
+
+        async def unprotected(*_a: Any, **_k: Any) -> Any:
+            _statement(1)
+            return lambda _head: False
+
+        async def record(changes: Any, *, pg_conn: Any = None) -> list[str]:
+            batch = [changes] if isinstance(changes, governance_journal.Change) else changes
+            self.records += [(c.kind, c.org, c.namespace, c.filed_on, c.body) for c in batch]
+            _statement(1, postgres=postgres)
+            return [c.record_id for c in batch]
+
+        monkeypatch.setattr(pg, "enabled", lambda: postgres)
+        monkeypatch.setattr(pg_validation, "admit", admitted)
+        monkeypatch.setattr(pg_memory, "parked_heads", self.parked_page)
+        monkeypatch.setattr(bs.label_scope, "scope", reads_target)
+        monkeypatch.setattr(bs.protection_gate, "skipper", unprotected)
+        monkeypatch.setattr(governance_journal, "record", record)
+        monkeypatch.setattr("server.memory.store.tombstone_cascade_by_ids", self.cascade)
+        monkeypatch.setattr("server.memory.app.webhooks.announce", self.announce)
+        monkeypatch.setattr(
+            "server.memory.app.drops.record_drop",
+            lambda _org, ns, *_a, n=1, **_k: self.drops.append((ns, n)),
+        )
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        _statement(len(self.matched))
+        return list(self.matched)
+
+    async def parked_page(self, *_a: Any, **_k: Any) -> list[Any]:
+        _statement(postgres=True)
+        return list(self.parked)
+
+    async def cascade(
+        self, org, ids, *, when, namespace, update=None, ch=None, skip=None, skip_on=None
+    ):
+        _statement(len(ids), postgres=self.postgres)
+        self.tombstoned += [(namespace, mid) for mid in ids]
+        return [{"memory_id": mid, "version": 7} for mid in ids]
+
+    async def announce(self, changes: Any) -> None:
+        self.announced += [change["memory_id"] for _, change in changes]
+
+
+_PATTERN = {
+    "pattern_id": "p",
+    "org": "o",
+    "namespace": "a",
+    "pattern": "secret",
+    "pattern_type": "substring",
+    "scope": "namespace",
+}
+
+
+async def _swept(entry: str) -> dict[str, Any]:
+    """The answer of `entry` (`blacklist.sweep` with pattern `p`, or `blacklist.add` of it
+    with `sweep`), less its stamp, as the caller reads it."""
+    import server.memory.app.blacklist as h
+    from server.memory.api.models_blacklist import BlacklistAddInput, BlacklistSweepInput
+
+    if entry == "sweep":
+        out = await h.handle_blacklist_sweep(
+            BlacklistSweepInput(org="o", namespace="a", pattern_id="p")
+        )
+        return out.model_dump()
+    added = await h.add(
+        BlacklistAddInput(org="o", namespace="a", pattern="secret", sweep=True), "p"
+    )
+    return added.model_dump(exclude={"created_at"})
+
+
+async def _observed(
+    monkeypatch: pytest.MonkeyPatch,
+    entry: str,
+    postgres: bool,
+    matched: list[dict[str, Any]],
+    parked: list[Any],
+) -> tuple[tuple[Any, ...], list[tuple[str, str]]]:
+    """What the caller of one sweep observes in its own HTTP request: the answer, the
+    `Server-Timing` header, the store figures of its ledger row, the statements its request
+    counted, the records its removal wrote, the events and drop rows it left, and what it
+    logged; with the rows the sweep tombstoned."""
+    import logging
+
+    import server.memory.app.blacklist as h
+    from server.auth import authz
+
+    async def found(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return dict(_PATTERN)
+
+    async def admitted(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    store = _Store(monkeypatch, matched, parked, postgres=postgres)
+    monkeypatch.setattr("server.core.repo_base._default_client", lambda: store)
+    monkeypatch.setattr(h.blacklist_repo, "find_active_pattern", found)
+    monkeypatch.setattr(h.blacklist_repo, "insert_row", nothing)
+    monkeypatch.setattr(h, "_bump_version", nothing)
+    monkeypatch.setattr(h, "invalidate_cache", lambda _org: None)
+    monkeypatch.setattr(authz, "row_in_scope", admitted)
+    logged: list[str] = []
+
+    class _Logged(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            logged.append(record.getMessage())
+
+    handler = _Logged(logging.DEBUG)
+    logging.getLogger("server").addHandler(handler)
+    try:
+        with request_work.http_owner({}):
+            bag = request_work.begin()
+            answer = await _swept(entry)
+            timing = server_timing_header(5, narrowed=False)
+    finally:
+        logging.getLogger("server").removeHandler(handler)
+    figures = {k: v for k, v in request_work_columns(bag).items() if "_ch_" in k or "_pg_" in k}
+    observed = (
+        answer,
+        timing,
+        figures,
+        (bag.ch_statements, bag.pg_statements),
+        store.records,
+        store.announced,
+        store.drops,
+        logged,
+    )
+    return observed, store.tombstoned
+
+
+_READ_MATCH = {"memory_id": "m1", "namespace": "a", "served": 1}
+_HIDDEN_MATCHES = [
+    {"memory_id": "h1", "namespace": "a~derived", "served": 0},
+    {"memory_id": "h2", "namespace": "a~derived", "served": 0},
+]
+
+
+@pytest.mark.parametrize("entry", ["sweep", "add"])
+@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
+@pytest.mark.parametrize("reads", [False, True], ids=["none-read", "one-read"])
+async def test_matches_the_caller_cannot_read_leave_nothing_it_observes(
+    monkeypatch: pytest.MonkeyPatch, entry: str, postgres: bool, reads: bool
+) -> None:
+    """Fails when a sweep with matches its caller cannot read shows them anywhere the caller
+    looks: the statements and bytes its `Server-Timing` and ledger row name (the match
+    query reads them, and their tombstones are statements of their own), the statements its
+    request counts, which `cost.summary` joins by request id, or whether its removal is
+    recorded at all. Each entry point and authority is compared with the same sweep in a
+    store without them, and the matches are tombstoned all the same."""
+    from server.memory.store.pg_memory import ParkedHead
+
+    read = [_READ_MATCH] if reads else []
+    parked_read = [ParkedHead("a", 1, "p1", "a secret")] if postgres and reads else []
+    parked_hidden = [ParkedHead("a~derived", 2, "ph", "the secret")] if postgres else []
+    without, _ = await _observed(monkeypatch, entry, postgres, read, parked_read)
+    hidden, tombstoned = await _observed(
+        monkeypatch, entry, postgres, [*read, *_HIDDEN_MATCHES], [*parked_read, *parked_hidden]
+    )
+    assert hidden == without
+    assert {("a~derived", "h1"), ("a~derived", "h2")} <= set(tombstoned)
+    assert (("a~derived", "ph") in tombstoned) is postgres
+    answer, timing, figures, *_ = without
+    swept = answer["matched" if entry == "sweep" else "swept"]
+    assert swept == (1 + postgres if reads else 0)
+    assert "ch;" not in timing and "pg;" not in timing and figures == {}
