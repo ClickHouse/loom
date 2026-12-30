@@ -119,7 +119,7 @@ from server.knowledge.store import sources as store
 from server.knowledge.store.document_removals import WHERE_MAX
 from server.knowledge.store.sources import PAGE_START as _STAMP_START
 from server.llm import customer
-from server.memory.app.decision_narrowing import FINAL_REASONS, UNRECORDED, Narrowed
+from server.memory.app.decision_narrowing import BEHIND, FINAL_REASONS, UNRECORDED, Narrowed
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit, metrics
@@ -148,10 +148,11 @@ SPLIT_HELD_SECONDS = 3_600.0
 # its owed split that left only decisions held for a person (`Narrowed.final`): the switch
 # it ran under, when it ran and how many it left (`_split_owed`).
 SPLIT_HELD = "decisions_split_held"
-# The reasons a run leaves a decision before it judges the key its copy goes to: a decision
-# such a run leaves keeps its place among the keys the note of an earlier run of the same
-# switch names (`SPLIT_UNRECORDED`).
-_UNJUDGED = frozenset({"later", "failed"})
+# The reasons a run leaves a decision before it reads any key its parts go to: one it had
+# no time to start, one whose split raised, and one left while the namespace's mutations
+# are behind (`decision_narrowing.BEHIND`). A decision such a run leaves keeps its place
+# among the keys the note of an earlier run of the same switch names (`SPLIT_UNRECORDED`).
+_UNJUDGED = frozenset({"later", "failed", BEHIND})
 # not a setting: the share of the pass that retires a removed org identity source's evidence
 ORPHAN_SECONDS = 10.0
 # not a setting: the share of the pass that stamps grace deadlines; one stamp is one write
@@ -598,14 +599,15 @@ async def _decisions_split(
     the entry waits, so a decision left while the namespace's mutations were behind, or
     every one while not every live server reads a scoped decision key (`waiting`), is
     split before the copies go; it waits for a split another run holds whatever its age.
-    What the run leaves is counted into `found` (`Expired.add_split`), the decisions it
-    leaves `unrecorded` noted in the source's sync state (`_note_unrecorded`) at the cost
-    of one read of it, and a run that raises is noted on the pass. A run that leaves any
-    decision, or raises, marks the split owed when the switch did not
-    (`source_narrowing.owe_split`), before the copies may retire, so the copy age scan
-    runs it again however the copies retire: by this entry, or at once by a build whose
-    retirement runs no split."""
+    What the run leaves is counted into `found` (`Expired.add_split`), and a run that
+    raises is noted on the pass. A run that leaves any decision, or raises, marks the
+    split owed when the switch did not (`source_narrowing.owe_split`), before the copies
+    may retire, so the copy age scan runs it again however the copies retire: by this
+    entry, or at once by a build whose retirement runs no split. Then the decisions it
+    leaves `unrecorded` are noted beside that mark (`_note_unrecorded`), at the cost of one
+    read of the sync state; a settled run drops the note before the copies may retire."""
     rerun = True  # a run that raised waits as one that left a decision a rerun may split
+    out: Narrowed | None = None
     try:
         out = await source_narrowing.split_decisions(src, item.queued_at, run.budget.exhausted)
     except Exception:  # noqa: BLE001 — the entry waits for the next pass's split
@@ -614,11 +616,14 @@ async def _decisions_split(
         found.add_split(out)
         if out.running:
             return False
-        await _note_unrecorded(src, item.queued_at, out)
         if out.settled:
+            await _note_unrecorded(src, item.queued_at, out)
             return True
         rerun = out.rerun_may_split
     await source_narrowing.owe_split(src, item.queued_at)
+    if out is not None:
+        # After the mark, which an entry an earlier build's switch queued holds only now.
+        await _note_unrecorded(src, item.queued_at, out)
     return not rerun or _split_waited(item)
 
 

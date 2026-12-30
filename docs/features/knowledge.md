@@ -1850,13 +1850,14 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   dashboard's Health page show), and counts apart those left waiting on a row of the
   mirror whose record has not landed (`narrowed_unrecorded`). `knowledge.source.inspect`
   shows a collection admin the keys of those the worker's last run of the source's split
-  left (`decisions_unrecorded`). Most such waits end once a pending record send or the
-  mirror's next mining lands. Some never do: a mining whose record never lands, a row of
-  a copy that is not whole stating none of the decision's versions, and the first copy,
-  whose record write failed, of a decision a widening moved into the collection. Such a
-  decision stays readable to the whole collection until a mining of the mirror records a
-  decision at its key. Switching the source back to be read by the whole collection ends
-  the split, its count and its keys, but leaves the row in the mirror, so a later
+  left (`unrecorded_decision_keys`, `[]` while none is noted, as before the worker's
+  first run). Most such waits end once a pending record send or the mirror's next mining
+  lands. Some never do: a mining whose record never lands, a row of a copy that is not
+  whole stating none of the decision's versions, and the first copy, whose record write
+  failed, of a decision a widening moved into the collection. Such a decision stays
+  readable to the whole collection until a mining of the mirror records a decision at
+  its key. Switching the source back to be read by the whole collection ends the split,
+  its count and its keys, but leaves the row standing in the mirror, so a later
   narrowing of the source waits on it again. The Review queue lists a decision whose
   kept version was stated again as `returned` until a person confirms it, naming who had
   confirmed that version

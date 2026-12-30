@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -23,8 +24,9 @@ from server.knowledge.app import (
     source_titles,
 )
 from server.knowledge.app import sources as app
+from server.knowledge.app.source_narrowing import SPLIT_OWED
 from server.knowledge.domain.discussion import TurnMap
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import SPLIT_UNRECORDED, KnowledgeSource
 from server.knowledge.store import connected_accounts as account_store
 from server.memory.app.decision_lineage import CascadeTally, SourceTally
 from server.memory.domain.prompt_fence import fence_untrusted
@@ -37,6 +39,8 @@ NOW = datetime(2025, 1, 1, tzinfo=UTC)
 NONCE = "0a1b2c3d"
 # The plan as the handler prepares it; `world` puts a stand-in under the module's name.
 _PREPARE = source_access.prepare
+# The fill `administered` stubs, for the case that reads it through the handler.
+_FILL_UNRECORDED = app._fill_unrecorded
 
 
 @pytest.fixture
@@ -541,6 +545,25 @@ async def test_an_administrator_gets_no_state_of_anothers_connected_source(admin
     assert seen.items == [] and seen.config == {} and seen.created_by == ""
     assert seen.sync.status == "" and seen.documents == []
     administered.titles.assert_not_awaited()
+
+
+async def test_an_administrator_reads_the_unrecorded_decisions_from_the_state_inspect_read(
+    administered, monkeypatch
+):
+    """A shared mirrored source, whose sync state inspect reads for every reader. Fails
+    when inspect answers its administrator the decisions its owed split left `unrecorded`
+    from anything but that read, or reads the state again for them, or answers them to a
+    reader."""
+    monkeypatch.setattr(app, "_fill_unrecorded", _FILL_UNRECORDED)
+    administered.register(credential_mode="shared", **_UNOWNED)
+    switch = "2026-12-01T09:30:00+00:00"
+    detail = {SPLIT_OWED: switch, SPLIT_UNRECORDED: {"switch": switch, "keys": ["decision:a"]}}
+    read = AsyncMock(return_value={"notes": {"state_value": "ok", "detail": json.dumps(detail)}})
+    monkeypatch.setattr(app.store, "read_states", read)
+    assert (await inspect()).unrecorded_decision_keys == ["decision:a"]
+    read.assert_awaited_once_with("acme", "team", {"notes": SID})
+    administered.grant.return_value = False
+    assert (await inspect()).unrecorded_decision_keys is None
 
 
 @pytest.mark.parametrize("mode", ["connected", "shared", "crawl"])

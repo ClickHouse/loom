@@ -1680,14 +1680,14 @@ def test_an_admin_reads_the_decisions_a_narrowed_sources_split_left_unrecorded(
     def fill(
         src: KnowledgeSource, read: dict[str, Any] | None = None, *, marked: bool = True
     ) -> list[str] | None:
-        output = SimpleNamespace(decisions_unrecorded=None)
+        output = SimpleNamespace(unrecorded_decision_keys=None)
         viewer = app._WorkerViewer(app._Caller())
         bag = app.request_work.RequestWork() if marked else None
         with app.request_work.bind(bag):
             asyncio.run(app._fill_unrecorded(src, output, viewer, read))  # type: ignore[arg-type]
         # What tells of the mirror's rows marks its request.
-        assert output.decisions_unrecorded is None or (bag is not None and bag.mirror_marked)
-        return output.decisions_unrecorded
+        assert output.unrecorded_decision_keys is None or (bag is not None and bag.mirror_marked)
+        return output.unrecorded_decision_keys
 
     assert fill(mirrored) is None
     admin_of[NS] = True

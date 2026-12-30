@@ -2508,12 +2508,12 @@ reader still reads, so it is split by version rather than moved whole.
   that finds another holding the lease does nothing. A run starts no decision's retire
   or split once its time is spent (the request's `decision_moves.SWITCH_BUDGET_S`, or
   the retirement pass's budget), and a split once started runs to its end. A decision
-  whose mutations are behind, whose split changed under the lease, whose copy's key was
-  refused, whose copy's key serves a row no record there states (`unrecorded`), whose
-  purge was not confirmed, whose writer's own edit the split would lose (`edited`), that
-  a person stands behind and whose versions read none, the extractor
-  holding no active record of it (`unread`), that a person stood behind since the run's
-  read (`kept`) or that the run had no time to start (`later`) is named in
+  whose mutations are behind (`behind`), whose split changed under the lease, whose
+  copy's key was refused, whose copy's key serves a row no record there states
+  (`unrecorded`), whose purge was not confirmed, whose writer's own edit the split would
+  lose (`edited`), that a person stands behind and whose versions read none, the
+  extractor holding no active record of it (`unread`), that a person stood behind since
+  the run's read (`kept`) or that the run had no time to start (`later`) is named in
   `decisions_left` in the answer's `degraded`, and keeps the source's edges. The
   retirement of the copies the switch left in the collection (`source_retirements`)
   splits the source's decisions again first and holds the retirement while a decision a
@@ -2555,10 +2555,19 @@ reader still reads, so it is split by version rather than moved whole.
   no run ends. The runs of the owed split, the retirement's and the scan's, note the
   keys of the decisions they leave `unrecorded` beside the mark (`SPLIT_UNRECORDED`: the
   switch and at most 50 keys, in key order), each keeping those of the last note that it
-  left `later` or `failed`, and drop the note once a run leaves none, and with the mark;
-  a run that judged nothing (`waiting`, `running`) leaves it as it is. The collection's
-  admins read the keys in `knowledge.source.inspect` (`decisions_unrecorded`), source by
-  source: the decisions a lasting `narrowed_unrecorded` count stands for. Each run
+  left before reading any key of theirs (`later`, `failed`, or `behind`, the
+  collection's mutations behind), and drop the note once a run leaves none, and with the
+  mark; a run that judged nothing (`waiting`, `running`) leaves it as it is. The
+  retirement entry's run writes it after the mark it writes for an entry with none. The
+  collection's admins read the keys in `knowledge.source.inspect`
+  (`unrecorded_decision_keys`), source by source: the decisions a lasting
+  `narrowed_unrecorded` count stands for. The list is `[]` while none is noted, as
+  before the entry's first run: the switch's own run names its keys in its note alone.
+  Which decisions the list holds turns on rows of the mirror the admin may not be
+  admitted to, a row no record states at a part's key, one bit per decision. The
+  switch's `decisions_left` note already shows that admin the same bit for the decisions
+  its run leaves (`unrecorded: <key>`), so the list opens no new channel; it goes to no
+  other reader, and only on a request marked as one that serves the mirror. Each run
   queues under the same change id (the switch's source id and when its retirement entry
   was queued), so a version queued once is not queued twice.
 - **Rollout.** Nothing is split before every live server reads a scoped key (migration

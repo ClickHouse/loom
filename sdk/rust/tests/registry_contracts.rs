@@ -7832,9 +7832,9 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:decisions"
     );
     assert_eq!(
-        encoded["decisions_unrecorded"],
+        encoded["unrecorded_decision_keys"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.source.inspect:decisions_unrecorded"
+        "knowledge.source.inspect:unrecorded_decision_keys"
     );
     assert_eq!(
         encoded["card"],

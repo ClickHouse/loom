@@ -1075,9 +1075,10 @@ def test_the_scan_notes_the_decisions_its_split_leaves_waiting_on_a_mirror_row(
 ) -> None:
     """Fails when the keys of the decisions an owed split leaves `unrecorded` are not
     noted in the source's sync state under its switch, where the namespace's admins read
-    them, since the pass's count names no source; when a later run drops one it had no
-    time to judge, or keeps one it split or one an earlier switch's run noted; when the
-    note is written again unchanged; or when it outlives the split's mark."""
+    them, since the pass's count names no source; when a later run drops one it judged
+    nothing of (no time to start it, or the namespace's mutations behind), or keeps one it
+    split, one it judged busy or one an earlier switch's run noted; when the note is
+    written again unchanged; or when it outlives the split's mark."""
     unrecorded = decision_narrowing.UNRECORDED
     out = decision_narrowing.Narrowed(
         left={"decision:b": unrecorded, "decision:a": unrecorded, "decision:c": "busy"}
@@ -1107,6 +1108,9 @@ def test_the_scan_notes_the_decisions_its_split_leaves_waiting_on_a_mirror_row(
     out.left = {"decision:a": "later", "decision:c": unrecorded}
     _scan_split(row, states)
     assert noted() == ["decision:a", "decision:c"]
+    out.left = {"decision:a": decision_narrowing.BEHIND, "decision:c": "busy"}
+    _scan_split(row, states)
+    assert noted() == ["decision:a"]
     out.left = {"decision:a": "busy"}
     _scan_split(row, states)
     assert noted() is None and states[row.source_id][SPLIT_OWED] == "T"
@@ -1205,9 +1209,9 @@ def test_a_narrowings_entry_holds_its_copies_only_for_a_decision_a_rerun_may_spl
     writer's own edit it would lose, a copy's key the mirror holds otherwise), or retires
     them while one left may still be split by the next pass; when it does not mark the
     split owed for each decision left, one only a person may change included, which the
-    copy age scan then stops counting; or when the pass's counts miss a decision left for
-    a person or a document left unasked, the pass's private work dropping every log
-    line."""
+    copy age scan then stops counting, with the keys of those left `unrecorded` noted
+    beside the mark; or when the pass's counts miss a decision left for a person or a
+    document left unasked, the pass's private work dropping every log line."""
     item = dataclasses.replace(_assigned(age=_clear_bound() + 30), reason=queue.ACCESS_CHANGED)
     _put_assigned(work, item, "source-doc:a")
     work.current[(item.org, item.namespace, item.name)] = dataclasses.replace(
@@ -1235,14 +1239,18 @@ def test_a_narrowings_entry_holds_its_copies_only_for_a_decision_a_rerun_may_spl
         assert work.pages == [["source-doc:a"]] and work.failures == []
     else:
         assert work.pages == [] and work.pending == {item.source_id}
-    assert states[item.source_id] == {SPLIT_OWED: item.queued_at}
+    unrecorded = sorted(k for k, why in left.items() if why == decision_narrowing.UNRECORDED)
+    noted = {SPLIT_UNRECORDED: {"switch": item.queued_at, "keys": unrecorded}} if unrecorded else {}
+    assert states[item.source_id] == {SPLIT_OWED: item.queued_at, **noted}
 
 
+@pytest.mark.parametrize("marked", [True, False], ids=["the switch's mark", "no mark"])
 @pytest.mark.parametrize("then", ["settled", "waiting"])
 def test_a_narrowings_entry_notes_the_decisions_its_split_leaves_waiting_on_a_mirror_row(
-    work: Any, monkeypatch: pytest.MonkeyPatch, then: str
+    work: Any, monkeypatch: pytest.MonkeyPatch, then: str, marked: bool
 ) -> None:
-    """Fails when the run of a narrowing's entry does not note, under the switch's mark,
+    """Fails when the run of a narrowing's entry does not note, beside the switch's mark
+    or the one its pass writes for an entry an earlier build's switch queued with none,
     the keys of the decisions it leaves `unrecorded`, or keeps them once a run leaves
     none and the copies retire, or drops them on a run that judged nothing (`waiting`)."""
     item = dataclasses.replace(_assigned(age=_clear_bound() + 30), reason=queue.ACCESS_CHANGED)
@@ -1251,6 +1259,8 @@ def test_a_narrowings_entry_notes_the_decisions_its_split_leaves_waiting_on_a_mi
         item.source(), active=True, access=MIRRORED_ACCESS
     )
     states: dict[str, dict[str, Any]] = {item.source_id: {SPLIT_OWED: item.queued_at}}
+    if not marked:
+        states.clear()
     _sync_states(monkeypatch, states)
     out = decision_narrowing.Narrowed(left={"decision:a": decision_narrowing.UNRECORDED})
 

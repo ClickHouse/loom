@@ -3709,7 +3709,7 @@ async def _fill_unrecorded(
         degradations.partial("knowledge.source.inspect", "unrecorded_unread", e)
         return
     owed = str(detail.get(source_narrowing.SPLIT_OWED) or "")
-    output.decisions_unrecorded = domain.unrecorded_keys(detail, owed)
+    output.unrecorded_decision_keys = domain.unrecorded_keys(detail, owed)
 
 
 async def _fill_retirements(

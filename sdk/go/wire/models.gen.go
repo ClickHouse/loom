@@ -15457,7 +15457,7 @@ type KnowledgeSourceInspectOutput struct {
 	Rules                    Optional[[]RuleOut]                                `json:"rules,omitempty"`
 	Cascade                  *CascadeCounts                                     `json:"cascade,omitempty"`
 	Decisions                *SourceDecisions                                   `json:"decisions,omitempty"`
-	DecisionsUnrecorded      Optional[[]string]                                 `json:"decisions_unrecorded,omitempty"`
+	UnrecordedDecisionKeys   Optional[[]string]                                 `json:"unrecorded_decision_keys,omitempty"`
 	Card                     Optional[SourceCardSummary]                        `json:"card,omitempty"`
 	Contract                 Optional[ContractView]                             `json:"contract,omitempty"`
 	TableContract            Optional[KnowledgeSourceTableContract]             `json:"table_contract,omitempty"`

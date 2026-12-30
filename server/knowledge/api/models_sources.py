@@ -5706,11 +5706,11 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # delete, and those a person stands behind that would stay. Approximate: a row a
     # person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
-    decisions_unrecorded: list[str] | None = Field(
+    unrecorded_decision_keys: list[str] | None = Field(
         default=None,
         description="Of a source read per item, to a namespace admin: the keys, at most 50, "
         "of the decisions its owed split last left waiting on a mirror row no record states "
-        "(`unrecorded`); [] for none. Absent otherwise.",
+        "(`unrecorded`); [] while none is noted. Absent otherwise.",
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
