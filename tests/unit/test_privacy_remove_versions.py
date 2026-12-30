@@ -264,7 +264,7 @@ async def test_a_list_delete_handed_the_versions_it_reads_deletes_as_one_handed_
 
 # Fails when a source the delete was handed no version of is deleted on the delete's own
 # read (the comparison that cannot be made refuses), or when the refusal names the first
-# such source of the call in place of the least.
+# or the last such source of the call in place of the least.
 @pytest.mark.overtaken_check
 @AUTHORITIES
 async def test_a_list_delete_refuses_a_source_it_was_handed_no_version_of(
@@ -273,9 +273,10 @@ async def test_a_list_delete_refuses_a_source_it_was_handed_no_version_of(
     docs = _Deletes(monkeypatch, postgres=postgres)
     await _bulk_add(FIRST)
     inserts = docs.document_inserts
-    with pytest.raises(HeadMoved) as refused:
-        await _list_delete({}, (OTHER, URI))
-    assert refused.value.source_uri == min(URI, OTHER)
+    for uris in ((URI, OTHER), (OTHER, URI)):
+        with pytest.raises(HeadMoved) as refused:
+            await _list_delete({}, uris)
+        assert refused.value.source_uri == min(URI, OTHER)
     with pytest.raises(HeadMoved) as refused:
         await _list_delete({URI: docs.documents[URI].version})
     assert refused.value.source_uri == OTHER

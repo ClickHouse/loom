@@ -1,8 +1,8 @@
 """The backstop catches of `privacy_remove` and `tombstone_again`: a hold placed after the
 caller read the holds refuses a page's tombstones, which then delete nothing; the page's
 held documents are recorded `deferred` with the holds covering them, never `removed`. A
-`HeadMoved` the delete sent again raises ends the call before that, its records still
-`removed`."""
+`HeadMoved` the delete sent again raises ends the call before that, the page's records
+still `removed`."""
 
 from __future__ import annotations
 
@@ -128,8 +128,7 @@ async def test_the_delete_sent_again_after_a_hold_s_refusal_is_handed_the_same_v
 
 
 # Fails when a `HeadMoved` the delete sent again raises does not end the call, or when
-# the held address's record or its audit row is written `deferred` before that delete
-# answers.
+# the call has written a record of the page `deferred`, or an audit row, by then.
 async def test_the_delete_sent_again_refused_for_a_moved_address_ends_the_removal_with_the_held_record_removed(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -140,8 +139,8 @@ async def test_the_delete_sent_again_refused_for_a_moved_address_ends_the_remova
         await _remove([U1, U2])
     assert (refused.value.source_uri, refused.value.status_code) == (U2, 409)
     assert deletes.calls == [[U1, U2], [U2]]
-    assert _state(world, U1) == ("removed", [])
-    assert _audited(world, DEFERRED) == set()
+    assert _state(world, U1) == _state(world, U2) == ("removed", [])
+    assert world.audits == []
 
 
 async def test_unread_holds_defer_the_whole_page(
