@@ -1333,6 +1333,8 @@ OUTSIDE_RESERVE = {
     "its org's scan slots (`Account`): one request's own gate",
     ("server/knowledge/app/composite_run.py", "_SLOTS[reach]"): "the parts one live.query "
     "request runs at once, kept under the request's reach: one request's own gate",
+    ("server/knowledge/app/search.py", "self._gate"): "the statements of one request's "
+    "audience count (`_AtOnce` in `_cut_nearest`): one request's own gate",
     ("server/memory/app/handlers.py", "width="): "the width of one request's best-effort "
     "claim: one request's own gate",
     ("server/code/app/index/egress.py", "self._slots"): "the tunnels of one repository job's "

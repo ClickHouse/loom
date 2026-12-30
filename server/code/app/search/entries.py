@@ -42,7 +42,7 @@ _CACHE: TtlCache[tuple[str, str, str, str], _Paths] = TtlCache(
 )
 _MANIFESTS = 40  # Leave room for the root and name matches in one 50-path read.
 _HOPS = 12
-_PAGE_RESERVE_MS = 50
+_PAGE_RESERVE_MS = 50  # not a setting: reserve the final page's freshness check.
 
 
 def _repo_name(org: str, ns: str) -> str:
