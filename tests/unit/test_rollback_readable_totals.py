@@ -146,8 +146,9 @@ class _World:
             return min(versions(namespace), default=0)
 
         async def _earliest_read(org: str, namespace: str, **_k: object) -> int:
-            note("earliest", _SHADOW)
-            return min(versions(_SHADOW, readable=True), default=0)
+            # As the statement's name, of the versions the caller reads.
+            note("earliest", namespace)
+            return min(versions(namespace, readable=True), default=0)
 
         async def _changes(
             org: str,
@@ -1811,7 +1812,7 @@ async def test_a_mark_read_the_store_does_not_answer_is_asked_again_and_one_refu
         await asyncio.wait_for(_pass_done(), timeout=5)
     assert refused.heads[_SHADOW, _HIDDEN].value == f"{_HIDDEN} now"
     assert (len(reads), caplog.text.count("asked again in")) == (1, 0)
-    assert "left keys of o/n~derived as they were" in caplog.text
+    assert "left keys of o/n as they were" in caplog.text
 
 
 async def test_a_pass_the_lease_store_does_not_answer_asks_again(
@@ -2617,7 +2618,7 @@ async def test_a_row_of_a_set_read_on_the_callers_own_rows_is_read_when_it_wrote
     others = await store.rollback_change_rows("o", _SHADOW, 200, terms=terms.others(), ch=ch)
     assert [r["memory_key"] for r in mine] == ["a/written_by_me"]
     assert [r["memory_key"] for r in others] == ["b/written_by_them"]
-    assert await store.earliest_readable_version("o", _NS, ch=ch) == 100
+    assert await store.earliest_readable_version("o", _SHADOW, ch=ch) == 100
 
 
 @needs_clickhouse
@@ -2644,7 +2645,7 @@ async def test_the_earliest_version_judges_each_shadow_version_by_its_own_label(
     none = label_scope.LabelScope(targets=(_NS,))
     for scope, readable, oldest in ((_READS_MINE, 9, 9), (_READS_BOTH, 5, 5), (none, 0, 11)):
         monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
-        assert await store.earliest_readable_version("o", _NS, ch=ch) == readable
+        assert await store.earliest_readable_version("o", _SHADOW, ch=ch) == readable
         found = await memory_rollback.earliest_version(
             "o", _NS, retention_days=None, now=now, ch=ch
         )

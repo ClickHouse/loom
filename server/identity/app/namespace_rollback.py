@@ -9,10 +9,12 @@ and nothing of the caller's own reads labels or refuses it. Embedding rows are w
 `embedding_dim = 0` stubs carrying the reinstated text, which the embedding worker drains (the
 same route memory.copy_to and the orphan reconciler use), so search converges on the
 reinstated content without an inline embed here. The plan, its bounds, the answer and the
-audit row are made of the shadow's keys the caller sees change: those whose rows its label
-scope admits, and those of which it reads one row, each counted as coming into its reads,
-which takes no place in `max_keys`, or going out of them, as a key created since does. The
-call writes every key whose head the caller reads: one that goes out of its reads is
+audit row are made of the keys the caller sees change of each name whose rows it may not
+read whole (`namespace_rollback.leaves_out`): the shadow, and the namespace itself where a
+removal entry it does not hold hides rows. Those are the keys whose rows its label scope
+admits, and those of which it reads one row, each counted as coming into its reads, which
+takes no place in `max_keys`, or going out of them, as a key created since does. The call
+writes every key whose head the caller reads: one that goes out of its reads is
 tombstoned under its head's label, as a key created since is, and its version then, which
 the caller does not read, is not written back over that head. The keys whose head it does
 not read are written once the call answered, apart, by a pass that audits what it wrote and
@@ -63,13 +65,15 @@ async def _plans(
     """The plan of the namespace, then of its derived shadow, within one bound of
     `max_keys` keys, by name; the keys a required suite holds in them, read with the plans
     before the first write, since a rollback with a held key writes nothing; and whether a
-    key that takes a place in the bound was left past it. Of the shadow, only the keys the
-    caller sees change (`namespace_rollback.change_rows`): another key takes no place in
-    the bound. A key that comes into the caller's reads takes none either, and is counted
-    wherever it falls (`RollbackPlan.seen_reinstate`); it is written apart, and no suite
-    judges it here, since the head it is written over is one the caller does not read. One
-    that goes out of them takes its place and is removed as a key created since is. The
-    counts each read carries are of the whole read, those past the bound too."""
+    key that takes a place in the bound was left past it. Of a name whose rows the caller
+    may not read whole (`namespace_rollback.leaves_out`), the shadow and the namespace where
+    a removal hides rows, only the keys it sees change (`namespace_rollback.change_rows`):
+    another key takes no place in the bound. A key that comes into the caller's reads takes
+    none either, and is counted wherever it falls (`RollbackPlan.seen_reinstate`); it is
+    written apart, and no suite judges it here, since the head it is written over is one
+    the caller does not read. One that goes out of them takes its place and is removed as a
+    key created since is. The counts each read carries are of the whole read, those past
+    the bound too."""
     plans: list[tuple[str, svc.RollbackPlan]] = []
     held: list[Held] = []
     truncated, left = False, input.max_keys
@@ -96,16 +100,20 @@ async def _named(
     org: str, plans: list[tuple[str, svc.RollbackPlan]], keys: Iterable[tuple[str, ...]], ch: Any
 ) -> set[tuple[str, ...]]:
     """Those of `keys` (`namespace_rollback.identity`), moves of `plans`, an answer may
-    name: each of the namespace, and each of its derived shadow whose rows the caller's
-    label scope admits as the caller sees the move, over the head the plan read
-    (`namespace_rollback.readable`)."""
-    (namespace, _), (shadow, plan) = plans
+    name: each of a name the caller reads whole, and each of a name whose rows it may not
+    read whole (`namespace_rollback.leaves_out`) whose rows its label scope admits as it
+    sees the move, over the head the plan read (`namespace_rollback.readable`)."""
     wanted = set(keys)
-    moves = plan.reinstate + plan.remove + plan.seen
-    asked = [a for a in moves if memory_rollback.identity(org, shadow, a) in wanted]
-    read = await memory_rollback.readable(org, shadow, asked, ch=ch)
-    readable = {memory_rollback.identity(org, shadow, a) for a in read}
-    return {k for k in wanted if k[1] == namespace} | readable
+    named: set[tuple[str, ...]] = set()
+    for name, plan in plans:
+        if not await memory_rollback.leaves_out(org, name):
+            named |= {k for k in wanted if k[1] == name}
+            continue
+        moves = plan.reinstate + plan.remove + plan.seen
+        asked = [a for a in moves if memory_rollback.identity(org, name, a) in wanted]
+        read = await memory_rollback.readable(org, name, asked, ch=ch)
+        named |= {memory_rollback.identity(org, name, a) for a in read}
+    return named
 
 
 def _count_applied(
@@ -117,8 +125,9 @@ def _count_applied(
 ) -> None:
     """The answer's counts once applied: what landed, and the keys that come into the
     caller's reads (`seen_reinstate`), which the pass writes. A key erased, deleted or
-    protected since the plan was left as the plan leaves one, and so was a key of the shadow
-    to reinstate or remove whose head was written since, whatever its label: gone already."""
+    protected since the plan was left as the plan leaves one, and so was a key to reinstate
+    or remove whose head was written since, of a name whose rows the caller may not read
+    whole (`namespace_rollback.leaves_out`), whatever that head carries: gone already."""
     out.skipped_no_head += (
         out.reinstate
         - seen_reinstate
@@ -225,10 +234,9 @@ async def handle_namespace_rollback(
     # The keys that come into the caller's reads, which the pass writes.
     seen_reinstate = sum(plan.seen_reinstate for _, plan in plans)
     # Each name's moves in key order, so a key that comes into the caller's reads sits
-    # where a key it reads would. The plan holds the shadow's keys the caller sees
-    # change; the sample and `held` still leave out, and count, one whose rows it stopped
-    # reading after the plan read them, and one whose head was written since, whatever its
-    # label.
+    # where a key it reads would. The plan holds the keys the caller sees change; the
+    # sample and `held` still leave out, and count, one whose rows it stopped reading after
+    # the plan read them, and one whose head was written since, whatever its label.
     sample = [
         (memory_rollback.identity(input.org, name, a), a)
         for name, plan in plans
@@ -265,9 +273,8 @@ async def handle_namespace_rollback(
     applied_at = _naive_utc(now)
 
     def apart() -> None:
-        # The keys of the shadow whose head the caller does not read, once it is answered:
-        # nothing of the answer or of the audit row it is served depends on what is found
-        # there.
+        # The keys whose head the caller does not read, once it is answered: nothing of the
+        # answer or of the audit row it is served depends on what is found there.
         memory_rollback.roll_back_apart(
             input.org,
             input.namespace,
@@ -314,21 +321,21 @@ async def handle_namespace_rollback(
                 )
         # The rows the caller reads of the keys that come into its reads, which the pass
         # writes, noted as the call's own writes note theirs.
-        shadow, shadow_plan = plans[1]
-        await memory_rollback.note_seen(
-            input.org,
-            shadow,
-            shadow_plan,
-            memory_keys=input.memory_keys,
-            version_at=version_at,
-            retention_days=retention_days,
-            now=now,
-            ch=ch,
-        )
+        for name, plan in plans:
+            await memory_rollback.note_seen(
+                input.org,
+                name,
+                plan,
+                memory_keys=input.memory_keys,
+                version_at=version_at,
+                retention_days=retention_days,
+                now=now,
+                ch=ch,
+            )
         completed = True
     except ChecksRequiredError as e:
         # A requirement published since the plan: the held text is the earlier version too,
-        # and a held row of the shadow the caller does not read is counted, not named.
+        # and a held row the caller does not read is counted, not named.
         late = await _named(input.org, plans, (h.identity for h in e.held), ch)
         e.withhold(lambda h: h.identity in late).mark_hash_read(e.ROLLED_BACK_ROW_READ)
         raise

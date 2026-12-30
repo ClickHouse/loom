@@ -29199,6 +29199,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       that 503 is sent again. `tests/unit/test_rollback_readable_totals.py` checks N's side;
       the mixed-version gate does not check this rule.
 
+1124. **`namespace.rollback` reads the namespace's own rows a removal hides from its caller
+      as it reads the derived shadow's** (no migration, no setting, no wire field; no stored
+      row changes shape). On N, for a caller whose label scope leaves out rows of the
+      namespace itself (a removal entry it does not hold lapsed there, or the removals could
+      not be read), the plan of the namespace holds only the keys the caller sees change, as
+      the shadow's does, and its reads run as private work. A key whose rows carry such a
+      removal is in no count, `sample`, `held`, `held_total` or `as_of` refusal, takes no
+      place in `max_keys`, is judged by no check before the first write and is not written by
+      the call. A key whose head carries one is written by the task after the answer, which
+      audits it on a row of its own, and the call leaves a head of the namespace written
+      since its plan, whatever it carries. N-1 plans every key of the namespace for such a
+      caller: it counts and names them, refuses the rollback 409 `CHECKS_REQUIRED` or 422 for
+      one of them, bounds `as_of` by their versions, and writes them in the caller's batches
+      over whichever head it finds. While both builds serve, the same rollback can answer
+      other counts, names and refusals by the replica that served it and write other rows.
+      A caller who reads the namespace whole is answered alike by both. The rows of either
+      build are rows of the other's shape. No operator step is needed and a rollback needs
+      none. `tests/unit/test_rollback_removal_entries.py` checks N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

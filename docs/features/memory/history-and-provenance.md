@@ -1362,9 +1362,18 @@ version it was written over, and the rollback's audit row names who rolled back
   back the key under every other agent, user and session, in the namespace and its shadow,
   wherever it changed since `as_of`. A reader of that version without the administrator
   role cannot run the rollback, and no other op writes that version back.
-- In the shadow, the call writes a key only over the live row it read: it deletes a key
-  created after `as_of`, or one that goes out of the caller's reads, and sets a key back to
-  its version at `as_of`. A live row written since, whatever its label, is left and counts
+- The call reports the namespace's own keys the same way when a removal hides some of its
+  rows from the caller: a row that carries a removal entry the caller does not hold, one
+  whose rule lapsed, or any removal entry while the removals could not be read
+  ([lapsed removals](../../architecture/labels.md#lapsed-removals)). Such a row is one it
+  does not read, and every rule here for the shadow's keys holds for the namespace's: a key
+  whose rows all carry the removal is in no count, name or check, and the call does not
+  write it. A caller who reads every row of the namespace has every key of it counted,
+  named and written by the call.
+- In the shadow, and in the namespace when a removal hides rows of it from the caller, the
+  call writes a key only over the live row it read: it deletes a key created after
+  `as_of`, or one that goes out of the caller's reads, and sets a key back to its version
+  at `as_of`. A live row written since, whatever its label or removals, is left and counts
   under `skipped_already_gone`, `sample` and `held` do not name the key, and no required
   suite, blacklist pattern or deletion check before the first write judges the key by it.
   A live row written while the call writes refuses the rest of the call with 503
