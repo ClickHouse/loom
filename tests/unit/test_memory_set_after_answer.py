@@ -2023,9 +2023,10 @@ def _under_postgres(monkeypatch) -> _Authority:
 async def test_under_postgres_a_new_key_answers_at_its_commit(monkeypatch) -> None:
     """The row is committed with its receipt, owing a search document with no vectors
     staged, and the answer waits neither for the lanes nor for the embedder. The step then
-    embeds the row, waits for its memory row's publication alone (the lanes hold the
-    document for it, so no stub of theirs lands over it), writes its document from the
-    authority's head and checks the rows written before its own, reading them itself."""
+    embeds the row while it waits for its memory row's publication alone (the lanes hold
+    the document for it, so no stub of theirs lands over it), finds it published again
+    before it writes its document from the authority's head, and checks the rows written
+    before its own, reading them itself."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
     authority = _under_postgres(monkeypatch)
     embedded: list[str] = []
@@ -2046,8 +2047,9 @@ async def test_under_postgres_a_new_key_answers_at_its_commit(monkeypatch) -> No
     [receipt] = calls.audit
     assert receipt["subject"]["verdict"] == "pending"
     await _steps_ran()
-    assert embedded == [out.memory_id] and authority.order == ["published", "document"]
-    assert authority.waited_for == [pg_memory.MEMORY_ROW]
+    assert embedded == [out.memory_id]
+    assert authority.order == ["published", "published", "document"]
+    assert authority.waited_for == [pg_memory.MEMORY_ROW, pg_memory.MEMORY_ROW]
     [document] = authority.documents
     assert (document["version"], document["embedding_dim"]) == (out.version, 4)
     assert document["content_sha256"] == out.content_sha256
@@ -2104,4 +2106,5 @@ async def test_under_postgres_a_row_replaced_before_its_document_is_owed_nothing
     queued = _queued(monkeypatch)
     await write_mod.handle_memory_set(_new())
     await _steps_ran()
-    assert authority.order == [] and queued == []
+    # The publication was waited for beside the embed, before the step read the head.
+    assert authority.order == ["published"] and queued == []

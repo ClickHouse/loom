@@ -312,29 +312,33 @@ def _document_stub(w: _SetWrite, model: str) -> dict[str, Any] | None:
 
 
 async def _cover_hidden_head(w: _SetWrite, ch: Any, model: str) -> None:
-    """The stub of the row's search document over the document of the head it replaces
-    (`_document_stub`) when that is a head the caller is not served: once the row is in,
-    the head's document would serve its readers the replaced value until the step's
-    document. The step runs it beside the embed, so it lands before the step's document
-    and its time hides under the provider call. Under Postgres the stub goes in once the
-    lanes published the row (a search's gap leaves the row's delivery out from then, since
-    its writer inserts its document); a write served a live version waits for its verdict
-    there (`answers_before_verdict`). It is private work, the wait for the publication
-    included, and not the request's: a write at a new key, which has no such stub, sends
-    the same statements and answers as soon. Its `degraded` note stays off every answer,
-    and its log lines are logged once it ends. The replaced value serves the head's
-    readers between the row and the stub, and, when the stub is not sent, until the
-    step's document, or under Postgres the lanes' stub once the commit is
-    `pg_memory.STAGE_MISS_AFTER_S` old."""
-    if w.existing is w.head:  # served, or none: the request covered it
-        return
-    stub = _document_stub(w, model)
-    if stub is None:
-        return
+    """What the step runs beside its embed, as private work: under Postgres the wait for the
+    row's publication, then the stub of the row's search document over the document of the
+    head it replaces (`_document_stub`) when that is a head the caller is not served, whose
+    document would otherwise serve its readers the replaced value until the step's. The
+    step awaits it before it writes the row's document, so the stub lands first. Under
+    Postgres the stub goes in once the lanes published the row: a search's gap leaves the
+    row's delivery out from then, since its writer inserts its document. A write served a
+    live version waits for its verdict there (`answers_before_verdict`).
+
+    Every step waits here for the publication, stub or none, so a step over a hidden head
+    and one at a new key wait alike; the step's publication read before its document then
+    finds the row published, one more Postgres read per step, after the answer. With the
+    provider call taking E, the stub's send S and the publication P from the step's start
+    (0 on ClickHouse), a step over a hidden head ends max(0, S - max(0, E - P)) later than
+    one at a new key: no later while the provider call outlasts the stub, under Postgres the
+    publication and the stub. The stub's `degraded` note stays off every answer, and its
+    log lines are logged once it ends. The replaced value serves the head's readers between
+    the row and the stub, and, when the stub is not sent, until the step's document, or
+    under Postgres the lanes' stub once the commit is `pg_memory.STAGE_MISS_AFTER_S` old."""
     with degradations.scoped(), private_work(logs_after=True):
         if pg.enabled():
             await pg_publish.own_write_published(pg_memory.MEMORY_ROW)
-        await _insert_stub(stub, ch)
+        if w.existing is w.head:  # served, or none: the request covered it
+            return
+        stub = _document_stub(w, model)
+        if stub is not None:
+            await _insert_stub(stub, ch)
 
 
 def _head_document_serves(w: _SetWrite) -> bool:
@@ -369,8 +373,9 @@ async def judge_after_answer(
     started = time.monotonic()
     cost_accumulator.begin_op()
     try:
-        # Together: a stub over a hidden head's document takes no time a new key's step
-        # does not, and lands before the step's document.
+        # Together, and both before the row's document: over a hidden head the step ends
+        # no later than at a new key while the provider call outlasts the stub, under
+        # Postgres the publication and the stub (`_cover_hidden_head`).
         await after_write.await_followups(
             [_cover_hidden_head(w, ch, embedder.model_name), _set_embed(w, embedder)]
         )
