@@ -2205,11 +2205,13 @@ async def _items(
     """The items at `keys` of one namespace as the writer reads them, by their namespace
     and label columns; none when it may not read the namespace. A memory is read under
     the scope that checks the items of the label sets its heads carry in the namespace's
-    derived shadow alone (`namespace_labels.citing`), as a document is
-    (`document_reads.readable_heads`). Raises `LabelStateUnavailable` when its reach on
-    the namespace could not be verified, when that scope could not be read whole, or when
-    the items could not be read, and `LabelSetsPastBound` when the cited sets are past a
-    bound of that scope: an item it may have read is never left out of the label."""
+    derived shadow alone, those its loaded copy lacks read by id
+    (`namespace_labels.citing`), as a document is (`document_reads.readable_heads`): the
+    sets the heads there carry are read each time, as private work. Raises
+    `LabelStateUnavailable` when its reach on the namespace could not be verified, when
+    that scope could not be read whole, or when the items could not be read, and
+    `LabelSetsPastBound` when cited sets whose entries the writer holds are past a bound
+    of that scope: an item it may have read is never left out of the label."""
     if not await _reaches(org, namespace):
         return ()
     try:
@@ -2217,11 +2219,11 @@ async def _items(
             import server.memory.store as memory_repo
 
             sets: frozenset[int] = frozenset()
-            if (shadow := await namespace_labels.cited_shadow(org, namespace)) is not None:
+            if not naming.is_reserved_name(namespace):
                 # Under any label: a hidden head here must add to no count the writer is served.
                 with private_work():
                     sets = await memory_repo.label_sets_by_keys(
-                        org, shadow, keys, scope=request_scope()
+                        org, naming.shadow_of(namespace), keys, scope=request_scope()
                     )
             # The keys under any agent, user and session the request's own scope reads.
             identity = memory_repo.Identity(

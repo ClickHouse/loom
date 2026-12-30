@@ -78,7 +78,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
 from itertools import batched
@@ -1171,6 +1171,13 @@ class ShadowSets:
         object.__setattr__(self, "kept", kept)
 
 
+# Set inside `citing`: by shadow, the label sets a citation read by id that the shadow's
+# loaded copy lacks, which the scopes it builds read as loaded ones (`_with_cited`).
+_cited_sets: ContextVar[Mapping[str, tuple[ShadowSet, ...]]] = ContextVar(
+    "loom_label_cited_sets", default=MappingProxyType({})
+)
+
+
 # Each shadow's label sets as `shadow_sets` read them, keyed by the org's mark of `SETS`:
 # kept as grants are, until the write that adds a set moves that watermark (and drops this
 # process's copy at once, `drop_shadow_sets`) or the TTL passes.
@@ -1216,6 +1223,17 @@ _SETS_BY_ID_PG: Final = """
 SELECT label_set_id, input_namespaces
 FROM loom.label_sets
 WHERE org = $1 AND namespace = $2 AND label_set_id = ANY($3::bigint[])
+"""
+_LIVE_SETS_BY_ID_SQL: Final = """
+SELECT label_set_id, input_namespaces, item_set_id, item_count
+FROM loom.label_sets FINAL
+WHERE org = {org:String} AND namespace = {shadow:String} AND label_set_id IN {ids:Array(UInt64)}
+  AND removed = 0
+"""
+_LIVE_SETS_BY_ID_PG: Final = """
+SELECT label_set_id, input_namespaces, item_set_id, item_count
+FROM loom.label_sets
+WHERE org = $1 AND namespace = $2 AND label_set_id = ANY($3::bigint[]) AND NOT removed
 """
 # The live label sets of any shadow whose entries hold one entry, in the org's range.
 _SETS_HOLDING_SQL: Final = """
@@ -1397,6 +1415,16 @@ def drop_shadow_sets(org: str, shadow: str) -> None:
     _kept_drops[org] = _kept_drops.get(org, 0) + 1
 
 
+def _shadow_set(row: Mapping[str, Any]) -> ShadowSet:
+    """The label set a row of `loom.label_sets` holds, with its item set."""
+    return ShadowSet(
+        set_ids.u64(int(row["label_set_id"])),
+        tuple(str(e) for e in row["input_namespaces"] or ()),
+        set_ids.u64(int(row["item_set_id"] or 0)),
+        int(row["item_count"] or 0),
+    )
+
+
 async def shadow_sets(org: str, shadows: Iterable[str]) -> dict[str, ShadowSets]:
     """Each of `shadows` with its live label sets, from this process's copy or one read of
     the shadows it lacks (sequentially consistent, or from Postgres under its authority).
@@ -1418,14 +1446,7 @@ async def shadow_sets(org: str, shadows: Iterable[str]) -> dict[str, ShadowSets]
     rows = await _read_sets(org, sorted(missing))
     loaded: dict[str, list[ShadowSet]] = {s: [] for s in missing}
     for r in rows[:SETS_READ_MAX]:
-        loaded[str(r["namespace"])].append(
-            ShadowSet(
-                set_ids.u64(int(r["label_set_id"])),
-                tuple(str(e) for e in r["input_namespaces"] or ()),
-                set_ids.u64(int(r["item_set_id"] or 0)),
-                int(r["item_count"] or 0),
-            )
-        )
+        loaded[str(r["namespace"])].append(_shadow_set(r))
     # The shadow the read stopped in, and every one sorting after it, holds more sets.
     cut = str(rows[SETS_READ_MAX]["namespace"]) if len(rows) > SETS_READ_MAX else None
     if cut is not None:
@@ -1519,7 +1540,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     checks = check_items or _checks_items(mode)
     counts = not check_items and _counts_items(mode)
     try:
-        sets = await shadow_sets(org, [naming.shadow_of(t) for t in targets])
+        sets = _with_cited(await shadow_sets(org, [naming.shadow_of(t) for t in targets]))
         loaded = {shadow: held.ids for shadow, held in sets.items()}
         to_read = [s for held in sets.values() for s in held.sets]
         if check_items:
@@ -1685,6 +1706,30 @@ async def sets_by_id(org: str, shadow: str, ids: Collection[int]) -> dict[int, t
         set_ids.u64(int(r["label_set_id"])): tuple(str(e) for e in r["input_namespaces"] or ())
         for r in rows
     }
+
+
+async def live_sets_by_id(org: str, shadow: str, ids: Collection[int]) -> tuple[ShadowSet, ...]:
+    """The live label sets of `ids` that `shadow` holds, in id order, each with its item set,
+    read on the primary key as `sets_by_id` reads them: the cited sets a citation's shadow's
+    loaded copy lacks (`citing`). A removed set, as one no set holds, is absent. Raises what
+    a read raises."""
+    wanted = sorted({set_ids.u64(i) for i in ids if i})
+    if not wanted:
+        return ()
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            _LIVE_SETS_BY_ID_PG, org, shadow, [set_ids.pg_int64(i) for i in wanted]
+        )
+    else:
+        rows = []
+        with ch.query_tag("labels.live_sets_by_id"), ch.sequential_reads():
+            for part in ch_params.chunks(wanted):
+                rows += await ch.get_client().query_all(
+                    _LIVE_SETS_BY_ID_SQL,
+                    {"org": org, "shadow": shadow, "ids": part},
+                    settings=ch.decision_settings(),
+                )
+    return tuple(sorted(_shadow_set(r) for r in rows))
 
 
 async def sets_with_items(org: str, targets: Iterable[str]) -> dict[str, frozenset[int]]:
@@ -2210,66 +2255,99 @@ async def shared_scope(org: str, targets: Iterable[str]) -> LabelScope:
     return scope
 
 
-async def cited_shadow(org: str, namespace: str) -> str | None:
-    """The derived shadow of `namespace` when a row of it may be one a write that cites the
-    namespace reads: a shadow that holds a live label set, or whose sets one read could not
-    load whole (`shadow_sets`). None for a reserved namespace and for a shadow that holds
-    no set, of whose rows no read admits one. Raises what the read of the sets raises."""
-    if naming.is_reserved_name(namespace):
-        return None
-    shadow = naming.shadow_of(namespace)
-    held = (await shadow_sets(org, [shadow]))[shadow]
-    return shadow if held.sets or held.capped else None
-
-
 @asynccontextmanager
 async def citing(
     org: str, namespace: str, label_set_ids: Iterable[int]
 ) -> AsyncIterator[LabelScope]:
     """The request's scope over `namespace` as a write's label reads the rows it cites there,
-    which each read inside the block takes (`label_scope.scope`). Of the sets that carry
-    items, it checks those of `label_set_ids` alone, the sets of the namespace's derived
-    shadow that the cited heads carry under any label, as a read that serves rows checks
-    them under no collection limit (`per_item_scope.checking_rows`): no bound on the
+    which each read inside the block takes (`label_scope.scope`). `label_set_ids` are the
+    sets of the namespace's derived shadow that the cited heads carry under any label. Of
+    the sets that carry items, the scope checks those alone, as a read that serves rows
+    checks them under no collection limit (`per_item_scope.checking_rows`): no bound on the
     shadow's other sets, and no item rows the request's other reads loaded, decide whether a
-    cited row is read. It is built as private work in memos of its own for the scopes, the
-    gate checks and the item loads (`_scopes_in`), so its statements, which the sets of rows
-    the writer may not read decide, count in nothing the writer is served and no later read
-    of the request takes the scopes, checks or item loads it made; the block notes nothing
-    on the request's per-item count. Its checks decide which cited rows the write reads, as
-    a label set's checks do, so none is a check a repeat of the call must pass
-    (`request_work.handler_checks_unnoted`). The platform grants that admitted them are kept
-    in a set it drops (`request_work.platform_access_held`): the scope the block yields is
-    built again, from those memos, over the cited sets the first admits, and leaves the
-    `namespace.platform_access` rows of its checks alone, so a cited row the writer may not
-    read leaves none. Raises `LabelStateUnavailable` when the scope may leave out a cited
-    row another read of the writer serves: the label sets, a grant one names, an item's
-    check, the removals or the gate check that holds a lapsed removal went unread or
-    unverified (`shadows_unread`, `items_unchecked`, `removals_unverified`, or a check
-    `fail_closed` heard). Raises `LabelSetsPastBound` when a cited set was left out past a
-    bound, which the same write meets again: the cited sets carry more item rows than one
-    read loads (`items_past_bound`), or a capped shadow's loaded sets lack one. Removals
-    past `label_removals_max` hide their rows from every read, so they refuse nothing."""
+    cited row is read. A cited set the shadow's loaded copy lacks, one stored since the
+    copy was cached or past a capped shadow's read, is read by its id (`live_sets_by_id`)
+    and judged as a loaded one (`_with_shadows`): one whose entries the writer lacks is not
+    read, one of no items whose entries it holds is, and the items of one that carries them
+    are loaded and checked. The scope is built as private work in memos of its own for the
+    scopes, the gate checks and the item loads (`_scopes_in`), so its statements, which the
+    sets of rows the writer may not read decide, count in nothing the writer is served, and
+    no later read of the request takes the scopes, checks or item loads it made; the block
+    notes nothing on the request's per-item count. Two answers its item checks read are the
+    request's, which a later read of it takes without a statement: the collection of each
+    item's mirror (`item_check.collections_of`, kept in
+    `request_work.memo("knowledge.collections_of.decision")`), and the collection limits
+    the request's `per_item_scope` binding holds (`per_item_scope.limits_read`). Its checks
+    decide which cited rows the write reads, as a label set's checks do, so none is a check
+    a repeat of the call must pass (`request_work.handler_checks_unnoted`). The platform
+    grants that admitted them are kept in a set it drops (`request_work.platform_access_held`):
+    the scope the block yields is built again, from those memos, over the cited sets the
+    first admits, and leaves the `namespace.platform_access` rows of its checks alone, so a
+    cited row the writer may not read leaves none. Raises `LabelStateUnavailable` when the
+    scope may leave out a cited row another read of the writer serves: the label sets, a
+    grant one names, an item's check or load, the removals or the gate check that holds a
+    lapsed removal went unread or unverified (`shadows_unread`, `items_unchecked`,
+    `removals_unverified`, or a check `fail_closed` heard). Raises `LabelSetsPastBound` when
+    a cited set whose entries the writer holds was left out past a bound, which the same
+    write meets again: the cited sets carry more item rows than one read loads, or more
+    sets that carry items than one shadow's check takes (`items_past_bound`). A cited set
+    the writer lacks refuses nothing. Removals past `label_removals_max` hide their rows
+    from every read, so they refuse nothing either."""
     ids = frozenset(i for i in label_set_ids if i)
     shadow = naming.shadow_of(namespace) if ids else ""
     with _scopes_in({}, GateChecks()):
-        with request_work.platform_access_held(), _checking(shadow, ids):
-            checked = await _cited_scope(org, namespace, shadow, ids)
+        unloaded = await _unloaded_sets(org, shadow, ids)
+        with request_work.platform_access_held(), _citing_sets(shadow, ids, unloaded):
+            checked = await _cited_scope(org, namespace)
         # Without a platform grant among its checks, a build over fewer sets notes the same.
         read = ids & frozenset(checked.shadows.get(shadow, ())) if checked.platform_access else ids
-        with _checking(shadow, read):
-            yield await _cited_scope(org, namespace, shadow, read)
+        with _citing_sets(shadow, read, unloaded):
+            yield await _cited_scope(org, namespace)
 
 
-def _checking(shadow: str, ids: frozenset[int]) -> AbstractContextManager[None]:
+async def _unloaded_sets(org: str, shadow: str, ids: frozenset[int]) -> tuple[ShadowSet, ...]:
+    """The live label sets of `ids` that `shadow`'s loaded copy lacks (`shadow_sets`), read
+    by id (`live_sets_by_id`) as private work: one stored since the copy was cached, which
+    the label set watermark has not dropped yet, or one past a capped shadow's read. Raises
+    `LabelStateUnavailable` when either read fails."""
+    if not ids:
+        return ()
+    try:
+        with private_work():
+            missing = ids - (await shadow_sets(org, [shadow]))[shadow].ids
+            return await live_sets_by_id(org, shadow, missing) if missing else ()
+    except Exception as e:  # any failure refuses: a set left unread may hide a cited row
+        raise LabelStateUnavailable("The label sets the cited items carry went unread.") from e
+
+
+@contextmanager
+def _citing_sets(shadow: str, ids: frozenset[int], unloaded: Sequence[ShadowSet]) -> Iterator[None]:
     """Inside the block, a scope checks the items of the sets `ids` of `shadow` alone, as a
-    read that serves rows checks them, and carries nothing to the request's answer."""
-    return per_item_scope.checking_rows(frozenset((shadow, i) for i in ids), serves=False)
+    read that serves rows checks them, carrying nothing to the request's answer, and reads
+    those of `unloaded` among them as sets of the shadow's loaded copy (`_cited_sets`)."""
+    cited = {shadow: tuple(s for s in unloaded if s.label_set_id in ids)} if shadow else {}
+    token = _cited_sets.set(cited)
+    try:
+        with per_item_scope.checking_rows(frozenset((shadow, i) for i in ids), serves=False):
+            yield
+    finally:
+        _cited_sets.reset(token)
 
 
-async def _cited_scope(org: str, namespace: str, shadow: str, ids: frozenset[int]) -> LabelScope:
-    """The scope over `namespace` under the running `_checking` of the sets `ids` of
-    `shadow`, built as private work that keeps no check a repeat of the call must pass
+def _with_cited(sets: dict[str, ShadowSets]) -> dict[str, ShadowSets]:
+    """`sets` with the label sets a citation read by id that a shadow's loaded copy lacks
+    (`citing`), in id order, so a scope reads them as loaded ones."""
+    for shadow, more in _cited_sets.get().items():
+        held = sets.get(shadow)
+        if held is not None and (new := [s for s in more if s.label_set_id not in held.ids]):
+            merged = ShadowSets(tuple(sorted((*held.sets, *new))), capped=held.capped)
+            sets = {**sets, shadow: merged}
+    return sets
+
+
+async def _cited_scope(org: str, namespace: str) -> LabelScope:
+    """The scope over `namespace` under the running `_citing_sets`, built as private work
+    that keeps no check a repeat of the call must pass
     (`request_work.handler_checks_unnoted`), refused as `citing` says."""
     with private_work(), request_work.handler_checks_unnoted():
         scope, heard = await fail_closed.noting_unverified(
@@ -2277,8 +2355,7 @@ async def _cited_scope(org: str, namespace: str, shadow: str, ids: frozenset[int
         )
     if heard or scope.shadows_unread or scope.items_unchecked or scope.removals_unverified:
         raise LabelStateUnavailable("The label sets the cited items carry went unread.")
-    unloaded = shadow in scope.capped and not ids <= scope.loaded.get(shadow, frozenset())
-    if scope.items_past_bound or unloaded:
+    if scope.items_past_bound:
         raise LabelSetsPastBound(
             "The cited items carry more label sets or item rows than one read checks."
         )

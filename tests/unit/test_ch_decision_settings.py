@@ -4895,6 +4895,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The label sets of a key's heads a capped shadow's load did not reach: whether a head
     # is a person's kept version, which no write removes in passing.
     "label sets by id": lambda c: namespace_labels.sets_by_id("acme", "c~derived", [7]),
+    "live label sets by id": lambda c: namespace_labels.live_sets_by_id("acme", "c~derived", [7]),
     "label sets holding own rows": _label_sets_holding_own_rows,
     # The org's open publication requests by holder, which count a holder's requests, and
     # those naming one holder, whose versions its reads admit.

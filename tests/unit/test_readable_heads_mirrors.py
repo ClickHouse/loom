@@ -67,8 +67,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         # The columns of a head that differ from `_head`'s defaults, by (namespace, address).
         "labelled": {},
         "scope": LabelScope(targets=(NS,)),
-        # The shadow's live label sets, none by default, and the sets each scope checked.
+        # The shadow's loaded label sets, none by default, those a read by id finds that
+        # the loaded ones lack, the ids each such read asked for, and the sets each scope
+        # checked.
         "sets": (),
+        "by_id": {},
+        "by_id_asked": [],
         "checked": [],
         "admitted": [],
         "checks": [],
@@ -112,6 +116,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
         return {s: ShadowSets(state["sets"] if s == SHADOW else ()) for s in shadows}
 
+    async def live_sets_by_id(org: str, shadow: str, ids: Any) -> tuple[ShadowSet, ...]:
+        state["by_id_asked"].append(sorted(ids))
+        return tuple(state["by_id"][i] for i in sorted(ids) if i in state["by_id"])
+
     async def prepare(org: str, names: Any) -> Any:
         return plan
 
@@ -127,6 +135,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(documents_repo, "head_reach", head_reach)
     monkeypatch.setattr(label_scope, "scope", scope)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "live_sets_by_id", live_sets_by_id)
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(source_documents, "admitted_copies", admitted_copies)
     monkeypatch.setattr(source_documents, "get", no_get)
@@ -159,6 +168,7 @@ async def test_the_copies_of_every_missing_address_are_checked_together(
     ]
     assert world["head_reads"] == [
         (NS, sorted([OWN, ONE, TWO])),
+        (SHADOW, sorted([OWN, ONE, TWO])),
         (MIRROR_A, [f"{TWO}#s1"]),
         (MIRROR_B, [newer]),
     ]
@@ -167,7 +177,7 @@ async def test_the_copies_of_every_missing_address_are_checked_together(
 async def test_an_address_no_copy_admits_is_left_out(world: dict[str, Any]) -> None:
     got = await document_reads.readable_heads(ORG, NS, [OWN, ONE])
     assert [h["source_uri"] for h in got] == [OWN]
-    assert world["head_reads"] == [(NS, sorted([OWN, ONE]))]
+    assert world["head_reads"] == [(NS, sorted([OWN, ONE])), (SHADOW, sorted([OWN, ONE]))]
 
 
 async def test_an_unread_mirror_check_refuses(world: dict[str, Any]) -> None:
@@ -251,16 +261,20 @@ async def test_the_scope_checks_the_items_of_the_sets_the_shadows_heads_carry_al
     world: dict[str, Any],
 ) -> None:
     """Fails when the scope checks the items of the shadow's other sets, whose bounds would
-    then decide whether a cited document is read, or when a shadow that holds no label set
-    is read: no read admits a row of it."""
+    then decide whether a cited document is read, or when a shadow whose loaded sets hold
+    none is left unread: its first set may have been stored since they were loaded, and
+    the set a head there carries is read by its id. A set the loaded ones hold is not."""
     world["heads"][SHADOW] = {ONE}
     world["labelled"][(SHADOW, ONE)] = LABELLED
+    world["by_id"] = {7: SETS[0]}
     await document_reads.readable_heads(ORG, NS, [OWN, ONE])
-    assert world["head_reads"] == [(NS, sorted([OWN, ONE]))]
-    assert set(world["checked"]) == {frozenset()}
+    assert world["head_reads"] == [(NS, sorted([OWN, ONE])), (SHADOW, sorted([OWN, ONE]))]
+    assert set(world["checked"]) == {frozenset({(SHADOW, 7)})}
+    assert world["by_id_asked"] == [[7]]
     world["sets"], world["checked"] = SETS, []
     await document_reads.readable_heads(ORG, NS, [OWN, ONE])
     assert set(world["checked"]) == {frozenset({(SHADOW, 7)})}
+    assert world["by_id_asked"] == [[7]]
 
 
 async def test_the_newer_head_under_either_name_is_read(world: dict[str, Any]) -> None:

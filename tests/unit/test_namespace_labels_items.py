@@ -6,26 +6,28 @@ build scopes at once, a read with no request memo keeps none past itself, and th
 never runs for a set the entries refuse, a set a purge retired or under a `none` ceiling,
 whose scope the request keeps apart from that of a read that counts; a set whose lists
 admit the request and an item of which a collection limit refuses it is read on the
-reader's own rows alone, bound to the request's writer, and a read that takes such a scope
-counts the items the limit refuses and names it; a read that serves its own rows alone
-checks only the sets that hold one to serve them, or every set when it cannot tell which
-do, under a scope that marks no mirror read, as an earlier client's read that serves items
-and its own rows alone checks them, and a copy such a read then serves still marks it; a
-read that serves no item and counts checks every set's items for its count apart, letting
-none in and checking none of a shadow whose namespace the audience cut, and names no count
-when its label sets cannot be read, a shadow is capped or a set that carries items is
-refused for a grant the gate could not verify, except in a shadow whose namespace the
-audience cut; an unverified answer (marked the server's), a failed check, no check, an
-unread item set and a set past the request's item bound admit nothing: the first four
-leave the scope `items_unchecked`, a set past the bound, which is not loaded,
+reader's own rows alone, bound to the request's writer, and a read that takes such a
+scope counts the items the limit refuses and names it; a read that serves its own rows
+alone checks only the sets that hold one to serve them, or every set when it cannot tell
+which do, under a scope that marks no mirror read, as an earlier client's read that
+serves items and its own rows alone checks them, and a copy such a read then serves still
+marks it; a read that serves no item and counts checks every set's items for its count
+apart, letting none in and checking none of a shadow whose namespace the audience cut,
+and names no count when its label sets cannot be read, a shadow is capped or a set that
+carries items is refused for a grant the gate could not verify, except in a shadow whose
+namespace the audience cut; an unverified answer (marked the server's), a failed check,
+no check, an unread item set and a set past the request's item bound admit nothing: the
+first four leave the scope `items_unchecked`, a set past the bound, which is not loaded,
 `items_past_bound`, and a list's refusal and a retired item neither. The bound counts the
 item rows a request loaded, once a load succeeds, a count's loads within a bound of their
 own, and a set that does not fit refuses itself alone; a memo apart has a bound of its
 own; a write's citation checks the sets its cited rows carry alone, apart from the
-request's loads, and refuses a scope that may leave one out; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, the item sets
-load in parts that each fit a form field, or as bigints from Postgres, and the statement
-that finds the caller's own sets sends its ids in such parts too, and asks once per
-request and writer of a set, also from scopes built at once."""
+request's loads, reads by id and judges as loaded ones those the shadow's loaded copy
+lacks, counts no statement a hidden cited row causes, and refuses a scope that may leave
+one out; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, the item
+sets load in parts that each fit a form field, or as bigints from Postgres, and the
+statement that finds the caller's own sets sends its ids in such parts too, and asks once
+per request and writer of a set, also from scopes built at once."""
 
 from __future__ import annotations
 
@@ -102,6 +104,7 @@ class _Check:
         self.lets_in.append(label_scope.lets_in_per_item())
         self.counting.append(label_scope.counts_items())
         await asyncio.sleep(0)  # a read: another task of the request runs meanwhile
+        request_work.note_ch_summary({"read_rows": len(items), "read_bytes": 10, "elapsed_ns": 1})
         if self.fail:
             raise RuntimeError("source unreachable")
         if self.admits is None:
@@ -128,11 +131,20 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         w.unverified += 1
 
     async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
-        return {s: ShadowSets(SETS if s == SHADOW else ()) for s in shadows}
+        if w.copy_fail:
+            raise ConnectionError("replica down")
+        return {s: w.copy if s == SHADOW else ShadowSets() for s in shadows}
+
+    async def live_sets_by_id(org: str, shadow: str, ids: Any) -> tuple[ShadowSet, ...]:
+        w.by_id_asked.append(sorted(ids))
+        if w.by_id_fail:
+            raise ConnectionError("replica down")
+        return tuple(w.by_id[i] for i in sorted(ids) if shadow == SHADOW and i in w.by_id)
 
     async def read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
         w.loads.append(list(ids))
         await asyncio.sleep(0)
+        request_work.note_ch_summary({"read_rows": len(ids), "read_bytes": 10, "elapsed_ns": 1})
         return [(i, item.mirror, item.source_uri) for i in ids for item in w.items.get(i, ())]
 
     async def row_reach(org: str, name: str, role: Any = None) -> bool:
@@ -166,9 +178,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
             ]
 
     w.own_sets, w.own_asked, w.own_fail = set(), [], False
+    # The shadow's loaded copy, and the sets a read by id finds that it lacks.
+    w.copy, w.copy_fail = ShadowSets(SETS), False
+    w.by_id, w.by_id_asked, w.by_id_fail = {}, [], False
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(ch, "get_client", _Client)
     monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "live_sets_by_id", live_sets_by_id)
     monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
     monkeypatch.setattr(namespace_labels, "_state", state)
     monkeypatch.setattr(namespace_labels, "facts", facts)
@@ -910,17 +926,7 @@ async def test_a_citation_leaves_platform_access_only_for_the_cited_sets_it_read
             LabelSetsPastBound,
             id="past the item bound",
         ),
-        pytest.param(
-            LabelScope(targets=("c",), capped=frozenset({SHADOW}), loaded={SHADOW: {21}}),
-            LabelSetsPastBound,
-            id="a capped shadow that did not load the cited set",
-        ),
         pytest.param(LabelScope(targets=("c",), summary_unread=True), None, id="removals past"),
-        pytest.param(
-            LabelScope(targets=("c",), capped=frozenset({SHADOW}), loaded={SHADOW: {22}}),
-            None,
-            id="a capped shadow that loaded the cited set",
-        ),
     ],
 )
 async def test_a_citation_refuses_a_scope_that_may_leave_out_a_cited_row(
@@ -936,13 +942,99 @@ async def test_a_citation_refuses_a_scope_that_may_leave_out_a_cited_row(
     async def current(org: str, targets: Any) -> LabelScope:
         return scope
 
+    async def copy(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {s: ShadowSets(SETS) for s in shadows}
+
     monkeypatch.setattr(label_scope, "scope", current)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", copy)
     if refused is None:
         assert await _cited(22) is scope
         return
     with pytest.raises(LabelStateUnavailable) as e:
         await _cited(22)
     assert type(e.value) is refused
+
+
+@pytest.mark.parametrize("capped", [False, True], ids=["cached before", "capped"])
+async def test_a_cited_set_the_loaded_copy_lacks_is_read_by_id_and_judged_as_loaded(
+    world: Any, loader: None, monkeypatch: pytest.MonkeyPatch, capped: bool
+) -> None:
+    """The shadow's loaded copy holds 21 to 24, or 21 alone of a capped shadow, and lacks the
+    cited sets 25 to 28: 25 is a set of no items whose entries the writer holds, 26 one
+    whose entries it lacks, 27 one that carries E, whose list admits it, and 28 one no live
+    set holds. Fails when a cited set the copy lacks reads as hidden, which would store the
+    write without its label, when one the writer lacks refuses the write, or when a set the
+    copy holds is read again."""
+    world.copy = ShadowSets(SETS[:1], capped=True) if capped else ShadowSets(SETS)
+    if capped:
+        # A capped shadow's scope binds whom the request reads as, which a principal names.
+        auth = AuthInfo(
+            subject="sa:w", org=ORG, namespaces=("*",), roles=(), is_service_account=True
+        )
+        monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
+        namespace_labels.items_memo.set((auth, namespace_labels.ItemMemo()))
+    world.by_id = {
+        25: ShadowSet(25, ("r1#0",)),
+        26: ShadowSet(26, ("r2#0",)),
+        27: ShadowSet(27, ("r1#0",), 104, 1),
+    }
+    world.items[104] = (E,)
+    world.check.admits = {A, B, E}
+    cited = await _cited(21, 25, 26, 27, 28)
+    assert world.by_id_asked == [[25, 26, 27, 28]]
+    assert set(cited.shadows[SHADOW]) == {21, 25, 27} | (set() if capped else {24})
+    assert cited.per_item == {SHADOW: frozenset({21, 27})}
+    assert {25, 26, 27} <= cited.loaded[SHADOW] and 28 not in cited.loaded[SHADOW]
+    assert world.loads == [[101, 104]] and world.check.asked == [[A, B, E]]
+
+
+async def test_a_first_set_of_a_shadow_whose_copy_holds_none_is_read_by_id(
+    world: Any, loader: None
+) -> None:
+    """Fails when a cited row of a shadow whose loaded copy holds no set yet reads as
+    hidden: the copy was cached before the shadow's first set was stored."""
+    world.copy = ShadowSets()
+    world.by_id = {25: ShadowSet(25, ("r1#0",))}
+    cited = await _cited(25)
+    assert cited.shadows == {SHADOW: (25,)} and world.by_id_asked == [[25]]
+
+
+async def test_a_cited_set_the_copy_holds_is_read_from_it_alone(world: Any, loader: None) -> None:
+    """Fails when a citation reads by id a set the shadow's loaded copy holds."""
+    assert (await _cited(21, 24)).shadows == {SHADOW: (21, 24)}
+    assert world.by_id_asked == []
+
+
+@pytest.mark.parametrize("unread", ["copy", "by id"])
+async def test_cited_sets_that_cannot_be_read_refuse_for_a_retry(
+    world: Any, loader: None, unread: str
+) -> None:
+    """Fails when a citation whose shadow's loaded copy, or the read by id of a cited set
+    the copy lacks, could not be read answers as if the cited row were hidden, or refuses
+    as a write the same refusal meets again."""
+    world.copy_fail, world.by_id_fail = unread == "copy", unread == "by id"
+    with pytest.raises(LabelStateUnavailable) as e:
+        await _cited(21, 25)
+    assert type(e.value) is LabelStateUnavailable
+
+
+async def test_a_hidden_cited_row_counts_no_statement_that_a_missing_one_does_not(
+    world: Any, loader: None
+) -> None:
+    """The writer holds 22's entries and C's list leaves it out, so a row of 22 is hidden
+    from it. The scope of a citation of such a row loads 22's item set and checks B and C,
+    statements the hidden row causes. Fails when they count in the request's work, where
+    a citation of a missing row counts none: the writer would learn the row exists."""
+    world.check.admits = {A, B, D}
+
+    async def counted(*ids: int) -> tuple[int, int, int]:
+        bag = request_work.RequestWork()
+        with request_work.bind(bag):
+            await _cited(*ids)
+        return bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes
+
+    assert await counted(22) == await counted() == (0, 0, 0)
+    assert world.loads == [[102]] and world.check.asked == [[B, C]]
 
 
 @pytest.mark.parametrize("bound", ["SHADOW_IDS_BOUND_MAX", "LABEL_ITEM_ROWS_LOADED_MAX"])
