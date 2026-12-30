@@ -148,7 +148,8 @@ _LABEL_HEADS = (
     "`admits` and none served: a write's pair read for supersession, stewardship's test of "
     "a target `live_revisions` served no row for (`stewardship._unserved`), the note of "
     "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
-    "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
+    "plan's test of the keys it located and a sync's of the memories its stored refs name "
+    "(`instructions.label_heads`)"
 )
 _ORPHANED = (
     "the decisions of a collection's mirror whose governing item resolves to none, so no "
@@ -1322,6 +1323,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _CUTOVER,
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
+    "server.memory.store.instructions:_moved_sql": (
+        "the versions a move left at the identities of the instruction-file refs a read "
+        "names (`labels.SUPERSEDED_TRACE`), their name and memory id alone: it tells which "
+        "row under the other name a ref belongs to, a row the read that serves it judges "
+        "under the condition, and serves no row"
+    ),
     "server.memory.store.decision_orphans:_orphaned": _ORPHANED,
     **dict.fromkeys(
         (

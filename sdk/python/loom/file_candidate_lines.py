@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from math import log1p
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
@@ -43,6 +43,22 @@ def verified_pair(
     return checked
 
 
+def _same_language(path: str, other: str) -> bool:
+    return PurePosixPath(path).suffix == PurePosixPath(other).suffix or (
+        script_source(path) and script_source(other)
+    )
+
+
+def _test_matches(path: str, tests: Collection[str], catalog: FileCatalog) -> bool:
+    name = PurePosixPath(path).stem
+    stems = {name, "test_" + name, name + "_test", name + ".test", name + ".spec"}
+    return (
+        all(_same_language(path, test) for test in tests)
+        and any(PurePosixPath(test).stem in stems for test in tests)
+        and sum(PurePosixPath(m.path).stem == name for m in catalog._modules) == 1
+    )
+
+
 def _test_candidates(
     matches: list[passages.Match], tests: dict[str, str], catalog: FileCatalog
 ) -> list[passages.Match]:
@@ -51,22 +67,9 @@ def _test_candidates(
     top = matches[0]
     if len(matches) < 2 or top.score <= matches[1].score or not top.local:
         return []
-    path = PurePosixPath(top.path)
-    name = path.stem
-    if sum(PurePosixPath(m.path).stem == name for m in catalog._modules) != 1:
+    if not _test_matches(top.path, tests, catalog):
         return []
-
-    def same_language(p: str) -> bool:
-        return PurePosixPath(p).suffix == path.suffix or (
-            script_source(p) and script_source(top.path)
-        )
-
-    if not all(map(same_language, tests)):
-        return []
-    stems = {name, "test_" + name, name + "_test", name + ".test", name + ".spec"}
-    if not any(PurePosixPath(p).stem in stems for p in tests):
-        return []
-    eligible = [m for m in matches if m.score > 0 and same_language(m.path)]
+    eligible = [m for m in matches if m.score > 0 and _same_language(top.path, m.path)]
     if len(eligible) > 3 and eligible[2].score == eligible[3].score:
         return []
     return eligible[:3]
@@ -116,6 +119,10 @@ def _lines(
     lines: list[str],
     weights: dict[str, float],
     code: terms.Document | None = None,
+    *,
+    require_all: bool = False,
+    bodies: tuple[range, ...] | None = None,
+    prose: Mapping[int, bytearray] | None = None,
 ) -> tuple[int, ...]:
     if not match.windows:
         return ()
@@ -131,17 +138,20 @@ def _lines(
         if code:
             # The code mask counts every token before trimming or skipping a line.
             tokens = list(terms._tokens(lines[i], {}))
+            mask = prose.get(i) if prose else None
             words = {
                 w
-                for k, (w, _) in enumerate(tokens, offset)
-                if w in weights and code.layout.code[k] == 1
+                for k, (w, pos) in enumerate(tokens, offset)
+                if w in weights
+                and (not mask or not mask[len(lines[i][:pos].encode())])
+                and (terms._body_word(code, k) if bodies is not None else code.layout.code[k] == 1)
             }
             offset += len(tokens)
         else:
             words = {w for w, _ in terms._tokens(line, {}) if w in weights}
         if not 3 <= len(line) <= 124 or not line.replace("\t", "").isprintable():
             continue
-        if words:
+        if words and (bodies is None or any(i + 1 in area for area in bodies)):
             nearby = 1.0 if start <= i < start + 2 * width else 0.6
             options.append(_Line(i + 1, len(line.encode()), words, nearby / (1 + len(line) / 110)))
 
@@ -158,6 +168,8 @@ def _lines(
         seen.update(best.words)
         remaining -= best.size
         options.remove(best)
+    if require_all and not seen.issuperset(weights):
+        return ()
     return tuple(sorted(chosen))
 
 
@@ -277,8 +289,10 @@ def suggest(
 ) -> LinkedPair | tuple[tuple[str, tuple[int, ...]], ...]:
     query, sources, preview = request.query, request.sources, request.preview
     if query.count("?") == 2:
-        from loom import file_question_candidates
+        from loom import file_question_candidates, file_test_preview
 
+        if mixed := file_test_preview.suggest(request, texts, openings):
+            return mixed
         return file_question_candidates.suggest(request, texts, openings)
     context, _, question = query.rpartition(". ")
     compound = len(list(passages._ASK.finditer(query))) > 1
