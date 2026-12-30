@@ -29021,11 +29021,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       takes a row whose case ClickHouse folds otherwise than the write path (a final sigma,
       a titlecase digraph), where the row's stored text holds the character itself rather
       than the `\u` escape `memory.set` and `memory.bulk_set` store. With no match the
-      caller reads, N answers a failure as a sweep
-      that matched nothing; N-1 answered it as the call's error. Both builds tombstone
-      through the same cascade and read each other's tombstones, so the upgrade and a
-      rollback need no step. A sweep issued on N-1 after a Postgres restore is issued again
-      on N.
+      caller reads, N answers a failure as a sweep that matched nothing; N-1 answered it
+      as the call's error. Both builds tombstone through the same cascade and read each
+      other's tombstones, so the upgrade and a rollback need no step. A sweep issued on
+      N-1 after a Postgres restore is issued again on N.
       `tests/unit/test_blacklist_sweep.py` and `tests/unit/test_pg_authority.py` check N's
       side; the mixed-version gate does not check this rule.
 

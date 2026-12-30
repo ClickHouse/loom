@@ -4316,17 +4316,18 @@ tombstoned one included.
   every sweep holds its store figures back (`request_work.withhold_store_parts`): neither
   its `Server-Timing` nor its ledger row carries a statement count, rows or bytes read.
   Under the Postgres authority the match reads every live head of the scope, the
-  namespace's and its shadow's with the label columns each is judged by, in statements
-  that run uncounted in the request too, since how many it takes grows with the heads the
-  caller cannot read. Its governance removal record names the pattern alone, and a sweep
-  writes it whatever it matched, on either authority, so whether a record exists says
-  nothing of such matches either. Two channels can still tell. The response time, with the
-  ledger row's timings (`latency_ms` and the stage timings), grows with their tombstones,
-  far more than for `memory.delete_version`: one call tombstones up to 5,000 of them, each
-  part of 500 a protection read, a head read and an insert, and under the Postgres
-  authority it grows with every head of the scope its match reads. On ClickHouse the match
-  query's CPU, which grows with the matches it sorts and returns, is the request's, and
-  `cost.summary` joins it to the request by its id.
+  namespace's and its shadow's, or every namespace of the org, with the label columns
+  each is judged by, in statements that run uncounted in the request too, since how many
+  it takes grows with the heads the caller cannot read. Its governance removal record
+  names the pattern alone, and a sweep writes it whatever it matched, on either
+  authority, so whether a record exists says nothing of such matches either. Two channels
+  can still tell. The response time, with the ledger row's timings (`latency_ms` and the
+  stage timings), grows with their tombstones, far more than for `memory.delete_version`:
+  one call tombstones up to 5,000 of them, each part of 500 a protection read, a head
+  read and an insert, and under the Postgres authority it grows with every head of the
+  scope its match reads. On ClickHouse the match query's CPU, which grows with the
+  matches it sorts and returns, is the request's, and `cost.summary` joins it to the
+  request by its id.
 - **Documents.** A source address is one document across a target and its shadow
   (`source_claims.document_pair`). `knowledge.get` serves the newest document the request
   admits under either name; with `include_superseded` it serves a deleted one only when

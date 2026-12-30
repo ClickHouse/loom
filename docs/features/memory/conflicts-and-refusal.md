@@ -1559,10 +1559,11 @@ authority it matches the authority's live heads with the write path's own matche
 row ClickHouse does not hold yet, or still holds deleted after a restore of Postgres
 alone, is matched too ([storage authority](../../architecture/storage-authority.md)).
 Either way it judges each row's current text once more before it tombstones it: a row
-rewritten in between stays when the pattern no longer matches it. `tombstoned`, the `memory.tombstoned` events and the drop rows count the rows
-the sweep deleted and no other. A match the caller cannot read, such as a labelled row it
-does not hold, is tombstoned too, with no count, event or drop row, and a sweep's
-`Server-Timing` and ledger row carry no statement figures
+rewritten in between stays when the pattern no longer matches it. `tombstoned`, the
+`memory.tombstoned` events and the drop rows count the rows the sweep deleted and no
+other. A match the caller cannot read, such as a labelled row it does not hold, is
+tombstoned too, with no count, event or drop row, and a sweep's `Server-Timing` and
+ledger row carry no statement figures
 ([labels](../../architecture/labels.md#one-current-version-per-key)), so neither says
 whether there were such matches. A row that changes under each of its tries stays, and
 `error` says so: call `blacklist.sweep(pattern_id)` again. A `memory.set` or

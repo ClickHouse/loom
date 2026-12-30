@@ -73,7 +73,7 @@ from server.memory.app import webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 from server.memory.domain.protection import is_protected, protected_sql
-from server.memory.store import protection_gate
+from server.memory.store import pg_memory, protection_gate
 from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import IdentityKey, MemoryRow, identity_key, stored_value_text
@@ -307,8 +307,6 @@ async def _live_pages(org: str, scoped: str | None) -> AsyncGenerator[list[Any]]
     """The authority's live heads of a namespace pattern's namespace and its derived
     shadow, or of every namespace of the org, `HEAD_PAGE` a read in key order, sealed
     (`pg_memory.swept_heads`)."""
-    from server.memory.store import pg_memory
-
     for name in [None] if scoped is None else naming.key_names(scoped):
         after: IdentityKey | None = None
         while True:
@@ -326,8 +324,6 @@ def _judged(
     judged on the sweep's thread: whether the caller reads it (`served`), whether a person
     stands behind it, and its namespace and id. A head matches live as `sweep_where` reads
     a row: no tombstone stamp (the read's own condition) and not `tombstoned`."""
-    from server.memory.store import pg_memory
-
     out = []
     for record in page:
         head = pg_memory.open_swept(record)
