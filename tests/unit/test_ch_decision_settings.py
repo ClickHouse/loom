@@ -163,7 +163,7 @@ from server.identity.app import (
     public_grant,
 )
 from server.identity.domain import relations
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.identity.domain.relations import RelationDef
 from server.identity.store import grants as grants_store
 from server.identity.store import instance_transfers, namespace_census, public_previews
@@ -301,6 +301,7 @@ from server.memory.app import (
     declassify,
     derived_erasure,
     entity_person_erasure,
+    evidence_reads,
     items_gone,
     labels,
     link_ends,
@@ -4781,6 +4782,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "session digests named by served links": lambda c: _through(
         link_ends, link_ends.withheld_digests("acme", "team", ["summary:s1"]), c
+    ),
+    # The live rows in a narrowed read scope pick the links memory.provenance serves it.
+    "link ends in a narrowed read scope": lambda c: evidence_reads._ends_in_scope(
+        "acme", "team", ["k1", "k2"], ReadFilters(scope="own_user", user_id="u1", session_id=None)
     ),
     "label heads of cited documents": lambda c: documents.head_reach(
         "acme",

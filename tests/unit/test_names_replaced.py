@@ -553,6 +553,29 @@ async def test_a_labelled_memory_linked_to_the_decision_takes_no_mark(
     assert [mark.memory_key for mark in found[row.ref].marks] == [STORE]
 
 
+async def test_a_kept_version_and_the_shared_one_at_a_key_are_marked_apart(
+    team: Team, labelled: None
+) -> None:
+    """A page that holds a key's shared version, stored in the target, and a person's kept
+    version of it, stored in the shadow under the same identity, as `memory.search` serves
+    a hit for each. Fails when the two are answered as one row of the target: one answer
+    would mark both, the shared text with a name only the kept text uses, spelled as the
+    kept text spells it, and a row that cannot be marked with the other's marks."""
+
+    async def marked(*rows: names_replaced.Noted) -> dict[upstream.RowRef, list[str]]:
+        found = await names_replaced.marks("o", rows, scope=WHOLE_NAMESPACE, op=OP)
+        return {ref: [mark.name for mark in got.marks] for ref, got in found.items()}
+
+    shared, kept = _noted("Start Redis before the tests."), _labelled_noted()
+    assert shared.ref.memory_key == kept.ref.memory_key and shared.ref != kept.ref
+    assert await marked(shared, kept) == {shared.ref: ["Redis"], kept.ref: ["REDIS_URL"]}
+    plain = _noted("Run the tests.")
+    assert await marked(plain, kept) == {kept.ref: ["REDIS_URL"]}
+    floated = kept._replace(stage="undecided")
+    assert await marked(shared, floated) == {shared.ref: ["Redis"]}
+    assert SHADOW not in team.names
+
+
 async def test_a_list_in_use_never_goes_cold(team: Team, clock: Clock) -> None:
     assert await _named() == [("REDIS_URL", "Redis")]
     for _ in range(3 * int(names_replaced.KEEP_S / names_replaced.REFRESH_S)):

@@ -383,8 +383,10 @@ async def test_a_narrowed_caller_sees_a_link_only_beside_a_key_it_reads_a_row_of
     """Fails when a token narrowed to one user or one session is served a link to a key
     only another user holds: the label judge (`link_ends.unserved_ends`) reads every
     writer's rows, so it would serve that key's name with the link's explanation and
-    evidence. One read of the live rows in the read scope judges every end the label judge
-    kept; a request that reads the whole namespace sends none."""
+    evidence. One read of the live rows in the read scope judges every end, those the label
+    judge hides too, so what it sends does not depend on them, and a link the label judge
+    hides stays out whatever that read answers; a request that reads the whole namespace
+    sends none."""
     rows = [_link("theirs", 13), _link("mine", 12, out=False), _link("secret", 11)]
     holders = {"mine": "u1", "theirs": "u2", "secret": "u1"}
     asked: list[tuple[list[str], ReadFilters]] = []
@@ -401,12 +403,12 @@ async def test_a_narrowed_caller_sees_a_link_only_beside_a_key_it_reads_a_row_of
         ]
 
     monkeypatch.setattr(evidence_reads, "unserved_ends", unserved_ends)
-    monkeypatch.setattr(evidence_reads, "kind_heads", kind_heads, raising=False)
+    monkeypatch.setattr(evidence_reads, "kind_heads", kind_heads)
     out = await provenance(_Linked(rows), "", scope)
     listed = [(link.direction, link.memory_key) for link in out.links]
     if scope.narrowed:
         assert listed == [("in", "mine")]
-        assert asked == [(["mine", "theirs"], scope)]
+        assert asked == [(["mine", "secret", "theirs"], scope)]
     else:
         assert listed == [("out", "theirs"), ("in", "mine")]
         assert asked == []

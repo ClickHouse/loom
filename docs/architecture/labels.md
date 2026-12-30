@@ -1070,9 +1070,11 @@ The other labelled tables follow the same placement:
   The upstream notes and the marks of a replaced decision read a served shadow row under
   the shadow's target (`upstream.RowRef.under_target`): a condition whose target is the
   shadow holds none of its label sets and reads every row of it, and the row's edges are
-  stored under the target. The list of replaced decisions a process keeps for every reader
-  of a namespace holds the target's decisions alone, so a decision stored in the shadow
-  marks no memory.
+  stored under the target. Each row is still answered under the name it was served from,
+  with the marks of its own text, so a kept version and the shared one at its key are
+  marked apart. The list of replaced decisions a process keeps for every reader of a
+  namespace holds the target's decisions alone, so a decision stored in the shadow marks
+  no memory.
 - A Postgres document head (`knowledge_heads`) serves text only through a keyed read that
   applies `admits` to the head it fetched (`section_slice`) or that pairs it with the
   `documents` rows the caller then filters. The head lists, revisions, hashes and serving

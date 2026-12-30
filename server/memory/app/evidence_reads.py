@@ -6,11 +6,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Any, Final
 
 from server.core import audit_label, label_scope, pg
+from server.core.ch import decision_reads
 from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.app.restricted_access import reads_named_namespace
@@ -393,6 +394,18 @@ def _link_row_at(row: Mapping[str, Any]) -> tuple[str, str, str, str, str]:
     )
 
 
+async def _ends_in_scope(
+    org: str, namespace: str, ends: Collection[str], scope: ReadFilters
+) -> set[str]:
+    """Of `ends`, the keys with a live row in the read `scope` that the request's label
+    scope admits (`reads.kind_heads`), all in one read: the label condition is the
+    statement's own, so the read is the same whichever of them the label judge hides. A
+    decision read: it picks the links a narrowed request is served."""
+    with decision_reads():
+        heads = await kind_heads(org, namespace, sorted(ends), scope=scope)
+    return {h.memory_key for h in heads}
+
+
 async def _served_links(
     org: str, namespace: str, key: str, scope: ReadFilters
 ) -> list[dict[str, Any]]:
@@ -417,9 +430,7 @@ async def _served_links(
         ends = {_other_end(r, key) for r in rows}
         unserved = await unserved_ends(org, namespace, ends)
         if scope.narrowed:
-            # One read of every end the label judge kept.
-            heads = await kind_heads(org, namespace, sorted(ends - unserved), scope=scope)
-            unserved |= ends - {h.memory_key for h in heads}
+            unserved |= ends - await _ends_in_scope(org, namespace, ends, scope)
         return [r for r in rows if _other_end(r, key) not in unserved]
 
     listed, _ = await filled(
