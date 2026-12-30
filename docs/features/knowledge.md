@@ -12225,9 +12225,15 @@ default 20) bounds the listed documents and every finding's samples.
   model, distinct versions, characters per chunk) and its decisions. A person's kept
   document in the namespace's derived shadow beside the shared one at its address is
   listed as a document of its own, with its own chunks, retired versions, `revisions` and
-  change notes. A document a write moved between the namespace and its shadow keeps the
-  retired versions and revisions it left under the other name. A kept document neither
-  takes the history of a deleted shared one nor lends its own to the shared one.
+  change notes, the anchors, open marks and edges (`derived_from`, `derived_into`) stored
+  under its name ([labels](../architecture/labels.md#reading-a-shadow)), and on a report
+  of that one document a `stale_history`, which for a document stored in the shadow holds
+  its open marks alone. A document a write moved between the namespace and its
+  shadow keeps the retired versions and revisions it left under the other name, and a
+  document moved into the shadow the mark episodes it left in the namespace. A kept
+  document neither takes the history of a deleted shared one nor lends its own to the
+  shared one. A caller whose labels do not admit the kept document is served the shared
+  one, with the shared one's sections alone.
   `listed_complete` says whether the list holds every live document (under the Postgres authority, also
   that every commit was published and the listed rows were checked). Under the Postgres
   authority the document sections read ClickHouse, which can trail what Postgres

@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from server.code.domain.index.remote import RepoReference
 from server.core.content_tag import CONTENT
@@ -403,6 +403,11 @@ class InspectDocument(BaseModel):
     # open marks. Null when the read failed (`skipped` says why) and for a deleted document.
     anchors: list[AnchorOut] | None = None
     marks: list[MarkOut] | None = None
+
+    # The name the document's row is stored under, the namespace or its derived shadow (a
+    # labelled document's), which its revisions, marks, anchors and links are read
+    # under; '' for a source's copy, which none is read for. Not served.
+    _stored_in: str = PrivateAttr(default="")
 
 
 class IngestJob(BaseModel):

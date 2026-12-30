@@ -2349,6 +2349,30 @@ holding a text by address: the target's and its shadow's at one address count on
 take one place a section key. A place carries the namespace of the record that holds it,
 the target's when both do, and the report names it from that record.
 
+`knowledge.inspect` reads each listed document's anchors, open marks and links, and the
+mark history of the one document a report names and the row that words its notes, under
+the name that stores the row the report serves (`InspectDocument._stored_in`): a
+person's kept document and the shared one at its address each show their own, and a
+caller whose labels do not admit the shadow's row is served the target's and reads the
+target's sections alone, with the statements of an address the shadow holds nothing at.
+A mark row holds no label column, and one shadow address holds in turn the documents of
+label sets a caller may not read: a write over a document its writer is not served
+removes it and stores its own. So a history reads no episode and no ended edge of a
+shadow (`marks_read`'s `open_only`): a document stored there shows its open marks alone,
+and the shadow lends no episode to a document moved from it. A document stored in the
+shadow takes the episodes of the target when a labelled write moved it from there
+(`serving.in_history_of`), as its revisions do. The notes are worded from the row stored
+under that name when the condition admits it, by the target's review rules, and a code
+document's redraft command names the target, in every reader's notes
+(`text_owner.text_owner`). The open marks and live edges under the stored name are those
+every reader of the document's marks and links reads (`knowledge.get` among them),
+including what the write path leaves there: a write over a document its writer is not
+served decides and stores its own as over none, so the `derived_from` edges that document
+left stay live unless the write sends its own, and a removal refused for a legal hold, for
+holds that cannot be read, or for a head moved or not yet published
+(`writes._head_after_removing_unserved`) leaves that document's open marks and edges at
+the address.
+
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and
 `reads.row_dates`, `pg_memory.guidance_heads_in` under the Postgres authority): the scope
