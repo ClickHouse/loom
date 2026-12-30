@@ -347,6 +347,25 @@ def test_a_local_can_be_the_only_reference_to_a_returned_field(
     }
 
 
+def test_a_yield_can_start_at_column_zero_inside_parentheses() -> None:
+    text = (
+        "def settle(invoice, limit, account):\n"
+        "    if invoice.overdue and account.credit < limit:\n"
+        "        invoice.skip_transfer = True\n"
+        "        return None\n"
+        "    result = (\n"
+        "yield invoice.balance\n"
+        "    )\n"
+        "    return result\n"
+    )
+    files = reports._LOCAL | {reports._OWNER: text}
+    index = linked._catalog(text=files, linked=False)
+    lazy = index.catalog.defer_sources(lambda *_: files, expected_commit=linked._HEAD)
+    assert lazy
+    for source in (index, lazy):
+        assert source.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD) == (reports._OWNER,)
+
+
 def test_the_parser_normalizes_the_field_name_in_an_alias() -> None:
     text = "def transfer(invoice):\n    total = invoice.balance\uff3fdue\n    return total\n"
     assert file_passage_terms._python_results(_PATH, {_PATH: text}, {}) == {

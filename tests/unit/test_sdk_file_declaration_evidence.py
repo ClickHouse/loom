@@ -77,6 +77,16 @@ def test_key_spelling_reports_the_declaration_and_bounded_sections() -> None:
     )
 
 
+def test_linked_returns_share_the_setup_parse_budget() -> None:
+    padding = ("#" + "-" * 1022 + "\n") * 129
+    files = {_BATCH: _DECLARATION + padding, _DRIVER: _READER + padding}
+    local = _local(files, ())
+    assert local.declaration_evidence(_KEY, expected_commit=_REV) == (
+        ("matching_key_spelling", (_BATCH, 2, 16), (_DRIVER, 1, 8)),
+        ("matching_key_spelling", (_BATCH, 2, 16), (_DRIVER, 9, 16)),
+    )
+
+
 @pytest.mark.parametrize("padding", range(8))
 @pytest.mark.parametrize("read_first", [True, False])
 def test_a_key_section_stays_inside_the_reader(padding: int, read_first: bool) -> None:
