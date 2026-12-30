@@ -301,10 +301,8 @@ def _runtime_expression(value: ast.expr, known: Mapping[str, object], depth: int
                     return False
                 if result is None:
                     live.append(part)
-            if len(live) == 1:
-                return _runtime_expression(live[0], known, depth + 1)
-            # A fallback between data reads is possible. Predicates can contradict each other.
-            return bool(live) and all(_runtime_read(part, known) for part in live)
+            # A local can be the negation of another operand.
+            return len(live) == 1 and _runtime_expression(live[0], known, depth + 1)
     return _runtime_read(value, known)
 
 
@@ -327,7 +325,15 @@ def _blocked(
                 and (result := _truth(value, known)) is not None
             ):
                 known[name] = result
-            elif _runtime_expression(value, known):
+            elif _runtime_expression(value, known) or (
+                # A lookup may supply a data value before a named fallback is read.
+                isinstance(value, ast.BoolOp)
+                and isinstance(value.op, ast.Or)
+                and len(value.values) == 2
+                and isinstance(value.values[0], (ast.Call, ast.Subscript))
+                and isinstance(value.values[1], ast.Name)
+                and all(_runtime_read(part, known) for part in value.values)
+            ):
                 known.pop(name, None)
             else:
                 known[name] = value
@@ -805,6 +811,12 @@ def _initializer_fields(cls: ast.ClassDef, call: ast.Call, module: ast.Module) -
         # The new instance supplies the first positional argument.
         if not len(params) - len(fn.args.defaults) <= len(call.args) + 1 <= len(params):
             return None
+        targets = {params[0]}
+        targets.update(
+            name
+            for name, arg in zip(params[1:], call.args, strict=False)
+            if isinstance(arg, ast.Name)
+        )
         for step in _body(fn):
             match step:
                 case ast.Pass():
@@ -812,7 +824,7 @@ def _initializer_fields(cls: ast.ClassDef, call: ast.Call, module: ast.Module) -
                 case ast.Assign(
                     [ast.Attribute(ast.Name(target), attr)],
                     ast.Constant() | ast.List([]) | ast.Dict([], []) | ast.Tuple([]),
-                ) if target in params:
+                ) if target in targets:
                     if target != params[0]:
                         fields.add(attr)
                 case _:

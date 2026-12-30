@@ -1468,6 +1468,39 @@ def test_constructor_arguments_match_the_executable_fixture(
     )
 
 
+@pytest.mark.parametrize("imported", [False, True])
+@pytest.mark.parametrize(
+    "argument,statement,expected",
+    [
+        ("", "order.labels = []", ()),
+        ("None", "order.weight = 0", ()),
+        ("order", "other.weight = 0", ()),
+        ("order, None", "other.weight = 0", ()),
+        ("", "self.inspect = None", ()),
+        ("order", "self.validate = None", ()),
+        ("", "self.weight = 0", _PAIR),
+        ("order", "order.weight = 0", _PAIR),
+    ],
+)
+def test_a_constructor_can_write_only_to_a_supplied_object(
+    imported: bool, argument: str, statement: str, expected: tuple[str, ...]
+) -> None:
+    source = _SOURCE.replace("Parcel(order)", f"Parcel({argument})")
+    receiver = _RECEIVER.replace(
+        "self, order): pass", f"self, order=None, other=None): {statement}"
+    )
+    if imported:
+        source = "from .runtime import current\n" + source.replace(
+            "parcel.inspect(order,", "parcel.inspect(current,"
+        )
+    _check_bindings(
+        source,
+        receiver=receiver,
+        expected=expected,
+        **{"shop/runtime.py": "from carriers import CurrentOrder\ncurrent = CurrentOrder()\n"},
+    )
+
+
 @pytest.mark.parametrize("before", ["if verify:", "return ship_order"])
 @pytest.mark.parametrize(
     "source,expected",
@@ -1892,3 +1925,21 @@ def test_only_separate_local_results_can_support_several_exit_checks(
         + ": raise RuntimeError\n    return ship_order",
     )
     _check_bindings(source, expected=expected)
+
+
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "steps,expected",
+    [
+        ("if order.active or inactive", ()),
+        ("alias = inactive\n    if alias or order.active", ()),
+        ("enabled = order.active or inactive\n    if enabled", ()),
+        ("if not (order.active and inactive)", ()),
+        ("if False or inactive", _PAIR),
+    ],
+)
+def test_an_alias_can_contradict_another_operand(
+    point: str, steps: str, expected: tuple[str, ...]
+) -> None:
+    setup = f"inactive = not order.active\n    {steps}: raise RuntimeError\n    "
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
