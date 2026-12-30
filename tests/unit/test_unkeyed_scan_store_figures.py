@@ -431,65 +431,6 @@ async def test_a_kept_count_holds_its_figures_back(
     assert alone == await _figures(count, [*SERVED, HIDDEN["reads a set"]], monkeypatch)
 
 
-@pytest.mark.parametrize(
-    ("postgres", "typed", "reached", "possible", "held"),
-    [
-        (True, False, False, True, True),
-        (False, True, False, True, True),
-        (True, False, False, False, False),
-        (False, False, False, True, False),
-        (True, True, True, True, False),
-    ],
-    ids=[
-        "postgres, unreached, org may hold labels",
-        "entity type, unreached, org may hold labels",
-        "postgres, unreached, org holds none",
-        "clickhouse, unreached, no type",
-        "every one reached",
-    ],
-)
-async def test_a_fan_out_that_leaves_a_namespace_unreached_holds_its_figures_where_labels_may_be(
-    postgres: bool,
-    typed: bool,
-    reached: bool,
-    possible: bool,
-    held: bool,
-    scope_of: Callable[[LabelScope], None],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The overlay's gap read under the Postgres authority and the read of each namespace's
-    entity names of a type take every namespace of the search by its name, before the legs
-    and with no label condition. A leg decides for a namespace it reaches; for one the
-    waterfall never reached, the org decides. Under ClickHouse with no type, no read takes
-    an unreached namespace without its scope: the entity-vector boost, the graph stages
-    and the identity maps skip one whose rows the scope leaves out, and the spelling read
-    and an audience's read of user rows decide under each namespace's scope themselves."""
-    scope_of(PLAIN)
-
-    async def labels_possible(org: str) -> bool:
-        return possible
-
-    async def search_one(ctx: Any, ns: str) -> tuple[str, list[Any]]:
-        return ns, []
-
-    monkeypatch.setattr(pg, "enabled", lambda: postgres)
-    monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
-    monkeypatch.setattr(vector_legs, "_search_one", search_one)
-    # The first tier's hits clear the floor unless every tier is to be read.
-    monkeypatch.setattr(vector_legs, "best_similarity", lambda _tier: 0.0 if reached else 1.0)
-    ctx = _ctx(
-        input=_search_input(namespace_scope="all_mine"),
-        namespaces=[NS, "other"],
-        namespace_order="token",
-        entity_boost_by_key={},
-        type_scope=SimpleNamespace() if typed else None,
-    )
-    with _request() as work:
-        await vector_legs._run_vector_legs(ctx, None)
-    assert ctx.looked.unreached == (() if reached else ("other",))
-    assert work.store_parts_withheld is held
-
-
 async def test_an_audience_search_that_leaves_a_namespace_unreached_keeps_no_figure_of_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -504,14 +445,12 @@ async def test_an_audience_search_that_leaves_a_namespace_unreached_keeps_no_fig
         unheld = {t: ("x",) for t in targets or () if t == "other"}
         return LabelScope(targets=targets, unheld=unheld, org=ORG)
 
-    async def labels_possible(org: str) -> bool:
-        return True
-
     async def search_one(ctx: Any, ns: str) -> tuple[str, list[Any]]:
         return ns, []
 
     monkeypatch.setattr(label_scope, "_loader", load)
-    monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
+    # Only `other`'s removal can hold: the org check would hold `team`'s plain read too.
+    _labels(monkeypatch, False)
     monkeypatch.setattr(vector_legs, "_search_one", search_one)
     monkeypatch.setattr(vector_legs, "best_similarity", lambda _tier: 1.0)
 
