@@ -18,10 +18,12 @@ report that matches a link or a parse record to a live document by its address a
 hidden document's edges, record, warnings or section headings show under a readable
 document of the other name at the same address, or an address live under both names counts
 twice (`document_links.gone_sources`, `document_parses.parse_coverage`, `over_budget`,
-`warned`, a hashless record current by version included); a near-duplicate rule that keeps
-a readable document out by the check-off switch or frontmatter of a document of the other
-name at its address, one the reader may not read among them
-(`near_duplicates.section_counts`).
+`warned`, a hashless record current by version included), or a same-text read that counts
+the documents under both names at one address as one (`identical_bodies`); a near-duplicate
+rule that keeps a readable document out by the check-off switch or frontmatter of a
+document of the other name at its address, or by the switch of a version the reader does
+not read (`near_duplicates.section_counts`); and a keyed read that serves shadow rows when
+the label sets could not be read.
 """
 
 from __future__ import annotations
@@ -196,6 +198,20 @@ async def test_chunks_at_admitted_keys_judge_a_shadow_chunk_under_its_target(
     assert set(asked) == {(NS,)}
 
 
+@pytest.mark.page_documents
+async def test_a_page_whose_label_sets_went_unread_serves_no_shadow_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Label state that cannot be read fails closed: the target's own rows alone."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows_unread=True)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    rows = await documents.page_documents(ORG, ADDRESSES, ch=_documents_ch())  # type: ignore[arg-type]
+    assert [(r["namespace"], r["source_uri"]) for r in rows] == [(NS, "own.md")]
+
+
 async def test_a_greps_hit_text_judges_a_shadow_row_under_its_target(
     asked: list[tuple[str, ...] | None],
 ) -> None:
@@ -337,7 +353,9 @@ async def test_the_near_duplicate_rule_keeps_out_only_documents_the_reader_reads
     """The check-off switch of a document is its own: a hidden shadow document at `x.md`
     kept out of the checks, and a record at `z.md` kept out by its frontmatter under the
     shadow, keep the readable target documents at those addresses in the rule. A readable
-    target document kept out by its switch (`y.md`) or its record (`w.md`) stays out."""
+    target document kept out by its switch (`y.md`) or its record (`w.md`) stays out. The
+    switch is read under the label condition: the shadow's `c.md`, rewritten under a set the
+    reader does not hold with the switch on, keeps its readable first version's chunk in."""
     ch = KeptCH(
         tmp_path,
         *(ddl(t) for t in ("documents", "document_parses", "chunks", "chunk_supersessions")),
@@ -348,5 +366,28 @@ async def test_the_near_duplicate_rule_keeps_out_only_documents_the_reader_reads
     await ch.execute(_doc("x.md", label=OTHER, check_off=1))
     await _parse(ch, NS, "w.md", sha="", fm_check=0)
     await _parse(ch, SHADOW, "z.md", sha="", fm_check=0)
+    await ch.execute(_doc("c.md"))
+    await ch.execute(_chunk("c.md"))
+    await ch.execute(_doc("c.md", label=OTHER, version=2, check_off=1))
     counts = await near_duplicates.section_counts(ORG, NS, model=MODEL, ch=ch)
-    assert [c["source_uri"] for c in counts] == ["x.md", "z.md"]
+    assert [c["source_uri"] for c in counts] == ["c.md", "x.md", "z.md"]
+
+
+async def test_the_same_text_read_counts_a_document_under_each_name_it_is_served_from(
+    kept: KeptCH, asked: list[tuple[str, ...] | None]
+) -> None:
+    """`same.md` is live and readable under both names, and both records hold one section
+    text: two documents. The hidden shadow document at `x.md`, whose record holds it too,
+    is not counted."""
+    await kept.execute(_doc("same.md", ns=NS, sha="s"))
+    await _parse(kept, NS, "same.md", sha="s", big=True)
+    await kept.execute(_doc("same.md", sha="s2"))
+    await _parse(kept, SHADOW, "same.md", sha="s2", big=True)
+    await kept.execute(_doc("x.md", ns=NS, sha="x"))
+    await kept.execute(_doc("x.md", label=OTHER, sha="x"))
+    await _parse(kept, SHADOW, "x.md", sha="x", big=True)
+    bodies, cut = await document_parses.identical_bodies(ORG, NS, min_chars=5, ch=kept)
+    assert not cut
+    assert [(b["body_sha256"], b["documents"], b["places"]) for b in bodies] == [
+        ("h", 2, [("same.md", "k1"), ("same.md", "k1")])
+    ]

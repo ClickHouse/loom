@@ -860,7 +860,9 @@ async def identical_bodies(
 ) -> tuple[list[IdenticalBody], bool]:
     """The section texts of at least `min_chars` characters that the current records of
     two or more of the namespace's live documents hold, by text hash, each with its first
-    IDENTICAL_PLACES places: documents with `check_off` or `loom-check: false` left out.
+    IDENTICAL_PLACES places: documents with `check_off` or `loom-check: false` left out. A
+    document is counted by namespace and address, so the target's and its shadow's at one
+    address, both read, are two.
     With `source_uri`, only the texts that document holds, its own places first. True
     when texts past the first IDENTICAL_BODIES_MAX were left."""
     params: dict[str, Any] = {
@@ -887,7 +889,8 @@ async def identical_bodies(
     )
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT tupleElement(s, 'body_sha256') AS body, uniqExact(p.source_uri) AS documents,
+        SELECT tupleElement(s, 'body_sha256') AS body,
+               uniqExact(p.namespace, p.source_uri) AS documents,
                arraySlice(arraySort(x -> (tupleElement(x, 1) != {{uri:String}}, x),
                                     groupArray((p.source_uri, tupleElement(s, 'key')))),
                           1, {{places:UInt32}}) AS places
