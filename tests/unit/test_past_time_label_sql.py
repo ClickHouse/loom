@@ -218,10 +218,11 @@ def _held(
     kind: str = "semantic",
     label_set: int | None = None,
     row: int | None = None,
+    removed: tuple[str, ...] = (),
 ) -> str:
     """A version of `KEY` in `namespace`, carrying the shadow's label set there unless
-    `label_set` names another, of the row its set names unless `row` does; a hypothesis
-    refuted when `kind` is one."""
+    `label_set` names another, of the row its set names unless `row` does, with the
+    removal entries `removed`; a hypothesis refuted when `kind` is one."""
     if label_set is None:
         label_set = SHADOW_SET if namespace == SHADOW else 0
     deleted_at = "'2026-01-02 00:00:00'" if deleted else "NULL"
@@ -230,7 +231,7 @@ def _held(
         f"('{ORG}', '{namespace}', 'a', '-', '-', '{KEY}',"
         f" '00000000-0000-0000-0000-00000000000{label_set if row is None else row}', '{kind}',"
         f" '{value}', '{value.lower() * 64}', {version}, '2026-01-01 00:00:00', {deleted_at},"
-        f" [], {label_set}, {expires}, {tags})"
+        f" {list(removed)}, {label_set}, {expires}, {tags})"
     )
 
 
@@ -478,6 +479,32 @@ async def test_a_row_reads_as_cut_by_an_older_version_of_its_id_the_reader_can_r
         }
         cut = ({row}, {row: cutting}) if older else (set(), {})
         assert chain._cut_rows({row: versions}, read) == cut
+
+
+async def test_the_chain_ladder_reads_the_label_columns_of_each_row_s_oldest_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shadow holds two versions of the target row's id the reader may read, both
+    older than the target row, under two sets, the older one carrying a removal entry.
+    Fails when the oldest-version read takes the label columns of another version than the
+    oldest: the record would note a set or removals the version that cuts the row lacks."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW: (SHADOW_SET, SHADOW_SET + 1)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    target = _held(NS, V3, "C")
+    rows = (
+        _held(SHADOW, V1, "A", row=0, removed=(ENTRY,)),
+        _held(SHADOW, V2, "B", label_set=SHADOW_SET + 1, row=0),
+        target,
+    )
+    ch: Any = _shadowed(rows, (target,))  # answers as the read's client does
+    read = await upstream_reads.ladder_versions_by_name(
+        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
+    )
+    shadow_row = (SHADOW, "00000000-0000-0000-0000-000000000000")
+    assert read.oldest[shadow_row] == OldestVersion(SHADOW, V1, SHADOW_SET, (ENTRY,))
 
 
 async def test_the_upstream_ladder_merges_both_names_past_the_limit(
