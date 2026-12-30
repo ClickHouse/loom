@@ -1524,6 +1524,7 @@ async def export(
     out: Path,
     with_memory_history: bool = False,
     with_activity: bool = False,
+    with_mirrored_turns: bool = False,
 ) -> dict[str, Any]:
     """Write the bundle; return its manifest. Every read sees the source's latest writes,
     on whichever replica it lands: an erasure's, and the deletions of one that completed."""
@@ -1532,7 +1533,9 @@ async def export(
             raise TransferRefused(f"{quoted(org)}: {reason}")
     if with_memory_history and (pg.enabled() or settings.storage != "clickhouse"):
         raise TransferRefused("--with-memory-history requires ClickHouse alone")
-    if with_activity and (pg.enabled() or settings.storage != "clickhouse"):
+    if (with_activity or with_mirrored_turns) and (
+        pg.enabled() or settings.storage != "clickhouse"
+    ):
         raise TransferRefused("--with-activity requires ClickHouse alone")
     with sequential_reads():
         return await _export(
@@ -1541,7 +1544,8 @@ async def export(
             namespaces=namespaces,
             out=out,
             with_memory_history=with_memory_history,
-            with_activity=with_activity,
+            with_activity=with_activity or with_mirrored_turns,
+            with_mirrored_turns=with_mirrored_turns,
         )
 
 
@@ -1553,6 +1557,7 @@ async def _export(
     out: Path,
     with_memory_history: bool = False,
     with_activity: bool = False,
+    with_mirrored_turns: bool = False,
 ) -> dict[str, Any]:
     from server.core import pg
 
@@ -1596,7 +1601,10 @@ async def _export(
     await refuse_unpublished_documents(content)
     await _refuse_owed_deletions(ch, content)
     async with BundleWriter(
-        out, with_memory_history=with_memory_history, with_activity=with_activity
+        out,
+        with_memory_history=with_memory_history,
+        with_activity=with_activity,
+        with_mirrored_turns=with_mirrored_turns,
     ) as w:
         rows = [r for r in rows if r["namespace"] in selected.get(r["org"], ())]
         grants = [g for g in grants if g["namespace"] in content.get(g["org"], ())]

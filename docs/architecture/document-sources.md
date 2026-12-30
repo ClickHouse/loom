@@ -3908,19 +3908,25 @@ reads, exports or erases a mirror by name, and the threat model's rows hold for 
 A platform admin's `audit.mirror_purges` that names a namespace reaches the
 `knowledge.document.purged` rows of every mirror the namespace has had, a forgotten one
 included, each answered under the namespace with `mirror: true`, never under the mirror's
-name. A row names its document by the sha256 of its address, its cause and the pass that
-purged it (an erasure's id), so an operator can take the documents an erasure purged in a
-mirror out of backups and snapshots kept outside Loom. Every other caller, and every caller
-with auth off, is refused the op with the same 403 whatever the namespace. A mirror has no
-directory row and appears in no namespace listing or usage view; a deleted name keeps its
-mirror and counts as in use (`namespace_census.in_use`, with the same code as any other
-reason, whatever the mirror holds) until a namespace erasure, or the mirror-erase command,
-writes its `loom.knowledge_mirrors` row `deleted`. A namespace erasure does that last, after
-the mirror's rows (the row holds names only), so an erased name can be registered again and
-gets a new mirror. An erasure of a name that has ever had a mirror covers every mirror it
-had, a new owner's erasure included, since the registry keeps them. The migration that
-enables the refusal first looks for namespaces of the reserved form, registered or holding
-rows, and refuses to run, naming them, if it finds any.
+name. A row names its document by a keyed hash of its address bound to the mirror
+(`address_hmac`), its cause and the pass that purged it (an erasure's id), and the op's
+`document` takes each address a stored address (it ends in `#<source id>`) may name with
+that id, and each address any other value may name with the id of every source of the
+namespace of the link's kind (of every source for a value of no source kind's link form),
+active or removed, hashing each form in each of those mirrors (no link finds a worker
+source's copy, stored at an address the server builds), so an operator can take the
+documents an erasure purged in a mirror out of backups and snapshots kept outside Loom.
+Every other caller, and every caller with auth off, is refused the op with the same 403
+whatever the namespace. A mirror has no directory row and appears in no namespace listing or
+usage view; a deleted name keeps its mirror and counts as in use (`namespace_census.in_use`,
+with the same code as any other reason, whatever the mirror holds) until a namespace
+erasure, or the mirror-erase command, writes its `loom.knowledge_mirrors` row `deleted`. A
+namespace erasure does that last, after the mirror's rows (the row holds names only), so an
+erased name can be registered again and gets a new mirror. An erasure of a name that has
+ever had a mirror covers every mirror it had, a new owner's erasure included, since the
+registry keeps them. The migration that enables the refusal first looks for namespaces of
+the reserved form, registered or holding rows, and refuses to run, naming them, if it finds
+any.
 
 A `recording` source whose audience is each meeting's attendees writes into the mirror
 too. Its turn runs there under the mirror's worker identity, its own state is kept under
@@ -5226,9 +5232,9 @@ the pass, so a backlog longer than a pass still leaves the turn's listing and th
 sources their time. It reads the change list from the row's cursor a page at a time: a page
 asks each corpus the source reads (each shared drive item's, and the account's own for its
 other items) for its changes, 1,000 a request, and stops asking it once more than its even
-share of `knowledge_source_feed_changes_per_page` are in, so it holds at most that share and
-1,000 more for each corpus. Each changed file comes with its permissions where Drive gives
-them (it leaves them out for a shared drive's files and for a file the account may not
+share of `knowledge_source_feed_changes_per_page`, at least 1, are in: at most that share
+and 1,000 more for each corpus. Each changed file comes with its permissions where Drive
+gives them (it leaves them out for a shared drive's files and for a file the account may not
 share, whose list is read on its own then), and the turn has the namespace's writer write a
 head row for the copy's live content version with the new list's access group. A removed
 file's copy takes `unread`. A rate limit or a refused credential on a list read, a list read
@@ -6308,7 +6314,8 @@ rules or the namespace's speaker suppression cannot be read, nothing is listed o
 and the source reads `blocked`. The turn takes the bound gate (`source_gate.current()`),
 its held set and its cut-off, and fails `gate_missing` before any request when none is
 bound. Of the four it reads only the legal holds again, by address: before each of its
-purge calls and before it writes a thread without its messages past retention
+purge calls and before it writes a thread without its messages past retention, and an
+archive import's judgement of such a thread reads them too, its preview's included
 ([older versions and originals](legal-holds.md#older-versions-and-originals)). A token
 that lost `reactions:read` while an opt-out reaction is set ends the turn
 `credential_invalid` before any read, since every listing would then answer no reaction.
@@ -6558,7 +6565,14 @@ A reply whose root the export lacks is `root_not_in_archive`, and so is a reply 
 day than a root in a day file past the reader's bounds. A name a rule compares that cannot
 be looked up pauses the job (`participants_unreadable`). Messages count as live sync
 writes them, so the figures add up: `messages` is the messages skipped plus those planned,
-and `not_read` the day files never read.
+and `not_read` the day files never read. A thread's `retention` count and its write take
+one cut-off: where the retention cut-off would leave a part of a thread that started
+before it and that the turn's held set does not cover, the leg reads the legal holds by
+address once as it judges the thread
+([older versions and originals](legal-holds.md#older-versions-and-originals)), a thread a
+hold covers there is planned whole with none of its messages counted `retention`, and the
+import's write renders from that answer. Holds that cannot be read there fail the job's
+turn.
 
 The leg saves its counts and position on the job row at most every 10 seconds and at each
 stop. A channel's index goes on the job's `index` row, so a later turn resumes without

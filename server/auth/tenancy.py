@@ -63,12 +63,10 @@ from server.core.errors import (
     DirectoryReconcilingError,
     DomainClaimedError,
     NotFoundError,
-    OrgDeleteGraceError,
     OrgExistsError,
     OrgMovingError,
     OrgNameRetiredError,
     OrgNotFoundError,
-    OrgNotSuspendedError,
     OrgSuspendedError,
     OwnerClaimSpentError,
     PreconditionFailedError,
@@ -739,10 +737,6 @@ def _raise_router_refusal(
         raise OrgExistsError(reason, org)
     if status == 409 and code == "ORG_NAME_RETIRED":
         raise OrgNameRetiredError(org)
-    if status == 409 and code == "ORG_NOT_SUSPENDED":
-        raise OrgNotSuspendedError(reason, org)
-    if status == 409 and code == "ORG_DELETE_GRACE":
-        raise OrgDeleteGraceError(reason, org, str(answer.get("deletable_at", "")))
     if status == 409 and code == "CELL_FULL":
         raise CellFullError(reason)
     if status == 409 and code == "PRECONDITION_FAILED":
