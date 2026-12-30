@@ -51,6 +51,7 @@ def _set_chunk(user: str = "u") -> SearchHit:
         source="chunk",
         parent_memory_key="lesson_a",
         identity=("bot", user, "memory.set:lesson_a"),
+        row_namespace="ns",
         chunk_sha256="sha",
     )
 
@@ -347,17 +348,29 @@ async def test_a_failed_read_after_the_legs_drops_only_the_chunks_of_its_keys(
     assert noted == ["set_chunks_dropped"]
 
 
+_SHARED_BODY = "The replica lagged after the merge storm. " * 80
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kept_body",
+    [
+        "The tier was resized and the lag cleared. " * 80,
+        # an edit that keeps the shared row's first passages: chunk 0 has one index and
+        # hash under both names, and the kept value, served first, cuts both
+        _SHARED_BODY + "The kept copy adds a closing line of its own.",
+    ],
+    ids=["another_text", "an_edit"],
+)
 async def test_under_postgres_a_shared_row_and_its_kept_version_each_take_their_own_value(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, kept_body: str
 ) -> None:
     """One identity holds `lesson_a` in the namespace, shared, and in its shadow, a person's
     kept version under label set 7, each with its own value. For a reader of both, each
-    served row's value comes from its own head, so each chunk is named by the row stored
-    where the chunk is."""
+    served row's value comes from its own head, and each chunk is named by the row stored
+    where the chunk is, even when the kept value also cuts the shared row's chunk."""
     shadow = naming.shadow_of("ns")
-    bodies = {"ns": "The replica lagged after the merge storm. " * 80}
-    bodies[shadow] = "The tier was resized and the lag cleared. " * 80
+    bodies = {"ns": _SHARED_BODY, shadow: kept_body}
     heads: dict[tuple[str, ...], dict[str, Any]] = {
         ("clickhouse", ns, "bot", "u", "s1", "lesson_a"): {
             "namespace": ns,
@@ -390,7 +403,7 @@ async def test_under_postgres_a_shared_row_and_its_kept_version_each_take_their_
                 "memory_type": "semantic",
                 "content_sha256": "",
             }
-            for ns, version in ((shadow, 2), ("ns", 1))
+            for ns, version in ((shadow, 2), ("ns", 1))  # newest first, as the read orders
         ]
     )
     chunks = {
@@ -403,7 +416,10 @@ async def test_under_postgres_a_shared_row_and_its_kept_version_each_take_their_
     }
     reader = LabelScope(targets=("ns",), org="clickhouse", shadows={shadow: (7,)})
     named = await pool._set_chunk_rows(ch, _q(label=reader), list(chunks.values()))
-    assert {chunk.sha: (row.version, row.content_sha256) for chunk, row in named.items()} == {
-        chunks[ns].chunk_sha256: (version, sha256_value(bodies[ns]))
+    assert {
+        (chunk.namespace, chunk.sha): (row.version, row.content_sha256)
+        for chunk, row in named.items()
+    } == {
+        (ns, chunks[ns].chunk_sha256): (version, sha256_value(bodies[ns]))
         for ns, version in (("ns", 1), (shadow, 2))
     }

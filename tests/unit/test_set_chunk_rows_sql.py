@@ -31,6 +31,8 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary no
 
 LONG_V1 = "The replica lagged after the merge storm. " * 80
 LONG_V2 = "The tier was resized and the lag cleared. " * 80
+# An edit of LONG_V1 that keeps its first four chunks and changes its last.
+EDITED_V1 = LONG_V1 + "The kept copy adds a closing line of its own."
 
 
 def _row(
@@ -70,9 +72,9 @@ def _local_ch(*rows: list[str]) -> LocalCH:
     return LocalCH(*EMBEDDINGS, ddl("memory"), *(statement for row in rows for statement in row))
 
 
-def _chunk(user: str, value: Any, index: int = 0, namespace: str = "") -> SearchHit:
+def _chunk(user: str, value: Any, index: int = 0, namespace: str = "ns") -> SearchHit:
     """The pooled hit of `value`'s chunk `index`, as the chunk leg builds it, stored in
-    `namespace` ('' for a leg that read none)."""
+    `namespace`."""
     passage = plan_set_chunks(value, "semantic", "lesson_a")[0][index][0]
     (sha,) = {s for i, s in set_chunk_identities(value, "semantic", "lesson_a") if i == index}
     return SearchHit(
@@ -89,7 +91,7 @@ def _chunk(user: str, value: Any, index: int = 0, namespace: str = "") -> Search
 
 
 def _named(chunk: SearchHit, session: str, version: int, value: Any) -> dict[Any, SetChunkRow]:
-    key = ChunkId("bot", "u", "lesson_a", 0, chunk.chunk_sha256)
+    key = ChunkId("bot", "u", "lesson_a", 0, chunk.chunk_sha256, "ns")
     return {
         key: SetChunkRow(
             ("bot", "u", session), version, (), "", False, sha256_value(value), "semantic"
@@ -396,3 +398,30 @@ async def test_each_chunk_folds_onto_the_hit_of_its_own_row() -> None:
         (h.row_namespace, h.rank_score, h.content_excerpt, h.score_components["folded_chunks"])
         for h in folded
     ] == [(SHADOW, 0.9, kept.content_excerpt, 1.0), ("ns", 0.5, "shared", 1.0)]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_edit_that_keeps_a_passage_names_only_its_own_chunk_of_it() -> None:
+    # the kept version is an edit of the shared row that keeps passage 0, so the two rows'
+    # chunk 0 have one index and hash. The newer kept version is served first and its value
+    # cuts the shared row's chunk too: each chunk is named by the row stored where it is
+    ch = _local_ch(
+        _row("u", "s1", 1, LONG_V1, tags="['team']"),
+        _row("u", "s1", 2, EDITED_V1, tags="['mine']", namespace=SHADOW, label_set=7),
+    )
+    shared, kept = _chunk("u", LONG_V1), _chunk("u", EDITED_V1, namespace=SHADOW)
+    assert shared.chunk_sha256 == kept.chunk_sha256
+    sha = shared.chunk_sha256
+    in_namespace = SetChunkRow(
+        ("bot", "u", "s1"), 1, ("team",), "", False, sha256_value(LONG_V1), "semantic"
+    )
+    in_shadow = SetChunkRow(
+        ("bot", "u", "s1"), 2, ("mine",), "", False, sha256_value(EDITED_V1), "semantic"
+    )
+    named = await _set_chunk_rows(ch, _reader(7), [shared])
+    assert named == {ChunkId("bot", "u", "lesson_a", 0, sha, "ns"): in_namespace}
+    named = await _set_chunk_rows(ch, _reader(7), [shared, kept])
+    assert named == {
+        ChunkId("bot", "u", "lesson_a", 0, sha, "ns"): in_namespace,
+        ChunkId("bot", "u", "lesson_a", 0, sha, SHADOW): in_shadow,
+    }

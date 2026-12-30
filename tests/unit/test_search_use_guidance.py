@@ -523,6 +523,7 @@ async def test_a_folded_passage_remembers_the_type_even_when_the_head_read_faile
         content_excerpt="the matching passage",
         chunk_sha256=sha,
         distance=0.1,
+        row_namespace="n",
     )
 
     async def found():
@@ -1053,6 +1054,7 @@ async def test_a_shared_passage_keeps_the_whole_digest_between_promotions(
         rank_score=0.6,
         version=8,
         content_sha256=digest,
+        row_namespace="n",
     )
     chunk = SearchHit(
         memory_key=f"chunk:memory.set:{key}:0",
@@ -1064,9 +1066,10 @@ async def test_a_shared_passage_keeps_the_whole_digest_between_promotions(
         chunk_sha256="c" * 64,
         distance=0.1,
         rank_score=0.9,
+        row_namespace="n",
     )
     rows = {
-        ChunkId("a", "u", key, 0, "c" * 64): SetChunkRow(
+        ChunkId("a", "u", key, 0, "c" * 64, "n"): SetChunkRow(
             identity, 8, (), "asserted", False, digest, "semantic"
         )
     }

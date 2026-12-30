@@ -192,14 +192,14 @@ class SetChunkRow(NamedTuple):
 
 class ChunkId(NamedTuple):
     """A pooled set chunk: its writer, its parent key, its own index and hash, and the
-    namespace it is stored in, its row's ('' when its leg read none)."""
+    namespace it is stored in, its row's."""
 
     agent: str
     user_id: str
     memory_key: str
     chunk_index: int
     sha: str
-    namespace: str = ""
+    namespace: str
 
 
 def fold_set_chunks(
@@ -450,9 +450,7 @@ async def _set_chunk_rows(
             ):
                 continue
             for c in chunks:
-                # a chunk whose leg read no namespace is in the read's, as `row_key_of` reads
-                # a row that names none
-                stored = q.scope == "shared" or (c.namespace or q.namespace) == row.namespace
+                stored = q.scope == "shared" or c.namespace == row.namespace
                 if stored and (c.chunk_index, c.sha) in cuts:
                     out.setdefault(
                         c,
