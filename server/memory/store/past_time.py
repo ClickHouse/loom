@@ -386,7 +386,8 @@ _LADDER_SQL = """
 
 # Today's row of each key, a live one, whole: a primary-key range a key. A key may hold a
 # live row in the namespace and one in each shadow the request reads (a person's kept
-# version beside the shared one), and the read keeps the one a read by key serves.
+# version beside the shared one): of the rows the condition reads, the read keeps the one
+# a read by key picks.
 _TODAY_SQL = (
     _MEMORY_FINAL_PROJECTION
     + """
@@ -447,7 +448,7 @@ async def rows_today(
 ) -> dict[KeyId, MemoryRow]:
     """Today's row of each of `ids` inside `scope`, whole and with its text: of the key's
     live rows in the namespace and the shadows the request reads, under its label
-    condition, the one a read by key serves (`_HEAD_BY_KEY`). A key that is deleted or
+    condition, the one a read by key picks (`_HEAD_BY_KEY`). A key that is deleted or
     holds no row the request reads is absent. Under the Postgres authority the rows are the
     authority's heads, read under the same condition (`pg_memory.first_live_heads`)."""
     if not ids:

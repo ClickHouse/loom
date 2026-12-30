@@ -758,8 +758,8 @@ row of a key a run relied on (`past_time.rows_today`) and the rows at a kind's k
 (`reads.kind_heads`) read the heads of the namespace and of each shadow the request reads,
 under the condition their ClickHouse statements take, which names no table
 (`pg_memory.first_live_heads`, `pg_memory.readable_key_heads`). A key's kept version and
-its shared one answer as in ClickHouse: today's row is the one a read by key serves
-(`past_time._HEAD_BY_KEY`), and a kind's rows hold both.
+its shared one answer as in ClickHouse: today's row is, of the rows its condition reads,
+the one a read by key picks (`past_time._HEAD_BY_KEY`), and a kind's rows hold both.
 `live_heads` judges the heads of the namespaces it is given under their scope: in the
 `WHERE` of the Postgres heads, and with `admits` after ClickHouse resolves each key's head
 in the namespaces `key_sql` names. Read for every namespace, as an id's holders are, it

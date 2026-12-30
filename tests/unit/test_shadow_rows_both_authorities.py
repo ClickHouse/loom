@@ -28,7 +28,7 @@ from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import past_time, pg_memory, reads
-from server.memory.store.rows import identity_key, key_in_namespace
+from server.memory.store.rows import key_in_namespace
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH, ddl
 from tests.unit.memory_rows import projection_row
@@ -161,17 +161,16 @@ def _head(r: _Row) -> dict[str, Any]:
 
 
 class _Authority:
-    """The Postgres authority's heads of `loom.memory`, as the memory store's reads of them
-    answer: by exact key (`heads_by_keys`), at keys of one namespace (`live_key_heads`),
-    and under a label scope (`first_live_heads`, `readable_key_heads`), whose statements
-    render its condition with no table (`label_scope.pg_namespaces`), which keeps a row as
+    """The Postgres authority's heads of `loom.memory`, as its reads of them under a label
+    scope answer (`first_live_heads`, `readable_key_heads`): their statements render the
+    condition with no table (`label_scope.pg_namespaces`), which keeps a row as
     `label_scope.admits` keeps a fetched one. Each read is one statement, counted."""
 
     def __init__(self, rows: tuple[_Row, ...]) -> None:
         self.heads = [_head(r) for r in rows]
         self.statements = 0
 
-    def _live(self, org: str, scope: ReadFilters = WHOLE_NAMESPACE) -> list[dict[str, Any]]:
+    def _live(self, org: str, scope: ReadFilters) -> list[dict[str, Any]]:
         self.statements += 1
         return [
             h
@@ -179,19 +178,6 @@ class _Authority:
             if h["org"] == org
             and h["tombstoned_at"] is None
             and row_in_read_scope(scope, h["user_id"], h["session_id"])
-        ]
-
-    async def heads_by_keys(self, keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
-        wanted = set(keys)
-        return {identity_key(h): h for h in self._live(ORG) if identity_key(h) in wanted}
-
-    async def live_key_heads(
-        self, org: str, namespace: str, keys: Any, *, scope: ReadFilters, **_: Any
-    ) -> list[dict[str, Any]]:
-        return [
-            h
-            for h in self._live(org, scope)
-            if h["namespace"] == namespace and h["memory_key"] in keys
         ]
 
     async def first_live_heads(
@@ -232,8 +218,8 @@ async def _answers(
         ch = RecordedCH(ddl("memory"), *map(_insert, rows))
     else:
         monkeypatch.setattr(pg, "enabled", lambda: True)
-        for read in ("heads_by_keys", "live_key_heads", "first_live_heads", "readable_key_heads"):
-            monkeypatch.setattr(pg_memory, read, getattr(heads, read), raising=False)
+        for read in ("first_live_heads", "readable_key_heads"):
+            monkeypatch.setattr(pg_memory, read, getattr(heads, read))
     today = await past_time.rows_today(ORG, NS, IDS, scope=WHOLE_NAMESPACE, ch=ch)
     kinds = await reads.kind_heads(ORG, NS, KEYS, scope=WHOLE_NAMESPACE, ch=ch)
     sent = heads.statements if ch is None else len(ch.answers)
@@ -304,9 +290,11 @@ async def test_each_postgres_read_binds_the_condition_in_one_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each Postgres read sends one statement: the scope's condition as `pg_namespaces`
-    renders it with no table, as the ClickHouse statement's names no table, every value
-    bound, and no namespace term of its own beside it, which would leave out the shadow
-    rows the condition reads. A read of the namespace alone fails on the first assertion."""
+    renders it with no table, as the ClickHouse statement's names no table, and beside it
+    at the top level the names alone (`pg_key`), the target's and the readable shadow's,
+    which bound each key to an index lookup per name; every value bound, and no namespace
+    term of its own, which would leave out the shadow rows the condition reads. A read of
+    the namespace alone fails on the first assertion."""
     sent: list[tuple[str, list[Any]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[Any]:
@@ -320,8 +308,10 @@ async def test_each_postgres_read_binds_the_condition_in_one_statement(
     await pg_memory.readable_key_heads(ORG, ["k"], label=ANA, scope=own)
     for (sql, args), bound in zip(sent, (["o", *([p] for p in key)], ["o", ["k"]]), strict=True):
         where = label_scope.pg_namespaces(ANA, label_scope.binder(bound))
-        assert where in sql and SHADOW in args
-        assert not re.search(r"\bnamespace\s*=\s*\$", sql.replace(where, ""))
-        assert args[: len(bound)] == bound and args[len(bound) :] == ["u-1"]
+        names = label_scope.pg_key(ANA, label_scope.binder(bound))
+        assert f"org = $1 AND {names} AND {where}" in sql and [NS, SHADOW] in args
+        rest = sql.replace(where, "").replace(names, "")
+        assert not re.search(r"\bnamespace\s*=\s*(?:\$|ANY)", rest)
+        assert args == [*bound, "u-1"]
         assert {int(n) for n in re.findall(r"\$(\d+)", sql)} == set(range(1, len(args) + 1))
     assert len(sent) == 2

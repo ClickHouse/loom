@@ -30,6 +30,10 @@ NS = "team"
 SHADOW = naming.shadow_of(NS)
 # The shadow's label set the reader may read, and one it may not.
 READ_SET, UNREAD_SET = 7, 8
+# A removal entry a head of the namespace carries.
+REMOVED = "e1#4:everyone"
+# The memory a shared head and a person's kept version of it hold.
+KEPT_ID = "00000000-0000-4000-8000-000000000011"
 _DELETED = datetime(2026, 1, 2)
 
 
@@ -72,6 +76,7 @@ async def _write(conn: Any, org: str, rows: list[dict[str, Any]]) -> None:
             tombstoned_at=_DELETED if r.get("deleted") else None,
             expires_at=_DELETED if r.get("expired") else None,
             label_set_id=r.get("label_set", 0),
+            reach_removed=list(r.get("removed", ())),
         )
         full.pop("value_text")
         await conn.execute(
@@ -88,7 +93,7 @@ async def _write(conn: Any, org: str, rows: list[dict[str, Any]]) -> None:
     await seal_as_boot(conn)
 
 
-_HEADS = [
+_HEADS: list[dict[str, Any]] = [
     # the only head is in the shadow
     {"key": "shadow_only", "namespace": SHADOW, "version": 5, "label_set": READ_SET},
     # the namespace's newer head was stamped deleted; the shadow's older one is live
@@ -103,6 +108,39 @@ _HEADS = [
     {"key": "unread", "namespace": SHADOW, "version": 3, "label_set": UNREAD_SET},
     # another user's head
     {"key": "theirs", "namespace": NS, "version": 2, "user_id": "u2"},
+    # a person's kept version in the shadow, newer than the shared head at its identity
+    {"key": "kept", "namespace": NS, "version": 10, "memory_id": KEPT_ID},
+    {
+        "key": "kept",
+        "namespace": SHADOW,
+        "version": 11,
+        "label_set": READ_SET,
+        "memory_id": KEPT_ID,
+    },
+    # a head that carries a removal entry
+    {"key": "removed", "namespace": NS, "version": 1, "removed": [REMOVED]},
+]
+_IDS = [("a", r.get("user_id", "-"), "-", r["key"]) for r in _HEADS]
+_KEYS = sorted({r["key"] for r in _HEADS})
+# Under the fixture's scope: today's row of each key, and the rows at the keys, each by its
+# name and version.
+_TODAY = {
+    "shadow_only": (SHADOW, 5),
+    "stamped": (SHADOW, 6),
+    "both": (NS, 8),
+    "theirs": (NS, 2),
+    "kept": (SHADOW, 11),
+    "removed": (NS, 1),
+}
+_KINDS = [
+    ("both", NS, 8),
+    ("both", SHADOW, 7),
+    ("kept", NS, 10),
+    ("kept", SHADOW, 11),
+    ("removed", NS, 1),
+    ("shadow_only", SHADOW, 5),
+    ("stamped", SHADOW, 6),
+    ("theirs", NS, 2),
 ]
 
 
@@ -127,7 +165,7 @@ async def test_the_authoritys_head_of_a_key_is_the_one_a_read_by_key_serves(head
     not read, or one outside its read scope, is returned."""
     org = unique_org("past-time-heads-pg")
     await _write(heads, org, _HEADS)
-    ids = [("a", r.get("user_id", "-"), "-", r["key"]) for r in _HEADS]
+    ids = _IDS
 
     def judged(found: dict[Any, past_time.Head]) -> dict[str, tuple[int, bool]]:
         return {k[3]: (h.version, h.tombstoned_at is not None) for k, h in found.items()}
@@ -139,44 +177,76 @@ async def test_the_authoritys_head_of_a_key_is_the_one_a_read_by_key_serves(head
         "both": (8, False),
         "deleted": (4, True),
         "theirs": (2, False),
+        "kept": (11, False),
+        "removed": (1, False),
     }
     own = ReadFilters(scope="own_user", user_id="-", session_id=None)
     assert "theirs" not in judged(await past_time._authority_heads(org, NS, ids, own))
+
+
+async def _three_reads(
+    org: str, scope: ReadFilters
+) -> tuple[dict[str, tuple[str, int]], list[tuple[str, str, int]], set[str]]:
+    """Today's row of each key, the rows at the keys and the keys the past-time head check
+    holds a head of, as the authority answers them inside `scope`."""
+    from server.memory.store import reads
+
+    today = await past_time.rows_today(org, NS, _IDS, scope=scope)
+    kinds = await reads.kind_heads(org, NS, _KEYS, scope=scope)
+    checked = await past_time._authority_heads(org, NS, _IDS, scope)
+    return (
+        {k[3]: (r.namespace, int(r.version)) for k, r in today.items()},
+        sorted((h.memory_key, h.namespace, h.version) for h in kinds),
+        {k[3] for k in checked},
+    )
 
 
 async def test_today_s_rows_and_a_kind_s_rows_are_read_in_the_shadow_the_reader_reads(
     heads: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Today's row of a key (`past_time.rows_today`) is the newest live head of the key in
-    the namespace and the shadow under the reader's condition, and the rows at a kind's
-    keys (`reads.kind_heads`) are every live head there, as the ClickHouse statements read
-    them. Fails when either reads the namespace alone (no shadow head), or serves a deleted
-    head, one of a label set the reader may not read, or one outside its read scope."""
-    from server.memory.store import reads
-
+    the namespace and the shadow under the reader's condition, a person's kept version
+    over the older shared head among them, and the rows at a kind's keys
+    (`reads.kind_heads`) are every live head there, both of those, as the ClickHouse
+    statements read them. Fails when either reads the namespace alone (no shadow head), or
+    serves a deleted head, one of a label set the reader may not read, or one outside its
+    read scope."""
     org = unique_org("today-kind-heads-pg")
     await _write(heads, org, _HEADS)
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    ids = [("a", r.get("user_id", "-"), "-", r["key"]) for r in _HEADS]
-    today = await past_time.rows_today(org, NS, ids, scope=WHOLE_NAMESPACE)
-    assert {k[3]: (r.namespace, r.version) for k, r in today.items()} == {
-        "shadow_only": (SHADOW, 5),
-        "stamped": (SHADOW, 6),
-        "both": (NS, 8),
-        "theirs": (NS, 2),
-    }
-    keys = sorted({r["key"] for r in _HEADS})
-    kinds = await reads.kind_heads(org, NS, keys, scope=WHOLE_NAMESPACE)
-    assert sorted((h.memory_key, h.namespace, h.version) for h in kinds) == [
-        ("both", NS, 8),
-        ("both", SHADOW, 7),
-        ("shadow_only", SHADOW, 5),
-        ("stamped", SHADOW, 6),
-        ("theirs", NS, 2),
-    ]
+    today, kinds, _ = await _three_reads(org, WHOLE_NAMESPACE)
+    assert today == _TODAY
+    assert kinds == _KINDS
     own = ReadFilters(scope="own_user", user_id="-", session_id=None)
-    assert "theirs" not in {k[3] for k in await past_time.rows_today(org, NS, ids, scope=own)}
-    assert "theirs" not in {h.memory_key for h in await reads.kind_heads(org, NS, keys, scope=own)}
+    today, kinds, _ = await _three_reads(org, own)
+    assert "theirs" not in today and "theirs" not in {k for k, _, _ in kinds}
+
+
+@pytest.mark.parametrize(
+    "left_out",
+    [{"unheld": {NS: (REMOVED,)}}, {"summary_unread": True}],
+    ids=["entry_not_held", "removals_unread"],
+)
+async def test_a_head_carrying_an_entry_the_reader_does_not_hold_is_read_by_none(
+    heads: Any, monkeypatch: pytest.MonkeyPatch, left_out: dict[str, Any]
+) -> None:
+    """A removal entry the reader does not hold, or removals that could not be read, leave
+    out the head that carries one from today's rows, a kind's rows and the past-time head
+    check alike, and every other head reads as it does without them. Fails when the
+    condition is tested after a read by the names alone stops at that head, or not at
+    all."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW: (READ_SET,)}, **left_out)
+
+    org = unique_org("removal-heads-pg")
+    await _write(heads, org, _HEADS)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(label_scope, "_loader", load)
+    today, kinds, checked = await _three_reads(org, WHOLE_NAMESPACE)
+    assert today == {k: v for k, v in _TODAY.items() if k != "removed"}
+    assert kinds == [row for row in _KINDS if row[0] != "removed"]
+    assert "removed" not in checked and "kept" in checked
 
 
 @pytest.mark.parametrize("deleted_shadow", [False, True])

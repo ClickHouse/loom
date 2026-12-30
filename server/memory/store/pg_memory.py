@@ -3588,9 +3588,13 @@ async def served_key_heads(
     if not ids:
         return {}
     args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
-    where = "c.org = $1 AND " + label_scope.pg_namespaces(
-        label, label_scope.binder(args), table="loom.memory"
-    )
+    bind = label_scope.binder(args)
+    condition = label_scope.pg_namespaces(label, bind, table="loom.memory")
+    # The names alone (`pg_key`) beside the condition, which holds the namespace only
+    # inside an OR of a term per name and so bounds no index: each key is then a
+    # primary-key lookup per name. They hold every name the condition admits.
+    names = label_scope.pg_key(label, bind, table="loom.memory")
+    where = f"c.org = $1 AND {names} AND {condition}"
     where += _live_sql(include_tombstoned, include_expired=include_expired)
     pick = (
         "SELECT DISTINCT ON (agent, user_id, session_id, memory_key) c.* "
@@ -3611,14 +3615,18 @@ async def first_live_heads(
     """`past_time.rows_today` from the authority: of each exact key's live heads, expired
     ones included, in the names `label` reads and kept by its condition, inside `scope`,
     the first in `WILDCARD_KEY_ORDER`, as the ClickHouse statement keeps one
-    (`past_time._HEAD_BY_KEY`). The condition names no table, as that statement's does, so
-    a key's kept version and its shared one answer as one head. A key with none is
-    absent."""
+    (`past_time._HEAD_BY_KEY`): a key's kept version and its shared one answer as one
+    head. The condition names no table, as that statement's does, so it leaves out the
+    reader's own rows of a set read on those rows alone and the versions a publication
+    request lets in. A key with none is absent."""
     ids = [i for i in ids if not pg.unstorable(i)]
     if not ids or pg.unstorable((org, *(label.targets or ()))):
         return {}  # no head holds what Postgres cannot store
     args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
-    where = "c.org = $1 AND " + label_scope.pg_namespaces(label, label_scope.binder(args))
+    bind = label_scope.binder(args)
+    condition = label_scope.pg_namespaces(label, bind)
+    # The names alone, as `served_key_heads` binds them.
+    where = f"c.org = $1 AND {label_scope.pg_key(label, bind)} AND {condition}"
     pick = (
         "SELECT DISTINCT ON (agent, user_id, session_id, memory_key) c.* "
         "FROM loom.memory_current c "
@@ -5493,18 +5501,23 @@ async def live_key_heads(
 async def readable_key_heads(
     org: str, keys: Sequence[str], *, label: LabelScope, scope: ReadFilters
 ) -> list[dict[str, Any]]:
-    """`reads.kind_heads` from the authority: the live heads of `keys` in the names `label`
-    reads and kept by its condition, of every identity `scope` may read. The condition
-    names no table, as the ClickHouse statement's does, so a key's kept version and its
-    shared one are two heads."""
+    """`reads.kind_heads` from the authority: every live head of `keys` in the names
+    `label` reads and kept by its condition, of every identity `scope` may read, so a
+    key's kept version and its shared one are two heads. The condition names no table, as
+    the ClickHouse statement's does, so it leaves out the reader's own rows of a set read
+    on those rows alone and the versions a publication request lets in."""
     wanted = sorted({k for k in keys if not pg.unstorable(k)})
     if not wanted or pg.unstorable((org, *(label.targets or ()))):
         return []  # no head holds what Postgres cannot store
     args: list[Any] = [org, wanted]
-    where = label_scope.pg_namespaces(label, label_scope.binder(args))
+    bind = label_scope.binder(args)
+    condition = label_scope.pg_namespaces(label, bind)
+    # The names alone, as `served_key_heads` binds them: with the keys, a lookup in
+    # `memory_current_by_key` per name.
+    names = label_scope.pg_key(label, bind)
     rows = await pg.fetch(
         f"SELECT {_COUNTED_ROW} FROM loom.memory_current c {_COUNTERS} "
-        f"WHERE org = $1 AND {where} AND memory_key = ANY($2::text[]) "
+        f"WHERE org = $1 AND {names} AND {condition} AND memory_key = ANY($2::text[]) "
         f"AND row->>'tombstoned_at' IS NULL{pg_scope_and(scope, args)}",
         *args,
     )
