@@ -1688,10 +1688,25 @@ code plane's closure, each link that adds a change
 or issue to it ([closure](#closure-in-the-code-plane)), and the bisect's causes, each
 link that names a cause it keeps ([cause ranking](#authority-in-cause-ranking)). A
 decision chain notes each item asserting a link it keeps that is no decision
-([lineage links](decision-lineage.md#lineage-links)). A per-item decision is
-noted as a read of the item it governs from by the check that admitted it
-(`decision_mirror.admit`), for each one a read resolves, which notes more than an
-answer that drops its link serves and never less.
+([lineage links](decision-lineage.md#lineage-links)). A per-item decision's row carries
+the item it governs from (`_decision_row`), so an answer that serves it, as an end or as
+the item asserting a link, and a chain that places or counts it, note that item as read.
+
+The reads that resolve the finding records and decisions at the ends and owners of a
+page's rows run before the owner check, so they also resolve the ends of rows it then
+drops. What they note for an answer stays off the request (`_unnoted`): no row or item
+served, no shadow their label scopes let in, no per-item row those scopes leave out, no
+platform grant that admitted a check and no check a repeat of the call must pass. Each
+namespace a record or a decision resolves in is one of the links read's scope, whose plan
+and label scope noted those when the scope was taken, before any row was read, and the
+mirror a per-item decision is stored in has no shadow a label scope reads. What still
+reaches the request, as from a step an audit page decides its rows in
+(`audit_pages.decided`): a check they could not verify marks the answer the server's, a
+count that failed marks the per-item entry, and a read that failed names its `degraded`
+entry and logs a line. So, unless a read or check of theirs fails, the run's record of the
+reads, the stored answer of an idempotent call, the `include_per_item` count and the
+`namespace.platform_access` audit rows are the same whether or not a row the reader may
+not read names a decision.
 
 A finding's address, `record:<namespace>/<schema>/<key>`, resolves to its record rather
 than a document head, as an owner and as an other end (`findings.resolve_records`): one
