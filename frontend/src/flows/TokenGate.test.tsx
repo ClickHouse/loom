@@ -15,7 +15,7 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     loginWithPassword: vi.fn(),
     selfSignup: vi.fn(),
-    setSession: vi.fn(),
+    setSession: vi.fn().mockResolvedValue(true),
     setToken: vi.fn(),
   };
 });

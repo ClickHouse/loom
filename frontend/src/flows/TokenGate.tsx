@@ -9,7 +9,7 @@ import { Panel } from "../components/ui/Panel";
 import { TabTrigger } from "../components/ui/TabTrigger";
 import { selfSignup, setSession, loginWithPassword } from "../api";
 import { SIGN_IN_FROM, markSignInStarted, type TokenClaims } from "../lib/boot";
-import { goToSso } from "../lib/navigation";
+import { goToSso, reloadPage } from "../lib/navigation";
 import { ApiError, errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { invitedNamespace, linkInAddress } from "../lib/inviteLink";
@@ -257,7 +257,7 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
     setErrRequestId("");
     try {
       const r = await loginWithPassword(ident, signinPassword, onOrgHost ? "" : signinOrg.trim());
-      setSession(r.token, r.refresh_token);
+      if (!(await setSession(r.token, r.refresh_token))) return reloadPage();
       onLogin();
     } catch (e) {
       // A sign-in leaves nothing behind to check: trying again is the next step.
@@ -299,7 +299,7 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
       // The new account holds the invitation's role: no link is left to accept. A grant
       // that failed opened the link again, so it stays in the address for the account.
       if (r.invite_accepted) history.replaceState(history.state, "", window.location.pathname + window.location.search);
-      setSession(r.token, r.refresh_token);
+      if (!(await setSession(r.token, r.refresh_token))) return reloadPage();
       onLogin();
     } catch (e) {
       if (invite && e instanceof ApiError && e.code === "SELF_SIGNUP_DISABLED") {
