@@ -962,7 +962,7 @@ async def test_a_citation_checks_the_items_of_the_cited_sets_alone(
     cited = await _cited(21)
     assert cited.shadows == {SHADOW: (21, 24)} and cited.per_item == {SHADOW: frozenset({21})}
     assert world.loads == [[101]] and world.check.asked == [[A, B]]
-    assert await _cited() == replace(cited, shadows={SHADOW: (24,)}, per_item={})
+    assert await _cited() == replace(cited, shadows={SHADOW: (24,)}, per_item={}, items_judged={})
 
 
 async def test_a_citation_has_the_whole_item_bound_and_leaves_the_requests_memos(
