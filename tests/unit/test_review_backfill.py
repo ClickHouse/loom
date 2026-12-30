@@ -440,9 +440,9 @@ async def test_a_day_full_of_decision_warnings_still_logs_the_stuck_backfill_onc
 def test_a_day_that_fills_the_decisions_keys_does_not_silence_the_next_days_warning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the keys of the warnings logged for each decision hold their date, or
-    their day is read past the leg's clock: a process that had warned of a thousand
-    decisions then warns of no further one until it restarts. A decision past a day's
+    """Fails when the keys of the warnings logged for each decision hold their date (a
+    process that had warned of a thousand decisions then warns of no further one until it
+    restarts), or when their day is read past the leg's clock. A decision past a day's
     thousandth is not warned of that day; the next day's room starts empty."""
     _fresh_logs(monkeypatch)
     monkeypatch.setattr(dr, "_now", lambda: T0)

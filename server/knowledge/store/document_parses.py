@@ -847,7 +847,8 @@ class IdenticalBody(TypedDict):
 
     body_sha256: str
     documents: int
-    places: list[tuple[str, str]]  # (source_uri, section key), in order
+    # (source_uri, section key, the namespace whose record holds it), in order
+    places: list[tuple[str, str, str]]
 
 
 async def identical_bodies(
@@ -861,8 +862,10 @@ async def identical_bodies(
     """The section texts of at least `min_chars` characters that the current records of
     two or more of the namespace's live documents hold, by text hash, each with its first
     IDENTICAL_PLACES places: documents with `check_off` or `loom-check: false` left out.
-    With `source_uri`, only the texts that document holds, its own places first. True
-    when texts past the first IDENTICAL_BODIES_MAX were left."""
+    Documents count by address and a place is one address and section key, named with
+    the namespace whose record holds it: the target's when the documents of both names
+    there hold it. With `source_uri`, only the texts that document holds, its own places
+    first. True when texts past the first IDENTICAL_BODIES_MAX were left."""
     params: dict[str, Any] = {
         "org": org,
         "uri": source_uri,
@@ -885,19 +888,25 @@ async def identical_bodies(
         if source_uri
         else ("", "")
     )
+    # One row a place: a target's name sorts before its shadow's, so `min` names a place
+    # both hold by the target's record.
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT tupleElement(s, 'body_sha256') AS body, uniqExact(p.source_uri) AS documents,
-               arraySlice(arrayDistinct(arraySort(
-                              x -> (tupleElement(x, 1) != {{uri:String}}, x),
-                              groupArray((p.source_uri, tupleElement(s, 'key'))))),
+        SELECT body, uniqExact(address) AS documents,
+               arraySlice(arraySort(x -> (tupleElement(x, 1) != {{uri:String}}, x),
+                                    groupArray((address, section_key, stored_in))),
                           1, {{places:UInt32}}) AS places
-        FROM {TABLE} AS p FINAL
-        ARRAY JOIN p.sections AS s
-        WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
-          AND p.fm_check != 0 AND tupleElement(s, 'body_sha256') != ''
-          AND tupleElement(s, 'end') - tupleElement(s, 'start') >= {{min_chars:UInt32}}
-          AND {current_of_live("", names, checked=True)}{own}
+        FROM (
+            SELECT tupleElement(s, 'body_sha256') AS body, p.source_uri AS address,
+                   tupleElement(s, 'key') AS section_key, min(p.namespace) AS stored_in
+            FROM {TABLE} AS p FINAL
+            ARRAY JOIN p.sections AS s
+            WHERE p.org = {{org:String}} AND {keys} AND p.tombstoned_at IS NULL
+              AND p.fm_check != 0 AND tupleElement(s, 'body_sha256') != ''
+              AND tupleElement(s, 'end') - tupleElement(s, 'start') >= {{min_chars:UInt32}}
+              AND {current_of_live("", names, checked=True)}{own}
+            GROUP BY body, address, section_key
+        )
         GROUP BY body
         HAVING documents >= 2{held}
         ORDER BY body
@@ -909,7 +918,7 @@ async def identical_bodies(
         IdenticalBody(
             body_sha256=str(r["body"]),
             documents=int(r["documents"]),
-            places=[(str(u), str(k)) for u, k in r["places"]],
+            places=[(str(u), str(k), str(n)) for u, k, n in r["places"]],
         )
         for r in rows[:IDENTICAL_BODIES_MAX]
     ]

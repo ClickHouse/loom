@@ -11320,6 +11320,7 @@ type GrantsInviteOutput struct {
 	URL              *string                       `json:"url,omitempty"`
 	ExpiresAt        Optional[string]              `json:"expires_at,omitempty"`
 	Emailed          *bool                         `json:"emailed,omitempty"`
+	SignsUp          *bool                         `json:"signs_up,omitempty"`
 }
 
 // GrantsListInput is the request to grants.list.
@@ -19557,6 +19558,7 @@ type MemoryCopyRuleListOutput struct {
 	Degraded              *[]string          `json:"degraded,omitempty"`
 	Rules                 *[]CopyRule        `json:"rules,omitempty"`
 	UnattendedRunsEnabled *bool              `json:"unattended_runs_enabled,omitempty"`
+	ProjectRuleID         *string            `json:"project_rule_id,omitempty"`
 }
 
 // MemoryCopyRuleRunInput is the request to memory.copy_rule.run.

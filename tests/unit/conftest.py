@@ -2937,19 +2937,6 @@ def _double_bound_at_import(modules_before: set[str]) -> bool:
     )
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _op_registry_imported() -> None:
-    """Import the op registry, and with it the module of every op's handler, before the
-    first test, as a server imports it before it serves (`server.main`). A handler imports
-    the registry inside a function (`labels.WriteContext.current`), so a run of files that
-    do not import it would first import those modules inside a test: inside the test's time
-    bounds and under its doubles, and `_test_double_bound_at_import_dropped` would drop them
-    all after it, for the next test to import again. A session-scoped setup is outside that
-    window.
-    """
-    import server.operations.registry  # noqa: F401 — imported for the modules it loads
-
-
 @pytest.fixture(autouse=True)
 def _test_double_bound_at_import_dropped() -> Iterator[None]:
     """After a test that left a test double bound in a source module it first imported, drop

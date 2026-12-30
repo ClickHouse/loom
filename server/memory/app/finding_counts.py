@@ -201,7 +201,9 @@ async def scheduled(org: str, namespace: str) -> bool:
     """Whether the namespace's counts are stored from now on: the curator worker is
     among the enabled workers and the namespace's curator mode is not `off`. It says
     nothing about the days already stored."""
-    return await curator_gates.deployment_on() and await curator_gates.mode_on(org, namespace)
+    return await curator_gates.deployment_on(org, namespace) and await curator_gates.mode_on(
+        org, namespace
+    )
 
 
 @dataclass(frozen=True)

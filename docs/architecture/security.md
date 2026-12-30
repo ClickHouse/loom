@@ -3327,8 +3327,16 @@ the dashboard's `cl` and `ck: person`. Its refresh token is bound to the OAuth c
 the session at `/oauth/revoke` on sign-out, and the sign-in writes `auth.password_signin`,
 or `auth.signin_denied` (`provider: password`, the refusal's reason) when the issue refuses
 the person.
-The dashboard keeps the refresh token with the id of its session, and refreshes only a
-token of that session, once a quarter of the access token's life is left or after a 401,
+
+The dashboard encrypts the access token and its refresh token together with AES-GCM.
+Each write uses a fresh random IV. Local storage holds the encrypted pair and IndexedDB
+holds the browser's non-exportable key. A copy of local storage alone cannot restore the
+session. Code running on the dashboard's origin can use the key. Without Web Crypto or
+key storage, the tokens stay in the tab's memory and a reload requires sign-in.
+A tab that opens a session saved by an older dashboard checks the refresh token's
+session id against the access token before saving the pair.
+
+The dashboard refreshes a session once a quarter of the access token's life is left or after a 401,
 and never for a call sent as the page closes. Since a refresh token spent twice ends its
 session, one tab of the browser refreshes at a time: under a Web Lock, or, where the browser
 has none (a page served over plain HTTP from another host), under a turn kept in local
