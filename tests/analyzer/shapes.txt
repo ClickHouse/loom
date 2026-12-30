@@ -7335,7 +7335,6 @@ d32e27c5d024	SELECT memory_id, org, namespace, agent, user_id, session_id, memor
 d330769dccd3	SELECT org, namespace, ? AS scope, count() AS rows FROM loom.entity_summaries GROUP BY org, namespace, scope
 d33d126bc7a2	SELECT relation, uniqExact(subject, object) AS triples FROM loom.entity_triple_rows WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND NOT inferred AND relation IN {forms:Array(String)
 d341febc332c	SELECT count() AS n FROM loom.memory_versions WHERE org = {org:String} AND (has({spellings:Array(String)}, lowerUTF8(replaceRegexpOne(verified_by, ?, ?))) OR has({spellings:Array(String)}, lowerUTF8(r
-d3459e8a42b1	SELECT source_uri, revision, superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {namespace:String} AND source_uri IN {uris:Array(String)} AND sourc
 d34bca563118	SELECT count() AS n FROM loom.knowledge_ingest_cancels WHERE (org = {org:String} AND namespace = {ns:String}) AND ?
 d3582ea1700f	DELETE FROM loom.read_receipts_private WHERE (org = {org:String} AND (namespace IN {ns:Array(String)} AND ts < {verified_at:DateTime})) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:Strin
 d35e5e34421a	SELECT erasure_id, source_uri, version FROM loom.erasure_hold_waits FINAL WHERE org = {org:String} AND namespace = {ns:String} AND state = ? AND finished_at < now64(?) - INTERVAL {days:UInt16} DAY LIM

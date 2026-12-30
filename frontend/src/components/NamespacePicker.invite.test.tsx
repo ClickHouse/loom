@@ -68,6 +68,49 @@ describe("NamespacePicker invite", () => {
   });
   afterEach(() => cleanup());
 
+  it("shares the picker's fresh membership check after the first one failed", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listMine).mockResolvedValueOnce(rows);
+    showPicker("team", null);
+    await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
+    await act(() => vi.dynamicImportSettled());
+    await waitFor(() => expect(useStore.getState().myNamespaces).toEqual(rows));
+    expect(listMine).toHaveBeenCalledTimes(1);
+  });
+
+  it("shares the picker's answer only while the membership list is still missing", async () => {
+    const user = userEvent.setup();
+    let release!: (r: MyNamespaceEntry[]) => void;
+    const pending = new Promise<MyNamespaceEntry[]>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(listMine).mockReturnValueOnce(pending);
+    showPicker("team", null);
+    await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
+    await act(() => vi.dynamicImportSettled());
+    await waitFor(() => expect(listMine).toHaveBeenCalledTimes(1));
+    const fresh = [row("team", "viewer")];
+    act(() => useStore.getState().setMyNamespaces(fresh));
+    await act(async () => {
+      release([row("team", "admin")]);
+      await pending;
+    });
+    expect(useStore.getState().myNamespaces).toEqual(fresh);
+    const invite = await screen.findByRole("button", { name: "Invite people to this namespace" });
+    expect(invite).toHaveAttribute("aria-disabled", "true");
+    expect(invite).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
+
+    await user.keyboard("{Escape}");
+    vi.mocked(listMine).mockResolvedValueOnce(fresh);
+    await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
+    await act(() => vi.dynamicImportSettled());
+    expect(await screen.findByRole("button", { name: "Invite people to this namespace" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    expect(listMine).toHaveBeenCalledTimes(2);
+  });
+
   it("opens the members dialog on the add field for a namespace you administer", async () => {
     const user = userEvent.setup();
     showPicker("alerts");
@@ -128,6 +171,44 @@ describe("NamespacePicker invite", () => {
     expect(invite).toHaveAccessibleDescription(
       "The server decides this token's access to team; it does not show here.",
     );
+  });
+
+  it.each([{ delegated: true }, { ns_roles: { team: "viewer" } }])(
+    "requires a confirmed admin role to invite with %j",
+    async (claim) => {
+      const user = userEvent.setup();
+      const unread = Object.assign([{ ...row("team", "admin"), token_role: null }], { token_roles_read: false });
+      vi.mocked(listMine).mockResolvedValueOnce(unread);
+      showPicker("team", null, { ...whoami, roles: [], ...claim });
+      await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
+      const invite = await screen.findByRole("button", { name: "Invite people to this namespace" });
+      expect(invite).toHaveAttribute("aria-disabled", "true");
+      expect(invite).toHaveAccessibleDescription(/The server decides/);
+      await user.click(invite);
+      expect(screen.queryByRole("dialog", { name: /Members of/ })).toBeNull();
+    },
+  );
+
+  it("updates Invite when another panel refreshes the role", async () => {
+    const user = userEvent.setup();
+    showPicker("alerts", null);
+    await user.click(screen.getByRole("button", { name: /Namespace: alerts/ }));
+    const invite = await screen.findByRole("button", { name: "Invite people to this namespace" });
+    expect(invite).not.toHaveAttribute("aria-disabled", "true");
+    act(() => useStore.getState().setMyNamespaces([row("alerts", "viewer")]));
+    expect(invite).toHaveAttribute("aria-disabled", "true");
+    await user.click(invite);
+    expect(screen.queryByRole("dialog", { name: /Members of/ })).toBeNull();
+  });
+
+  it("keeps Invite unavailable when a scoped token's membership read fails", async () => {
+    const user = userEvent.setup();
+    vi.mocked(listMine).mockRejectedValueOnce(new Error("down"));
+    showPicker("team", null, { ...whoami, roles: [], ns_roles: { team: "viewer" } });
+    await user.click(screen.getByRole("button", { name: /Namespace: team/ }));
+    const invite = await screen.findByRole("button", { name: "Invite people to this namespace" });
+    expect(invite).toHaveAttribute("aria-disabled", "true");
+    expect(invite).toHaveAccessibleDescription("Couldn't check your access to team.");
   });
 
   // Fails if Invite's line reads list_mine's raw `token_role`: a role the gate answered as

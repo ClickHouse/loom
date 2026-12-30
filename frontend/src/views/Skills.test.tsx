@@ -11,6 +11,7 @@ import {
   getNamespace,
   getSkill,
   listGrants,
+  listMine,
   listSkills,
   saveSkill,
   skillUsage,
@@ -38,6 +39,7 @@ vi.mock("../components/ConfirmDialog", async (original) => ({
 }));
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
+  listMine: vi.fn(),
   listSkills: vi.fn(),
   countListedSkills: vi.fn(),
   getSkill: vi.fn(),
@@ -204,6 +206,7 @@ describe("Skills", () => {
       view: "skills",
     });
     resetNamespaceRoleCache();
+    vi.mocked(listMine).mockReset();
     vi.mocked(listSkills).mockImplementation(async (_id, opts = {}) => {
       const skills = BUILTINS.filter((r) => r.name.includes(opts.query ?? ""));
       return { skills, total: skills.length, next_cursor: "" };
@@ -517,6 +520,37 @@ describe("Skills", () => {
     window.history.back();
     expect(await screen.findByRole("list", { name: "Built into this server" })).toBeInTheDocument();
     expect(new URLSearchParams(window.location.search).get("skill")).toBeNull();
+  });
+
+  it("keeps an unavailable skill address out of the access check when both reads fail", async () => {
+    grants([]);
+    useStore.setState({ myNamespaces: null });
+    vi.mocked(listMine).mockRejectedValue(new Error("down"));
+    vi.mocked(getLatestSkill).mockResolvedValue(MISSING);
+    vi.mocked(getSkill).mockResolvedValue(MISSING);
+    at("/skills?skill=private-team/deploy-notes");
+    const { container } = render(<Skills />);
+    expect(await screen.findByText("No skill with this name on this server.")).toBeVisible();
+    expect(listMine).toHaveBeenCalled();
+    expect(container).not.toHaveTextContent(/private-team|deploy-notes/);
+    expect(screen.queryByRole("button", { name: "Retry access check" })).toBeNull();
+  });
+
+  it("offers an access check for the namespace of a skill the caller can open", async () => {
+    grants([]);
+    useStore.setState({ myNamespaces: null });
+    vi.mocked(listMine).mockRejectedValue(new Error("down"));
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    expect(await screen.findByRole("heading", { level: 1, name: "deploy-notes" })).toBeVisible();
+    const retry = await screen.findByRole("button", { name: "Retry access check" });
+    const before = vi.mocked(listMine).mock.calls.length;
+    vi.mocked(listMine).mockResolvedValue([grant("ns", "writer")]);
+    await userEvent.click(retry);
+    expect(listMine).toHaveBeenCalledTimes(before + 1);
+    expect(useStore.getState().myNamespaces).toEqual([grant("ns", "writer")]);
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    expect(new URLSearchParams(window.location.search).get("skill")).toBe("ns/deploy-notes");
   });
 
   // Fails if a skill the server does not hold draws as an empty page, reads an address that
