@@ -28390,7 +28390,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_memory_link_settle.py` check N's side; the mixed-version
       gate does not check this rule.
 
-1098. **A typed record of a writer's own kind at a world time is served for each writer,
+1107. **A typed record of a writer's own kind at a world time is served for each writer,
       and the record history starts at the oldest version the caller may read** (no
       migration, no setting, no wire field; `record_query._WRITER_DECIDERS`,
       `record_history_start`). `memory.record.query` with `as_of` serves the record that
