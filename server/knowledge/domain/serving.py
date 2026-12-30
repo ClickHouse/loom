@@ -11,7 +11,7 @@ docs/architecture/storage-authority.md, "Knowledge search".
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import NamedTuple
 
 
@@ -68,3 +68,29 @@ def behind_newest(versions: Iterable[tuple[str, str, int]]) -> list[bool]:
         if doc_version > newest.get(key, -1):
             newest[key] = doc_version
     return [v < newest[(namespace, source_uri)] for namespace, source_uri, v in listed]
+
+
+class StoredName(NamedTuple):
+    """What one name, the target or its derived shadow, holds at an address: whether its
+    document there is live, and whether that document is a person's kept one."""
+
+    live: bool
+    kept: bool
+
+
+def in_history_of(name: str, stored_in: str, names: Mapping[str, StoredName]) -> bool:
+    """Whether an ingestion stored under `stored_in` at an address is in the history of
+    the document stored under `name` there, given what each name holds at the address
+    (`names`): one of its own name, or of the name it moved from, which holds its deleted
+    document. A labelled write over an unlabelled document moves it to the derived shadow,
+    and an unlabelled write over a labelled one moves it back, but no write moves a
+    person's kept document (`labels.on_kept_side`) or moves a document to one: a kept
+    document's history is its own name's, a deleted kept document lends the shared one
+    none of its ingestions, and a name that holds no document at the address lends
+    none."""
+    if stored_in == name:
+        return True
+    own, other = names.get(name), names.get(stored_in)
+    if own is not None and own.kept:
+        return False
+    return other is not None and not other.live and not other.kept
