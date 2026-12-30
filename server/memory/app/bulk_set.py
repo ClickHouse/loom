@@ -967,6 +967,7 @@ async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
         committed = await _commit_batch(state, retire, entries) if commit_pg else None
         if committed is not None:
             answer.mark_committed()
+            state.landed = True
         await _land_batch(ch, state, committed, retire)
 
 
@@ -1004,7 +1005,7 @@ async def _land_batch(
 
     def mark_inserted() -> None:
         nonlocal inserted
-        inserted = True
+        inserted = state.landed = True
 
     try:
         await _insert_batch(state, ch, on_send=mark_sent, on_inserted=mark_inserted)
@@ -1542,9 +1543,12 @@ async def _bulk_audit(
         log.warning("bulk_set: audit row failed (non-fatal): %s", e)
 
 
-def _bulk_record_write_metrics(state: _BulkWriteState) -> None:
+def _bulk_record_write_metrics(state: _BulkWriteState, *, lost: bool = False) -> None:
     """One `loom.memory.writes` tick per entry, under the outcome of its settled result
-    (`entry_outcomes`)."""
+    (`entry_outcomes`); none for a batch counted before."""
+    if state.counted:
+        return
+    state.counted = True
     # Count the write outcomes for this path too: this bulk/extract path inserts into
     # loom.memory directly and skips blacklisted/pinned entries with a log line rather than
     # raising, so without these ticks writes through memory.set_from_messages or the observe
@@ -1553,7 +1557,7 @@ def _bulk_record_write_metrics(state: _BulkWriteState) -> None:
     try:
         from server.observability.metrics import record_memory_write
 
-        for outcome in entry_outcomes(state):
+        for outcome in entry_outcomes(state, lost=lost):
             record_memory_write(outcome=outcome)
     except Exception:  # noqa: BLE001 — telemetry must not fail an ingest
         pass
@@ -2102,10 +2106,19 @@ async def _bulk_set_once(
         state.generations, _ = await pg_memory.capture(input.org, input.namespace)
     rules = await _bulk_review(ch, input, state)
     # The commit check of this pass reads the rules no second time.
-    with review_policy.known(rules):
-        return await _bulk_phases(
-            ch, input, state, embedder, _bulk_work, _bulk_clock, dry_run=dry_run
-        )
+    try:
+        with review_policy.known(rules):
+            return await _bulk_phases(
+                ch, input, state, embedder, _bulk_work, _bulk_clock, dry_run=dry_run
+            )
+    except (protection.MemoryProtectedError, HeadMoved, AdmissionMoved):
+        raise  # starts the batch over (`_write_batch`): the next pass counts
+    except Exception as e:
+        # By their results once the rows are in, whatever failed after them, the release of
+        # a lock included; `error` when the commit's answer was lost, since they may be in.
+        if state.landed or pg.may_have_committed(e):
+            _bulk_record_write_metrics(state, lost=not state.landed)
+        raise
 
 
 async def _bulk_review(
@@ -2207,12 +2220,14 @@ async def _bulk_phases(
             await _bulk_mark_same_key(ch, input, state)
             _intra_pairs = await _bulk_intra_batch_pairs(ch, input, state, review_locks)
 
+        input._answer[:] = [functools.partial(_bulk_output, input, state, plan, _bulk_work)]
         try:
             await _bulk_insert(ch, state)
         except ChecksRequiredError as e:
             # The call carried every entry's value, so the hash of a `high` entry is its own.
             e.mark_value_carried()
             raise
+        state.landed = True  # of a batch with no row to insert too
     _bulk_clock.mark("insert")
     if not strict_append:  # an append states no graph fact
         _mark_stated_facts(input, state)
@@ -2235,10 +2250,8 @@ async def _bulk_phases(
             state.memory_rows,
             [state.existing_rows.get(str(r["memory_key"])) for r in state.memory_rows],
         )
-    if state.unpublished is not None:
-        raise state.unpublished
     _bulk_clock.finish()
-    return _bulk_output(input, state, plan, _bulk_work)
+    return pg_lease.answered(_bulk_output(input, state, plan, _bulk_work), state.unpublished)
 
 
 # A stored row whose value the chunk step cuts, that value, and what the step does with it.

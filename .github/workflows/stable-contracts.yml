@@ -18,6 +18,7 @@ on:
       - tests/unit/snapshots/stable_op_contracts.json
       - server/operations/deprecations.py
       - server/operations/stable_contracts.py
+      - scripts/__init__.py
       - scripts/gates/stable_contract_changelog.py
       - scripts/release/prepare.py
       - scripts/codegen/contract_vectors.py

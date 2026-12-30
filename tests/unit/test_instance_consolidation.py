@@ -244,7 +244,7 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         assert str(refused.value).startswith(f"the bundle's manifest.json names {quoted(org)}: ")
     for other, says in (
         # an older build's bundle, whose refusals name no org
-        ({"version": 3}, "^the bundle is version 3; this build reads 4, 5 and 6$"),
+        ({"version": 3}, "^the bundle is version 3; this build reads 4, 5, 6, 7, 8 and 9$"),
         ({"version": 3, "source": None}, "^the bundle is version 3;"),
         ({"format": "x"}, "^the bundle is not a loom-instance-bundle$"),
     ):
@@ -546,7 +546,10 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land() -> None:
         assert {ln.split()[1] for ln in lines_shown if "self-join" in ln} == joins, policy
 
 
-def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(
+    tmp_path: Path, mirrored: bool
+) -> None:
     """`pack` writes a bundle as one tar, which `unpack` reads back into the same bundle, its
     files 0600; so does a tar `tar -C <bundle> -cf` made, on macOS with its AppleDouble
     members. A member that is no file of a bundle (another name, a link, a path out of the
@@ -556,10 +559,18 @@ def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(tmp_path: Pa
 
     from server.cli.instance_bundle import pack, unpack
 
-    w = BundleWriter(tmp_path / "b")
+    w = BundleWriter(tmp_path / "b", with_activity=mirrored, with_mirrored_turns=mirrored)
+    if mirrored:
+        for section in ("turns", "todos", "review_tasks", "mirrored_turns"):
+            with w.section(section) as sink:
+                sink.write({"id": "1"})
     sha = w.original(b"# Runbook\n")
     _finish(w, {"source": {"deployment_id": SOURCE}})
     written = Bundle.open(tmp_path / "b")
+    if mirrored:
+        written.manifest["sections"]["mirrored_turns"]["rows"] = 0
+        with pytest.raises(BundleError, match="row count"):
+            next(written.records("mirrored_turns"))
     packed = io.BytesIO()
     pack(tmp_path / "b", packed)
     by_tar = io.BytesIO()
@@ -627,7 +638,7 @@ async def test_the_plan_runs_off_the_event_loop(monkeypatch: pytest.MonkeyPatch)
 
     def build_plan(*_: Any) -> Any:
         planned_in.append(threading.current_thread())
-        return SimpleNamespace()
+        return SimpleNamespace(namespaces=[])
 
     async def load_target(ch: Any, orgs: list[str]) -> Any:
         return {}, {}
@@ -651,7 +662,9 @@ def test_a_bundle_holding_a_lone_surrogate_is_refused(tmp_path: Path) -> None:
     bytes no UTF-8 holds: a record or a manifest holding either refuses the bundle, and an
     escaped pair is its character."""
     bundle = Bundle(
-        tmp_path, {"version": VERSION, "sections": {"memories": {"file": "memories.jsonl.gz"}}}, ""
+        tmp_path,
+        {"version": VERSION, "sections": {"memories": {"rows": 2, "file": "memories.jsonl.gz"}}},
+        "",
     )
     for lone in ("\\ud800", "\\uDC00"):
         with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
@@ -690,7 +703,9 @@ def test_a_record_past_its_bound_or_not_an_object_refuses_the_bundle(
 
     monkeypatch.setattr(instance_bundle, "_RECORD_MAX", 16)
     bundle = Bundle(
-        tmp_path, {"version": VERSION, "sections": {"memories": {"file": "memories.jsonl.gz"}}}, ""
+        tmp_path,
+        {"version": VERSION, "sections": {"memories": {"rows": 2, "file": "memories.jsonl.gz"}}},
+        "",
     )
     for body, why in (
         ('{"k": "ok"}\n{"k": "past the bound"}\n', "holds a record past 16 bytes"),
@@ -739,7 +754,7 @@ async def test_the_plan_reads_every_section_before_any_write() -> None:
     async def nothing(*_: Any) -> Any:
         return {}, {}
 
-    plan = SimpleNamespace(problems=[], digest="d1")
+    plan = SimpleNamespace(problems=[], digest="d1", namespaces=[])
     bundle = SimpleNamespace(
         manifest={"namespaces": {"a": ["n"]}, "source": AT_THIS_VERSION}, arecords=arecords
     )
@@ -759,7 +774,9 @@ async def test_a_coroutine_reading_a_section_lets_the_event_loop_run(tmp_path: P
     with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
         fh.writelines(json.dumps({"i": i}) + "\n" for i in range(20))
     bundle = Bundle(
-        tmp_path, {"version": VERSION, "sections": {"memories": {"file": "memories.jsonl.gz"}}}, ""
+        tmp_path,
+        {"version": VERSION, "sections": {"memories": {"rows": 20, "file": "memories.jsonl.gz"}}},
+        "",
     )
     ticks = 0
 
@@ -2665,6 +2682,34 @@ async def test_the_export_counts_the_answer_labels_it_leaves_behind(
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_export_counts_live_turns_in_a_namespace_and_its_derived_shadow() -> None:
+    """The plan reports a shadow's turns under its target, separate from ordinary turns."""
+    from server.cli import instance_export as exp
+
+    setup = _left_behind_tables() + [
+        "INSERT INTO loom.conversations "
+        "(org, namespace, agent, thread_id, msg_id, role, content, tombstoned_at) VALUES "
+        "('o', 'n', 'a', 't', '1', 'user', 'ordinary', NULL), "
+        "('o', 'n~derived', 'a', 't', '2', 'user', 'labelled', NULL), "
+        "('o', 'n~derived', 'a', 't', '3', 'user', 'removed', now()), "
+        "('o', 'other~derived', 'a', 't', '4', 'user', 'other', NULL), "
+        "('elsewhere', 'n~derived', 'a', 't', '5', 'user', 'another org', NULL)"
+    ]
+
+    async def counted(only: dict[str, list[str]] | None) -> list[tuple[str, str, str, int]]:
+        left = await exp._left_behind(_Counting(*setup), ["o"], only)
+        return [
+            (r["kind"], r["org"], r["namespace"], r["n"])
+            for r in left["rows"]
+            if r["kind"].startswith("conversations")
+        ]
+
+    own = [("conversations", "o", "n", 1), ("conversations_with_items", "o", "n", 1)]
+    assert await counted({"o": ["n"]}) == own
+    assert await counted(None) == [*own, ("conversations_with_items", "o", "other", 1)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_export_counts_the_live_documents_of_the_selected_derived_shadows() -> None:
     """A derived shadow's documents are counted under its target's name, the live ones only:
     of every shadow of the org, or with `--namespace` of the exported namespaces' shadows
@@ -3656,7 +3701,7 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     async def accept(**kw: Any) -> None:
         accepted.append(kw)
 
-    plan = SimpleNamespace(problems=[], digest="d1")
+    plan = SimpleNamespace(problems=[], digest="d1", namespaces=[])
     # The orgs the plan reads are the manifest's namespaces', whatever its orgs list says.
     manifest = {"orgs": ["a"], "namespaces": {"a": ["n"], "b": ["m"]}, "source": AT_THIS_VERSION}
     opened = SimpleNamespace(manifest=manifest, arecords=lambda _: _aiter([]))
@@ -3668,14 +3713,18 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
         monkeypatch.setattr(imp, name, fake)
     monkeypatch.setattr(imp, "build_plan", lambda *_: plan)
     monkeypatch.setattr(imp, "plan_lines", lambda *_: ["plan d1"])
-    stale = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d0")
+    stale = argparse.Namespace(
+        bundle="b", map=None, defer_wider_access=False, dry_run=False, expect_plan="d0"
+    )
     assert instance.cmd_import(stale) == 2 and accepted == []  # `apply` would raise
     assert loaded == [["a", "b"]]
     # Outside the run the value is refused as too long to check, without the regex run.
     assert asyncio.run(blacklist_guard.find_match(org="t", namespace="n", value=over))
     said = capsys.readouterr()
     assert said.out == "plan d1\n" and "--expect-plan 'd0' is not this plan (d1)" in said.err
-    args = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")
+    args = argparse.Namespace(
+        bundle="b", map=None, defer_wider_access=False, dry_run=False, expect_plan="d1"
+    )
     with pytest.raises(SystemExit, match="ab12.*the import stopped part way; run it again"):
         instance.cmd_import(args)
 
@@ -3689,14 +3738,16 @@ def test_the_import_command_names_the_bundle_whose_record_it_refuses(
     from server.cli import _ch, instance
     from server.cli import instance_import as imp
 
-    async def refused(*_: Any) -> Any:
+    async def refused(*_: Any, **__: Any) -> Any:
         raise BundleError("section 'memories' holds a record that is not a JSON object")
 
     monkeypatch.setattr(Bundle, "open", lambda _: SimpleNamespace(manifest={}))
     monkeypatch.setattr(_ch, "run_connected", lambda run, orgs: asyncio.run(run(None)))
     monkeypatch.setattr(org_quota, "load_once", _no_org_limits)  # no limit to read
     monkeypatch.setattr(imp, "plan_import", refused)
-    args = argparse.Namespace(bundle="b", map=None, dry_run=True, expect_plan="")
+    args = argparse.Namespace(
+        bundle="b", map=None, defer_wider_access=False, dry_run=True, expect_plan=""
+    )
     said = "^b: section 'memories' holds a record that is not a JSON object$"
     with pytest.raises(SystemExit, match=said):
         instance.cmd_import(args)
@@ -3707,7 +3758,9 @@ def test_the_import_command_names_the_bundle_it_could_not_open(tmp_path: Path) -
 
     from server.cli import instance
 
-    args = argparse.Namespace(bundle=tmp_path, map=None, dry_run=True, expect_plan="")
+    args = argparse.Namespace(
+        bundle=tmp_path, map=None, defer_wider_access=False, dry_run=True, expect_plan=""
+    )
     said = f"^{re.escape(str(tmp_path))}: the bundle has no manifest.json: "
     with pytest.raises(SystemExit, match=said):
         instance.cmd_import(args)
@@ -4143,12 +4196,43 @@ def test_activity_sections_are_required_and_history_is_independent(
         _finish(w, meta)
     with w.section("todos"):
         pass
+    with w.section("review_tasks"):
+        pass
     _finish(w, meta)
     bundle = Bundle.open(w.out)
     assert bundle.manifest["version"] == ACTIVITY_VERSION
     assert carries_history(bundle.manifest) is history
     assert bundle.rows("turns") == 1
     assert bundle.rows("todos") == 0
+    assert bundle.rows("review_tasks") == 0
+
+
+def test_saved_activity_requires_a_mapped_user() -> None:
+    from server.cli import instance_activity as activity
+
+    d = NsDecision("acme", "n", "acme", "west", "merge")
+    row = {
+        "agent": "a",
+        "thread_id": "thread",
+        "msg_id": "msg",
+        "role": "user",
+        "content": "hello",
+        "ts": AT,
+        "tokens": 1,
+        "writer": "human:reader",
+        "user_id": "person",
+        "is_saved": True,
+        "saved_at": AT,
+    }
+    turn = activity._turn("s", d, row, user="mapped")
+    assert turn.user_id == "mapped"
+    assert activity._turn("s", d, row, user="x" * 256).user_id == "x" * 256
+    with pytest.raises(TransferRefused, match="256"):
+        activity._turn("s", d, row, user="x" * 257)
+    with pytest.raises(BundleError, match="saved"):
+        activity._turn("s", d, row, user="-")
+    with pytest.raises(BundleError, match="saved"):
+        activity._turn("s", d, {**row, "saved_at": None}, user="mapped")
 
 
 def test_activity_replays_in_separate_threads_and_inboxes_without_source_permissions() -> None:
@@ -4587,17 +4671,21 @@ async def test_a_merge_writes_the_newest_of_the_rows_that_would_retire_each_othe
 
 
 @pytest.mark.deleted_value_check
-async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("published", [True, False])
+async def test_a_merge_writes_as_memory_import_does(
+    monkeypatch: pytest.MonkeyPatch, published: bool
+) -> None:
     """Every entry checked, oldest first, with no update detection, no reinforcement and
     no pin; an entry admission declines is counted, one a required regression suite of
     the target holds is counted apart from it, and one whose value the target's
     writers deleted is left out, counted, so the fence does not refuse the call. A value
     is read as the server reads it: one stored as raw text, as `namespace.restore` keeps
-    it, is written as that text."""
+    it, is written as that text. A call committed but not yet published counts what it
+    stored as pending, and what it did not store as a published one does."""
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
-    from server.core.pg_lease import PublicationPending
+    from server.core.pg_lease import PublicationPending, answered
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.api.models_bulk import MAX_BULK_ENTRIES
     from server.memory.app import bulk_set
@@ -4611,13 +4699,14 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
             raise PublicationPending()  # committed; its answer is lost
         calls.append((body, kw))
         left_out = ("k-old", "k-held")
-        return SimpleNamespace(
+        out = SimpleNamespace(
             written=[
                 SimpleNamespace(version=int(e.memory_key not in left_out)) for e in body.entries
             ],
             # The target's required suite holds k-held; k-old is close to a pinned row.
             skipped_checks_required=[e for e in body.entries if e.memory_key == "k-held"],
         )
+        return answered(out, None if published else PublicationPending())
 
     def count(d: Any, what: str, n: int = 1) -> None:
         counts[what] = counts.get(what, 0) + n
@@ -4674,11 +4763,11 @@ async def test_a_merge_writes_as_memory_import_does(monkeypatch: pytest.MonkeyPa
     assert body.detect_updates is False and not any(e.pinned for e in body.entries)
     assert [e.ttl_seconds for e in body.entries] == [3600, None, 1]  # from the write
     assert counts == {
-        "memories": 1,
+        **({"memories": 1} if published else {}),
         "memories_checks_required": 1,
         "memories_not_admitted": 1,
         "memories_the_target_holds": 2,
-        "memories_publication_pending": 1,
+        "memories_publication_pending": 1 if published else 2,
         "memories_forgotten": 1,
     }
 

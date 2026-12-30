@@ -79,7 +79,10 @@ export async function readDecisionForReview(
     memoryKey: string;
     contentSha256: string;
   },
-): Promise<(NonNullable<MemoryById["review_text"]> & DecisionPeople) | null> {
+): Promise<
+  | (NonNullable<MemoryById["review_text"]> & DecisionPeople & { version_text: string; review_record_version: string })
+  | null
+> {
   const row = await getMemoryById(target.org, target.memoryId, { include_review_text: true });
   if (
     !row.found ||
@@ -89,10 +92,21 @@ export async function readDecisionForReview(
     row.memory_key !== target.memoryKey ||
     !target.contentSha256 ||
     row.content_sha256 !== target.contentSha256 ||
+    typeof row.version_text !== "string" ||
+    !/^\d+$/.test(row.version_text) ||
+    typeof row.review_record_version !== "string" ||
+    !/^[a-f0-9]{64}$/.test(row.review_record_version) ||
     !row.review_actions?.includes("correct") ||
     !row.review_text
   )
     return null;
   const { owner, decision_maker, due } = row;
-  return { ...row.review_text, owner, decision_maker, due };
+  return {
+    ...row.review_text,
+    owner,
+    decision_maker,
+    due,
+    version_text: row.version_text,
+    review_record_version: row.review_record_version,
+  };
 }

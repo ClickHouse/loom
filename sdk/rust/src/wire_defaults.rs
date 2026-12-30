@@ -3212,7 +3212,14 @@ fn default_assistant_feedback_submit_output_answer_report() -> bool {
 fn default_audit_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_audit_list_output_document_hmacs() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_audit_list_output_document_sha256s() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_audit_list_output_document_sha256_of(
+) -> Option<std::collections::HashMap<String, String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_audit_reads_output_coverage() -> Option<Coverage> {
@@ -7953,6 +7960,9 @@ fn default_curator_status_output_state() -> Option<CuratorStatusOutputState> {
 }
 fn default_curator_status_output_next_due_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_last_pass_maintenance() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_curator_last_pass_counts() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
@@ -19520,6 +19530,9 @@ fn default_memory_get_by_id_output_status() -> Option<String> {
 fn default_memory_get_by_id_output_review_text() -> Option<DecisionReviewText> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_get_by_id_output_review_record_version() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_get_by_id_output_memory_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -20806,6 +20819,30 @@ fn default_proposal_policy_max_fails() -> Integer {
 fn default_proposal_policy_reject_after_fails() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_curator_maintenance_mode() -> CuratorMaintenanceMode {
+    serde_json::from_str("\"preview\"").expect("schema default")
+}
+fn default_curator_maintenance_max_changes() -> Integer {
+    serde_json::from_str("10").expect("schema default")
+}
+fn default_curator_maintenance_expiry_days() -> Integer {
+    serde_json::from_str("14").expect("schema default")
+}
+fn default_curator_maintenance_pin_sessions() -> Integer {
+    serde_json::from_str("3").expect("schema default")
+}
+fn default_curator_maintenance_pin_days() -> Integer {
+    serde_json::from_str("7").expect("schema default")
+}
+fn default_curator_maintenance_pin_cap() -> Integer {
+    serde_json::from_str("5").expect("schema default")
+}
+fn default_curator_maintenance_convert_days() -> Integer {
+    serde_json::from_str("30").expect("schema default")
+}
+fn default_proposal_policy_maintenance() -> Option<CuratorMaintenance> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_team_promotion_min_passes() -> Integer {
     serde_json::from_str("2").expect("schema default")
 }
@@ -20816,7 +20853,7 @@ fn default_proposal_policy_promotion() -> Option<TeamPromotion> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_proposals_output_policy() -> ProposalPolicy {
-    serde_json::from_str("{\"mode\":\"manual\",\"min_passes\":2,\"max_fails\":0,\"reject_after_fails\":0,\"promotion\":null}").expect("schema default")
+    serde_json::from_str("{\"mode\":\"manual\",\"min_passes\":2,\"max_fails\":0,\"reject_after_fails\":0,\"maintenance\":null,\"promotion\":null}").expect("schema default")
 }
 fn default_memory_proposals_output_expiring_3d() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -23958,17 +23995,56 @@ fn default_org_claimed_deleting_at() -> Option<String> {
 fn default_org_claimed_deleted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_org_claimed_delete_after() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_claimed_delete_requested_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_claimed_delete_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_org_claimed_emailed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
-fn default_org_suspended_at() -> Option<String> {
+fn default_org_deleted_suspended_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_org_deleting_at() -> Option<String> {
+fn default_org_deleted_deleting_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_org_deleted_at() -> Option<String> {
+fn default_org_deleted_deleted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_org_deleted_delete_after() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_deleted_delete_requested_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_deleted_delete_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_deleted_emailed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_org_with_deletion_suspended_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_with_deletion_deleting_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_with_deletion_deleted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_with_deletion_delete_after() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_with_deletion_delete_requested_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_with_deletion_delete_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_org_identity_source_output_namespace() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -23991,14 +24067,23 @@ fn default_org_identity_source_output_cycle_cut() -> Option<Integer> {
 fn default_org_issuer_required_claims() -> Option<std::collections::HashMap<String, String>> {
     serde_json::from_str("{}").expect("schema default")
 }
-fn default_org_list_output_org_suspended_at() -> Option<String> {
+fn default_org_suspended_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_org_list_output_org_deleting_at() -> Option<String> {
+fn default_org_deleting_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_org_list_output_org_deleted_at() -> Option<String> {
+fn default_org_deleted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_org_delete_after() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_delete_requested_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_delete_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_org_list_output_unregistered() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -24292,6 +24377,12 @@ fn default_org_set_inherited_ontology_output_dry_run() -> bool {
 }
 fn default_org_set_inherited_ontology_output_reach() -> Option<Reach> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_person_remove_output_memories_written_left() -> Option<Vec<MemoriesWrittenLeft>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_person_remove_output_memories_written_left_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_policy_check_output_judged() -> bool {
     serde_json::from_str("true").expect("schema default")

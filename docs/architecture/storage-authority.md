@@ -1290,13 +1290,16 @@ its ledger row's `out_pg_statements` and `out_pg_elapsed_ms` give the statements
 pooled connections and their time, each from send to answer as the driver measures it. The
 ledger row's `out_pg_wait_ms` is the request's time getting a pooled connection: the wait
 when the pool runs out, and opening a connection when the pool replaces one that idled out
-or expired; a wait that got none counts too. A cursor's statements and those on a connection
-outside the pool are not counted. The figures cover the request up to its answer, while
-`app` is the handler alone; storing the answer under an `Idempotency-Key` for a replay comes
-after and is in neither. `pg` can exceed `app`: it counts the key's claim before the
-handler, and statements on connections held at the same time each add their own time. A
-`/v1/{op}` call sends `Server-Timing` only on success, so a wait that ended in a 503
-`POSTGRES_UNAVAILABLE` shows only in its ledger row.
+or expired; a wait that got none counts too. The row of a held request, whose
+`Server-Timing` leaves out the store parts, has none of the three
+([held rows](../guides/debugging.md#1-capture-the-requests-ids)); an operator finds its
+statements in `system.query_log` by request id. A cursor's statements and those on a
+connection outside the pool are not counted. The figures cover the request up to its
+answer, while `app` is the handler alone; storing the answer under an `Idempotency-Key`
+for a replay comes after and is in neither. `pg` can exceed `app`: it counts the key's
+claim before the handler, and statements on connections held at the same time each add
+their own time. A `/v1/{op}` call sends `Server-Timing` only on success, so a wait that
+ended in a 503 `POSTGRES_UNAVAILABLE` shows only in its ledger row.
 
 A searchable `memory.set` with no `Idempotency-Key` runs its statements on pooled
 connections from four checkouts one after another: the head, the policy generations, the
@@ -1336,7 +1339,96 @@ their due time and the commit's return, then every 25 ms for two lane passes, wi
 lane usually sends them, and then twice as long after each read, up to a pass, until they
 owe nothing but a deleted decision's record (`pg_publish.publish`). It answers
 `PUBLICATION_PENDING` when they still do `LOOM_PG_PUBLISH_LEASE_SECONDS` after its commit
-started. A write is in ClickHouse about one lane pass and one insert after its commit. On a
+started.
+
+A caller told not to repeat a write must not lose what follows it, so an op that answers
+`PUBLICATION_PENDING` does its other work first:
+
+- `memory.set_from_messages` writes its evidence links, raw-turn chunks, session summary,
+  typed record, user corrections and link suggestions. A step that fails is handled as it
+  is after a published batch.
+- `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` write the entries that are
+  written one at a time for their labels. `memory.import` links its categories: when the
+  refusal does not say what the write stored, it reads its keys again and links those that
+  hold their item. `knowledge.bulk_add` writes the batch's audit row and applies the links of
+  the entries it left `unchanged`.
+
+Two things are still left out for a document that is not yet published, whether
+`knowledge.bulk_add` or a single write stored it: its own `derived_from` and `replaces` links,
+with the other effects of its write, and, when it is written alone for its label, its audit
+row and the retirement of the document it replaces under the other name.
+
+An entry written alone that fails with a 5xx answers its own error instead, since a retry
+runs the call again. `memory.bulk_set` then restates the committed entries, `memory.import`
+leaves them `unchanged`, and `knowledge.bulk_add` leaves them `unchanged` with `replace` and
+otherwise stores them again as new revisions. A `knowledge.bulk_add` that fails to apply the
+links of an `unchanged` entry answers that error too: the batch's audit row and the labelled
+entries are written first, and a repeat applies the links. Until ClickHouse holds the
+committed rows, a repeat is refused with 409 `head_unpublished`.
+
+A `memory.bulk_set` call with an idempotency key does not run again once it has committed a
+row, published or not: a repeat answers what was committed ([idempotency](#idempotency)). The
+commit notes its rows on the request (`idempotency.committed`), and once there is one the
+call answers no 5xx for an entry, but its result:
+
+- An entry that failed before its commit, and the later ones of its key, which the call did
+  not try, are `write_refused` with the code of the 5xx, in the results or, beside a write
+  not yet published, in `refused_entries`. The caller sends those again under another key,
+  as `next` says.
+- An entry whose row is in and that failed in a later step is answered with the version and
+  id of that row, `next` naming the code.
+- When a later step of the batch itself fails, its entries are answered in the same way and
+  what the batch refused as ever, and the entries written alone are still written.
+- An entry whose commit's answer was lost may be stored. It is `write_refused`, `next` says
+  so, and its `reason` in `refused_entries` is `outcome_unknown`: the caller reads the key
+  before it sends the entry again. When that commit is the call's only one and holds every
+  entry not known to be stored, the call answers `POSTGRES_UNAVAILABLE` instead: a repeat
+  answers the commit if it landed, and runs the call if it did not. The later entries of
+  that key are not written: `write_refused` with the `reason` `not_tried`.
+
+The refusal of these three ops lists in `refused_entries` every entry the call did not store,
+or cannot say it stored, and the delivery will not bring, empty for none: each entry's
+`index` in the request, its `key` as sent (`memory_key`, `source_uri`, or the import's
+derived key) and the `reason`, one word: the verdict it has in a 200 answer (`conflict` for a
+document whose `expected_revision` is not live), or for a write refused with another error
+that error's `reason` where the server chose it, else its code (`labels.refusal_word`). The
+caller sends those again on their own once it has dealt with the reason. The list holds no
+message, which can name what another writer stored, and no reason a person wrote (a lock's).
+`memory.bulk_set` answers the list in full also when a step after the commit failed.
+`memory.import` leaves it out then: the caller reads the keys, and a repeat of the import
+runs again.
+
+The answer can take long. Each write not yet published waits up to
+`LOOM_PG_PUBLISH_LEASE_SECONDS` (5) from its commit, and up to 200 entries are written alone,
+four keys at once: about 255 seconds with the batch when every write waits it out. Entries of
+one key are written one after another, so a `memory.bulk_set` with many of one key can reach
+the call's write deadline, 600 seconds after its admission (`server/core/write_deadline.py`).
+No write starts after it: the next entry fails with 504 `REQUEST_DEADLINE`, the later ones of
+its key are not tried, and the call answers as for any 5xx, above.
+
+A 200 answered past that deadline is not stored under the call's key
+(`server/transport/post_rows.py`), nor is one whose store failed (`idempotency._pg_store`).
+A repeat under that key then answers the committed rows alone and does not name what was
+left out.
+
+The Python and TypeScript SDKs wait 300 seconds for the answer of `memory.bulk_set`
+(`Operation.client_timeout_s`) unless their caller sets a timeout. A caller that stops
+waiting first, or loses the answer another way, does not learn what `refused_entries` held:
+it reads the keys it sent.
+
+A repeat under the same idempotency key does not answer the refusal again. `memory.bulk_set`
+answers 200 `idempotent_replay: committed` with the rows it committed and no
+`refused_entries`. `memory.import` and `knowledge.bulk_add` run again: each refused entry is
+answered in the result, an import leaves the stored ones `unchanged`, and a bulk add without
+`replace` stores its documents again as new revisions.
+
+A replay of a deferred `memory.set_from_messages`, or of a session's observations, has no
+caller to answer: rows committed with a known result are written, so it is done
+(`handler.replay_extraction`), and a row stored under a run closed with `demote` or `expire`
+takes that mode from the head in Postgres. When the result is not known the replay is a
+failed attempt and runs again.
+
+A write is in ClickHouse about one lane pass and one insert after its commit. On a
 replicated ClickHouse a write also waits for its lane's confirm, up to
 `LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS`, since the lane clears its memory rows and search
 documents only after it
@@ -1592,7 +1684,10 @@ namespace still owes a memory row. For proposals from copy rules, the barrier co
 the destination and each shadow the caller can read. It checks parked and due deliveries
 in one snapshot. After waiting it checks both again through the same generation before
 confirming replica markers. Releasing a delivery makes it due for publication. A
-delivery published during the wait can leave a marker that the queue must confirm.
+delivery published during the wait can leave a marker that the queue must confirm. A
+`memory.record.query` at a past time whose label scope leaves out a removal waits at the
+same barrier, and refuses the same way, before it reads where the record history starts,
+since that read judges each record by ClickHouse's copy of its writer's memory row.
 The graph's fences project a write's edges and facts only while the row holds its
 value (`graph_holders`):
 
@@ -3388,7 +3483,8 @@ ClickHouse under either authority; then:
 3. Under its lease the writer inserts the `loom.documents` row and retires the source's
    older chunk versions (every writer that inserts chunks, and a delete; search serves
    the head's alone), then deletes the delivery under its token. A writer stopped after
-   the commit answers 503 `PUBLICATION_PENDING`; the `knowledge_pg_delivery` worker takes
+   the commit answers 503 `PUBLICATION_PENDING` ([a bulk add](#publication) once its other
+   entries are written); the `knowledge_pg_delivery` worker takes
    the delivery once its lease ran out and publishes it from the stored row, parking it
    after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
    (`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`);
@@ -3538,26 +3634,31 @@ A document whose source URI or writer's id holds text a Postgres key column cann
 has no head: it is read from ClickHouse, and any write of it (a delete, a metadata edit,
 a restore) is refused (422), so only an erasure removes it.
 
-`knowledge.citations.check` reads the same two places twice. Its first read takes each
-cited source's revision, version and text size, without the text, from the newer of the
-head and the latest `loom.documents` row; its second is `get_many_by_uris` for the
-documents it compares. A quote is therefore checked against a commit ClickHouse does not
-have yet, and a document whose delete is committed answers `missing` before the delete
-is published.
+`knowledge.citations.check` reads the same two places twice, as `knowledge.get` reads
+them. Its first read takes each cited source's served head
+(`source_claims.served_document_heads`): its revision, version, label columns and text
+size, without the text, from the newer of the head and the latest `loom.documents` row,
+under the namespace and, when the request's label scope may read a row there
+(`label_scope.reads_shadows`), its derived shadow. Its second is `get_many_by_uris` for
+the documents it compares, under the name each served head is stored under. A quote is
+therefore checked against a commit ClickHouse does not have yet, and a document whose
+delete is committed answers `missing` before the delete is published.
 
 Neither read of `loom.documents` uses sequential consistency: every write that made a
 document live committed its head, and the head answers for the caller's own write. A
 source with no head (a commit taken back, an erasure, a document written before the
 namespace had heads, a key Postgres cannot store) can only have moved toward deleted,
 absent or an earlier row. So when a read finds such a source live, it reads that source
-again with sequential consistency; the text read does so in the statement that already
-confirms a head ClickHouse does not show. For a head still owed above ClickHouse's row
-the text read first reads the `purged` privacy removal records at its address, with
-sequential consistency, as `knowledge.get` does (above). A draft's lookup of documents
-by source link reads without sequential consistency too, and a document's head newer
-than the row it found answers whether the document still carries the link, so a link a
-write replaced no longer resolves; a link only a head carries is found once the replica
-that answers holds its commit.
+again with sequential consistency, in the statement that also confirms a head ClickHouse
+does not show; a head whose version ClickHouse still lacks, as after a restore of
+ClickHouse before the reconcile, is left out and ClickHouse's row answers, as it does
+for `knowledge.get`. For a head still owed above ClickHouse's row each read first reads
+the `purged` privacy removal records at its address, with sequential consistency, as
+`knowledge.get` does (above). A draft's lookup of documents by source link reads
+without sequential consistency too, and a document's head newer than the row it found
+answers whether the document still carries the link, so a link a write replaced no
+longer resolves; a link only a head carries is found once the replica that answers holds
+its commit.
 
 Every document read that must see the caller's own write reads the same way (`own_write`
 in `server/knowledge/store/documents.py`), inside the op's own sequential scope too: a
@@ -3831,11 +3932,12 @@ of the published version until the address is written again.
 
 A person's kept document in the target's derived shadow beside the shared one in the
 target is a second document at the same address under either authority, and each keeps
-its own served version. `knowledge.outline` reads the chunks of the document it
-outlines, and the chunks `knowledge.synthesize` reads are those of the document
-`knowledge.get` serves there (`source_claims.served_document`), the one whose row holds
-the higher version among those the caller may read: none when that document has no chunk
-under the server's model. `knowledge.inspect` lists each as a document of its own.
+its own served version. The chunks `knowledge.outline` and `knowledge.synthesize` read are
+those of the document `knowledge.get` serves there (`source_claims.served_document`), the
+one whose row holds the higher version among those the caller may read: none when that
+document has no chunk under the server's model. `knowledge.inspect` lists each as a
+document of its own, and words a history's notes from the head of the name that stores
+it.
 
 Two searches are outside the rule under the ClickHouse authority. A search ordered by
 date keeps one hit a document itself, the row dated latest, and a later page takes any

@@ -26,7 +26,8 @@ LOOM_BASE_URL=http://localhost:7777 pytest tests/integration -q \
   --ignore=tests/integration/test_sdk_per_item_recall.py \
   --ignore=tests/integration/test_per_item_census.py \
   --ignore=tests/integration/test_cross_principal_leakage.py \
-  --ignore=tests/integration/test_read_scope_isolation.py
+  --ignore=tests/integration/test_read_scope_isolation.py \
+  --ignore=tests/integration/test_role_matrix.py
 ```
 
 The CI job (`.github/workflows/ci.yml`, job `integration`) sets these
@@ -34,7 +35,7 @@ variables. Use it as the reference environment. The signed mirror search and lis
 HTTP modules, the per-item read, census and limit modules and the SDK's per-item recall module
 require the authenticated profile and assert that prerequisite. CI runs them in its
 auth-on isolation steps under both storage authorities; the ordinary profile above
-excludes them rather than weakening their permission assertions. The two
+excludes them rather than weakening their permission assertions. The
 tenant-isolation files run whole against a server with `LOOM_AUTH_REQUIRED=true`, in
 CI's `tenant-isolation` job, once per storage mode.
 
@@ -132,6 +133,9 @@ masked by `_redact.redact`.
 - `test_read_scope_isolation.py` sends every operation under a token narrowed to
   one user; an operation it cannot build a body for fails it. It seeds and reads
   memory through Loom's store, so under the Postgres authority it checks the heads.
+- `test_role_matrix.py` checks every role, alone and held together, against every
+  kind of namespace an org holds, and compares what each path it sends into another org
+  answers for an existing name or id with the answer for a made-up one.
 - `test_restricted_namespace_leakage.py` covers restricted namespaces and
   their audit rows.
 - `test_read_ops_never_5xx.py` covers a purged namespace.

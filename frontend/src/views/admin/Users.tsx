@@ -36,6 +36,8 @@ import { usePageTab } from "../../lib/usePageTab";
 import { Bots } from "./Bots";
 import { OperatorAccess } from "./OperatorAccess";
 import { OwnerAddress } from "./OwnerAddress";
+import { DeleteOrg } from "./DeleteOrg";
+import { isPerson, RemovePersonAction } from "./RemovePerson";
 import {
   collectionPlace,
   isOthersPersonal,
@@ -69,7 +71,7 @@ const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
     "See the stored credentials you answer for, within the namespaces you can read: each one's owner, holder, verified scope, age and uses.",
   bots: "See each registered bot's namespaces and roles, flags, quota, use, identity mappings and delegations, within the namespaces you can read; a platform admin sees every role a bot is registered with.",
   operators:
-    "See and change the organization's owner address, and see, give and end the grants that let an operator of this Loom deployment read or write a namespace of the organization.",
+    "See and change the organization's owner address, see, give and end the grants that let an operator of this Loom deployment read or write a namespace of the organization, and delete the organization.",
 };
 
 /**
@@ -283,11 +285,12 @@ export function Users() {
           )}
         </Tabs.TriggersList>
         <Tabs.Content value="operators">
-          {/* org.platform_grants and org.owner.set answer only a token of the org, and of those an org admin's own. */}
+          {/* org.platform_grants, org.owner.set and an org admin's org.delete answer only a token of the org, and of those an org admin's own. */}
           {whoami?.org === identity.org ? (
             <div className="space-y-6">
               <OwnerAddress org={identity.org} whoami={whoami} />
               <OperatorAccess org={identity.org} />
+              <DeleteOrg org={identity.org} />
             </div>
           ) : (
             <p className="text-sm text-text-muted">
@@ -613,7 +616,8 @@ function UserListTable({
 }: {
   rows: AdminUserRow[];
   filter: Filter;
-  /** The org whose org admins the reader may change, or null. */
+  /** The org whose org admins the reader may change and whose people it may remove, or
+   *  null. */
   adminsOf: string | null;
   /** How many org admins the org has, or null where the server does not say. */
   orgAdminCount: number | null;
@@ -706,7 +710,17 @@ function UserListTable({
             ? [
                 {
                   label: (
-                    <OrgAdminAction org={adminsOf} user={u} orgAdminCount={orgAdminCount} onChanged={onUsersChanged} />
+                    <div className="flex flex-wrap gap-2">
+                      <OrgAdminAction
+                        org={adminsOf}
+                        user={u}
+                        orgAdminCount={orgAdminCount}
+                        onChanged={onUsersChanged}
+                      />
+                      {u.is_service_account !== true && isPerson(u.subject) && (
+                        <RemovePersonAction org={adminsOf} subject={u.subject} onRemoved={onUsersChanged} />
+                      )}
+                    </div>
                   ),
                 },
               ]

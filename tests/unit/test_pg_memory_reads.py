@@ -10,6 +10,7 @@ import uuid
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal
 from operator import itemgetter
 from typing import Any
 
@@ -18,9 +19,12 @@ import pytest
 from server.core import pg
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.app import instructions
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_memory, reads
+from server.memory.store.instructions import RefRow
 from server.memory.store.rows import Identity
 from tests.unit.memory_rows import CONTENT_KEY, projection_row, sealed
 
@@ -31,16 +35,22 @@ _ORG_WIDE = LabelScope(targets=None)
 
 
 class _PG:
-    """Records each statement and answers it with `rows`."""
+    """Records each statement and answers it with `rows`; with `projects`, each row holds
+    only the columns the statement selects (`c.<name>` or `AS <name>`)."""
 
     def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
         self.rows = rows or []
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.status = "INSERT 0 0"
+        self.projects = False
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.calls.append((sql, args))
-        return self.rows
+        if not self.projects:
+            return self.rows
+        selected = sql.split("FROM", 1)[0]
+        names = set(re.findall(r"\bc\.(\w+)", selected)) | set(re.findall(r"\bAS (\w+)", selected))
+        return [{k: v for k, v in row.items() if k in names} for row in self.rows]
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
         self.calls.append((sql, args))
@@ -1154,6 +1164,58 @@ async def test_live_keys_stop_at_the_first_head_of_each_key(
 
 
 @pytest.mark.asyncio
+async def test_a_cited_keys_label_columns_are_read_from_the_authoritys_live_heads(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the key, version and label columns a write's cited keys carry in a
+    shadow are read from ClickHouse under the Postgres authority, where the newest heads
+    live, include a deleted head's, or lose the removals that decide whether the write
+    reads a head or the key and version that tell a head stored since."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    fake.rows = [
+        {
+            "namespace": "n~derived",
+            "memory_key": "k",
+            "version": 3,
+            "label_set_id": Decimal(2**64 - 1),
+            "input_namespaces": ["hr#0"],
+            "reach_removed": ["x#0"],
+        }
+    ]
+    got = await reads.label_rows_by_keys("o", "n~derived", ["k"], scope=WHOLE_NAMESPACE)
+    assert got == [
+        {
+            "namespace": "n~derived",
+            "memory_key": "k",
+            "version": 3,
+            "label_set_id": 2**64 - 1,
+            "input_namespaces": ["hr#0"],
+            "reach_removed": ["x#0"],
+        }
+    ]
+    sql, args = fake.only()
+    assert args == ("o", "n~derived", ["k"], 20_001) and "FROM loom.memory_current" in sql
+    assert sql.startswith("SELECT DISTINCT namespace, memory_key, version, ")
+    assert sql.endswith(" LIMIT $4")
+    assert "tombstoned_at' IS NULL" in sql and "<> 0" in sql
+
+
+@pytest.mark.asyncio
+async def test_a_cited_keys_heads_past_the_bound_raise_from_the_authority(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the authority's read of the cited keys' heads answers its first rows as
+    all of them: it reads one row past its bound and raises."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(reads, "_CITED_ROWS_MAX", 1)
+    row = {"namespace": "n~derived", "memory_key": "k", "label_set_id": Decimal(7)}
+    fake.rows = [{**row, "version": v, "input_namespaces": [], "reach_removed": []} for v in (2, 3)]
+    with pytest.raises(RuntimeError, match="more than 1 heads"):
+        await reads.label_rows_by_keys("o", "n~derived", ["k"], scope=WHOLE_NAMESPACE)
+    assert fake.only()[1][-1] == 2
+
+
+@pytest.mark.asyncio
 async def test_a_writes_label_reads_a_cited_heads_label_columns_from_the_authority(
     fake: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1184,3 +1246,72 @@ async def test_a_writes_label_reads_a_cited_heads_label_columns_from_the_authori
     ]
     sql, args = fake.only()
     assert args[1] == ["k"] and "tombstoned_at' IS NULL" in sql
+
+
+async def test_label_heads_with_deleted_ones_carry_their_source_trace(fake: _PG) -> None:
+    """With deleted heads the authority's label heads carry `source_trace`, which tells the
+    version a move left (`labels.left_by_a_move`), as the ClickHouse read does; a read of
+    live heads alone selects neither. Fails when the Postgres read drops the column, which
+    judges a ref under the name a move left by that version."""
+    key = ("o", "n", "a", "u", "-", "k")
+    await pg_memory.label_heads_by_identity_keys([key], include_tombstoned=True)
+    sql, args = fake.only()
+    assert "coalesce(row->>'source_trace', '') AS source_trace" in sql
+    assert "row->>'tombstoned_at' AS tombstoned_at" in sql
+    assert "tombstoned_at' IS NULL" not in sql and args[5] == ["k"]
+    fake.calls.clear()
+    await pg_memory.label_heads_by_identity_keys([key])
+    sql, _ = fake.only()
+    assert "source_trace" not in sql and "tombstoned_at' IS NULL" in sql
+
+
+async def test_a_postgres_head_a_move_left_judges_a_ref_by_the_other_name(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority the sync judges a stored ref by the authority's heads
+    (`instructions.unserved_refs`). A ref under `n`, whose key a labelled write moved into
+    `n~derived` under set 22: the head under `n` is deleted with the move's trace, so the
+    ref is judged by the shadow's head, hidden from a caller who reads set 21 and served
+    to one who reads set 22. Fails when the authority's head carries no `source_trace`,
+    which judges the ref by the version the move left, served to every reader of `n`."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    fake.projects = True
+    identity = {"org": "o", "agent": "a", "user_id": "u", "session_id": "-", "memory_key": "k"}
+    labels = {"input_namespaces": [], "reach_removed": [], "actor": "", "expired": False}
+    fake.rows = [
+        identity
+        | labels
+        | {
+            "namespace": "n",
+            "version": 2,
+            "label_set_id": 0,
+            "tombstoned_at": "2026-12-01T00:00:00",
+            "source_trace": SUPERSEDED_TRACE,
+        },
+        identity
+        | labels
+        | {
+            "namespace": "n~derived",
+            "version": 3,
+            "label_set_id": 22,
+            "tombstoned_at": None,
+            "source_trace": "",
+        },
+    ]
+    ref = RefRow(
+        namespace="n",
+        memory_id=str(uuid.uuid4()),
+        agent="a",
+        user_id="u",
+        session_id="-",
+        memory_key="k",
+    )
+    for read, hidden in ((21, {("o", "n", "a", "u", "-", "k")}), (22, set())):
+        label = LabelScope(targets=("n",), shadows={"n~derived": (read,)})
+        assert await instructions.unserved_refs("o", [ref], label) == hidden
+    sql, args = fake.calls[0]
+    assert "AS source_trace" in sql and args[1] == ["n", "n~derived"]
+    # The same head deleted as itself, beside a person's kept version, judges the ref.
+    fake.rows[0]["source_trace"] = ""
+    label = LabelScope(targets=("n",), shadows={"n~derived": (21,)})
+    assert await instructions.unserved_refs("o", [ref], label) == set()

@@ -6,13 +6,15 @@ reader does not hold. A read at a bound reads all three, so the caller judges th
 that decides there (`app.past_time.judge`). A change read judges the version each bound
 resolves to: a key whose later version is hidden is not listed, and one whose earlier
 version is hidden compares as a key with no version then; a key whose head is hidden is
-neither listed nor counted, and a key whose heads in the namespace and a shadow the reader
-reads are both readable is listed, counted and judged once, by the head a read by key
-serves. A wildcard read widens to an identity whose version at the bound the reader may
-read. The upstream rule's ladder ends
-an identity's list above a hidden version and reads it as cut there, and a target's ladder
-lists the versions of its shadow the reader may read. None of them lets a hidden version
-give its time to the version below it (docs/architecture/labels.md).
+neither listed nor counted, and a key whose heads in the namespace and a shadow the
+reader reads are both readable is listed, counted and judged once, by the head a read by
+key serves. A wildcard read widens to an identity whose version at the bound the reader
+may read. The upstream rule's ladder ends an identity's list under each name above a
+hidden version and reads it as cut there under both names, a list a hidden head ends
+answering as missing, and a target's ladder lists the versions of its shadow the reader
+may read; the chain's ladder cuts each name's list apart, and reads each row's oldest
+version the reader may read past that limit. None of them lets a hidden version give its
+time to the version below it (docs/architecture/labels.md).
 """
 
 from __future__ import annotations
@@ -20,15 +22,18 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.app import chain
 from server.memory.app.past_time import Window, head_verdict
 from server.memory.store import past_time, upstream_reads
 from server.memory.store.past_time import ChangeQuery, Head
+from server.memory.store.upstream_reads import OldestVersion
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = [
@@ -205,23 +210,36 @@ SHADOW_SET = 7
 
 
 def _held(
-    namespace: str, version: int, value: str, *, deleted: bool = False, expires: str = "NULL"
+    namespace: str,
+    version: int,
+    value: str,
+    *,
+    deleted: bool = False,
+    expires: str = "NULL",
+    kind: str = "semantic",
+    label_set: int | None = None,
+    row: int | None = None,
+    removed: tuple[str, ...] = (),
 ) -> str:
-    """A version of `KEY` in `namespace`, carrying the shadow's label set there."""
-    label_set = SHADOW_SET if namespace == SHADOW else 0
+    """A version of `KEY` in `namespace`, carrying the shadow's label set there unless
+    `label_set` names another, of the row its set names unless `row` does, with the
+    removal entries `removed`; a hypothesis refuted when `kind` is one."""
+    if label_set is None:
+        label_set = SHADOW_SET if namespace == SHADOW else 0
     deleted_at = "'2026-01-02 00:00:00'" if deleted else "NULL"
+    tags = "['kind-status:refuted']" if kind == "hypothesis" else "[]"
     return (
         f"('{ORG}', '{namespace}', 'a', '-', '-', '{KEY}',"
-        f" '00000000-0000-0000-0000-00000000000{label_set}', 'semantic', '{value}',"
-        f" '{value.lower() * 64}', {version}, '2026-01-01 00:00:00', {deleted_at}, [],"
-        f" {label_set}, {expires})"
+        f" '00000000-0000-0000-0000-00000000000{label_set if row is None else row}', '{kind}',"
+        f" '{value}', '{value.lower() * 64}', {version}, '2026-01-01 00:00:00', {deleted_at},"
+        f" {list(removed)}, {label_set}, {expires}, {tags})"
     )
 
 
 def _shadowed(history: tuple[str, ...], heads: tuple[str, ...]) -> LocalCH:
     """`history` in `loom.memory_versions` and `heads` in `loom.memory`, which `FINAL`
     reduces to the newest of each namespace."""
-    columns = f"{_COLUMNS}, label_set_id, expires_at"
+    columns = f"{_COLUMNS}, label_set_id, expires_at, tags"
     return LocalCH(
         ddl("memory_versions"),
         ddl("memory"),
@@ -360,14 +378,15 @@ async def test_the_upstream_ladder_of_a_target_reads_the_shadow_rows_it_admits(
     reads, and one there of a set it does not. The upstream notes and the marks of a
     replaced decision read a served shadow row under the shadow's target
     (`upstream.RowRef.under_target`). Fails when the target's ladder leaves out the readable
-    shadow version, or lists the hidden one rather than reading its identity as cut."""
+    shadow version, or lists the hidden one, whose identity's list it ends at its head and
+    which answers as missing."""
 
     def held(agent: str, namespace: str, label_set: int, version: int, value: str) -> str:
         return (
             f"('{ORG}', '{namespace}', '{agent}', '-', '-', '{KEY}',"
             f" '00000000-0000-0000-0000-00000000000{agent}', 'semantic', '{value}',"
             f" '{value.lower() * 64}', {version}, '2026-01-01 00:00:00', NULL, [],"
-            f" {label_set}, NULL)"
+            f" {label_set}, NULL, [])"
         )
 
     rows = (
@@ -379,14 +398,15 @@ async def test_the_upstream_ladder_of_a_target_reads_the_shadow_rows_it_admits(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=_shadowed(rows, rows)
     )
     assert sorted((v.agent, v.version) for v in versions[KEY]) == [("a", V1), ("b", V2)]
-    assert cut == {("c", "-", "-", KEY)}
+    assert cut == set()
 
 
 async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> None:
     """Fails when the rule's ladder drops a hidden version and lists the one below it, which
     would then stand for its time: the identity's list ends above the hidden version and
     reads as cut, so the rule answers unknown where it needs the versions below. A hidden
-    head leaves the identity no version. A write's plain filter lists every version."""
+    head leaves the identity no version, and answers as missing rather than cut. A write's
+    plain filter lists every version."""
     ch = _middle_hidden()
     key = ("a", "-", "-", KEY)
     versions, cut = await upstream_reads.ladder_versions(
@@ -397,8 +417,126 @@ async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> 
     versions, cut = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=head
     )
-    assert versions[KEY] == [] and cut == {key}
+    assert versions[KEY] == [] and cut == set()
     versions, cut = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, label=label_scope.every_row(NS), ch=ch
     )
     assert [v.version for v in versions[KEY]] == [V3, V2, V1] and cut == set()
+
+
+@pytest.mark.parametrize("kind", ["semantic", "hypothesis"])
+async def test_the_chain_ladder_limits_each_name_s_list_apart(
+    kind: str, shadow_read: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two versions under the shadow are newer than the one under the target, all of one
+    identity, and the ladder lists one version of each list. Fails when the statement
+    limits an identity's versions under both names together, so the shadow's crowd the
+    target's out: the ladder lists the target's version and cuts the shadow's list alone,
+    and the states read holds a state of each name's newest kind version."""
+    monkeypatch.setattr(upstream_reads, "LADDER_VERSIONS", 1)
+    rows = (
+        _held(NS, V1, "A", kind=kind),
+        _held(SHADOW, V2, "B", kind=kind),
+        _held(SHADOW, V3, "C", kind=kind),
+    )
+    ch: Any = _shadowed(rows, rows)  # answers as the read's client does
+    key = ("a", "-", "-", KEY)
+    read = await upstream_reads.ladder_versions_by_name(
+        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
+    )
+    assert [(v.namespace, v.version) for v in read.versions[KEY]] == [(SHADOW, V3), (NS, V1)]
+    assert read.cut == {(SHADOW, key)}
+    # The oldest admitted version of each row, the one below the shadow's cut included.
+    assert {(ns, mid[-1]): (v.version, v.label_set_id) for (ns, mid), v in read.oldest.items()} == {
+        (NS, "0"): (V1, 0),
+        (SHADOW, str(SHADOW_SET)): (V2, SHADOW_SET),
+    }
+    if kind == "hypothesis":
+        states = await upstream_reads.version_states(ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch)
+        assert sorted((mid[-1], v) for mid, v in states) == [("0", V1), (str(SHADOW_SET), V3)]
+
+
+async def test_a_row_reads_as_cut_by_an_older_version_of_its_id_the_reader_can_read(
+    shadow_read: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shadow holds two versions of the target row's id under a set the reader does
+    not hold, more than the ladder's statement reads of that list. Fails when the target
+    row reads as cut: how many versions the reader cannot read sit there would change its
+    answer. An older version of the id the reader can read under the shadow, past the
+    statement's limit, cuts it: the row's claim may have started there."""
+    monkeypatch.setattr(upstream_reads, "LADDER_VERSIONS", 1)
+    before = V1 - 3_600_000_000_000
+    target = _held(NS, V3, "C")
+    hidden = [_held(SHADOW, v, "K", label_set=9, row=0) for v in (V1, V2)]
+    for older in ([], [_held(SHADOW, before, "A", row=0)]):
+        ch: Any = _shadowed((target, *hidden, *older), (target,))  # as the read's client
+        read = await upstream_reads.ladder_versions_by_name(
+            ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
+        )
+        ((row, versions),) = [((v.namespace, v.memory_id), [v]) for v in read.versions[KEY]]
+        assert row == (NS, "00000000-0000-0000-0000-000000000000")
+        cutting = OldestVersion(SHADOW, before, SHADOW_SET, ())
+        assert read.oldest == {
+            row: OldestVersion(NS, V3, 0, ()),
+            **({(SHADOW, row[1]): cutting} if older else {}),
+        }
+        cut = ({row}, {row: cutting}) if older else (set(), {})
+        assert chain._cut_rows({row: versions}, read) == cut
+
+
+async def test_the_chain_ladder_reads_the_label_columns_of_each_row_s_oldest_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shadow holds two versions of the target row's id the reader may read, both
+    older than the target row, under two sets, the older one carrying a removal entry.
+    Fails when the oldest-version read takes the label columns of another version than the
+    oldest: the record would note a set or removals the version that cuts the row lacks."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={SHADOW: (SHADOW_SET, SHADOW_SET + 1)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    target = _held(NS, V3, "C")
+    rows = (
+        _held(SHADOW, V1, "A", row=0, removed=(ENTRY,)),
+        _held(SHADOW, V2, "B", label_set=SHADOW_SET + 1, row=0),
+        target,
+    )
+    ch: Any = _shadowed(rows, (target,))  # answers as the read's client does
+    read = await upstream_reads.ladder_versions_by_name(
+        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
+    )
+    shadow_row = (SHADOW, "00000000-0000-0000-0000-000000000000")
+    assert read.oldest[shadow_row] == OldestVersion(SHADOW, V1, SHADOW_SET, (ENTRY,))
+
+
+async def test_the_upstream_ladder_limits_each_name_and_cuts_both_at_a_list_s_end(
+    shadow_read: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The upstream rule's ladder limits an identity's list under each name apart, and a
+    list that ends past the limit cuts the identity under both names. The target holds
+    three versions and the shadow two, one newer than all of the target's and one older.
+    Fails when the limit counts both names' versions together, so the shadow's newest
+    crowds the target's second out, or when the shadow's older version, which its own list
+    holds, is listed below where the target's list ended: it would stand for a time the
+    target's unlisted version held."""
+    monkeypatch.setattr(upstream_reads, "LADDER_VERSIONS", 2)
+    hour = 3_600_000_000_000
+    older, newest = V1 - hour, V3 + hour
+    rows = (
+        _held(SHADOW, older, "S"),
+        _held(NS, V1, "A"),
+        _held(NS, V2, "B"),
+        _held(NS, V3, "C"),
+        _held(SHADOW, newest, "D"),
+    )
+    ch: Any = _shadowed(rows, rows)  # answers as the read's client does
+    versions, cut = await upstream_reads.ladder_versions(
+        ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=ch
+    )
+    assert [(v.namespace, v.version) for v in versions[KEY]] == [
+        (SHADOW, newest),
+        (NS, V3),
+        (NS, V2),
+    ]
+    assert cut == {("a", "-", "-", KEY)}

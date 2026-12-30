@@ -945,12 +945,15 @@ line read the same for both:
   build reads leave that name out, so the erasure would complete while the row names the
   user, and no census would count the row. The erasure completes on a build that reads the
   name.
-- A corrupt row fails every later run the same way after its page, until its keys are the
-  keys of its names. A later write of the row sets them, and so can an operator. `lower()`
-  over the name columns as declared, `COLLATE "C"`, lowers ASCII letters alone, so
-  `JOSÉ@x.io` gives `josÉ@x.io` there and `josé@x.io` on the server: an operator takes the
-  key of a name beyond ASCII from the function. A row whose key is folded another way stays
-  when that person is erased, and no census counts it.
+- A corrupt row fails every later run the same way after its page until a write sets its
+  keys: every write of a row sets them from the names the writing build reads, and an
+  operator can set them too. The keys the row needs are those of its names as the newest
+  build that has written to the table reads them: an older build's write, and keys an
+  operator makes of an older build's names, leave out the key of a name only the newest
+  build reads. `lower()` over the name columns as declared, `COLLATE "C"`, lowers ASCII
+  letters alone, so `JOSÉ@x.io` gives `josÉ@x.io` there and `josé@x.io` on the server: an
+  operator takes the key of a name beyond ASCII from the function. A row whose key is folded
+  another way stays when that person is erased, and no census counts it.
 
 [Troubleshooting](../operations/troubleshooting.md#a-user-erasure-fails-with-person_keys-that-name-the-user)
 has the check that tells the two kinds apart. For either kind the erasure then completes
@@ -959,7 +962,10 @@ once recovery has stopped retrying it.
 
 A change that adds a name to either table's keys, in a new column or an existing one, needs
 a [rolling-upgrade rule](rolling-upgrades.md#the-rules) of its own: a write by the build
-before it sets a row's keys from the names that build reads, without the new name's key.
+before it sets a row's keys from the names that build reads, without the new name's key. It
+also adds the name's column to that table's statement in the troubleshooting entry, where an
+operator reads the names to key by hand; `tests/unit/test_pg_reports.py` compares each
+statement with the names its table's keys hold.
 
 ## Rolling upgrades
 

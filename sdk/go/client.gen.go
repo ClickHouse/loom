@@ -1739,6 +1739,9 @@ type CuratorLastPass = wire.CuratorLastPass
 // CuratorLastReminder is a model used by Loom operations.
 type CuratorLastReminder = wire.CuratorLastReminder
 
+// CuratorMaintenance is a model used by Loom operations.
+type CuratorMaintenance = wire.CuratorMaintenance
+
 // CuratorOpinion is a model used by Loom operations.
 type CuratorOpinion = wire.CuratorOpinion
 
@@ -5618,6 +5621,12 @@ type OrgDeleteInput = wire.OrgDeleteInput
 // OrgDeleteOutput is the response from org.delete.
 type OrgDeleteOutput = wire.OrgDeleteOutput
 
+// OrgDeleted is a model used by Loom operations.
+type OrgDeleted = wire.OrgDeleted
+
+// OrgDeletion is a model used by Loom operations.
+type OrgDeletion = wire.OrgDeletion
+
 // OrgDomain is a model used by Loom operations.
 type OrgDomain = wire.OrgDomain
 
@@ -5663,9 +5672,6 @@ type OrgGetInput = wire.OrgGetInput
 // OrgGetOutput is the response from org.get.
 type OrgGetOutput = wire.OrgGetOutput
 
-// OrgHTTPResponse is a model used by Loom operations.
-type OrgHTTPResponse = wire.OrgHTTPResponse
-
 // OrgIdentitySourceInput is the request to org.identity_source.
 type OrgIdentitySourceInput = wire.OrgIdentitySourceInput
 
@@ -5695,6 +5701,9 @@ type OrgIssuersSetInput = wire.OrgIssuersSetInput
 
 // OrgIssuersSetOutput is the response from org.issuers.set.
 type OrgIssuersSetOutput = wire.OrgIssuersSetOutput
+
+// OrgLegalHold is a model used by Loom operations.
+type OrgLegalHold = wire.OrgLegalHold
 
 // OrgListInput is the request to org.list.
 type OrgListInput = wire.OrgListInput
@@ -5849,6 +5858,9 @@ type OrgUpdateInput = wire.OrgUpdateInput
 // OrgUpdateOutput is the response from org.update.
 type OrgUpdateOutput = wire.OrgUpdateOutput
 
+// OrgWithDeletion is a model used by Loom operations.
+type OrgWithDeletion = wire.OrgWithDeletion
+
 // OriginFigures is a model used by Loom operations.
 type OriginFigures = wire.OriginFigures
 
@@ -5977,6 +5989,12 @@ type PersonAliasRemoveOutput = wire.PersonAliasRemoveOutput
 
 // PersonDecisionRef is a model used by Loom operations.
 type PersonDecisionRef = wire.PersonDecisionRef
+
+// PersonRemoveInput is the request to person.remove.
+type PersonRemoveInput = wire.PersonRemoveInput
+
+// PersonRemoveOutput is the response from person.remove.
+type PersonRemoveOutput = wire.PersonRemoveOutput
 
 // PlaceOut is a model used by Loom operations.
 type PlaceOut = wire.PlaceOut
@@ -15451,6 +15469,17 @@ func (s PersonService) AliasRemove(ctx context.Context, in PersonAliasRemoveInpu
 	return callOperation[PersonAliasRemoveOutput](s.client, ctx, "person.alias_remove", in)
 }
 
+// Remove calls person.remove.
+// Use WithInput to supply additional request fields.
+func (s PersonService) Remove(ctx context.Context, subject string, opts ...Option[PersonRemoveInput]) (*PersonRemoveOutput, error) {
+	in := applyOptions(opts)
+	in.Subject = subject
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[PersonRemoveOutput](s.client, ctx, "person.remove", in)
+}
+
 // Check calls policy.check.
 // Use WithInput to supply additional request fields.
 func (s PolicyService) Check(ctx context.Context, operation string, opts ...Option[PolicyCheckInput]) (*PolicyCheckOutput, error) {
@@ -17549,8 +17578,8 @@ var operationPolicies = map[string]operationPolicy{
 	"org.list":                               {idempotent: true, readOnly: false, replays: true},
 	"org.list_ontology":                      {idempotent: true, readOnly: false, replays: true},
 	"org.model_calls":                        {idempotent: true, readOnly: false, replays: true},
-	"org.owner.get":                          {idempotent: true, readOnly: false, replays: true},
-	"org.owner.set":                          {idempotent: true, readOnly: false, replays: true},
+	"org.owner.get":                          {idempotent: true, readOnly: false, replays: false},
+	"org.owner.set":                          {idempotent: true, readOnly: false, replays: false},
 	"org.plan_ontology":                      {idempotent: true, readOnly: false, replays: true},
 	"org.platform_grants":                    {idempotent: true, readOnly: false, replays: true},
 	"org.public_grants":                      {idempotent: true, readOnly: false, replays: true},
@@ -17570,6 +17599,7 @@ var operationPolicies = map[string]operationPolicy{
 	"person.alias_add":                       {idempotent: true, readOnly: false, replays: true},
 	"person.alias_confirm":                   {idempotent: true, readOnly: false, replays: false},
 	"person.alias_remove":                    {idempotent: true, readOnly: false, replays: true},
+	"person.remove":                          {idempotent: false, readOnly: false, replays: false},
 	"policy.check":                           {idempotent: true, readOnly: true, replays: true},
 	"policy.decisions":                       {idempotent: true, readOnly: true, replays: true},
 	"policy.delete":                          {idempotent: true, readOnly: false, replays: true},
@@ -17792,7 +17822,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"decision_maker", ""}, {"origin", ""}, {"owner", ""}, {"since", ""}, {"until", ""}, {"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
 	"decision.record":                        {{"depends_on", ""}, {"due", "people"}, {"evidence", ""}, {"owner", "people"}, {"supersedes", ""}, {"audience", "audience"}},
-	"decision.review":                        {{"dry_run", "dry_run"}, {"audience", "audience"}},
+	"decision.review":                        {{"dry_run", "dry_run"}, {"if_version", ""}, {"if_record_version", ""}, {"audience", "audience"}},
 	"delegation.consent_link":                {{"audiences", "audiences"}, {"client_state", ""}, {"code_challenge", ""}, {"platform_user_hint", ""}, {"return_url", ""}},
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
 	"facts.list":                             {{"object_type", ""}, {"subject_type", ""}, {"reply_offset", ""}, {"audience", "audience"}},

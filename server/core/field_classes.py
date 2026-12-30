@@ -33,7 +33,8 @@ MAX_GRANT_CLASSES: Final = 32  # not a setting: the classes one grant lists
 # where it would replace parts of ordinary words
 MIN_TERM_CHARS: Final = 3
 # not a setting: the longest value a stored record holds (an attribute of an entity
-# record; a facet value is shorter), so a text of a stored item never reads whole by it
+# record; a facet value is shorter), so a text of a stored item reads whole by it only
+# where it holds a value's compared form that NFKC made longer than this
 SCANNED_SPELLING_CHARS_MAX: Final = 1_024
 # schemas/migrations/393_grant_field_classes.sql: no class is written until every live
 # replica runs it, so no older build drops or serves one.
@@ -331,7 +332,9 @@ class Terms:
         holds, and no pattern is compiled. The pattern holds no repeat, so a start costs at
         most the summed length of the spellings scanned, each at most
         SCANNED_SPELLING_CHARS_MAX, and the scan at most the text's length times that
-        sum."""
+        sum. The pattern is compiled through `re.compile`, so it stays, spellings
+        included, in the interpreter's bounded pattern cache of the process until newer
+        patterns displace it."""
         present = sorted((s for s in self.spellings if s in lowered), key=lambda s: (-len(s), s))
         if not present:
             return []

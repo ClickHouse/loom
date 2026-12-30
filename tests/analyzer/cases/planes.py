@@ -888,6 +888,10 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.get_one(ORG, NS, "doc://a", include_superseded=f, ch=ch)
     # What a write's label reads of the documents it cites.
     await D.head_reach(ORG, NS, ["doc://a"], ch=ch)
+    # A citation check's identifier read: the served head with its text's size.
+    await D.head_reach(ORG, NS, ["doc://a"], sized=True, ch=ch)
+    # Whether a row every reader of a namespace reads may cite a document.
+    await D.share_heads(ORG, NS, ["doc://a"], ch=ch)
     await D.ordinary_live_source_uris(ORG, NS, ["doc://a"], ch=ch)
     # The addresses of the documents at a list of address hashes: the words-kept-out
     # list's count of the documents an entry keeps out whole.
@@ -1882,8 +1886,9 @@ async def _vector_index_read(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _revision_heads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A citation check's identifier read. Under the Postgres authority it reads deleted
-    rows too and then asks Postgres for the heads, which this drive answers with none."""
+    """A document read of revisions without text (a report's references, a decision
+    stratum, a read at a past time). Under the Postgres authority it reads deleted rows
+    too and then asks Postgres for the heads, which this drive answers with none."""
     from server.knowledge.store import documents as D
     from server.knowledge.store import pg_documents
 
@@ -1944,9 +1949,11 @@ async def _insights_reports(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document check's reads: the address hashes of a source's documents one day's
-    `.removed` and `.deferred` rows name, the page of rows about one document, and the
-    team ids its Slack links resolve through (in Postgres mode the source rows' configs and
-    the sync states' copies are read from Postgres, which this drive answers with none)."""
+    `.removed` and `.deferred` rows name, the page of rows about one document, the page of
+    one document's purges in a namespace's mirrors, the ids of the sources whose copies
+    live in a mirror, and the team ids its Slack links resolve through (in Postgres mode
+    the source rows and the sync states' copies are read from Postgres, which this drive
+    answers with none)."""
     from server.core import pg_cursors
     from server.insights.store import audit as A
     from server.knowledge.store import pg_sources
@@ -1957,13 +1964,25 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await A.removed_on_day(ORG, NS, "weekly-planning", _DT.date(), limit=100, ch=ch)
     scope = {"scope_where": " AND namespace = {ns:String}", "scope_params": {"ns": NS}}
-    await A.list_page(ORG, **scope, document=(["0" * 64], ["doc://a"]), limit=101, ch=ch)
+    document = A.DocumentMatch(["1" * 64], ["0" * 64], ["doc://a"], {"1" * 64: "0" * 64})
+    await A.list_page(ORG, **scope, document=document, limit=101, ch=ch)
+    mirrors = {
+        "scope_where": " AND namespace IN {mirrors:Array(String)}",
+        "scope_params": {"mirrors": ["acl-" + "a" * 24]},
+    }
+    purged = "knowledge.document.purged"
+    await A.list_page(ORG, **mirrors, event_type=purged, purged=document, limit=101, ch=ch)
     real = pg_cursors.require_done, pg_cursors.details, pg_sources.configs
     pg_cursors.require_done, pg_cursors.details, pg_sources.configs = _none, _none, _none  # type: ignore[assignment]
+    real_ids = pg_sources.registered_source_ids
+    pg_sources.registered_source_ids = _none  # type: ignore[assignment]
     try:
         await S.slack_team_ids(ORG, NS, ch=ch)
+        for kind in ("gdrive", ""):
+            await S.registered_source_ids(ORG, NS, kind, limit=1001, ch=ch)
     finally:
         pg_cursors.require_done, pg_cursors.details, pg_sources.configs = real  # type: ignore[assignment]
+        pg_sources.registered_source_ids = real_ids  # type: ignore[assignment]
 
 
 async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2079,8 +2098,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # marks before retrieval: by memory key, and by id for a record that names no key.
     await P.record_classes(ORG, [NS], ["k1", f"record:ticket:{_UUID}"], ch=ch)
     await L.delete_procedure_runs_by_key(ORG, NS, "k1", ch=ch)
-    await R.delete_llm_response_cache_by_key(ORG, "k1", ch=ch)
-    await R.delete_ask_precedents_by_key(ORG, "k1", ch=ch)
+    await R.delete_llm_response_cache_by_key(ORG, "k1", namespace=NS, ch=ch)
+    await R.delete_ask_precedents_by_key(ORG, "k1", namespace=NS, ch=ch)
+    await R.delete_code_answers_by_key(ORG, "k1", namespace=NS, ch=ch)
     await R.profile_keys_built_from(ORG, NS, "u1", _UUID, ch=ch)
     key = (ORG, NS, AGENT, "u1", "s1", "k1")
     await R.redact_versions(
@@ -4001,7 +4021,8 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     of each value kind so every term renders over both the field rows and the record JSON,
     then the erasure fence and the start of the record history. In the `at_fenced` case
     the fence holds a user, and the history start leaves that user's records out. The
-    decision schema picks the record that applied by its interval, any other by its start."""
+    decision schema picks the record that applied by its interval, a requirement's in each
+    writer's line, any other by its start."""
     from server.core.past_time import Instants
     from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
     from server.memory.app import past_time_records
@@ -4023,8 +4044,9 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time_records.query_at(query, Instants("world", record_ns, world=_DT))
 
 
-# The decision schema and one other: `query_at` picks each one's decider by its schema.
-_RECORD_SCHEMAS = ("decision", "vendor")
+# The decision schema, a per-writer kind's and one other: `query_at` picks each one's
+# decider by its schema.
+_RECORD_SCHEMAS = ("decision", "requirement", "vendor")
 
 # An unfinished user erasure the ledger read answers: the fence of `query_at` holds the user.
 _USER_ERASURE_ROWS = rows_by_substring(

@@ -812,7 +812,9 @@ async def test_removal_hides_an_owed_copy_at_its_tombstone(
     org = worker_source_org(unique_org("owed-copy"))
     _agent_home(ch_client, org)
     at = {"org": org, "namespace": HOME}
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     reader = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
     made = _post(control_plane_url, host, "knowledge.source.worker_assign", _assignment(org))
     assert made.status_code == 200, made.text[:300]

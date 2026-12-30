@@ -126,6 +126,8 @@ async function routeReviewText(page: Page, people: Record<string, string> = {}) 
         ...people,
         memory_type: "decision",
         found: true,
+        version_text: "1152921504606846977",
+        review_record_version: "a".repeat(64),
         review_text: { outcome: row.outcome, reasoning: "The market is ready", alternatives: [] },
       },
     });

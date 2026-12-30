@@ -31,6 +31,9 @@ _NOT_A_VERSION = {
     # `vi.stamp_ms` reads from a document index state row's detail (when its centroids
     # were taken, when a re-centre's first hold was written); no table stores it.
     "server/knowledge/app/vector_ivf_maintenance.py": 1,
+    # `due_ms`: the time a mail copy's access list must be read again before, compared in a
+    # read with the copy's list read time; no table stores it.
+    "server/knowledge/app/mail_ingest.py": 1,
     # `_millis`: a link's newest assertion time in its place in a node's served links; no
     # table stores it.
     "server/knowledge/domain/item_links.py": 1,

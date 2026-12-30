@@ -648,6 +648,7 @@ _ASSIGNED = {
             "reader",
             "ref",
             "selection",
+            "sender_exclusions",
             "terms.note",
             "worker_subject",
         ),
@@ -684,6 +685,8 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     },
     "decision.review": {
         "audience": _A_SCOPE,
+        "if_record_version": _A_KEY,
+        "if_version": _A_KEY,
         "memory_id": _A_KEY,
         "proposed_revision_id": _A_KEY,
     },
@@ -1814,10 +1817,6 @@ _HASHED_ON_PURPOSE = {
     },
     ("grants.accept_invite", "secret"): "the server mints the secret from 32 random bytes "
     "and stores the invitation under its hash",
-    ("knowledge.source.exclude", "add"): "a document's address, by the hash the document's "
-    "audit trail matches (`server/insights/store/audit.py`)",
-    ("knowledge.source.exclude", "remove"): "a document's address, by the hash the "
-    "document's audit trail matches",
     ("knowledge.source.update", "kind_options.terms_attestation.reference"): "where a written "
     "permission is kept, which the same row holds as sent; the source keeps only the hash, "
     "which matches it to the row",

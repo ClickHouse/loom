@@ -4710,6 +4710,11 @@ send the same `query_id`. A carried insert prefixes it with `loom-carry/<process
 statement-shape hash and the first 200 characters; a statement that carries a secret, or
 one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
+Private work inside a request (`diagnostics.private_work`), which counts in none of the
+request's work, sends no request id: its `log_comment` is empty, or the first word of the
+tag alone under `ch.op_named` (`<op>` for an audit page's reads and for a derived shadow's
+document heads read by address, `ch.uncounted_in_request`), it sends no `query_id` of
+Loom's (ClickHouse assigns one), and it records no span.
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
 `ops.incidents` evaluates it, and `cost.summary` counts them on no call.
@@ -4861,7 +4866,9 @@ holds more than half of the pool. The gauges `loom.ch.pool.share_in_use` and `sh
 count the share per process, and a request's ledger row carries `out_ch_share_wait_ms`, its
 longest wait for a share slot, `out_ch_share_peak`, the most share slots it held at once,
 and `out_ch_refused`, its statements refused with `OVERLOADED`, best-effort ones included (a
-lower bound: the stream and heartbeat gates are not counted).
+lower bound: the stream and heartbeat gates are not counted). A held request's row leaves
+out `out_ch_refused`, which grows with its statements
+([held rows](../guides/debugging.md#1-capture-the-requests-ids)).
 
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`production`, `interactive`, `bench`, `background`): `priority`, `max_threads`, and for
@@ -5250,9 +5257,12 @@ row, which decides its create, update, delete and claim (`local_orgs`), the list
 idle bench namespaces, whose names the collector erases without a recheck
 (`namespace_census.bench_gc_candidates`), the idempotency replay read, the keyed revision
 lookup of a memory update resend, the read of the instance transfers' org index a
-reconcile after a Postgres restore ends a transfer by, and the byte step of a user's
-erasure (`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the
-user's own originals and whose counts decide which originals and rows are deleted
+reconcile after a Postgres restore ends a transfer by, the byte step of a user's erasure
+(`steps_memory.erase_blobs_by_user`, `own_uploaded_originals`), whose reads of the user's
+own originals and whose counts decide which originals and rows are deleted, and the reads
+of the keys by which four steps of a user's erasure delete the cached answers and
+precedents that list their rows (`scope_reads.user_hit_keys`,
+`steps_memory.user_copy_keys`), which no census counts again
 (`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
 
 The repository registry's reads that decide are funnels too (Postgres statements under the

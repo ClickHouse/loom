@@ -398,7 +398,6 @@ def test_the_tenancy_middleware_draws_after_a_me_route_starts_its_request() -> N
 # A request route that checks an org with `ensure_held` or `check_registry` alone draws the
 # write deadline first; these callers draw none, and why.
 _DRAW_NONE = {
-    ("server/auth/authz.py", "_check_restricted"): "runs after the gate drew it",
     ("server/auth/source_registration.py", "_validate"): "after the gate, or in a worker pass",
     ("server/cli/_ch.py", "check_orgs"): "a CLI command",
     ("server/cli/instance_jobs.py", "_import"): "a worker pass",

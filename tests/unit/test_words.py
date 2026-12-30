@@ -43,6 +43,9 @@ WORDS = (
     "Verified",
 )
 _MEMORY = r"(?:memor(?:y|ies)|lessons?|facts?|notes?|rows?|procedures?)"
+# The question a guide answers, as people search the web for it: its title, and the text of
+# the links to it.
+_STALE_GUIDE = "trusting stale memory"
 _LINKED = "docs/use-cases/memory-linked-to-code.md"
 
 
@@ -74,7 +77,12 @@ OLD = {
             _LINKED: (
                 "detecting stale memories after code changes",
                 "How do I detect stale memories in",
+                _STALE_GUIDE,
             ),
+            "docs/features/skills.md": (_STALE_GUIDE,),
+            "docs/guides/index.md": (_STALE_GUIDE,),
+            "docs/guides/stop-ai-agents-from-trusting-stale-memory.md": (_STALE_GUIDE,),
+            "docs/use-cases/agent-memory.md": (_STALE_GUIDE,),
             "docs/use-cases/index.md": ("Detecting stale memories after code changes",),
             "docs/guides/compare-coding-agent-memory.md": (
                 "How do I detect stale memories in my coding agent",

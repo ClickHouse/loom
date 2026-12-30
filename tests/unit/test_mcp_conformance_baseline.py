@@ -44,6 +44,10 @@ PINNED_CHECKS = frozenset(
         # serve, and Loom answers a tool it does not serve with a tool error.
         "server-stateless:sep-2575-server-rejects-undeclared-capability",
         "server-stateless:sep-2575-missing-capability-http-400",
+        # Both change a list through a diagnostic tool of the reference server and wait for
+        # the notification: here the list never changes. test_mcp_listen.py covers Loom's.
+        "server-stateless:sep-2575-server-sends-prompts-list-changed-on-subscription",
+        "server-stateless:sep-2575-server-sends-tools-list-changed-on-subscription",
     }
 )
 

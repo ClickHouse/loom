@@ -12,6 +12,7 @@ from __future__ import annotations
 import uuid
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
@@ -28,7 +29,7 @@ from server.memory.domain.pr_block_select import KeyRowFacts
 from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT, current_record_sql
 from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.temporal_sql import served_status_sql
-from server.memory.store import pg_records
+from server.memory.store import key_write_lock, pg_records
 from server.memory.store.sql import _SEQUENTIAL
 
 # The active records of a schema.
@@ -144,12 +145,13 @@ _TOMBSTONE_KIND_RECORDS_EXCEPT_WRITERS = f"""{_COPY_ACTIVE_RECORDS}
 def _live_writer_record(writers: str) -> str:
     """The newest active record whose writer is among `writers` under the key."""
     return f"""
-SELECT identity_agent, user_id, session_id, record_json, created_at, source_class
+SELECT identity_agent, user_id, session_id, record_json, created_at, source_class,
+       toString(record_id) AS rid, version
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
   AND memory_key IN {{keys:Array(String)}}
   AND (memory_key, identity_agent, user_id, session_id) IN {writers}
-ORDER BY version DESC
+ORDER BY version DESC, toString(record_id)
 LIMIT 1
 {_SEQUENTIAL}"""
 
@@ -194,7 +196,7 @@ LIMIT {{lim:UInt32}}"""
 _KIND_RECORD_HISTORY = """
 SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid,
   record_json, created_at, toString(status) AS state, valid_at, valid_to, version,
-  source_class
+  source_class, namespace, label_set_id, reach_removed
 FROM loom.memory_records FINAL
 WHERE org = {org:String} AND /*label*/ AND schema_name = {schema:String}
   AND status IN ('active', 'superseded') AND tombstoned_at IS NULL
@@ -207,8 +209,9 @@ LIMIT {lim:UInt32}"""
 # not a setting: the records of one writer at a key the history reads
 KIND_RECORD_HISTORY_PER_WRITER = 200
 
-# The active decision records of several keys, each with its version's id and whether
-# its writer's live row records it as proposed: the stage is on the row, not the record.
+# Racing inserts can leave two active ids. Read the newest per key and writer so an
+# edit and its review choose the same record. Break ties as _JUDGED_RECORD_LABELS does.
+# The writer's live row carries the proposed tag.
 # `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_DECISION_RECORDS = f"""
 SELECT memory_key, toString(record_id) AS rid, record_json, valid_at, created_at,
@@ -216,7 +219,9 @@ SELECT memory_key, toString(record_id) AS rid, record_json, valid_at, created_at
   (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_WRITERS}) AS proposed
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
-  AND memory_key IN {{keys:Array(String)}}"""
+  AND memory_key IN {{keys:Array(String)}}
+ORDER BY memory_key, identity_agent, user_id, session_id, version DESC, toString(record_id)
+LIMIT 1 BY memory_key, identity_agent, user_id, session_id"""
 
 # The active record each key is judged by, its id and label columns alone and no content,
 # read whatever the request may read: one row a key on the sort key's prefix, the
@@ -528,6 +533,11 @@ class KindRecord(NamedTuple):
     # The class the record stores, by which a row a settle writes from it is stored
     # (`decision.kept_class`); '' for a record that stores none.
     source_class: str = ""
+    # Its label columns, which `kind_record_history` reads: the name it is stored under,
+    # its set there, and the removals its writer's row carried when it was written.
+    namespace: str = ""
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
 
 class WriterRecord(NamedTuple):
@@ -541,6 +551,8 @@ class WriterRecord(NamedTuple):
     # The class the record stores, by which a version written over it is stored
     # (`decision.kept_class`); '' for a record that stores none.
     source_class: str
+    record_id: str
+    version: int
 
 
 class RecordHistory(NamedTuple):
@@ -895,8 +907,9 @@ async def kind_record_history(
 ) -> list[KindRecord]:
     """Every active or superseded record of `schema` of each of `writers`, as (memory_key,
     agent, user_id, session_id), oldest first, the newest
-    `KIND_RECORD_HISTORY_PER_WRITER` of each; the writers bound a slice at a time. Read
-    from ClickHouse under either authority, as every record is."""
+    `KIND_RECORD_HISTORY_PER_WRITER` of each, with its label columns, which a read that
+    serves what a record states notes; the writers bound a slice at a time. Read from
+    ClickHouse under either authority, as every record is."""
     ch = ch or _default_client()
     per = KIND_RECORD_HISTORY_PER_WRITER
     params: dict[str, Any] = {"org": org, "schema": schema, "per": per}
@@ -920,6 +933,9 @@ async def kind_record_history(
                 r["valid_to"],
                 int(r["version"]),
                 str(r["source_class"]),
+                str(r["namespace"]),
+                int(r["label_set_id"]),
+                tuple(map(str, r["reach_removed"])),
             )
             for r in rows
         ),
@@ -1000,6 +1016,14 @@ async def writer_versions(
     return out
 
 
+def decision_record_lock(org: str, namespace: str, key: str) -> AbstractAsyncContextManager[None]:
+    """Serialize a decision's row and record across both commits, on either authority.
+    The record belongs to the key, even when two agents write it.
+    """
+    name = key_write_lock.record_lock_name(org, namespace, SCHEMA_NAME, key)
+    return key_write_lock.key_write_locks.hold_name(name, for_review=True)
+
+
 async def active_decision_records(
     org: str,
     namespace: str,
@@ -1008,10 +1032,10 @@ async def active_decision_records(
     own_rows: bool = False,
     ch: _CHClient | None = None,
 ) -> list[DecisionRecord]:
-    """The active decision records under `keys`, each with its stored version, the keys
-    bound a slice at a time; under Postgres the keys' heads, which the namespace itself
-    holds. With `own_rows`, the namespace's own records alone, none of its derived
-    shadow's (`label_scope.without_shadows`), as `scoped_record_rows` reads them."""
+    """The newest active decision record per key and writer, with its stored version.
+    Bind keys a slice at a time. Postgres reads the heads the namespace itself holds.
+    With `own_rows`, read only the namespace's own records and exclude its derived
+    shadow (`label_scope.without_shadows`), as `scoped_record_rows` does."""
     if pg.enabled():
         rows = await pg_records.kind_heads(org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG)
     else:
@@ -1320,6 +1344,8 @@ async def live_writer_record(
         row["record_json"],
         row["created_at"],
         str(row["source_class"]),
+        str(row["rid"]),
+        int(row["version"]),
     )
 
 

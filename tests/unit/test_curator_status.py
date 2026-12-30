@@ -43,7 +43,7 @@ from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.api.models_citations import CitationAnswer
 from server.knowledge.app import field_masking, gap_drafts, gaps
-from server.knowledge.app.citation_passage import Passage
+from server.knowledge.app.citation_passage import Joined, Passage, masked_joined
 from server.knowledge.app.corrections import CorrectionLink
 from server.knowledge.app.document_state import HeadState
 from server.knowledge.app.report_counts import OpenReportCounts, ReportedTarget, ReportedTargets
@@ -89,7 +89,11 @@ from server.tasks.domain.session_runs import (
     request_run_id,
 )
 from server.workers import registry
-from tests.unit._field_class_world import parties_world, requests_with_another_party
+from tests.unit._field_class_world import (
+    classed_world,
+    parties_world,
+    requests_with_another_party,
+)
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
 from tests.unit.clock_fake import ManualClock
 from tests.unit.principals import acting_as, principal
@@ -365,12 +369,24 @@ def _draft(
     }
 
 
+# The stored words of a passage that is its own: its compared form is the stored text.
+_OWN: Any = object()
+
+
 def _found(
-    passage: str, start: int, end: int, *, actor: str = "human:dana", revision: int = 3
+    passage: str,
+    start: int,
+    end: int,
+    *,
+    actor: str = "human:dana",
+    revision: int = 3,
+    source: str | None = _OWN,
 ) -> Passage:
     """A `found` answer of the quote check with the text around its quote, read from
-    the row of `revision` that `actor` wrote."""
+    the row of `revision` that `actor` wrote, and the stored words the passage was cut
+    from: its own text unless `source` gives them."""
     answer = CitationAnswer(verdict="found", recheck=_token(0, end - start), text_sha256="d" * 64)
+    answer._passage_source = passage if source is _OWN else source
     answer._doc_revision = revision
     answer._doc_actor, answer._doc_source_class = actor, "human"
     answer._doc_ingested_at = datetime.fromtimestamp(NOW - DAY, UTC)
@@ -4474,7 +4490,8 @@ async def test_an_unreadable_document_gives_no_passage(monkeypatch: pytest.Monke
 def test_quotes_of_one_document_are_marked_in_one_passage() -> None:
     """Fails when a span does not select its quote in the joined passage, when two
     excerpts that overlap repeat their text, when two that do not touch are not set
-    apart, or when quotes that overlap are two spans."""
+    apart, when quotes that overlap are two spans, or when a passage's cut does not
+    select its text in the joined passage beside the stored words it came with."""
     from server.knowledge.domain.citations import compared_text, locate_each, passage
 
     filler = " ".join(f"word{n}" for n in range(200))
@@ -4490,7 +4507,16 @@ def test_quotes_of_one_document_are_marked_in_one_passage() -> None:
     ]
     tokens = [token for token, _ in locate_each(text, quotes)]
     assert all(tokens)
-    joined, spans = joined_passages((token, *passage(text, token)) for token in tokens)
+    cut = [passage(text, token) for token in tokens]
+    joined, spans, cuts = joined_passages(
+        (token, around, quoted, f"words of {token}")
+        for token, (around, quoted) in zip(tokens, cut, strict=True)
+    )
+    # Each passage's cut selects it in the joined passage, in the text's order.
+    assert sorted((joined[low:high], source) for low, high, source in cuts) == sorted(
+        (around, f"words of {token}") for token, (around, _) in zip(tokens, cut, strict=True)
+    )
+    assert cuts == sorted(cuts)
     # The first three quotes stand in one excerpt, the last far from it in another.
     near, far = joined.split(EXCERPT_BREAK)
     assert near in text and far in text and near != far
@@ -4507,8 +4533,8 @@ def test_quotes_of_one_document_are_marked_in_one_passage() -> None:
     )
     # One quote is the passage `passage` gives, and no quote gives no passage.
     alone = passage(text, tokens[0])
-    assert joined_passages([(tokens[0], *alone)]) == alone
-    assert joined_passages([]) == ("", [])
+    assert joined_passages([(tokens[0], *alone, None)]) == (*alone, [(0, len(alone[0]), None)])
+    assert joined_passages([]) == ("", [], [])
 
 
 async def test_an_expired_question_is_null_not_stale_text(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -4661,28 +4687,189 @@ async def test_a_drafts_evidence_passage_masks_the_values_of_a_class_the_request
     assert degradations.current() == ["curator.status: drafts_unread (field_classes_unavailable)"]
 
 
+@pytest.mark.parametrize(
+    "stored",
+    [
+        pytest.param("ACME\u00a0Corp", id="no-break space"),
+        pytest.param("ACME  Corp", id="run of spaces"),
+        pytest.param("ACME\tCorp", id="tab"),
+        pytest.param("\uff21\uff23\uff2d\uff25 Corp", id="full-width letters"),
+        pytest.param("Su\ufb03x Corp", id="ligature"),
+        pytest.param("Socie\u0301te\u0301 Corp", id="decomposed accent"),
+    ],
+)
+async def test_a_drafts_evidence_passage_masks_a_value_in_the_form_quotes_are_compared_in(
+    monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """The passage a draft's evidence shows is cut from the compared form of its
+    document. Fails when a mask does not find there the compared form of a value of a
+    field class the request does not read, when the quote's span does not select the
+    quote in the masked passage, or when the passage is not counted once."""
+    from server.knowledge.domain.citations import compared_text, locate_each
+    from server.knowledge.domain.citations import passage as passage_around
+
+    _store(monkeypatch)
+    quote = "the plan is the annual one"
+    text = compared_text(f"Opening words. The renewal call with {stored}: {quote}. Closing words.")
+    ((token, _),) = locate_each(text, [quote])
+    excerpt, ((low, high),) = passage_around(text, token)
+    form = compared_text(stored)
+    assert form in excerpt and form != stored
+    found = _found(excerpt, low, high)
+    found.answer._stored_at = (NS, "kb://doc-1.md")
+    _draft_reads(monkeypatch, rows=[_draft(1, tokens=(token,))], checks={"kb://doc-1.md": [found]})
+    world = classed_world(
+        monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")]
+    )
+    world.value("kb://doc-1.md", stored, ns=NS)
+
+    drafts = (await _status(sections=["drafts"])).drafts
+
+    assert drafts is not None
+    (item,) = drafts.items
+    assert item.evidence.passage == excerpt.replace(form, MASKED)
+    ((first, last),) = item.evidence.quote_spans
+    assert item.evidence.passage[first:last] == quote
+    assert world.counted == [("customer_id", "corrections", 1)]
+
+
+async def test_a_drafts_excerpt_that_does_not_read_as_its_stored_words_reads_masked_whole(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The compared form folds a sign that is no word character to letters, so a value
+    that stands on whole words in the stored text has a letter beside it in the passage.
+    Fails when the excerpt of a draft's evidence that holds such a value does not read
+    `masked` whole, when another excerpt of the same draft is not served as cut, when a
+    span does not select its quote or the mask that stands for it, or when the passage
+    is not counted once."""
+    from server.knowledge.api.models_citations import CitationRef
+    from server.knowledge.app import citations as quote_check
+
+    _store(monkeypatch)
+    first, second = "the plan is the annual one", "the renewal is due in March"
+    content = (
+        f"Opening words. The renewal call with \u2116ACME Corp: {first}. "
+        f"{'filler ' * PASSAGE_AROUND}{second}. Closing words."
+    )
+    ref = CitationRef(key="kb://doc-1.md", version=3)
+    pending = [quote_check._Pending(n, ref, quote, "") for n, quote in enumerate((first, second))]
+    answers = quote_check._verdicts(pending, content, 3, passages=True)
+    checks = []
+    for n in range(2):
+        ((low, high),) = answers[n]._quote_spans
+        found = _found(answers[n]._passage, low, high, source=answers[n]._passage_source)
+        found.answer._stored_at = (NS, "kb://doc-1.md")
+        checks.append(found)
+    assert "NoACME Corp" in checks[0].passage and "ACME" not in checks[1].passage
+    tokens = (answers[0].recheck, answers[1].recheck)
+    _draft_reads(monkeypatch, rows=[_draft(1, tokens=tokens)], checks={"kb://doc-1.md": checks})
+    world = classed_world(
+        monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")]
+    )
+    world.value("kb://doc-1.md", "ACME Corp", ns=NS)
+
+    drafts = (await _status(sections=["drafts"])).drafts
+
+    assert drafts is not None
+    (item,) = drafts.items
+    assert item.evidence.passage == EXCERPT_BREAK.join((MASKED, checks[1].passage))
+    assert [item.evidence.passage[low:high] for low, high in item.evidence.quote_spans] == [
+        MASKED,
+        second,
+    ]
+    assert world.counted == [("customer_id", "corrections", 1)]
+
+
+async def test_a_joined_excerpt_is_read_against_the_stored_words_of_each_passage_in_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An excerpt is read as one text against the stored words of each passage it was
+    joined from, each passage placed from the excerpt's start. Fails when an excerpt of
+    two passages that touch beside a value, where the stored text holds a sign that
+    folds to letters, does not read `masked` whole; when an excerpt after a break does
+    not, where only the later of its two passages was cut from such words; when the
+    excerpts before and after that one are not served as cut; when the quotes of an
+    excerpt that reads `masked` whole, or two quotes inside one value, are more than one
+    span; when two quotes that only touch once masked are one span; or when an excerpt
+    that is its own stored words is not masked in place."""
+    world = classed_world(
+        monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")]
+    )
+    world.value("kb://doc-1.md", "ACME Corp.", ns=NS)
+    world.value("kb://doc-2.md", "ACME North Region West", ns=NS)
+    # Two passages that touch after `Corp.`, cut from `alpha ACME Corp.\u338f beta gamma`.
+    touching = "alpha ACME Corp.kg beta gamma"
+    at = touching.index("kg")
+    cuts = [(0, at, "alpha ACME Corp.\u338f"), (at, len(touching), "Corp.\u338f beta gamma")]
+    own = "the plan of ACME North Region West is annual"
+    # Three excerpts. The middle one is two passages that overlap on `beta`: the first is
+    # its own stored words, the later one was cut from `beta \u2116ACME Corp. gamma`.
+    first, lapped, last = "the plan is annual", "alpha beta NoACME Corp. gamma", "the seats in May"
+    apart = EXCERPT_BREAK.join((first, lapped, last))
+    low, end = apart.index(lapped), apart.index(last)
+    placed = [
+        (0, len(first), first),
+        (low, low + 10, "alpha beta"),
+        (low + 6, low + len(lapped), "beta \u2116ACME Corp. gamma"),
+        (end, len(apart), last),
+    ]
+    quoted = [[4, 8], [low, low + 5], [end - 7, end - 2], [end + 4, end + 9]]
+    assert [apart[a:b] for a, b in quoted] == ["plan", "alpha", "gamma", "seats"]
+    # One quote ends inside the value, the next starts where the value stops.
+    beside = "for ACME North Region West, yearly"
+
+    whole, in_place, between, touch = await masked_joined(
+        ORG,
+        [
+            Joined((NS, "kb://doc-1.md"), touching, [[0, 5], [at + 3, len(touching)]], cuts),
+            Joined((NS, "kb://doc-2.md"), own, [[12, 22], [23, 34]], [(0, len(own), own)]),
+            Joined((NS, "kb://doc-1.md"), apart, quoted, placed),
+            Joined((NS, "kb://doc-2.md"), beside, [[0, 8], [26, 34]], [(0, len(beside), beside)]),
+        ],
+    )
+
+    assert (whole.passage, whole.quote_spans) == (MASKED, [[0, len(MASKED)]])
+    assert in_place.passage == f"the plan of {MASKED} is annual"
+    assert in_place.quote_spans == [[12, 12 + len(MASKED)]]
+    assert between.passage == EXCERPT_BREAK.join((first, MASKED, last))
+    assert between.quote_spans == [[4, 8], [low, low + len(MASKED)], [low + 12, low + 17]]
+    assert (touch.passage, touch.quote_spans) == (f"for {MASKED}, yearly", [[0, 10], [10, 18]])
+    assert world.counted == [("customer_id", "corrections", 4)]
+
+
 async def test_a_passage_of_several_quotes_is_joined_before_it_is_masked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the passage of a draft with two quotes, whose excerpts overlap around
     a value of a field class the request does not read, repeats or drops a character of
     the text, or a span does not select its quote: the mask is not the value's length,
-    so excerpts masked before they are joined no longer line up. Fails also when the
-    end of a value a later excerpt starts inside is served, or when the drafts of one
-    call are masked in more than one read of their documents' values."""
+    shorter than one value here and longer than another, so excerpts masked before they
+    are joined no longer line up. Fails also when the end of a value an excerpt starts
+    inside or the start of a value an excerpt ends inside is served, when the span of a
+    quote that ends inside a value does not end where its `masked` ends, when a passage
+    is masked by the values of another draft's document, or when the drafts of one call
+    are masked in more than one read of their documents' values."""
     from server.knowledge.domain.citations import compared_text
     from server.knowledge.domain.citations import passage as passage_around
 
     _store(monkeypatch)
     first, second = "the plan is the annual one", "the renewal is due in March"
-    far = "the invoice goes to the finance team"
+    far, third = "the invoice goes to the finance team", "the seats are counted in May"
+    # The last quote ends inside a value, on `ACME` of `ACME-70`.
+    last = "the contract is signed by ACME"
     text = compared_text(
-        f"{'opening words ' * 9}{first}. {'filler ' * 12}Account ACME-70 asked. "
-        f"{'filler ' * 12}{second}. {'closing words ' * 20}ACME-70 {'filler ' * 33}a {far}."
+        f"{'opening words ' * 9}{first}. {'filler ' * 12}Account ACME-70 asked for Kite. "
+        f"{'filler ' * 12}{second}. {'closing words ' * 20}ACME-70 {'filler ' * 33}a {far}. "
+        f"{third}{' filler' * 33} and ACME-70 {'closing words ' * 20}{last}-70."
     )
-    # The last excerpt is cut inside the second place the value stands in.
-    assert text.index(far) - PASSAGE_AROUND == text.rindex("CME-70")
-    tokens = tuple(_token(text.index(quote), len(quote)) for quote in (first, second, far))
+    places = [place.start() for place in re.finditer("ACME-70", text)]
+    assert len(places) == 4
+    # An excerpt is cut inside the second place the value stands in, after its first
+    # character, and inside the third, after `ACME`.
+    assert text.index(far) - PASSAGE_AROUND == places[1] + len("A")
+    assert text.index(third) + len(third) + PASSAGE_AROUND == places[2] + len("ACME")
+    quotes = (first, second, far, third, last)
+    tokens = tuple(_token(text.index(quote), len(quote)) for quote in quotes)
 
     def check(token: str, uri: str) -> Passage:
         excerpt, ((low, high),) = passage_around(text, token)
@@ -4693,26 +4880,39 @@ async def test_a_passage_of_several_quotes_is_joined_before_it_is_masked(
     checks = [check(token, "kb://doc-1.md") for token in tokens]
     _draft_reads(
         monkeypatch,
-        rows=[_draft(1, tokens=tokens), _draft(2, tokens=tokens[:1])],
-        checks={"kb://doc-1.md": checks, "kb://doc-2.md": [check(tokens[0], "kb://doc-2.md")]},
+        rows=[_draft(1, tokens=tokens), _draft(2, tokens=tokens[:2])],
+        checks={
+            "kb://doc-1.md": checks,
+            "kb://doc-2.md": [check(token, "kb://doc-2.md") for token in tokens[:2]],
+        },
     )
     parties_world(monkeypatch, [Declaration(NS, "customer", "customer_id", "facet:plans/customer")])
+    # Each document holds its own value; the second one's is shorter than `masked`.
+    held = {"kb://doc-1.md": "ACME-70", "kb://doc-2.md": "Kite"}
     reads: list[list[tuple[str, str]]] = []
 
     async def item_values(org: str, items: Any, pairs: Any, **_: Any) -> list[Any]:
         reads.append(sorted(items))
         return [
-            field_values.ItemValue(NS, uri, "customer", "ACME-70", "keyword") for _, uri in items
+            field_values.ItemValue(NS, uri, "customer", held[uri], "keyword") for _, uri in items
         ]
 
     monkeypatch.setattr(field_values, "item_values", item_values)
-    joined, spans = joined_passages(
-        (token, found.passage, found.quote_spans)
+    joined, spans, _ = joined_passages(
+        (token, found.passage, found.quote_spans, found.passage)
         for token, found in zip(tokens, checks, strict=True)
     )
-    near, apart = joined.split(EXCERPT_BREAK)
-    assert [joined[low:high] for low, high in spans] == [first, second, far]
-    assert near.count("ACME-70") == 1 and apart.startswith("-70 ")
+    # The first two excerpts overlap, as do the next two; the last stands apart.
+    near, apart, end = joined.split(EXCERPT_BREAK)
+    assert [joined[low:high] for low, high in spans] == list(quotes)
+    assert near.count("ACME-70") == 1 and near.count("Kite") == 1
+    assert apart.startswith("-70 ") and apart.endswith(" ACME") and "ACME-70" not in apart
+    assert end.endswith(f"{last}-70.") and end.count("ACME-70") == 1
+    pair = joined_passages(
+        (token, found.passage, found.quote_spans, found.passage)
+        for token, found in zip(tokens[:2], checks[:2], strict=True)
+    )[:2]
+    assert pair[0] == near
 
     async def shown() -> Any:
         drafts = (await _status(sections=["drafts"])).drafts
@@ -4721,10 +4921,17 @@ async def test_a_passage_of_several_quotes_is_joined_before_it_is_masked(
 
     alone = principal("admin", org=ORG, namespaces=(NS,), subject="ci", service_account=False)
     with acting_as(alone):
-        both, _one = await shown()
+        both, one = await shown()
     assert (both.evidence.passage, both.evidence.quote_spans) == (joined, spans)
+    assert (one.evidence.passage, one.evidence.quote_spans) == pair
 
-    masked = EXCERPT_BREAK.join((near.replace("ACME-70", MASKED), MASKED + apart[len("-70") :]))
+    masked = EXCERPT_BREAK.join(
+        (
+            near.replace("ACME-70", MASKED),
+            MASKED + apart[len("-70") : -len("ACME")] + MASKED,
+            end.replace("ACME-70", MASKED),
+        )
+    )
     requests = await requests_with_another_party(
         monkeypatch, "curator.status", org=ORG, namespace=NS
     )
@@ -4736,10 +4943,14 @@ async def test_a_passage_of_several_quotes_is_joined_before_it_is_masked(
         # Each character of the text once, and no part of the value.
         assert both.evidence.passage == masked
         quoted = [masked[low:high] for low, high in both.evidence.quote_spans]
-        assert quoted == [first, second, far]
-        ((low, high),) = one.evidence.quote_spans
-        assert one.evidence.passage[low:high] == first
-        assert one.evidence.passage == checks[0].passage.replace("ACME-70", MASKED)
+        # The span of the quote that ends inside the value ends where its mask ends.
+        assert quoted == [first, second, far, third, last.replace("ACME", MASKED)]
+        # The second draft's passage masks its own document's value, and no other's.
+        assert one.evidence.passage == near.replace("Kite", MASKED)
+        assert [one.evidence.passage[low:high] for low, high in one.evidence.quote_spans] == [
+            first,
+            second,
+        ]
         # One read of the values of both drafts' documents.
         assert reads == [[(NS, "kb://doc-1.md"), (NS, "kb://doc-2.md")]]
 

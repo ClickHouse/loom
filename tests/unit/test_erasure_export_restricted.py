@@ -523,6 +523,57 @@ async def test_the_export_audits_each_high_row_it_serves(exports, monkeypatch) -
 
 
 @pytest.mark.asyncio
+async def test_an_export_audits_a_page_once_every_section_is_read(exports, monkeypatch) -> None:
+    """A page's `memory.sensitive_read` rows are written once each of its sections is
+    read: a page whose audit log, the last read of the page, cannot be read writes none.
+    Fails when such a page writes one for its high memory or its high turn, or when the
+    same page, served, does not write the memory's row and then the turn's."""
+
+    class Unread(Exception):
+        """The audit log could not be read."""
+
+    async def _mem(*_a, shown, **_k):
+        vault = {
+            "namespace": STD,
+            "memory_key": "vault",
+            "memory_id": "id-vault",
+            "version": 1,
+            "sensitivity": "high",
+            "value": "v",
+        }
+        return [vault], None
+
+    async def _turns(*_a, **_k):
+        # A turn whose text reads as high.
+        return [_turn(STD, "m-turn", "my key is AKIA" + "ABCDEFGHIJKLMNOP")], False
+
+    async def _unread(*_a, **_k):
+        raise Unread
+
+    audited: list[tuple[str, list[str]]] = []
+
+    async def _emit_many(event, **kw):
+        named = [s.get("memory_key") or s["msg_id"] for s in kw["subjects"]]
+        audited.append((kw["namespace"], named))
+
+    no_audit_log = h._export_audit_log  # the fixture's stand-in
+    monkeypatch.setattr(h, "_export_memory", _mem)
+    monkeypatch.setattr(h.erasure_exports, "export_conversations", _turns)
+    monkeypatch.setattr(h.audit, "emit_many", _emit_many)
+    monkeypatch.setattr(h, "_export_audit_log", _unread)
+    set_current_auth(_admin("*", role=Role.ORG_ADMIN))
+    export = ErasureExportInput(org=ORG, scope_type="user_id", scope_value="u1", requester="ops@x")
+    with pytest.raises(Unread):
+        await h.handle_erasure_export(export)
+    assert audited == []
+    monkeypatch.setattr(h, "_export_audit_log", no_audit_log)
+    out = await h.handle_erasure_export(export)
+    assert [r["memory_key"] for r in out.memory.rows] == ["vault"]
+    assert [r["msg_id"] for r in out.conversations.rows] == ["m-turn"]
+    assert audited == [(STD, ["vault"]), (STD, ["m-turn"])]
+
+
+@pytest.mark.asyncio
 async def test_the_audit_row_of_a_high_row_carrying_a_removal_takes_its_label(
     exports, monkeypatch
 ) -> None:
