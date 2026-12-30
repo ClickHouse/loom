@@ -209,7 +209,7 @@ async def store_run(
 # which `run_audit_subject` prefers to the answer served: that may withhold the source's
 # counts from its caller, or answer a copy the caller does not read as a collision, and
 # the stored row holds them for the readers of the source, and what a copy decided for
-# the readers of its label (`labelled_subject`). It lives for one request.
+# the readers of its label (`_labelled_subject`). It lives for one request.
 _RUN_SUBJECT: ContextVar[dict[str, Any] | None] = ContextVar("copy_rule_run_subject", default=None)
 
 
@@ -534,7 +534,7 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
     # The audit row keeps the whole answer, and the caller is answered what it reads.
     if input.dry_run:
         subject = _answer_subject(made.whole.model_dump(mode="json"))
-        _RUN_SUBJECT.set(labelled_subject(subject, stored, made.labels))
+        _RUN_SUBJECT.set(_labelled_subject(subject, stored, made.labels))
     else:
         _RUN_SUBJECT.set(_whole_subject(made.whole, stored, "manual", made.labels))
     return made.served.model_copy(update={"rows": _listed_rows(made.served.rows, input.limit)})
@@ -642,8 +642,10 @@ async def evaluated(
         org, namespace, rule_id, source, conditions, dry_run=dry_run, scope=scope, now=now, ch=ch
     )
     outcomes = judged.outcomes
-    # Whether each outcome is the one the copy that answers for its candidate decided: a
-    # candidate left as it was judged is, unless it is new or deferred.
+    # Whether the copy that answers for each candidate decided its outcome. Of the outcomes
+    # the evaluation judged it did, a new match and a deferral aside; an excluded candidate
+    # has no copy, and the later of two candidates of one key answers `collision` whoever
+    # decided it.
     by_copy = [o.status != "would_apply" and o.reason != "deferred" for o in outcomes]
     if not dry_run:
         # Each proposal is a new key in the destination: a run past the org's memories
@@ -671,14 +673,31 @@ async def evaluated(
         ]
         outcomes = [outcome for outcome, _ in made]
         by_copy = [decided for _, decided in made]
-    shown = [
-        _as_served(outcome, hidden=hidden, by_copy=decided)
-        for outcome, hidden, decided in zip(outcomes, judged.hidden, by_copy, strict=True)
+    # A write judged again beside another copy than the one evaluated, one written since,
+    # names a copy the caller is not known to read.
+    hidden = [
+        unread or (decided and outcome.target_memory_id != first.target_memory_id)
+        for unread, decided, outcome, first in zip(
+            judged.hidden, by_copy, outcomes, judged.outcomes, strict=True
+        )
     ]
+    shown = [
+        _as_served(outcome, hidden=unread, by_copy=decided)
+        for outcome, unread, decided in zip(outcomes, hidden, by_copy, strict=True)
+    ]
+    # The audit row counts the state of each copy that decided an outcome, a collision
+    # aside, which tells nothing of a copy, and of each stopped copy the caller reads: it
+    # carries the label of each labelled one (`_labelled_subject`).
+    counted = [
+        copy
+        for copy, decided, outcome in zip(judged.deciding, by_copy, outcomes, strict=True)
+        if copy is not None and decided and outcome.reason != "collision"
+    ]
+    labels = audit_label.subject_field(*counted, *judged.stopped_labels)[audit_label.FIELD]
     return Evaluated(
         whole=_answer(stored, judged, outcomes, dry_run=dry_run, pending=judged.shared),
         served=_answer(stored, judged, shown, dry_run=dry_run, pending=judged.pending),
-        labels=judged.labels,
+        labels=labels,
         replaced=sum(
             1
             for outcome in outcomes
@@ -692,9 +711,10 @@ class Evaluated(NamedTuple):
     and the run record keep, its `pending` the undecided proposals every reader of the
     destination reads, and `served`, what its caller is answered: the counts and rows of
     the copies it reads (`_as_served`), its `pending` the undecided proposals it reads.
-    `labels` holds the label entry of each labelled copy whose state `whole` counts, which
-    the audit row carries (`labelled_subject`), and `replaced` counts the proposals written
-    over an undecided one `whole.pending` counts."""
+    `labels` holds the label entry of each labelled copy whose state `whole` counts, a copy
+    that decided an outcome other than a collision or a stopped copy, which the audit row
+    carries (`_labelled_subject`), and `replaced` counts the proposals written over an
+    undecided one `whole.pending` counts."""
 
     whole: MemoryCopyRuleRunOutput
     served: MemoryCopyRuleRunOutput
@@ -801,12 +821,12 @@ class _Evaluation(NamedTuple):
     stopped_rows: list[tuple[str, str, str]]
     # The rule's undecided proposals every reader of the destination reads, whoever asks.
     shared: int
-    # Whether the copy that answers for each candidate, in `outcomes`' order, is a row the
-    # caller does not read.
+    # The row of the destination that answers for each candidate (`deciding_copy`), None
+    # for none, in `outcomes`' order, and whether it is a row the caller does not read.
+    deciding: list[Mapping[str, Any] | None]
     hidden: list[bool]
-    # The label entry of each labelled copy the answer counts: each copy that answers for
-    # a candidate, whoever reads it, and each stopped one counted, once each.
-    labels: list[dict[str, Any]]
+    # The name each stopped copy counted is stored under and its label columns.
+    stopped_labels: list[dict[str, Any]]
     # The ids of the undecided proposals `shared` counts.
     shared_ids: frozenset[str]
 
@@ -885,13 +905,6 @@ async def _evaluate(
     # do; the answer counts only the ones the caller reads in `pending`.
     judged, deciding = _outcomes(rows, excluded, held)
     outcomes = _bounded(judged, MAX_PENDING - mine["undecided"])
-    # The audit row counts what each copy decided, and the stopped copies the caller reads:
-    # it carries the label of each labelled one, for the readers of its set alone.
-    labels: list[dict[str, Any]] = []
-    for copy in [*deciding, *(mine["stopped_labels"] if stopped else [])]:
-        label = audit_label.label_of(copy) if copy is not None else None
-        if label is not None and label not in labels:
-            labels.append(label)
     return _Evaluation(
         rows,
         outcomes,
@@ -900,8 +913,9 @@ async def _evaluate(
         stopped,
         stopped_rows,
         shared=mine["shared"],
+        deciding=deciding,
         hidden=[copy is not None and not copy["served"] for copy in deciding],
-        labels=labels,
+        stopped_labels=mine["stopped_labels"] if stopped else [],
         shared_ids=mine["shared_ids"],
     )
 
@@ -1087,17 +1101,17 @@ def _whole_subject(
     """The audit subject of a run that was made, from its whole answer: the subject of
     `run_audit_subject`, and what started the run (`manual`, `request` or `schedule`),
     the trace its proposals carry and the owner on whose authority it ran, with `labels`
-    (`labelled_subject`)."""
+    (`_labelled_subject`)."""
     subject = {
         **_answer_subject(whole.model_dump(mode="json")),
         "trigger": trigger,
         "executed_as": copy_rule_trace(str(stored["rule_id"]), int(stored["revision"])),
         "authorized_by": str(stored["owner"]),
     }
-    return labelled_subject(subject, stored, labels)
+    return _labelled_subject(subject, stored, labels)
 
 
-def labelled_subject(
+def _labelled_subject(
     subject: dict[str, Any], stored: Mapping[str, Any], labels: Sequence[Mapping[str, Any]]
 ) -> dict[str, Any]:
     """`subject`, the audit subject of a call of the rule `stored`, carrying `labels`, the
@@ -1129,7 +1143,7 @@ def run_audit_subject(input: MemoryCopyRuleRunInput, response: dict[str, Any]) -
     whoever asked for it: the subject the handler kept for this request, not the answer,
     which may withhold the source's counts from its caller or answer as a collision what
     a copy it does not read decided. The label of each labelled copy it counts rides the
-    row (`labelled_subject`), so `audit.list` serves it only to a reader whose label scope
+    row (`_labelled_subject`), so `audit.list` serves it only to a reader whose label scope
     admits every one. Its count of copies that stopped matching is the
     caller's, as the answer's is. With none kept the subject is built from the answer,
     and from an answer that withheld them it holds the fields every reader of the

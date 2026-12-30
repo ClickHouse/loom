@@ -2196,7 +2196,7 @@ under `run.grade`), a document's protection and hidden-text rows, and the
 `memory.sensitive_read` row of a key, version, history, evidence or chunk read or of
 an export. The `memory.copy_rule.run` row of a preview or run carries the entry of each
 labelled copy whose state it counts, beside those the request noted of the proposals it
-wrote ([copy rules](copy-rules.md#answer)). `erasure.export` reads no shadow (every export read leaves the reserved names
+wrote, whether or not the caller reads the copy ([copy rules](copy-rules.md#answer)). `erasure.export` reads no shadow (every export read leaves the reserved names
 out), but it reads the label columns of the memory rows it exports, so its row carries the
 entry of each `high` row there that carries a removal. A subject whose rows carry no label
 stores no `row_labels`.
@@ -2256,7 +2256,8 @@ row of an assign of a deleted target, or of a document stored in the shadow, or 
 Postgres of a memory stored there, any of which reads `missing`, carries the label too,
 whether or not the assign changes the item. A note of a row the caller is not served would
 drop the caller's audit row of the call from its own list, which would tell it the row
-exists. A row is noted under its org, its target and each of its key, id, URI, document id
+exists. A copy rule's call is an exception: its row counts what a copy decided, so it
+carries that copy's entry whether or not the caller reads it. A row is noted under its org, its target and each of its key, id, URI, document id
 and content hash, and an audit row of that org and target takes the entry of each noted row
 one of whose identifiers is a value in its subject; the transport's row keeps the naming
 fields of an op's input as sent (`audit.input_subject`). An entry so rides only an audit

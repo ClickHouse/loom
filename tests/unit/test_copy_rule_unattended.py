@@ -689,6 +689,35 @@ async def test_a_scheduled_run_writes_its_own_audit_row_and_a_requested_one_does
     )
 
 
+# The label of a copy stored in the destination's shadow under label set 8.
+SET_8 = {
+    "namespace": f"{TEAM}~derived",
+    "input_namespaces": ["r2#0"],
+    "label_set_id": 8,
+    "reach_removed": [],
+}
+
+
+def _pending_copy_of_set_8(key: str) -> dict[str, Any]:
+    """The destination's undecided copy of the source memory at `key`, of the text the
+    source holds, stored under label set 8 (`SET_8`), as `rows_at_keys` answers it."""
+    return {
+        "memory_id": f"copy-{key}",
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": key,
+        "status": "proposed",
+        "duplicate_of": None,
+        "tombstoned_at": None,
+        "content_sha256": H1,
+        "cross_promoted_from_memory_id": mid(key),
+        "cross_promoted_from_namespace": SOURCE,
+        **SET_8,
+        "served": True,
+    }
+
+
 async def test_a_scheduled_runs_audit_row_carries_the_label_of_a_copy_it_counts(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -704,26 +733,7 @@ async def test_a_scheduled_runs_audit_row_carries_the_label_of_a_copy_it_counts(
 
     monkeypatch.setattr("server.observability.audit.emit", emit)
     world.read = [_memory("a"), _memory("b")]
-    world.held = [
-        {
-            "memory_id": "copy-b",
-            "agent": "-",
-            "user_id": "-",
-            "session_id": "-",
-            "memory_key": "b",
-            "status": "proposed",
-            "duplicate_of": None,
-            "tombstoned_at": None,
-            "content_sha256": H1,
-            "cross_promoted_from_memory_id": mid("b"),
-            "cross_promoted_from_namespace": SOURCE,
-            "namespace": f"{TEAM}~derived",
-            "label_set_id": 8,
-            "input_namespaces": ["r2#0"],
-            "reach_removed": [],
-            "served": True,
-        }
-    ]
+    world.held = [_pending_copy_of_set_8("b")]
     done = await run_unattended(
         world.rules["runbooks"],
         trigger="schedule",
@@ -732,17 +742,23 @@ async def test_a_scheduled_runs_audit_row_carries_the_label_of_a_copy_it_counts(
     )
     assert (done.state, done.output.applied if done.output else None) == ("recorded", 1)
     [subject] = subjects
-    assert (subject["reasons"], subject["row_labels"]) == (
-        {"pending": 1},
-        [
-            {
-                "namespace": f"{TEAM}~derived",
-                "input_namespaces": ["r2#0"],
-                "label_set_id": 8,
-                "reach_removed": [],
-            }
-        ],
-    )
+    assert (subject["reasons"], subject["row_labels"]) == ({"pending": 1}, [SET_8])
+
+
+async def test_a_requested_runs_audit_row_carries_the_label_of_a_copy_it_counts(
+    world: Any,
+) -> None:
+    """A service account's run beside `b`'s undecided copy of label set 8: the row the
+    transport stores for the request counts the copy as `pending` and carries its label.
+    Fails when the row of a requested run leaves out the label of a copy it counts."""
+    world.read = [_memory("a"), _memory("b")]
+    world.held = [_pending_copy_of_set_8("b")]
+    sent = MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False)
+    with acting_as(SCHEDULER):
+        out = await copy_rules.handle_copy_rule_run(sent)
+        subject = op.audit_subject(sent, out.model_dump(mode="json"))
+    assert (out.applied, subject["trigger"]) == (1, "request")
+    assert (subject["reasons"], subject["row_labels"]) == ({"pending": 1}, [SET_8])
 
 
 # ---------------------------------------------------------------- a service account's run

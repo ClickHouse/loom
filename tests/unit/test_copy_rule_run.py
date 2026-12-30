@@ -1124,10 +1124,58 @@ async def test_a_runs_audit_row_beside_a_hidden_copy_is_served_to_the_readers_of
     read = await logged()
     assert json.loads(read.subject)["reasons"] == {"pending": 1}
     assert [await served(read, *sets) for sets in ((7,), (8,))] == [True, False]
-    writes.read, writes.held = [_memory("c")], []
+    # A proposal written over a removed copy of set 8 tells nothing of that copy, nor
+    # does a run beside no copy: neither row carries a label.
+    writes.read = [_memory("c"), _memory("g", content_sha256=H2)]
+    writes.held = [_hidden_copy("g")]
     alone = await logged()
-    assert audit_label.FIELD not in json.loads(alone.subject)
+    assert (json.loads(alone.subject)["applied"], audit_label.FIELD in alone.subject) == (2, False)
     assert [await served(alone, *sets) for sets in ((8,), (7,), ())] == [True, True, True]
+
+
+async def test_a_runs_audit_row_carries_the_label_of_a_stopped_copy_it_counts(
+    writes: Any,
+) -> None:
+    """The rule's accepted copy of `z/old`, stored under label set 8, which the caller
+    reads, stopped matching: the run's audit row counts it and carries its label. Fails
+    when the row counts a labelled stopped copy without its label."""
+    writes.read = [_memory("a")]
+    label = {**SET_8, "reach_removed": []}
+    writes.copies.update(
+        stopped=1, stopped_rows=[("z/old", "copy-of-z", mid("z/old"))], stopped_labels=[label]
+    )
+    out = await real()
+    subject = copy_rules.run_audit_subject(
+        MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False),
+        out.model_dump(mode="json"),
+    )
+    assert (subject["reasons"], subject["row_labels"]) == ({"stopped_matching": 1}, [label])
+
+
+async def test_a_copy_written_beside_a_run_is_not_named_to_its_caller(
+    writes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The destination held no copy of `a` when the run evaluated it, and one was written
+    before the run's write, which judges the key again and finds it undecided. The caller
+    is not known to read that copy: the answer is a collision with no id, and the audit
+    row counts it as `pending`. Fails when the answer names a copy the evaluation did not
+    read."""
+    writes.read = [_memory("a")]
+
+    async def beside(row: Any, **_: Any) -> Outcome:
+        return Outcome("noop", "pending", "copy-written-since")
+
+    monkeypatch.setattr(copy_rules, "copy_one", beside)
+    out = await real()
+    assert [(r.memory_key, r.status, r.reason, r.target_memory_id) for r in out.rows] == [
+        ("a", "refused", "collision", "")
+    ]
+    assert "copy-written-since" not in out.model_dump_json()
+    subject = copy_rules.run_audit_subject(
+        MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks", dry_run=False),
+        out.model_dump(mode="json"),
+    )
+    assert subject["reasons"] == {"pending": 1}
 
 
 async def test_a_proposal_written_over_one_every_reader_reads_is_recorded_once(

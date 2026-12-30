@@ -72,7 +72,7 @@ class UnattendedRun(NamedTuple):
     # (`copy_rules.Evaluated.served`).
     served: MemoryCopyRuleRunOutput | None = None
     # The labels its audit row carries (`copy_rules.Evaluated.labels`).
-    labels: list[dict[str, Any]] = []
+    labels: tuple[dict[str, Any], ...] = ()
 
 
 async def run_unattended(
@@ -146,7 +146,7 @@ async def run_unattended(
         )
     served = made.served.model_copy(update=stated)
     return UnattendedRun(
-        "recorded", answer, outcome, reason, rule=stored, served=served, labels=made.labels
+        "recorded", answer, outcome, reason, rule=stored, served=served, labels=tuple(made.labels)
     )
 
 
