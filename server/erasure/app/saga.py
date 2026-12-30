@@ -35,6 +35,7 @@ from server.core.background import create_deferred_task
 from server.core.datetimes import iso_utc_ms
 from server.core.error_summary import error_summary
 from server.core.errors import (
+    ErasureUnfinished,
     GovernanceOutboxUnavailable,
     HoldsUnreadableError,
     caller_text,
@@ -107,8 +108,13 @@ _ORIGINALS_SCOPES = frozenset({"namespace", "user_id"})
 
 # Failures of the moment (an erasure backend that failed or timed out, a store that cannot
 # answer now or a busy lease, as `pg.STORE_NOT_NOW` lists them, legal holds that could not
-# be read): one warning line, no traceback.
-_TRANSIENT_FAILURES = (ErasureBackendError, *pg.STORE_NOT_NOW, HoldsUnreadableError)
+# be read, a write another unfinished erasure holds back): one warning line, no traceback.
+_TRANSIENT_FAILURES = (
+    ErasureBackendError,
+    *pg.STORE_NOT_NOW,
+    HoldsUnreadableError,
+    ErasureUnfinished,
+)
 
 
 def _gives_back_attempt(e: BaseException) -> bool:
@@ -129,14 +135,16 @@ def _gives_back_attempt(e: BaseException) -> bool:
     policy read, so no new one appears. Nor does a step that could not read the legal
     holds of its scope (`HoldsUnreadableError`): an outage never abandons a deletion. Nor
     does a user saga's hypothesis status step that waits for another unfinished erasure
-    (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends. A
-    step whose rows still wait for mutations on their table once its wait ran out
-    (`MutationsAhead`) counts: such a mutation may keep failing, and other writers'
-    may never leave the table idle."""
+    (`kind_status.WaitsForErasure`): no erasure's steps wait for it, so that one ends. Nor
+    does a step whose write another unfinished erasure holds back (`ErasureUnfinished`, a
+    speaker rewrite in a namespace under erasure): no namespace, list or session step
+    writes through a held path, so that erasure ends. A step whose rows still wait for
+    mutations on their table once its wait ran out (`MutationsAhead`) counts: such a
+    mutation may keep failing, and other writers' may never leave the table idle."""
     cause = getattr(e, "cause", None)
     if isinstance(cause, StepClaimBusy) and cause.by_erasure:
         return True
-    if isinstance(cause, WaitsForErasure):
+    if isinstance(cause, (WaitsForErasure, ErasureUnfinished)):
         return True
     if isinstance(e, HoldsUnreadableError) or isinstance(cause, HoldsUnreadableError):
         return True

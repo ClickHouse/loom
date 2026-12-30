@@ -1352,19 +1352,38 @@ A caller told not to repeat a write must not lose what follows it, so an op that
   refusal does not say what the write stored, it reads its keys again and links those that
   hold their item. `knowledge.bulk_add` writes the batch's audit row and applies the links of
   the entries it left `unchanged`.
-
-Two things are still left out for a document that is not yet published, whether
-`knowledge.bulk_add` or a single write stored it: its own `derived_from` and `replaces` links,
-with the other effects of its write, and, when it is written alone for its label, its audit
-row and the retirement of the document it replaces under the other name.
+- Every write of a document (`knowledge.upsert`, `knowledge.add`, each entry of
+  `knowledge.bulk_add`, a metadata edit, the publish of a draft) runs the effects of the
+  revision it committed, its `derived_from` and `replaces` links among them: the pass that
+  publishes the row later repairs what the text says, and no text holds the links a call
+  sent. A document written alone for its label also gets its audit row and retires the
+  document it replaces under the other name, and a published draft is recorded `published`.
+  All that follows the commit under the source's claim, the retirement first, stops 3 s
+  before the claim's block ends: the claim's own cut would answer for a write that is
+  committed. Effects cut off with no link sent are left to the anchor reconcile. An edit's
+  audit rows are written after the claim.
+- The retirement is tried once. The older document stays live when the commit and its
+  publication used up the claim's time, when the cut comes before the tombstone is
+  committed, and on any error of the retirement, which is logged. A repeat that sends
+  `expected_revision`, `derived_from` or `replaces` answers `unchanged` and does not retire
+  it; one that sends none of them stores a new revision, and retires it. The older document
+  goes with the next labelled write that stores a revision at the address, or with a delete,
+  and until then a read answers the newer of the two that its caller is served. A tombstone
+  that is committed is a delivery of its own and can publish before the new row, so a
+  listing, which reads ClickHouse alone, can miss the address until that row is published.
 
 An entry written alone that fails with a 5xx answers its own error instead, since a retry
 runs the call again. `memory.bulk_set` then restates the committed entries, `memory.import`
 leaves them `unchanged`, and `knowledge.bulk_add` leaves them `unchanged` with `replace` and
-otherwise stores them again as new revisions. A `knowledge.bulk_add` that fails to apply the
-links of an `unchanged` entry answers that error too: the batch's audit row and the labelled
-entries are written first, and a repeat applies the links. Until ClickHouse holds the
-committed rows, a repeat is refused with 409 `head_unpublished`.
+otherwise stores them again as new revisions. A document write that fails to apply the
+links, or a metadata edit the `confirm`, it sent answers that error too, once the rest of
+the call is written (the batch's audit row, the labelled entries, the document replaced
+under the other name), and a repeat applies them. An edit that sent `reindex` too leaves the
+reindex to that repeat. The repeat does not wait for the publication: a head still owed to
+ClickHouse is read from Postgres. While a send of the first call has no answer, that call's
+claim on the source stays held, for up to 60 s, and the repeat answers 503 `source_busy`.
+So does an edit with `reindex` whose links and `confirm` applied: its metadata is committed,
+its reindex needs that claim, and the answer says to send `reindex` again and when.
 
 A `memory.bulk_set` call with an idempotency key does not run again once it has committed a
 row, published or not: a repeat answers what was committed ([idempotency](#idempotency)). The
@@ -2719,7 +2738,7 @@ answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the erasure refuse
 of a memory the erasure removed, and a verdict in flight that links one is reached again.
 A ClickHouse send is refused at once the same way: a lane's pass releases that namespace's
 claims and sends the rest, and the embedding worker leaves that namespace's stubs for its
-next pass. A send the open ledger row refuses (`refusals.ErasureUnfinished`) is held back
+next pass. A send the open ledger row refuses (`errors.ErasureUnfinished`) is held back
 with no attempt counted: a delivery pass and the embedding worker hold back a namespace the
 row reaches whole, as for the refusal lock. A namespace that only session erasures refuse is
 held back in part: a delivery pass releases each claim the row refuses and publishes the
@@ -3484,10 +3503,10 @@ ClickHouse under either authority; then:
 3. Under its lease the writer inserts the `loom.documents` row and retires the source's
    older chunk versions (every writer that inserts chunks, and a delete; search serves
    the head's alone), then deletes the delivery under its token. A writer stopped after
-   the commit answers 503 `PUBLICATION_PENDING` ([a bulk add](#publication) once its other
-   entries are written); the `knowledge_pg_delivery` worker takes
-   the delivery once its lease ran out and publishes it from the stored row, parking it
-   after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
+   the commit answers 503 `PUBLICATION_PENDING` once its other work is done
+   ([publication](#publication)); the `knowledge_pg_delivery` worker takes the delivery
+   once its lease ran out and publishes it from the stored row, parking it after
+   `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
    (`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`);
    ClickHouse unavailable counts no attempt.
    Before its first send a pass reads the privacy removal records in state `purged` at
@@ -3753,8 +3772,11 @@ of its own in one transaction:
    document's original or author names it (`built_from`), so a commit built from a
    removed one is refused (`DocumentErased`, 404), read after the heads' locks the
    erasure holds. A write built from a version a later write replaced before the erasure
-   keeps that version's id and is refused too; one that reads after the erasure carries
-   none (a new version takes a fresh id, and a deleted document lends none) and commits.
+   keeps that version's id and is refused too. Any commit while an erasure that may reach
+   the namespace is unfinished is refused with the retryable 503 `ErasureUnfinished`
+   (`stored_hold`), read after the namespace's document lock, which the step holds alone;
+   one after the erasure completed carries no erased id (a new version takes a fresh id,
+   and a deleted document lends none) and commits.
    A version a merge folded away before the erasure leaves no id.
 3. It waits out the leases of the deliveries it removed, and of an earlier run's
    (`quiet_at`). A parked delivery has no lease of its own: the wait covers the send
@@ -3764,8 +3786,9 @@ of its own in one transaction:
    covers it too, by its own `user_id` for a user's scope, as for memory.
 
 The ClickHouse steps then remove the documents and chunks. A source written before its
-namespace had heads has no head to lock: a write of it racing the erasure is the race it
-is under the ClickHouse authority. The knowledge retention worker sweeps expired
+namespace had heads has no head to lock: its commit reads the erasure ledger after the
+namespace's document lock, so a commit the step does not wait for meets the erasure's
+ledger row and is refused. The knowledge retention worker sweeps expired
 evidence.
 
 A privacy removal's purge (`knowledge_document_purge`,

@@ -4118,6 +4118,9 @@ The To decide tabs, in order:
   memory was first saved. Uncheck any group to leave it alone. This needs no model.
   If two keys look the same, compare the writers and memory IDs. Open a copy and choose
   **Open original** to follow it by ID. If the ID no longer matches, refresh the list.
+  A restore can leave one ID under several writers. Loom skips the affected group
+  and shows the shared IDs. Choose **Open Memories** and compare the writer, user
+  and session. A decision checks that the original and copy still match the preview.
   **Preview merges** skips memories in open conflicts and values kept with
   **Allow both**. It asks the model for the text of each group and writes nothing.
   Under `LOOM_LLM_PROVIDER=none` it is

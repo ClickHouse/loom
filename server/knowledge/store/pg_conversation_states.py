@@ -21,7 +21,8 @@ from server.core import cell_ch, governance_journal, jobs, pg, unconfirmed
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendUnavailableError
-from server.knowledge.domain.conversations import STATE_PUBLISH_KIND
+from server.knowledge.domain.conversations import HEADS_LOCK_KEY, STATE_PUBLISH_KIND
+from server.knowledge.store import erasure_hold
 from server.settings import settings
 
 # A message key within a namespace: (thread_id, agent, msg_id).
@@ -69,6 +70,9 @@ ON CONFLICT (org, namespace, thread_id, agent, msg_id) DO UPDATE SET is_saved = 
 WHERE s.user_id IN ('-', EXCLUDED.user_id) AND s.tombstoned_at IS NULL
 RETURNING {_COLUMNS}
 """
+# The namespace's heads lock, shared, waited for: an erasure page holds it only while it
+# deletes a page of heads.
+_HEADS_SHARED = f"SELECT pg_advisory_xact_lock_shared({HEADS_LOCK_KEY})"
 # The key is among the messages of a user erasure that has not completed.
 _ERASING = """
 SELECT EXISTS (SELECT 1 FROM loom.erased_messages e JOIN loom.erasure_ledger l
@@ -236,21 +240,30 @@ async def claim_saved(
     """A save of `key` by `user_id` at `at`, `ts` the newest of the message's rows the
     caller read: the head claimed and its publication enqueued held, in one transaction.
     None when another user owns the message, it is tombstoned, or an unfinished erasure
-    took it.
+    took it; `ErasureUnfinished` while an unfinished erasure of the namespace's target or
+    of the thread may reach it (`erasure_hold`).
 
     The checks run after the upsert, which holds the key's row lock, so an erasure page or
-    a landing that committed meanwhile is seen."""
+    a landing that committed meanwhile is seen. The namespace's heads lock, held shared
+    from before the upsert (`HEADS_LOCK_KEY`), closes the first save's window: an erasure
+    page waits for the save's commit, which inserted a head the page could not see, and a
+    save after the page reads the erasure's ledger row."""
     thread_id, agent, msg_id = key
     try:
         async with pg.transaction() as conn:
             await conn.execute(
                 f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
             )
+            await conn.execute(_HEADS_SHARED, org, namespace)
             row = await conn.fetchrow(
                 _CLAIM, org, namespace, thread_id, agent, msg_id, _user(user_id), at, ts
             )
             if row is None:
                 return None
+            # A namespace's or the thread's unfinished erasure refuses the save, retryably.
+            await erasure_hold.hold(
+                org, namespace, what="A message's save", sessions=(thread_id,), conn=conn
+            )
             if await conn.fetchval(_ERASING, org, namespace, thread_id, agent, msg_id):
                 raise _Refused
             if await tombstoned(org, namespace, key):
