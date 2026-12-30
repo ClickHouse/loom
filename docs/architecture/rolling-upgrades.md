@@ -28619,10 +28619,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`item_links_read.uncounted`, through `ch.uncounted_in_request`) each end read with
       its pages and checks (`item_links_read.node_links`), the head reads and checks that
       find the items a links read starts from (`seed_refs`) and place a search's hits
-      before their links are read (`_placed`), and the alias read of the keys of an issue
-      no check admitted that a closure or a bisect reads the links at (`with_keys` under
-      `closing._readable` and `bisect_causes._cause_ends`), whose statements follow rows
-      the reader's checks drop. Those statements count in no `ch` or `pg` part of
+      before their links are read (`_placed`), and the head read and check of the item
+      stored at an issue's address that a closure or a bisect reads the links at
+      (`address_keys` under `closing._readable` and `bisect_causes._cause_ends`), whose
+      statements follow rows the reader's checks drop. Those statements count in no `ch` or `pg` part of
       `Server-Timing` and in none of the ledger row's statement figures, and carry no
       request id in `log_comment` (`ch.op_named`), so `cost.summary`'s compute CPU leaves
       them out; the links reads of a request share one set of copies of its memos and of
@@ -28640,6 +28640,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       its answer serves are the same on both. A rollback needs no step.
       `tests/unit/test_item_links_read.py` and `tests/unit/test_code_closing.py` check N's
       side; the mixed-version gate does not check this rule.
+
+1114. **A links read asks no reach for a row its label scope drops, and an issue's keys
+      take the aliases of the item at its address only where the caller may read it**
+      (no migration, no setting, no wire field; no stored row changes shape;
+      `item_links_read.visible`, `item_links_read.address_keys`). N's check of the rows a
+      links read found asks the gate for the caller's reach only of the rows its label
+      scope admits; N-1 asks it of every ordinary row, so a row the label scope drops (a
+      derived shadow's row of a set the caller lacks, a row with a removal entry it does
+      not hold) runs the gate on its namespace there. For an operator a platform grant
+      admits on that namespace, such a row leaves a `namespace.platform_access` audit
+      row and a check the stored answer of an idempotent call records, and the
+      namespace's withheld copies are read, on N-1 and not on N. The keys of an issue a
+      closure or a bisect reads the links at take, on N, the aliases of the item stored at
+      its address only when the caller may read that item live, and on N-1 those of
+      whatever item is stored there; so a readable `fixes` or `caused_by` link toward the
+      alias of an item the caller may not read, a deleted one included, adds a change to
+      the closure or names a cause on N-1 and not on N. N reads that item's aliases as
+      the request's own work, and only for an item the caller may read. Every read of
+      links takes the first: `knowledge.get` with `links`, a search's link expansion and
+      link filters, the mention reads of entity suggestions and address decisions, a
+      source profile's and an extractor audit's link reads, `code.bisect_candidates` and
+      the closing reads. While both serve, a request's answer, audit rows, recorded
+      checks and figures follow the build that served it. A rollback needs no step.
+      `tests/unit/test_item_links_labelled.py`, `tests/unit/test_bisect_causes.py` and
+      `tests/unit/test_code_closing.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

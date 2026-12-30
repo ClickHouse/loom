@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz
+from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import ShadowSet, ShadowSets
 from server.core import label_scope, naming, request_work
 from server.core.label_scope import LabelScope
@@ -25,10 +27,12 @@ from server.knowledge.domain.item_links import LinkPosition
 from server.knowledge.store import item_links as link_store
 from server.memory.app import entity_address_decide, entity_suggestions, run_reads
 from server.memory.app.entity_read import Resolution
+from server.operations.base import Role
 from server.settings import settings
 from tests.fixtures.links.link_world import ORG, LinkWorld, next_call
 from tests.unit import item_link_rows
 from tests.unit.clickhouse_local import CLICKHOUSE
+from tests.unit.principals import acting_as
 
 SHADOW = naming.shadow_of("pub")
 OPEN, HIDDEN = 7, 8  # the reader may read the first label set, not the second
@@ -37,6 +41,8 @@ Q = "docs/q.md"
 X = "docs/x.md"  # labelled under OPEN
 H = "docs/h.md"  # labelled under HIDDEN
 P = "docs/p.md"
+# The reader's check of a link's ends, before a world stands in for it.
+_READABLE = link_targets.readable
 
 
 @pytest.fixture
@@ -151,6 +157,64 @@ async def test_the_document_link_reads_reach_no_shadow_address() -> None:
     that judges a labelled row by its label scope asks for its target's address. The
     caller reads `pub`, whose address it keeps."""
     assert await link_targets.readable(ORG, [("pub", X), (SHADOW, X)]) == {("pub", X)}
+
+
+async def test_a_row_the_label_scope_drops_asks_no_reach_of_its_namespace(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the check of a links read asks the gate for the caller's reach of a row
+    the label scope drops: an operator reads `pub` and `ops` through platform grants, and
+    a document of a set it lacks, in `ops`'s shadow, asserts a link to SEED. Its check
+    alone runs the gate on `ops`, which keeps the pair for a `namespace.platform_access`
+    audit row and the check for the stored answer of an idempotent call, and reads the
+    copies withheld in `ops`. A world without that document answers the same graph with
+    none of them."""
+    ops = "ops"
+    world.reach.add(ops)
+    world.shadows[naming.shadow_of(ops)] = (OPEN,)
+    world.link(Q, Q, SEED)
+    operator = AuthInfo(
+        subject="sa:operator",
+        org="operators",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=True,
+    )
+    withheld_reads: list[str] = []
+
+    async def claims(auth: Any, role: Role, org: str, namespace: str, **_: Any) -> bool:
+        # A platform grant admits the operator on each namespace the reader reads.
+        if namespace not in world.reach:
+            raise PermissionError("no grant")
+        return True
+
+    async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
+        withheld_reads.append(namespace)
+        return list(uris)
+
+    monkeypatch.setattr(link_targets, "readable", _READABLE)
+    monkeypatch.setattr(authz, "_check_authorized_claims", claims)
+    monkeypatch.setattr(link_targets.copy_freshness, "served", served)
+
+    async def read() -> tuple[dict[str, Any], list[Any], dict[Any, Any], list[str]]:
+        withheld_reads.clear()
+        with acting_as(operator), request_work.http_owner({}):
+            request_work.begin()
+            with request_work.handler_checks_noted():
+                graph = await world.get(SEED)
+            audit = request_work.take_platform_access()
+            return graph, audit, request_work.handler_checks(), sorted(withheld_reads)
+
+    without = await read()
+    hidden = "docs/ops-hidden.md"
+    world.doc(hidden, ns=naming.shadow_of(ops), label_set_id=HIDDEN)
+    world.link(hidden, hidden, SEED, ns=naming.shadow_of(ops))
+
+    got = await read()
+
+    assert edges(got[0]) == [(Q, SEED)]
+    assert got[1:] == ([(ORG, "pub")], {(ORG, "pub"): ("VIEWER", int(Role.VIEWER))}, ["pub"])
+    assert got == without
 
 
 # --- the run's record of the rows a links answer serves ------------------------------------

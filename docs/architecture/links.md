@@ -1550,12 +1550,15 @@ the checks drop, whether or not the scope binds a mirror: a link toward an item 
 may not read takes a place in a page, so the read sends one more. The read of the items a
 read starts from (`seed_refs`) reads a hidden item's head, and the reader's reach of its
 namespace, before the check refuses it, as the read that places a search's hits
-(`_placed`) does for the document a hit's namespace stores at its address. And the alias
-read of the keys of an item no check admitted, the issue a closure or a bisect reads the
-links at, reads the aliases of whatever item is stored at its address. So inside an HTTP
-request each `node_links` call, the head reads and checks of `seed_refs` and `_placed`,
-and those alias reads run as private work (`item_links_read.uncounted`, through
-`ch.uncounted_in_request`). Their statements count in no `ch` or `pg` part of
+(`_placed`) does for the document a hit's namespace stores at its address, and as the
+read of the keys of an address no check admitted an item at, the issue a closure or a
+bisect reads the links at, does for the item stored there (`address_keys`). That item's
+aliases key the read only when the reader may read it live; an item it may not read, a
+deleted one or none adds no key, so no readable link toward such an item's alias counts
+as a link to the issue. So inside an HTTP request each `node_links` call and the head
+reads and checks of `seed_refs`, `_placed` and `address_keys` run as private work
+(`item_links_read.uncounted`, through `ch.uncounted_in_request`). Their statements count
+in no `ch` or `pg` part of
 `Server-Timing` and in none of the ledger row's statement figures, and they carry no
 request id in `log_comment` (`ch.op_named`), so `cost.summary`'s compute CPU leaves them
 out. These reads read and fill copies of the request's memos and of those bound to its
@@ -1631,13 +1634,16 @@ keys and a namespace's head addresses are cut to what one form field carries
 (`ch_params.chunks`). The statements of each kind run four at once. The owner
 namespaces are bound whole.
 
-A head is readable when the caller reaches its namespace and the address is not a copy
-withheld from reads (`link_targets.readable`) and its label scope admits the row
-(`label_scope.admits`). A labelled document's row is reached through its target, since
-the gate refuses every caller a derived shadow, and the label scope alone judges its
-label set: a link that ends at a document of a set the reader lacks resolves to nothing
-for that reader, as one that names nothing, and a link such a document asserts is
-dropped with its owner. A row of a capped shadow, or of a shadow past
+A head is readable when its label scope admits the row (`label_scope.admits`), the caller
+reaches its namespace and the address is not a copy withheld from reads
+(`link_targets.readable`). The reach is asked only for the rows the label scope admits: a
+row it drops runs no gate check, so it leaves no `namespace.platform_access` audit row of
+a platform grant's admission, no check the stored answer of an idempotent call records,
+and no read of its namespace's withheld copies. A labelled document's row is reached
+through its target, since the gate refuses every caller a derived shadow, and the label
+scope alone judges its label set: a link that ends at a document of a set the reader
+lacks resolves to nothing for that reader, as one that names nothing, and a link such a
+document asserts is dropped with its owner. A row of a capped shadow, or of a shadow past
 `SHADOW_IDS_BOUND_MAX` label sets, is judged by the entries its `input_namespaces`
 hold, which every head read selects (`_HEAD_COLUMNS`). A mirrored copy needs its access
 list to admit the caller now (`ReadPlan.check`), which admits nothing when the plan
@@ -2164,9 +2170,10 @@ requests.
 `code.bisect_candidates` with an `issue_number` takes the issue's causes from its
 `caused_by` links (`server/code/app/bisect_causes.py`), read at the keys of the issue's
 address: the address, its lookup forms and the aliases of the item stored at it in the
-tracker namespace. The scope is that of a links read addressed to the tracker namespace,
-whose row names the issue. A `node_links` read with `authority_terms(scope, "all")`, in
-which a downgraded row counts as a lead, as a fetch with `authority: all` shows it, pages
+tracker namespace where the caller may read that item live (`address_keys`). The scope is
+that of a links read addressed to the tracker namespace, whose row names the issue. A
+`node_links` read with `authority_terms(scope, "all")`, in which a downgraded row counts
+as a lead, as a fetch with `authority: all` shows it, pages
 through the rows until it holds more than 64 links or the rows end. A read cut short
 keeps its first 65 links in key order, so leads at the issue could cut a strong link
 out of it: only then does a second read take the strong links alone, with
@@ -2286,8 +2293,10 @@ The readers take the code plane's own rows through `owned_ends`, at their stored
 authority and of the closing asserter class only, since the extractors' audit governs
 only the extractors of knowledge sources. For a caller they add the strong `fixes` links
 at the same ends through `node_links` with `authority_terms(scope, "strong")` in the
-scope of a links read addressed to the code namespace, the ends kept as stored, so a
-`github` source's links count only where the caller reads the item that asserts them.
+scope of a links read addressed to the code namespace, at the keys of each end's address,
+its stored forms and the aliases of the item stored there where the caller may read that
+item live (`address_keys`), the ends kept as stored, so a `github` source's links count
+only where the caller reads the item that asserts them.
 An end counts when it is the entry repository's change or issue, and a change only when
 the namespace's ledger holds it. A source's link that adds an end calls
 `degradations.unkeepable()`: the code plane's own links are the same for every reader of
