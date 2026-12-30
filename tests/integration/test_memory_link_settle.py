@@ -5,7 +5,7 @@ edge that raises no note, refuses with what to send instead; a new watched edge 
 its upstream has no live row or no history.
 
 Handlers run in-process and skip without LOOM_CH_HOST (house rule); the `loom_op` case
-runs against LOOM_BASE_URL.
+and the two-author re-point run against LOOM_BASE_URL.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -335,6 +336,130 @@ async def test_a_new_edge_says_when_its_upstream_is_unknown_or_not_live(ns: str)
     assert [(n.key, n.successor_key) for n in replaced.upstream_not_live] == [
         (ASSUMPTION, SUCCESSOR)
     ]
+
+
+async def test_a_repoint_moves_another_authors_row_and_keeps_the_edge_time(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Two tokens link the decision to a policy a later decision supersedes, and the first
+    already rests on the later one. Its re-point moves the second author's row there under
+    that author with every field it had, and the edge there keeps its write time, so the
+    move settles nothing. Fails when the re-point drops the second author's row, changes a
+    field of it, or dates it as the edge's newest row."""
+    org, ns = unique_org("repoint-authors"), f"repoint-{uuid.uuid4().hex[:8]}"
+    tokens = {
+        who: mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject=who)
+        for who in ("alice", "bo")
+    }
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+
+        async def op(who: str, name: str, **body: Any) -> dict[str, Any]:
+            r = await c.post(
+                f"/v1/{name}",
+                json={"org": org, "namespace": ns, **body},
+                headers={"Authorization": f"Bearer {tokens[who]}"},
+            )
+            assert r.status_code == 200, r.text[:400]
+            return dict(r.json())
+
+        async def record(scenario: str, **more: Any) -> str:
+            out = await op(
+                "alice",
+                "decision.record",
+                agent=AGENT,
+                category="billing",
+                scenario=scenario,
+                reasoning="A failed charge is retried before the account is suspended.",
+                outcome="retry three times, an hour apart",
+                **more,
+            )
+            return str(out["memory_key"])
+
+        async def links_out() -> dict[str, str]:
+            out = await op("alice", "memory.backlinks", agent=AGENT, memory_key=DECISION)
+            return {e["memory_key"]: e["created_at"] for e in out["links_out"]}
+
+        # Every field memory.provenance serves for a link but its direction.
+        fields = (
+            "memory_key",
+            "author",
+            "relation",
+            "label",
+            "explanation",
+            "evidence",
+            "confidence",
+            "run_id",
+        )
+
+        async def held() -> list[dict[str, Any]]:
+            out = await op("alice", "memory.provenance", agent=AGENT, memory_key=DECISION)
+            links = [{f: x[f] for f in fields} for x in out["links"] if x["direction"] == "out"]
+            return sorted(links, key=lambda x: (x["memory_key"], x["author"]))
+
+        # bo's row has fields of its own, which the move carries.
+        bo_own = {
+            "label": "retry",
+            "evidence": ["three retries recover most failed charges"],
+            "confidence": 0.5,
+            "run_id": "run-bo",
+        }
+        old = await record("How often is a failed charge retried?")
+        await op("alice", "memory.set", agent=AGENT, memory_key=DECISION, value="Retry first.")
+        for who, own in (("alice", {}), ("bo", bo_own)):
+            await op(
+                who,
+                "memory.link",
+                from_key=DECISION,
+                to_key=old,
+                relation="depends_on",
+                explanation=f"{who} rests on the retry policy",
+                **own,
+            )
+        new = await record("How is a failed charge recovered?", supersedes=[old])
+        await op(
+            "alice",
+            "memory.link",
+            from_key=DECISION,
+            to_key=new,
+            relation="depends_on",
+            explanation="alice rests on the recovery policy",
+        )
+
+        async def written_at_new() -> str:
+            return (await links_out()).get(new, "")
+
+        written = await eventually(written_at_new, description="the link to the new policy")
+        # A row dated at the re-point's own second would move the edge's write time.
+        await asyncio.sleep(1.1)
+        out = await op(
+            "alice",
+            "memory.link",
+            from_key=DECISION,
+            to_key=old,
+            relation="depends_on",
+            reaffirm=True,
+            successor_key=new,
+        )
+        assert out["repointed_to"] == new and out["kept_old_edge"] is None
+        at_new = {"memory_key": new, "relation": "depends_on"}
+        want = [
+            at_new
+            | {
+                "author": "alice",
+                "label": "",
+                "explanation": "alice rests on the recovery policy",
+                "evidence": [],
+                "confidence": 1.0,
+                "run_id": "-",
+            },
+            at_new | {"author": "bo", "explanation": "bo rests on the retry policy", **bo_own},
+        ]
+
+        async def moved() -> bool:
+            return await held() == want
+
+        await eventually(moved, description="both authors' rows at the new policy")
+        assert await links_out() == {new: written}
 
 
 async def _mcp(c: httpx.AsyncClient, token: str, tool: str, arguments: dict[str, Any]) -> Any:
