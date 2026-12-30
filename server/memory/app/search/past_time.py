@@ -91,7 +91,7 @@ from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
 from server.memory.store.past_time_search import Candidate, SearchSet
 from server.memory.store.pg_memory import MEMORY_ROW
-from server.memory.store.reads import _hold_figures_under
+from server.memory.store.reads import hold_figures_under
 from server.memory.store.rows import MemoryRow, version_time
 from server.observability import degradations
 
@@ -262,7 +262,7 @@ async def _legs(
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
     label = await label_scope.scope(input.org, [input.namespace])
-    await _hold_figures_under(input.org, label)
+    await hold_figures_under(input.org, label)
     as_of = store.as_of_set(
         search,
         instants.record_ns,
@@ -479,7 +479,7 @@ async def _shared_legs(
         if vector is None:
             return []
         label = await label_scope.scope(org, [namespace])
-        await _hold_figures_under(org, label)
+        await hold_figures_under(org, label)
         sql, params = store.shared_vector_leg(
             org, namespace, model, vector, limit, *types, label=label
         )

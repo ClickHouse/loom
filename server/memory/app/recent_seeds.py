@@ -16,7 +16,7 @@ from typing import Any
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
-from server.memory.store.reads import _hold_figures_under
+from server.memory.store.reads import hold_figures_under
 from server.observability import degradations
 
 
@@ -89,7 +89,7 @@ async def recent_seed_entities(
     try:
         ch = ch or get_client()
         label = await label_scope.scope(org, [namespace])
-        await _hold_figures_under(org, label)
+        await hold_figures_under(org, label)
         sql, params = build_query(
             org=org,
             agent=agent,

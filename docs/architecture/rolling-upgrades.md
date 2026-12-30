@@ -29272,9 +29272,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_reads_at_keys_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 
-1127. **A read that scans a namespace under a label scope that can leave a row out holds
+1130. **A read that scans a namespace under a label scope that can leave a row out holds
       the request's store figures back** (no migration, no setting, no stored form, no
-      wire field; `reads._hold_figures_under`, `request_work.withhold_store_parts_in`). N
+      wire field; `reads.hold_figures_under`, `request_work.withhold_store_parts_in`). N
       holds back the statement count, rows and bytes read of a request whose
       `reads.list_by_namespace`, `count_by_namespace`, `readable_shadow_version`,
       `live_tally`, `identity_tally`, `live_row_count`, `live_row_counts_by_writer` or

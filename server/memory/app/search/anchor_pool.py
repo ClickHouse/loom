@@ -29,7 +29,7 @@ from server.memory.domain.search_types import (
     row_key_of,
     row_namespace,
 )
-from server.memory.store.reads import _hold_figures_under
+from server.memory.store.reads import hold_figures_under
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -110,7 +110,7 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
             }
             # identity + `e.run_id = {run_id}` under a run
             label = await label_scope.scope(input.org, [ns])
-            await _hold_figures_under(input.org, label)
+            await hold_figures_under(input.org, label)
             where_parts = _anchor_pool_where(
                 leg_input(input, ns), params, label, entity_names_for(ctx, ns)
             )

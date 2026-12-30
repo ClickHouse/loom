@@ -96,7 +96,7 @@ from server.memory.domain.identity_columns import IdentityColumn
 from server.memory.domain.instruction_lines import parse_marker, uuid_prefix
 from server.memory.domain.labels import column
 from server.memory.domain.provenance import fenced_class
-from server.memory.store.reads import _hold_figures_under
+from server.memory.store.reads import hold_figures_under
 from server.memory.store.rows import MemoryRow as MemoryRow
 from server.memory.store.sql import own_kept_read, user_sql
 from server.observability import audit as _audit
@@ -508,7 +508,7 @@ async def _change_watermark(input: MemoryListInput) -> _Watermark:
             return _Watermark(0, 0)
     label = await label_scope.scope(input.org, [input.namespace])
     # Both versions are the newest of every row read by the names, a hidden one too.
-    await _hold_figures_under(input.org, label)
+    await hold_figures_under(input.org, label)
     if not input.kept_only:
         own = await memory_repo.namespace_version(input.org, input.namespace)
     if not label_scope.reads_shadows(label, [input.namespace], table="loom.memory"):
@@ -882,7 +882,7 @@ async def _list_counts(
     # The rows the request may read (the counts' own load answers from the request's memo):
     # two readers of one namespace and filters count different rows once removals lapse.
     label = await label_scope.scope(input.org, [input.namespace])
-    await _hold_figures_under(input.org, label)
+    await hold_figures_under(input.org, label)
     own_kept = per_item_scope.current().own_kept
     filters = (
         scope,  # a frozen dataclass: its repr is its scope, user and session
@@ -1414,7 +1414,7 @@ async def _list_by_score(
     # as the recency entries do, and the label columns whose per-item row it is.
     label = await label_scope.scope(input.org, [input.namespace])
     # The page and its total read the namespace by its names and judge each row after.
-    await _hold_figures_under(input.org, label)
+    await hold_figures_under(input.org, label)
     writer, statement, sessions, own_kept = _score_identity(input, params, label)
     terms = ["tombstoned_at IS NULL", "status != 'rejected'", *statement, *sessions]
 
@@ -1536,7 +1536,7 @@ async def _note_score_left_out(
 
     async def every_total() -> int:
         every = await label_scope.scope(input.org, [input.namespace])
-        await _hold_figures_under(input.org, every)
+        await hold_figures_under(input.org, every)
         bound = dict(params)
         names = label_scope.namespaces_sql(every, bound, prefix="le", table="loom.memory")
         where = where_under(every, names, bound)
