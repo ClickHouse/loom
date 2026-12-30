@@ -1215,12 +1215,35 @@ The other labelled tables follow the same placement:
   the ended name later starts its line again. A line ended while the other name's newest
   version is not alive, a delete beside it or a stated end or expiry passed, ends the row
   as it is, naming its successor, so a re-point and an edge into the key follow a
-  supersession or a move. A stated end or expiry writes no version, so when one passes on
-  one name's newest version, a reader of both names reads the row as lapsed from then on,
-  even while the other name's line is alive and served. A same-key supersession can end
-  the shared version's line beside a live kept one: a write reads the live rows of its key
-  under the name it lands in alone (`key_supersession.live_rows`), so it supersedes the
-  shared version and leaves the kept one live, which `memory.get` still serves its person.
+  supersession or a move. A stated end or expiry writes no version, so the rule ends a
+  line where one passes on the version the row serves, up to the time it judges
+  (`upstream.standing_lines`), by its own liveness (`upstream.live`), which drops a
+  version past its `valid_to`, as search's live window (`reads.CURRENT_ROWS`) does, or
+  past an `expires_at` the sweep does not demote; `memory.get` drops a version past its
+  `expires_at` alone and keeps serving one past its `valid_to`. While the other name's
+  newest version is alive there, a copy of that version follows, numbered and stamped at
+  the end and written by nobody (`Version.lapse`). A dependent that stood behind the ended
+  text hears `revised` there, and a change a copy makes names no `changed_by`: `revised`,
+  or `refuted`, `set_aside` or `reinstated` whose run starts or ends at the copy. A write
+  reads the key as live (`upstream_settle.key_rows`, `decision_targets.key_states`), so a
+  re-point keeps the old edge while the other line holds the row, and the row leaves
+  when, and as, its last line leaves: a delete or an end of the other line dates the
+  departure, and the expiry sweep's anonymize marker a reader of both names is then
+  served reads as `expired`, dated by the marker. An end that passes while no other
+  name's line is alive ends the row there. A version that ends a line after an expiry
+  passed on its newest version, the expiry sweep's tombstone, ends nothing more: the
+  copy put in its place is marked as a lapse too. The sweep never acts on a stated end,
+  so a delete after one is its holder's act and ends the line as any delete does. The
+  passing of an end is no one's act, so a dependent's own claim is read without those
+  copies (`upstream._own_claim`): an end on the dependent's own line, or the sweep's
+  tombstone after an expiry, moves neither when the dependent last stood behind its
+  claim nor when its state run started, and settles no note on its edges, while the row
+  reads as live by the version its line serves. A reader of one name reads that line
+  alone, so an end on a version it may not read changes nothing it hears, counts or
+  sends. A same-key supersession can end the shared version's line beside a live kept
+  one: a write reads the live rows of its key under the name it lands in alone
+  (`key_supersession.live_rows`), so it supersedes the shared version and leaves the
+  kept one live, which `memory.get` still serves its person.
   The worklist's change read, which picks the keys the ladder then judges, reads by the
   names alone and compares a row's versions under each name alone and under both names
   together (`upstream_reads.changed_upstreams`), so a kept version under one name never
@@ -3053,13 +3076,18 @@ table prunes a shadow that only those rows, or a requested version, are read in;
 writer (`/*newest_writer*/`) beside its label columns. A read of one of those tables that
 names none reads fewer rows than the caller may read, never more.
 `tests/unit/test_memory_label_table.py` checks each condition rendered in the function that
-holds the read's `FROM`, or in a helper of it that reads no labelled table itself, and lists
-each one that still names none with why (the history and as-of reads, the Postgres heads
-and the reads paired with them, a write's reads of its peers, and the rest still to
-convert); a helper is listed with each read that calls it, so a new caller is checked. It
-does not see a condition rendered in a function that the read's own function does not
-call, such as one a handler renders and passes to a store function, nor a helper called as
-a method (`self._x()`), which its call graph does not resolve. An answer
+holds the read's `FROM`, or in a helper of it that reads no labelled table itself. It sees
+the table a call names, not the `FROM` a condition is rendered in, so a read that also
+renders a condition over a table with no writer column names that table only where the
+check lists the read with it (`BESIDE`): the record history start names
+`loom.memory_record_versions` for its record tables and `loom.memory` for its writers'
+rows. The check lists each condition that still names none with why (the history and
+as-of reads, the Postgres heads and the reads paired with them, a write's reads of its
+peers, and the rest still to convert); a helper is listed with each read that calls it,
+so a new caller is checked. It does not see a condition rendered in a function that the
+read's own function does not call, such as one a handler renders and passes to a store
+function, nor a helper called as a method (`self._x()`), which its call graph does not
+resolve. An answer
 that could not be verified, a check that fails and a process with no check installed admit
 nothing, and an unverified answer marks the reply the server's. A request loads at most
 `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for the rows it serves, and checks only
@@ -4095,6 +4123,35 @@ tombstoned one included.
   on the served versions alone would instead let a caller without the label tombstone a
   summary whose evidence its readers still hold. `memory.unpin` answers a missing key
   when nothing is served.
+- **Version delete.** `memory.delete_version` removes the version its caller is served.
+  Its check then reads the key's newest version from the key's history under the name
+  that version is stored in, whatever the caller reads, so a write it did not see, of
+  any label set, is written back above its tombstone. Its recovery, which writes a
+  missing tombstone again, first reads the key's head: under a derived shadow whatever
+  the caller reads, since a scope of the bare shadow reads every label set there, and
+  under the namespace itself under the request's label scope. In a request the check
+  judges each row it read whatever the caller reads by the request's label scope of the
+  target (`handlers._caller_served`), which also leaves out a version of the namespace
+  itself that carries a removal the caller does not hold, and no audit row of the call
+  takes the label of a row the scope leaves out, not even from the comparison of another
+  remover's tombstone with the delete's own. A head the scope leaves out answers as no
+  head: `found=false`, with the statements of a key with no head. A newest version the
+  scope leaves out answers `found=false` too, as another remover's tombstone does, and
+  is still written back above the tombstone as a served one is, so the other writer's
+  write stays. Those two send different statements, so every answer of a key that moved
+  on, and every recovery that reads the head, holds its store figures back
+  (`request_work.withhold_store_parts`): neither its `Server-Timing` nor its ledger row
+  in `loom.agent_events` carries a statement count, rows or bytes read. Two channels can
+  still tell them apart, and a recovery's hidden head from no head, whose read returns a
+  row in one case and none in the other: the response time, with the ledger row's
+  timings (`latency_ms`, the stage timings and `out_ch_share_wait_ms`), and
+  `cost.summary`, whose `compute_cpu_s` joins the ClickHouse CPU of each request. A
+  later `memory.history` of the key answers as it did before the call, since the check
+  writes back the row that was already the key's head: a head the caller is not served
+  hides the key's history, as the head check of every read of the past has it. A scope
+  that cannot be loaded fails the check, which stays owed. The `delete_version_check`
+  worker, which finishes an owed check for the system, has no caller and judges every
+  row it reads.
 - **Own writer.** `memory.update_by_id`, `memory.delete` and `memory.unpin` also admit the
   caller's own versions (`label_scope.OWN_ACTOR_COLUMNS`: the `actor` column of
   `loom.memory`), so the writer of a row its reach no longer admits may revise or delete

@@ -3168,7 +3168,9 @@ it to choose where to search.
   - `pushed_sets`: the 20 tags with the most documents among those no source and no
     repository wrote, a tag Loom writes itself (such as `source:`) aside, each with its
     `documents` and the date of its newest document (`newest_at`), a document's ingest
-    time standing for the date it does not record. `kinds` leaves them out.
+    time standing for the date it does not record. `kinds` leaves them out. A document's
+    writer chose the tag, so over MCP it is fenced as data
+    ([provenance](provenance.md#copied-text-reaching-a-model)).
 
   A namespace's sets are counted in the background, at most once every 15 minutes, two
   namespaces at a time on each replica, and a read never waits for a count. Until the
@@ -3184,37 +3186,38 @@ waiting first), the described items, the other items (each the most documents fi
 the summary lines, and the pushed sets (per namespace, the most documents first). A page
 holds at most 5,000 entries and, under a reply budget (`reply_chars`, or an MCP
 connection's), the entries that fit, each measured as dumped with a live operation's
-`example` as the connection calls it (through `loom_op` it is longer than its dump);
-over HTTP with no `reply_chars` it is the whole answer up to 5,000 entries. A cut page
-is `truncated`: `cut` names why (`reply_budget`, `transport_ceiling`, or `cap` at 5,000
-entries) and how many entries remain, and `next`, the same call as `cut.next`, reads on
-with the request's own fields, the `audience` the request named by its field, the
-`X-Loom-Audience` header or its token, and a `cursor`. A page takes the entries after
-the cursor in order and stops at the first that does not fit, so following `next` to the
-end serves each entry once while no page says `set_changed` (below). An entry too long
-for a cursor to name, such as a pushed set whose tag runs to thousands of characters, is
-left out of every answer. An item or waiting channel whose card the page does not serve
-brings the card's header: its `type`, `namespace`, `name`, `kind`, `engine`, `owner` and
-`state`, every other field left at its default, and `continued: true`, so a client adds
-the entries to the card an earlier page served. Every page reads the counts its first
-page read, so the order holds while the catalogue refreshes, and serves of them only
-what the newest refresh still holds: an item, a document set, or the copies under an
-access list, gone since, is left out, so a later page shows nothing a new read would
-hide. A page whose entries differ from the first page's, such as after a source was
-added or an entry was left out this way, or after a card's description, tags, authority,
-examples, archive date or replacements or an item's description or tags changed, says
-`set_changed: true`. It still takes the entries after the cursor, placed as they read
-now, and a card row keeps no earlier version: an item whose description was added or
-removed since moves between the described and the other items, so that chain may serve
-it a second time or not at all. A client that needs every entry exactly once starts
-again without the cursor when a page says `set_changed`. A cursor is bound to its
-request, its caller and the audience it was read for: sent with other filters, by
-another caller, or for another audience or none, it is refused `CURSOR_FILTERS_CHANGED`.
-One the server did not make, or one whose first page read the catalogue more than an
-hour before its newest refresh, is refused `CURSOR_INVALID`: start again without it. A
-budget too small for the first entry is refused with `reply_budget_too_small`, which
-names `sources`, `kinds`, `fields` and `include_items` to narrow by; sent back as
-`reply_chars`, its `min_reply_chars` serves the first page.
+`example` as the connection calls it (through `loom_op` it is longer than its dump) and,
+over MCP, a pushed set with its tag fenced; over HTTP with no `reply_chars` it is the
+whole answer up to 5,000 entries. A cut page is `truncated`: `cut` names why
+(`reply_budget`, `transport_ceiling`, or `cap` at 5,000 entries) and how many entries
+remain, and `next`, the same call as `cut.next`, reads on with the request's own fields,
+the `audience` the request named by its field, the `X-Loom-Audience` header or its
+token, and a `cursor`. A page takes the entries after the cursor in order and stops at
+the first that does not fit, so following `next` to the end serves each entry once while
+no page says `set_changed` (below). An entry too long for a cursor to name, such as a
+pushed set whose tag runs to thousands of characters, is left out of every answer. An
+item or waiting channel whose card the page does not serve brings the card's header: its
+`type`, `namespace`, `name`, `kind`, `engine`, `owner` and `state`, every other field
+left at its default, and `continued: true`, so a client adds the entries to the card an
+earlier page served. Every page reads the counts its first page read, so the order holds
+while the catalogue refreshes, and serves of them only what the newest refresh still
+holds: an item, a document set, or the copies under an access list, gone since, is left
+out, so a later page shows nothing a new read would hide. A page whose entries differ
+from the first page's, such as after a source was added or an entry was left out this
+way, or after a card's description, tags, authority, examples, archive date or
+replacements or an item's description or tags changed, says `set_changed: true`. It
+still takes the entries after the cursor, placed as they read now, and a card row keeps
+no earlier version: an item whose description was added or removed since moves between
+the described and the other items, so that chain may serve it a second time or not at
+all. A client that needs every entry exactly once starts again without the cursor when a
+page says `set_changed`. A cursor is bound to its request, its caller and the audience
+it was read for: sent with other filters, by another caller, or for another audience or
+none, it is refused `CURSOR_FILTERS_CHANGED`. One the server did not make, or one whose
+first page read the catalogue more than an hour before its newest refresh, is refused
+`CURSOR_INVALID`: start again without it. A budget too small for the first entry is
+refused with `reply_budget_too_small`, which names `sources`, `kinds`, `fields` and
+`include_items` to narrow by; sent back as `reply_chars`, its `min_reply_chars` serves
+the first page.
 
 An item of a source shown to every reader of its namespace shows in full to each of them.
 An item of a mirrored source shows as its copies' access lists allow:
