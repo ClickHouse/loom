@@ -12527,8 +12527,9 @@ version, and cleans up when no server holds it:
 - On a self-hosted ReplicatedMergeTree cluster, each replica that `LOOM_CH_CLUSTER`
   lists, through `clusterAllReplicas`: a sequentially consistent read there can miss a
   row another replica acknowledged. A replica that does not answer fails the read, and
-  so does a `LOOM_CH_CLUSTER` (default `default`) the server does not know, one of more
-  than one shard, or one that lists fewer replicas than Loom's tables have.
+  so does a `LOOM_CH_CLUSTER` (default `default`) that is `''` or one the server does not
+  know, one of more than one shard, or one that lists fewer replicas than Loom's tables
+  have.
 
 That verdict must come by the latest a send under the claim can start, less one
 statement's bound for the read and the cleanup's first sends: the cleanup's own inserts

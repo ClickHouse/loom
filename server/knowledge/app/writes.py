@@ -440,6 +440,15 @@ class _RowSent:
             with decision_reads():
                 uris = [uri for uri, _ in own]
                 live = await _live_versions(org, namespace, uris, listing, client)
+        except unconfirmed.ListingMissing as refused:
+            # Its text names the engine, the cluster setting and the database, and the fix.
+            log.warning(
+                "knowledge write: the rows of %d sources may have landed, and keep their "
+                "chunks unread: %s",
+                len(own),
+                refused,
+            )
+            return []
         except Exception as err:  # noqa: BLE001 — a row that may be live keeps its chunks
             log.warning(
                 "knowledge write: the rows of %d sources may have landed, and keep their "
