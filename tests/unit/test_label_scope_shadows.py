@@ -588,8 +588,8 @@ async def test_each_read_that_takes_a_scope_the_audience_cut_marks_its_own_count
     async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets)
 
-    async def no_removals(org: str) -> tuple[()]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     async def with_shadows(org: str, scope: LabelScope) -> LabelScope:
         built.append(scope.targets)
@@ -625,8 +625,8 @@ async def test_a_read_of_withheld_sets_reads_uncounted_until_a_count_reads_their
     async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets)
 
-    async def no_removals(org: str) -> tuple[()]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     async def with_shadows(org: str, scope: LabelScope) -> LabelScope:
         return replace(scope, withhold={"c~derived": (R12,)})
@@ -1172,8 +1172,8 @@ async def test_the_counts_of_one_search_judge_its_label_scope_for_the_asker_once
     async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         return LabelScope(targets=targets)
 
-    async def no_removals(org: str) -> tuple[()]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     auth = SimpleNamespace()
     monkeypatch.setattr(authz, "row_reach", row_reach)
@@ -1235,8 +1235,8 @@ async def test_the_counts_of_one_search_build_the_tokens_scope_of_the_cut_once(
             fail_closed.note_answered_unverified()
         return LabelScope(targets=targets)
 
-    async def no_removals(org: str) -> tuple[()]:
-        return ()
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
 
     auth = SimpleNamespace()
     monkeypatch.setattr(authz, "row_reach", row_reach)

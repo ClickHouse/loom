@@ -20,7 +20,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.code.domain import units
-from server.core import audit_label, ifc, invisible_chars, label_scope, pg
+from server.core import audit_label, ifc, invisible_chars, label_scope, naming, pg
 from server.core.background import gather_pair_or_cancel
 from server.core.cursors import (
     decode_bound_cursor,
@@ -2198,20 +2198,45 @@ async def readable_heads(
     """The address, namespace and label columns (`documents.head_reach`) of the live
     documents `knowledge.get` serves the caller at `source_uris`, read together and without
     noting them as served (a write's label reads them, `server.memory.app.labels`): the
-    namespace's own, else the admitted copy of a mirror the namespace marks
-    (`_admitted_copy_heads`); an address that holds neither is left out. Raises
-    `StampsUnread` when what the namespace withholds could not be read
-    (`copy_freshness.served` with `strict`), and `LabelStateUnavailable` when a mirror's
-    check could not be read, so a document the caller may read is never answered as
-    missing."""
+    namespace's own, which is the newest head under the namespace or its derived shadow
+    that the writer's label scope admits, as `source_claims.served_document` picks it,
+    else the admitted copy of a mirror the namespace marks (`_admitted_copy_heads`); an
+    address that holds neither is left out. So a document stored under a label passes that
+    label on, and one the scope leaves out reads as a missing one. The shadow's heads are
+    read each time, without their text, as private work: under the Postgres authority a
+    head found there can take more statements (`documents._newest`), and a hidden one
+    must not show in the call's counted work. Of the sets that carry items, the scope
+    checks those the shadow's heads carry alone, and reads by id those of them the
+    shadow's loaded copy lacks (`namespace_labels.citing`). Raises `StampsUnread` when
+    what the namespace withholds could not be read (`copy_freshness.served` with
+    `strict`), `LabelStateUnavailable` when that scope could not be read whole or a
+    mirror's check could not be read, so a document the caller may read is never answered
+    as missing, and `LabelSetsPastBound` when the sets of heads the writer's entries admit
+    are past a bound of that scope."""
     # not served: the label reads the rows' namespace and label columns
+    from server.auth import namespace_labels
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
+    async def shadow_heads(name: str, uris: list[str]) -> dict[str, dict[str, Any]]:
+        # A hidden head here must not add to the call's counted statements or bytes.
+        with private_work():
+            return await documents_repo.head_reach(org, name, uris)
+
     served = await copy_freshness.served(org, namespace, source_uris, strict=True)
-    heads = await documents_repo.head_reach(org, namespace, served)
-    scope = await label_scope.scope(org, [namespace])
-    found = {u: r for u, r in heads.items() if label_scope.admits(r, scope)}
+    shadow = None if naming.is_reserved_name(namespace) else naming.shadow_of(namespace)
+    read = await asyncio.gather(
+        documents_repo.head_reach(org, namespace, served),
+        *([] if shadow is None else [shadow_heads(shadow, served)]),
+    )
+    cited = [row for heads in read[1:] for row in heads.values()]
+    found: dict[str, dict[str, Any]] = {}
+    async with namespace_labels.citing(org, namespace, cited) as scope:
+        for heads in read:
+            for uri, row in heads.items():
+                newer = uri not in found or int(row["version"]) > int(found[uri]["version"])
+                if newer and label_scope.admits(row, scope):
+                    found[uri] = row
     missing = [u for u in source_uris if u not in found]
     if missing:
         plan = await source_access.prepare(org, [namespace])

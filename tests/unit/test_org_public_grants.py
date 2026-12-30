@@ -458,7 +458,7 @@ async def test_a_label_rule_decides_no_removal_on_an_unread_switch(
         target="col-docs", namespace="col-hr", incarnation=0, rule="public"
     )
     with pytest.raises(namespace_labels.LabelStateUnavailable, match="public grants are on"):
-        await namespace_labels._scope(reader, ORG, None, (removal,))
+        await namespace_labels._scope(reader, ORG, None, namespace_labels._Removals((removal,)))
 
 
 async def test_a_gather_closes_the_reads_it_never_started() -> None:
