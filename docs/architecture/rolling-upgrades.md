@@ -28863,8 +28863,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1121. **A links read reads no finding record or decision at the end of a row its owner
       check drops** (no migration, no setting, no wire field; no stored row changes
-      shape). N resolves the records and decisions that own a page's rows, and those at
-      the ends of rows an item the read already checked asserts, before the owner check,
+      shape). N resolves the records and decisions that own a page's rows, those at the
+      ends of rows an item the read may read asserts (the seed, or an owner an earlier
+      page admitted) and a version of the decision that owns its row, read in that
+      decision's own statements (`item_links_read._read_first`), before the owner check,
       and those at the other ends once the check keeps a row toward them
       (`item_links_read._held_ends`), in a second round of the same reads. N-1 resolves
       every end before the check, so a failed records read, a failed decisions read or the

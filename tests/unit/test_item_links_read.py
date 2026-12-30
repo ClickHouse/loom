@@ -1110,6 +1110,105 @@ async def test_an_owner_that_could_not_be_checked_stays_noted(
     assert await _unread_answer(world, caplog) == (["docs/a.md"], [note], [warning])
 
 
+async def test_the_ends_of_rows_another_readable_item_asserts_are_served(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a record or a decision at the end of a row the owner check keeps goes
+    unread: `docs/b.md`, which the reader may read and the read does not start from,
+    asserts the seed's links to a record and to a decision, which the read resolves once
+    the check has kept those rows, and serves."""
+    from server.knowledge.app import findings
+    from server.knowledge.app.findings import RecordNode
+    from server.knowledge.domain.findings import finding_address, parse_finding_address
+
+    record = finding_address("pub", "finding", "k1")
+    decision = decision_address("pub", "db-choice")
+
+    async def resolve_records(org: str, namespaces: Any, addresses: Any) -> dict[str, Any]:
+        return {
+            a: RecordNode("pub", "The retry loop drops the last page", "") if a == record else None
+            for a in addresses
+            if parse_finding_address(a) is not None
+        }
+
+    monkeypatch.setattr(findings, "resolve_records", resolve_records)
+    world.decisions[decision] = ("pub", "Use the column store")
+    world.doc("docs/b.md")
+    world.link("docs/b.md", SEED, record)
+    world.link("docs/b.md", SEED, decision)
+
+    graph = await world.get(SEED)
+
+    assert targets(graph) == sorted([record, decision])
+    titles = {n["address"]: n["title"] for n in graph["nodes"]}
+    assert (titles[record], titles[decision]) == (
+        "The retry loop drops the last page",
+        "Use the column store",
+    )
+
+
+@pytest.mark.parametrize("kind", ["record", "decision"])
+async def test_the_end_of_a_row_another_readable_item_asserts_is_noted_unread(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: str
+) -> None:
+    """Fails when the end of a row the owner check keeps goes unnoted while it cannot be
+    read: `docs/b.md`, which the reader may read and the read does not start from,
+    asserts the seed's link to a record or a decision, and `degraded` and the log name
+    the failure as for a row the seed asserts."""
+    end, _, note, warning = _unread(monkeypatch, kind)
+    _hidden_owner(world)
+    world.doc("docs/b.md")
+    world.link("docs/b.md", SEED, end)
+
+    assert await _unread_answer(world, caplog) == (["docs/a.md"], [note], [warning])
+
+
+async def test_a_version_seed_reads_its_decision_and_the_version_before_it_at_once(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read from a decision's version, as the chain reads its why side, reads
+    the version before it apart from the decision that asserts the `supersedes` row
+    between them: that decision's check reads its key, so the version joins that read,
+    which sends three decision statements (the records, the extractor's rows and the
+    versions), not five over two rounds."""
+    from server.memory.app import decision_ends
+
+    sent: list[str] = []
+    body = json.dumps({"outcome": "Use the column store"})
+
+    async def active(org: str, ns: str, keys: list[str], **kw: Any) -> list[DecisionRecord]:
+        sent.append("records")
+        return [DecisionRecord(k, body, AT, False, "v2", EXTRACTOR_WRITER, None, "derived")
+                for k in keys]  # fmt: skip
+
+    async def guidance(idents: list[Any]) -> dict[Any, dict[str, Any]]:
+        sent.append("rows")
+        return {i: {"status": "active", "sensitivity": "", "tombstoned_at": None} for i in idents}
+
+    async def versions(org: str, ns: str, named: Any) -> list[DecisionRecord]:
+        if not named:  # the store sends no statement for no version
+            return []
+        sent.append("versions")
+        return [DecisionRecord(k, body, AT, False, v, EXTRACTOR_WRITER, None, "derived")
+                for k, v in named]  # fmt: skip
+
+    monkeypatch.setattr(item_links_read.decision_ends, "resolve", RESOLVE_DECISIONS)
+    monkeypatch.setattr(decision_ends, "active_decision_records", active)
+    monkeypatch.setattr(decision_ends, "guidance_heads", guidance)
+    monkeypatch.setattr(decision_ends, "decision_record_versions", versions)
+    monkeypatch.setattr(decision_ends, "request_narrowed", lambda: False)
+    owner = decision_address("pub", "db-choice")
+    later, earlier = (decision_address("pub", "db-choice", v) for v in ("v2", "v1"))
+    world.link(owner, later, earlier, relation="supersedes", asserter=LINEAGE_ASSERTER)
+    scope = await item_links_read.scope_for(ORG, "pub")
+    seed = item_links_read.SeedRef("pub", later, later, "pub", (key(ORG, later),))
+
+    got = await links_of(scope, seed, 5)
+
+    assert [link.other_address for link in got.links] == [earlier]
+    assert sorted(sent) == ["records", "rows", "versions"]
+
+
 async def test_a_dropped_rows_per_item_decision_whose_lists_go_unread_is_noted_nowhere(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
