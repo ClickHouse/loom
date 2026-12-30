@@ -2409,87 +2409,96 @@ label before its first write (`snapshot_rows.restore_plan`):
 history and within one `max_keys` bound, so a reinstated version carries the label it was
 stored with and nothing of the caller's reads. What it reports is a read for its caller,
 an administrator included, of each name whose rows the caller may not read whole
-(`namespace_rollback.hides`): the shadow, and the namespace itself where it carries a
+(`namespace_rollback.leaves_out`): the shadow, and the namespace itself where it carries a
 removal entry the caller does not hold, or the removals could not be read. So it is made
 of those names' keys the caller sees change: those whose head and version as of the
 instant its label scope admits, and those of which it admits one row. A row of the
 namespace that carries such a removal counts as a row of the shadow the caller does not
 read does, and a caller who holds the removal reads the namespace whole. Such a key comes
-into its reads when the version then is
-admitted and live and the head is not, and counts under `reinstate` with no version it
-replaces. It goes out of them when the head is admitted and live and the version then is
-not, and counts under `remove` with no version it goes back to, as a key created since
-does. When the admitted head is a delete over a version then the caller does not read, the
-key is gone already to the caller, as one born after the instant and deleted since is: it
-counts under `skipped_already_gone` and is settled, so it takes no place in the bound. The
-dry run says what the caller then reads. A key whose only admitted row is a deleted
-version then changes nothing the caller reads and is not one of its keys. The change read
-of such a name renders the request's condition, with no requested version, over both
-sides of each change row (`namespace_rollback.label_terms`, `store.LabelTerms`), so a
-removal the caller does not hold leaves out the side that carries it, on
-`loom.memory`'s columns, so a row of a set the caller reads on its own rows alone
-(`LabelScope.own_only`) is admitted where it wrote it. The `max_keys` bound, `truncated`,
-the plan and the protected count are of those keys, a head the caller does not read is
-never marked protected, and a key the caller does not see change takes no place in the
-bound. A key that comes into the caller's reads takes none either, since whether it is
-written depends on the head the caller does not read: it comes after the others, and the
-same statement counts every such key under `reinstate` (`seen_reinstate`), those past the
-bound too, so that count can exceed `max_keys`. The counts come from the read's first row,
-so they hold when the namespace's keys fill the bound. A key that goes out of the caller's
-reads is one created since to the caller: it takes its place in the bound, sets
-`truncated`, sorts with those keys and is counted within the bound as they are, and the
-sample lists every name's keys in key order, so neither tells it from a key created since.
-Its write is the pass's, by the version then the caller does not read, so one the pass
-leaves (a check refuses that version, or the head turned protected) stays changed and
-takes a place in the bound again on every rollback sent again: when at least `max_keys`
-such keys come first in key order, a rollback sent again counts the same keys and reaches
-no key past them, the caller's own included, as a key of the caller's a check refuses
-refuses every call. Naming the keys past them (`memory_keys`), or a larger bound, goes on.
-A key no plan writes, protected or settled, takes no place in the bound the namespace and
-its shadow share either. The oldest version that bounds `as_of` is the oldest the caller
-reads: of a name it reads whole every version stored under it, read by its name alone,
-and of a name whose rows it may not read each version the scope admits, judged by its own
-label and removals (`store.earliest_readable_version`). The reads that judge such a name's
-rows pass over rows the caller does not read, so they run as private work under the op's
-name, the reads that judge which keys the sample may name among them,
-which read the head of a key that comes into the caller's reads
-(`namespace_rollback.readable`): no statement, `Server-Timing` part or span of the request
-depends on those rows. An applied rollback leaves its statements' count and bytes out of
-`Server-Timing` and its ledger row's statement figures out too
-(`request_work.withhold_store_parts`): the call writes a key created since itself and the
-pass writes a key that goes out of the caller's reads by a version it does not read, so
-what the call's statements cost would tell the two apart. For the same reason the call
-notes, for its audit and ledger rows, the row the caller reads of each key it counts that
-the pass writes: the head of one that goes out of its reads and the version then of one
-that comes into them (`namespace_rollback.note_seen`), as its own write of a key created
-or deleted since notes the row it writes (`audit_label.note`). So its ledger row withholds
-its arguments (`ARGS_WITHHELD`) and its audit row carries the labels of the keys
-`memory_keys` names alike for both. Without `memory_keys` the call's audit row names no
-key, so each such key, past the read's bound too, only marks the request as one that
-touched a labelled row (every row of the shadow carries a label, and a row of the
-namespace the caller does not read carries a removal), and nothing is read for it. An
-applied call whose scope leaves out rows of the namespace itself marks the request so
-whatever the namespace holds: the row the caller reads of such a key may carry no label,
-as the head of a key created since need not. With names, the head of each key that goes
-out of the caller's reads is read by
-identity, and so is the version then of each key that comes into them, unless some of
-those are past the read's bound: then one read takes the labels of every named key that
-comes into the caller's reads (`store.rollback_incoming_labels`), so the audit row carries
-the same labels whatever the bound. These reads run on an applied call alone, as private
-work, and its store parts are withheld. The call logs one line, with the counts it
-answers. Under the Postgres authority the call waits until ClickHouse holds what it reads
-(`namespace_rollback.wait_published`): a name the caller reads whole at its barrier, and
-of a name whose rows it may not read only the revisions its label scope admits, each
-judged by the label of its journal row, a revision whose row is not found counted as
-admitted. On self-managed replicas it confirms only the markers of those revisions, those
-their publication leaves included (`pg_validation.admit_readable`, `unconfirmed.Kept`), in
-a confirm of its own that no search's shares. The read that finds them passes over every
-revision of those names, so it runs as private work. Its 503 `PROJECTION_BEHIND` and its
-wait therefore follow no write to a row the caller does not read, and the plan of what it
-reads misses none of the caller's committed writes. A revision the caller does not read
-that ClickHouse lacks is published before the pass reads it (below), so the counts of a
-key of which the caller reads one row follow what ClickHouse held when the plan read it,
-as they would had that write come after the call.
+into its reads when the version then is admitted and live and the head is not, and counts
+under `reinstate` with no version it replaces. It goes out of them when the head is
+admitted and live and the version then is not, and counts under `remove` with no version
+it goes back to, as a key created since does. When the admitted head is a delete over a
+version then the caller does not read, the key is gone already to the caller, as one born
+after the instant and deleted since is: it counts under `skipped_already_gone` and is
+settled, so it takes no place in the bound. The dry run says what the caller then reads. A
+key whose only admitted row is a deleted version then changes nothing the caller reads and
+is not one of its keys. The change read of such a name renders the request's condition,
+with no requested version, over both sides of each change row
+(`namespace_rollback.label_terms`, `store.LabelTerms`), so a removal the caller does not
+hold leaves out the side that carries it, on `loom.memory`'s columns, so a row of a set
+the caller reads on its own rows alone (`LabelScope.own_only`) is admitted where it wrote
+it. The `max_keys` bound, `truncated`, the plan and the protected count are of those keys,
+a head the caller does not read is never marked protected, and a key the caller does not
+see change takes no place in the bound. A key that comes into the caller's reads takes
+none either, since whether it is written depends on the head the caller does not read: it
+comes after the others, and the same statement counts every such key under `reinstate`
+(`seen_reinstate`), those past the bound too, so that count can exceed `max_keys`. The
+counts come from the read's first row, so they hold when the namespace's keys fill the
+bound. A key that goes out of the caller's reads is one created since to the caller: it
+takes its place in the bound, sets `truncated`, sorts with those keys and is counted
+within the bound as they are, and the sample lists every name's keys in key order, so
+neither tells it from a key created since. Its write is the pass's, by the version then
+the caller does not read, so one the pass leaves (a check refuses that version, or the
+head turned protected) stays changed and takes a place in the bound again on every
+rollback sent again: when at least `max_keys` such keys come first in key order, a
+rollback sent again counts the same keys and reaches no key past them, the caller's own
+included, as a key of the caller's a check refuses refuses every call. Naming the keys
+past them (`memory_keys`), or a larger bound, goes on. A key no plan writes, protected or
+settled, takes no place in the bound the namespace and its shadow share either. The oldest
+version that bounds `as_of` is the oldest the caller reads: of a name it reads whole every
+version stored under it, read by its name alone, and of a name whose rows it may not read
+each version the scope admits, judged by its own label and removals
+(`store.earliest_readable_version`). The reads that judge such a name's rows pass over
+rows the caller does not read, so they run as private work under the op's name, the reads
+that judge which keys the sample may name among them, which read the head of a key that
+comes into the caller's reads (`namespace_rollback.readable`): no statement,
+`Server-Timing` part or span of the request depends on those rows. An applied rollback
+leaves its statements' count and bytes out of `Server-Timing` and its ledger row's
+statement figures out too (`request_work.withhold_store_parts`): the call writes a key
+created since itself and the pass writes a key that goes out of the caller's reads by a
+version it does not read, so what the call's statements cost would tell the two apart. For
+the same reason the call notes, for its audit and ledger rows, the row the caller reads of
+each key it counts that the pass writes: the head of one that goes out of its reads and
+the version then of one that comes into them (`namespace_rollback.note_seen`), as its own
+write of a key created or deleted since notes the row it writes (`audit_label.note`). So
+its ledger row withholds its arguments (`ARGS_WITHHELD`) and its audit row carries the
+labels of the keys `memory_keys` names alike for both. Without `memory_keys` the call's
+audit row names no key, so each such key, past the read's bound too, only marks the
+request as one that touched a labelled row (every row of the shadow carries a label, and a
+row of the namespace the caller does not read carries a removal), and nothing is read for
+it. An applied call whose scope leaves out rows of the namespace itself marks the request
+so whatever the namespace holds: the row the caller reads of such a key may carry no
+label, as the head of a key created since need not. With names, the head of each key that
+goes out of the caller's reads is read by identity, and so is the version then of each key
+that comes into them, unless some of those are past the read's bound: then one read takes
+the labels of every named key that comes into the caller's reads
+(`store.rollback_incoming_labels`), so the audit row carries the same labels whatever the
+bound. These reads run on an applied call alone, as private work, and its store parts are
+withheld. The call logs one line, with the counts it answers. Under the Postgres authority
+the call waits until ClickHouse holds what it reads (`namespace_rollback.wait_published`):
+a name the caller reads whole at its barrier, and of a name whose rows it may not read
+only the revisions its label scope admits. One statement finds those
+(`pg_memory.unpublished`): the owed deliveries of those names and, on self-managed
+replicas, their delivery markers, each judged in SQL by the label of its journal row
+(`label_scope.pg_namespaces`, the twin of `admits`), a revision whose journal row is not
+found kept. A direct write's marker names no revision and marks no table a rollback reads,
+so it is not read. The statement takes at most 1,000 of them, the call answers 503
+`PROJECTION_BEHIND` when there are more, and the wait's time runs from the end of that
+statement. On self-managed replicas the call confirms only the markers of the revisions it
+keeps, those their publication leaves included (`pg_admission.wait_kept`), in a confirm of
+its own that no search's shares. The statement's condition passes over every revision of
+those names, so it runs as private work. Its 503 `PROJECTION_BEHIND` and its wait
+therefore follow no write to a row the caller does not read, and the plan of what it reads
+misses none of the caller's committed writes. A revision the caller does not read that
+ClickHouse lacks is published before the pass reads it (below), so the counts of a key of
+which the caller reads one row follow what ClickHouse held when the plan read it, as they
+would had that write come after the call. Such a revision is not in the plan either: when
+it revised a key the caller sees change, the call writes over the head it read, and the
+commit of that batch refuses with 503 `ADMISSION_CONTENDED` after the batches before it
+landed; the rollback sent again plans from the head ClickHouse then holds and finishes.
+The call does not leave such a key to the pass, since only a read of the revision it does
+not read would tell it which key that is.
 
 The keys with a row the caller does not read, those of which it reads one row among them,
 are written once the call has answered, by `namespace_rollback.roll_back_apart`: a task of
@@ -2497,37 +2506,37 @@ the request's own that runs as private work, so neither the answer nor its count
 statements depend on what it reads and writes. It writes each name whose rows the caller
 may not read, the namespace's own keys first when the caller's scope leaves some out, and
 under the Postgres authority it first waits until ClickHouse holds every revision of those
-names (`namespace_rollback._wait_apart`): a wait that runs out ends the pass before its
-first read, logged, and the rollback sent again writes those keys. The call's timing still
-includes its own
-write of a key created since, which the pass makes for a key that goes out of the caller's
-reads: the handler's `Server-Timing` duration, the ledger's `elapsed_ms`, and the
-request's `loom.write_trace` row, an operator's table that only a request that wrote has.
-One pass of a namespace runs at a time on every replica: it holds a lease named for the
-org and the namespace, renewed while it runs (`leases.cluster_lease`), and a pass of the
-namespace started meanwhile waits for it. A lease store that does not answer is asked
-again, after a pause that doubles up to a minute, each failure logged. As it is spawned,
-before it waits for the lease, the pass of a call that names no key takes the namespace's
-mark, the instant of the newest such call whose pass was spawned, and the pass of a call
-that names keys reads it; either writes nothing when the mark names a call made after its
-own. A running pass reads the mark before each page and stops when the pass of a later
-call that names no key took it. So a pass of an earlier call spawned after such a later
-call's writes nothing, and one running when such a later call's pass is spawned stops at
-its next page: that call and its pass write the keys the earlier pass would still write,
-those past its bound once it is sent again, as its `truncated` says. A call that names
-keys writes those alone, so its pass takes no mark and stops no pass: a pass of an earlier
-call, of one that names keys or not, that reaches the keys the later call names after the
-later call was made, whether running then or spawned later, writes them by the earlier
-instant, and the later pass leaves them as written since its call, until the later
-rollback is sent again once the earlier pass has ended. The mark is a lease row no pass
-renews; a take replaces only the row it read, and only when that row names no later call,
-and a take whose wait ends on a live mark of an earlier call takes again, since that mark
-expires within a second. The keeper sweep deletes the row an hour after it was taken: a
-pass that reads the mark more than an hour after a later call's pass took it writes as the
-newest. It reads each name's keys with the condition turned to the keys with a row it
-does not read (`LabelTerms.others`), a range of keys at a time in key order: each range
-ends at the
-key 5,000 heads past the last one read, of the named keys alone when the call names keys,
+names (`namespace_rollback._wait_apart`), for up to a minute, one pass lease's TTL, since
+no request waits on it; a shutdown stops the wait as it stops a page. A wait that runs out
+ends the pass before its first read, logged and audited (below), and the rollback sent
+again writes those keys. The call's timing still includes its own write of a key created
+since, which the pass makes for a key that goes out of the caller's reads: the handler's
+`Server-Timing` duration, the ledger's `elapsed_ms`, and the request's `loom.write_trace`
+row, an operator's table that only a request that wrote has. One pass of a namespace runs
+at a time on every replica: it holds a lease named for the org and the namespace, renewed
+while it runs (`leases.cluster_lease`), and a pass of the namespace started meanwhile
+waits for it. A lease store that does not answer is asked again, after a pause that
+doubles up to a minute, each failure logged. As it is spawned, before it waits for the
+lease, the pass of a call that names no key takes the namespace's mark, the instant of the
+newest such call whose pass was spawned, and the pass of a call that names keys reads it;
+either writes nothing when the mark names a call made after its own. A running pass reads
+the mark before each page and stops when the pass of a later call that names no key took
+it. So a pass of an earlier call spawned after such a later call's writes nothing, and one
+running when such a later call's pass is spawned stops at its next page: that call and its
+pass write the keys the earlier pass would still write, those past its bound once it is
+sent again, as its `truncated` says. A call that names keys writes those alone, so its
+pass takes no mark and stops no pass: a pass of an earlier call, of one that names keys or
+not, that reaches the keys the later call names after the later call was made, whether
+running then or spawned later, writes them by the earlier instant, and the later pass
+leaves them as written since its call, until the later rollback is sent again once the
+earlier pass has ended. The mark is a lease row no pass renews; a take replaces only the
+row it read, and only when that row names no later call, and a take whose wait ends on a
+live mark of an earlier call takes again, since that mark expires within a second. The
+keeper sweep deletes the row an hour after it was taken: a pass that reads the mark more
+than an hour after a later call's pass took it writes as the newest. It reads each name's
+keys with the condition turned to the keys with a row it does not read
+(`LabelTerms.others`), a range of keys at a time in key order: each range ends at the key
+5,000 heads past the last one read, of the named keys alone when the call names keys,
 found on `loom.memory`'s key columns alone (`key_slices.slice_end`), and the read takes
 that range's rows alone, so a pass reads each row of each name's history once. A range
 with more change rows than the page of 5,000 holds goes on from the last row read.
@@ -2574,25 +2583,29 @@ what it wrote and what its checks left on a `namespace.rollback` row of its own,
 `apart: true`, its counts, `left` (the keys a suite's hold, a pattern's match or a
 deletion's refusal left as they were), `skipped_protected` (the keys whose heads turned
 protected since its read) and `completed` (false when a page failed, a read failed, a read
-of the mark was refused, the pass lost its lease, or the pass of a later call that names
-no key or a shutdown stopped it), under the label of each row it wrote, left or kept and
-of each head it wrote over, left or kept (`audit_label.FIELD`). Each count is taken once
-its batch landed, so a batch a commit refused and ran again counts its keys once. A pass
-that wrote and left nothing writes no row. Each key it writes or leaves has a row the
-caller does not read among those, so `audit_label.served` withholds the row from the
-caller and serves it only to a reader who reads every one of them. The pass's writes are
-noted for no audit row of the request (`audit_label.unnoted`). Under Postgres each
-revision it writes also leaves a `memory.revision` audit row, labelled as the revision is
-and carrying the request's id, as every rollback write does. That row still tells the
-caller a key created since from one that goes out of its reads: the call's tombstone of a
-key created since commits a revision under the head's label, which the caller reads, so it
-is served that row, while the pass's write of a key that goes out of its reads commits one
-under the label of the version then, which it does not read. `memory.history` tells them
-apart too, on ClickHouse as under Postgres: it judges each version by its own label, so
-the caller is listed the tombstone of a key created since, which carries the head's label,
-and not the pass's write of a key that goes out of its reads, which carries the hidden
-version's. Moving the tombstone into the pass would change neither, since its rows would
-still be served.
+of the mark was refused, the pass lost its lease, its wait for publication ran out, or the
+pass of a later call that names no key or a shutdown stopped it), under the label of each
+row it wrote, left or kept and of each head it wrote over, left or kept
+(`audit_label.FIELD`). Each count is taken once its batch landed, so a batch a commit
+refused and ran again counts its keys once. A pass that wrote and left nothing writes no
+row, but for one whose wait for publication did not end: it writes a row with every count
+0 and `completed: false`, whose one label entry is of the shadow with no label set
+(`audit_label.unread_entry`), which no label scope admits, so no reader is served it,
+since whether that wait ended turns on revisions the caller may not read. Each key it
+writes or leaves has a row the caller does not read among those, so `audit_label.served`
+withholds the row from the caller and serves it only to a reader who reads every one of
+them. The pass's writes are noted for no audit row of the request (`audit_label.unnoted`).
+Under Postgres each revision it writes also leaves a `memory.revision` audit row, labelled
+as the revision is and carrying the request's id, as every rollback write does. That row
+still tells the caller a key created since from one that goes out of its reads: the call's
+tombstone of a key created since commits a revision under the head's label, which the
+caller reads, so it is served that row, while the pass's write of a key that goes out of
+its reads commits one under the label of the version then, which it does not read.
+`memory.history` tells them apart too, on ClickHouse as under Postgres: it judges each
+version by its own label, so the caller is listed the tombstone of a key created since,
+which carries the head's label, and not the pass's write of a key that goes out of its
+reads, which carries the hidden version's. Moving the tombstone into the pass would change
+neither, since its rows would still be served.
 
 The change read leaves out a key whose head already holds what its version as of the
 instant held: both deletes, or a head that holds every column of that version as a

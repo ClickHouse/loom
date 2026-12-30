@@ -1400,11 +1400,18 @@ version it was written over, and the rollback's audit row names who rolled back
   `sample`, `held` or a refusal.
 - Under the [Postgres authority](../../architecture/storage-authority.md) the call first
   waits until ClickHouse holds the committed writes it reads, and answers 503
-  `PROJECTION_BEHIND` when they are not there in time. It waits for no write to a row the
-  caller does not read, so such a write neither delays the call nor makes it answer 503.
-  The writes made after the call first wait for every committed write to the namespace or
-  shadow they write; when that wait runs out they write nothing and the server logs it:
-  send the same rollback again.
+  `PROJECTION_BEHIND` when they are not there in time, or when more than 1,000 of them are
+  still to be published. It waits for no write to a row the caller does not read, and for
+  no write to a table a rollback does not read, such as a captured chunk, so such a write
+  neither delays the call nor makes it answer 503. A write to a row the caller does not
+  read that was committed before the call, at a key the caller sees change, and that
+  ClickHouse does not hold yet, can stop the apply with 503 `ADMISSION_CONTENDED` after
+  its earlier batches landed: send the same rollback again to finish it. The writes made
+  after the call first wait, up to a minute, for every committed write to the namespace or
+  shadow they write; when that wait runs out they write nothing, the server logs it, and
+  their audit row says `completed: false` with every count 0, a row no reader is served,
+  since whether the wait ran out turns on rows the caller may not read: send the same
+  rollback again.
 - An applied rollback's `Server-Timing` has no `ch` or `pg` part, and its ledger row no
   statement figures: the cost of its statements would differ between a key created after
   `as_of` and one that goes out of the caller's reads, which the apart pass writes.

@@ -59,6 +59,8 @@ _UNCARRIED: dict[str, Spec] = {
 # Every table a marker may name: the two a delivery publishes for search, and those a
 # direct write marks (`direct_rows`).
 TABLES = ("memory", "memory_embeddings", "shared", "session_summaries", *_UNCARRIED)
+# The two a delivery publishes, whose markers name the revision they publish (`seq`).
+DELIVERED = TABLES[:2]
 
 
 def spec(table: str) -> Spec:
@@ -373,12 +375,36 @@ async def oldest(limit: int, lane: int = 0, lanes: int = 1) -> list[Stored]:
 
 
 class Kept(NamedTuple):
-    """The markers a wait confirms in place of those a barrier captured (`captured`): those
-    of `ids`, and those of the revisions of `seqs` (namespace to seqs) that a publication it
-    waited for may have left since."""
+    """The delivery markers a wait over chosen revisions confirms (`kept`): by namespace,
+    those of `ids`, and those the publication of the revisions of `seqs` may have left
+    since."""
 
-    ids: frozenset[int]
+    ids: Mapping[str, frozenset[int]]
     seqs: Mapping[str, frozenset[int]]
+
+
+async def kept(org: str, which: Kept, limit: int) -> list[Stored]:
+    """Up to `limit` delivery markers of `which`, by id, for a wait over the revisions its
+    caller reads (`pg_admission.wait_kept`): a direct write's marker names no revision, so
+    none is read. Each listed namespace is one range of the primary key."""
+    from server.core import pg
+
+    names = sorted({*which.ids, *which.seqs})
+    pairs = sorted((n, s) for n, seqs in which.seqs.items() for s in seqs)
+    rows = await pg.fetch(
+        f"{_STORED} WHERE u.org = $1 AND u.namespace = ANY($2::text[]) "
+        "AND u.tbl = ANY($3::text[]) AND u.seq IS NOT NULL AND (u.id = ANY($4::bigint[]) "
+        "OR (u.namespace, u.seq) IN (SELECT * FROM unnest($5::text[], $6::bigint[]))) "
+        "ORDER BY u.id LIMIT $7",
+        org,
+        names,
+        list(DELIVERED),
+        sorted(i for ids in which.ids.values() for i in ids),
+        [n for n, _ in pairs],
+        [s for _, s in pairs],
+        limit,
+    )
+    return _stored(rows)
 
 
 async def captured(
@@ -387,34 +413,22 @@ async def captured(
     marked: int,
     behind: Mapping[str, int],
     limit: int,
-    *,
-    kept: Kept | None = None,
 ) -> list[Stored]:
     """Up to `limit` markers a barrier or a search's gap read captured in these namespaces
     (any of the org's when None), by id: those up to the newest it saw (`marked`), and
     those of a revision at or below the generation it saw of a namespace `behind`, which
-    the publication it waited for may have left since. With `kept`, those of `kept` alone,
-    for a wait over the revisions its caller reads (`Kept`)."""
+    the publication it waited for may have left since."""
     from server.core import pg
 
     args: list[Any] = [org, marked, list(behind), list(behind.values()), list(TABLES), limit]
     scoped = ""
     if namespaces is not None:
         args.append([n for n in namespaces if not pg.unstorable(n)])
-        scoped = f" AND u.namespace = ANY(${len(args)}::text[])"
-    which = "(u.id <= $2 OR u.seq <= b.through)"
-    if kept is not None:
-        pairs = sorted((n, s) for n, seqs in kept.seqs.items() for s in seqs)
-        args += [sorted(kept.ids), [n for n, _ in pairs], [s for _, s in pairs]]
-        first = len(args) - 2
-        which = (
-            f"(u.id = ANY(${first}::bigint[]) OR (u.namespace, u.seq) IN "
-            f"(SELECT * FROM unnest(${first + 1}::text[], ${first + 2}::bigint[])))"
-        )
+        scoped = " AND u.namespace = ANY($7::text[])"
     rows = await pg.fetch(
         f"{_STORED} LEFT JOIN unnest($3::text[], $4::bigint[]) AS b(namespace, through) "
         f"ON b.namespace = u.namespace WHERE u.org = $1{scoped} AND u.tbl = ANY($5::text[]) "
-        f"AND {which} ORDER BY u.id LIMIT $6",
+        "AND (u.id <= $2 OR u.seq <= b.through) ORDER BY u.id LIMIT $6",
         *args,
     )
     return _stored(rows)

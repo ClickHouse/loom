@@ -10,6 +10,8 @@ no 503, and the pass waits for the rest before it reads them."""
 from __future__ import annotations
 
 import logging
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -17,12 +19,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 import server.memory.store as store
-from server.core import label_scope, pg, request_work, unconfirmed
+from server.core import audit_label, label_scope, pg, request_work, unconfirmed
 from server.core.diagnostics import codes_only
-from server.core.errors import ValidationError
+from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.past_time import record_bound_ns
 from server.identity.api.models import NamespaceRollbackInput
 from server.identity.app import namespace_rollback as handler
+from server.memory.app import blacklist_guard
 from server.memory.app import namespace_rollback as memory_rollback
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
@@ -47,6 +50,8 @@ from tests.unit.test_rollback_readable_totals import (
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
+# The call's check of the rows it reinstates, which the fixture turns off.
+_ENFORCE_ROWS = blacklist_guard.enforce_rows
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 # A removal entry that lapsed: a row that carries it is hidden from a caller who does not
@@ -100,6 +105,64 @@ async def test_a_row_of_the_namespace_a_removal_hides_changes_nothing_the_call_r
     assert seen[0] == seen[1]
     answer, _, _ = seen[1]
     assert _REMOVED not in str(answer)
+
+
+@pytest.mark.parametrize("over", _CALLS)
+async def test_a_held_row_a_removal_hides_holds_nothing_it_is_told(
+    monkeypatch: pytest.MonkeyPatch, over: dict[str, Any]
+) -> None:
+    """A required suite holds every text. Fails when `held`, `held_total`, the 409 of an
+    apply or its message count the row of the namespace a removal hides from the caller,
+    when the reads the request counts differ with it, or when the row is written."""
+    seen = []
+    for hidden in (False, True):
+        world = _world(monkeypatch, hidden=False, scope=_HIDES)
+        if hidden:
+            _removed(world)
+        world.required = True
+        out = await _rollback(dry_run=True, **over)
+        refused: Any = None
+        try:
+            await _rollback(dry_run=False, **over)
+        except ChecksRequiredError as e:
+            refused = (e.message, e.extra)
+        seen.append((_answer(out), refused, world.counted(), world.applied))
+    assert seen[0] == seen[1]
+    assert _REMOVED not in str(seen[1][:2])
+    assert seen[1][3] == []
+
+
+async def test_a_row_a_removal_hides_that_a_pattern_refuses_is_left_and_tells_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A blacklist pattern matches the text the row's version as of the instant holds.
+    Fails when the row refuses the apply (422 `BLACKLISTED`), when the answer, the audit
+    rows the caller is served or the reads the request counts differ with it, when it is
+    written, or when the pattern counts a hit, which whoever reads the blacklist reads."""
+    seen = []
+    for hidden in (False, True):
+        world = _world(monkeypatch, hidden=False, scope=_HIDES)
+        if hidden:
+            _removed(world)
+        text = f"{_REMOVED} then"
+        hit = blacklist_guard.BlacklistPattern("p-1", "o", _NS, text, "substring", "org", "no")
+        matched = AsyncMock(
+            side_effect=lambda hit=hit, text=text, **kw: hit if text in kw["value"] else None
+        )
+        note_hit = AsyncMock()
+        monkeypatch.setattr(blacklist_guard, "enforce_rows", _ENFORCE_ROWS)
+        monkeypatch.setattr(blacklist_guard, "find_match", matched)
+        monkeypatch.setattr(blacklist_guard, "note_hit", note_hit)
+        out = await _rollback(dry_run=False)
+        counted = [(ns, keys) for ns, keys, by_call in world.applied if by_call]
+        seen.append((_answer(out), _audit(await _served(world.audited)), world.counted(), counted))
+        assert not note_hit.await_count
+        assert all(_REMOVED not in keys for _, keys, _ in world.applied)
+        if hidden:
+            # The pass read the row's version then and left the key as it was.
+            assert matched.await_count
+            assert world.heads[_NS, _REMOVED].value == f"{_REMOVED} now"
+    assert seen[0] == seen[1]
 
 
 async def test_a_caller_who_holds_the_removal_has_the_row_counted_named_and_written(
@@ -270,19 +333,27 @@ async def test_the_pass_waits_for_the_publication_of_the_names_it_writes(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The call waits for the revisions the caller reads alone, so the pass waits for every
-    revision of the names it reads before its first read, as private work. Fails when the
-    pass reads without that wait, writes a key once the wait failed, or when that failure
-    changes the call's answer or is not logged."""
+    revision of the names it reads before its first read, as private work, on a deadline of
+    its own: no request waits on it. Fails when the pass reads without that wait, waits on
+    the request's budget or past its lease, writes a key once the wait failed, or when that
+    failure changes the call's answer or the audit rows the caller is served, is not
+    logged, or leaves no audit row that says the pass wrote nothing and did not complete."""
     seen = []
     for fails in (False, True):
         world = _world(monkeypatch, hidden=True, scope=_HIDES)
         _removed(world)
-        waits: list[tuple[list[str], bool]] = []
+        waits: list[tuple[list[str], bool, float]] = []
 
         async def _admit(
-            org: str, namespaces: Any, *_a: Any, fails: bool = fails, waits: list = waits, **_k: Any
+            org: str,
+            namespaces: Any,
+            *_a: Any,
+            deadline: float,
+            fails: bool = fails,
+            waits: list = waits,
+            **_k: Any,
         ) -> bool:
-            waits.append((list(namespaces), codes_only()))
+            waits.append((list(namespaces), codes_only(), deadline - time.monotonic()))
             if fails:
                 raise ProjectionBehindError("behind")
             return False
@@ -291,26 +362,65 @@ async def test_the_pass_waits_for_the_publication_of_the_names_it_writes(
         caplog.clear()
         with caplog.at_level(logging.WARNING):
             out = await _rollback(dry_run=False)
-        seen.append(_answer(out))
-        assert waits == [([_NS, _SHADOW], True)]
+        seen.append((_answer(out), _audit(await _served(world.audited))))
+        ((names, private, left_s),) = waits
+        assert (names, private) == ([_NS, _SHADOW], True)
+        wait_s = memory_rollback._PUBLISH_WAIT_S
+        assert wait_s - 5 < left_s <= wait_s <= memory_rollback._LEASE_TTL_S
+        assert wait_s > settings.pg_projection_wait_ms / 1000
         apart = [(ns, keys) for ns, keys, counted in world.applied if not counted]
         assert apart == ([] if fails else [(_NS, [_REMOVED]), (_SHADOW, [f"{_PREFIX}k"])])
         left = [r.getMessage() for r in caplog.records if "as they were" in r.getMessage()]
         assert bool(left) is fails
+        written = world.audited[-1]
+        assert written["apart"] is True
+        if fails:
+            assert {k: written[k] for k in ("reinstate", "remove", "left", "completed")} == {
+                "reinstate": 0,
+                "remove": 0,
+                "left": 0,
+                "completed": False,
+            }
+            assert written[audit_label.FIELD] == [audit_label.unread_entry(_NS)]
     assert seen[0] == seen[1]
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param(_HIDES, id="a-removal-it-does-not-hold"),
+        pytest.param(_HOLDS, id="the-namespace-read-whole"),
+        pytest.param(
+            label_scope.LabelScope(targets=(_NS,), shadows={_SHADOW: (1, 2, 3)}),
+            id="every-set-of-the-shadow",
+        ),
+    ],
+)
+async def test_the_row_of_a_pass_that_wrote_nothing_is_served_to_no_reader(
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope
+) -> None:
+    """Whether the pass's wait for publication ended turns on revisions its caller may not
+    read. Fails when a reader is served the row it writes when the wait did not end."""
+    monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
+    row = {"apart": True, "completed": False, audit_label.FIELD: [audit_label.unread_entry(_NS)]}
+    assert await _served([row]) == []
+    assert await _served([{"apart": True, "completed": False}]) != []
 
 
 class _Published:
     """The Postgres side of a publication wait: the revisions ClickHouse lacks, each
     (name, seq, label row or None for a journal row not found), and the markers of those
-    it may not show on every replica yet, each (id, name, seq, label row). A send
-    publishes nothing, so a wait for a revision it lacks runs out."""
+    it may not show on every replica yet, each (id, name, seq, label row, table), a direct
+    write's with no seq and no journal row. The read of what a wait over chosen revisions
+    waits for keeps, as its statement does, the delivered revisions whose rows the scope
+    admits or whose journal row is not found. A send publishes nothing, so a wait for a
+    revision it lacks runs out."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope) -> None:
         from server.memory.app import pg_delivery
 
         self.owed: list[tuple[str, int, dict[str, Any] | None]] = []
-        self.markers: list[tuple[int, str, int, dict[str, Any] | None]] = []
+        self.markers: list[tuple[int, str, int | None, dict[str, Any] | None, str]] = []
         self.listing: Any = None
         self.confirmed: list[Any] = []
 
@@ -326,23 +436,47 @@ class _Published:
                 n == ns and s <= through and (seqs is None or s in seqs) for n, s, _ in self.owed
             )
 
-        async def _unpublished(org: str, namespaces: Any, owed: int, *, marked: bool) -> list:
-            found = [pg_memory.Unpublished(ns, s, 0, row) for ns, s, row in self.owed]
-            if marked:
-                found += [pg_memory.Unpublished(ns, s, m, row) for m, ns, s, row in self.markers]
-            return [u for u in found if u.namespace in namespaces]
+        def kept(row: dict[str, Any] | None, judged: label_scope.LabelScope) -> bool:
+            return row is None or label_scope.admits(row, judged, table="loom.memory")
 
-        async def _confirm(org: str, namespaces: Any, *a: Any, kept: Any = None, **_k: Any) -> None:
-            # The markers the wait is asked to confirm, none of which a replica shows.
-            asked = [
-                m
-                for m, ns, s, _ in self.markers
-                if ns in (namespaces or ())
-                and (kept is None or m in kept.ids or s in kept.seqs.get(ns, ()))
+        async def _unpublished(
+            org: str, namespaces: Any, owed: int, *, marked: bool, scope: Any
+        ) -> list | None:
+            found = [
+                pg_memory.Unpublished(ns, s, 0)
+                for ns, s, row in self.owed
+                if ns in namespaces and kept(row, scope)
             ]
+            if marked:
+                found += [
+                    pg_memory.Unpublished(ns, s, m)
+                    for m, ns, s, row, table in self.markers
+                    if ns in namespaces
+                    and s is not None
+                    and table in unconfirmed.DELIVERED
+                    and kept(row, scope)
+                ]
+            return None if len(found) > pg_memory.UNPUBLISHED_MAX else found
+
+        def unshown(asked: list[int]) -> None:
+            # The markers a wait is asked to confirm, none of which a replica shows.
             self.confirmed.append(asked)
             if asked:
                 raise ProjectionBehindError("not on every replica")
+
+        async def _confirm(org: str, namespaces: Any, *_a: Any, **_k: Any) -> None:
+            unshown([m for m, ns, *_ in self.markers if ns in (namespaces or ())])
+
+        async def _kept(org: str, which: Any, listing: Any, *, deadline: float) -> None:
+            unshown(
+                [
+                    m
+                    for m, ns, s, _, table in self.markers
+                    if table in unconfirmed.DELIVERED
+                    and s is not None
+                    and (m in which.ids.get(ns, ()) or s in which.seqs.get(ns, ()))
+                ]
+            )
 
         async def _nothing(*_a: Any, **_k: Any) -> int:
             return 0
@@ -352,8 +486,9 @@ class _Published:
         monkeypatch.setattr(unconfirmed, "listing", AsyncMock(side_effect=lambda: self.listing))
         monkeypatch.setattr(pg_memory, "barrier", _barrier)
         monkeypatch.setattr(pg_memory, "search_backlog", _backlog)
-        monkeypatch.setattr(pg_memory, "unpublished", _unpublished, raising=False)
+        monkeypatch.setattr(pg_memory, "unpublished", _unpublished)
         monkeypatch.setattr(pg_validation, "wait_confirmed", _confirm)
+        monkeypatch.setattr(pg_validation, "wait_kept", _kept)
         monkeypatch.setattr(pg_delivery, "deliver_namespace", _nothing)
         monkeypatch.setattr(settings, "pg_projection_wait_ms", 20)
         monkeypatch.setattr(label_scope, "scope", AsyncMock(return_value=scope))
@@ -377,36 +512,75 @@ def _label(name: str, label: Any = _PLAIN, removed: tuple[str, ...] = ()) -> dic
     }
 
 
+Write = Callable[["_Published", bool], None]
+
+
+def _revision(name: str, row: dict[str, Any] | None) -> Write:
+    """A revision of `name` whose journal row is `row`: owed, or published and marked."""
+
+    def write(published: _Published, marker: bool) -> None:
+        if marker:
+            published.markers.append((7, name, 41, row, "memory"))
+        else:
+            published.owed.append((name, 41, row))
+
+    return write
+
+
+def _direct(name: str) -> Write:
+    """A direct write to `name`, a captured chunk: no delivery, and on self-managed replicas
+    a marker that names no revision."""
+
+    def write(published: _Published, marker: bool) -> None:
+        published.markers.append((7, name, None, None, "memory_chunks"))
+
+    return write
+
+
 _UNREAD = [
-    pytest.param(_HOLDS, _SHADOW, _label(_SHADOW, _THEIRS), id="the-shadow-another-persons-row"),
-    pytest.param(_HIDES, _NS, _label(_NS, removed=(_ENTRY,)), id="the-namespace-a-removed-row"),
+    pytest.param(
+        _HOLDS, _revision(_SHADOW, _label(_SHADOW, _THEIRS)), id="the-shadow-another-persons-row"
+    ),
+    pytest.param(
+        _HIDES, _revision(_NS, _label(_NS, removed=(_ENTRY,))), id="the-namespace-a-removed-row"
+    ),
+    pytest.param(_HOLDS, _direct(_SHADOW), id="a-direct-write-to-the-shadow"),
 ]
 
 
-@pytest.mark.parametrize(("scope", "name", "row"), _UNREAD)
+@pytest.mark.parametrize(("scope", "write"), _UNREAD)
 @pytest.mark.parametrize("marker", [False, True], ids=["owed", "on-a-replica"])
 async def test_a_revision_the_caller_does_not_read_holds_no_wait_for_publication(
-    monkeypatch: pytest.MonkeyPatch,
-    scope: label_scope.LabelScope,
-    name: str,
-    row: dict[str, Any],
-    marker: bool,
+    monkeypatch: pytest.MonkeyPatch, scope: label_scope.LabelScope, write: Write, marker: bool
 ) -> None:
-    """Under the Postgres authority, a revision of the shadow kept for another person, or
-    one of the namespace that carries a removal the caller does not hold, that ClickHouse
-    lacks or a self-managed replica may not show. Fails when the rollback answers 503 for
-    it where a namespace without it answers, or waits for it."""
+    """Under the Postgres authority, a revision of the shadow kept for another person, one
+    of the namespace that carries a removal the caller does not hold, that ClickHouse lacks
+    or a self-managed replica may not show, or a direct write's marker in the shadow, which
+    a rollback reads nothing of. Fails when the rollback answers 503 for it where a
+    namespace without it answers, or waits for it."""
     seen = []
     for hidden in (False, True):
         published = _Published(monkeypatch, scope)
         if marker:
             published.listing = unconfirmed.Listing("c", False, {})
-        if hidden and marker:
-            published.markers.append((7, name, 41, row))
-        elif hidden:
-            published.owed.append((name, 41, row))
+        if hidden:
+            write(published, marker)
         seen.append((await published.outcome(), published.confirmed))
     assert seen[0] == seen[1] == ("published", [])
+
+
+async def test_a_wait_that_finds_more_revisions_than_it_reads_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a wait whose read finds more revisions the caller reads than it takes
+    answers, rather than 503 PROJECTION_BEHIND: it would wait for some of them alone."""
+    published = _Published(monkeypatch, _HOLDS)
+    monkeypatch.setattr(pg_memory, "UNPUBLISHED_MAX", 2)
+    monkeypatch.setattr(pg_memory, "search_backlog", AsyncMock(return_value=False))
+    published.owed += [(_SHADOW, seq, _label(_SHADOW, _MINE)) for seq in (1, 2)]
+    assert await published.outcome() == "published"
+    published.owed.append((_SHADOW, 3, _label(_SHADOW, _MINE)))
+    assert await published.outcome() == ProjectionBehindError.code
 
 
 @pytest.mark.parametrize(
@@ -434,9 +608,7 @@ async def test_a_revision_the_caller_reads_is_waited_for_and_answers_503(
     published = _Published(monkeypatch, scope)
     if marker:
         published.listing = unconfirmed.Listing("c", False, {})
-        published.markers.append((7, name, 41, row))
-    else:
-        published.owed.append((name, 41, row))
+    _revision(name, row)(published, marker)
     assert await published.outcome() == ProjectionBehindError.code
 
 

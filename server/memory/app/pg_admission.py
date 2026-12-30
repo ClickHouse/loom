@@ -30,7 +30,7 @@ import asyncio
 import functools
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from server.core import label_scope, naming, unconfirmed
@@ -170,33 +170,63 @@ async def wait_confirmed(
     listing: unconfirmed.Listing,
     *,
     deadline: float,
-    kept: unconfirmed.Kept | None = None,
 ) -> None:
     """Return once every replica shows the rows of the unconfirmed markers a barrier or a
     search's gap read captured in these namespaces (all the org's when None;
-    `unconfirmed.captured`), or with `kept` those markers alone: a self-managed replica may
-    not show yet what another acknowledged. The wait confirms them itself, deleting what
-    every replica shows (`visibility.settle`), as `wait_searchable` publishes what it waits
-    for; searches of one scope share one confirm at a time, run outside the starter's
-    best-effort block and scan slots (`shared_context`), and a wait over `kept` runs its
-    own, so no other marker holds it. At `deadline` (monotonic) it raises
-    ProjectionBehindError.
+    `unconfirmed.captured`): a self-managed replica may not show yet what another
+    acknowledged. The wait confirms them itself, deleting what every replica shows
+    (`visibility.settle`), as `wait_searchable` publishes what it waits for; searches of one
+    scope share one confirm at a time, run outside the starter's best-effort block and scan
+    slots (`shared_context`). At `deadline` (monotonic) it raises ProjectionBehindError.
     When the last confirm it saw end failed, the error names an unanswered replica and the
     wait logs one warning: a listed replica that is down holds every search of a namespace
     with markers until it answers or leaves the cluster."""
     scope = (org, None if namespaces is None else tuple(sorted(namespaces)))
+
+    def shared(stored: list[unconfirmed.Stored]) -> Awaitable[list[unconfirmed.Stored]]:
+        confirm = functools.partial(visibility.settle, stored, listing)
+        return _confirms.run(scope, confirm, context=shared_context())
+
+    await _confirm_until(
+        functools.partial(
+            unconfirmed.captured, org, namespaces, marked, behind, visibility.SETTLE_ROWS
+        ),
+        shared,
+        deadline=deadline,
+    )
+
+
+async def wait_kept(
+    org: str, kept: unconfirmed.Kept, listing: unconfirmed.Listing, *, deadline: float
+) -> None:
+    """`wait_confirmed` over the delivery markers of `kept` alone (`unconfirmed.kept`), for
+    a wait over the revisions its caller reads: in a confirm of its own, which no search
+    shares, so no other marker holds it."""
+
+    def own(stored: list[unconfirmed.Stored]) -> Awaitable[list[unconfirmed.Stored]]:
+        return visibility.settle(stored, listing)
+
+    await _confirm_until(
+        functools.partial(unconfirmed.kept, org, kept, visibility.SETTLE_ROWS),
+        own,
+        deadline=deadline,
+    )
+
+
+async def _confirm_until(
+    read: Callable[[], Awaitable[list[unconfirmed.Stored]]],
+    confirm: Callable[[list[unconfirmed.Stored]], Awaitable[list[unconfirmed.Stored]]],
+    *,
+    deadline: float,
+) -> None:
+    """Confirm the markers `read` returns (`confirm`, which returns those a replica does not
+    show yet) until it returns none, as `wait_confirmed` says."""
     pause = 0.005
     failed: str | None = None
-    while stored := await unconfirmed.captured(
-        org, namespaces, marked, behind, visibility.SETTLE_ROWS, kept=kept
-    ):
-        confirm = functools.partial(visibility.settle, stored, listing)
+    while stored := await read():
         try:
             async with asyncio.timeout(max(0.0, deadline - time.monotonic())) as budget:
-                if kept is not None:
-                    left = await confirm()
-                else:
-                    left = await _confirms.run(scope, confirm, context=shared_context())
+                left = await confirm(stored)
             failed = None
         except Exception as e:  # noqa: BLE001 — a failed or cut confirm keeps the markers
             left = stored
