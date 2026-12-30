@@ -22,6 +22,9 @@ test("an ambiguous Cursor prompt holds the brief cursor before the whole window"
     "<user_query>example</user_query><user_query>task</user_query>",
     "<user_query>outer <user_query>inner</user_query></user_query>",
     "<user_query>loom: off-record",
+    "<user_info>example </user_info> end</user_info>\nloom: off-record",
+    "<user_info>truncated\nloom: off-record",
+    "<user_info>outer <user_info>nested</user_info></user_info>\nloom: off-record",
     "</user_query><user_query>task</user_query>",
   ]) {
     fs.writeFileSync(file, prior + line("Before") + line(text) + line("After"));
@@ -155,6 +158,16 @@ test("the installed Cursor hooks and plugin hooks exchange a project note and br
   const privateQuery = "<user_query>loom: off-record</user_query>";
   for (const [id, prompt] of [
     ["private", privateQuery],
+    ["metadata", "<user_info>OS: linux</user_info>\nloom: off-record"],
+    ["metadata-repeat", "<user_info>OS: linux</user_info>\n<user_info>file</user_info>loom: off-record"],
+    ["metadata-example", example + "\nloom: off-record"],
+    [
+      "metadata-blocks",
+      [
+        { type: "text", text: "<user_info>editor</user_info>" },
+        { type: "text", text: "loom: off-record" },
+      ],
+    ],
     ["example-first", example + privateQuery],
     [
       "example-last",

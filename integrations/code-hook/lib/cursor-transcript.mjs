@@ -19,7 +19,17 @@ function cursorRow(row) {
   );
   if (type === "user") {
     // An example in editor context can come before or after the actual prompt.
-    const text = promptText(blocks);
+    const raw = promptText(blocks);
+    let text = raw;
+    while (text.startsWith("<user_info>")) {
+      const end = text.indexOf("</user_info>");
+      if (end < 0) return AMBIGUOUS_QUERY;
+      const info = text.slice("<user_info>".length, end);
+      if (info.includes("<user_info>") || info.includes(OPEN) || info.includes(CLOSE)) return AMBIGUOUS_QUERY;
+      text = text.slice(end + "</user_info>".length).trimStart();
+    }
+    if (text !== raw && text.includes("</user_info>")) return AMBIGUOUS_QUERY;
+    let query = text;
     const start = text.indexOf(OPEN);
     const end = text.indexOf(CLOSE);
     if (start >= 0 || end >= 0) {
@@ -27,7 +37,9 @@ function cursorRow(row) {
         return AMBIGUOUS_QUERY;
       }
       if (parseSwitch(text).kind) return AMBIGUOUS_QUERY;
-      const query = text.slice(start + OPEN.length, end).trim();
+      query = text.slice(start + OPEN.length, end).trim();
+    }
+    if (query !== raw) {
       parts = parts.filter((b) => b?.type !== "text" && b?.type !== "input_text");
       parts.unshift({ type: "text", text: query });
     }
