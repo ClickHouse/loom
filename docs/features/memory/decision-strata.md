@@ -52,7 +52,8 @@ list leaves out under its label
 withhold while its [assigned source](../knowledge.md#a-source-assigned-to-a-worker-subject)
 goes unverified, is not drawn, and neither is a mined decision first said in such a
 document; each origin's share is taken from the rest. A mined decision whose record the
-caller cannot read is left out after its share is taken, and its origin reads short. The
+caller cannot read is left out after its share is taken, and its origin reads short. So
+is one whose mined row the caller cannot read, whoever's record now holds its key. The
 precision sample also draws the decisions mined from the namespace's per-item documents,
 which its one live mirror holds
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)): one is
