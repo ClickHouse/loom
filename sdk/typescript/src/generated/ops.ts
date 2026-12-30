@@ -21860,6 +21860,7 @@ export interface CopyRuleLastRun {
 export interface MemoryCopyRuleListOutput {
   rules?: CopyRule[];
   unattended_runs_enabled?: boolean;
+  project_rule_id?: string;
 }
 
 export interface MemoryCopyRuleRunInput {
