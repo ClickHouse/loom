@@ -242,10 +242,10 @@ async def test_a_list_withholds_its_store_parts_where_refs_it_does_not_serve_dec
     row the caller does not read decides whether the list reads loom.memory at all: a
     list under `instruction_state` leaves the statements and the bytes read out of its
     `Server-Timing`, whatever the probe found, by recency and by score. A page's refs are
-    read under both names of the namespace, those of a version the caller is not served
-    too (a person's kept version), so a list without the filter withholds them in an org
-    that holds refs, and keeps them in one that holds none. Fails when a list answers
-    them where a ref it does not serve decides them."""
+    read as private work (`instructions.instruction_refs_by_key`), counted in no request,
+    so a list without the filter keeps its store parts whatever the org holds. Fails when
+    a list answers them where a ref it does not serve decides them, or withholds them
+    where none does."""
     RecordingCH(strict=False).install(monkeypatch, "server.memory.app.query")
 
     async def probe(org: str, ns: str, states: Any, **kw: Any) -> bool:
@@ -260,7 +260,7 @@ async def test_a_list_withholds_its_store_parts_where_refs_it_does_not_serve_dec
         bag = RequestWork()
         with bind(bag), _quiet():
             await Q._handle_memory_list(_list(instruction_state=asked, sort_by=sort_by), None)
-        assert bag.store_parts_withheld == (bool(asked) or holds), (asked, sort_by)
+        assert bag.store_parts_withheld == bool(asked), (asked, sort_by)
 
 
 async def test_an_org_that_never_synced_lists_no_memory_in_a_state_and_reads_no_ref(

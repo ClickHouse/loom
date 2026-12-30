@@ -3934,16 +3934,19 @@ through `guidance_heads`, which reads Postgres heads there.
   judged by `label_scope.admits`, live or deleted, or the head under the other name when
   the one under the ref's name is the version a move left. A key with no head to judge
   admits nothing, and a head read or label scope load that fails fails the call before
-  it writes. Any other ref is not there for the call: its marker is looked up as one no
-  ref knows and stays unmatched, the commit applies to it counted nowhere, its undo is
-  unmatched, and it names no namespace in `unwritable_namespaces`, where an id whose
-  every ref is hidden is looked up as one no ref knows and a failed head read, after the
-  writes, names no namespace from a ref and notes a partial answer. The statements a sync
-  runs still depend on refs the caller does not read (the head read runs whenever the
-  namespaces it names hold a ref, and a hidden ref's marker is looked up), so every
-  sync's answer leaves its statement count and bytes read out of `Server-Timing`
-  (`request_work.withhold_store_parts`). The head read binds two identity keys per ref, a
-  form field of them per statement (about 780 keys of common length): a repository's
+  it writes. Any other ref is not there for the call: its marker stays unmatched, the
+  commit applies to it counted nowhere, its undo is unmatched, and it names no namespace
+  in `unwritable_namespaces`, where an id whose every ref is hidden is looked up as one
+  no ref knows and a failed head read, after the writes, names no namespace from a ref
+  and notes a partial answer. Such a ref still holds its id: its marker is not looked
+  up, as one whose refs sit in another namespace is not, so no lookup writes a second
+  ref of the id (another version of the key, or a restored namespace's copy) that would
+  leave the marker resolving nowhere for every caller. The statements a sync runs still
+  depend on refs the caller does not read (the head read runs whenever the namespaces it
+  names hold a ref, and a hidden ref's marker is not looked up), so every sync's answer
+  leaves its statement count and bytes read out of `Server-Timing`
+  (`request_work.withhold_store_parts`). The head read binds two identity keys per ref,
+  a form field of them per statement (about 780 keys of common length): a repository's
   5,000 refs take about 13 statements, each a primary-key lookup.
 - **Reads.** The sync reads the repository's refs under `FINAL` by key prefix in
   sort-key order, at most 5,000, so a namespace that keeps any row past the cap keeps its
@@ -3959,15 +3962,15 @@ through `guidance_heads`, which reads Postgres heads there.
   row beside a person's kept version carries none of the kept version's refs. Those heads
   are ClickHouse's: under the Postgres authority, a move the projection has not taken yet
   shows its refs beside the version it left until it does. An org that holds no ref pays
-  no read, from a per-process cache of whether the org has any. In an org that holds
-  one, a read of a memory's refs leaves its statement count and bytes read out of
-  `Server-Timing`: the statement selects the refs of the id under both names, including
-  those of a person's kept version the caller is not served, so its bytes read would
-  tell such a ref, while whether the org holds any ref is org-wide and tells nothing of
-  a row. A failed read serves the memory without refs and notes a partial answer.
-  `memory.list` reads the refs of a page's entries in one statement the same way. Every
-  entry carries them (`LIST_ENTRY_ALWAYS`), so the dashboard gets them without naming
-  the field.
+  no read, from a per-process cache of whether the org has any. Both reads run as
+  private work: the request counts neither in its statements or `Server-Timing`, their
+  `log_comment` names the op alone, and what they log is logged once they end. Whether
+  the org holds a ref is read over every namespace of the org, and the refs of the id
+  under both names, including those of a person's kept version the caller is not served,
+  so counted they would tell such a ref. A failed read serves the memory without refs
+  and notes a partial answer. `memory.list` reads the refs of a page's entries in one
+  statement the same way. Every entry carries them (`LIST_ENTRY_ALWAYS`), so the
+  dashboard gets them without naming the field.
 - **List filters.** `memory.list` `instruction_state` lists the memories whose newest
   ref is `present` or `kept` (`present`) or `declined` (`declined`, an undone decline
   left out). The list, its counts and the score path filter on `(namespace, memory_id) IN`
@@ -4086,7 +4089,7 @@ through `guidance_heads`, which reads Postgres heads there.
   labelled memory and reads a shadow's refs apart from its namespace's. Its sync judges
   no stored ref, by read scope or by label, so every ref of the namespace's own name
   counts for whoever calls. It reads and hides by the name a ref is stored under, so its
-  refs do not follow a moved key ([rule 1098](rolling-upgrades.md#the-rules)).
+  refs do not follow a moved key ([rule 1100](rolling-upgrades.md#the-rules)).
 
 ## Scoped memories
 
