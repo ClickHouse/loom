@@ -117,9 +117,10 @@ class RowRef(NamedTuple):
     def under_target(self) -> RowRef:
         """The row under its namespace's target, as the upstream rule and the marks of a
         replaced decision read it. A labelled row is stored in its target's derived shadow:
-        a read of the target reads a key under both names and judges each version by the
-        request's label scope, while a scope whose target is the shadow holds none of its
-        label sets and reads every row of it. The row's edges are stored under the target."""
+        a read of the target reads a key under both names, judges each version by the
+        request's label scope and each name's list of an identity apart, while a scope whose
+        target is the shadow holds none of its label sets and reads every row of it. The
+        row's edges are stored under the target."""
         return self._replace(namespace=naming.target_of(self.namespace))
 
 
@@ -246,9 +247,10 @@ def _note_unknown(op: str, progress: Iterable[Progress], failure: str = "") -> N
 
 @dataclass(frozen=True, slots=True)
 class KeysRead:
-    """The versions of some keys of one namespace inside a read scope, the keys moved rows
-    came from and went to included; the identities whose list of a key was cut; and, under
-    the Postgres authority, the heads the history must hold to be caught up."""
+    """The versions of some keys of one namespace inside a read scope, under the target and
+    its derived shadow, the keys moved rows came from and went to included; the identities
+    whose list of a key was cut; and, under the Postgres authority, the heads the history
+    must hold to be caught up."""
 
     versions: dict[str, list[Version]]
     cut: set[KeyId]
@@ -278,18 +280,26 @@ async def read_ladder(
 ) -> KeysRead:
     """The ladder of `keys` and the Postgres heads of `head_keys`, under `label` (the
     request's label scope of the namespace when None) and, with `states`, the versions'
-    kind states. An identity whose head the label scope hides reads as cut with no
-    version, as the ladder reads one whose hidden head the history holds: a version the
-    history holds below it would otherwise stand for the key."""
+    kind states. An identity whose head under one name the label scope hides keeps no
+    version under that name, as the ladder reads a list whose hidden head the history
+    holds: a version the history holds below it would otherwise stand for the key. Its
+    versions under the other name stand as they read alone, unless the scope read the
+    hidden head's label state short (`pg_head_versions` names it under ''): the identity
+    then keeps no version under either name and reads as cut."""
     (versions, cut), (heads, hidden) = await asyncio.gather(
         upstream_reads.ladder_versions(
             org, namespace, keys, scope=scope, label=label, states=states
         ),
         upstream_reads.pg_head_versions(org, namespace, head_keys, scope=scope, label=label),
     )
-    for key in {key_id[3] for key_id in hidden} & versions.keys():
-        versions[key] = [v for v in versions[key] if v.identity not in hidden]
-    return KeysRead(versions, cut | hidden, heads)
+    unread = {key_id for name, key_id in hidden if not name}
+    for key in {key_id[3] for _, key_id in hidden} & versions.keys():
+        versions[key] = [
+            v
+            for v in versions[key]
+            if v.identity not in unread and (v.namespace, v.identity) not in hidden
+        ]
+    return KeysRead(versions, cut | unread, heads)
 
 
 async def _namespace_notes(
@@ -329,6 +339,7 @@ async def _judge(
     the successors of departed rows (`_fill_successors`); a row whose history or an
     upstream's cannot be read whole answers unknown, and `progress` says why."""
     lagging = lagging_ids(read.versions, read.heads)
+    unread = unread_keys(read)
     states, corrections = _states(read.versions)
     edges_of: dict[str, list[Edge]] = {}
     for e in edges:
@@ -342,7 +353,9 @@ async def _judge(
     for attempt in range(_TEXT_ROUNDS + 1):
         same.missing = set()
         found = {
-            r: _row_notes(r, edges_of[r.memory_key], states, corrections, same, now, cut, lagging)
+            r: _row_notes(
+                r, edges_of[r.memory_key], states, corrections, same, now, cut, lagging, unread
+            )
             for r in dependents
         }
         if not same.missing:
@@ -466,6 +479,15 @@ def _rows(versions: Mapping[str, list[Version]]) -> list[list[Version]]:
     return [sorted(vs, key=lambda v: v.version) for vs in by_id.values()]
 
 
+def unread_keys(read: KeysRead) -> set[str]:
+    """The keys in `read` where an identity reads as cut with no version: a version the
+    request's label state, read short, left out ended its lists under both names
+    (`upstream_reads.ladder_versions`, `read_ladder`). The request may read that version,
+    so the key's rows cannot be judged whole."""
+    listed = {v.identity for vs in read.versions.values() for v in vs}
+    return {key_id[3] for key_id in read.cut if key_id not in listed}
+
+
 def lagging_ids(
     versions: Mapping[str, list[Version]], heads: Mapping[KeyId, tuple[str, int]]
 ) -> set[KeyId]:
@@ -577,18 +599,19 @@ def _row_notes(
     now: datetime,
     cut: set[KeyId],
     lagging: set[KeyId],
+    unread: Collection[str] = (),
 ) -> RowNotes:
     """One row's notes over its watched edges, or unknown when its history or an upstream
-    key's cannot be read whole."""
+    key's cannot be read whole: a key with a lagging head, or one of `unread_keys`."""
     claim = _own_claim(ref, states, same, cut, lagging)
     if claim is None:
         return _UNKNOWN
     own, run, own_start = claim
-    lagging_keys = {key_id[3] for key_id in lagging}
+    held_back = {key_id[3] for key_id in lagging} | set(unread)
     notes = []
     for edge in edges:
         rows = rows_at(edge.to_key, states)
-        if lagging_keys & {edge.to_key, *(vs[-1].memory_key for vs in rows.values())}:
+        if held_back & {edge.to_key, *(vs[-1].memory_key for vs in rows.values())}:
             return _UNKNOWN
         since = reference_time(edge, run, own_start)
         cut_rows = {mid for mid, vs in rows.items() if vs[-1].identity in cut}

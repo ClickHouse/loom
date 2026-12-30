@@ -138,8 +138,8 @@ another writer's, the writer's own other version (its version under the target's
 name, a kept version beside its shared one), or a row its caller cannot read, which it
 reads with no label condition as private work (`move._old_key_held`). A kept version and
 the shared one beside it can hold one identity, so the move reads each name apart
-(`move._live_rows`): read together, the newer of the two would stand for both, and a
-hidden one would hide the other. They can hold one memory id too, so the move's lineage
+(`move._live_rows`): read together, the newer of the two would stand for both. They can
+hold one memory id too, so the move's lineage
 marker reads the row's history under the other name only when the version there was
 deleted by the write that stored the row under its own name (`labels.SUPERSEDED_TRACE`,
 `move._moved_across`). That deleted version is the row's own and keeps no edge, though a
@@ -1095,13 +1095,25 @@ The other labelled tables follow the same placement:
   names alone, with their label columns, and judges the version at the bound
   (`app.past_time.judge`); a holder's version at the bound is judged where it is resolved,
   so another identity's version answers. The change feed judges the two versions a change
-  compares and counts only the versions the condition admits. The upstream ladder ends a
-  key's list above its first hidden version, which then reads as cut, and selects and
-  judges the label columns only while the condition reads them. Under the Postgres
-  authority the heads the ladder is checked against are read by the names alone and judged
-  by their label fields (`upstream_reads.pg_head_versions`): an identity whose head is
-  hidden reads as cut with no version, never as lagging, even while the history holds only
-  an older, readable version. A statement that only names keys or versions, or reads a
+  compares and counts only the versions the condition admits. The upstream ladder lists an
+  identity's versions under the target and its versions under the shadow apart, and ends
+  each list above its first hidden version, or past `LADDER_VERSIONS` versions, where the
+  identity then reads as cut under both names, the other name's versions at or below that
+  version left out; it selects and judges the label columns only while the condition reads
+  them. A list whose head is hidden answers as missing and leaves the identity as its other
+  list reads, so a version a reader may not read under one name, such as another person's
+  kept version beside the shared one, never hides, cuts or ends the row the reader reads
+  under the other, nor changes which statements the read sends. A version left out under a
+  label state the scope read short (`summary_unread`, and for a shadow `shadows_unread`,
+  `capped`, `items_unchecked` or `items_past_bound`) may be one the request reads, so it
+  is never taken for missing: it cuts the identity under both names, at its head too, and
+  an edge into a key where an identity reads as cut with no version answers `unknown`
+  (`upstream.unread_keys`). Under the Postgres authority the heads the ladder is checked
+  against are read by the names alone and judged by their label fields
+  (`upstream_reads.pg_head_versions`): a hidden head leaves its identity no version under
+  its name, never reads as lagging, even while the history holds only an older, readable
+  version there, and under a label state read short leaves the identity no version under
+  either name and reads it as cut. A statement that only names keys or versions, or reads a
   fact of a key's whole history (its newest version, whether any version is `high`), reads
   the names alone, and the text of a version is read again under the whole condition.
   The upstream notes and the marks of a replaced decision read a served shadow row under
@@ -1111,10 +1123,10 @@ The other labelled tables follow the same placement:
   with the marks of its own text, so a kept version and the shared one at its key are
   marked apart. They are dated together: a kept version stored under the identity of the
   shared one keeps its `memory_id`, so the confirmation reads both as one memory's
-  versions, and a mark is dated by the newest of them the caller may read; a newer one it
-  may not read cuts the history there, and the memory takes no mark. The list of replaced
-  decisions a process keeps for every reader of a namespace holds the target's decisions
-  alone, so a decision stored in the shadow marks no memory.
+  versions, and a mark is dated by the newest of them the caller may read. One it may not
+  read answers as missing, as in the ladder above: the shared one is dated by its own
+  versions. The list of replaced decisions a process keeps for every reader of a namespace
+  holds the target's decisions alone, so a decision stored in the shadow marks no memory.
 - A Postgres document head (`knowledge_heads`) serves text only through a keyed read that
   applies `admits` to the head it fetched (`section_slice`) or that pairs it with the
   `documents` rows the caller then filters. The head lists, revisions, hashes and serving

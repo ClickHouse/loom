@@ -10,9 +10,10 @@ neither listed nor counted, and a key whose heads in the namespace and a shadow 
 reads are both readable is listed, counted and judged once, by the head a read by key
 serves. A wildcard read widens to an identity whose version at the bound the reader may
 read. The upstream rule's ladder ends
-an identity's list above a hidden version and reads it as cut there, and a target's ladder
-lists the versions of its shadow the reader may read. None of them lets a hidden version
-give its time to the version below it (docs/architecture/labels.md).
+an identity's list above a hidden version and reads it as cut there, a list a hidden head
+ends answering as missing, and a target's ladder lists the versions of its shadow the
+reader may read. None of them lets a hidden version give its time to the version below it
+(docs/architecture/labels.md).
 """
 
 from __future__ import annotations
@@ -360,7 +361,8 @@ async def test_the_upstream_ladder_of_a_target_reads_the_shadow_rows_it_admits(
     reads, and one there of a set it does not. The upstream notes and the marks of a
     replaced decision read a served shadow row under the shadow's target
     (`upstream.RowRef.under_target`). Fails when the target's ladder leaves out the readable
-    shadow version, or lists the hidden one rather than reading its identity as cut."""
+    shadow version, or lists the hidden one, whose identity's list it ends at its head and
+    which answers as missing."""
 
     def held(agent: str, namespace: str, label_set: int, version: int, value: str) -> str:
         return (
@@ -379,14 +381,15 @@ async def test_the_upstream_ladder_of_a_target_reads_the_shadow_rows_it_admits(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=_shadowed(rows, rows)
     )
     assert sorted((v.agent, v.version) for v in versions[KEY]) == [("a", V1), ("b", V2)]
-    assert cut == {("c", "-", "-", KEY)}
+    assert cut == set()
 
 
 async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> None:
     """Fails when the rule's ladder drops a hidden version and lists the one below it, which
     would then stand for its time: the identity's list ends above the hidden version and
     reads as cut, so the rule answers unknown where it needs the versions below. A hidden
-    head leaves the identity no version. A write's plain filter lists every version."""
+    head leaves the identity no version, and answers as missing rather than cut. A write's
+    plain filter lists every version."""
     ch = _middle_hidden()
     key = ("a", "-", "-", KEY)
     versions, cut = await upstream_reads.ladder_versions(
@@ -397,7 +400,7 @@ async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> 
     versions, cut = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=head
     )
-    assert versions[KEY] == [] and cut == {key}
+    assert versions[KEY] == [] and cut == set()
     versions, cut = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, label=label_scope.every_row(NS), ch=ch
     )
