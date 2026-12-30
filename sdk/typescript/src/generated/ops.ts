@@ -10978,7 +10978,7 @@ export interface CorrectionReportLine {
   report_id: string;
   /** resolved: the report is resolved on `resolution_revision`. dismissed: someone dismissed it. open: `reason` holds it; a repeat of the accept tries again. */
   state: "resolved" | "dismissed" | "open";
-  /** resolved: the revision the report is resolved on, as decimal text: the item's published version, or the version of a later copy of the published row. */
+  /** resolved: the revision the report is resolved on, as decimal text, as the report holds it. Resolved by this accept on a procedure: the version of its row as… */
   resolution_revision?: string;
   /** open: item_refused (an item that lists the report is not applied), under_test (the procedure revision is not accepted yet), revision_replaced (the procedure… */
   reason?: string;
@@ -22746,8 +22746,15 @@ export interface MemoryGetByIdInput {
   stated_dates_only?: boolean;
   omit_high_value?: boolean;
   include_reviews?: boolean;
+  include_review_text?: boolean;
   with_entity_types?: boolean;
   include_per_item?: boolean | "own" | null;
+}
+
+export interface DecisionReviewText {
+  outcome: string;
+  reasoning: string;
+  alternatives: string[];
 }
 
 export interface MemoryGetByIdOutput {
@@ -22781,6 +22788,7 @@ export interface MemoryGetByIdOutput {
   found: boolean;
   coverage?: Coverage | null;
   status?: string | null;
+  review_text?: DecisionReviewText | null;
   memory_id?: string;
   namespace?: string;
   access?: string;

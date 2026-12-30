@@ -4717,7 +4717,8 @@
           "known_as_of",
           "as_of",
           "stated_dates_only",
-          "with_entity_types"
+          "with_entity_types",
+          "include_review_text"
         ],
         "history": [
           "memory_key",

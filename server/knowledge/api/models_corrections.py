@@ -489,8 +489,13 @@ class CorrectionReportLine(BaseModel):
     )
     resolution_revision: str = Field(
         default="",
-        description="resolved: the revision the report is resolved on, as decimal text: the"
-        " item's published version, or the version of a later copy of the published row.",
+        description="resolved: the revision the report is resolved on, as decimal text, as"
+        " the report holds it. Resolved by this accept on a procedure: the version of its row"
+        " as the accept read it. On any other memory row: the version of the head at the"
+        " item's key, which is the item's published version or that of a later copy of the"
+        " published row. Resolved before the accept read the report: the report's own"
+        " revision, which for a report with no target is that of the memory row, shared copy"
+        " or document its resolution names.",
     )
     reason: str = Field(
         default="",
@@ -802,9 +807,9 @@ class KnowledgeCorrectionsApplyInput(PerItemInput, AudienceInput):
     on alone. The plan awaits review or is applied in part, and `approved_sha256` is its
     `plan_sha256`. A plan whose target or cited document changed since it was written is
     stored `stale` and refused; an item the write refuses is recorded and the rest are
-    published. Each report the plan resolves is then resolved on the revision its item
-    published, or stays open with a reason. A repeat publishes nothing twice and settles
-    the reports still open."""
+    published. Each report the plan resolves is then resolved on the revision readers are
+    served of what its item published, or stays open with a reason. A repeat publishes
+    nothing twice and settles the reports still open."""
 
     org: str
     namespace: str
