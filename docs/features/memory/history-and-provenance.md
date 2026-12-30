@@ -501,9 +501,11 @@ entry's `actor` after `written by`, and both mark a `revised` entry whose `text_
 is false with `text unchanged`.
 
 For one instant, `memory.changes` with that `since` and a `namespace.rollback` dry run
-to it name the same keys, with one difference: a judged retirement that took effect
-after the instant is listed here as `retired`, and the dry run, which compares version
-stamps, does not name it. `memory.changes` also reads any closed window, writes nothing
+to it name the same keys, with two differences: a judged retirement that took effect
+after the instant is listed here as `retired`, and the dry run, which compares each live
+row with its version then, does not name it; and a key whose live row holds what its
+version then held, changed back since or returned by a rollback, is listed here and not
+by the dry run. `memory.changes` also reads any closed window, writes nothing
 and adds the kind, the two versions and the writer each after version stores.
 
 The op is experimental and is not in an MCP tool listing; an agent calls it through
@@ -668,10 +670,15 @@ and, to find one caller's removals, on `actor`.
 | `memory.delete_version`                                                              | `memory.delete_version` | the key and the version                                                                              |
 | `memory.apply` with `action: delete`                                                 | `memory.apply`          | each key of `target.keys`, or each key and version of `target.rows`; no key for a filter or a search |
 | `memory.clear`                                                                       | `memory.clear`          | the agent and the user it cleared, and no key                                                        |
-| `namespace.rollback`                                                                 | `namespace.rollback`    | `as_of`, the counts of keys reinstated and removed, and `memory_keys` when the call named them       |
+| `namespace.rollback`                                                                 | `namespace.rollback`    | `as_of`, counts of the keys the caller sees reinstated and removed, `memory_keys` if named           |
 | `blacklist.sweep`                                                                    | `blacklist.sweep`       | the pattern's id, and no key                                                                         |
 | `blacklist.add` with `sweep`                                                         | `blacklist.add`         | the pattern's length, and no key                                                                     |
 | Another op that deletes (`memory.move`, `memory.dedup_resolve`, `conflicts.resolve`) | the op name             | the naming fields of its input                                                                       |
+
+A `namespace.rollback` that writes or leaves keys with a row its caller does not read
+leaves a second row for them once it has answered, with `apart: true`, which only a reader
+of every row it wrote or left and every row under them is served
+([rolling a namespace back](#rolling-a-namespace-back-namespacerollback)).
 
 A request to forget writes one row for each key it removed. `memory.set_from_messages`
 has no audit row of its own and the row of its bulk write names the keys it wrote, so
@@ -1198,24 +1205,39 @@ copied, and every profile version a model built from the memory. It stamps `reda
 and `redaction_reason`, and keeps the rows and their audit entries. Use it for a secret or
 personal detail that leaked into an earlier version.
 
-| Where                                                                 | What happens                                                                                                                                                                                                               |
-| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.              |
-| `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                            |
-| The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                  |
-| `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                            |
-| The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a redacted version is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
+| Where                                                                 | What happens                                                                                                                                                                                                                                            |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.                                           |
+| `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                                                         |
+| The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                                               |
+| `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                                                         |
+| The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a version this or an earlier redaction scrubbed is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
 
 Such a record holds the fields its version's text was built from, so it is deleted with
-the version: `memory.record.history` of that record returns nothing, and
-`records_deleted` counts the records (0 for any other memory, and on a repeat). The
-redacted version row stays as the marker. A record that states the redacted text is
-deleted whichever version of the key it was written with, the live head's aside. The
+the version: `memory.record.history` of that record returns nothing. `records_deleted`
+counts the deleted records the caller's labels admit, as a record read judges them: by
+the removal entries each record carries, and by those of its writer's newest memory row at
+the key. A record they hide is deleted all the same. It is 0 for any other memory. A later
+call, a repeat included, also deletes and counts the records an earlier call kept for the
+live head of that time. The redacted version row stays as the marker. A record and the row
+its record op writes with it are stored in the namespace itself: a write of a decision's
+or another kind's row under a label apart from the namespace is refused
+(`label_too_wide`). A `memory.move`, a copy (`memory.copy_to`, `memory.cross_promote`, a
+copy rule's run) or a server rewrite (a correction plan's `revise`, a curator's rewrite)
+can still store such a row in the derived shadow, where it pairs with no record. A record
+goes with the version it was written with among the key's versions under the target,
+found by its stamp and the text it states, once that version is redacted, by this call or
+an earlier one, and is not of the live head's run of copies. The record of a version no
+redaction scrubbed stays even when it states the redacted text. A record that could be
+either of two versions with its text, an earlier one and a later one, goes only once both
+are redacted. A record whose text no version under the target holds, written beside a
+version stored in the derived shadow, goes only with a redaction of that version. A version stored in the derived shadow keeps no
+record, so the count does not depend on one the caller is not served. The
 key's other records keep every field; a conflict row that named the deleted record goes
 with it, and so does a decision proposal built on it (`loom.decision_proposals`), which
 holds the record with the changes its source stated. A decision's lineage edges stay:
-their quotes are the source document's words, which the decision cascade empties once
-the document is removed for privacy, and so does an erasure of the document's writer or
+their quotes are the source document's words, which the decision cascade empties once the
+document is removed for privacy, and so does an erasure of the document's writer or
 namespace.
 
 A record under a schema named `requirement`, `hypothesis`, `experiment` or `decision` is
@@ -1259,7 +1281,8 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
 - It refuses the memory's live head (`refused_head=true`): delete or rewrite the key
   first. A scrubbed live profile is left out of renders, packs and profile search until the
   worker rebuilds it.
-- Both lock modes refuse it, on the memory's own key and on any profile key it reaches.
+- Both lock modes refuse it, on the memory's own key, under the target or its derived
+  shadow, and on any profile key it reaches.
 - It deletes cached `memory.ask` and `code.ask` answers and precedents that list the key or
   a shared copy's key (`cache_rows_deleted`, `precedent_rows_deleted`). As the
   [response cache](../../architecture/llm-architecture.md#response-cache) gives them, a
@@ -1279,7 +1302,13 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   (the `memory.ask` answers and precedents asked there and the `code.ask` answers written
   from its memory): a row of another namespace that listed the key is deleted and not
   counted.
-- The namespace is checked after the fetch; a refusal answers `redacted=false`, not 403.
+- The namespace is checked after the fetch, at `ADMIN`, the target's for a version stored
+  in its [derived shadow](../../architecture/labels.md#one-current-version-per-key); a
+  refusal answers `redacted=false`, not 403.
+- A version whose label the caller does not read is scrubbed all the same, and answered
+  `redacted=false`, as for a version that does not exist, whatever refuses or fails on
+  the way, a policy that denies `memory.redact` included. Its answer carries no
+  degradation note, and no `memory.redacted` webhook announces it.
 - A version that does not exist answers `redacted=false` and scrubs nothing, no profile
   version included.
 - It runs a synchronous `ALTER TABLE … UPDATE` on the two memory tables (and on
@@ -1322,17 +1351,74 @@ version it was written over, and the rollback's audit row names who rolled back
 
 - Dry run by default, reporting `reinstate`, `remove` and `sample`; `dry_run=false`
   applies it.
-- `memory_keys` (up to 500) restricts it; `max_keys` (default 5,000) bounds one call and
-  `truncated` says to call again.
+- `memory_keys` (up to 500) restricts it; `max_keys` (default 5,000) bounds the keys the
+  caller sees change in one call, and `truncated` says to call again. The keys with a row
+  the caller does not read are written after the call to the last one (below). A key
+  whose live row already holds what its version at `as_of` held, a delete then and now or
+  a key an earlier rollback returned, is not planned again, so the same rollback sent
+  again goes on from where the last one stopped.
 - It covers the namespace's derived shadow too, where a memory with a label is stored, by
   the shadow's own history and within the same `max_keys`. A version it reinstates there
   comes back with the label entries, documents and kept entry it carried, so the readers
-  who read that version read it again. Nothing the caller read is added to its label. The
-  answer names a key of the shadow only where the caller reads its rows (its live row, and
-  the version it goes back to): `sample` leaves the others out, `held` lists none of them
-  and `held_total` counts them, and a refusal counts them without naming them or the
-  pattern that refuses them. A memory kept for another person, or one whose documents'
-  access lists refuse the caller, is such a key.
+  who read that version read it again. Nothing the caller read is added to its label.
+- The call reports the keys of the shadow as the caller sees them. A memory kept for
+  another person, or one whose documents' access lists refuse the caller, is a row it does
+  not read; a row of a set it reads only on the rows it wrote is read when it wrote it. A
+  key whose live row and version at `as_of` the caller reads counts as any key does. A key
+  of which it reads one row counts as what it sees: under `reinstate` when it reads the
+  version at `as_of` and not the live row, and under `remove` when it reads the live row
+  and not that version, with `version_from` or `version_to` 0 in `sample` in place of the
+  version it does not read. One that comes into its reads is counted wherever it falls and
+  takes no place in `max_keys`, since whether it is written depends on the live row the
+  caller does not read, so `reinstate` can exceed `max_keys`. One that goes out of its
+  reads is a key created after `as_of` to the caller: it takes its place in `max_keys`,
+  sets `truncated` and sorts with those keys, and `sample` lists the keys in key order.
+  The key is still written by the shadow's history, so the caller then reads what the dry
+  run said. One that a check leaves (below) stays as it was, so it is counted again, and
+  takes a place in `max_keys` again, each time the rollback is sent again. When
+  `max_keys` such keys come first in key order, the rollback sent again counts the same
+  keys and goes no further: name the keys past them with `memory_keys`, or raise
+  `max_keys`.
+- A key whose live row the caller reads is a delete over a version at `as_of` it does
+  not read is gone already, as a key created after `as_of` and deleted since is: it counts
+  under `skipped_already_gone` and takes no place in `max_keys`.
+- A key of which the caller reads no row, or only a deleted version at `as_of`, changes
+  nothing it reads. Such a key is in no count and not in `sample`, `held` or `held_total`,
+  takes no place in `max_keys`, sets no `truncated`, and no version of it decides whether
+  `as_of` predates the history. The call's audit row counts the keys the caller sees
+  change, so a rollback whose only changes are such keys writes no audit row of the call.
+- With `dry_run=false`, every key with a row the caller does not read, those of which it
+  reads one row among them, is written once the call has answered, apart from it and
+  without the bound of `max_keys`: a range of 5,000 live rows' keys at a time in key
+  order, each range's history read once, until none is left, as their live rows stood
+  when the call was made. One such pass of a namespace runs at a time across the
+  deployment. A pass of a rollback made before one without `memory_keys` whose pass was
+  already spawned writes nothing, and a pass still running when the pass of a later
+  rollback without `memory_keys` is spawned stops at its next page; a rollback with
+  `memory_keys` writes only the keys it names and stops no pass. A key written after the
+  call is left as it is, whoever wrote it, so what an earlier rollback's pass writes
+  after a later rollback was made stays at the earlier instant: until the later
+  rollback's pass records that it is the newest, and in the page it is writing then, or,
+  when the later rollback names keys, those keys whenever a pass of an earlier rollback
+  reaches them, whether running then or started later. Sending the later rollback again
+  once the earlier pass has ended returns them; nothing tells when that is. A key that
+  goes out of the caller's reads past the call's bound, which the call did not count, is
+  left too, until a call sent again counts it. A key that a required suite holds, that a
+  blacklist pattern or a deletion refuses, or whose live row only a person may change is
+  left as it is, and so is a batch whose write fails; the call answers and audits the
+  same, and a key of which the caller reads one row is counted as planned. These writes
+  leave an audit row of their own, with `apart: true`, that counts the keys written,
+  those a check `left` and those whose live row turned protected since
+  (`skipped_protected`), says whether the pass read every key and wrote every page it
+  read (`completed`), and carries the label of every row written, left or kept and every
+  row under them, so only a reader who reads all of them is served it. A server that
+  shuts down while they run stops them after a few seconds and logs the namespace and
+  the instant: send the same rollback again to write the keys left. A key whose rows the
+  caller stops reading between the plan and the answer is counted and not named, in
+  `sample`, `held` or a refusal.
+- An applied rollback's `Server-Timing` has no `ch` or `pg` part, and its ledger row no
+  statement figures: the cost of its statements would differ between a key created after
+  `as_of` and one that goes out of the caller's reads, which the apart pass writes.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.

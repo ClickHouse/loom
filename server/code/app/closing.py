@@ -420,12 +420,11 @@ async def _readable(
             terms = item_links_read.authority_terms(scope, "strong")
             skip = (await load_relations(org, ns)).derived_names
             refs = [item_links_read.SeedRef(ns, a, a, ns, ()) for a in addresses]
+            # No check admitted the refs, so their alias read, which reads the aliases of
+            # whatever item is stored at each address, runs uncounted.
+            keyed = await item_links_read.uncounted(item_links_read.with_keys(org, refs))
             # No item is stored at an end: the owner of every link is checked.
-            seeds = [
-                dataclasses.replace(s, namespace="", source_uri="")
-                for s in await item_links_read.with_keys(org, refs)
-                if s.keys
-            ]
+            seeds = [dataclasses.replace(s, namespace="", source_uri="") for s in keyed if s.keys]
             got: dict[item_links_read.SeedRef, item_links_read.NodeLinks] = {}
             for part in batched(seeds, settings.knowledge_links_traverse_max_seeds):
                 got |= await item_links_read.node_links(

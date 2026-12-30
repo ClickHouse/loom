@@ -939,16 +939,30 @@ async def test_a_report_after_an_abstained_search_reads_back_its_verdict(agent: 
     assert "search" not in listed["reports"][0]
 
 
-async def test_a_served_hit_is_recorded_once_its_receipt_lands(agent: Any, ch_client: Any) -> None:
+async def test_a_served_hit_is_recorded_once_its_receipt_lands(
+    agent: Any, ch_client: Any, control_plane_url: str, mint_test_token: Any
+) -> None:
     """A hit the search served is marked once the read record holds it under the search's
     request id; a key the search never served is stored beside it, unmarked."""
+    from loom import Agent
+
     from tests.integration._eventually import eventually
 
-    await agent.memory.set(
-        "backup_window",
-        "the nightly backup of the orders cluster runs at 02:00 UTC",
-        memory_type="semantic",
-    )
+    # The SDK reader may have read other namespaces on a caller-supplied token.
+    writer = mint_test_token(org=agent.org, namespaces=[agent.namespace], subject="backup-author")
+    async with Agent(
+        org=agent.org,
+        namespace=agent.namespace,
+        agent=agent.agent,
+        base_url=control_plane_url,
+        api_key=writer,
+    ) as author:
+        await author.memory.set(
+            "backup_window",
+            "the nightly backup of the orders cluster runs at 02:00 UTC",
+            memory_type="semantic",
+            labels=[],
+        )
 
     async def served() -> Any:
         out = await agent.call_with_meta(

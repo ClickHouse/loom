@@ -235,9 +235,7 @@ async def test_an_ids_holders_are_read_once_a_request(monkeypatch: pytest.Monkey
     memory_id = "00000000-0000-0000-0000-00000000000a"
     reads: list[str] = []
 
-    async def namespaces_of_id(
-        org: str, mid: str, *, strong: bool, own_actor: str = ""
-    ) -> list[str]:
+    async def namespaces_of_id(org: str, mid: str, *, strong: bool, **_: Any) -> list[str]:
         reads.append(mid)
         return [MIRROR]
 

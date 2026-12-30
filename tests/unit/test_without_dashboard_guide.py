@@ -459,7 +459,7 @@ def kind_order_faults(page: Path) -> list[str]:
     if len(items) != len(KINDS):
         return [f"the order sentence holds {len(items)} items for {len(KINDS)} kinds: {items}"]
     for at, (item, kind) in enumerate(zip(items, KINDS, strict=True), 1):
-        if item != _KIND_WORDS.get(kind.kind):
+        if item != _KIND_WORDS[kind.kind]:
             return [f"item {at} of the order sentence is {item!r}, and kind {at} is {kind.kind}"]
     return []
 

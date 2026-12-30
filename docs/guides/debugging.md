@@ -41,13 +41,12 @@ outside a private check or a lookup such as `memory.get_by_id` clears the row's 
 report a missing ID. Loom also omits them for `audit.list` when the filters allow
 `memory.sensitive_read`, even if the page is empty, and for `memory.delete_version` when the
 key moved on after the caller's read or its recovery reads the key's head. They are omitted
-too when a read by key, id or working-memory block, at a past time too, runs under a label
-scope that can leave a version at the key out, when the read of the document
-`knowledge.get` serves at an address (in `knowledge.get`, `knowledge.outline`,
-`knowledge.synthesize`, `knowledge.bulk_add` or `knowledge.citations.check`, among others)
-runs under one that can leave out a document of the namespace itself, and, in an org that
-may hold a labelled row, when a request reads the rows at a key whatever its caller reads,
-as a write reads a key's head or versions
+too for a read by key, id or working-memory block, at a past time too, and for the read of
+the document `knowledge.get` serves at an address (in `knowledge.get`, `knowledge.outline`,
+`knowledge.synthesize`, `knowledge.bulk_add` or `knowledge.citations.check`, among others),
+under a label scope that can leave a row there out, and, in an org that may hold a labelled
+row, for every such read, a write's read of a key's head or versions included: a labelled
+row is stored beside the rows of its namespace
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 A missing run in a named namespace can still show counts.
 
