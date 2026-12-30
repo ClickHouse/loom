@@ -411,9 +411,8 @@ class RoundReads:
         (`sql_lanes`). A round whose unchanged files run no edge stage (a heal scoped
         without it) passes `edge_stage=False`. Never raises."""
         from server.code.app.index.cpu_gate import off_loop
-        from server.code.app.index.ingest_edges import has_sql_lane, sql_lane
+        from server.code.app.index.ingest_edges import has_sql_lane, prefetch_lookup_names, sql_lane
         from server.code.app.index.ingest_parse import parse_for_round
-        from server.code.domain.extract.edges_treesitter import collect_call_names
 
         if not sources:
             return
@@ -428,7 +427,9 @@ class RoundReads:
             if pf is None:
                 continue
             try:
-                file_names[path] = await off_loop(collect_call_names, pf, None)
+                # Call names plus the reference, re-export and island names the file
+                # would otherwise read one statement at a time.
+                file_names[path] = await prefetch_lookup_names(pf)
             except Exception:  # noqa: BLE001 — the file's own ingest reports it
                 continue
             names |= file_names[path]

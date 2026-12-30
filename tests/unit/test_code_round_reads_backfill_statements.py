@@ -619,3 +619,19 @@ def test_a_flush_during_the_read_cannot_hide_the_buffered_name() -> None:
         return merged
 
     assert asyncio.run(go())["f"] == [("s1", "pkg.f", "function")]
+
+
+def test_a_round_prefetches_a_type_name_the_file_would_read() -> None:
+    """A type in a type position is in the round's one name read, so the file does not read it."""
+    source = b"export const value: Schema = null\n"
+
+    async def go() -> list[str]:
+        repo = _Repo()
+        reads = RoundReads(repo, ORG, NS)
+        await reads.prefetch({"src/a.ts": source})
+        await reads.name_candidates(ORG, NS, ["Schema"])
+        return repo.calls
+
+    name_reads = [c for c in asyncio.run(go()) if c.startswith("name_candidate_views:")]
+    assert len(name_reads) == 1
+    assert "Schema" in name_reads[0].split(":", 1)[1].split(",")

@@ -532,7 +532,11 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   `LOOM_CODE_REPOS_ROOT` on a persistent volume so a rollout does not re-clone every mirror
   on every pod.
 - `backfill` parses, chunks, and extracts symbols and edges. A full `--embed` is
-  searchable when the index phase ends, and the same run then fills embeddings. A
+  searchable when the index phase ends, and the same run then fills embeddings. The
+  watermark is written once symbols and chunks are in, before the second edge pass,
+  and the log line `searchable at <head> after <ms> ms` is that moment. The pass
+  still runs before the command exits. A failed pass leaves the watermark in place
+  and keeps the pass owed, so the next run starts at the pass. A
   repair (`--paths-file`, `--languages`, `--contract-facets`) embeds each re-read file
   as it is written. It is resumable: re-run it after an interruption.
   `--phase index` then `--phase embed` splits the work, since the unembedded rows are

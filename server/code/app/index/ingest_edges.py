@@ -1057,6 +1057,87 @@ def _import_names(pf: ParsedFile, bindings: dict[str, str]) -> list[tuple[str, s
     return out
 
 
+def reference_lookup_names(
+    sites: list[tuple[int, str, str]],
+    template: list[tuple[int, str, str]],
+    targets: dict[str, str],
+    chains: dict[str, tuple[str, str]] | None,
+    member_sites: list[tuple[int, str, str]],
+    value_sites: list[tuple[int, str]],
+) -> list[str]:
+    """The names `_ts_reference_edges` looks up, in one order, so a round can prefetch them."""
+    return sorted(
+        {n for _l, n, _k in (*sites, *template)}
+        | {q.split("::")[-1] for q in targets.values()}
+        | {declared for _m, declared in (chains or {}).values()}
+        | {owner for _l, owner, _m in member_sites}
+        | {member for _l, _o, member in member_sites}
+        | {n for _l, n in value_sites}
+    )
+
+
+def _local_reference_names(pf: ParsedFile) -> set[str]:
+    """Reference-pass names the parse itself carries. Re-export targets and import
+    targets need the live tree, so the file reads those."""
+    from server.code.domain.extract.lang_sfc import is_sfc_path, markup_sites
+    from server.code.domain.extract.lang_typescript_imports import import_bindings
+    from server.code.domain.extract.lang_typescript_refs import (
+        _MEMBER_CONTAINER_KINDS,
+        member_read_sites,
+        reference_sites,
+        value_reference_sites,
+    )
+    from server.code.domain.extract.lang_vue import is_vue_path, template_sites
+
+    sites = reference_sites(pf)
+    bindings = import_bindings(pf)
+    keep = set(bindings) | {x.name for x in pf.symbols if x.kind in _MEMBER_CONTAINER_KINDS}
+    member_sites = member_read_sites(pf, keep)
+    value_sites = value_reference_sites(pf, set(bindings) | {x.name for x in pf.symbols})
+    template: list[tuple[int, str, str]] = []
+    if is_vue_path(pf.path):
+        template = template_sites(pf, bindings)
+    elif is_sfc_path(pf.path):
+        template = markup_sites(pf, bindings)
+    if (
+        not sites
+        and not template
+        and not member_sites
+        and not value_sites
+        and not _angular_relevant(pf)
+    ):
+        return set()
+    return set(reference_lookup_names(sites, template, {}, None, member_sites, value_sites))
+
+
+async def prefetch_lookup_names(pf: ParsedFile) -> set[str]:
+    """Names this file's edge stage looks up that the parse itself can name.
+
+    Call names, a Python member read, a TypeScript reference site and a SQL island, so
+    the round reads them once. A re-export, an import target and a header name stay
+    with the file: resolving them reads other files. A failure of the extra names
+    leaves the call names, which the file then reads itself."""
+    from server.code.domain.extract.edges_treesitter import collect_call_names
+
+    names = set(await off_loop(collect_call_names, pf, None))
+    try:
+        if pf.lang == "python":
+            sites = await off_loop(py_member_reads.read_sites, pf)
+            names.update(py_member_reads.read_candidate_names(sites))
+        if pf.lang not in TS_LANGS:
+            return names
+        names.update(await off_loop(_local_reference_names, pf))
+        from server.code.domain.extract.lang_sql_objects import reference_names
+        from server.code.domain.extract.lang_ts_islands import island_records
+
+        statements, _scopes, _islands = island_records(pf)
+        if statements:
+            names.update(reference_names(statements))
+    except Exception:  # noqa: BLE001 — the file's own ingest reads whatever this missed
+        logger.debug("code ingest: name prefetch failed for %s", pf.path)
+    return names
+
+
 async def _ts_reference_edges(
     repo: CodeRepo,
     org: str,
@@ -1108,14 +1189,7 @@ async def _ts_reference_edges(
         return await _package_json_text(repo, org, ns, path)
 
     targets = await import_targets(pf, present, _text)
-    names = sorted(
-        {n for _l, n, _k in (*sites, *template)}
-        | {q.split("::")[-1] for q in targets.values()}
-        | {declared for _m, declared in (chains or {}).values()}
-        | {o for _l, o, _m in msites}
-        | {m for _l, _o, m in msites}
-        | {n for _l, n in vsites}
-    )
+    names = reference_lookup_names(sites, template, targets, chains, msites, vsites)
     table = await off_loop(gate_name_table, await repo.name_candidates(org, ns, names), pf.lang)
     edges = reference_edges(pf, sites, table, bindings, chains) if sites else []
     if msites:

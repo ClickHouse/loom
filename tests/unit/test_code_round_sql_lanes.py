@@ -154,8 +154,9 @@ def test_a_rounds_lanes_read_their_names_with_the_round_and_bind_as_alone(
             got = await _edges(reads, reads.parsed[path][0])
             assert got == await _alone(path)
             assert got, path
-        # the type reference is the one name the round did not collect
-        assert store.reads[1:] == [["OrderTotal"]]
+        # A type reference is in the round's one name read, so no file reads it again.
+        assert store.reads[1:] == []
+        assert "OrderTotal" in store.reads[0]
 
     asyncio.run(go())
 
@@ -187,8 +188,8 @@ def test_a_first_index_reads_again_only_the_names_a_file_defines_and_uses(
 ) -> None:
     """`ingest_file` writes a file's symbols before its edges, and the write drops their
     names from the round's cache: the SQL file reads `orders`, the table it creates and then
-    reads, again, and the other lanes send no read of their own. The edge stage takes each
-    lane the prefetch built."""
+    reads, again. A type reference the prefetch already read stays a hit. The edge stage
+    takes each lane the prefetch built."""
     built = _count_builds(monkeypatch)
 
     async def go() -> None:
@@ -205,7 +206,7 @@ def test_a_first_index_reads_again_only_the_names_a_file_defines_and_uses(
                 parsed=reads.parsed[path],
             )
             assert stats.error == "", path
-        assert store.reads[1:] == [["orders"], ["OrderTotal"]]
+        assert store.reads[1:] == [["orders"]]
         # one build per lane, the prefetch's; the TypeScript file has none to build
         assert sorted(built) == sorted(LANES)
 

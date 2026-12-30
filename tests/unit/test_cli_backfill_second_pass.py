@@ -164,6 +164,7 @@ def _harness(
         return ""
 
     async def _edges(*_a: object, **_k: object) -> dict[str, int]:
+        plan["head_at_edges"] = store.state.get("git_head")
         if plan["fail_edges"]:
             raise _Interrupted("edge pass")
         plan["edges"] += 1
@@ -224,6 +225,15 @@ def test_a_first_backfill_interrupted_in_its_index_phase_gets_its_edge_pass_on_r
     assert store.state["git_head"] == "f" * 40
 
 
+def test_the_tree_is_searchable_before_the_edge_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _store, plan = _harness(monkeypatch, tmp_path, _PATHS)
+    assert _backfill() == 0
+    assert plan["head_at_edges"] == "f" * 40
+    assert "searchable at " + "f" * 12 + " after " in capsys.readouterr().out
+
+
 def test_a_rerun_after_an_interrupted_edge_pass_runs_the_pass(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
@@ -232,7 +242,9 @@ def test_a_rerun_after_an_interrupted_edge_pass_runs_the_pass(
     with pytest.raises(_Interrupted):
         _backfill()
     assert store.state["backfill_cursor:index"] == str(len(_PATHS))
-    assert "git_head" not in store.state
+    # The tree is searchable. The pass did not finish, so it stays owed.
+    assert store.state["git_head"] == "f" * 40
+    assert store.state["backfill_edges_owed:index"] == "first-backfill"
     plan["fail_edges"] = False
     assert _backfill() == 0  # no batch left, the pass still owed
     assert plan["edges"] == 1
@@ -401,8 +413,8 @@ def test_a_failed_edge_pass_write_stops_the_run_and_leaves_the_pass_owed(
         _REPORT + "3 rows out of the index (second edge pass: code_edges 3)",
         _RERUN + _COMMAND,
     ]
-    # no watermark; the index phase is written, so the re-run starts at the pass
-    assert "git_head" not in store.state
+    # The index phase is searchable. The pass stays owed, so the re-run starts there.
+    assert store.state["git_head"] == "f" * 40
     assert store.state["backfill_cursor:index"] == "450"
     assert store.state["backfill_edges_owed:index"] == "first-backfill"
     plan["edge_unwritten"] = {}

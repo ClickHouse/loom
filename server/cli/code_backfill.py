@@ -601,7 +601,16 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         await _retire_gone(run, tree, counters)
     if getattr(args, "contract_facets", False) and not held:
         await _retire_orphan_contracts(run, counters)
-    if owed and not held:
+    if held:
+        # The index phase did not finish: no watermark, and the cursor says where to resume.
+        await _close_index(repo, counters, org, ns, model_name, started, head, mode)
+        _say_unwritten(head, {"index phase": unwritten(counters), "second edge pass": {}})
+        return 1
+    # Symbols and chunks are in. Publish the watermark before the edges-only pass so a
+    # query can run while that pass binds calls the first pass missed. A failed pass
+    # keeps the watermark and keeps the pass owed.
+    await _publish_searchable(repo, cfg, args, org, ns, head, started=started)
+    if owed:
         if recorded:
             print(f"edge second pass owed by an earlier run of this backfill ({recorded})")
         elif owed == "first-backfill":
@@ -617,10 +626,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # left out; the lines on stderr split the rows by pass.
         counters["errors"] += second["errors"]
         count_unwritten(counters, lost["second edge pass"])
-    if held or lost["second edge pass"]:
-        # A hold or a failed write stopped the run: no watermark, and the cursor and the
-        # owed edge pass say where the next run starts. The batches written before the
-        # stop are compacted, republished and recorded.
+    if lost["second edge pass"]:
+        # The index is already searchable. The pass stays owed, and the cursor is the
+        # end of the index phase, so the next run starts at the pass.
         await _close_index(repo, counters, org, ns, model_name, started, head, mode)
         _say_unwritten(head, lost)
         return 1
@@ -634,35 +642,6 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if getattr(args, "dialect_folder_pass", False):
         folder = await _dialect_folder_pass(repo, org, ns, head)
         counters["dialect_inherited"] = folder["inherited"]
-    # A targeted repair proves nothing about the rest of the tree, and a twin label
-    # nothing about the live label's coverage: the per-merge watermark keeps walking
-    # every commit it has not seen, from where the live backfill left it.
-    # A `--limit` sample leaves files out, so it never writes the first watermark, which
-    # would stop the worker's first build, and never settles the stage from its coverage.
-    sample = bool(args.limit)
-    first_watermark = not await repo.get_state(org, ns, "git_head")
-    if not repair and not suffix and not (sample and first_watermark):
-        from server.code.app.index import history_bound
-        from server.code.app.index.bootstrap import (
-            enter_embedding,
-            record_backfill_stamps,
-            settle_embedding_stage,
-        )
-
-        # A full run publishes the stage before the watermark: that is the evidence a
-        # `queued` entry's watermark is not a sample's, and a run that ends in between
-        # leaves `embedding`, which the worker finishes for a registry entry and a rerun
-        # of the full backfill settles for a configured one.
-        embedding = not sample and await enter_embedding(
-            repo, org, ns, configured=cfg.source == "config"
-        )
-        await repo.set_state(org, ns, "git_head", head, detail="backfill")
-        await record_backfill_stamps(repo, org, ns)
-        if embedding:
-            await settle_embedding_stage(repo, org, ns)
-        # Where the commit sits in the merged-PR ledger, so a backfill of an older
-        # commit is not ranked or linked by changes merged after it.
-        await history_bound.publish(cfg, repo)
     await _close_index(repo, counters, org, ns, model_name, started, head, mode)
     if not repair:
         # Cleared once the phase has published: an interrupted run resumes at the end.
@@ -677,6 +656,52 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # The parse pool was sized without reserving memory for the local model.
         await worker_stack.aclose()
     return await _finish_embeddings(run, head, counters, paths=len(paths), defer=defer)
+
+
+async def _publish_searchable(
+    repo: Any,
+    cfg: Any,
+    args: argparse.Namespace,
+    org: str,
+    ns: str,
+    head: str,
+    *,
+    started: float,
+) -> None:
+    """Write the watermark once symbols and chunks are in, before the edges-only pass.
+
+    A targeted repair proves nothing about the rest of the tree, and a twin label
+    nothing about the live label's coverage. A `--limit` sample leaves files out, so
+    it never writes the first watermark, which would stop the worker's first build,
+    and never settles the stage from its coverage. A full run publishes the stage
+    before the watermark: that is the evidence a `queued` entry's watermark is not a
+    sample's, and a run that ends in between leaves `embedding`, which the worker
+    finishes for a registry entry and a rerun of the full backfill settles for a
+    configured one."""
+    sample = bool(args.limit)
+    suffix = str(getattr(args, "embedding_model_suffix", "") or "")
+    first_watermark = not await repo.get_state(org, ns, "git_head")
+    if _is_repair(args) or suffix or (sample and first_watermark):
+        return
+    from server.code.app.index import history_bound
+    from server.code.app.index.bootstrap import (
+        enter_embedding,
+        record_backfill_stamps,
+        settle_embedding_stage,
+    )
+
+    embedding = not sample and await enter_embedding(
+        repo, org, ns, configured=cfg.source == "config"
+    )
+    await repo.set_state(org, ns, "git_head", head, detail="backfill")
+    await record_backfill_stamps(repo, org, ns)
+    if embedding:
+        await settle_embedding_stage(repo, org, ns)
+    # Where the commit sits in the merged-PR ledger, so a backfill of an older
+    # commit is not ranked or linked by changes merged after it.
+    await history_bound.publish(cfg, repo)
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    print(f"searchable at {head[:12]} after {elapsed_ms} ms", flush=True)
 
 
 async def _finish_embeddings(
