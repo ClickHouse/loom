@@ -315,7 +315,7 @@ async def test_a_dependents_batch_whose_round_lost_a_write_fails() -> None:
     """b.py's re-extraction needs the buffer written, and that write, which holds a.py's
     edge rows too, does not land. b.py is one failed path and the batch goes on. Fails when
     the batch counts a.py re-derived anyway: its edges are never written. The batch raises
-    instead, and its caller keeps the paths queued or owed."""
+    instead, before its caller settles the paths."""
     from server.code.app.index import dependents
 
     async def show_file(git_dir: str, head: str, path: str, max_bytes: int = 0) -> bytes:
@@ -350,10 +350,6 @@ async def test_a_dependents_batch_whose_round_lost_a_write_fails() -> None:
     assert sorted(repo.written) == [("code_edges", "a.py"), ("code_edges", "b.py")]
 
 
-def _row(table: str, path: str, **columns: Any) -> dict[str, Any]:
-    return build_row(table, org=kit.ORG, namespace=kit.NS, path=path, **columns)
-
-
 @pytest.mark.asyncio
 async def test_a_commit_whose_delete_lost_its_edge_tombstones_fails(
     monkeypatch: pytest.MonkeyPatch,
@@ -380,7 +376,8 @@ async def test_a_commit_whose_delete_lost_its_edge_tombstones_fails(
         "code_files": {},
     }
     for table, columns in held.items():
-        await store.insert_rows(table, [_row(table, path, **columns)])
+        row = build_row(table, org=kit.ORG, namespace=kit.NS, path=path, **columns)
+        await store.insert_rows(table, [row])
 
     async def newer_paths(*a: Any, **k: Any) -> set[str]:
         return set()
