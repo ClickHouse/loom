@@ -28080,7 +28080,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       delete leaves live and inert for a restore, and what a delete whose effects did not
       land or are still to publish leaves (its live anchors and parse record, its open
       marks, its `replaces` and `rests_on` edges). A write that then stores nothing, its
-      end failed or its store not landed with its head unmoved, writes those
+      end failed or its store known not to have landed with its head unmoved, writes those
       `derived_from` edges back live, so a restore of that document observes them again.
       N-1 stores the row over that state, so the new document keeps the hidden document's
       `derived_from` edges: its readers are served those sources, a change of one opens a

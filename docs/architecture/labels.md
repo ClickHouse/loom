@@ -3931,38 +3931,42 @@ tombstoned one included.
   caller is not served is written over as none: the write settles, is judged, inherits
   and answers as over no document, and under the claim the head is removed unserved
   before the row is stored. Just before the store, what the deleted document then at the
-  address left there, the removed head or one deleted before, ends, so the row takes
-  none of its edges or marks (`document_effects.end_left_behind`): its `derived_from`
-  edges, which a delete leaves live for a restore, and what a delete whose effects did
-  not land or are still to publish leaves (anchors, parse record, open marks, `replaces`
-  and `rests_on` edges). The end's own statements run as private work, so the request's
+  address left there, the removed head or one deleted before, ends, so the row takes none
+  of its edges or marks (`document_effects.end_left_behind`): its `derived_from` edges,
+  which a delete leaves live for a restore, and what a delete whose effects did not land
+  or are still to publish leaves (anchors, parse record, open marks, `replaces` and
+  `rests_on` edges). The end's own statements run as private work, so the request's
   counted work, spans and metrics leave them out, and a failure of the end refuses the
-  write. A write that then stores nothing, its end failed or its store not landed with
-  its head unmoved, writes those `derived_from` edges back live, as private work too
-  (`EndedLineage.take_back`), so a restore of that document observes them again; a store
-  that may have landed, or that a moved head refused, leaves them ended. The unserved
-  head's revision still numbers the write's, as the side tables of a document are keyed
-  by revision, and a legal hold on its source tags still refuses
-  a write that changes them. `knowledge.outline`, `knowledge.citations.check` and a
-  proposal's document source read the address as `knowledge.get` serves it: the outline
-  through `source_claims.served_document`, the other two through
-  `source_claims.served_document_heads`, which reads every address at once and judges each
-  head on the label columns it selects, as `served_document` does, with no read of a label
-  set by its id. An outline holds the sections of the served document's chunks under the
-  name it is stored under, and a check compares the text stored there. The outline notes
-  no row on the run's record, so its reply records every set its label scopes admit
-  (`run_reads`), its other rows' among them. A reply that notes a row records the sets
-  of the noted rows alone, so the citation check notes each document row it serves with
-  its label columns, the head it resolves and the row it compares, beside the reply's
-  own rows (`read_receipts.note_served_rows_aside`, `request_work.Served.aside`), and so
-  does a proposal's document source with each head it finds: the record takes their sets
-  and namespaces whichever rows the reply notes and in whatever order, as when memory.get
-  notes a draft's memory citation or memory.get_by_id a correction plan's target, and a
-  reply that notes no row of its own, as the structured check and `memory.proposals`,
-  still records every set its label scopes admit. A head the request is not served there
-  answers as an address that holds nothing and costs, as in `knowledge.get`, the
-  statements such an address costs under the ClickHouse authority, and under the Postgres
-  authority the confirm and purge reads sent for a head in its state.
+  write. A write that then stores nothing, its end failed or its store known not to have
+  landed with its head unmoved, writes those `derived_from` edges back live, as private
+  work too and under the claim to its end (`EndedLineage.take_back`), so a restore of that
+  document observes them again. A store that may have landed leaves them ended: under the
+  ClickHouse authority a document insert that was sent and answered by a failure, under
+  the Postgres authority a commit whose answer was lost, and a row in that is still to
+  publish or whose older chunks were not retired. So does a store a moved head refused,
+  since another version then holds the address. The unserved head's revision still numbers
+  the write's, as the side tables of a document are keyed by revision, and a legal hold on
+  its source tags still refuses a write that changes them. `knowledge.outline`,
+  `knowledge.citations.check` and a proposal's document source read the address as
+  `knowledge.get` serves it: the outline through `source_claims.served_document`, the
+  other two through `source_claims.served_document_heads`, which reads every address at
+  once and judges each head on the label columns it selects, as `served_document` does,
+  with no read of a label set by its id. An outline holds the sections of the served
+  document's chunks under the name it is stored under, and a check compares the text
+  stored there. The outline notes no row on the run's record, so its reply records every
+  set its label scopes admit (`run_reads`), its other rows' among them. A reply that notes
+  a row records the sets of the noted rows alone, so the citation check notes each
+  document row it serves with its label columns, the head it resolves and the row it
+  compares, beside the reply's own rows (`read_receipts.note_served_rows_aside`,
+  `request_work.Served.aside`), and so does a proposal's document source with each head it
+  finds: the record takes their sets and namespaces whichever rows the reply notes and in
+  whatever order, as when memory.get notes a draft's memory citation or memory.get_by_id a
+  correction plan's target, and a reply that notes no row of its own, as the structured
+  check and `memory.proposals`, still records every set its label scopes admit. A head the
+  request is not served there answers as an address that holds nothing and costs, as in
+  `knowledge.get`, the statements such an address costs under the ClickHouse authority,
+  and under the Postgres authority the confirm and purge reads sent for a head in its
+  state.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any
