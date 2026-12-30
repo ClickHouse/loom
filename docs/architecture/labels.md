@@ -1257,10 +1257,10 @@ The other labelled tables follow the same placement:
   partitions, each of which it plans and probes. Beyond the request's scope and those
   reads, what a kept head among the asked keys adds to the statement's work is its own row
   key's revisions, which are parsed and aggregated, the count over the row keys that hold
-  them, and the join that returns them, O(K) for K kept heads. A
-  statement that only names keys or versions, or reads a fact of a key's whole history
-  (its newest version, whether any version is `high`), reads the names alone, and the text
-  of a version is read again under the whole condition. The upstream notes and the marks
+  them, and the hash table's build and the join that returns them, each O(K) for K kept
+  heads. A statement that only names keys or versions, or reads a fact of a key's whole
+  history (its newest version, whether any version is `high`), reads the names alone, and
+  the text of a version is read again under the whole condition. The upstream notes and the marks
   of a replaced decision read a served shadow row under the shadow's target
   (`upstream.RowRef.under_target`): a condition whose target is the shadow holds none of
   its label sets and reads every row of it, and the row's edges are stored under the

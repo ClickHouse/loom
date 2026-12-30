@@ -3691,13 +3691,14 @@ def _kept_with_undelivered(
     could skip the backlog when no head is found. A row that matches no row key stands in
     the hash table beside the heads, so it is never empty and every backlog row computes,
     hashes and looks up its row key whatever heads were found, where an empty table would
-    answer each row without its key. The markers are integers: Postgres folds an equality
-    on a boolean constant to the column itself, which it does not hash. The last branch
-    counts the revisions that test keeps under a filter no count meets: it returns no row,
-    and the backlog is read and tested whole whatever heads the asked keys hold. What
-    depends on those heads is the revisions of their row keys, whose payloads alone are
-    parsed (once each: `OFFSET 0` keeps the parsed row out of each field's expression) and
-    aggregated, the count over their row keys, and the final join, O(K) for K heads."""
+    answer each row without its key. That row's marker column is an integer: Postgres
+    folds `true = x` to `x`, and a test that is not all operators is not hashed, so each
+    row would scan every head. The last branch counts the revisions that test keeps under a
+    filter no count meets: it returns no row, and the backlog is read and tested whole
+    whatever heads the asked keys hold. What depends on those heads is the revisions of
+    their row keys, whose payloads alone are parsed, once each (`OFFSET 0` keeps the parsed
+    row out of each field's expression), and aggregated, the count over their row keys, and
+    the hash table's build and the final join, each O(K) for K heads."""
     return pg.fetch(
         f"""WITH kept AS MATERIALIZED (
     SELECT c.agent, c.user_id, c.session_id, c.memory_key, c.memory_id::text AS memory_id,
@@ -3725,6 +3726,7 @@ def _kept_with_undelivered(
         SELECT b.agent, b.user_id, b.session_id, b.memory_key, b.memory_id, b.version,
             b.payload->'row' AS stored
         FROM backlog b
+        -- An integer marker: Postgres folds `true = x` to `x` and would not hash the test.
         WHERE ((b.agent, b.user_id, b.session_id, b.memory_key, 1) IN (
             SELECT agent, user_id, session_id, memory_key, 1 FROM kept
             UNION ALL SELECT '', '', '', '', 0)) IS TRUE

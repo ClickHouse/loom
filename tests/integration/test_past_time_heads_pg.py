@@ -531,7 +531,9 @@ async def test_the_kept_heads_statement_reads_the_asked_keys_backlog_alone(
     (shown under `-s` or `-rP`). Fails when a statement reads the journal by anything but
     that index, the deliveries by anything but their primary key, any row of the other
     keys' backlog, different rows by whether a kept head is found, or matches the backlog
-    by anything but a hashed sub-select."""
+    by anything but a hashed sub-select: a plain one, which a marker Postgres folds out of
+    the test leaves, scans every head for each row, so its work grows with the heads
+    found."""
     org = unique_org("past-time-backlog-pg")
     await _write(
         heads,

@@ -383,10 +383,10 @@ async def test_a_kept_heads_statement_reads_the_backlog_by_the_scope_alone(
     backlog is gated on a kept head among the asked keys (`EXISTS (SELECT 1 FROM kept)`),
     when it is matched by a join with the heads, which a plan skips where no head is found,
     when the count reads the backlog alone, when the sub-select holds the heads alone,
-    whose empty hash table answers each row without hashing it, or when its markers are
-    booleans, an equality Postgres folds into one it does not hash: the backlog, the pass
-    that matches it, or each row's probe, is then read or paid only for a key that holds a
-    kept head, which a read that runs past its time limit tells apart."""
+    whose empty hash table answers each row without hashing it, or when the marker is a
+    bool, which Postgres folds out of the test so that it hashes nothing and each row scans
+    every head: the backlog, the pass that matches it, or each row's probe, is then read or
+    paid by what the heads hold, which a read that runs past its time limit tells apart."""
     send, kept_sets = _KEPT_READS[read]
     await send("kept")
     await send("other")
@@ -399,8 +399,8 @@ async def test_a_kept_heads_statement_reads_the_backlog_by_the_scope_alone(
     assert "JOIN kept" not in undelivered
     assert (
         "WHERE ((b.agent, b.user_id, b.session_id, b.memory_key, 1) IN ( SELECT agent,"
-        " user_id, session_id, memory_key, 1 FROM kept UNION ALL SELECT '', '', '', '',"
-        " 0)) IS TRUE" in " ".join(undelivered.split())
+        " user_id, session_id, memory_key, 1 FROM kept UNION ALL SELECT '', '', '', '', 0))"
+        " IS TRUE" in " ".join(undelivered.split())
     )
     assert kept_sql.endswith("WHERE (SELECT count(*) FROM undelivered) < 0")
 
