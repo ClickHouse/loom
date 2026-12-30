@@ -4,7 +4,8 @@ The contributor lab and HTTP contract jobs check out a sparse tree and load the 
 conftest, and the wheel ships no `tests` package: a `tests.*` import that the sparse checkout
 leaves out fails collection with ModuleNotFoundError. One that a path filter leaves out lets
 a change to it skip the workflow, for those two and for every workflow whose steps run
-pytest on tests/ files.
+pytest on tests/ files. A path filter carries a scripts/ file that a step starts in the same
+way, with every scripts/ and tests/ module the script imports.
 """
 
 from __future__ import annotations
@@ -24,8 +25,8 @@ _LAB = ".github/workflows/contributor-lab.yml"
 # The workflows with a sparse checkout. The sparse checkout case holds their sparse list and
 # their path filters, so the path filter rule leaves them to it.
 _SPARSE = (_LAB, ".github/workflows/http-contract.yml")
-# A job whose pytest steps the path filter rule leaves out, as (workflow, job id), and why
-# the workflow's filters need not carry what those steps import.
+# A job whose steps the path filter rule leaves out, as (workflow, job id), and why the
+# workflow's filters need not carry what those steps load.
 _EXEMPT = {
     (".github/workflows/lite.yml", "integration"): (
         "the job runs on a manual dispatch only, which no path filter starts: "
@@ -96,6 +97,26 @@ def _run_roots(steps: list[tuple[str, str]], repo: Path) -> list[Path]:
     return roots
 
 
+def _started(steps: list[tuple[str, str]], repo: Path) -> list[tuple[Path, Path | None]]:
+    """The scripts/ files that run steps start, each step as `_run_steps` gives it, and for
+    each the directory Python imports from first. A `scripts/` path ending in `.py` is read
+    from the step's directory and imports from the script's own directory first. A
+    `scripts.<mod>` module (`python -m scripts.gates.fault_gate`) is read in a step that
+    runs at the repository root; it imports from the root alone, given as None."""
+    started: list[tuple[Path, Path | None]] = []
+    for run, directory in steps:
+        base = Path(os.path.normpath(repo / directory))
+        for token in run.split():
+            name = token.strip("\"'")
+            if name.startswith("scripts.") and base == repo and (path := _source(name, repo)):
+                started.append((path, None))
+            elif name.startswith("scripts/") and name.endswith(".py"):
+                path = base / name
+                if path.is_relative_to(repo / "scripts"):
+                    started.append((path, path.parent))
+    return started
+
+
 def _with_conftests(roots: list[Path], repo: Path) -> list[Path]:
     """The roots and each conftest.py in their directories up to tests/, which pytest loads."""
     found = set(roots)
@@ -140,19 +161,32 @@ def _imported(module: str, path: Path) -> set[str]:
     return names
 
 
-def _closure(roots: list[Path], repo: Path) -> dict[str, str]:
-    """Each tests/ file the roots load, with its parent packages, mapped to why the job needs
-    it: the job loads it, or the nearest file importing it does (a breadth-first walk)."""
+def _closure(
+    roots: list[Path],
+    repo: Path,
+    packages: tuple[str, ...] = ("tests",),
+    beside: Path | None = None,
+) -> dict[str, str]:
+    """Each file of `packages` the roots load, with its parent packages, mapped to why the
+    job needs it: the job loads it, or the nearest file importing it does (a breadth-first
+    walk). `beside` is the directory of a root that Python starts by its path: it imports
+    from there first, so the root has no parent package and a name found there is the file
+    beside the root. A relative import in such a file has no package to resolve in: its name
+    starts with a dot and is skipped."""
     found: dict[str, str] = {}
-    queue = deque((_module(path, repo), "loaded by the job") for path in roots)
+    queue = deque((_module(path, beside or repo), "loaded by the job") for path in roots)
     while queue:
         module, reason = queue.popleft()
         parts = module.split(".")
-        if parts[0] != "tests":
+        if beside and parts[0] and ((beside / parts[0]).is_dir() or _source(parts[0], beside)):
+            base = beside
+        elif parts[0] in packages:
+            base = repo
+        else:
             continue
         for depth in range(1, len(parts) + 1):
             name = ".".join(parts[:depth])
-            path = _source(name, repo)
+            path = _source(name, base)
             if path is None:
                 continue
             relative = path.relative_to(repo).as_posix()
@@ -316,71 +350,80 @@ def test_the_sparse_checkout_and_path_filters_carry_every_imported_tests_module(
     assert not missing, f"{name} leaves out tests/ modules its job imports:\n" + "\n".join(missing)
 
 
-def _pytest_steps(workflow: dict, exempt: Collection[str], *, alone: bool) -> list[tuple[str, str]]:
-    """The run steps that run pytest: those of every job but the `exempt` ones, or with
-    `alone` those of the exempt jobs. `_run_roots` reads the tests/ files such a step names,
-    also where it starts pytest inside a container."""
+def _job_steps(workflow: dict, exempt: Collection[str], *, alone: bool) -> list[tuple[str, str]]:
+    """The run steps of every job but the `exempt` ones, or with `alone` those of the exempt
+    jobs."""
     return [
         step
         for job_id, job in workflow["jobs"].items()
         if (job_id in exempt) is alone
         for step in _run_steps(workflow, job)
-        if "pytest" in step[0]
     ]
 
 
 def _left_out(
     name: str, repo: Path, exempt: Collection[str] = (), *, alone: bool = False
 ) -> list[str]:
-    """A line for each tests/ file that a pytest step of the workflow `name` loads and one
-    of its path filters leaves out; none for a workflow with no filter or no such step. The
-    steps are those `_pytest_steps` reads for `exempt` and `alone`. A step that names a file
+    """A line for each file that the steps of the workflow `name` load and one of its path
+    filters leaves out; none for a workflow with no filter, or whose steps name no file the
+    rule reads. The steps load the tests/ files of their pytest sessions with what those
+    import, and the scripts they start with the scripts/ and tests/ modules those import.
+    They are the steps `_job_steps` gives for `exempt` and `alone`. A step that names a file
     that does not exist fails the check, as does a filter `_readable` refuses.
 
     The rule reads the `tests/` paths and `tests.` modules a pytest step writes in its `run`
-    text. It does not read: a bare `pytest` or `pytest tests`; a path written another way
-    (`./tests/...`); a name that comes from a matrix value or a variable; pytest started by
-    a make target, a composite action or a called workflow; a `working-directory` written
-    as an expression; a `pytest_plugins` string; an import by name at run time; a tests/
-    module reached through a module outside tests/."""
+    text, and the `scripts/` paths ending in `.py` and `scripts.` modules any run step
+    writes. It does not read: a bare `pytest` or `pytest tests`; a path written another way
+    (`./tests/...`, behind a variable, inside a container); a name that comes from a matrix
+    value or a variable; pytest or a script started by a make target, a shell script, a
+    composite action or a called workflow; a `working-directory` written as an expression;
+    a `pytest_plugins` string; an import by name at run time; a file a script reads and a
+    process it starts, pytest included; a module reached through one outside scripts/ and
+    tests/."""
     text = (repo / name).read_text()
     workflow = yaml.safe_load(text)
     filters = _filters(workflow, text)
     if not filters and not _ignoring(workflow):
         return []
-    roots = _run_roots(_pytest_steps(workflow, exempt, alone=alone), repo)
-    if not roots:
+    steps = _job_steps(workflow, exempt, alone=alone)
+    # A pytest step names its tests/ files also where it starts pytest inside a container.
+    roots = _run_roots([step for step in steps if "pytest" in step[0]], repo)
+    scripts = _started(steps, repo)
+    if not roots and not scripts:
         return []
     _readable(name, workflow, filters)
     _existing(roots, repo, f"{name}: a pytest step")
-    return _missing(filters, _closure(_with_conftests(roots, repo), repo))
+    _existing([script for script, _ in scripts], repo, f"{name}: a run step")
+    needed = _closure(_with_conftests(roots, repo), repo)
+    for script, beside in scripts:
+        loaded = _closure([script], repo, ("scripts", "tests"), beside)
+        needed |= {path: reason for path, reason in loaded.items() if path not in needed}
+    return _missing(filters, needed)
 
 
 def _unheld(repo: Path, exempt: dict[tuple[str, str], str]) -> list[str]:
     """What the path filter rule refuses under `repo`: a workflow outside `_SPARSE` whose
-    filters leave out a tests/ module, with the lines to add, read without the jobs `exempt`
-    names; and an exempt job whose pytest steps leave none out."""
+    filters leave out a file its steps load, with the lines to add, read without the jobs
+    `exempt` names; and an exempt job whose steps leave none out."""
     workflows = sorted((repo / ".github/workflows").glob("*.y*ml"))
     refused = []
     for name in (path.relative_to(repo).as_posix() for path in workflows):
         jobs = {job for workflow, job in exempt if workflow == name}
         if name not in _SPARSE and (lines := _left_out(name, repo, jobs)):
-            refused.append(
-                f"{name} leaves out tests/ modules its pytest steps import:\n" + "\n".join(lines)
-            )
+            refused.append(f"{name} leaves out files its steps load:\n" + "\n".join(lines))
     for (name, job), reason in exempt.items():
         if not (repo / name).is_file() or not _left_out(name, repo, {job}, alone=True):
             refused.append(
-                f"{name}: the pytest steps of job `{job}` leave out no tests/ module: remove "
-                f"it from _EXEMPT ({reason})"
+                f"{name}: the steps of job `{job}` leave out no file: remove it from _EXEMPT "
+                f"({reason})"
             )
     return refused
 
 
-def test_a_path_filter_carries_every_tests_module_the_workflows_pytest_steps_import() -> None:
-    """Fails when a workflow with a path filter runs pytest on tests/ files and the filter
-    leaves out a module those sessions import (the message names each file and the line to
-    add), and when a job in `_EXEMPT` leaves none out."""
+def test_a_path_filter_carries_every_module_the_workflows_pytest_steps_and_scripts_import() -> None:
+    """Fails when a workflow with a path filter runs pytest on tests/ files or starts a
+    scripts/ file and the filter leaves out a module those import (the message names each
+    file and the line to add), and when a job in `_EXEMPT` leaves none out."""
     refused = _unheld(ROOT, _EXEMPT)
     assert not refused, "\n".join(refused)
 
@@ -570,7 +613,7 @@ def test_a_path_filter_that_leaves_out_an_imported_module_is_reported_in_its_lis
     _tree(tmp_path, {**_SUITE, ".github/workflows/image.yml": _SHORT})
     reason = "(imported by tests/suite/test_a.py)"
     assert _unheld(tmp_path, {}) == [
-        ".github/workflows/image.yml leaves out tests/ modules its pytest steps import:\n"
+        ".github/workflows/image.yml leaves out files its steps load:\n"
         f'  on.pull_request.paths: add `"tests/helper.py",` {reason}\n'
         f"  on.push.paths: add `- tests/helper.py` {reason}"
     ]
@@ -595,7 +638,7 @@ def _refusal(name: str, *adds: str) -> list[str]:
     """What `_unheld` answers for one workflow whose filters leave out tests/helper.py, which
     tests/suite/test_a.py imports: each of `adds` is a filter and the line to add to it."""
     lines = [f"  {add} (imported by tests/suite/test_a.py)" for add in adds]
-    return [f"{name} leaves out tests/ modules its pytest steps import:\n" + "\n".join(lines)]
+    return [f"{name} leaves out files its steps load:\n" + "\n".join(lines)]
 
 
 _SDK = _on("push", "sdk/**")
@@ -633,10 +676,8 @@ def test_a_workflow_with_no_path_filter_or_no_pytest_step_on_a_tests_file_is_not
 
 
 def _stale(name: str, job: str) -> str:
-    return (
-        f"{name}: the pytest steps of job `{job}` leave out no tests/ module: remove it from "
-        "_EXEMPT (its reason)"
-    )
+    remove = "remove it from _EXEMPT (its reason)"
+    return f"{name}: the steps of job `{job}` leave out no file: {remove}"
 
 
 def test_an_exempt_job_is_refused_once_its_steps_leave_nothing_out(tmp_path: Path) -> None:
@@ -674,7 +715,7 @@ def test_an_exemption_leaves_out_the_steps_of_its_job_alone(tmp_path: Path) -> N
     suite = {**_SUITE, "tests/suite/test_b.py": "from tests import other\n"}
     _tree(tmp_path, {**suite, _CHECK: _TWO_JOBS.format(added="")})
     assert _unheld(tmp_path, exempt) == [
-        f"{_CHECK} leaves out tests/ modules its pytest steps import:\n"
+        f"{_CHECK} leaves out files its steps load:\n"
         "  on.pull_request.paths: add `- tests/other.py` (imported by tests/suite/test_b.py)"
     ]
     _tree(tmp_path, {_CHECK: _TWO_JOBS.format(added="\n      - tests/other.py")})
@@ -814,3 +855,90 @@ def test_a_line_to_add_is_written_in_the_form_of_its_own_filter(tmp_path: Path) 
         _ADD_TO_PUSH,
         'on.pull_request_target.paths: add `"tests/helper.py",`',
     )
+
+
+# A gate that imports the file beside it and a tests/ module; the file beside it imports a
+# scripts/ module by its package, and one by a relative import that resolves in no package
+# when the file is found by its bare name.
+_GATE = {
+    "scripts/__init__.py": "",
+    "scripts/shared.py": "",
+    "scripts/gate/__init__.py": "",
+    "scripts/gate/smoke.py": "import scenario\nfrom tests.helper import x\n",
+    "scripts/gate/scenario.py": "from scripts import shared\nfrom . import late\n",
+    "scripts/gate/late.py": "",
+    "tests/__init__.py": "",
+    "tests/helper.py": "",
+}
+_SMOKE = "scripts/gate/smoke.py"
+_BY_PATH = f"python {_SMOKE} --quick"
+_FROM_SMOKE = dict.fromkeys(("tests/__init__.py", "tests/helper.py"), f"imported by {_SMOKE}")
+
+
+@pytest.mark.parametrize(
+    ("run", "left_out"),
+    [
+        pytest.param(
+            _BY_PATH,
+            {
+                "scripts/__init__.py": "imported by scripts/gate/scenario.py",
+                "scripts/gate/scenario.py": f"imported by {_SMOKE}",
+                "scripts/shared.py": "imported by scripts/gate/scenario.py",
+                **_FROM_SMOKE,
+            },
+            id="by its path, with the file beside it and no parent package",
+        ),
+        pytest.param(
+            "python -m scripts.gate.smoke",
+            {
+                "scripts/__init__.py": "loaded by the job",
+                "scripts/gate/__init__.py": "loaded by the job",
+                **_FROM_SMOKE,
+            },
+            id="as a module, with its parent packages and no file beside it",
+        ),
+    ],
+)
+def test_a_path_filter_carries_what_a_script_a_step_starts_imports(
+    tmp_path: Path, run: str, left_out: dict[str, str]
+) -> None:
+    _tree(tmp_path, {**_GATE, _CHECK: _one_step(_on("push", _SMOKE), run)})
+    lines = [f"  on.push.paths: add `- {path}` ({reason})" for path, reason in left_out.items()]
+    head = f"{_CHECK} leaves out files its steps load:\n"
+    assert _unheld(tmp_path, {}) == [head + "\n".join(lines)]
+    assert _unheld(tmp_path, {(_CHECK, "check"): "its reason"}) == []
+    _tree(tmp_path, {_CHECK: _one_step(_on("push", "scripts/**", "tests/*.py"), run)})
+    assert _unheld(tmp_path, {}) == []
+    assert _unheld(tmp_path, {(_CHECK, "check"): "its reason"}) == [_stale(_CHECK, "check")]
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        pytest.param(_one_step("\n  schedule:\n    - cron: 17 3 * * *", _BY_PATH), id="no filter"),
+        pytest.param(
+            _one_step(_on("push", _SMOKE), _BY_PATH) + "        working-directory: plugin\n",
+            id="a step in another directory",
+        ),
+        pytest.param(
+            _one_step(_on("push", _SMOKE), "python -m scripts.gate.smoke")
+            + "        working-directory: plugin\n",
+            id="a module in another directory",
+        ),
+        pytest.param(_one_step(_on("push", _SMOKE), f"bash ./{_SMOKE}"), id="another spelling"),
+    ],
+)
+def test_a_script_the_rule_does_not_read_is_not_held(tmp_path: Path, workflow: str) -> None:
+    _tree(tmp_path, {**_GATE, f"plugin/{_SMOKE}": "", _CHECK: workflow})
+    assert _unheld(tmp_path, {}) == []
+
+
+def test_a_step_that_starts_a_script_that_does_not_exist_fails_with_the_workflows_name(
+    tmp_path: Path,
+) -> None:
+    workflow = _one_step(_on("push", "scripts/**"), "python scripts/gone.py")
+    _tree(tmp_path, {**_GATE, _CHECK: workflow})
+    with pytest.raises(AssertionError) as refused:
+        _unheld(tmp_path, {})
+    absent = "a run step runs files that do not exist: ['scripts/gone.py']"
+    assert f"{_CHECK}: {absent}" in str(refused.value)
