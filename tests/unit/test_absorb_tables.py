@@ -815,6 +815,7 @@ def test_a_rerun_leaves_the_fence_another_deployment_wrote_after_this_absorb_lan
         ("while it copies", ["copying"]),
         ("after its commit", ["copying", "revocations"]),
         ("erasure during copy", ["copying"]),
+        ("erasure during live copy", ["copying"]),
         ("erasure after commit", ["copying", "revocations"]),
     ],
 )
@@ -847,7 +848,7 @@ def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhi
 
     def erasures(src, database, orgs, seconds, stop):
         assert orgs == ["acme"] and not seconds
-        if fenced == "erasure during copy" or (
+        if fenced in {"erasure during copy", "erasure during live copy"} or (
             fenced == "erasure after commit" and "revocations" in events
         ):
             return frozenset({("acme", "completed-between-checks")})
@@ -863,7 +864,8 @@ def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhi
 
     def absorb_all(a: Any) -> Any:
         taken["now"] = fenced == "while it copies"
-        a.commit()
+        if a.final:
+            a.commit()
         taken["now"] = taken["now"] or fenced == "after its commit"
         return argparse.Namespace(rows=1, tables=[])
 
@@ -886,7 +888,9 @@ def test_a_last_pass_is_refused_when_another_deployment_takes_the_source_meanwhi
     monkeypatch.setattr(cc, "absorb_telemetry", lambda a, pair: None)
     monkeypatch.setattr(cc, "absorb_all", absorb_all)
     landing = instance_absorb._Landing(checked, ["acme"], "absorb:d1:acme", None, Fence())  # type: ignore[arg-type]
-    request = instance_absorb.Request(clickhouse="http://source:8123", dry_run=False)
+    request = instance_absorb.Request(
+        clickhouse="http://source:8123", dry_run=False, live=fenced == "erasure during live copy"
+    )
     if fenced is None:
         assert landing.run(request, {}, {}, lambda line: None, lambda: False).landed
     elif fenced.startswith("erasure"):

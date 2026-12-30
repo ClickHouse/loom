@@ -1586,6 +1586,7 @@ class _Landing:
                 # Every last pass: a copy recorded already is checked against the source again.
                 side.copy(a, reseal)
             else:
+                self._refuse_new_erasures()
                 self._revocations(say, a.held)
 
         a.commit = commit
@@ -1605,6 +1606,9 @@ class _Landing:
             raise AbsorbRefused(str(e)) from None
         except (move_ch.MoveRefused, RuntimeError, objects.ObjectStoreError) as e:
             raise AbsorbRefused(f"{e}; run it again to resume") from None
+        # A live pass skips the commit callback that releases the accounts.
+        if self.side is None:
+            self._refuse_new_erasures()
         say(f"✓ copied {report.rows:,} rows of {', '.join(orgs)}")
         if request.live:
             held = (
@@ -1637,13 +1641,15 @@ class _Landing:
             raise _taken_elsewhere(
                 self.checked, self.absorb_id, e, selected=self.source_orgs
             ) from None
-        if self.side is None:
-            current = _wait_for_erasures(src, source.database, self.source_orgs, 0, lambda: False)
-            if current - self.erasures:
-                raise AbsorbRefused(
-                    "an erasure was requested on the source during the copy. "
-                    "Run the absorb again with the source stopped"
-                )
+
+    def _refuse_new_erasures(self) -> None:
+        src, source = self.there
+        current = _wait_for_erasures(src, source.database, self.source_orgs, 0, lambda: False)
+        if current - self.erasures:
+            raise AbsorbRefused(
+                "an erasure was requested on the source during the copy. "
+                "Run the absorb again with the source stopped"
+            )
 
     def _revocations(self, say: Say, held: list[str]) -> None:
         """With ClickHouse alone, copy the orgs' token revocations before the identity

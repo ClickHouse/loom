@@ -577,8 +577,8 @@ instead of replacing:
 - **Source erasures.** Every ClickHouse-only absorb checks the original
   org names for unfinished erasures before copying. It records the completed
   request ids in memory and checks again before releasing accounts and
-  before recording the landing. Even a request that finishes between
-  checks stops that pass.
+  at the end of each copy, including a live pass. Even a request that
+  finishes between checks stops that pass.
 - **Passes and the cutover.** Each attached partition is recorded in `move_partitions`
   under the absorb's id with the source's part set and a digest of the run's orgs. The id
   is `*` for a run that brings every org the source holds, whether it names them or not,
