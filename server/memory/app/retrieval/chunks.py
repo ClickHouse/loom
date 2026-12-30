@@ -647,10 +647,10 @@ async def _chunk_query(ch: _CHClient, sql: str, params: dict[str, Any]) -> list[
     return await _call_retrying_empty_block(lambda: ch.query_all(sql, params=params), leg="chunk")
 
 
-# A chunk's parent as `_chunk_parent_pred` matches it: (namespace, agent, user_id,
-# session_id, parent key), in the namespace the chunk is stored in, a blank user or
-# session read as '-'.
-_Parent = tuple[str, str, str, str, str]
+# A chunk's parent as `_chunk_parent_pred` matches it: the row of the chunk's identity
+# and parent key in the namespace the chunk is stored in, a blank user or session read
+# as '-'.
+_Parent = RowKey
 
 
 def _dash(value: Any) -> str:
@@ -661,7 +661,7 @@ def _dash(value: Any) -> str:
 def _parent_of(r: dict[str, Any]) -> _Parent:
     # Every statement of the leg selects the chunk's namespace: a row without one fails
     # the head read, which drops the leg, rather than reading its parent nowhere.
-    return (
+    return _Parent(
         str(r["namespace"]),
         str(r.get("agent") or ""),
         _dash(r.get("user_id")),
@@ -677,9 +677,10 @@ def _spellings(value: str) -> tuple[str, ...]:
 
 def _stored(parent: _Parent) -> list[RowKey]:
     """The rows a head of `parent` may be stored as."""
-    namespace, agent, user, session, key = parent
     return [
-        RowKey(namespace, agent, u, s, key) for u in _spellings(user) for s in _spellings(session)
+        parent._replace(user_id=u, session_id=s)
+        for u in _spellings(parent.user_id)
+        for s in _spellings(parent.session_id)
     ]
 
 
@@ -720,8 +721,8 @@ class _ParentHeads:
         return [r for r in rows if self._served[_parent_of(r)]]
 
     async def _read_heads(self, parents: Sequence[_Parent]) -> None:
-        keys = [k for p in parents if p[4] for k in _stored(p)]
-        new_keys = sorted({p[4] for p in parents if p[4]} - self._keys.keys())
+        keys = [k for p in parents if p.memory_key for k in _stored(p)]
+        new_keys = sorted({p.memory_key for p in parents if p.memory_key} - self._keys.keys())
         read = await pg_memory.parent_heads(self._q.org, self._q.namespace, keys, new_keys)
         for parent in parents:
             found = [h for k in _stored(parent) if (h := read.heads.get(k)) is not None]

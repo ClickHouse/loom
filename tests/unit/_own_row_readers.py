@@ -13,24 +13,25 @@ from server.core.per_item_scope import Items, PerItemScope, Rows
 # the reader holds on its own rows (`own_only`), or a set that carries items under a
 # request that serves its own per-item rows (`own`).
 OWN_MODES = ("own_only", "per_item_under_own")
+# The reader's target and org, the writer its own rows name, and the shadow's set it reads
+# on them.
+TARGET, ORG, WRITER, LABEL_SET = "n", "o", "me", 7
 
 
-def own_reader(
-    own: str, target: str = "n", *, org: str = "o", writer: str = "me", label_set: int = 7
-) -> tuple[LabelScope, AbstractContextManager[None]]:
-    """A reader of `target` and of its shadow's `label_set` on the rows `writer` wrote, as
-    `own` (one of `OWN_MODES`) reads them, and the block its request reads in."""
-    shadow = naming.shadow_of(target)
+def own_reader(own: str) -> tuple[LabelScope, AbstractContextManager[None]]:
+    """A reader of `TARGET` and of its shadow's `LABEL_SET` on the rows `WRITER` wrote, as
+    `own` (one of `OWN_MODES`) reads them, and the per-item block its request reads in."""
+    shadow = naming.shadow_of(TARGET)
     if own == "own_only":
         reader = LabelScope(
-            targets=(target,), org=org, own_only={shadow: frozenset({label_set})}, own_actor=writer
+            targets=(TARGET,), org=ORG, own_only={shadow: frozenset({LABEL_SET})}, own_actor=WRITER
         )
         return reader, nullcontext()
     reader = LabelScope(
-        targets=(target,),
-        org=org,
-        shadows={shadow: (label_set,)},
-        per_item={shadow: frozenset({label_set})},
-        own_actor=writer,
+        targets=(TARGET,),
+        org=ORG,
+        shadows={shadow: (LABEL_SET,)},
+        per_item={shadow: frozenset({LABEL_SET})},
+        own_actor=WRITER,
     )
-    return reader, per_item_scope.bound(PerItemScope(Items.NONE, Rows.OWN, own_actor=writer))
+    return reader, per_item_scope.bound(PerItemScope(Items.NONE, Rows.OWN, own_actor=WRITER))

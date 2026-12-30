@@ -895,9 +895,10 @@ row in its shadow, and only for the hits the legs' condition admitted. So do the
 rank or explain a hit: the pin, lock or attestation that holds its boost
 (`reads.fetch_holds`, the newest version of the row in the namespace it is stored in, never
 a row of the same identity under the other name) and its `entity_via`
-(`output._fill_entity_via`). A procedure's key vector is the newest row of its key the whole
-condition admits, named by the target (`procedure._load_key_embeddings`). Under the Postgres
-authority the chunk leg reads a chunk's parent head in the namespace the chunk is stored in
+(`output._fill_entity_via`). A procedure's key vector is the newest row of its key that
+holds a key vector and that the whole condition admits within the request's read scope,
+named by the target (`procedure._load_key_embeddings`). Under the Postgres authority the
+chunk leg reads a chunk's parent head in the namespace the chunk is stored in
 (`pg_memory.parent_heads`) and drops the chunk when that head is not served, as ClickHouse's
 `NOT IN loom.memory FINAL` keyed by the chunk's namespace does. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target

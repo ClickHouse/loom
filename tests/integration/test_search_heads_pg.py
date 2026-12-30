@@ -6,14 +6,16 @@ beside the leg's `NOT IN loom.memory FINAL` and its parent dates, classes and pr
 flag). The rows are written to the test ClickHouse and to a Postgres database of the
 test's own: a key's session copies, another user's copy and a deleted head, read by a
 whole-namespace and a scoped reader; a memory.set chunk and a chunk of a key held in other
-sessions, under their classes and attestations. Each head is stored as a commit stores it,
-without the fields at their default (`pg_memory.sparse_row`)."""
+sessions, under their classes and attestations, and parents in the namespace's shadow
+under label sets the reader does or does not read. Each head is stored as a commit stores
+it, without the fields at their default (`pg_memory.sparse_row`)."""
 
 from __future__ import annotations
 
 import os
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -28,9 +30,13 @@ from tests.unit.test_chunk_leg_pg_heads import (
     _ATTESTED,
     _CHUNKS,
     _PARENTS,
+    _READER,
     _SERVED,
     _SERVED_CLASSES,
     _SERVED_HELD,
+    _SHADOW,
+    _SHADOW_CHUNKS,
+    _SHADOW_PARENTS,
     _class,
     _user,
 )
@@ -58,6 +64,7 @@ _COLUMNS = [
     "source_class",
     "verified_by",
     "verified_sha256",
+    "label_set_id",
 ]
 _DATES = ("tombstoned_at", "temporal_anchor", "valid_at")
 # The content hash every row stores, which an attestation binds by naming it.
@@ -107,6 +114,7 @@ async def _write(ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]
             "source_class": "asserted",
             "verified_by": "",
             "verified_sha256": "",
+            "label_set_id": 0,
             **r,
         }
         for r in rows
@@ -234,10 +242,24 @@ def _vector(cos: float) -> list[float]:
 async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
     stores: tuple[Any, Any], ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The unit fixture's parents and chunks, with those of the namespace's shadow, for a
+    reader of the shadow's set 7: a chunk is judged by its parent's head in the namespace
+    it is stored in, so the kept version of `near` in the shadow leaves its chunk in the
+    namespace served, and the shadow chunk of `hid` is dropped for its parent's head
+    there, which the reader's labels hide."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
     from server.memory.app.retrieval.chunks import _search_memory_chunks
 
     conn, ch = stores
     org = unique_org("search-heads-chunks")
+    reader = replace(_READER, org=org)
+
+    async def scope(scope_org: str, targets: Any) -> LabelScope:
+        return reader
+
+    # The Postgres head reads take the request's scope as the leg's statements do.
+    monkeypatch.setattr(label_scope, "scope", scope)
 
     def when(text: str | None) -> datetime | None:
         return datetime.fromisoformat(text) if text else None
@@ -245,7 +267,7 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
     def attested(session: str, key: str) -> bool:
         return (session, key) in _ATTESTED
 
-    parents = [
+    parents: list[dict[str, Any]] = [
         {
             "agent": "bot",
             "user_id": _user(session),
@@ -263,15 +285,27 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
             ),
         }
         for session, key, status, deleted, anchor, valid in _PARENTS
+    ] + [
+        {
+            "namespace": _SHADOW,
+            "agent": "bot",
+            "user_id": "u",
+            "session_id": session,
+            "memory_key": key,
+            "temporal_anchor": when(anchor),
+            "label_set_id": label_set,
+        }
+        for session, key, label_set, anchor in _SHADOW_PARENTS
     ]
     await _write(ch_client, conn, org, parents)
     ch_client.insert(
         "loom.memory_embeddings",
         [
-            [org, "n", p["agent"], p["user_id"], p["session_id"], p["memory_key"], "semantic"]
-            + ["private", "v", _vector(0.1), _vector(0.1), "m", 3072, p["status"]]
-            + [p["tombstoned_at"], p["temporal_anchor"], p["valid_at"], p["source_class"]]
-            + [int(attested(p["session_id"], p["memory_key"]))]
+            [org, p.get("namespace", "n"), p["agent"], p["user_id"], p["session_id"]]
+            + [p["memory_key"], "semantic", "private", "v", _vector(0.1), _vector(0.1), "m"]
+            + [3072, p.get("status", "active"), p.get("tombstoned_at"), p["temporal_anchor"]]
+            + [p.get("valid_at"), p.get("source_class", "asserted")]
+            + [int(attested(p["session_id"], p["memory_key"])), p.get("label_set_id", 0)]
             for p in parents
         ],
         column_names=[
@@ -287,14 +321,20 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
             *_DATES,
             "source_class",
             "verified",
+            "label_set_id",
         ],
     )
+    chunks = [(*chunk, "n", 0) for chunk in _CHUNKS] + [
+        (session, index, parent, cos, "u", _SHADOW, label_set)
+        for session, index, parent, cos, label_set in _SHADOW_CHUNKS
+    ]
     ch_client.insert(
         "loom.memory_chunks",
         [
-            [org, "n", "bot", user, session, index, "a" * 64]
+            [org, ns, "bot", user, session, index, "a" * 64]
             + [f"harbor binoculars {session} {index}", _vector(cos), "m", 3072, parent]
-            for session, index, parent, cos, user in _CHUNKS
+            + [label_set]
+            for session, index, parent, cos, user, ns, label_set in chunks
         ],
         column_names=[
             "org",
@@ -309,6 +349,7 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
             "embedding_model",
             "embedding_dim",
             "parent_memory_key",
+            "label_set_id",
         ],
     )
     ch_client.insert(
@@ -334,6 +375,7 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
         entity_filter=[],
         query_text="harbor binoculars",
         top_k=2,
+        label=reader,
     )
 
     async def served() -> list[tuple[str, str, str, str, bool | None]]:

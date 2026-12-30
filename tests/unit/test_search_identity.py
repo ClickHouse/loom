@@ -14,7 +14,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import identity as identity_app
 from server.memory.app.search import computed, context, output, scope, side_legs
-from tests.unit._own_row_readers import OWN_MODES, own_reader
+from tests.unit._own_row_readers import LABEL_SET, ORG, OWN_MODES, TARGET, WRITER, own_reader
 from tests.unit.ch_fake import RecordingCH, identity_has_time
 from tests.unit.test_identity import _ch, _decision
 
@@ -427,30 +427,30 @@ async def test_row_entities_reads_a_shadow_the_reader_reads_on_its_own_rows(
 
     if CLICKHOUSE is None:
         pytest.skip("clickhouse binary not installed")
-    shadow = naming.shadow_of("n")
-    reader, rows = own_reader(own)
+    shadow = naming.shadow_of(TARGET)
+    reader, per_item_block = own_reader(own)
 
     async def read_scope(org: str, targets: Any) -> LabelScope:
-        assert list(targets) == ["n"]
+        assert list(targets) == [TARGET]
         return reader
 
     monkeypatch.setattr(label_scope, "scope", read_scope)
     setup = [ddl("memory"), ddl_less_vector_codec("memory_embeddings")]
-    for agent, actor, names in (("a", "me", "tommy"), ("b", "them", "tom")):
+    for agent, actor, names in (("a", WRITER, "tommy"), ("b", "them", "tom")):
         setup += [
             "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-            f" value, version, label_set_id, actor) VALUES ('o', '{shadow}', '{agent}', '-',"
-            f" '-', 'k', 'v', 1, 7, '{actor}')",
+            f" value, version, label_set_id, actor) VALUES ('{ORG}', '{shadow}', '{agent}',"
+            f" '-', '-', 'k', 'v', 1, {LABEL_SET}, '{actor}')",
             "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
             " memory_key, version, label_set_id, entities, memory_type, scope,"
-            f" embedding_model) VALUES ('o', '{shadow}', '{agent}', '-', '-', 'k', 1, 7,"
-            f" ['{names}'], 'semantic', 'private', 'm')",
+            f" embedding_model) VALUES ('{ORG}', '{shadow}', '{agent}', '-', '-', 'k', 1,"
+            f" {LABEL_SET}, ['{names}'], 'semantic', 'private', 'm')",
         ]
-    with rows:
+    with per_item_block:
         found = await row_entities(
             LocalCH(*setup),  # type: ignore[arg-type]
-            org="o",
-            namespaces=["n"],
+            org=ORG,
+            namespaces=[TARGET],
             keys=["k"],
             scope=WHOLE_NAMESPACE,
         )

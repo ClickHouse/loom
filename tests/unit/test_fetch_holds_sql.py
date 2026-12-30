@@ -11,7 +11,7 @@ import pytest
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
 from server.memory.store.reads import Hold, HoldKey, fetch_holds, hold_key
-from tests.unit._own_row_readers import OWN_MODES, own_reader
+from tests.unit._own_row_readers import LABEL_SET, ORG, OWN_MODES, TARGET, WRITER, own_reader
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -109,14 +109,19 @@ async def test_a_shadow_read_on_the_readers_own_rows_reads_their_holds(
     the reader's row there, so its hold is read there too. Fails when the names are
     rendered for no table, where a set read on the reader's own rows reads as none and the
     row reads no hold."""
-    shadow = naming.shadow_of("n")
+    shadow = naming.shadow_of(TARGET)
     kept = KeptCH(tmp_path, ddl("memory"))
-    columns = {"pinned": "1", "label_set_id": "7", "actor": "'me'"}
+    columns = {
+        "org": f"'{ORG}'",
+        "pinned": "1",
+        "label_set_id": str(LABEL_SET),
+        "actor": f"'{WRITER}'",
+    }
     await _write(kept, "mine", 1, columns, at=(shadow, "-"))
-    reader, rows = own_reader(own)
+    reader, per_item_block = own_reader(own)
     row = {"namespace": shadow, "agent": "a", "user_id": "-", "session_id": "-"}
     asked = hold_key({**row, "memory_key": "mine"})
-    with rows:
-        assert await fetch_holds("o", reader, [asked], ch=kept) == {
+    with per_item_block:
+        assert await fetch_holds(ORG, reader, [asked], ch=kept) == {
             asked: Hold(pinned=True, held=False)
         }

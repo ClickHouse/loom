@@ -538,9 +538,9 @@ async def _load_key_embeddings(
     out: dict[tuple[str, str], list[float]] = {}
     for r in rows:
         emb = list(r.get("key_embedding") or [])
-        named = (label_scope.present(str(r.get("namespace"))), str(r.get("memory_key")))
-        if emb and int(r.get("key_dim") or 0) == len(emb) and named not in out:
-            out[named] = [float(x) for x in emb]
+        ident = (label_scope.present(str(r.get("namespace"))), str(r.get("memory_key")))
+        if emb and int(r.get("key_dim") or 0) == len(emb) and ident not in out:
+            out[ident] = [float(x) for x in emb]
     return out
 
 
