@@ -17,9 +17,9 @@ import pytest
 
 from server.auth import field_access
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
-from server.core.field_classes import EVERY, MASKED, Declaration
+from server.core.field_classes import EVERY, MASKED, Declaration, Held
 from server.knowledge.api.models_anchors import DraftOut
-from server.knowledge.api.models_citations import CitationAnswer
+from server.knowledge.api.models_citations import CitationAnswer, CitationRef
 from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput, KnowledgeDraftDecideOutput
 from server.knowledge.api.models_knowledge import (
     DatasetOut,
@@ -30,6 +30,7 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import (
     citation_passage,
+    citations,
     client_channel,
     corrections,
     datasets,
@@ -42,7 +43,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.app import correction_plan as plans
-from server.knowledge.domain.citations import compared_text, locate_each, passage
+from server.knowledge.domain.citations import compared_text
 from server.knowledge.store import corrections as corrections_store
 from server.knowledge.store import document_drafts, mirrors
 from server.knowledge.store import field_classes as store
@@ -53,6 +54,9 @@ from tests.unit._field_class_world import ClassedWorld, classed_world
 ORG = "acme"
 VALUE = "ACME-1234"
 SHA = "a" * 64
+QUOTE = "the plan is the annual one"
+# The stored words of a passage that is its own: its compared form is the stored text.
+_OWN: Any = object()
 
 
 @pytest.fixture
@@ -69,10 +73,29 @@ def _unread_noted() -> bool:
     return any("field_classes_unread" in note for note in degradations.current())
 
 
-def _passage(uri: str, text: str, spans: list[list[int]]) -> citation_passage.Passage:
+def _passage(
+    uri: str, text: str, spans: list[list[int]], *, source: str | None = _OWN
+) -> citation_passage.Passage:
+    """A found quote's passage `text` of the document at `uri`, cut from the stored words
+    `source`: its own text unless given, None for words that are not known."""
     answer = CitationAnswer(verdict="found", recheck=f"0:32:{'b' * 64}", text_sha256=SHA)
     answer._stored_at = ("support", uri)
+    answer._passage_source = text if source is _OWN else source
     return citation_passage.Passage(answer, text, spans)
+
+
+def _document(text: str) -> str:
+    return f"Opening words. The renewal call with {text}: {QUOTE}. Closing words."
+
+
+def _checked(uri: str, content: str) -> citation_passage.Passage:
+    """The passage around QUOTE as the quote check cuts it from `content`, the text of the
+    document at `uri`, with the stored words the check keeps for it."""
+    pending = citations._Pending(0, CitationRef(key=uri, version=3), QUOTE, "")
+    (answer,) = citations._verdicts([pending], content, 3, passages=True).values()
+    assert answer.verdict == "found"
+    answer._stored_at = ("support", uri)
+    return citation_passage.Passage(answer, answer._passage, answer._quote_spans)
 
 
 def _cited(uri: str) -> dict[str, Any]:
@@ -141,32 +164,99 @@ async def test_a_corrections_passage_masks_a_value_in_the_form_quotes_are_compar
     """The passage around a quote is cut from the compared form of its document. Fails
     when a mask does not find there the compared form of a value of a class the writer
     lacks, whole or as the part of it a cut passage begins or ends with, when the quote's
-    span does not select the quote in the masked passage, or when the passage is not
-    counted once."""
+    span does not select the quote in the masked passage, when the passage is not
+    counted once, or when a passage that reads as its stored words do once masked and
+    compared reads `masked` whole."""
     world.value("t/1", stored)
-    quote = "the plan is the annual one"
     form = compared_text(stored)
-    text = compared_text(f"Opening words. The renewal call with {stored}: {quote}. Closing words.")
-    ((token, _),) = locate_each(text, [quote])
-    around, spans = passage(text, token)
+    check = _checked("t/1", _document(stored))
+    around = check.passage
     assert form in around and form != stored
 
-    async def served(excerpt: str, quoted: list[list[int]]) -> tuple[str, str]:
+    async def served(cut: citation_passage.Passage) -> tuple[str, str]:
         """The masked passage and what its quote span selects in it."""
-        ((shown,),) = await citation_passage.masked(
-            ORG, [[_passage("t/1", excerpt, quoted)]], written=False
-        )
+        ((shown,),) = await citation_passage.masked(ORG, [[cut]], written=False)
         ((low, high),) = shown.quote_spans
         return shown.passage, shown.passage[low:high]
 
-    assert await served(around, spans) == (around.replace(form, MASKED), quote)
+    assert await served(check) == (around.replace(form, MASKED), QUOTE)
     assert world.counted == [("customer_id", "corrections", 1)]
     # A passage cut inside the compared form, at its start and at its end.
-    begins, ends = f"{form[2:]}: {quote}.", f"{quote} for {form[:-2]}"
+    begins, ends = f"{form[2:]}: {QUOTE}.", f"{QUOTE} for {form[:-2]}"
     at = len(form[2:]) + 2
-    assert await served(begins, [[at, at + len(quote)]]) == (f"{MASKED}: {quote}.", quote)
-    assert await served(ends, [[0, len(quote)]]) == (f"{quote} for {MASKED}", quote)
+    assert await served(_passage("t/1", begins, [[at, at + len(QUOTE)]])) == (
+        f"{MASKED}: {QUOTE}.",
+        QUOTE,
+    )
+    assert await served(_passage("t/1", ends, [[0, len(QUOTE)]])) == (
+        f"{QUOTE} for {MASKED}",
+        QUOTE,
+    )
     assert world.counted == [("customer_id", "corrections", 1)] * 3
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        pytest.param("ACME Corp", "\u2116ACME Corp", id="sign before a name"),
+        pytest.param("4471", "contract \u21164471", id="sign before a number"),
+        pytest.param("ACME-70", "ACME-70\u338f", id="sign after"),
+        pytest.param("ACME Corp", "ACME Corp\u0301", id="mark after"),
+        pytest.param("Socie", "Socie\u0301te\u0301 Corp", id="value that ends before a mark"),
+        pytest.param("ACME Core\u0301", "ACME Core\u0301\u0323", id="second mark after"),
+    ],
+)
+async def test_a_corrections_passage_reads_the_word_edges_of_the_stored_words_it_was_cut_from(
+    world: ClassedWorld, value: str, text: str
+) -> None:
+    """The compared form folds a sign that is no word character to letters or digits and
+    composes a mark into the letter before it, so a value that stands on whole words in
+    the stored text has a word character beside it in the passage. Fails when such a
+    passage does not read `masked` whole with its quote's span the mask, when it is not
+    counted once under the value's class, or when a request that reads the class is
+    served a changed passage or reads the item's values."""
+    world.value("t/1", value)
+    check = _checked("t/1", _document(text))
+    assert check.answer._passage_source not in (None, check.passage)
+
+    ((shown,),) = await citation_passage.masked(ORG, [[check]], written=False)
+
+    assert (shown.passage, shown.quote_spans) == (MASKED, [[0, len(MASKED)]])
+    assert world.counted == [("customer_id", "corrections", 1)]
+    world.held["support"] = Held(False, frozenset({"customer_id"}))
+    world.reads.clear()
+    ((shown,),) = await citation_passage.masked(ORG, [[check]], written=False)
+    assert (shown, world.reads) == (check, [])
+
+
+async def test_a_corrections_passage_whose_stored_words_are_not_known_reads_masked_whole(
+    world: ClassedWorld,
+) -> None:
+    """Fails when a passage whose stored words the check could not keep is served as cut
+    where its document holds a value of a class the writer lacks, or reads `masked` where
+    its document holds none. Fails also when a text that holds the value, beside a cut
+    that selects none of it, runs past it or starts before it, and names stored words,
+    does not read `masked` whole."""
+    world.value("t/1", VALUE)
+    text = "Checkout fails since Monday"
+    checks = [
+        [_passage("t/1", text, [[0, 14]], source=None)],
+        [_passage("t/2", text, [[0, 14]], source=None)],
+    ]
+
+    ((classed,), (plain,)) = await citation_passage.masked(ORG, checks, written=False)
+
+    assert (classed.passage, classed.quote_spans) == (MASKED, [[0, len(MASKED)]])
+    assert (plain.passage, plain.quote_spans) == (text, [[0, 14]])
+    assert world.counted == [("customer_id", "corrections", 1)]
+    held = f"Checkout fails for {VALUE} since Monday"
+    cuts = [(9, 9, held), (0, len(held) + 1, held), (-1, len(held), held)]
+    for n, cut in enumerate(cuts, start=2):
+        (outside,) = await field_masking.masked_texts(
+            ORG, [(("support", "t/1"), held)], "corrections", cut_from=[[cut]]
+        )
+        assert (outside.text, outside.cuts) == (MASKED, ((0, len(held)),))
+        assert world.counted == [("customer_id", "corrections", 1)] * n
 
 
 @pytest.mark.parametrize(

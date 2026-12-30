@@ -874,8 +874,8 @@ test("Curator separates live findings from the requirement blocking scheduled re
               memory_id: "first",
               memory_key: "hint:first",
               agent: "analyst",
-              user_id: "-",
-              session_id: "-",
+              user_id: "analyst-".repeat(12),
+              session_id: "run-7",
               title: "Runbook changed",
               code: "stale_link",
             },
@@ -895,6 +895,9 @@ test("Curator separates live findings from the requirement blocking scheduled re
   await expect(schedule.getByRole("button", { name: "Curator run history" })).toBeVisible();
   await expect(schedule).not.toContainText("is due");
   await expect(page.getByRole("button", { name: "hint:first" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "hint:first" })).toHaveAccessibleDescription(
+    `Memory · Agent analyst · User ${"analyst-".repeat(12)} · Session run-7`,
+  );
   expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
   expect(await violations(page)).toEqual([]);
 });
@@ -942,7 +945,15 @@ for (const width of [1400, 375]) {
             },
           ],
         },
-        stale: { items: [{ ...current, title: "Linked code changed", code: "stale_link" }] },
+        stale: {
+          items: Array.from({ length: 10 }, (_, i) => ({
+            ...current,
+            memory_id: i ? `other-${i}` : current.memory_id,
+            memory_key: i ? `hint:other-${i}` : current.memory_key,
+            title: "Linked code changed",
+            code: "stale_link",
+          })),
+        },
       },
       "memory.definitions.disputes": { disputes: [], compared: 0, skipped: 0, unread_names: [] },
       "memory.definitions.list": { definitions: [], count: 0, ceiling: 500 },
@@ -1016,8 +1027,10 @@ for (const width of [1400, 375]) {
     expect(box!.y + box!.height).toBeLessThanOrEqual(row!.y + row!.height);
     await expect(button("hint:current")).toHaveCount(0);
     await check();
-    await button("Out of date (1)").press("Enter");
+    await button("Out of date (10)").press("Enter");
     await expect(button("hint:current")).toBeFocused();
+    await expect(page.getByRole("heading", { name: "Out of date", exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(button("hint:current")).toBeInViewport({ ratio: 1 });
     await expect(button("hint:flagged")).toHaveCount(0);
     await button("Full report").click();
     await button("hint:current").focus();

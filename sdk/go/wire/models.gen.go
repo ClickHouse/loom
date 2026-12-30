@@ -8102,6 +8102,9 @@ type CuratorEstimate struct {
 type CuratorFinding struct {
 	MemoryID   string                          `json:"memory_id"`
 	MemoryKey  string                          `json:"memory_key"`
+	Agent      Optional[string]                `json:"agent,omitempty"`
+	UserID     Optional[string]                `json:"user_id,omitempty"`
+	SessionID  Optional[string]                `json:"session_id,omitempty"`
 	Code       string                          `json:"code"`
 	Title      string                          `json:"title"`
 	Count      *int64                          `json:"count,omitempty"`
