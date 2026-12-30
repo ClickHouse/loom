@@ -124,14 +124,23 @@ test.describe("phone header", () => {
     await page.goto("/documents");
     const row = page.locator("main [data-doc-row]").first();
     await expect(row.getByText(/Source date/)).toBeVisible();
-    const file = row.getByText("guide.md", { exact: true });
+    const preview = row.getByRole("button", { name: /^Preview / });
+    await expect(preview).toHaveAccessibleDescription("6 chunks");
+    // The filename is the first text node on a line that clips overflow.
+    const line = row.locator("span.truncate").filter({ hasText: /^guide\.md/ });
     const fits = () =>
-      file.evaluate((el) => el.getBoundingClientRect().right <= el.parentElement!.getBoundingClientRect().right);
+      line.evaluate((el) => {
+        const name = document.createRange();
+        name.selectNode(el.firstChild!);
+        const { width, right } = name.getBoundingClientRect();
+        return width > 0 && right <= el.getBoundingClientRect().right;
+      });
     expect(await fits()).toBe(true);
     await page.setViewportSize({ width: 390, height: 812 });
     await page.getByRole("button", { name: "View", exact: true }).click();
     await page.getByRole("menuitemradio", { name: "Most chunks" }).click();
     await expect(row.getByText("6 chunks", { exact: true })).toBeVisible();
+    await expect(preview).toHaveAccessibleDescription("6 chunks");
     expect(await fits()).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
