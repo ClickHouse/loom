@@ -420,6 +420,32 @@ class Evidence:
             (joint & first and joint & second) or lead.left.supported & lead.right.supported
         )
 
+    def supports_pair(
+        self, lead: _File, best: _Partner, distinct: tuple[Set[bytes], Set[bytes]]
+    ) -> bool:
+        if best.edge:
+            state = best.edge.kind == "state"
+            if (not state or best.gain <= 0) and self.supports_both(lead, distinct):
+                # Repeated log lines can outscore the code that performs the action.
+                doc = next((d for d in self.docs if d.path == best.file.whole.path), None)
+                asked = (distinct[0] | distinct[1]) - self.observation
+                return doc is None or any(_in_code(doc, word) for word in asked)
+            if state:
+                return True
+        # A typed call can name one action without explaining the other.
+        for words, first, second in (
+            (distinct[0], lead.left, best.file.left),
+            (distinct[1], lead.right, best.file.right),
+        ):
+            if best.edge and best.edge.kind == "typed" and best.edge.terms & words:
+                continue
+            a, b = words & first.code_terms, words & second.code_terms
+            if not a and not b:
+                return False
+            if not best.edge and a.isdisjoint(b) and (a | b) <= self.observation:
+                return False
+        return True
+
     def covered(self, caller: str, sites: set[int], target: _File) -> bool:
         doc = next((d for d in self.docs if d.path == caller), None)
         if not doc or not sites:
@@ -523,6 +549,8 @@ def _choose(
                 single = evidence.unlinked(lead, best.file, ranked[1:], distinct)
                 if single is not None:
                     return single
+            if evidence and not evidence.supports_pair(lead, best, distinct):
+                return ()
             return lead.whole.path, best.file.whole.path
     if (
         observed
