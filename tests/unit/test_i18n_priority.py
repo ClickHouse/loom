@@ -75,6 +75,9 @@ def test_each_rollout_language_has_a_glossary_and_a_site_slot() -> None:
     assert indexnow.LANGUAGES == t.ROLLOUT_LANGUAGES
     assert prepared == set(t.ROLLOUT_LANGUAGES)
     assert set(t.ROLLOUT_LANGUAGES) <= set(site.DOCUMENTATION)
+    frame = (ROOT / "docs/components/site-frame-copy.ts").read_text()
+    assert 'docs: "Документация"' in frame
+    assert "на английском" not in frame
     for lang in t.LANGUAGES:
         assert f'code: "{lang.code}"' in config
         pairs = dict(t.glossary_pairs(lang.code))
