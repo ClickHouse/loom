@@ -29250,6 +29250,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       needs none. `tests/unit/test_rollback_readable_totals.py` checks N's side; the
       mixed-version gate does not check this rule.
 
+1129. **A `user_id` erasure deletes the cached model responses of the org that list no
+      key, after those it deletes by key** (no migration, no wire field, no stored form;
+      the statements of `llm_response_cache.delete` and `memory.retire`): both builds
+      delete from `loom.llm_response_cache` with their own statements over columns of the
+      baseline schema (`org`, `window_keys`, `created_at`). On N
+      `llm_response_cache.delete` deletes, after the rows that list one of the user's
+      keys, every row of the org whose `window_keys` is empty
+      (`predicates.NO_WINDOW_KEYS`), and `memory.retire` sends both again. N's census
+      counts the table by key, or by an empty `window_keys` stored up to the second the
+      erasure was recorded in (`predicates.NO_WINDOW_KEYS_UP_TO`). A row either build
+      stored with no list holds an empty `window_keys`, which N's statement matches. A
+      step either build recorded as completed is run again only when the saga's last
+      census counted a row of the table in the user scope, so an erasure whose step ran on
+      N-1 and whose census runs on N completes once a replica on N runs the step, and one
+      whose census runs on N-1 completes as on N-1. No operator step is needed. A rollback
+      restores N-1's statements, and nothing is left behind.
+      `tests/unit/test_erasure_cache_key_axis.py`, `tests/unit/test_erasure_repo.py` and
+      `tests/unit/test_erasure_step_order.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
