@@ -14,14 +14,14 @@ import logging
 import math
 import weakref
 from collections import defaultdict
-from collections.abc import AsyncIterator, Coroutine, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Coroutine, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg
 from server.core.background import gather_or_cancel
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient, get_client, uncounted_in_request
 from server.core.naming import named
 from server.core.repo_base import _CHClient
 from server.core.slots import LoopSemaphores, loop_semaphore, org_shared_slot
@@ -232,6 +232,18 @@ async def _not_read() -> None:
     """A measure the summary was not asked for."""
 
 
+async def _private[T](read: Awaitable[T]) -> T:
+    """A measure's `read` as the request's private work (`ch.uncounted_in_request`). Each
+    measure reads past the caller's scope: index memory every build unit of the org in
+    each state table and the names of those that hold a graph, storage the parts of every
+    org on the replica and the org's rows of the tables whose sort key does not put
+    `namespace` after `org`, compute every statement of the window in the query log. So
+    what it costs counts in no `ch` or `pg` part of `Server-Timing`, no figure of the
+    request's ledger row and no later summary's compute."""
+    with uncounted_in_request():
+        return await read
+
+
 async def _measures_and_names(
     input: CostSummaryInput,
     raw_rows: list[dict[str, Any]],
@@ -250,32 +262,35 @@ async def _measures_and_names(
     output's measure totals (the rows and totals as they are without `measures`), and
     the names of the sources the rows book to (`_source_names`). The reads run side by
     side: the measures over the summary's own scope (`scope_where`, the fragment `where`
-    holds), compute only for the tuples of `raw_rows`. The first read that fails cancels
-    the others and raises, so no partial figure is answered."""
+    holds), compute only for the tuples of `raw_rows`, each as private work (`_private`).
+    The first read that fails cancels the others and raises, so no partial figure is
+    answered."""
     named = _source_names(input, dims, raw_rows, scope)
     if not input.measures:
         return raw_rows, {}, await named
     wanted = set(input.measures)
     computed = "compute" in wanted
     reads: tuple[Coroutine[Any, Any, Any], ...] = (
-        usage_measures.storage_by_namespace(input.org, scope_where, scope_params, ch=ch)
+        _private(usage_measures.storage_by_namespace(input.org, scope_where, scope_params, ch=ch))
         if "storage" in wanted
         else _not_read(),
-        _index_memory(input.org, input.namespace, scope)
+        _private(_index_memory(input.org, input.namespace, scope))
         if "index_memory" in wanted
         else _not_read(),
-        usage_measures.compute_rows(
-            where,
-            params,
-            dims=dims,
-            of_rows=raw_rows,
-            include_marked=include_marked,
-            groups=groups,
-            ch=ch,
+        _private(
+            usage_measures.compute_rows(
+                where,
+                params,
+                dims=dims,
+                of_rows=raw_rows,
+                include_marked=include_marked,
+                groups=groups,
+                ch=ch,
+            )
         )
         if computed
         else _not_read(),
-        usage_measures.compute_from(input.from_date, input.to_date, ch=ch)
+        _private(usage_measures.compute_from(input.from_date, input.to_date, ch=ch))
         if computed
         else _not_read(),
         named,
