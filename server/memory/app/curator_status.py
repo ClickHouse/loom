@@ -873,14 +873,13 @@ async def _unpin(org: str, ns: str, pins: list[_Pin] | None, limit: int) -> _Sec
     if not used and not await store.usage_labelled(org, ns):
         return _Section(unavailable=codes.NO_USAGE_LABELS)
     # Each pin counts the labels recorded under its own name and spends its own tokens: a
-    # person can hold two pins of one id, the shared row's and their kept version, so a
-    # pin is told apart by its place in the list.
+    # person can hold two pins of one id, the shared row's and their kept version, so each
+    # is lifted with its own count.
     uses = [(p, used.get((p.namespace, p.memory_id), 0)) for p in pins]
     listed = [_Listed(p.memory_id, codes.UNUSED_PIN) for p, n in uses if not n]
-    kept = [(i, p.tokens, n) for i, (p, n) in enumerate(uses) if n]
+    kept = [((p, n), p.tokens, n) for p, n in uses if n]
     listed += [
-        _Listed(uses[i][0].memory_id, codes.OVER_BUDGET_PIN, count=uses[i][1])
-        for i in codes.over_budget(kept)
+        _Listed(p.memory_id, codes.OVER_BUDGET_PIN, count=n) for p, n in codes.over_budget(kept)
     ]
     return _Section(tuple(listed[:limit]))
 

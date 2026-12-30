@@ -95,8 +95,9 @@ def test_a_shadow_rows_rank_does_not_move_with_a_hidden_copys_fold() -> None:
 
 
 def test_a_row_whose_hold_was_not_read_proves_no_fold() -> None:
-    """A holds read that failed, timed out or found no row names no memory: the row keeps
-    its write-time base."""
+    """A holds read that found no row names no memory: the row keeps its write-time base.
+    A holds read that failed cuts the fold read too (`search._fold_reinforcement_into_rows`),
+    so every row keeps its base there."""
     row = _row("k", "-")
     folded = _fold("n", "k", SEEN, 50)
     assert _counts([row], folded, {}) == [1]

@@ -28125,17 +28125,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       that change: the search's holds read (`reads.fetch_holds`) also selects the memory
       each row holds, and runs with the fold read whenever that runs, as one read, with no
       wait bound and no free-slot check; and the curator's `flagged`, `pin`, `unpin` and
-      `primer` reads bind each total, label, served day and pin to the live rows the
-      reader reads, under the name each is stored in (`curator._read_rows`,
-      `curator.used_since`, `curator.served_days_of`, `curator.shown_chars`). Which folded
-      row each read of a folded count takes, on N and on N-1, is rule 1100. N-1's
-      `flagged`, `pin` and `unpin` sections count the harm reports, served days and `used`
-      labels of an id under both names, the rows its reader does not read included, and
-      its `unpin` section probes the totals for a label of any such row; N counts and
-      probes only the rows the reader reads. While both builds serve, `curator.status` and
-      the scheduled pass can list and count a fact on N-1 that N leaves out. Rows of the
-      shadow exist only with labels. Rollback: nothing is stored, and N-1 counts as
-      before. `tests/unit/test_personalization_arm.py`,
+      `primer` reads bind each total, label, served day and pin to the live rows the reader
+      reads, under the name each is stored in (`curator._read_rows`,
+      `curator.usage_labelled`, `curator.used_since`, `curator.served_days_of`,
+      `curator.shown_chars`). Which folded row each read of a folded count takes, on N and
+      on N-1, is rule 1100. N-1's `flagged` and `unpin` sections count the harm reports and
+      `used` labels of an id under both names, the rows its reader does not read included,
+      and its `unpin` section probes the totals for a label of any such row. N-1's `pin`
+      section counts served days under the namespace's name alone, by id, a hidden row's
+      included: it counts toward the section's bound a row of the namespace its reader does
+      not read, which can make the section `too_large`, and that row's days count for a
+      readable kept version of its id. N-1's `primer` and `unpin` measure one length for
+      two pins of one id at one version, and its `unpin` keeps one count for both. N
+      counts, probes and measures only the rows the reader reads, each under the name it is
+      stored in. The other way, N's pins, candidates and rows under a key include the
+      request's own rows of a set it reads on those alone, which N-1 leaves out; neither
+      build's include a version only an open publication request lets in. While both builds
+      serve, `curator.status` and the scheduled pass can list and count a fact on either
+      build that the other leaves out. Rows of the shadow exist only with labels. Rollback:
+      nothing is stored, and N-1 counts as before.
+      `tests/unit/test_personalization_arm.py`,
       `tests/unit/test_reinforcement_own_memory.py` and
       `tests/unit/test_curator_usage_rows.py` check N's side; the mixed-version gate does
       not check this rule.
@@ -28145,8 +28154,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `loom.memory_reinforcement`): N's usage fold writes one row per memory, keyed by
       `(org, namespace, agent, user_id, memory_key, memory_id)`, into `loom.memory_folds`,
       and each folded count N serves (the fact leg's rank, `memory.list` by score, the
-      stack's recent section and the instructions plan's order) is the row of the memory
-      it serves, a row of the derived shadow included; a hit's `reinforcement_count` under
+      stack's recent section and the instructions plan's order) is the row of the memory it
+      serves, a row of the derived shadow included; a hit's `reinforcement_count` under
       `include_usage` is the largest of the rows of the copies of its key the read serves.
       N-1 keeps one row per `(namespace, agent, user_id, memory_key)` in
       `loom.memory_reinforcement`, the values of the memory it folded last, and reads and
@@ -28155,42 +28164,44 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       fold of a copy its reader is not served; its score orders of `memory.list` and the
       stack join the namespace's folded rows to a kept version by the shared row's id, and
       its instructions plan gives a rule of the shadow the folded row stamped with its
-      memory. N takes none of those. The migration copies each identity's
-      newest row of the old table that names a memory into the new table at its own
-      version, so from its first boot N serves a namespace's row the count N-1 serves it,
-      and a row of the shadow the count of its own memory where N-1 folded that memory
-      last. While both builds serve, either may lead the fold, and each build's reads miss
-      what the other folded since the migration ran: a memory whose usage moves while N-1
-      leads ranks on N by the count the copy or N last wrote, and one whose usage moves
-      while N leads ranks on N-1 by the count N-1 last wrote. The first pass on N that
-      finds every live replica on the migration folds the totals from the start into the
-      new table, and from then on the cursor N saves in `worker_status` ends with
-      `helped-1:memory`, so no later leader starts over; until then N saves the fifth
-      element it resumed from, so an N-1 leader that follows resumes where N stopped.
-      N-1 reads N's mark as none: after a rollback from a fleet that reached the gate, its
-      first pass folds the totals from the start into the old table and saves its own
-      mark, and N folds from the start again after the next upgrade. After a rollback
-      before that, a memory N alone folded keeps on N-1 the count N-1 last wrote until its
-      usage moves again. N-1's erasure saga, census and decision purge do not
-      know the new table, so an erasure or decision purge N-1 completes during the
-      rollout or after a rollback leaves the folded rows of its scope, which name its
-      users and keys and hold counts, no text. No read serves them: each is read only for
-      a memory row the read serves. Once N serves alone,
-      `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the
-      ones an erasure left, those whose memory has no live row and no row written since
-      the census (rule 14), and the statement under
-      [rollback](../operations/upgrades.md#rollback) deletes the ones a decision purge
-      left, the extractor's rows whose memory has no row left. N's erasure and decision
-      purge delete from both tables, and N's decision move copies the new table's rows to
-      the target and deletes the old one's at the source, so on N-1 a decision N moved
-      ranks at the target by its write-time base until N-1 folds its usage again. To roll
-      back for good, truncate
-      `loom.memory_folds` once every N process has exited: N-1 never reads it. No other
-      operator step is needed.
+      memory. N takes none of those. The migration takes each identity's newest row of the
+      old table and copies it into the new table at its own version when it names a memory,
+      so from its first boot N serves a namespace's row the count N-1 serves it, and a row
+      of the shadow the count of its own memory where N-1 folded that memory last. While
+      both builds serve, either may lead the fold, and each build's reads miss what the
+      other folded since the migration ran: a memory whose usage moves while N-1 leads
+      ranks on N by the count the copy or N last wrote, and one whose usage moves while N
+      leads ranks on N-1 by the count N-1 last wrote. The first pass on N that finds every
+      live replica on the migration folds the totals from the start into the new table, and
+      from then on the cursor N saves in `worker_status` ends with `helped-1:memory`, so no
+      later leader starts over; until then N saves the fifth element it resumed from, so an
+      N-1 leader that follows resumes where N stopped. N-1 reads N's mark as none: after a
+      rollback from a fleet that reached the gate, its first pass folds the totals from the
+      start into the old table and saves its own mark, and N folds from the start again
+      after the next upgrade. After a rollback before that, a memory N alone folded keeps
+      on N-1 the count N-1 last wrote until its usage moves again. N-1's erasure saga,
+      census, decision purge and decision move do not know the new table, so an erasure or
+      decision purge N-1 completes during the rollout or after a rollback leaves the folded
+      rows of its scope, which name its users and keys and hold counts, no text, and so
+      does the purge of the source that ends an N-1 decision move. No read serves them:
+      each is read only for a memory row the read serves. Once N serves alone,
+      `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the ones
+      an erasure left, those whose memory has no live row and no row written since the
+      census (rule 14), and the statement under
+      [rollback](../operations/upgrades.md#rollback) deletes the ones a decision purge or
+      move left, the extractor's rows whose memory has no row left. N's erasure and
+      decision purge delete from both tables. N's decision move copies the new table's rows
+      to the target and deletes the old one's at the source, so on N-1 a decision N moved
+      ranks at the target by its write-time base until N-1 folds its usage again; N-1's
+      decision move copies only `loom.memory_reinforcement` to the target, so on N a
+      decision N-1 moved ranks at the target by its write-time base until N folds its usage
+      there. To roll back for good, truncate `loom.memory_folds` once every N process has
+      exited: N-1 never reads it. No other operator step is needed.
       `tests/unit/test_fold_per_memory.py`, `tests/unit/test_usage_fold_worker.py`,
-      `tests/unit/test_reinforcement_own_memory.py`, `tests/unit/test_search_usage_copies.py`,
-      `tests/unit/test_usage_counter_reads.py` and `tests/unit/test_instructions_plan.py`
-      check N's side; the mixed-version gate does not check this rule.
+      `tests/unit/test_reinforcement_own_memory.py`,
+      `tests/unit/test_search_usage_copies.py`, `tests/unit/test_usage_counter_reads.py`
+      and `tests/unit/test_instructions_plan.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 
