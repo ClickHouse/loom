@@ -61,9 +61,10 @@ ADDED = {
     ("memory.link", "evidence"): 3 + RECOMPUTE,
     # The liveness hook's gate read and its read of the experiment's evidence edges; the
     # status mirror's refusal check also reads the anchors of the refusal rows the earlier
-    # deletes left in the namespace.
-    ("memory.delete", "kinds"): 3 + RECOMPUTE,
-    ("memory.delete", "webhook_kinds"): 3 + RECOMPUTE,
+    # deletes left in the namespace. The removal also reads the replica count before
+    # inserting each of the new memory version and its embedding status mirror.
+    ("memory.delete", "kinds"): 3 + RECOMPUTE + 2,
+    ("memory.delete", "webhook_kinds"): 3 + RECOMPUTE + 2,
 }
 SEEDED = WARM_UP + MEASURED  # one key a timed call
 # requirement.record with one depends_on and one derived_from, on ClickHouse: the kinds
@@ -141,6 +142,16 @@ def _counts(by_call: dict[str, list[Statement]]) -> list[int]:
     ]
 
 
+def _replica_reads(by_call: dict[str, list[Statement]]) -> int:
+    """The quorum reads per call, so another statement cannot take their place."""
+    return int(
+        statistics.median(
+            sum("system.replicas" in s.tables and "total_replicas" in s.query for s in statements)
+            for statements in by_call.values()
+        )
+    )
+
+
 def _checked(
     w: _Writer, ch_client: Any, op: str, shape: str, timing: Timing, base: list[str] | None
 ) -> None:
@@ -166,7 +177,10 @@ def _checked(
     if base is None:
         assert median == STATEMENTS[(op, shape)], median
         return
-    base_median = int(statistics.median(_counts(statements_by_call(ch_client, op, base))))
+    base_calls = statements_by_call(ch_client, op, base)
+    if op == "memory.delete":
+        assert _replica_reads(by_call) - _replica_reads(base_calls) == 2
+    base_median = int(statistics.median(_counts(base_calls)))
     assert median - base_median == ADDED[(op, shape)], (median, base_median)
 
 
