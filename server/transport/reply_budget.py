@@ -1139,13 +1139,16 @@ async def _most_whole(
     blob another try parked is left to expire. The count of stored items is tried on the
     way past it: the cut that keeps them all names no `next`, so its reply can fit where
     the reply of one fewer does not. A parker that fails on a try after one that fits
-    ends the search on that fit, whose page is stored. When no count fits, the answer is
-    the reply of the first item alone, whose size is over the budget."""
+    ends the search on that fit, whose page is stored; one that failed before any try
+    fit stores no page for the tries after it, and the search goes on among replies that
+    name no `next`. When no count fits, the answer is the reply of the first item alone,
+    whose size is over the budget."""
     search = _StepBack(1, via=is_live.count(False))
     most: tuple[int, dict[str, Any], Cut, int] | None = None
     while True:
+        parking = fit.park_error is None
         payload, cut = await _cut_items(fit, lists, is_live, flat, k, None)
-        if fit.park_error is not None and most is not None:
+        if most is not None and parking and fit.park_error is not None:
             return most
         size = fit.measure.whole(payload)
         fits = size <= fit.chars
@@ -1431,7 +1434,7 @@ async def _least_kept(
     clipped) and the whole reply that keeps the item (`_least_reply`); either half of an
     MCP reply can lead. An item counted in two forms (`Measure.also_unfenced`) is also
     served whole wherever the reply that holds it alone fits (`_fit_items`), so no more
-    than that reply's size is named."""
+    than that reply's size is named; a refusal measures that reply once more for it."""
     riding = _riding_sizes(fit, lists).get(0, 0) if key is None else 0
     whole = await _least_reply(fit, lists, is_live, flat, key)
     first = next(path for path, items in lists if items)

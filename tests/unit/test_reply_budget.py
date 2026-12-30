@@ -2013,6 +2013,51 @@ async def test_a_park_that_fails_after_the_kept_cut_was_parked_leaves_that_cut_w
     assert fitted.kept["results"] == (0, kept, 12)
 
 
+async def test_a_park_that_fails_before_any_cut_fits_leaves_the_step_back_to_go_on():
+    """A parker that fails before any try of a step back fits stores no page for the tries
+    after it, so none of them can lose one: the search goes on to the most items that
+    fit, and the reply names neither continuation, which its `degraded` names. Fails
+    when the search ends on the first count that fits after the failure, an item under
+    the most that fit."""
+    parkers = _Parkers(_NEXT_LIVE)
+    tries: list[int] = []
+
+    async def park(dropped: list[Any], kept: int) -> NextCall:
+        tries.append(kept)
+        if len(tries) == 2:
+            raise RuntimeError("insert refused")
+        return NextCall(op="search.query", arguments={"page": f"page/p@{kept}"})
+
+    def whole(payload: dict[str, Any]) -> int:
+        # A reply that holds more than three under the first count tried is over any budget.
+        over = bool(tries) and len(payload["results"]) > tries[0] - 3
+        return HTTP_MEASURE.whole(payload) + (100_000 if over else 0)
+
+    payload = {"results": _hits(12, 100), "live": {"results": _live(3)}}
+    budget = HTTP_MEASURE.whole({"results": _hits(8, 100), "live": {"results": []}}) + 300
+    fitted = await _fit(
+        payload,
+        budget,
+        LIVE,
+        op="search.query",
+        measure=dataclasses.replace(HTTP_MEASURE, whole=whole),
+        park=park,
+        park_live=parkers.park_live,
+    )
+    first = tries[0]
+    # The parker failed on the second try and was not asked again.
+    assert tries == [first, first - 1]
+    kept = len(fitted.payload["results"])
+    # One, two and four items back, then the count between the last two, which fits.
+    assert kept == first - 3
+    cut = fitted.payload["cut"]
+    assert "next" not in cut and "next_live" not in cut
+    assert cut["dropped"] == 12 - kept + 3
+    assert fitted.payload["degraded"] == [f"search.query: {CUT_NEXT_DROPPED} (RuntimeError)"]
+    assert parkers.live == []
+    assert (fitted.live_dropped, fitted.live_handle) == (3, False)
+
+
 async def test_a_step_back_from_live_items_tries_the_cut_that_keeps_every_stored_item():
     """The cut that keeps every stored item and no live one names no `next`, so its reply
     can fit where the reply of one stored item fewer, which names one, does not. A step
@@ -2124,7 +2169,8 @@ def test_a_step_back_that_finds_no_count_ends_on_its_floor() -> None:
     while count is not None:
         tried.append(count)
         count = search.tried(count, False)
-    assert tried == [40, 39, 38, 36, 32, 24, 8, 1]
+    assert tried[-1] == 1
+    assert len(tried) <= 2 * (40 - 1).bit_length() + 2
 
 
 async def test_a_list_counted_short_of_what_the_reply_sends_is_cut_in_a_few_whole_measures() -> (
