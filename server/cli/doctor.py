@@ -2169,9 +2169,7 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     # dedicated shards (Postgres only).
     if settings_ok:
         checks += (
-            _content_backups_checks()
-            + _deleted_org_warehouse_checks()
-            + _content_capacity_checks()
+            _content_backups_checks() + _deleted_org_warehouse_checks() + _content_capacity_checks()
         )
 
     # 5. LLM provider resolution: what extraction runs on and
