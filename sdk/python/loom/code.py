@@ -150,7 +150,13 @@ _LOCATION_SUBJECT = re.compile(
     rf"{_LOCATION_NOUN.pattern}(?:$| (?:to|for|of|from|at|under|in|that|which)\b)", re.I
 )
 _LOCATION_PREDICATE = re.compile(r"\b(?:live|reside|belong|sit|exist|stored|saved)\b", re.I)
-_FOLLOW_UP = re.compile(rf"\b(?:and|then|also|plus) (?:please )?{_COMMAND.pattern}", re.I)
+# Check each question after splitting a supported pair. A conjunction inside
+# one question can add another task, even without an explicit command.
+_FOLLOW_UP = re.compile(
+    r"\b(?:and|or|then|also|plus|but|while|alongside|followed by|as well as|"
+    r"(?:along|together) with|in addition to|you|your|please|kindly|me|us)\b",
+    re.I,
+)
 _PRESENT = {"did": "does", "was": "is", "were": "are"}
 
 
@@ -180,11 +186,13 @@ def _asks_about_behavior(query: str) -> bool:
         " ".join(query.split()),
         flags=re.I,
     )
-    if file_passages._DIRECTIVE.search(query) or _FOLLOW_UP.search(query):
-        return False
     parts = sentences(query)
     if len(parts) == 1:
-        return len(file_passages._ASK.findall(query)) == 1 and _operation(parts[0].text)
+        return (
+            len(file_passages._ASK.findall(query)) == 1
+            and not _FOLLOW_UP.search(query)
+            and _operation(parts[0].text)
+        )
     if not parts:
         return False
     report = parts[0]
@@ -192,6 +200,7 @@ def _asks_about_behavior(query: str) -> bool:
         report.asked
         or len(report.words) < 4
         or _COMMAND.search(report.text)
+        or file_passages._DIRECTIVE.search(report.text)
         or file_passages.restricted_report(query)
     ):
         return False
@@ -203,6 +212,8 @@ def _asks_about_behavior(query: str) -> bool:
     if not pair:
         return False
     questions = [q.strip() for q in pair]
+    if any(_FOLLOW_UP.search(q) for q in questions):
+        return False
     operations = [q for q in questions if _operation(q)]
     # A question about the outcome can accompany an action. A request
     # for the location of another name cannot.

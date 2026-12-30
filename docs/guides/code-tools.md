@@ -228,8 +228,10 @@ other file types block local inspection. The retry uses the extension of
 a source catalog that covers the repository at that extension, with no
 directory prefix. Both replies must match the organization, namespace
 and catalog commit. Identifier, path, definition, test and documentation
-requests keep the first search. Checking the scope does not read deferred
-sources.
+requests keep the first search. The SDK checks for a single operation
+or an observation followed by two related questions. A question that
+joins several tasks keeps the first search. Checking the scope does not
+read deferred sources.
 
 `choice.previews` holds the search replies in request order, including
 their trace IDs. `choice.preview` is the reply used for suggestions. If
