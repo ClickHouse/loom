@@ -225,6 +225,8 @@ async def _maybe_temporal_diff(ctx: SearchContext) -> dict[str, Any] | None:
                 namespace=input.namespace,
                 agent=input.agent,
                 user_id=input.user_id,
+                session_id=input.session_id,
+                session_ids=list(input.session_ids or []),
                 operand_vecs=list(operand_vecs),
                 embedding_model=ctx.embedder.model_name,
                 observation_date=ctx.obs_date,
