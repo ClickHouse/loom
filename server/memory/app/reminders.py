@@ -22,7 +22,9 @@ counts its critical audit findings and validation errors, or that the counts sto
 being stored, the schema checks that failed or went out of date, and the assigned
 sources whose copies are withheld with the earliest time a deletion is due. Each is
 counted as the namespace's reader who reads least, since the inbox's readers are not
-known; a turn whose removal summary cannot be read raises, and posts or cancels nothing.
+known; a turn whose removal summary cannot be read raises, and posts or cancels nothing,
+and past `label_removals_max` each count leaves out every row that carries a removal, as
+every reader's scope then does.
 `domain.reminders` holds the rule and the brief. A posted brief is never
 rewritten: its counts are those of the moment it was posted, and it holds numbers only,
 never a key, a term, a text or a source's name of what it counts.
@@ -84,6 +86,20 @@ _DRAFTS = (
 async def reminder_inbox(org: str, namespace: str) -> str:
     """The reminder inbox the namespace names; "" when it names none."""
     return await store.reminder_inbox(org, namespace)
+
+
+async def _lapsed(org: str, namespace: str) -> dict[str, tuple[str, ...]]:
+    """The namespace's entries whose removal lapsed, as `label_scope.every_reader_reads`
+    takes them: its least reader holds none of them. Past `label_removals_max` the
+    namespace is not named, so the block leaves out every row that carries a removal, as
+    every reader's scope then does (`summary_unread`). Raises `LabelStateUnavailable` when
+    the summary or the label state cannot be read: another process may hold them, so
+    counting with every row that carries a removal left out could cancel a reminder a
+    real reader is still owed. The turn then posts and cancels nothing, and a later pass
+    decides."""
+    if await namespace_labels.live_removals(org, namespace) is None:
+        return {}
+    return {namespace: tuple(await namespace_labels.lapses(org, namespace))}
 
 
 async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
@@ -236,13 +252,8 @@ async def _turn(org: str, namespace: str, inbox: str, now: datetime, done: dict[
             # Raises when the row is not written: the turn ends before any read.
             await restricted_access.note_worker_access(WORKER, org=org, namespace=namespace)
         # The inbox's readers are not known, so every count is taken as the namespace's
-        # reader who reads least, one who holds none of its entries whose removal lapsed,
-        # from one read of them. A summary that cannot be read raises: without it every
-        # count would leave out each row that carries a removal, and could cancel or post
-        # what a real reader is owed, so the turn ends with nothing posted or cancelled and
-        # a later pass decides.
-        lapsed = tuple(await namespace_labels.lapses(org, namespace))
-        with label_scope.every_reader_reads({namespace: lapsed}):
+        # reader who reads least, from one read of its lapsed entries (`_lapsed`).
+        with label_scope.every_reader_reads(await _lapsed(org, namespace)):
             derived = await stewardship.attention(org, namespace, now)
             if derived.too_large:
                 raise RuntimeError(

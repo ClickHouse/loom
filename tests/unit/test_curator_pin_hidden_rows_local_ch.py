@@ -16,7 +16,7 @@ import pytest
 from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
 from server.memory.api.models_instructions import InstructionLine
-from server.memory.app import curator_status, instructions_plan
+from server.memory.app import curator_status, instructions_plan, labels
 from server.memory.store import curator as curator_store
 from server.memory.store import receipt_reads as receipt_store
 from server.settings import settings
@@ -333,6 +333,105 @@ async def test_the_plans_served_days_count_only_rows_the_caller_reads(
     _reader(monkeypatch, LabelScope(targets=(NS,), shadows={SHADOW: (LABEL_SET, SEALED_SET)}))
     whole, _ = await _plan_days(tmp_path / "whole", monkeypatch, hidden=True)
     assert whole == {SHOWN: 2, GONE: 1, HIDDEN: 3, KEPT: 1, LABELLED: 2, SEALED: 3}
+
+
+# A memory a labelled revision moved into the shadow, which the reader reads there, and one
+# moved into a set of the shadow the reader does not read.
+MOVED, MOVED_HIDDEN = (str(uuid.UUID(int=i)) for i in (9, 10))
+
+
+def _moved_identity(agent: str) -> tuple[str, ...]:
+    return (ORG, NS, agent, "-", "-", "k")
+
+
+async def _moved_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: bool) -> _Sent:
+    """`MOVED` was served under the namespace on days 0 and 1, until a labelled revision
+    tombstoned it there (`SUPERSEDED_TRACE`) and stored it in the shadow, where it was
+    served on days 0 and 2. `MOVED_HIDDEN` was served under the namespace on day 3 before
+    its own move; with `hidden` the shadow holds it in a set the reader does not read,
+    served on days 0 to 2 there, and without it the namespace never moved it anywhere."""
+    ch = _Sent(tmp_path, ddl("memory"), ddl("memory_served_daily"))
+    tombstones = [_row(MOVED, agent="m", version=2), _row(MOVED_HIDDEN, agent="h", version=2)]
+    await ch.execute(
+        f"INSERT INTO loom.memory ({_COLUMNS}, tombstoned_at, source_trace) VALUES "
+        + ", ".join(f"{t[:-1]}, now(), '{labels.SUPERSEDED_TRACE}')" for t in tombstones)
+    )
+    rows = [_row(MOVED, agent="m", version=3, namespace=SHADOW, label_set=LABEL_SET)]
+    served = [(NS, MOVED, 0), (NS, MOVED, 1), (SHADOW, MOVED, 0), (SHADOW, MOVED, 2)]
+    served.append((NS, MOVED_HIDDEN, 3))
+    if hidden:
+        rows.append(
+            _row(MOVED_HIDDEN, agent="h", version=3, namespace=SHADOW, label_set=SEALED_SET)
+        )
+        served += [(SHADOW, MOVED_HIDDEN, d) for d in range(3)]
+    await ch.execute(f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {', '.join(rows)}")
+    values = ", ".join(
+        f"('{ORG}', '{name}', '{i}', 'agent', today() - {d}, 1, now())" for name, i, d in served
+    )
+    await ch.execute(f"INSERT INTO loom.memory_served_daily VALUES {values}")
+    monkeypatch.setattr(curator_store, "_default_client", lambda: ch)
+    return ch
+
+
+async def _moved_days(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: bool
+) -> tuple[dict[str, int], dict[str, int], list[tuple[str, str]]]:
+    """The days the plan's labelling step gives the two lines, which name the namespace,
+    with the heads `read_moved` leaves: `MOVED`'s is its shadow row, and `MOVED_HIDDEN`'s
+    stays its tombstone, whose shadow row the plan's scope leaves out. Beside them, the
+    days `served_days_readable` answers for both of `MOVED_HIDDEN`'s names."""
+    ch = await _moved_world(tmp_path / str(hidden), monkeypatch, hidden=hidden)
+
+    async def own(org: str, namespace: str) -> bool:
+        return False
+
+    monkeypatch.setattr(instructions_plan, "namespace_is_own", own)
+    lines = [_line(MOVED, NS), _line(MOVED_HIDDEN, NS)]
+    out = SimpleNamespace(added=[], updated=[], removed=lines, already_stated=[], close=[])
+    heads = {
+        _moved_identity("m"): SimpleNamespace(namespace=SHADOW, memory_id=MOVED),
+        _moved_identity("h"): SimpleNamespace(namespace=NS, memory_id=MOVED_HIDDEN),
+    }
+    planner = SimpleNamespace(org=ORG, out=out, heads=heads)
+    planner._label_in = MethodType(instructions_plan._Planner._label_in, planner)
+    await instructions_plan._Planner._label_entries(planner)  # type: ignore[arg-type]
+    both = await curator_store.served_days_readable(
+        ORG, [(NS, MOVED_HIDDEN), (SHADOW, MOVED_HIDDEN)], window_days=14
+    )
+    return {e.memory_id: e.served_days for e in lines}, both, sorted(ch.sent)
+
+
+async def test_a_moved_memorys_days_count_both_names_the_reader_reads_it_under(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A day served under both names counts once. Fails when a moved line counts its days
+    under one name alone, sums a day served under both, or counts the days of a shadow row
+    the reader's labels hide: the answer then differs, and so do the statements, by
+    whether the shadow holds that row."""
+    _reader(monkeypatch, LabelScope(targets=(NS,), shadows={SHADOW: (LABEL_SET,)}))
+    days, both, sent = await _moved_days(tmp_path, monkeypatch, hidden=True)
+    days_without, both_without, sent_without = await _moved_days(
+        tmp_path, monkeypatch, hidden=False
+    )
+    assert days == days_without == {MOVED: 3, MOVED_HIDDEN: 1}
+    assert both == both_without == {MOVED_HIDDEN: 1}
+    assert sent == sent_without
+
+
+async def test_a_moved_memorys_days_are_read_in_one_slice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Enough other lines that the pairs take more than one slice. Fails when the moved
+    memory's two pairs fall in different slices: each slice then answers its own row of
+    the id, and the line keeps the days of one name."""
+    _reader(monkeypatch, LabelScope(targets=(NS,), shadows={SHADOW: (LABEL_SET,)}))
+    ch = await _moved_world(tmp_path, monkeypatch, hidden=False)
+    others = [(NS, str(uuid.UUID(int=i))) for i in range(1_000, 2_500)]
+    days = await curator_store.served_days_readable(
+        ORG, [*others, (NS, MOVED), (SHADOW, MOVED)], window_days=14
+    )
+    assert len(ch.sent) > 1
+    assert days == {MOVED: 3}
 
 
 async def _proposals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, hidden: bool) -> Any:

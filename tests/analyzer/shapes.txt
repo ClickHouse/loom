@@ -411,6 +411,7 @@
 0bbd8ea4a3b9	DELETE FROM loom.code_pr_history WHERE (org = {org:String} AND namespace = {one:String} AND lowerUTF8(author) IN {logins:Array(String)} AND (notEmpty(title) OR notEmpty(body_excerpt) OR notEmpty(lexem
 0bc3c370840a	SELECT count() AS n FROM ( SELECT pr_number FROM loom.code_pr_history FINAL WHERE org = {org:String} AND namespace = {ns:String} AND pr_number = {pr:UInt32} AND tombstoned_at IS NULL AND merged_at > (
 0be052e50d3d	SELECT source_name, toString(source_id) AS source_id, change_id, cause, rule_id, state, deletes_at, documents, by_type, previous, next, confirmed_by, created_at, changed_at, reason, requester, version
+0bed283d8fff	SELECT count() AS marks, min(oldest_alarm_at) AS oldest FROM loom.document_open_marks FINAL WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND tombstoned_at IS NULL AND (namespace, sou
 0bed3d97ad01	SELECT (SELECT count() FROM loom.qa_item_embeddings FINAL WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND tombstoned_at IS NULL AND embedding_dim = {dim:U
 0c00247099b8	SELECT org, namespace, agent, user_id, session_id, memory_key, proposal_id, base_record_id, record_json, source_class, said_at, doc_namespace, source_uri, doc_user_id, quotes, state, decided_by, decid
 0c004fdff19c	SELECT source_uri, count() AS n FROM loom.chunk_vectors_staging WHERE org = {org:String} AND user_id = {uid:String} AND (cityHash64(namespace, source_uri) IN {f_d0:Array(UInt64)}) GROUP BY source_uri
@@ -4605,6 +4606,7 @@
 87d76cb8b864	SELECT source_uri, version, superseded_at, label_set_id, reach_removed FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} AND superse
 87f5b88babcf	SELECT org, namespace, invite_id, email, role, created_by, created_at, expires_at, state, accepted_by FROM loom.namespace_invites FINAL WHERE (org > {org:String} OR (org = {org:String} AND (namespace
 87f6acbd04a9	SELECT count() AS n FROM loom.search_misses WHERE org = {org:String} AND (has({spellings:Array(String)}, asker) OR has({spellings:Array(String)}, lowerUTF8(user_id)))
+87ff7710e0d5	SELECT count() AS marks, min(oldest_alarm_at) AS oldest FROM loom.document_open_marks FINAL WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND tombstoned_at IS NULL AND (namespace, sou
 880570d32857	SELECT DISTINCT toString(namespace) AS ns, agent, user_id, session_id, memory_key, version FROM loom.memory_versions WHERE org = {org:String} AND user_id != {uid:String} AND has(tags, ?) AND hasAny(ar
 881a3dc5193c	SELECT count() AS n FROM loom.document_drafts WHERE org = {org:String} AND namespace = {ns:String}
 881d1b18f8d3	INSERT INTO loom.conversations_hnsw (org, namespace, embedding_model, base, scope, item_key, version, agent, user_id, session_id, embedding) SELECT org, namespace, embedding_model, ?, concat(?, agent)
@@ -7584,6 +7586,7 @@ df6f0c6b1fe1	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance
 df6fb95dc86f	SELECT uniqExactArrayIf(sources, is_conflicted) AS conflicted, sumIf(n, NOT is_conflicted) AS proposed, countIf(is_conflicted AND length(sources) = ?) AS pairs, uniqExactArrayIf(sources, is_conflicted
 df746affb1fb	DELETE FROM loom.vector_centroids WHERE (org = {org:String} AND (namespace = {ns:String} OR scope = ? AND namespace = replaceRegexpOne({ns:String}, ?, ?))) AND ({erasure_mutation_tag:String} = {erasur
 df7f5ea983fc	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
+df8b9c291032	SELECT count() AS marks, min(oldest_alarm_at) AS oldest FROM loom.document_open_marks FINAL WHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND tombstoned_at IS NULL
 df96a1e2aecd	SELECT c.namespace AS namespace, c.agent AS agent, c.user_id AS user_id, c.session_id AS session_id, c.chunk_index AS chunk_index, c.parent_memory_key AS parent_memory_key, cosineDistance(c.embedding,
 dfb25900dd84	SELECT content_sha256, groupArraySorted(?)(memory_key) AS members FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} AND user_id = ? AND session_id = ? AND tombstoned_at IS NU
 dfc24c3c0aa4	DELETE FROM loom.session_summaries WHERE (org = {org:String} AND user_id = {uid:String} AND tombstoned_at <= {cut:DateTime}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTING

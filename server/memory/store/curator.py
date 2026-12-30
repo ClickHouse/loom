@@ -23,10 +23,11 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from datetime import date, timedelta
+from itertools import groupby
 from typing import Any
 
 from server.core import audit_label, label_scope, org_registry, pg, pg_registry
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.naming import key_names, target_of
@@ -798,7 +799,7 @@ async def served_days_readable(
     the namespace a derived shadow is of (`naming.target_of`)."""
     if not rows:
         return {}
-    pairs = sorted(set(rows))
+    pairs = sorted(set(rows), key=lambda pair: (pair[1], pair[0]))
     params: dict[str, Any] = {
         "org": org,
         "pairs": pairs,
@@ -813,7 +814,14 @@ async def served_days_readable(
         table="loom.memory",
         requested=False,
     )
-    found = await query_all_sliced(ch or _default_client(), sql, params, "pairs")
+    # Every pair of one id is bound in one slice, so the id's days are one row: a day
+    # served under both names counts once, and no name's days are lost to another
+    # slice's row of the id.
+    of_id = [list(same) for _, same in groupby(pairs, key=lambda pair: pair[1])]
+    found: list[dict[str, Any]] = []
+    for part in chunks_multi(of_id, widths=lambda same: (sum(map(rendered_width, same)),)):
+        bound = params | {"pairs": [pair for same in part for pair in same]}
+        found += await (ch or _default_client()).query_all(sql, bound)
     return {str(r["id"]): int(r["days"]) for r in found}
 
 

@@ -6497,7 +6497,7 @@
           "maximum": 1000000,
           "minimum": 100,
           "type": "integer",
-          "description": "Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed)."
+          "description": "Removal entries of one org a read loads to decide which labelled rows to hide. Past it every row that carries a removal is hidden from every reader (fails closed), and the weekly reminder counts, posts and cancels as such a reader."
         },
         "labels_token_run_window_s": {
           "default": 28800,

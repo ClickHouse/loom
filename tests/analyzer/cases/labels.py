@@ -16,7 +16,9 @@ statement puts them. A read under a scope an open publication
 request widens renders the requested version's term (`label.requested`), and the counts of
 what an audience withheld for their label read those rows alone (`label.withheld_count`,
 `label.record_audience`). A list's change watermark reads the newest version among a
-shadow's rows under the scope (`label.list_watermark`).
+shadow's rows under the scope (`label.list_watermark`). The count of a namespace's open
+marks, which carry no label column, reads the marks of the documents the scope admits
+(`label.open_marks`).
 """
 
 from __future__ import annotations
@@ -399,6 +401,14 @@ async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
     await reads.readable_shadow_version(ORG, label, kept_sets=(3,), ch=ch)
 
 
+async def _open_marks(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The weekly reminder's count of the namespace's open marks: under a scope that
+    leaves rows out, only those of the documents it admits."""
+    from server.knowledge.store import document_marks
+
+    await document_marks.open_summary(ORG, NS, ch=ch)
+
+
 def cases() -> list[Case]:
     by_name = {c.name: c for c in [*search.cases(), *legs.cases(), *planes.cases()]}
     out = []
@@ -444,6 +454,14 @@ def cases() -> list[Case]:
     out.append(Case("label.requested", "server.memory.store.reads", _requested, {}, _REQUEST_ROWS))
     out.append(Case("label.withheld_count", "server.knowledge.app.search", _withheld_count, {}))
     out.append(Case("label.list_watermark", "server.memory.store.reads", _list_watermark, {}))
+    out.append(
+        Case(
+            "label.open_marks",
+            "server.knowledge.store.document_marks",
+            _under_forms(_open_marks),
+            {"label": ("", *FORMS)},
+        )
+    )
     for name in _OWN_BASES:
         base = by_name[name]
         out.append(

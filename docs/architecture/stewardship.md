@@ -422,10 +422,12 @@ the pass counts what the namespace's reader who reads least would be listed
 stored in the namespace's derived shadow, and one whose row carries an entry whose removal
 lapsed, which a reader the entry's gate no longer admits does not hold. A namespace whose
 only waiting item is such a row gets no reminder for it. The lapsed entries are read once
-a turn, and every count of the turn is taken under them. While the namespace's removal
-summary cannot be read, the turn fails and posts or cancels nothing: counting without it
-would leave out every row that carries a removal, one every reader holds included, so an
-open reminder could be cancelled as nothing waiting. A later pass that reads the summary
+a turn, and every count of the turn is taken under them. In an org past
+`label_removals_max`, every reader's scope leaves out each row that carries a removal, so
+the least reader's does too, and the turn counts, posts and cancels under it. While the
+summary's read fails, the turn fails and posts or cancels nothing: another process may
+hold the summary, and counting with every row that carries a removal left out could cancel
+an open reminder that a real reader is still owed. A later pass that reads the summary
 decides.
 
 Work that waits for a decision is counted beside the items, in the brief's `waiting`

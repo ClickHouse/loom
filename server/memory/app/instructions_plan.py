@@ -1331,10 +1331,10 @@ class _Planner:
         self, ns: str, entries: list[InstructionLine], moved: dict[tuple[str, str], str]
     ) -> None:
         # A day is served under the name its row is stored in, a labelled row's and a kept
-        # version's the shadow, and a moved memory's under both names it was stored in. It
-        # counts only while the caller's labels admit that row, a deleted one included: a
-        # removed line keeps the days it was served, and a row the caller does not read
-        # counts none.
+        # version's the shadow, and a memory a labelled revision moved into the shadow was
+        # served under both names (`moved`). It counts only while the caller's labels admit
+        # that row, a deleted one included: a removed line keeps the days it was served, and
+        # a row the caller does not read counts none.
         rows = [(ns, e.memory_id) for e in entries]
         rows += [(moved[row], row[1]) for row in rows if row in moved]
         own, days = await asyncio.gather(

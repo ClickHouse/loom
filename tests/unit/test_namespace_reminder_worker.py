@@ -69,6 +69,9 @@ class Field:
     lapsed: dict[str, tuple[str, ...]] | None = field(default_factory=dict)
     # The namespace of each read of the lapsed entries, in order.
     lapse_reads: list[str] = field(default_factory=list)
+    # The org holds more removal entries than `label_removals_max`, so the summary holds
+    # none of them.
+    past_bound: bool = False
     # The namespaces whose every waiting item's row carries a removal: a scope that leaves
     # out each row that carries one derives none of them.
     removals_only: set[str] = field(default_factory=set)
@@ -87,9 +90,14 @@ class Field:
         rows = sorted(n for n in self.namespaces if (n[0], n[1]) > after)
         return rows[:limit]
 
+    async def live_removals(self, org: str, target: str) -> frozenset[Any] | None:
+        if self.lapsed is None:
+            raise namespace_labels.LabelStateUnavailable()
+        return None if self.past_bound else frozenset()
+
     async def lapses(self, org: str, target: str) -> dict[str, Any]:
         self.lapse_reads.append(target)
-        if self.lapsed is None:
+        if self.lapsed is None or self.past_bound:
             raise namespace_labels.LabelStateUnavailable()
         return dict.fromkeys(self.lapsed.get(target, ()))
 
@@ -157,6 +165,7 @@ def land(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> Field:  # noqa: F811
     monkeypatch.setattr(app.store, "named_inboxes", held.named_inboxes)
     monkeypatch.setattr(app.stewardship, "attention", held.derive)
     monkeypatch.setattr(app.namespace_labels, "lapses", held.lapses)
+    monkeypatch.setattr(app.namespace_labels, "live_removals", held.live_removals)
     monkeypatch.setattr(app.curator_gates, "served", held.how_served)
     monkeypatch.setattr(app.restricted_access, "note_worker_access", held.note_worker_access)
     monkeypatch.setattr(app, "cluster_lease", held.lease)
@@ -360,6 +369,32 @@ async def test_an_unread_removal_summary_posts_and_cancels_nothing(land: Field) 
     assert land.tasks() == [task]
     land.lapsed = {}
     assert (await land.run(week_after))[0] == _outcome(namespaces=1, posted=1, cancelled=1)
+
+
+async def test_a_turn_past_the_removal_bound_posts_as_every_reader_counts(land: Field) -> None:
+    """Past `label_removals_max` every reader hides every row that carries a removal, so the
+    least reader's scope is that one, and the turn counts under it. Fails when the turn
+    raises instead: the bound does not clear on the next pass, so the namespace would get
+    no reminder for as long as the org stays past it."""
+    await land.add("team")
+    land.past_bound = True
+    assert (await land.run())[0] == _outcome(namespaces=1, posted=1)
+    assert land.scopes == [("attention", LabelScope(targets=("team",), summary_unread=True))]
+    assert land.lapse_reads == []
+
+
+async def test_a_turn_past_the_removal_bound_cancels_when_nothing_readable_waits(
+    land: Field,
+) -> None:
+    """The namespace's only waiting item carries a removal, which every reader hides past
+    `label_removals_max`. Fails when the turn raises instead of cancelling the open
+    reminder: it would stay open for as long as the org stays past the bound."""
+    await land.add("team")
+    land.removals_only.add("team")
+    assert (await land.run())[0] == _outcome(namespaces=1, posted=1)
+    land.past_bound = True
+    assert (await land.run())[0] == _outcome(namespaces=1, cancelled=1)
+    assert [t["status"] for t in land.tasks()] == ["cancelled"]
 
 
 async def test_a_reminder_of_this_week_is_not_rewritten(land: Field) -> None:
