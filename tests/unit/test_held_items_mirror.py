@@ -463,7 +463,7 @@ async def test_a_purge_refused_before_its_delete_keeps_the_proof_of_the_copy_its
 
 @pytest.mark.parametrize("action", ["purge", "release"])
 @pytest.mark.parametrize("second", ["ended", "unchecked"])
-async def test_a_purge_refused_before_its_delete_names_no_copy_it_cannot_admit_again(
+async def test_a_refusal_after_the_stored_decision_names_no_copy_it_cannot_admit_again(
     world: World, monkeypatch: pytest.MonkeyPatch, second: str, action: str
 ) -> None:
     """The copy a purge's second refusal names is admitted again once the head is
