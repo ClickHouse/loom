@@ -354,11 +354,16 @@ async def test_each_state_and_outcome_records_what_it_should(
     waiting = await unattended(world, now=NOW + timedelta(days=2))
     assert (waiting.outcome, waiting.reason) == ("waiting", "deferred")
     assert _recorded(world.runs[-1]) == ("waiting", "deferred", 0, 0, MAX_PENDING - 2)
-    # Nothing new and nothing deferred: `ran`, with zeros.
+    # The bound decides alone: a full one waits with nothing new too, since whether
+    # anything matched is the source's.
     world.read = []
     idle = await unattended(world, now=NOW + timedelta(days=4))
-    assert _recorded(world.runs[-1]) == ("ran", "", 0, 0, MAX_PENDING - 2)
+    assert _recorded(world.runs[-1]) == ("waiting", "deferred", 0, 0, MAX_PENDING - 2)
     assert (idle.output.matched, idle.output.rows) == (0, [])
+    # With room under the bound, nothing new is `ran`, with zeros.
+    world.copies.update(undecided=MAX_PENDING - 1)
+    await unattended(world, now=NOW + timedelta(days=5))
+    assert _recorded(world.runs[-1]) == ("ran", "", 0, 0, MAX_PENDING - 2)
     # The owner's standing: each verdict but `ok` is recorded and reads no memory.
     world.calls.clear()
     for n, verdict in enumerate(("restricted", "owner_revoked", "owner_lost_access")):
@@ -373,7 +378,7 @@ async def test_each_state_and_outcome_records_what_it_should(
     wide = await unattended(world, now=NOW + timedelta(days=20))
     assert (wide.outcome, wide.reason, wide.output.truncated) == ("refused", "rule_too_wide", True)
     assert (wide.output.matched, wide.output.rows) == (0, [])
-    assert len(world.runs) == 7 and world.written == ["a", "b"]
+    assert len(world.runs) == 8 and world.written == ["a", "b"]
 
 
 @pytest.mark.parametrize(
@@ -889,7 +894,7 @@ async def test_a_requester_who_does_not_read_the_source_gets_applied_rows_only(w
     )
     out = await requested()
     answer = out.model_dump(mode="json")
-    # The counts over the source are null, but `failed`, a count, which is 0.
+    # The counts over the source are null; `failed` is 0.
     nulled = [name for name in RUN_SUBJECT_WITHHELD if name != "failed"]
     assert {name: answer[name] for name in nulled} == dict.fromkeys(nulled)
     assert (answer["source_counts"], answer["reason"], answer["outcome"]) == (
@@ -1025,38 +1030,67 @@ async def test_a_failed_write_is_counted_only_to_a_reader_of_the_source(
     assert kept_subject(whole)["failed"] == 2
 
 
-async def test_waiting_is_decided_by_and_told_to_readers_of_the_source(
-    world: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "read", [["c"], ["a", "c"]], ids=["every_match_carries_a_removal", "a_plain_match"]
+)
+async def test_a_full_bound_is_waiting_for_every_viewer(
+    world: Any, monkeypatch: pytest.MonkeyPatch, read: list[str]
 ) -> None:
-    """The rule holds its bound of undecided proposals, so the run defers every match.
-    A deferred match that carries a removal entry does not make the run `waiting`, so the
-    outcome depends on no memory a reader of the source may not read. One that carries
-    none does, and `waiting` says the bound deferred a source memory: a caller that does not
-    read the source is answered `ran` by the run and by the rule list, and its audit row's
-    projection holds no reason or outcome. Fails when the outcome is decided by `c` or told
-    to a caller outside the source."""
+    """The rule held its bound of undecided proposals when the run started, so nothing
+    could be proposed: the run is `waiting`, whatever the source holds, a source whose
+    every match carries a removal entry included. The bound counts proposals in the
+    destination, so every viewer of it is answered `waiting`, by the run and by the rule
+    list, and only the reason follows the reader. Fails when the outcome depends on what
+    the source holds or on who reads it."""
     world.copies.update(undecided=MAX_PENDING, pending=MAX_PENDING)
-    world.read = [_memory("c", **REMOVED)]
-    out = await requested(READER)
-    assert (out.outcome, out.reason, out.reasons) == ("ran", "", {"deferred": 1})
-    assert (world.runs[-1]["outcome"], world.runs[-1]["reason"]) == ("ran", "")
-
-    world.runs.clear()
-    world.rules["runbooks"] = _scheduled(schedule_consented_at=NOW)
-    world.read = [_memory("a"), _memory("c", **REMOVED)]
+    world.read = [_memory(key, **(REMOVED if key == "c" else {})) for key in read]
     out = await requested()
-    assert (out.source_counts, out.outcome, out.reason) == ("withheld", "ran", None)
+    assert (out.source_counts, out.outcome, out.reason, out.applied) == (
+        "withheld",
+        "waiting",
+        None,
+        0,
+    )
     assert (world.runs[-1]["outcome"], world.runs[-1]["reason"]) == ("waiting", "deferred")
     subject = kept_subject(out)
-    assert subject["reasons"] == {"deferred": 2}
+    assert subject["reasons"] == {"deferred": len(read)}
     assert not {"outcome", "reason", "reasons"} & set(scoped_run_subject(subject))
     for auth, said in (
         (READER, ("waiting", "deferred")),
-        (SCHEDULER, ("ran", None)),
-        (VIEWER, ("ran", None)),
+        (SCHEDULER, ("waiting", None)),
+        (VIEWER, ("waiting", None)),
     ):
         seen = await last_run(world, monkeypatch, auth)
         assert (seen.outcome, seen.reason) == said, auth.subject
+
+
+async def test_a_match_that_carries_a_removal_can_take_the_bounds_last_place(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule has room for one more proposal. `a`, which carries a lapsed removal, comes
+    first by key and takes it, and `b`, which every reader of the source reads, is
+    deferred: the run is `ran` and the record counts no proposal and no failed write. Had
+    `a` been left out, `b` would have been written and counted in `applied`, so what the
+    record says of `b` depends on `a` through the bound, as `applied` does, which every
+    viewer of the destination reads. Fails when the bound is judged on plain matches
+    alone."""
+
+    async def copy_one(row: Any, **_: Any) -> copy_ops.Proposed:
+        world.written.append(row.memory_key)
+        outcome = Outcome("applied", "", f"copy-of-{row.memory_key}")
+        return copy_ops.Proposed(outcome, everyone=not row.reach_removed)
+
+    monkeypatch.setattr(copy_rules, "copy_one", copy_one)
+    world.copies.update(undecided=MAX_PENDING - 1, pending=0, shared=0)
+    world.read = [_memory("a", **REMOVED), _memory("b")]
+    out = await requested(READER)
+    assert (out.outcome, out.applied, out.reasons, world.written) == (
+        "ran",
+        1,
+        {"deferred": 1},
+        ["a"],
+    )
+    assert _recorded(world.runs[-1]) == ("ran", "", 0, 0, 0)
 
 
 async def test_a_requester_who_reads_the_source_gets_the_answer_whole(world: Any) -> None:
@@ -1281,11 +1315,10 @@ async def test_a_run_that_wrote_only_labelled_proposals_is_recorded_ran_with_non
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The rule has room for one more proposal: a scheduled run writes `a`'s copy under a
-    label set and defers `b`. The outcome is decided on every proposal written of a memory
-    every reader of the source reads, as `a` is, so the run is `ran`, not `waiting`, and the
-    record every viewer reads counts no proposal: as a run that matched nothing new does.
-    Fails when the outcome follows the record's count, or the record counts the labelled
-    proposal."""
+    label set and defers `b`. The bound had room as the run started, so the run is `ran`,
+    not `waiting`, and the record every viewer reads counts no proposal: as a run that
+    matched nothing new does. Fails when the outcome follows the record's count, or the
+    record counts the labelled proposal."""
 
     async def copy_one(row: Any, **_: Any) -> copy_ops.Proposed:
         return copy_ops.Proposed(Outcome("applied", "", f"copy-of-{row.memory_key}"))

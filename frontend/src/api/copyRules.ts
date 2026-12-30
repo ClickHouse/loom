@@ -46,8 +46,7 @@ export interface CopyRuleLastRun {
   finished_at: string;
   /** `ran`, `waiting`, `refused` or `failed`, and the code that says why: `runWords` in
    *  `lib/copyRules.ts` words the two. The reason is null for a caller who neither owns
-   *  the rule nor reads its source, and `waiting` is answered as `ran` to a caller who
-   *  does not read the source. */
+   *  the rule nor reads its source. */
   outcome: string;
   reason: string | null;
   /** Proposals the run wrote that every reader of the namespace reads, and memories whose

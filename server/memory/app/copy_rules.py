@@ -20,8 +20,9 @@ under a claim on the rule.
 Two callers run a rule. Its owner, signed in, runs the revision they previewed. A
 service account that writes the destination asks for a run of a rule whose schedule is
 live (`copy_rule_unattended.run_unattended`): the run is made on the owner's standing,
-leaves out the memories the account's label scope leaves out (a removal that lapsed for
-it), and the account's own reach of the source decides what the answer shows it.
+reads the source in both the owner's label scope and the account's, so it leaves out the
+memories either leaves out (a removal that lapsed for it), and the account's own reach of
+the source decides what the answer shows it.
 """
 
 from __future__ import annotations
@@ -166,10 +167,14 @@ def _run_busy() -> OverloadedError:
 
 
 def run_outcome(made: Evaluated) -> tuple[str, str]:
-    """The outcome and reason of a run that evaluated its rule: `waiting` when the rule's
-    bound deferred a candidate every reader of the source reads and no such candidate was
-    proposed (`Evaluated.waiting`), else `ran`."""
-    return ("waiting", "deferred") if made.waiting else ("ran", "")
+    """The outcome and reason of a run that evaluated its rule: `waiting` when nothing was
+    proposed and the rule held its bound of undecided proposals when the run started
+    (`Evaluated.bound_full`), else `ran`. The bound counts proposals in the destination,
+    which the Waiting line and `applied` tell every viewer of it, so the outcome is the
+    same for every reader."""
+    if not made.whole.applied and made.bound_full:
+        return "waiting", "deferred"
+    return "ran", ""
 
 
 async def store_run(
@@ -661,8 +666,7 @@ def _withheld(whole: MemoryCopyRuleRunOutput, shared: frozenset[str]) -> MemoryC
     session the source files the memory under; `applied` counts them. A proposal stored
     under a label is read only by readers of its label, which such a caller is not known
     to be, so no answer names or counts it, as the run record counts none. `failed` counts
-    source memories with no copy behind them, so it is 0, and `waiting`, which says the
-    bound deferred a source memory, is answered as `ran`, as the rule list answers both
+    source memories with no copy behind them, so it is 0, as the rule list answers it
     (`_listed`)."""
     rows = [
         row.model_copy(update={"agent": "", "session_id": ""})
@@ -678,7 +682,6 @@ def _withheld(whole: MemoryCopyRuleRunOutput, shared: frozenset[str]) -> MemoryC
             "rows": rows,
             "applied": len(rows),
             "failed": 0,
-            "outcome": "ran" if whole.outcome == "waiting" else whole.outcome,
             "reason": None,
         }
     )
@@ -780,13 +783,13 @@ async def evaluated(
     shared = frozenset(
         m.outcome.target_memory_id for m in made if m.outcome.status == "applied" and m.everyone
     )
-    # The outcomes of the candidates every reader of the source reads, those that carry no
-    # removal entry: the run record counts their failed writes and says `waiting` by them.
-    plain = [
-        m.outcome
+    # The failed writes of the candidates that carry no removal entry, which every reader
+    # of the source reads: the run record counts only those.
+    failed_plain = sum(
+        1
         for row, m in zip(judged.rows, made, strict=True)
-        if audit_label.label_of(row) is None
-    ]
+        if m.outcome.status == "failed" and audit_label.label_of(row) is None
+    )
     return Evaluated(
         whole=_answer(stored, judged, outcomes, dry_run=dry_run, pending=judged.shared),
         served=served,
@@ -802,9 +805,8 @@ async def evaluated(
             if outcome.status == "applied" and outcome.target_memory_id in judged.shared_ids
         ),
         shared_copies=shared,
-        failed_plain=sum(1 for outcome in plain if outcome.status == "failed"),
-        waiting=not any(outcome.status == "applied" for outcome in plain)
-        and any(outcome.reason == "deferred" for outcome in plain),
+        failed_plain=failed_plain,
+        bound_full=judged.bound_full,
     )
 
 
@@ -834,9 +836,12 @@ class Evaluated(NamedTuple):
     who does not read the source is named (`_withheld`); `applied_shared` counts them, which
     the run record keeps, and `replaced` the proposals written over an undecided one
     `whole.pending` counts. `failed_plain` counts the failed writes of the candidates that
-    carry no removal entry, which every reader of the source reads, and `waiting` holds when
-    the bound deferred such a candidate and none was proposed: the run record keeps both, so
-    neither depends on a row a reader of the source may not read."""
+    carry no removal entry, which every reader of the source reads, and the run record
+    keeps it: no write of a memory that carries a removal is counted there. It still
+    depends on the source's other memories through the bound, as `applied_shared` does: a
+    match that carries a removal can take the bound's last place ahead of a plain one,
+    which is then deferred and neither written nor failed. `bound_full` holds when the rule
+    held its bound of undecided proposals as the run started (`run_outcome`)."""
 
     whole: MemoryCopyRuleRunOutput
     served: MemoryCopyRuleRunOutput
@@ -847,7 +852,7 @@ class Evaluated(NamedTuple):
     replaced: int
     shared_copies: frozenset[str] = frozenset()
     failed_plain: int = 0
-    waiting: bool = False
+    bound_full: bool = False
 
 
 def _as_served(outcome: Outcome, *, hidden: bool, by_copy: bool) -> Outcome:
@@ -966,6 +971,9 @@ class _Evaluation(NamedTuple):
     # label scope leaves one out does not read it, so the label of each that carries a
     # removal rides the audit row.
     sources: list[Any]
+    # Whether the rule held its bound of undecided proposals, labelled ones included, when
+    # the destination was read: no match could be proposed.
+    bound_full: bool
 
 
 async def _evaluate(
@@ -1080,6 +1088,7 @@ async def _evaluate(
         shared_ids=mine["shared_ids"],
         label=label,
         sources=[*read, *heads],
+        bound_full=mine["undecided"] >= MAX_PENDING,
     )
 
 
@@ -1366,20 +1375,18 @@ def _listed(
     """`row` as the list answers it: with `run`, its last run, and when it
     is next due. Every viewer of the destination reads the run's outcome, times and
     `applied` and `pending`, which are the destination's; the reason only when
-    `reason_served`. `failed` counts source memories with no copy behind them and
-    `waiting` says the bound deferred a source memory, so a viewer who does not read the
-    source (not `source_served`) is answered `failed` 0 and `ran` for `waiting`, as a
-    withheld run answer is (`_withheld`)."""
+    `reason_served`. `failed` counts source memories with no copy behind them, so a viewer
+    who does not read the source (not `source_served`) is answered 0, as a withheld run
+    answer is (`_withheld`)."""
     last = None
     if run is not None:
-        hidden = not source_served and run["outcome"] == "waiting"
         last = CopyRuleLastRun(
             revision=int(run["revision"]),
             trigger=str(run["trigger"]),
             started_at=run["started_at"],
             finished_at=run["finished_at"],
-            outcome="ran" if hidden else str(run["outcome"]),
-            reason=("" if hidden else str(run["reason"])) if reason_served else None,
+            outcome=str(run["outcome"]),
+            reason=str(run["reason"]) if reason_served else None,
             applied=int(run["applied"]),
             failed=int(run["failed"]) if source_served else 0,
             pending=int(run["pending"]),

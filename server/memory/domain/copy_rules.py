@@ -232,9 +232,9 @@ UNATTENDED_TRIGGERS = ("schedule", "request")
 RUN_TRIGGERS = (*UNATTENDED_TRIGGERS, "manual")
 # The outcomes of a run and the reason codes each one takes: the closed set
 # `loom.memory_copy_rule_runs` stores. `ran` evaluated the rule and proposed what its
-# bound allowed; `waiting` proposed no candidate every reader of the source reads, the
-# rule holding its bound of undecided proposals over one; `refused` is a state the owner
-# or an administrator changes; `failed` is the server's, and is tried again.
+# bound allowed; `waiting` proposed nothing, the rule holding its bound of undecided
+# proposals when the run started; `refused` is a state the owner or an administrator
+# changes; `failed` is the server's, and is tried again.
 RUN_REASONS: dict[str, tuple[str, ...]] = {
     "ran": ("",),
     "waiting": ("deferred",),

@@ -28085,24 +28085,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the owner lacks one, and a restricted one answers `restricted`. The
       `memory.copy_rule.run` audit row of every call carries the label of each candidate
       that carries a removal, and a requester who does not read the source is answered only
-      the proposals every reader of the destination reads (`rows`, `applied`), with `failed`
-      0 and `waiting` answered as `ran`. A requested run whose label scope or label state is
-      unverified, the requester's of the source or the destination's, is recorded `failed`,
+      the proposals every reader of the destination reads (`rows`, `applied`), and its
+      `failed` is zero. A requested run whose label scope or label state is unverified, the
+      requester's of the source or the destination's, is recorded `failed`,
       `standing_unverified`. The run record's `failed` counts only the failed writes of
-      memories that carry no removal entry, `waiting` is decided only by such memories, and
-      `memory.copy_rule.list` and the audit projection answer both only to a reader of the
-      source: `failed` is among the subject fields the projection withholds. While both
-      builds serve, N-1's standing takes no label step, so a rule's last run can flip
-      between `refused` and `ran` as the worker's leader or the replica a request reaches
-      changes build. The worker on an N-1 leader reads the source in the plain filter, a
-      requested run on an N-1 replica reads it in the requester's label scope alone and
-      names that requester every proposal it wrote, and an audit row N-1 writes carries no
-      candidate's label, so a run N-1 makes can propose a row that N leaves out. An N-1
-      replica answers a requester who does not read the source the run's whole `failed` and
-      its recorded outcome, records a requested run whose requester's label scope is
-      unverified as `ran` where N records `failed`, `standing_unverified`, and records
-      `failed` over every failed write and `waiting` over every deferral; its list and its
-      audit projection serve both to every viewer of the destination, from a row either
+      memories that carry no removal entry, and `memory.copy_rule.list` answers it only to a
+      reader of the source; `failed` is among the subject fields the audit projection
+      withholds. A run is recorded `waiting` when the rule held its bound of undecided
+      proposals as it started. While both builds serve, N-1's standing takes no label step,
+      so a rule's last run can flip between `refused` and `ran` as the worker's leader or
+      the replica a request reaches changes build. The worker on an N-1 leader reads the
+      source in the plain filter, a requested run on an N-1 replica reads it in the
+      requester's label scope alone and names that requester every proposal it wrote, and an
+      audit row N-1 writes carries no candidate's label, so a run N-1 makes can propose a
+      row that N leaves out. An N-1 replica answers a requester who does not read the source
+      the run's whole `failed`. It records a requested run whose requester's label scope is
+      unverified as `ran`, and one whose label state went unread as `failed`, `error` or
+      `usage_unavailable`, where N records `failed`, `standing_unverified`. An N-1 run
+      records `failed` over every failed write, and `waiting` when it proposed nothing and
+      deferred a match, and that row is served until the rule's next run; N-1's list and
+      audit projection serve `failed` to every viewer of the destination, from a row either
       build wrote. A run's copy keeps each removal its source carries on both builds
       (`labels.label_for_copy`), so the copy is served to no reader the removal leaves out.
       Every run follows the rule once every process runs N. The change stores nothing, no

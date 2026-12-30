@@ -489,6 +489,25 @@ def test_list_prints_no_reason_the_server_withheld(
     ]
 
 
+def test_list_prints_no_failed_count_for_a_source_the_caller_does_not_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The server names a rule's source and counts its failed writes only to a reader of
+    the source; anyone else reads a blank source and `failed` 0. A failed write is the
+    source's, so that line prints no count of them, least of all 0."""
+    unread = {**LAST_RUN, "reason": None, "failed": 0}
+    rules = [{**RULE, "from_namespace": "", "last_run": unread, "next_due": None}]
+    _wired(monkeypatch, tmp_path, _Rules(rules))
+    code, out, err = _copy_rule(capsys, "list")
+    assert (code, err) == (0, "")
+    line = out.split("\n")[0]
+    assert line.endswith(
+        "last run 2030-01-03T03:04:05 ran: "
+        "proposed 2 that every reader sees, 5 undecided that every reader sees"
+    )
+    assert "failed" not in line
+
+
 def test_schedule_against_a_server_that_ignores_the_fields_fails_and_says_so(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

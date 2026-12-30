@@ -160,9 +160,9 @@ async def _made(
     outcome and reason to record (`RUN_REASONS`). Conditions this build cannot evaluate and
     an owner whose standing is not `ok` end the run before a memory is read, and so does an
     owner's label scope of the source that cannot be checked: the run would read fewer rows
-    and record `ran`, so it fails as an unverified standing does, as does a run any other
-    label scope or label state of which is unverified (`LabelStateUnavailable`), the
-    requester's of the source or the destination's. A rule that selects more than one
+    and record `ran`, so it fails as an unverified standing does. A run whose requester's
+    label scope of the source or whose destination's label state is unverified
+    (`LabelStateUnavailable`) fails the same way. A rule that selects more than one
     evaluation judges is refused, and so is one that holds `served_to` while read receipts
     are off. Any other failure of the evaluation is the run's, recorded `failed` for the
     next run to try again: `usage_unavailable` for a rule that holds `served_to`, whose
@@ -204,7 +204,8 @@ async def _made(
         # A label scope or label state the run reads, of the source or the destination, is
         # unverified: what the run reads could not be checked, as for an unverified standing.
         log.warning(
-            "copy rule %s: the unattended run's label state went unread (%s)",
+            "copy rule %s: the unattended run's label state went unread or a gate check"
+            " was unverified (%s)",
             stored["rule_id"],
             type(e).__name__,
         )

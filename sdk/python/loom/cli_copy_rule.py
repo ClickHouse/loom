@@ -70,9 +70,9 @@ schedule, and a pause keeps it. Storing a schedule runs nothing.
 `list` prints two lines a rule, by id: its revision, source, whether it is enabled, its
 owner, its schedule, its last run of any kind and when it is next due; then what it
 selects, as JSON. The reason of a last run is printed for the rule's owner and for a
-caller who reads the rule's source. While the deployment makes no unattended run
-(`LOOM_COPY_RULE_RUNS_ENABLED` is off), `list`, `schedule` and `resume` print one line
-that says so, and `list` prints no due time.
+caller who reads the rule's source, and its failed writes for such a caller alone. While
+the deployment makes no unattended run (`LOOM_COPY_RULE_RUNS_ENABLED` is off), `list`,
+`schedule` and `resume` print one line that says so, and `list` prints no due time.
 
 `runs` reads the namespace's audit log (`audit.list`): the previews and runs of the
 last 90 days, newest first, 50 records a page. It takes the op's other fields as
@@ -800,7 +800,9 @@ def _delete(args: argparse.Namespace, base_url: str | None) -> int:
 
 def _last_run(rule: Mapping[str, Any], *, due: bool = True) -> str:
     """What a rule's line says of its last run and, with `due`, of when it
-    is next due. The reason follows the outcome when the server served one."""
+    is next due. The reason follows the outcome when the server served one. The writes
+    that failed are the source's: a rule whose source the server does not name, which the
+    caller does not read, prints none."""
     last = rule.get("last_run")
     words = "; never run"
     if isinstance(last, Mapping):
@@ -811,8 +813,8 @@ def _last_run(rule: Mapping[str, Any], *, due: bool = True) -> str:
         words = (
             f"; last run{by} {_line(last.get('started_at'))} {_line(last.get('outcome'))}{why}: "
             f"proposed {_line(last.get('applied', 0))} that every reader sees, "
-            f"failed {_line(last.get('failed', 0))}, "
-            f"{_line(last.get('pending', 0))} undecided that every reader sees"
+            + (f"failed {_line(last.get('failed', 0))}, " if rule.get("from_namespace") else "")
+            + f"{_line(last.get('pending', 0))} undecided that every reader sees"
         )
     next_due = rule.get("next_due")
     return words + (f"; next due {_line(next_due)}" if due and next_due is not None else "")
