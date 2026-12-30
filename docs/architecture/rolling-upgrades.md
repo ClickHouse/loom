@@ -29314,8 +29314,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       stored for it and the scope hides none of its acts (`skills.acts_of`). One left out
       answers as one the receipts never named. N's receipt read takes up to 5,000 items
       whenever its wait for Postgres passed, and no document or skill after a failed wait or
-      past that bound, when `degraded` and the coverage's gap of the receipts name
-      `stored_keys_unread`. N-1 lists every document and skill the receipts name, so while
+      past that bound, when `degraded` names `stored_keys_unread` and the coverage's gap of
+      the receipts `access_unchecked`. N-1 lists every document and skill the receipts name, so while
       both builds serve, a reader can be listed on N-1 a document or a skill that N leaves
       out, until N-1 stops serving. Nothing is stored, and a rollback has nothing to undo.
       `tests/unit/test_run_reliance_keys.py` checks N's side; the mixed-version gate does
