@@ -158,9 +158,11 @@ CHUNKS_APART = "memory_chunks_apart"
 # The failures replayed by writing a capture's raw-turn chunks again.
 _CHUNKS = ("memory_chunks", CHUNKS_APART)
 # Intents written (a waited async insert) right before the commit their writer then
-# settles itself: the repair leaves one this long, so the two never settle it side by side.
-# A belief-source failure with no live row is given up only past it too (`NO_LIVE_ROWS`).
+# settles itself: the repair leaves one alone for `OWED_GRACE_S`, so the two never settle
+# it side by side.
 _GRACED = (FOLLOW_OWED, SENSITIVITY_FACTS)
+# A belief-source failure with no live row also stays this long before it is given up
+# (`NO_LIVE_ROWS`), so a row restored meanwhile still takes its link.
 OWED_GRACE_S = 600  # not a setting: protocol timing between writer and repair
 
 
@@ -1013,6 +1015,15 @@ async def scan_active_projection_failures(
     return [_row_from_ch(dict(row)) for row in rows]
 
 
+# A capture's rows under its user: those of its session, and the rows it adopted by id. With
+# `adopted` empty the second term folds away, and the read keeps `session_id` in its key
+# range (`EXPLAIN indexes = 1`).
+_CAPTURE_ROWS = (
+    "AND user_id = {uid:String}"
+    " AND (session_id = {sid:String} OR toString(memory_id) IN {adopted:Array(String)})"
+)
+
+
 async def _retry_belief_sources(
     failure: ProjectionFailureRow,
     *,
@@ -1157,15 +1168,6 @@ async def _authority_holds(
         (failure.org, failure.namespace, failure.agent, uid, session, key) for key in sorted(keys)
     ]
     return bool(await pg_memory.live_ids_by_keys(own))
-
-
-# A capture's rows under its user: those of its session, and the rows it adopted by id. With
-# `adopted` empty the second term folds away, and the read keeps `session_id` in its key
-# range (`EXPLAIN indexes = 1`).
-_CAPTURE_ROWS = (
-    "AND user_id = {uid:String}"
-    " AND (session_id = {sid:String} OR toString(memory_id) IN {adopted:Array(String)})"
-)
 
 
 async def _retry_follow_rows(failure: ProjectionFailureRow, *, ch: Any) -> str:
