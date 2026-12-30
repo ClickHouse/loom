@@ -1728,3 +1728,59 @@ def test_an_unsupported_default_cannot_prove_an_exit_is_open(
         point, f"if {condition}: raise ValueError\n    {point}"
     )
     _check_bindings(source)
+
+
+@pytest.mark.parametrize("wrapper", [False, True])
+@pytest.mark.parametrize(
+    "default,assignment,condition,expected",
+    [
+        ("False", "strict and order.active", "not enabled", ()),
+        ("()", "strict and order.active", "not enabled", ()),
+        ("True", "strict and order.active", "not enabled", _PAIR),
+        ("False", "order.active and strict", "not enabled", ()),
+        ("True", "strict or order.active", "enabled", ()),
+        ("False", "strict or order.active", "enabled", _PAIR),
+        ("0", "strict and order.active", "enabled is not False", ()),
+        ("1", "strict or order.active", "enabled is not True", ()),
+        ("False", "order.active if strict else False", "not enabled", ()),
+        ("False", "strict if order.active else False", "not enabled", ()),
+        ("False", "(strict and order.active) == True", "not enabled", ()),
+        ("False", "strict and order.active", "order.extra", _PAIR),
+    ],
+)
+def test_an_assigned_condition_can_block_the_call_despite_a_runtime_operand(
+    wrapper: bool, default: str, assignment: str, condition: str, expected: tuple[str, ...]
+) -> None:
+    flag, point = (
+        ("verify=True", "return ship_order") if wrapper else ("verify=False", "if verify:")
+    )
+    source = _SOURCE.replace(flag, f"{flag}, strict={default}").replace(
+        point, f"enabled = {assignment}\n    if {condition}: raise RuntimeError\n    {point}"
+    )
+    _check_bindings(source, expected=expected)
+
+
+def test_a_wrapper_can_pass_a_short_circuited_value_to_a_direct_exit() -> None:
+    source = (
+        _SOURCE.replace(
+            "return ship_order", "enabled = False and order.active\n    return ship_order"
+        )
+        .replace("verify=verify)", "verify=verify, active=enabled)")
+        .replace("verify=False", "verify=False, *, active")
+        .replace("if verify:", "if not active: raise RuntimeError\n    if verify:")
+    )
+    _check_bindings(source)
+
+
+@pytest.mark.parametrize(
+    "assignment,expected",
+    [
+        ("Parcel.__init__ = lambda self, order: order.labels.clear()", ()),
+        ("Parcel.__new__ = lambda cls, order: None", ()),
+        ("Parcel.version = 1", _PAIR),
+    ],
+)
+def test_a_module_can_replace_its_own_constructor(
+    assignment: str, expected: tuple[str, ...]
+) -> None:
+    _check_bindings(_SOURCE, receiver=_RECEIVER + "\n" + assignment + "\n", expected=expected)

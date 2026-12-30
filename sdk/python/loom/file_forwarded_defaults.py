@@ -189,6 +189,23 @@ class _ExitReads(NamedTuple):
                 self.include(value)
 
 
+def _runtime_expression(value: ast.expr, known: Mapping[str, object]) -> bool:
+    """A conditional expression can discard the only runtime operand."""
+    live = False
+    for node in ast.walk(value):
+        if isinstance(node, ast.IfExp):
+            return False
+        # Short-circuiting can settle truth without establishing which operand is returned.
+        if isinstance(node, ast.BoolOp) and (
+            _truth(node, known) is not None
+            or any(isinstance(known.get(_name(part)), ast.expr) for part in node.values)
+        ):
+            return False
+        if isinstance(node, ast.Name) and not (isinstance(value, ast.Call) and node is value.func):
+            live |= node.id not in known
+    return live
+
+
 def _blocked(
     body: list[ast.stmt], known: dict[str, object], earlier: _ExitReads, depth: int = 0
 ) -> bool:
@@ -208,16 +225,10 @@ def _blocked(
                 and (result := _truth(value, known)) is not None
             ):
                 known[name] = result
-            elif all(
-                node.id in known
-                for node in ast.walk(value)
-                if isinstance(node, ast.Name)
-                and not (isinstance(value, ast.Call) and node is value.func)
-            ):
-                # Keep an unsupported constant expression undecided, distinct from a live input.
-                known[name] = value
-            else:
+            elif _runtime_expression(value, known):
                 known.pop(name, None)
+            else:
+                known[name] = value
         if not isinstance(step, ast.If):
             continue
         choice = _truth(step.test, known)
@@ -1210,7 +1221,7 @@ def sites(
                 for edge in catalog._links
             )
             or not _unique(trees[owner.path], cls.name)
-            or _bindings(trees[owner.path])["len"]
+            or _bindings(trees[owner.path]).keys() & {"len", "__init__", "__new__"}
             or not _imports(trees, outer.path, owner)
             or not construction_check(outer.path, owner, *_constructor_name(constructor.func))
             or arguments.imported
