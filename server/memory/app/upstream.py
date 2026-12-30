@@ -490,7 +490,7 @@ def _states(
     versions: Mapping[str, list[Version]], *, redactions: bool = True
 ) -> tuple[_States, dict[str, list[Version]]]:
     """Each key's rows as their states, their times as `event_times` gives them, each
-    name's line of a row ended by its own delete alone (`standing_lines`), and every row's
+    name's line of a row ended by its own end alone (`standing_lines`), and every row's
     `memory.amend` corrections."""
     states: _States = {}
     corrections: dict[str, list[Version]] = {}
@@ -520,9 +520,9 @@ def _live_rows(
 
 def live_identities(read: KeysRead, key: str, now: datetime) -> set[KeyId]:
     """The identities holding a live row at `key` in `read`, a row live under either name
-    whose other name's line a delete ended (`standing_lines`). Under the Postgres authority
-    one whose head the history does not hold yet counts as live: a write answers at its
-    commit, before its publication."""
+    whose other name's line a delete or a supersession ended (`standing_lines`). Under the
+    Postgres authority one whose head the history does not hold yet counts as live: a write
+    answers at its commit, before its publication."""
     live = {vs[-1].identity for vs in key_rows(read, key).values() if alive(vs[-1], now)}
     return live | {i for i in lagging_ids(read.versions, read.heads) if i[3] == key}
 
@@ -915,10 +915,10 @@ def change_entry(
         if successor
         else None,
         since=note.since if c.since is None else c.since,
-        version_then=str(c.then.version) if c.then else None,
+        version_then=str(c.then.text_version or c.then.version) if c.then else None,
         version_then_at=c.then.stamped_at if c.then else None,
         version_then_by=(c.then.actor or None) if c.then else None,
-        version_now=str(c.row.version),
+        version_now=str(c.row.text_version or c.row.version),
         also_settles_other_writers=others.get((c.edge.to_key, c.edge.relation), 0),
         keep_call=call,
     )

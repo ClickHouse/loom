@@ -284,19 +284,19 @@ async def ladder_versions_by_name(
     ch: _CHClient | None = None,
 ) -> NamedLadder:
     """`ladder_versions` for a read that shows one row, with no state: the same lists,
-    each identity's under the target and under the derived shadow listed and ended apart,
-    and every version carries its label columns, which the statement selects whatever the
-    scope reads. Each list stands as it was read and its end cuts it alone, named by the
-    name it is under and the identity, a hidden head's too: such a reader times and judges
-    a row by its own name's versions (`chain._facts`), never as one history with the
-    other name's, so an end there, a hidden head's or a hidden version's below a readable
-    one, says nothing of the other name's row. A version hidden
-    under one name leaves the other's list as it reads without it, so a reader is served a
-    row's versions as if a row it cannot read, another person's kept version beside the
-    shared one, were not there. Each row's oldest admitted version is read beside the
-    ladder, whole, so whether a row of the same id under the other name started earlier
-    hangs neither on where that name's list was cut nor on how many hidden versions it
-    holds."""
+    each identity's under the target and under the derived shadow listed and ended
+    apart, and every version carries its label columns, which the statement selects
+    whatever the scope reads. Each list stands as it was read and its end cuts it alone,
+    named by the name it is under and the identity, a hidden head's too: such a reader
+    times and judges a row by its own name's versions (`chain._facts`), never as one
+    history with the other name's, so an end there, a hidden head's or a hidden
+    version's below a readable one, says nothing of the other name's row. A version
+    hidden under one name leaves the other's list as it reads without it, so a reader is
+    served a row's versions as if a row it cannot read, another person's kept version
+    beside the shared one, were not there. Each row's oldest admitted version is read
+    beside the ladder, whole, so whether a row of the same id under the other name
+    started earlier hangs neither on where that name's list was cut nor on how many
+    hidden versions it holds."""
     return await _ladder(
         org, namespace, keys, scope=scope, label=None, states=False, ch=ch, by_name=True
     )

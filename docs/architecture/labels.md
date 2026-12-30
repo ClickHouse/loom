@@ -1143,44 +1143,50 @@ The other labelled tables follow the same placement:
   judges the fetched rows with no writer named. A version left out under a label state the
   scope read short (`summary_unread`, `shadows_unread`, `capped`, `items_unchecked` or
   `items_past_bound`) is judged as any other the condition leaves out, as every read of it
-  serves fewer rows, so whether it exists changes no answer, on a read or a write. The
-  trade-off is that under a short read a write acts on the key as its caller sees it,
-  where a request that read the label state whole might see more: `memory.link` into a key
-  whose only row was left out answers `upstream_unknown`, a re-point whose old key holds
-  no other live row removes the old edge, and a record op lists such a key unknown or gone
-  (`upstream_settle.key_rows`, `decision_targets.key_states`). The caller can write such
-  an edge again once its label state reads whole; a refusal or an answer that turned on
-  the left-out row would tell the caller it exists. A delete under one name ends only that
-  name's line of a row (`upstream.standing_lines`), judged where it lands in the row's
-  versions: a delete while the row's newest version under the other name stands is left
-  out, with its own name's versions above that standing one. A person's delete of their
-  kept version leaves them the shared one, a delete of the shared one leaves the kept one
+  serves fewer rows: a hidden head answers as missing whether or not it exists, and a
+  hidden version below a readable one cuts as on a whole read. A write therefore acts on
+  the key as its caller sees it, where a request that read the label state whole might see
+  more: `memory.link` into a key whose only row was left out answers `upstream_unknown`,
+  and a record op lists such a key unknown or gone (`upstream_settle.key_rows`,
+  `decision_targets.key_states`); an answer that turned on the left-out row would tell the
+  caller it exists. A re-point (`memory.link` with `reaffirm` and `successor_key`) whose
+  old key holds no live row the caller reads tombstones every author's live row of the old
+  edge, not only the caller's (`upstream_settle._repoint`), under a label state read whole
+  too; `memory.move` makes the opposite choice and keeps an edge while a row at the old
+  key rests on it, one its caller cannot read included (`move._old_key_held`). An end
+  under one name, a delete or a status no read serves, ends only that name's line of a row
+  (`upstream.standing_lines`), judged where it lands in the row's versions: an end while
+  the row's newest version under the other name stands is replaced, at its version, by a
+  copy of that standing version, which carries the standing version's text, hash and
+  served number (`Version.text_version`). A person's delete of their kept version leaves
+  them the shared one, a delete or a supersession of the shared one leaves the kept one
   beside it, and the tombstone a keyed write leaves under the other name
   (`labels.SUPERSEDED_TRACE`) leaves the row it wrote, so a label moved into the shadow
-  and back leaves none of its tombstones inside the row's history. A version written under
-  that name later starts its line again, and a delete while no other line stands ends the
-  row. The versions left out above the standing one held the key for a reader of both
-  names until the delete, whichever name holds the newer text: a kept version newer than
-  the shared one, or a shared version newer than the kept one beside it. A dependent that
-  stood behind that newer, deleted text therefore hears `unchanged` when the row's text
-  goes back to the standing version's, where the row read as one line would answer
-  `retired`. The worklist's change read, which picks the keys the ladder then judges,
-  reads by the names alone and compares a row's versions under each name alone and under
-  both names together (`upstream_reads.changed_upstreams`), so a kept version under one
-  name never hides a change the other name's versions hold. `memory.chain`, which shows
-  one row, reads the same lists (`ladder_versions_by_name`) and selects the label columns
-  whatever the condition reads, since it notes each version, but each list's end cuts that
-  list alone, a hidden head's too: the chain times and judges a row by its own name's
-  versions, so a version hidden under one name leaves a row under the other as it reads
-  without it. Under the Postgres authority the heads the ladder is checked against are
-  read by the names alone and judged by their label fields
-  (`upstream_reads.pg_head_versions`): a hidden head, on label state read whole or short,
-  leaves its identity no version under its name and never reads as lagging, even while the
-  history holds only an older, readable version there, though a cut the ladder made under
-  that name before the history holds the head still stands. A statement that only names
-  keys or versions, or reads a fact of a key's whole history (its newest version, whether
-  any version is `high`), reads the names alone, and the text of a version is read again
-  under the whole condition.
+  and back leaves none of its tombstones inside the row's history. A dependent that stood
+  behind the ended line's text, where it was the newer, hears the row's text change to the
+  standing one's at the end (`revised`), and a dependent row whose ended line held its
+  newer text stands behind the standing text from the end on. A version written under the
+  ended name later starts its line again, and an end while no other line stands ends the
+  row. A same-key supersession can end the shared version's line beside a live kept one: a
+  write reads the live rows of its key under the name it lands in alone
+  (`key_supersession.live_rows`), so it supersedes the shared version and leaves the kept
+  one live, which `memory.get` still serves its person. The worklist's change read, which
+  picks the keys the ladder then judges, reads by the names alone and compares a row's
+  versions under each name alone and under both names together
+  (`upstream_reads.changed_upstreams`), so a kept version under one name never hides a
+  change the other name's versions hold. `memory.chain`, which shows one row, reads the
+  same lists (`ladder_versions_by_name`) and selects the label columns whatever the
+  condition reads, since it notes each version, but each list's end cuts that list alone,
+  a hidden head's too: the chain times and judges a row by its own name's versions, so a
+  version hidden under one name leaves a row under the other as it reads without it. Under
+  the Postgres authority the heads the ladder is checked against are read by the names
+  alone and judged by their label fields (`upstream_reads.pg_head_versions`): a hidden
+  head, on label state read whole or short, leaves its identity no version under its name
+  and never reads as lagging, even while the history holds only an older, readable version
+  there, though a cut the ladder made under that name before the history holds the head
+  still stands. A statement that only names keys or versions, or reads a fact of a key's
+  whole history (its newest version, whether any version is `high`), reads the names
+  alone, and the text of a version is read again under the whole condition.
   The upstream notes and the marks of a replaced decision read a served shadow row under
   the shadow's target (`upstream.RowRef.under_target`): a condition whose target is the
   shadow holds none of its label sets and reads every row of it, and the row's edges are

@@ -97,7 +97,10 @@ class Version:
     (`record_kinds.state_value`: refuted, set_aside or '') and its cause (`cause_value`),
     '' unless a read filled them (`upstream_reads.version_states`). `namespace` is the name
     the version is stored under, the target or its derived shadow ('' from a read that does
-    not say): a kept version and the shared one beside it can hold one memory id."""
+    not say): a kept version and the shared one beside it can hold one memory id.
+    `text_version` is the stored version whose text, hash and served number the version
+    carries, 0 for its own: a copy `standing_lines` puts in place of a version that ended
+    its name's line carries the standing version's."""
 
     memory_key: str
     memory_id: str
@@ -136,6 +139,7 @@ class Version:
     # `ladder_versions_by_name`, for `ladder_versions` while the condition reads them.
     label_set_id: int = 0
     reach_removed: tuple[str, ...] = ()
+    text_version: int = 0
 
     @property
     def identity(self) -> tuple[str, str, str, str]:
@@ -270,47 +274,49 @@ def event_times(
 
 def standing_lines(versions: Sequence[Version]) -> list[Version]:
     """`versions` (any rows, any order) in version order per row, each name's line of a row
-    ended by its own delete alone. A kept version and the shared one beside it hold one
+    ended by its own end alone. A kept version and the shared one beside it hold one
     memory id, each name's versions a line of their own. Walking a row's versions in
-    order, a delete under one name while the row's newest version under the other name
-    stands is left out, with that name's versions above the standing one: a person's
-    delete of their kept version leaves them the shared one, a delete of the shared one
-    leaves the kept one beside it, and the tombstone a keyed write leaves under the other
-    name (`labels.SUPERSEDED_TRACE`) leaves the row it wrote. The ended line's versions
-    below the standing one stay the row's history, and a version written under that name
-    later starts its line again. A delete while no other name's line stands is kept: it
-    ends the row.
-
-    The trade-off: the ended line's versions above the standing one held the key for a
-    reader of both names until the delete (a kept version newer than the shared one, or a
-    shared version newer than the kept one beside it), and they are left out, so a
-    dependent that stood behind that newer, deleted text hears `unchanged` when the row's
-    text goes back to the standing version's, where the row read as one line would answer
-    `retired`."""
+    order, a version that ends its name's line (a delete, or a status no read serves, such
+    as a same-key supersession's) while the row's newest version under the other name
+    stands is replaced, at its version, stamp and actor, by a copy of that standing
+    version, which carries the standing version's text, hash and number (`text_version`):
+    from then on the row holds the standing text, as a reader of both names is served it.
+    A person's delete of their kept version leaves them the shared one, a delete or a
+    supersession of the shared one leaves the kept one beside it, and the tombstone a keyed
+    write leaves under the other name (`labels.SUPERSEDED_TRACE`) leaves the row it wrote.
+    A dependent that stood behind the ended line's text hears the row's text change to the
+    standing one's at that version. A version written under the ended name later starts
+    its line again, and an end while no other name's line stands is kept: it ends the
+    row."""
     out: list[Version] = []
     by_id: dict[str, list[Version]] = {}
     for v in sorted(versions, key=lambda v: v.version):
         by_id.setdefault(v.memory_id, []).append(v)
     for rows in by_id.values():
-        kept: list[Version] = []
-        # Each name's newest version walked so far, a delete left out included.
+        line: list[Version] = []
+        # Each name's newest version walked so far, one that ended its line included.
         heads: dict[str, Version] = {}
         for v in rows:
             if v.correction:
-                kept.append(v)
+                line.append(v)
                 continue
-            others = [
-                h.version
-                for name, h in heads.items()
-                if name != v.namespace and h.tombstoned_at is None
-            ]
-            if v.tombstoned_at is not None and others:
-                top = max(others)
-                kept = [k for k in kept if k.namespace != v.namespace or k.version <= top]
-            else:
-                kept.append(v)
             heads[v.namespace] = v
-        out += kept
+            others = [h for name, h in heads.items() if name != v.namespace and standing(h)]
+            if standing(v) or not others:
+                line.append(v)
+                continue
+            h = max(others, key=lambda h: h.version)
+            line.append(
+                replace(
+                    h,
+                    version=v.version,
+                    stamped_at=v.stamped_at,
+                    actor=v.actor,
+                    moved_from=None,
+                    text_version=h.text_version or h.version,
+                )
+            )
+        out += line
     return out
 
 
@@ -366,8 +372,9 @@ VersionRef = tuple[tuple[str, str, str, str], int]
 
 
 def version_ref(v: Version) -> VersionRef:
-    """The identity, key and version that address one stored version."""
-    return (v.identity, v.version)
+    """The identity, key and version that address the stored version whose text `v`
+    carries (`Version.text_version`)."""
+    return (v.identity, v.text_version or v.version)
 
 
 @dataclass

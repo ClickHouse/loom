@@ -116,7 +116,7 @@ class KeyRows:
 
 
 def key_rows(read: upstream.KeysRead, key: str, now: datetime) -> KeyRows:
-    """`key`'s rows in `read`, each name's line of a row ended by its own delete alone
+    """`key`'s rows in `read`, each name's line of a row ended by its own end alone
     (`standing_lines`). Under the Postgres authority a row whose head the ClickHouse
     history does not hold yet (a write answers at its commit, before its publication)
     counts as written and live (`upstream.live_identities`): such a key is never called
@@ -538,6 +538,7 @@ async def _restates(org: str, namespace: str, notes: upstream.RowNotes, statemen
         content_sha256=sha256_value(statement),
         redacted_at=None,
         redaction_reason="",
+        text_version=0,
     )
     same = SameClaims(texts={version_ref(new): json.dumps(statement)})
     if same(head, new, dependent=True):
