@@ -2,7 +2,8 @@
 
 Each check is one query; `count() OVER ()` rides every sample row so a
 check costs one round-trip. A failing check lands in `skipped`, the others
-still return. Severity totals drive `healthy`; `strict` folds warnings in.
+still return. `healthy` is no error with every `error` check run and the
+projection awaited; `strict` holds warnings and `warning` checks to the same.
 """
 
 from __future__ import annotations
@@ -181,7 +182,63 @@ async def test_one_failing_check_is_skipped_not_raised(monkeypatch: pytest.Monke
     # every other check, the two read from the code links and the unlinked memories by cause
     others = len(nv._CHECKS) - 1 + len(_VOCABULARY_CHECKS)
     assert len(out.findings) == others + len(_CODE_LINK_CHECKS) + len(nv._CODE_UNLINKED)
+    # `orphan_vectors` reports at `error`: no error was found and this one was not looked for.
+    assert out.errors == 0 and out.healthy is False
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_warning_check_fails_the_verdict_under_strict_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _CH({"status = 'conflicted'": RuntimeError("boom")})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    out = await nv.handle_namespace_validate(_inp())
+    assert out.coverage.rules_skipped == ["conflicted_aging"]
     assert out.healthy is True
+    out = await nv.handle_namespace_validate(_inp(strict=True))
+    assert out.coverage.rules_skipped == ["conflicted_aging"]
+    assert out.warnings == 0 and out.healthy is False
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.asyncio
+async def test_a_skipped_info_check_or_evidence_read_leaves_the_verdict_to_the_findings(
+    monkeypatch: pytest.MonkeyPatch, strict: bool
+) -> None:
+    """An `info` check cannot fail the verdict and the evidence read is no check: with
+    either one skipped the findings decide, under `strict` too."""
+    ch = _CH({"confidence < {floor:Float32}": RuntimeError("boom")})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    out = await nv.handle_namespace_validate(_inp(strict=strict))
+    assert out.coverage.rules_skipped == ["unsourced_low_confidence"]
+    assert out.healthy is True
+
+    row = {
+        "total": 1,
+        "memory_key": "k1",
+        "memory_id": "00000000-0000-0000-0000-000000000001",
+        "confidence": 0.1,
+        "agent": "a",
+    }
+    cite = "toString(memory_id) AS id, version, sensitivity"
+    ch = _CH({"confidence < {floor:Float32}": [row], cite: TimeoutError("boom")})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    out = await nv.handle_namespace_validate(_inp(strict=strict))
+    assert out.coverage.rules_skipped == ["evidence"] and out.infos == 1
+    assert out.healthy is True
+
+
+@pytest.mark.asyncio
+async def test_every_check_reports_at_the_severity_the_verdict_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The verdict reads a skipped check's severity from `_severity`, which holds no
+    finding: a check added with no entry there would be skipped without failing it."""
+    monkeypatch.setattr(nv, "get_client", lambda: _CH({}))
+    out = await nv.handle_namespace_validate(_inp())
+    assert len(out.findings) == len(out.coverage.rules_run) - 1  # the evidence read
+    assert [nv._severity(f.check) for f in out.findings] == [f.severity for f in out.findings]
+    assert nv._severity("evidence") == "" and nv._severity("projection") == ""
 
 
 @pytest.mark.asyncio
@@ -383,8 +440,8 @@ async def test_a_keys_list_one_parameter_cannot_carry_is_refused_before_any_read
 ) -> None:
     """Every check but `event_stale` binds the keys whole, as one parameter. A list longer
     than one parameter carries, or one UTF-8 cannot encode, is refused with 422, before
-    the wait on the projection and before any statement: a report whose checks refused the
-    parameter would list them as skipped and still read `healthy`. The message names the
+    the wait on the projection and before any statement: a report whose checks all refused
+    the parameter would list them as skipped and judge nothing. The message names the
     field and holds no key."""
     waits: list[Any] = []
 
@@ -592,8 +649,8 @@ async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplet
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under Postgres, a wait for ClickHouse to publish the namespace's commits that runs
-    out does not fail the report: it runs every check and names the projection in
-    `skipped` and `coverage`."""
+    out does not fail the report: it runs every check, names the projection in `skipped`
+    and `coverage`, and does not answer healthy."""
     from server.memory.app.pg_admission import ProjectionBehindError
     from server.memory.app.search import pg_validation
 
@@ -606,6 +663,7 @@ async def test_an_unpublished_projection_reads_on_and_marks_the_report_incomplet
     assert {*nv._CHECKS} <= set(out.coverage.rules_run)
     assert out.coverage.rules_skipped == ["projection"] and not out.coverage.complete
     assert [s.split(": ")[:2] for s in out.skipped] == [["projection", "PROJECTION_BEHIND"]]
+    assert out.errors == 0 and out.healthy is False
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
