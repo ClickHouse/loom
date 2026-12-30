@@ -4930,50 +4930,49 @@ under the other name gets the answer a write refused under its own name does: 42
 `VALIDATION_FAILED`, reason `forgotten`, from the same statements. It names no key, row,
 namespace or label set.
 
-The cost is one bit. A writer of the namespace without the grant of a label learns that the
-value it writes contains a text, as the policy compares texts after normalising them, that
-was deleted or erased under one of the key's names, from a row it may not read. A reader
-learns the same bit: a read of the past withholds a version whose value contains such a
-text, a listing marks its restore refused, and a change request lists it as refused. A
-writer of another label set in the same shadow learned it already, since the shadow's
-refusals bind every write there. Not refusing would let a writer of the namespace store a
-deleted text again under the other name, for readers the deletion meant to keep it from.
-What the reads cost tells no more: how many statements follow a check's first read, and
-what each reads, depend on the refusals both names hold, so every refusal read runs as
+The cost is one bit. A writer of the namespace without the grant of a label learns that
+the value it writes contains a text, as the policy compares texts after normalising them,
+that was deleted or erased under one of the key's names, from a row it may not read. A
+reader learns the same bit: a read of the past withholds a version whose value contains
+such a text, a listing marks its restore refused, and a change request lists it as
+refused. A writer of another label set in the same shadow learned it already, since the
+shadow's refusals bind every write there. Not refusing would let a writer of the namespace
+store a deleted text again under the other name, for readers the deletion meant to keep it
+from. What the reads cost tells no more: how many statements follow a check's first read,
+and what each reads, depend on the refusals both names hold, so every refusal read runs as
 private work under its op (`refusals.uncounted_reads`), and a read that takes a pooled
 connection of its own takes it inside. The request's `Server-Timing`, its ledger row and
 its pool waits leave them out whatever the scopes hold, and `system.query_log` still
 groups them under the op. What stays counted does not depend on what the scopes hold, only
 on the caller's rows: the Postgres transaction a check runs on, the write's own or the one
-`refused_rows` opens, and what `lock_postgres` sends there, one try of the namespace and
-erasure locks, the lock timeout and one lock per user of the rows. A record logged during
-a refusal read, such as a statement's deadline or retry warning, is logged once the read
-returns, as for any other statement. The check's wall time still grows with what the
-scopes hold, as it does for refusals under one name.
+`refused_rows` or `check_rows` opens, and what `lock_postgres` sends there, one try of the
+namespace and erasure locks, the lock timeout and one lock per user of the rows. A record
+logged during a refusal read, such as a statement's deadline or retry warning, is logged
+once the read returns, as for any other statement. The check's wall time still grows with
+what the scopes hold, as it does for refusals under one name.
 
-The erasure's first step,
-`namespace_incarnations.bump`, records each named namespace's new incarnation: the second
-the erasure was recorded times 10^9, also the row's version, so a resumed run writes the
-same row and a replayed older erasure never takes a newer one back. A label entry of an
-earlier incarnation is then held by no reader, whatever later steps leave. The erasure
-ledger records whole seconds, so two erasures of one name recorded in the same second
-share an incarnation: a label entry written between them is still held after the second.
-`label_state.delete` deletes the namespaces' label sets and removal entries and the named
-namespaces' label settings, so a later owner of the name inherits none, and the item sets'
-rows of each erased mirror, so every label set that carried one of its items loads short
-and is read by no one; `pg_label_state.delete` deletes the Postgres twins. A privacy
-removal's whole purge of a document retires each item set that holds it and then deletes
-the item rows that name it, by its mirror (`document_purge.purge_documents`, in Postgres
-under its memory authority), so every label set that carried it is read by no one, even
-once a document is written at the address again and a write cites it
-([per-item entries](#per-item-entries)); a purge below a live head keeps them. A row of
-another namespace labelled
-with an erased namespace's earlier incarnation, or carrying a removal of it, is held by
-no reader once the incarnation moves, and the erasure reaches it as it reaches a derived
-row. `labels.label_reached_rows` answers what it reaches: each shadow holding a label set
-with an entry naming the erased name, and each target, with its shadow, whose summary
-holds a removal entry naming it, at every incarnation below the one the erasure writes, so
-a later erasure of the name still reaches what an earlier one left.
+The erasure's first step, `namespace_incarnations.bump`, records each named namespace's
+new incarnation: the second the erasure was recorded times 10^9, also the row's version,
+so a resumed run writes the same row and a replayed older erasure never takes a newer one
+back. A label entry of an earlier incarnation is then held by no reader, whatever later
+steps leave. The erasure ledger records whole seconds, so two erasures of one name
+recorded in the same second share an incarnation: a label entry written between them is
+still held after the second. `label_state.delete` deletes the namespaces' label sets and
+removal entries and the named namespaces' label settings, so a later owner of the name
+inherits none, and the item sets' rows of each erased mirror, so every label set that
+carried one of its items loads short and is read by no one; `pg_label_state.delete`
+deletes the Postgres twins. A privacy removal's whole purge of a document retires each
+item set that holds it and then deletes the item rows that name it, by its mirror
+(`document_purge.purge_documents`, in Postgres under its memory authority), so every label
+set that carried it is read by no one, even once a document is written at the address
+again and a write cites it ([per-item entries](#per-item-entries)); a purge below a live
+head keeps them. A row of another namespace labelled with an erased namespace's earlier
+incarnation, or carrying a removal of it, is held by no reader once the incarnation moves,
+and the erasure reaches it as it reaches a derived row. `labels.label_reached_rows`
+answers what it reaches: each shadow holding a label set with an entry naming the erased
+name, and each target, with its shadow, whose summary holds a removal entry naming it, at
+every incarnation below the one the erasure writes, so a later erasure of the name still
+reaches what an earlier one left.
 
 Who may erase those rows is the requester's reach, read at request time since a step runs
 with no token: `begin_erasure` stores `labels.reach_plan` in the request row's `detail`.

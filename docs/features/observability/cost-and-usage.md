@@ -264,10 +264,11 @@ What the measures leave out:
   (`cli.rechunk st_<id>`) once a document of it spent. Decision mining or a rechunk run
   that spent nothing, a removed source's retirement, other worker passes, private work (whose
   statements carry no request id, in `log_comment` or `query_id`: an empty `log_comment`,
-  or the op's name alone for work under `ch.op_named`, an audit page's or a refusal
-  check's reads) and statements already rotated out of `system.query_log` count nothing.
-  A request id a caller chose (`X-Request-Id`) and reused for calls of the same operation
-  in the org counts the statements of all of them in each of their rows.
+  or the op's name alone for work under `ch.op_named`, an audit page's reads or a refusal
+  read (`refusals.uncounted_reads`)) and statements already rotated out of
+  `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and
+  reused for calls of the same operation in the org counts the statements of all of them
+  in each of their rows.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide
