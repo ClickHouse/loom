@@ -3072,10 +3072,11 @@ async def slack_team_ids(org: str, namespace: str) -> tuple[str, ...]:
     return await store.slack_team_ids(org, namespace)
 
 
-async def mirror_source_ids(org: str, namespace: str, *, limit: int) -> list[tuple[str, str]]:
-    """`(source_id, kind)` of each source of the namespace whose copies live in its mirror,
-    active or retired, by id, `limit` at most (`store.mirror_source_ids`)."""
-    return await store.mirror_source_ids(org, namespace, limit=limit)
+async def registered_source_ids(org: str, namespace: str, kind: str, *, limit: int) -> list[str]:
+    """The id of each source the registry holds for the namespace, active or retired: of
+    `kind` and every worker source, or of every kind when `kind` is ''
+    (`store.registered_source_ids`)."""
+    return await store.registered_source_ids(org, namespace, kind, limit=limit)
 
 
 async def document_address(org: str, namespace: str, value: str) -> str | None:

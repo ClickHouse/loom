@@ -1969,14 +1969,15 @@ async def _document_check(ch: RecordingCH, c: dict[str, Any]) -> None:
     await A.list_page(ORG, **mirrors, event_type=purged, purged=document, limit=101, ch=ch)
     real = pg_cursors.require_done, pg_cursors.details, pg_sources.configs
     pg_cursors.require_done, pg_cursors.details, pg_sources.configs = _none, _none, _none  # type: ignore[assignment]
-    real_ids = pg_sources.mirror_source_ids
-    pg_sources.mirror_source_ids = _none  # type: ignore[assignment]
+    real_ids = pg_sources.registered_source_ids
+    pg_sources.registered_source_ids = _none  # type: ignore[assignment]
     try:
         await S.slack_team_ids(ORG, NS, ch=ch)
-        await S.mirror_source_ids(ORG, NS, limit=1001, ch=ch)
+        for kind in ("gdrive", ""):
+            await S.registered_source_ids(ORG, NS, kind, limit=1001, ch=ch)
     finally:
         pg_cursors.require_done, pg_cursors.details, pg_sources.configs = real  # type: ignore[assignment]
-        pg_sources.mirror_source_ids = real_ids  # type: ignore[assignment]
+        pg_sources.registered_source_ids = real_ids  # type: ignore[assignment]
 
 
 async def _allowlist_remove(ch: RecordingCH, c: dict[str, Any]) -> None:

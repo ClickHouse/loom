@@ -774,20 +774,24 @@ the `knowledge.document.purged` rows of every mirror a namespace has had, each w
 purged in a mirror, each by a hash of its address keyed by the root secret and bound to the
 mirror's namespace (`address_hmac`), with the erasure's id as `pass_id`. Its `document`
 field answers one document's purges alone. A mirror stores each copy at its address followed
-by `#<source id>`, so the server takes each address a Drive or Slack link may name (or the
-value itself) with the id of every source of the namespace whose copies live in a mirror,
-active or removed, of the link's kind, and hashes each such form in each mirror; a pasted
-stored address (`<address>#<source id>`) is hashed as given too. A check costs one read of
-the source registry, a sha256 of each form and a keyed hash of each form in each mirror; a
-namespace that has had more than 1000 such sources is refused the field with 422, rather
-than answered in part. The registry keeps one source a name (on ClickHouse once its versions
-merge), so of a name added again only the newest source's id is read, and a purge of an
-earlier source's copy is found by its stored address alone. The answer names the hashes it
-matched, as `audit.list`'s check does, and a namespace that has had no mirror answers no row
-and empty hash lists. A blank `document` is refused with 422. Any other caller, and every
-caller with auth off, is refused with the same 403 whatever the namespace. It pages as
-`audit.list` does, its cursor bound to the namespace, `document`, `since` and `until`.
-`audit.list` rows carry `mirror` too, always `false`.
+by `#<source id>`. A value that already ends so names its source, and each address the part
+before it may name is taken with that id alone, with no read of the registry. For any other,
+the server takes each address a Drive or Slack link may name (or the value itself) with the
+id of every source the registry holds for the namespace of the link's kind and of every
+worker source (a worker's copies can be of any kind), active or removed and whatever its
+access now (every source for a value that is no link), and hashes each such form, and each
+address as it is, in each mirror. A check costs one read of the source registry, a sha256 of
+each form and a keyed hash of each form in each mirror; past 1000 such sources the field is
+refused with 422 rather than answered in part, and the stored address still answers. The
+registry keeps one source a name (on ClickHouse once its versions merge), and an owner's
+erasure deletes the registrations of that person's connected sources, so the copy of an
+earlier registration of a name added again, or of a registration an owner's erasure deleted,
+is found by its stored address alone. The answer names the hashes the page's rows matched
+on, so it grows with the rows, not with the sources and mirrors; a namespace that has had no
+mirror answers no row and empty hash lists. A blank `document` is refused with 422. Any
+other caller, and every caller with auth off, is refused with the same 403 whatever the
+namespace. It pages as `audit.list` does, its cursor bound to the namespace, `document`,
+`since` and `until`. `audit.list` rows carry `mirror` too, always `false`.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \

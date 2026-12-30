@@ -690,7 +690,7 @@ export interface AuditMirrorPurgesInput {
   limit?: number;
   cursor?: string | null;
   fields?: string[] | null;
-  /** Only the purges of one document, named by a Drive or Slack link, its address, or the address a mirror stores (`<address>#<source id>`), each address taken with… */
+  /** Only the purges of one document: the address a mirror stores (`<address>#<source id>`), its forms taken with that source's id, or a Drive or Slack link or… */
   document?: string | null;
 }
 

@@ -3910,20 +3910,21 @@ A platform admin's `audit.mirror_purges` that names a namespace reaches the
 included, each answered under the namespace with `mirror: true`, never under the mirror's
 name. A row names its document by a keyed hash of its address bound to the mirror
 (`address_hmac`), its cause and the pass that purged it (an erasure's id), and the op's
-`document` takes each address a link may name with the id of every source of the namespace
-whose copies live in a mirror (a copy's address ends in `#<source id>`) and hashes each form
-in each of those mirrors, so an operator can take the documents an erasure purged in a
-mirror out of backups and snapshots kept outside Loom. Every other caller, and every caller
-with auth off, is refused the op with the same 403 whatever the namespace. A mirror has no
-directory row and appears in no namespace listing or usage view; a deleted name keeps its
-mirror and counts as in use (`namespace_census.in_use`, with the same code as any other
-reason, whatever the mirror holds) until a namespace erasure, or the mirror-erase command,
-writes its `loom.knowledge_mirrors` row `deleted`. A namespace erasure does that last, after
-the mirror's rows (the row holds names only), so an erased name can be registered again and
-gets a new mirror. An erasure of a name that has ever had a mirror covers every mirror it
-had, a new owner's erasure included, since the registry keeps them. The migration that
-enables the refusal first looks for namespaces of the reserved form, registered or holding
-rows, and refuses to run, naming them, if it finds any.
+`document` takes each address a stored address (it ends in `#<source id>`) may name with
+that id, and each address a link may name with the id of every source of the namespace of
+the link's kind and of every worker source, active or removed, hashing each form in each of
+those mirrors, so an operator can take the documents an erasure purged in a mirror out of
+backups and snapshots kept outside Loom. Every other caller, and every caller with auth off,
+is refused the op with the same 403 whatever the namespace. A mirror has no directory row
+and appears in no namespace listing or usage view; a deleted name keeps its mirror and
+counts as in use (`namespace_census.in_use`, with the same code as any other reason,
+whatever the mirror holds) until a namespace erasure, or the mirror-erase command, writes
+its `loom.knowledge_mirrors` row `deleted`. A namespace erasure does that last, after the
+mirror's rows (the row holds names only), so an erased name can be registered again and gets
+a new mirror. An erasure of a name that has ever had a mirror covers every mirror it had, a
+new owner's erasure included, since the registry keeps them. The migration that enables the
+refusal first looks for namespaces of the reserved form, registered or holding rows, and
+refuses to run, naming them, if it finds any.
 
 A `recording` source whose audience is each meeting's attendees writes into the mirror
 too. Its turn runs there under the mirror's worker identity, its own state is kept under

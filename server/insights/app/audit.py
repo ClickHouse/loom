@@ -35,7 +35,13 @@ from server.knowledge.domain.source_links import (
     link_kind,
     web_link,
 )
-from server.knowledge.domain.sources import mirror_uri, normalize_name
+from server.knowledge.domain.sources import (
+    json_object,
+    mirror_source_id,
+    mirror_uri,
+    mirror_uri_suffix,
+    normalize_name,
+)
 from server.memory.app.copy_rule_audit import audit_names, readable_names
 from server.observability.store.erasure_audit import erasure_rows_shown
 from server.operations.base import Role
@@ -145,8 +151,8 @@ async def namespace_tail(org: str, namespace: str, n: int, *, ch: Any) -> list[a
 # meetings a day at most.
 # not a setting: CheckDocument.tsx and cli_audit.py hold the same cap to say a check reached it
 MAX_DAY_DOCUMENTS = 100
-# The sources whose ids one mirror check reads to hash a document's stored forms with: the
-# namespace's sources whose copies live in its mirror, active and retired. More is refused.
+# The source ids one mirror check reads to hash a link's stored forms with: the namespace's
+# sources of the link's kind and its worker sources, active and retired. More is refused.
 # not a setting: bounds the keyed hashes one check computes and sends
 MAX_MIRROR_SOURCES = 1000
 
@@ -219,21 +225,30 @@ async def _mirror_match(
     org: str, namespace: str, value: str, mirrors_held: Sequence[str]
 ) -> audit_repo.DocumentMatch:
     """The purge rows of `mirrors_held` about the document `value` names. A mirror stores a
-    copy at `mirror_uri(address, source_id)`, so each address the value may name is taken
-    with the id of each source of the namespace whose copies live in a mirror, active or
-    retired (a purge can follow a retirement), of the link's kind, and the value as typed
-    too, an operator's paste of a stored address. Its cost: one registry statement, and
-    the hashes of (addresses x (ids + 1)) forms, keyed in each mirror; past
-    MAX_MIRROR_SOURCES sources the check is refused rather than answered in part."""
-    forms = await _addresses_of(org, namespace, value)
-    registered = await sources.mirror_source_ids(org, namespace, limit=MAX_MIRROR_SOURCES + 1)
-    if len(registered) > MAX_MIRROR_SOURCES:
-        raise ValidationError(
-            f"document: this namespace has had more than {MAX_MIRROR_SOURCES} sources whose"
-            " copies live in its mirrors, more than one check hashes a link with"
+    copy at `mirror_uri(address, source_id)`. A value that ends in a source's id is such an
+    address: each address it may name is taken with that id alone, and no registry is
+    read. Any other value's addresses are taken with the id of each source of the
+    namespace of the link's kind and of each worker source (every source for a value that
+    is no link), active or retired, whatever its access now: a purge can follow a
+    retirement or an access change. Its cost: one registry statement, and the hashes of
+    (addresses x (ids + 1)) forms, keyed in each mirror; past MAX_MIRROR_SOURCES ids the
+    check is refused rather than answered in part, and the stored address still answers."""
+    given = mirror_source_id(value)
+    # A stored address is read as the address before its source's id, with that id alone.
+    bare = value.strip().removesuffix(mirror_uri_suffix(given)) if given else value
+    forms = await _addresses_of(org, namespace, bare)
+    ids = [given]
+    if not given:
+        kind = link_kind(web_link(value))
+        ids = await sources.registered_source_ids(
+            org, namespace, kind, limit=MAX_MIRROR_SOURCES + 1
         )
-    kind = link_kind(web_link(value))
-    ids = [sid for sid, of in registered if not kind or of == kind]
+    if len(ids) > MAX_MIRROR_SOURCES:
+        raise ValidationError(
+            f"document: this namespace has had more than {MAX_MIRROR_SOURCES} sources that"
+            " may hold a copy of it, more than one check reads; give the address the mirror"
+            " stores, `<address>#<source id>`"
+        )
     stored = [*forms, *(mirror_uri(a, sid) for sid in ids for a in forms)]
     return _match_of(org, stored, mirrors_held, [])
 
@@ -273,6 +288,28 @@ def _matched(document: audit_repo.DocumentMatch) -> dict[str, Any]:
         "document_sha256s": document.sha256s,
         "document_sha256_of": dict(document.sha256_of),
     }
+
+
+def _matched_on(
+    document: audit_repo.DocumentMatch, page: Sequence[audit_repo.AuditRow]
+) -> dict[str, Any]:
+    """`_matched` cut to the hashes `page`'s purge rows hold: a mirror check's candidates
+    run to forms x sources x mirrors, too many to answer on every page, and their count
+    would tell how many sources and mirrors the namespace has had."""
+    keyed: set[str] = set()
+    earlier: set[str] = set()
+    for row in page:
+        subject = json_object(row.subject)
+        if (k := subject.get("address_hmac")) in document.sha256_of:
+            keyed.add(k)
+        if (h := subject.get("address_sha256")) in document.sha256s:
+            earlier.add(h)
+    sha256_of = {k: document.sha256_of[k] for k in sorted(keyed)}
+    return _matched(
+        audit_repo.DocumentMatch(
+            sorted(keyed), sorted(earlier | set(sha256_of.values())), [], sha256_of
+        )
+    )
 
 
 async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
@@ -565,23 +602,20 @@ async def handle_audit_mirror_purges(input: AuditMirrorPurgesInput) -> AuditList
     op's role says (docs/architecture/document-sources.md, Threat model). It reads none of
     the namespace's own rows, so no namespace gate decides it. With `document`, only the
     rows about that document (`_mirror_match`); a blank one is refused, as `audit.list`
-    refuses it, and the answer names the hashes matched, none when the namespace has had
-    no mirror."""
+    refuses it, and the answer names the hashes its rows matched on (`_matched_on`)."""
     authz.require_platform_admin(
         "Reading the purges in a namespace's mirrors needs a platform admin."
     )
     if input.document is not None and not input.document.strip():
         raise ValidationError("document: give the document's address or a link to it")
     held = await _mirrors_of(input.org, input.namespace)
-    document = None
-    matched: dict[str, Any] = {}
-    if input.document is not None:
-        document = audit_repo.DocumentMatch([], [], [], {})
-        if held:
-            document = await _mirror_match(input.org, input.namespace, input.document, held)
-        matched = _matched(document)
     if not held:
+        nothing = audit_repo.DocumentMatch([], [], [], {})
+        matched = _matched(nothing) if input.document is not None else {}
         return AuditListOutput(rows=[], next_cursor=None, **matched)
+    document = None
+    if input.document is not None:
+        document = await _mirror_match(input.org, input.namespace, input.document, held)
     read = partial(
         audit_repo.list_page,
         input.org,
@@ -605,6 +639,7 @@ async def handle_audit_mirror_purges(input: AuditMirrorPurgesInput) -> AuditList
         before,
         size=input.limit,
     )
+    matched = _matched_on(document, page) if document is not None else {}
     rows = await _answered(input.org, page)
     _under_namespace(rows, held, input.namespace)
     next_cursor = audit_pages.seal(listing, after) if after is not None else None

@@ -2105,26 +2105,29 @@ are not held: those that quote the person go at once, even from a held document.
    ([memories a person wrote under their own account](#memories-a-person-wrote-under-their-own-account)).
 
 Backups and snapshots kept outside Loom still hold the documents the erasure purged. Each
-purge leaves a `knowledge.document.purged` audit row naming the document by
-`address_hmac`, a hash of its address keyed by the root secret and bound to the row's org
-and namespace, with `purge_cause` and `pass_id`, the erasure id; a row with
-`older_versions: true` purged the versions below a head that stays. To learn which of the
-documents a backup holds were purged, check each address with one `audit.list` call: name
-the namespace, set `event_type` to `knowledge.document.purged` and give the address as
-`document`, which hashes it on the server. An operator who holds the root secret computes
-the same value offline, the HMAC of `[org, namespace, sha256]` over the address's sha256
-hex under the key derived from the root secret ([audit rows and pass
-ids](../../architecture/source-governance.md#audit-rows-and-pass-ids)). A join on the
-sha256 of each address finds only the rows an earlier build wrote, which hold it as
+purge leaves a `knowledge.document.purged` audit row naming the document by `address_hmac`,
+a hash of its address keyed by the root secret and bound to the row's org and namespace,
+with `purge_cause` and `pass_id`, the erasure id; a row with `older_versions: true` purged
+the versions below a head that stays. To learn which of the documents a backup holds were
+purged, check each address with one `audit.list` call: name the namespace, set `event_type`
+to `knowledge.document.purged` and give the address as `document`, which hashes it on the
+server. An operator who holds the root secret computes the same value offline, the HMAC of
+`[org, namespace, sha256]` over the address's sha256 hex under the key derived from the root
+secret ([audit rows and pass
+ids](../../architecture/source-governance.md#audit-rows-and-pass-ids)). A join on the sha256
+of each address finds only the rows an earlier build wrote, which hold it as
 `address_sha256`. The documents of an included mirror line live only in the mirror, so the
 namespace's rows do not name them: a platform admin reads the mirror's purge rows with
-`audit.mirror_purges`, which answers them under the namespace with `mirror: true`. A
-mirror stores each copy at its address followed by `#<source id>`, and its row is keyed
-with the mirror's reserved name, which no answer gives, so check those documents with the
-op's `document` rather than offline: give the Drive or Slack link, or the stored address,
-and the server takes each address it may name with the id of every source of the namespace
-whose copies live in a mirror, removed ones included, and hashes each form in each of the
-namespace's mirrors ([reading the trail](../observability/audit.md#reading-the-trail)).
+`audit.mirror_purges`, which answers them under the namespace with `mirror: true`. A mirror
+stores each copy at its address followed by `#<source id>`, and its row is keyed with the
+mirror's reserved name, which no answer gives, so check those documents with the op's
+`document` rather than offline. Give the stored address (`<address>#<source id>`), whose
+forms the server takes with that source's id alone, or the Drive or Slack link, each address
+of which it takes with the id of every source of the namespace of the link's kind and of
+every worker source, removed ones included; it hashes each form in each of the namespace's
+mirrors. A copy of a registration an owner's erasure deleted, or of an earlier registration
+of a name added again, is found by its stored address alone ([reading the
+trail](../observability/audit.md#reading-the-trail)).
 
 In the dashboard, **Erase data**, **One user id, across the org** shows the receipt's
 user-erasure sentence, as `erasure.list` serves it in `user_erasure_sentence`, in its
