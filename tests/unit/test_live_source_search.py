@@ -479,8 +479,9 @@ def indexed(monkeypatch):
     return handler
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_delivered_live_answer_prevents_an_otherwise_recorded_gap(
-    native, indexed, monkeypatch
+    native, indexed, monkeypatch, budget_clock
 ):
     from server.knowledge.app import gaps
     from server.settings import settings
@@ -499,6 +500,7 @@ async def test_delivered_live_answer_prevents_an_otherwise_recorded_gap(
     assert len(misses) == 1
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     ("change", "leg"),
     [
@@ -510,7 +512,7 @@ async def test_delivered_live_answer_prevents_an_otherwise_recorded_gap(
     ],
 )
 async def test_a_live_search_that_cannot_answer_says_why_in_coverage(
-    native, indexed, monkeypatch, change, leg
+    native, indexed, monkeypatch, budget_clock, change, leg
 ):
     """Fails when a live search with no connected source to search, one that failed or
     ran out of time, or one whose hits failed or outlived their publication check is
@@ -552,8 +554,9 @@ async def test_a_live_search_that_cannot_answer_says_why_in_coverage(
     assert "store detail" not in output.model_dump_json()
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
-    native, indexed, tmp_path, monkeypatch
+    native, indexed, tmp_path, monkeypatch, budget_clock
 ):
     import httpx
     from loom.session_protection import AutomaticCaptureSuppressed, SessionProtection
@@ -1333,8 +1336,9 @@ async def test_fifty_requests_with_one_source_that_never_answers(named, idle_clo
     assert asyncio.all_tasks() - before == set()
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_a_live_deadline_past_its_ceiling_is_served_at_it_and_named(
-    native, indexed, monkeypatch
+    native, indexed, monkeypatch, budget_clock
 ):
     monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_max_s", 30.0)
     request = SearchInput(
@@ -1398,8 +1402,9 @@ async def test_sources_past_the_hit_budget_read_searched_and_leave_the_answer_co
     assert output.coverage.complete
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_rows_outside_a_sources_scope_are_withheld_and_leave_the_answer_incomplete(
-    native, indexed, monkeypatch
+    native, indexed, monkeypatch, budget_clock
 ):
     """Fails when a row the member check rejected is served, goes uncounted, or leaves the
     answer complete: it took a place in the provider's one page, so the source may hold
