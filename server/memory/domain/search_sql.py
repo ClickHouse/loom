@@ -207,8 +207,9 @@ def user_session_bounds(
     params: dict[str, Any],
     alias: str = "e",
 ) -> list[str]:
-    """`identity_bounds` of a read that builds its statement with no query, so its terms
-    are the fact leg's: None names every user or every session, and an empty
+    """The user and session conditions of a read over a table of memory rows (`alias.` on
+    each column; "" for none), their values bound in `params` as `user_id`, `session_id`
+    and `session_ids`. None names every user or every session, and an empty
     `session_ids` every session."""
     col = f"{alias}." if alias else ""
     bounds: list[str] = []

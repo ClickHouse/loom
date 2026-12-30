@@ -225,15 +225,14 @@ async def _maybe_temporal_diff(ctx: SearchContext) -> dict[str, Any] | None:
                 namespace=input.namespace,
                 agent=input.agent,
                 user_id=input.user_id,
+                session_id=input.session_id,
+                session_ids=list(input.session_ids or []),
                 operand_vecs=list(operand_vecs),
                 embedding_model=ctx.embedder.model_name,
                 observation_date=ctx.obs_date,
                 to_observation=to_observation,
                 run_id=str(getattr(input, "run_id", "") or ""),
                 tag_filter=hard_tag_filter(input),
-                # The operands bind inside the read's session bound, as the facts do.
-                session_id=input.session_id,
-                session_ids=list(input.session_ids or []),
             )
         except Exception as e:  # noqa: BLE001 — the hits answer without the date difference
             degradations.partial("memory.search", "temporal_diff_dropped", e)

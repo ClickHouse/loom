@@ -311,16 +311,13 @@ async def _live_operands(
 
 
 def _row_bounds(
-    params: dict[str, Any],
     user_id: str | None,
     session_id: str | None,
     session_ids: list[str],
+    params: dict[str, Any],
 ) -> list[str]:
-    """The user and session terms of a leg that reads `loom.memory_embeddings` beside the
-    fact leg, spelled as the fact leg spells its own (`user_session_bounds`), so the row
-    the leg quotes is inside the read's user and session bounds: the rows of `user_id`,
-    or with none named the rows written for no user, within `session_id` and
-    `session_ids` when the read names them. `params` gains the values they bind."""
+    """`user_session_bounds` over `loom.memory_embeddings` read by no alias, for a leg
+    that reads the rows written for no user when the read names none."""
     return user_session_bounds(user_id or "-", session_id, session_ids, params, alias="")
 
 
@@ -357,7 +354,7 @@ async def _resolve_operand_event_date(
         "model": embedding_model,
     }
     names = await label_scope.where(params, org=org, targets=[namespace])
-    bounds_sql = " AND ".join(_row_bounds(params, user_id, session_id, session_ids))
+    bounds_sql = " AND ".join(_row_bounds(user_id, session_id, session_ids, params))
     # Under a run, the date seed comes from the run's own facts; under the search's hard
     # tag filter, from the rows it keeps.
     run_sql = "AND run_id = {run_id:String}" if run_id else ""
@@ -476,7 +473,7 @@ async def fetch_current_state_observation(
     where = [
         "org = {org:String}",
         await label_scope.where(params, org=org, targets=[namespace]),
-        *_row_bounds(params, user_id, session_id, session_ids),
+        *_row_bounds(user_id, session_id, session_ids, params),
         "embedding_model = {model:String}",
         "embedding_dim > 0",
         "tombstoned_at IS NULL",

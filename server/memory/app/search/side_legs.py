@@ -81,6 +81,13 @@ def _seed_entity_summary_entities(
     return out
 
 
+def _session_bounded(ctx: SearchContext) -> bool:
+    """The read is bounded to a session or a session set. An entity summary restates rows
+    of every session and an entity vector names its memory's key; neither stores a session
+    its statement could test, so neither leg opens for such a read."""
+    return ctx.input.session_id is not None or bool(ctx.input.session_ids)
+
+
 def _launch_entity_boost(
     ctx: SearchContext,
 ) -> asyncio.Task[dict[tuple[str, str], float]] | None:
@@ -93,11 +100,10 @@ def _launch_entity_boost(
     # Entity-store ANN read, launched concurrently with the main vector
     # legs (depends only on query entities + namespaces). Catches semantic
     # entity matches (query "lab" → memory entity "laboratory") that the
-    # entity_filter hasAny() path misses. An entity vector names its memory's key and
-    # stores no session its statement could test, so the leg does not open for a read
-    # bounded to a session or a session set.
+    # entity_filter hasAny() path misses. Not for a read bounded to a session or a session
+    # set (`_session_bounded`).
     _entity_boost_task: asyncio.Task[dict[tuple[str, str], float]] | None = None
-    if ctx.effective_entity_filter and input.session_id is None and not input.session_ids:
+    if ctx.effective_entity_filter and not _session_bounded(ctx):
         actual_work["entity_ann_queries"] = len(ctx.effective_entity_filter)
         actual_work["embedding_calls"] = int(actual_work["embedding_calls"]) + len(
             ctx.effective_entity_filter
@@ -192,16 +198,14 @@ async def _launch_entity_summary_leg(ctx: SearchContext) -> asyncio.Task[Any] | 
     # not open that leg at all; nor does `reviewed_only` or an entity type, which serve
     # memory rows alone, a hard tag filter, which a summary of rows of any tags cannot keep,
     # a pack (`_serve_line`), as a summary names none of the rows it restates, or a read
-    # bounded to a session or a session set: a summary restates rows of every session and
-    # stores no session its statement could test.
+    # bounded to a session or a session set (`_session_bounded`).
     if (
         input.run_id is None
         and not input.reviewed_only
         and not type_check.asked(input)
         and hard_tag_filter(input) is None
         and input._serve_line is None
-        and input.session_id is None
-        and not input.session_ids
+        and not _session_bounded(ctx)
     ):
         from server.memory.app.retrieval import summary_entities_present
 
