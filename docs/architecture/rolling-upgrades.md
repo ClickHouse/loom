@@ -28992,22 +28992,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `reads.get_by_key`, `get_by_id`, `get_many_by_keys`, `head_versions_by_keys`,
       `label_heads_by_keys`, `statuses_by_ids`, `versions_by_ids`, `heads_by_ids` or
       `live_heads` over named namespaces reads under a scope whose condition reads a label
-      column, under a derived shadow's own name or with a write's own-writer clause; and,
-      in an org that may hold a labelled row, of a request that reads a key's or an id's
-      heads whatever its caller reads (`get_by_key_for_write`, `heads_by_ids_for_write`,
-      `kind_heads_for_write`, `live_heads_of_key`, `label_heads_by_identity_keys`,
-      `records.active_records_of_key`, a Postgres keyed `memory.record.write`):
-      `memory.get`, `memory.get_by_id`, `memory.bulk_get`, `memory.statuses`,
-      `memory.dedup_resolve`, `memory.set`, `memory.pin`, `memory.update_by_id`,
-      `memory.unpin`, `memory.delete`, `memory.bulk_set` and `memory.record.write` among
-      them. Its `Server-Timing` carries no `ch` or `pg` part and its ledger row no
-      `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. N runs an
-      id's org-wide holder lookup (`reads.live_heads` with no namespace,
-      `past_time.namespaces_of_id`) uncounted in the request, so a `memory.get_by_id`
-      reports fewer statements, rows and bytes than N-1 does. N-1 counts all of them, so
-      while both builds serve, the figures N-1 reports for such a request still grow with
-      a version at the key or a holder of the id that the caller is not served. Both builds
-      answer the same body and write the same rows. A rollback needs no step.
+      column or under a derived shadow's own name; and, in an org that may hold a labelled
+      row, of a request that reads with a write's own-writer clause or reads a key's or an
+      id's heads whatever its caller reads (`get_by_key_for_write`,
+      `heads_by_ids_for_write`, `kind_heads_for_write`, `live_heads_of_key`,
+      `label_heads_by_identity_keys`, `records.active_records_of_key`, a Postgres keyed
+      `memory.record.write`): `memory.get`, `memory.get_by_id`, `memory.bulk_get`,
+      `memory.statuses`, `memory.dedup_resolve`, `memory.set`, `memory.pin`,
+      `memory.update_by_id`, `memory.unpin`, `memory.delete`, `memory.bulk_set` and
+      `memory.record.write` among them. Its `Server-Timing` carries no `ch` or `pg` part
+      and its ledger row no `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` or
+      `out_pg_wait_ms`. N runs the lookup of the namespaces that hold an id
+      (`reads.live_heads` with no namespace, `past_time.namespaces_of_id`) and each
+      holder's reach check (`id_namespace._verdicts`) uncounted in the request, so an op
+      addressed by id (`memory.get_by_id`, `memory.update_by_id`, `memory.verify` and
+      `memory.apply_everywhere` among them) reports fewer statements, rows and bytes than
+      N-1 does, and `cost.summary` charges those statements to no call. N-1 counts all of
+      them, so while both builds serve, the figures N-1 reports for such a request still
+      grow with a version at the key or a holder of the id that the caller is not served.
+      Both builds answer the same body and write the same rows. A rollback needs no step.
       `tests/unit/test_keyed_read_store_figures.py` checks N's side; the mixed-version
       gate does not check this rule.
 

@@ -181,12 +181,25 @@ async def _one_reached(org: str, namespaces: Sequence[str], role: Role) -> str |
 
 async def _verdicts(org: str, namespaces: Sequence[str], role: Role) -> dict[str, bool | None]:
     """Each of `namespaces` -> whether the caller reaches it with `role`, None when its
-    grant could not be read, which is noted as the server's failure."""
-    from server.auth.authz import row_reach
-    from server.auth.fail_closed import note_answered_unverified
+    grant could not be read, which is noted as the server's failure.
 
-    verdicts = {ns: await row_reach(org, ns, role) for ns in namespaces}
-    if None in verdicts.values():
+    Which namespaces hold an id follows rows the caller may not read, a copy restored into
+    a namespace it cannot reach, and the check of such a namespace reads what the check of
+    a reached one does not (its grant rows). So inside a request the checks run uncounted
+    in it (`ch.uncounted_in_request`), and a check that answered as if refused because a
+    read it needed failed is noted for the request once they end, as it would be there
+    (`fail_closed.noting_unverified`). What a check notes of the caller's handler checks
+    and of its platform grants stays the request's."""
+    from server.auth.authz import row_reach
+    from server.auth.fail_closed import note_answered_unverified, noting_unverified
+    from server.core.ch import uncounted_in_request
+
+    async def asked() -> dict[str, bool | None]:
+        return {ns: await row_reach(org, ns, role) for ns in namespaces}
+
+    with uncounted_in_request():
+        verdicts, heard = await noting_unverified(asked())
+    if heard or None in verdicts.values():
         note_answered_unverified()
     return verdicts
 

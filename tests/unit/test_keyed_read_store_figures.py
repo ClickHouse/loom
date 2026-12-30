@@ -32,25 +32,35 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.auth import authz, namespace_labels
-from server.core import label_scope, pg, request_work
+from server.auth import authz, fail_closed, namespace_labels
+from server.auth.jwt import AuthInfo
+from server.core import grant_cache, label_scope, pg, request_work
 from server.core.diagnostics import private_work
 from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
+from server.core.ttl_cache import clear_all
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
-from server.memory.api.models_crud import MemoryGetByIdInput
+from server.memory.api.models_crud import (
+    MemoryGetByIdInput,
+    MemoryUpdateByIdInput,
+    MemoryUpdateByIdOutput,
+)
 from server.memory.api.models_graph import MemoryDedupResolveInput
 from server.memory.api.models_records import MemoryRecordWriteInput
 from server.memory.app import dedup, handlers, id_namespace, labels, query, record_publish
+from server.memory.app import provenance as app_provenance
 from server.memory.app import records as records_app
+from server.memory.app import update as memory_update
 from server.memory.app.decision_trust import RowTrust
 from server.memory.store import past_time as past_time_store
 from server.memory.store import pg_memory, pg_records, records
 from server.memory.store.reads import kind_heads_for_write
 from server.memory.store.rows import IdHead
 from server.observability import audit
+from server.operations.base import Role
 from server.transport.http import server_timing_header
+from tests.unit import principals
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read
 from tests.unit.memory_rows import projection_row
@@ -188,16 +198,26 @@ async def test_a_read_under_a_shadows_own_name_holds_its_figures_back() -> None:
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
 async def test_a_writers_own_rows_read_by_id_hold_its_figures_back(
+    possible: bool,
     scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
 ) -> None:
-    """A write's own-writer clause reads every shadow row of its writer, of any set."""
+    """A write's own-writer clause reads every shadow row of its writer, of any set, in an
+    org that may hold one; in an org with no label set and no removal entry the shadows
+    hold no row."""
     scope_of(PLAIN)
-    assert await _withheld(
-        lambda ch: memory_repo.get_by_id(
-            MID, org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, ch=ch, own_actor="human:ana"
+    asked = org_labels(possible)
+    assert (
+        await _withheld(
+            lambda ch: memory_repo.get_by_id(
+                MID, org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, ch=ch, own_actor="human:ana"
+            )
         )
+        is possible
     )
+    assert set(asked) == {ORG}
 
 
 @pytest.mark.usefixtures("clickhouse_authority")
@@ -287,18 +307,20 @@ async def test_a_bulk_writes_pair_read_holds_its_figures_back_where_labels_may_b
     assert work.store_parts_withheld is possible
 
 
-async def test_the_platform_installs_the_orgs_label_check_beside_its_loader(
+async def test_the_platform_installs_the_orgs_label_check_with_its_loader(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A process with no loader reads every row under the plain filter, so it hides none;
-    one with a loader and no check counts every org as one that may hold labelled rows."""
+    a loader installed without a check counts every org as one that may hold labelled
+    rows."""
     monkeypatch.setattr(label_scope, "_loader", None)
     monkeypatch.setattr(label_scope, "_labels_possible", None, raising=False)
     monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
     assert not await label_scope.may_hold_labelled_rows(ORG)
     namespace_labels.install(lambda _auth: "")
+    assert label_scope._loader is namespace_labels.request_scope
     assert label_scope._labels_possible is namespace_labels.may_hold_labelled_rows
-    monkeypatch.setattr(label_scope, "_labels_possible", None)
+    label_scope.install(namespace_labels.request_scope)
     assert await label_scope.may_hold_labelled_rows(ORG)
 
 
@@ -519,6 +541,147 @@ async def test_a_read_by_id_tells_no_kept_version_or_unreachable_copy_on_postgre
     assert got["alone"][2] is False and got["alone"][1][3] > 0
     assert got["beside a kept version"] == got["alone"]
     assert got["beside a copy it cannot reach"] == got["alone"]
+
+
+_ROW_REACH = authz.row_reach
+
+
+class _CountedCH(_HeadsCH):
+    """`_HeadsCH` that answers every other single-row statement an empty row, as a grant
+    read finds none, and keeps the parameters of each statement it runs counted in the
+    request (one whose request bag is not hidden)."""
+
+    def __init__(self, heads: list[tuple[str, int]]) -> None:
+        super().__init__(heads)
+        self.counted: list[dict[str, Any]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        if request_work.current() is not None:
+            self.counted.append(dict(params or {}))
+        return await super().query_all(sql, params, **kw)
+
+    async def query_one(self, sql: str, params: Any = None, **kw: Any) -> dict[str, Any] | None:
+        rows = await self.query_all(sql, params, **kw)
+        return rows[0] if rows else {}
+
+    async def insert(self, *_: Any, **__: Any) -> None:
+        return None
+
+
+@pytest.mark.claim_cap
+@pytest.mark.sharing_loads
+@pytest.mark.label_state
+@pytest.mark.usefixtures("by_id")
+async def test_the_reach_check_of_a_holder_the_caller_cannot_reach_runs_uncounted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real reach check of each holder, on cold caches: that of a namespace the caller
+    holds no grant in reads that namespace's grant rows, a statement the check of NS does
+    not run. No statement counted in the request names the unreached holder, and the
+    request counts as many statements beside its copy as alone."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(authz, "row_reach", _ROW_REACH)
+    auth = AuthInfo(
+        subject="user:ada",
+        org=ORG,
+        namespaces=(NS,),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+    got = {}
+    for case in ("alone", "beside a copy it cannot reach"):
+        grant_cache.clear()
+        clear_all()
+        ch = _CountedCH(HOLDERS[case])
+        monkeypatch.setattr("server.memory.store.reads._default_client", lambda ch=ch: ch)
+        monkeypatch.setattr("server.core.ch.get_client", lambda ch=ch: ch)
+        with principals.acting_as(auth):
+            answer, figures, _ = await _get_by_id()
+        assert answer == (True, NS)
+        assert not [p for p in ch.counted if "restored" in repr(p)], case
+        got[case] = figures
+    assert got["beside a copy it cannot reach"] == got["alone"]
+
+
+@pytest.mark.usefixtures("by_id")
+async def test_an_unverified_check_of_the_org_wide_scope_marks_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org-wide scope of an id's holder lookup is built while the lookup's statements
+    run uncounted; a gate check its build could not verify still marks the request
+    answered unverified when the id's only head is one that scope leaves out."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    unheld = {NS: ("r#0",)}
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        if targets is None:
+            fail_closed.note_answered_unverified()
+        return LabelScope(targets=targets, unheld=unheld, org=ORG)
+
+    class Removed(_HeadsCH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
+            rows = await super().query_all(sql, params, **kw)
+            return [{**r, "reach_removed": ["r#0"]} for r in rows]
+
+    ch = Removed([(NS, 0)])
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr("server.memory.store.reads._default_client", lambda: ch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    with _request() as work:
+        out = await handlers.handle_memory_get_by_id(MemoryGetByIdInput(org=ORG, memory_id=MID))
+    assert out.found is False
+    assert work.answered_unverified
+
+
+class _RowCH(_HeadsCH):
+    """`_HeadsCH` that answers the read of MID's row in NS by the writer `a`, a statement
+    that reads one row."""
+
+    async def query_one(self, sql: str, params: Any = None, **kw: Any) -> dict[str, Any] | None:
+        if "memory_id = {mid:UUID}" in sql and "AS id" not in sql:
+            request_work.note_ch_summary(_summary(1))
+            return projection_row(org=ORG, namespace=NS, agent="a", memory_id=MID, version=3)
+        return await super().query_one(sql, params, **kw)
+
+
+@pytest.mark.usefixtures("clickhouse_authority")
+@pytest.mark.parametrize("possible", [True, False], ids=["org may hold labels", "org holds none"])
+async def test_a_writers_revision_by_id_holds_its_figures_back_where_labels_may_be(
+    possible: bool,
+    scope_of: Callable[[LabelScope], None],
+    org_labels: Callable[[bool], list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """memory.update_by_id reads the row it revises with its writer's own shadow rows of
+    any set, which an org holds only once it may hold a labelled row: there the answer
+    holds its store figures back, and in an org that holds none it keeps its `ch` part."""
+    scope_of(PLAIN)
+    asked = org_labels(possible)
+    ch = _RowCH([(NS, 0)])
+
+    async def reach(org: str, namespace: str, *_: Any) -> bool:
+        return namespace == NS
+
+    async def no_namespace(org: str) -> frozenset[str]:
+        return frozenset()
+
+    async def write(*_: Any, **__: Any) -> MemoryUpdateByIdOutput:
+        return MemoryUpdateByIdOutput(updated=True)
+
+    monkeypatch.setattr("server.memory.store.reads._default_client", lambda: ch)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(memory_update, "get_client", lambda: ch)
+    monkeypatch.setattr(authz, "row_reach", reach)
+    monkeypatch.setattr(id_namespace, "soft_deleted", no_namespace)
+    monkeypatch.setattr(memory_update, "_update_live_row", write)
+    with app_provenance.acting_as("human:ada"), _request() as work:
+        out = await memory_update.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(org=ORG, memory_id=MID, tags=["t"])
+        )
+        timing = server_timing_header(1, narrowed=False)
+    assert out.updated
+    assert work.store_parts_withheld is possible and set(asked) == {ORG}
+    assert ("ch;" in timing) is not possible
 
 
 @pytest.mark.usefixtures("clickhouse_authority")

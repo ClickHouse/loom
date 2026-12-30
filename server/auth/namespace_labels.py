@@ -800,8 +800,7 @@ def install(bot_of: Callable[[AuthInfo], str]) -> None:
     `label_scope.may_hold_labelled_rows`."""
     global _bot_of
     _bot_of = bot_of
-    label_scope.install(request_scope)
-    label_scope.install_labels_possible(may_hold_labelled_rows)
+    label_scope.install(request_scope, may_hold_labelled_rows)
 
 
 async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope:

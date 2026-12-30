@@ -144,19 +144,23 @@ _BULK_FETCH_WHOLE_SQL = (
 )
 
 
-def _hold_figures_under(label: LabelScope, own_actor: str = "") -> None:
+async def _hold_figures_under(org: str, label: LabelScope, own_actor: str = "") -> None:
     """Hold the request's store figures back (`request_work.withhold_store_parts`) for a
-    read at keys or ids under `label` that can leave a row at its keys out: one whose
-    condition reads a label column (`LabelScope.reads_labels`), one over a derived
-    shadow's own name, whose scope keeps every row there whatever its caller reads, and a
-    write's own-writer read (`own_actor`), which reads every shadow. Such a read prunes by
-    the names alone and applies the condition after the merge, so the rows and bytes it
-    reads grow with a row at the key its caller is not served, a version of another label
-    set in the shadow; `Server-Timing` and the ledger row would tell that version from no
-    version. Decided by the scope, before the read and whatever it finds. A read under the
-    plain filter of a target reads no shadow and leaves no row out, and keeps them."""
-    if label.reads_labels or own_actor or any(is_shadow(t) for t in label.targets or ()):
+    read at keys or ids of `org` under `label` that can leave a row at its keys out: one
+    whose condition reads a label column (`LabelScope.reads_labels`), and one over a
+    derived shadow's own name, whose scope keeps every row there whatever its caller reads.
+    Such a read prunes by the names alone and applies the condition after the merge, so
+    the rows and bytes it reads grow with a row at the key its caller is not served, a
+    version of another label set in the shadow; `Server-Timing` and the ledger row would
+    tell that version from no version. Decided by the scope, before the read and whatever
+    it finds. A write's own-writer read (`own_actor`) reads every shadow, which holds a row
+    only in an org that may hold a labelled row, so it holds them back there alone
+    (`request_work.withhold_store_parts_in`). A read under the plain filter of a target
+    reads no shadow and leaves no row out, and keeps them."""
+    if label.reads_labels or any(is_shadow(t) for t in label.targets or ()):
         request_work.withhold_store_parts()
+    elif own_actor:
+        await request_work.withhold_store_parts_in(org)
 
 
 def _reads_a_miss_again() -> bool:
@@ -306,7 +310,7 @@ async def _get_by_key(
         await request_work.withhold_store_parts_in(identity.org)
     else:
         label = await label_scope.scope(identity.org, [identity.namespace])
-        _hold_figures_under(label)
+        await _hold_figures_under(identity.org, label)
     if pg.enabled():
         head = await pg_memory.head_by_key(
             (
@@ -529,7 +533,7 @@ async def statuses_by_ids(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ids": ids}
     label = await label_scope.scope(org, [namespace])
-    _hold_figures_under(label)
+    await _hold_figures_under(org, label)
     sql = _newest_by_ids_sql(_STATUSES_SQL, label, scope, params)
     return [
         {
@@ -568,7 +572,7 @@ async def versions_by_ids(
     of them. Each mode reads the store `get_by_id` reads, so a version compares with one
     read by id."""
     label = await label_scope.scope(org, [namespace])
-    _hold_figures_under(label)
+    await _hold_figures_under(org, label)
     if pg.enabled():
         return await pg_memory.live_versions_by_ids(org, namespace, ids, scope=scope)
     ch = ch or _default_client()
@@ -738,8 +742,12 @@ async def live_heads(
     What the statements read follows rows the caller may not be served. An org-wide read
     takes every namespace's heads of the ids, a shadow's and those of a namespace the
     caller cannot reach too, so inside a request it runs uncounted in it, both statements
-    under either authority (`ch.uncounted_in_request`). A read of `namespaces` under a
-    scope that can leave a head out holds the request's store figures back
+    under either authority (`ch.uncounted_in_request`). Its org-wide scope is taken
+    counted before them: it follows the org and the caller alone, and what its build notes
+    for the request, such as a gate check it could not verify
+    (`fail_closed.note_answered_unverified`), stays the request's. The scopes of the
+    namespaces found holding an id are taken inside. A read of `namespaces` under a scope
+    that can leave a head out holds the request's store figures back
     (`_hold_figures_under`)."""
     if len(ids) > LIVE_HEADS_IDS_MAX:
         raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
@@ -753,6 +761,8 @@ async def live_heads(
         return []
     if namespaces is not None:
         return await _live_heads(org, wanted, namespaces, strong, ch, own_actor, label)
+    if label is None:
+        label = await label_scope.scope(org, None)
     with uncounted_in_request():
         return await _live_heads(org, wanted, None, strong, ch, own_actor, label)
 
@@ -770,7 +780,7 @@ async def _live_heads(
     if label is None:
         label = await label_scope.scope(org, namespaces)
     if label.targets is not None:
-        _hold_figures_under(label, own_actor)
+        await _hold_figures_under(org, label, own_actor)
     if pg.enabled():
         heads = await pg_memory.live_heads(org, sorted(wanted), label, own_actor=own_actor)
         if label.targets is not None:
@@ -949,7 +959,7 @@ async def _row_by_id(
     """`get_by_id`'s read, under either authority, without the usage totals."""
     target = target_of(namespace) if at_key is not None else namespace
     label = await label_scope.scope(org, [target])
-    _hold_figures_under(label, own_actor)
+    await _hold_figures_under(org, label, own_actor)
     if pg.enabled():
         head = await pg_memory.head_by_id(
             memory_id,
@@ -1032,7 +1042,7 @@ async def heads_by_ids(
     that can leave one out holds the request's store figures back
     (`_hold_figures_under`)."""
     label = await label_scope.scope(org, [namespace])
-    _hold_figures_under(label)
+    await _hold_figures_under(org, label)
     heads = await _heads_by_ids(org, namespace, memory_ids, ch=ch, strong=strong)
     served = {given: head for given, head in heads.items() if label_scope.admits(head, label)}
     for head in served.values():
@@ -2338,7 +2348,7 @@ async def get_many_by_keys(
     if not memory_keys:
         return []
     label = await label_scope.scope(identity.org, [identity.namespace])
-    _hold_figures_under(label)
+    await _hold_figures_under(identity.org, label)
     if pg.enabled():
         heads = await pg_memory.heads_for_identity(
             (
@@ -2423,7 +2433,7 @@ async def head_versions_by_keys(
         return []
     ch = ch or _default_client()
     label = await label_scope.scope(identity.org, [identity.namespace])
-    _hold_figures_under(label)
+    await _hold_figures_under(identity.org, label)
     body, params = _keys_locate(
         identity,
         memory_keys,
@@ -2465,7 +2475,7 @@ async def label_heads_by_keys(
             rows = await get_many_by_keys(identity, memory_keys, scope=scope, strong=True)
             return [{c: getattr(r, c) for c in _LABEL_HEAD_COLUMNS} for r in rows]
         label = await label_scope.scope(identity.org, [identity.namespace])
-        _hold_figures_under(label)
+        await _hold_figures_under(identity.org, label)
         body, params = _keys_locate(
             identity,
             memory_keys,
