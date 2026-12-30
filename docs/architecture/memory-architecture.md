@@ -3304,36 +3304,82 @@ names a deleted record as its prior or incoming one, since it holds that record'
 the field, and a proposal of the key in `loom.decision_proposals` when it is built on a
 deleted record (`base_record_id`), since it holds that record with the changes its source
 stated. The purge runs after the version rows are scrubbed and before the key's
-embedding and chunk purges; a failed read or purge fails the redaction, and
-`records_deleted` counts the records. The mirror `loom.memory_record_versions` is purged
+embedding and chunk purges; a failed read or purge fails the redaction. Every paired
+record is purged, and `records_deleted` counts those the caller's label scope admits by
+the removal entries each carries (`label_scope.kept_rows`), as `memory.delete` counts the
+rows it removes: under Postgres the removals of each copy read, the record's head judged
+by its writer's memory row at the key, and under ClickHouse without the records a record
+read hides by that row's newest version, read before the purge
+(`record_query.hidden_records`). The mirror `loom.memory_record_versions` is purged
 last, because the purge finds a record by its version rows: a repeat reaches what a failed
 run left.
 
-A record carries no memory version. `redaction_lineage.records_of_versions` names the
-records of the redacted versions (the named one and its later copies) among the decision
-records the key's writer wrote under the key, by either rule:
+A record carries no memory version or memory id. `redaction_lineage.records_of_versions`
+pairs each decision record the key's writer wrote under the key with the version it was
+written with, by its stamp and its text. Every record is stored under the target and
+carries no label that names a namespace, and so is the row it is written with.
+`memory.record.write` refuses such a label, and every write of a decision's or another
+kind's row refuses one stored apart (`label_too_wide`, `detail.cause` `record`) before
+anything is stored: a `memory.set` path (`memory.set`, `memory.pin`, `memory.bulk_set`'s
+labelled entries, the kind and decision ops, `decision.review`'s corrections and accepted
+revisions, an accepted user correction's write, a curated document's import), each of which
+sets `MemorySetInput._kind_row` (judged again by the type a classify hook gives), whose
+label, joined with that of the version of the key it is served, is stored apart
+(`write._set_fetch_existing`), and again by its final type and tags when a held
+restatement keeps the held head's type (`_as_held`), and a revision
+(`memory.update_by_id`, `memory.update`, `memory.apply_everywhere`, an accepted change
+request, a pipeline's) or a restore (`memory.restore`, an Undo) of such a row stored in the
+shadow (`labels.refuse_kind_row_in_shadow`), which names no namespace. The record is not
+filtered by its row's label alone either: a record read judges it by its writer's memory
+row at the key (`record_query.hidden_records`), so the reason is the pairing, which reads
+the namespace's versions. `memory.move`, the copies (`memory.copy_to`,
+`memory.cross_promote`, a copy rule's run) and the server's rewrites (a correction plan's
+`revise`, a curator's rewrite) set no flag and still store a kind's row in the shadow when
+their label is stored apart, until they refuse it too, and an in-process copy of a stored
+row (a touch, a tombstone) keeps it where it is. Such a row pairs with no
+record: a move's source records stay at the old key, retired when the move deletes the
+source, and paired with that key's versions under the target; a copy writes no record; and
+the destination key's records stay paired with its target versions, so a redaction of the
+target version a record was written with purges the record even while the row in the
+shadow states its text. A rename of a row of another type, or a
+labelled `memory.set` of another type over a kind's key, stores that row in the shadow,
+where it pairs with no record, and the target's records stay paired with the target's
+versions. So a record is paired with the key's versions under the target alone. One call
+stamps the row and then the record, and only a live version stamps one: a tombstone, a
+pin, a touch or an entity pass copies a head without a record. A record goes with the
+newest live version at or before its first stamp whose `content_sha256` its statement has
+(built as `decision.record` builds the row's text from the same fields), or whose row has
+no content hash, so a record that lands late, after the other call's row of two
+overlapping writes, still names its version. When a live version of other text lies
+between that version and the record and a later version holds the record's text, the
+record could be either's: it landed after another call's row, or its row was stamped
+above a head from a faster clock. A record that no version before it states goes with
+the earliest later version that does. A record whose text no version holds is paired with
+none: a previous build wrote it beside a version it stored in the shadow, and it goes only
+when that version is redacted, which names its text. A record an erasure scrubbed, whose
+texts are emptied, goes with the newest live version at or before its stamp, and so does a
+record that states no text.
 
-- **written with it**: the record's first version stamp is at or after the version's and
-  before the key's next version. One call stamps the row and then the record on the same
-  wall clock, so a record sits between its row and the key's next write. A record that
-  states the text of a version that is not redacted, and of no redacted one, is that
-  version's whatever its stamp: the other call's record of two overlapping writes, or
-  the head's when its row was stamped above a head from a faster clock.
-- **states it**: the record's statement, built as `decision.record` builds the row's text
-  from the same fields, has the version's `content_sha256`. Two overlapping writes of one
-  key can land a record after the other call's row; its text still names its version.
-  A record that states the redacted text is deleted whichever version of the key it
-  was written with, the live head's aside.
-
-The live head is not redacted, and its record stays. A pin, a touch or an entity pass
-copies the head without a new record, so the head's record is one first written at or
-after the first version of the head's unbroken run of copies. It is kept unless it states
-a redacted version's text and not the head's, which makes it an overlapping write's late
-record or a copy a racing write left. The version stamps come from `loom.memory_versions`
-by the key; under the Postgres authority the journal's versions of the redacted and the
-live memory ids are added, so a version not yet delivered to ClickHouse still bounds a
-record. A version of a memory that is neither typed nor tagged as a decision reads no
-record table.
+A record is deleted when the version it was written with is redacted, by this call (the
+named one or one of its later copies) or by an earlier one, and is not of the run of
+copies of the target's live head. A version no redaction scrubbed keeps its record
+whatever text it states. A record that could be either of two versions goes only when both
+are redacted and neither is of the head's run: the doubt resolves toward keeping. The live
+head is not redacted, and its record stays: the head's run is the head and the versions
+right before it with its text, and a redaction of an older version of the run keeps the
+records written with it. Once the head moves on or the key is deleted, a later redaction of
+a version of the key also takes the records of the versions earlier redactions scrubbed,
+which read as redacted. A version stored in the shadow is paired with no record and keeps
+none, and a shadow head's run spares none, so no shadow version but the one redacted,
+served to the caller or not, changes which records go or `records_deleted`. A redaction
+of a shadow version names its text: a record that states it and no text of a target
+version goes, and one whose text a target version holds, a declassified copy's for one,
+is paired with that version. The version stamps, each with whether it deletes the key and
+whether a redaction scrubbed it, come from `loom.memory_versions` by the key; under the
+Postgres authority the journal's versions of the redacted and the live memory ids are
+added, their tombstones and redactions read from each revision's payload, so a version
+not yet delivered to ClickHouse still bounds a record. A version of a memory that is
+neither typed nor tagged as a decision reads no record table.
 
 The record is deleted, not blanked, because it is a derived copy and the redacted version
 row already is the marker of who redacted what, when and why. The alternatives cost more
