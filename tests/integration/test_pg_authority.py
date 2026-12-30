@@ -5898,10 +5898,10 @@ async def test_a_status_flip_read_before_a_lock_answers_contended(
     )
     assert locked.json()["locked"] is True, locked.text
 
-    async def _stale_by_id(*_: Any, **__: Any) -> Any:
-        return stale
+    async def _stale_heads(*_: Any, **__: Any) -> Any:
+        return {str(stale.memory_id): stale}
 
-    monkeypatch.setattr(dedup, "get_by_id", _stale_by_id)
+    monkeypatch.setattr(dedup, "heads_by_ids_for_write", _stale_heads)
     try:
         with pytest.raises(pg_memory.AdmissionContendedError):
             await dedup.clear_duplicate_tag(

@@ -560,6 +560,39 @@ The refusal judges the row the call writes, with no further read. A first row th
 
 `namespace.register` writes the whole row, so of two admins who save at the same moment one change is kept. During a rolling upgrade a register served by the previous build returns the mode to `off` ([rolling upgrades](rolling-upgrades.md#the-rules), rule 80).
 
+## Scheduled team maintenance
+
+A signed-in team administrator can [schedule maintenance](../guides/without-the-dashboard.md#schedule-maintenance)
+on an existing shared memory namespace. The optional `proposal_policy.maintenance`
+holds the rule. A missing or malformed rule authorizes no action. Older replicas
+skip this step and an older writer replacing the policy may clear it. Read back
+the saved rule during rolling upgrades.
+
+The scheduled pass runs the rule under the namespace lease, within the time left
+after its reports and publication checks. The pass uses no model for maintenance.
+It checks the current rule, the namespace mode and classification before each
+change. A paused rule, disabled Curator, a restricted namespace or a deployment
+without sign-in stops the work. The process acts as an agent. No member token is stored.
+
+The rule names one key prefix. A truncated list of more than 200 entries stops
+the scan. Only unambiguous shared keys without sensitivity or an expiry qualify.
+The pass sets a reversible demotion timer through `memory.apply` for eligible
+entries at the listed version. Direct facts need a complete history with no
+proposal, verification or pin. A preference proposal can be rejected only at
+its reviewed ID, version and content hash.
+
+Pinning requires a verified fact that went through proposals and reached enough
+distinct sessions. The pass counts runs from the last 30 days, up to 1,000 per key.
+An incomplete window excludes that key. Pins elsewhere use capacity. Rotation
+can exchange an agent pin under the same prefix for a more frequently used fact.
+The pass locks both keys, rechecks their versions and writes both changes together.
+An active pin old enough for review stays in place.
+
+The pass stores counts in `last_pass.maintenance`. A preview counts matches up
+to the action limit and writes no memories. An automatic pass reports matches,
+changes and skips. The incomplete flag marks a scan that could not finish.
+The record contains no memory keys or values.
+
 ## Publication of team copies
 
 An administrator can opt the team into [publishing by rule](../guides/without-the-dashboard.md#publish-by-rule).

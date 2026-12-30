@@ -2152,6 +2152,8 @@ They answer predicate questions without parsing text.
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
 - Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
+- A `memory.record.write` that a field's type, enum or constraint refuses stores no record
+  and supersedes none.
 - A record holds until its `valid_to`. For state a workflow keeps only for a while, such
   as a hand-off key or a dedup marker, `ttl_seconds` (60 seconds to ten years, not with
   `valid_to`) stores `valid_to` as the write time plus that many seconds.
