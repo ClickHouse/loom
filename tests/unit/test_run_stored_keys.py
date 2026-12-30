@@ -1030,6 +1030,7 @@ RECEIPTS = {
     "kb://secret.md": ["r2", "r1"],
     "kb://plan.md": ["r1"],
     "secret-deploy": ["r2", "r1"],
+    "retired": ["r2", "r1"],
     "deploy": ["r1"],
 }
 # The documents of `n` and its derived shadow, by (namespace, address), with the label set
@@ -1059,6 +1060,11 @@ SKILL_ACTS = {
     "secret-deploy": [
         _act("secret-deploy", "n~derived", 1, "save", 7),
         _act("secret-deploy", "n~derived", 2, "publish", 7),
+    ],
+    "retired": [
+        _act("retired", "n", 1, "save"),
+        _act("retired", "n", 2, "publish"),
+        _act("retired", "n", 3, "delete"),
     ],
 }
 
@@ -1299,7 +1305,7 @@ def _items_judged(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
 # By kind: the item the caller is served, and those it is not.
 ITEMS = {
     "document": ("kb://plan.md", ["kb://secret.md"]),
-    "skill": ("deploy", ["secret-deploy"]),
+    "skill": ("deploy", ["secret-deploy", "retired"]),
 }
 
 
@@ -1309,7 +1315,8 @@ def test_run_list_lists_no_run_for_a_document_or_skill_the_caller_cannot_read(
 ) -> None:
     """Fails when run.list by the `served_key` of a document or a skill lists a run for one
     the caller is not served, as run.reliance judges it: a document whose every head the
-    caller's labels hide, or a skill an act of which they hide. Each answers as one nobody read, whether or not a run read it:
+    caller's labels hide, a skill an act of which they hide, or a withdrawn skill to a
+    caller below writer. Each answers as one nobody read, whether or not a run read it:
     its runs, `total`, `coverage`, `degraded`, the statements, rows and bytes counted on
     its request and its logs. One the caller is served lists the runs its receipts name,
     and only its receipts are read. A document is judged after one wait for Postgres for

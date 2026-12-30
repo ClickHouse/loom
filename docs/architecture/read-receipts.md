@@ -1458,7 +1458,8 @@ a row, live or deleted, or a live shared copy the caller's read scope reads is s
 it, and the caller reads every row stored there. A document is judged after the same wait,
 and a skill with none, by the rule a read of each takes: a document while a head the
 caller is served is stored at its address (`source_claims.served_heads`), a skill while
-the caller's labels hide no act on it (`skills.stored_names`). An item the caller is not
+the caller's labels hide no act on it and, below writer, it serves a revision, none while
+an erasure may be removing the namespace's rows (`skills.stored_names`). An item the caller is not
 served lists no run and no cut, as one no run read does. When the wait fails, the
 judgment runs past its time or a memory key's read passes its ceiling, the item lists no
 run, `degraded` names `stored_keys_unread` and the `coverage` block lists an

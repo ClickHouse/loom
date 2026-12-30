@@ -818,7 +818,8 @@ async def _documents_read(org: str, namespace: str, uris: Collection[str]) -> se
 
 async def _skills_read(org: str, namespace: str, names: Collection[str]) -> set[str]:
     """Of `names`, the skills of `namespace` a read of one finds for the caller: each with
-    an act stored, none of which the request's label scope hides (`skills.stored_names`).
+    an act stored, none of which the request's label scope hides, and below writer only
+    while it serves a revision, none under an unfinished erasure (`skills.stored_names`).
     Private work, as `_documents_read`."""
     from server.identity.app import skills  # it imports this module
 

@@ -1090,14 +1090,25 @@ class SkillAsServed(NamedTuple):
 
 
 async def stored_names(org: str, namespace: str, names: Collection[str]) -> set[str]:
-    """Of `names`, the namespace's skills a read of one finds: each with an act stored,
-    none of which the request's label scope hides (`repo.acts_of`), so a skill a label
-    hides from the caller answers as one never saved, as `skill.get` answers it. One
-    statement for them all, read sequentially as a read of a skill is."""
-    if not names:
+    """Of `names`, the namespace's skills a read of one finds for the caller, by the access
+    and removal rules of a read of a skill at a past time (`revisions_as_served`): each
+    with an act stored, none of which the request's label scope hides (`repo.acts_of`),
+    and for a caller below writer only while it serves a revision, as `skill.get` answers
+    it; none while an erasure may be removing the namespace's rows (`past_reads.fenced`).
+    A skill left out answers as one never saved. One statement reads the acts of them
+    all, sequentially as a read of a skill is, and one the erasure ledger, from the
+    oldest act of a skill found."""
+    readable, writable, _ = await reach(org, [namespace])
+    if not readable or not names:
         return set()
     with sequential_reads():
-        return set(await repo.acts_of(org, namespace, sorted(names)))
+        acts = await repo.acts_of(org, namespace, sorted(names))
+    writer = bool(writable)
+    found = {name for name, rows in acts.items() if writer or fold(rows).served}
+    if not found:
+        return set()
+    oldest = min(as_aware_utc(row["at"]) for name in found for row in acts[name])
+    return set() if await past_reads.fenced(org, namespace, oldest) else found
 
 
 async def revisions_as_served(

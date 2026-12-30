@@ -754,3 +754,43 @@ def test_run_reliance_waits_once_for_every_namespace_it_reads_and_their_shadows(
         out, *_ = _answered(h, _NoLogs(), run_id="r1", namespaces=["team"])
     assert _listed(out) == [("team", "ci:a", "returned"), ("n", "docs://guide", "returned")]
     assert waits == [["n", "n~derived", "team", "team~derived"]]
+
+
+@pytest.mark.parametrize("writer", [False, True], ids=["below-writer", "writer"])
+def test_run_reliance_lists_a_withdrawn_skill_only_to_a_writer(
+    ledger, monkeypatch, caplog, writer
+) -> None:
+    """Fails when run.reliance lists a skill a `delete` withdrew to a caller below writer,
+    to whom `skill.get` answers it missing, or answers that caller otherwise than had the
+    run never read it; or when it leaves the skill out for a writer, who reads it."""
+    from server.identity.app import skills
+    from server.identity.store import skills as skills_repo
+
+    fake, _, h = ledger
+    caplog.set_level(logging.DEBUG)
+    _counted_reads(fake)
+
+    async def acts_of(org: str, namespace: str, names: Any, **_: Any) -> Any:
+        return {
+            n: [
+                {"name": n, "namespace": namespace, "seq": seq, "act": act, "revision": 1}
+                | {"content_sha256": "", "at": T0, "label_set_id": 0, "reach_removed": []}
+                for seq, act in ((1, "save"), (2, "publish"), (3, "delete"))
+            ]
+            for n in names
+        }
+
+    async def reach(org: str, namespaces: Any, **_: Any) -> Any:
+        return list(namespaces), set(namespaces) if writer else set(), set()
+
+    monkeypatch.setattr(skills_repo, "acts_of", acts_of)
+    monkeypatch.setattr(skills, "reach", reach)
+    answers = []
+    for items in ([SKILL_ITEM, CATCH_UP], [CATCH_UP]):
+        _stored(fake, _report_row([], [], [], []), items)
+        answers.append(_answered(h, caplog, run_id="r1"))
+    if writer:
+        assert _listed(answers[0][0]) == [("n", "deploy", "returned"), ("n", "dir:src", "returned")]
+    else:
+        assert answers[0] == answers[1]
+        assert _listed(answers[0][0]) == [("n", "dir:src", "returned")]

@@ -1776,8 +1776,9 @@ answers without the session's reads while a rolling upgrade lasts
   would serve you its newest row, under the namespace or a derived shadow you read, a
   deleted one included, as `knowledge.get` does; one whose newest row your labels leave out,
   and one no row holds now, are not. A skill is listed only while one of its acts is stored
-  and your labels hide none of them, as `skill.get` reads it. Such an item answers as if the
-  run was never served it, as a hidden memory key does. A catch-up position names the scope
+  and your labels hide none of them, and below writer only while it serves a revision, as
+  `skill.get` reads it, and none while an erasure of the namespace is unfinished. Such an
+  item answers as if the run was never served it, as a hidden memory key does. A catch-up position names the scope
   its reader asked for and no stored row, and is listed as recorded.
 - **Every memory item, document, skill and reported key, when they could not be judged.**
   Under the Postgres memory authority the call first waits for ClickHouse once. When that
@@ -1918,8 +1919,9 @@ user or a session; a demoted copy stands for nothing. Only the namespace's own r
 listed: a run of another namespace that read a copy stored here is not. A document or a
 skill is judged as `run.reliance` judges it: a document while you are served a head stored
 at its address, under the namespace or its derived shadow, a deleted one included; a skill
-while you read every act on it. An item you are not served lists no run, with the same
-`total`, `coverage` and `degraded` as one no run read.
+while you read every act on it, and below writer only while it serves a revision, none
+while an erasure of the namespace is unfinished. An item you are not served lists no run,
+with the same `total`, `coverage` and `degraded` as one no run read.
 
 The judgment runs within what is left of the op's latency budget (at least 100 ms), and for
 a memory key or a document after the request's wait for Postgres; a skill's waits for

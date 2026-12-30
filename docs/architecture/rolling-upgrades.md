@@ -29311,7 +29311,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       skill a run's receipts name by the rule a read of it takes: a document while a head,
       a deleted one included, under the namespace or a derived shadow the caller reads is
       one its label scope admits (`source_claims.served_heads`), and a skill while an act is
-      stored for it and the scope hides none of its acts (`skills.acts_of`). One left out
+      stored for it, the scope hides none of its acts and, below writer, it serves a
+      revision, none while an erasure may be removing the namespace's rows
+      (`skills.stored_names`). One left out
       answers as one the receipts never named. N's receipt read takes up to 5,000 items
       whenever its wait for Postgres passed, and no document or skill after a failed wait or
       past that bound, when `degraded` names `stored_keys_unread` and the coverage's gap of

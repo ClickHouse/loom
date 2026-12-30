@@ -128,10 +128,13 @@ def _items_stored(
     stored, one row under the namespace it is named in, the rows of `hidden` with the
     removal entry `REMOVED`: the documents' head read (`documents.head_reach`) and the
     skills' act read (`skills.acts_of`, whose rule leaves out a skill with an act the
-    request's label scope hides). Each read counts one statement on the request, as the
-    client counts each statement's summary. The name of each read made is kept."""
+    request's label scope hides), each skill saved and published. The caller reads every
+    namespace below writer, and no erasure fences a skill. Each read counts one statement
+    on the request, as the client counts each statement's summary. The name of each read
+    made is kept."""
     from server.core import label_scope, request_work
     from server.core.naming import is_shadow
+    from server.identity.app import past_reads, skills
     from server.identity.store import skills as skills_repo
     from server.knowledge.store import documents
 
@@ -158,14 +161,27 @@ def _items_stored(
     async def acts_of(org: str, namespace: str, names: Any, **_: Any) -> Any:
         note("acts_of")
         label = await label_scope.scope(org, [namespace])
-        acts = [{"name": n, "seq": 1, "act": "save"} | row(namespace, n) for n in names]
+        acts = [
+            {"name": n, "seq": seq, "act": act, "revision": 1, "content_sha256": "", "at": T0}
+            | row(namespace, n)
+            for n in names
+            for seq, act in ((1, "save"), (2, "publish"))
+        ]
         out: dict[str, list[dict[str, Any]]] = {}
         for act in skills_repo._readable(acts, label):
             out.setdefault(act["name"], []).append(act)
         return out
 
+    async def reach(org: str, namespaces: Any, **_: Any) -> Any:
+        return list(namespaces), set(), set()
+
+    async def fenced(*_: Any, **__: Any) -> bool:
+        return False
+
     monkeypatch.setattr(documents, "head_reach", head_reach)
     monkeypatch.setattr(skills_repo, "acts_of", acts_of)
+    monkeypatch.setattr(skills, "reach", reach)
+    monkeypatch.setattr(past_reads, "fenced", fenced)
     return made
 
 

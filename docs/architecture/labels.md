@@ -3098,8 +3098,10 @@ namespace and under each derived shadow the scope reads, the newest the scope ad
 past time take). A document whose newest row the label condition leaves out, such as one
 that carries a removal entry the caller does not hold, answers as missing, as every document
 read answers it (`documents.label_hidden`), and so does one no row holds now, since nothing
-tells whether the rows removed were labelled. A skill is listed while an act is stored for it and the scope hides none of its
-acts (`skills.acts_of`), as `skill.get` reads it. A catch-up position names the scope its
+tells whether the rows removed were labelled. A skill is listed while an act is stored for
+it, the scope hides none of its acts and, for a caller below writer, it serves a revision,
+as `skill.get` reads it, and none while an erasure may be removing the namespace's rows
+(`skills.stored_names`). A catch-up position names the scope its
 reader asked for and no stored row, and code carries no label, so it is listed as recorded.
 An item or a key not served answers as one the receipts and the report never named: its
 item, its report entry with the version beside it, its `misled` and `likely_used` marks and
