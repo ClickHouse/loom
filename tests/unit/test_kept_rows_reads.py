@@ -1049,7 +1049,8 @@ async def test_a_kept_delete_judges_the_persons_summary_by_what_she_is_served(
     otherwise, than the same delete with no such version: the summary carries her kept
     entry, so only she reads it, and it is judged by the versions of its sources she is
     served. In both worlds none is, so it goes, whole but for what a tombstone writes,
-    and the answer counts it."""
+    and the answer counts it. Her kept row goes in both, and the version she is not
+    served stays as stored."""
     answers: dict[str, Any] = {}
     for world in ("hidden", "none"):
         with monkeypatch.context() as m:
@@ -1068,6 +1069,10 @@ async def test_a_kept_delete_judges_the_persons_summary_by_what_she_is_served(
             assert {c: v for c, v in head.items() if c not in written} == {
                 c: v for c, v in stored.items() if c not in written
             }
+            heads = _heads(store)
+            _assert_tombstone(heads[(SHADOW, "ana", "k")], before[(SHADOW, "ana", "k")])
+            if hidden:
+                assert heads[(SHADOW, "-", "k")] == before[(SHADOW, "-", "k")]
     assert answers["hidden"] == answers["none"]
     assert answers["hidden"]["dependents_tombstoned"] == 1
 
