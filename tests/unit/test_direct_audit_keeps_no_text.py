@@ -167,7 +167,7 @@ async def test_a_copy_a_rule_proposed_audits_the_rule_and_no_text(
     (row,) = [r for r in emitted if r["event_type"] == "memory.copy_to"]
     _no_text(row["subject"], "vault", "4417")
     # The row is the asker's, and its subject names the rule and the owner it ran for.
-    assert row["actor"] == "sa:scheduler" and out.target_memory_id == str(_TARGET_MID)
+    assert row["actor"] == "sa:scheduler" and out.outcome.target_memory_id == str(_TARGET_MID)
     assert (row["subject"]["proposed"], row["subject"]["copy_rule"]) == (True, "shared@2")
     ran_for = {name: row["subject"][name] for name in ("trigger", "executed_as", "authorized_by")}
     assert ran_for == {

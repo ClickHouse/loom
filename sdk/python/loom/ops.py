@@ -10438,6 +10438,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_collection_move": "collection.move",
     "loom_collection_settings_set": "collection.settings_set",
     "loom_conflicts_list": "conflicts.list",
+    "loom_conflicts_propose_revision": "conflicts.propose_revision",
     "loom_conflicts_resolve": "conflicts.resolve",
     "loom_connection_disconnect": "connection.disconnect",
     "loom_connection_list": "connection.list",
@@ -18128,6 +18129,7 @@ class ConflictCandidateMemory(TypedDict, total=False):
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     pinned: Required[bool]
     created_at: Required[str]  # date-time as ISO-8601 text
+    source_class: NotRequired[str]
 
 
 class ConflictRevisionSuggestion(TypedDict, total=False):
@@ -20275,6 +20277,9 @@ class CuratorFinding(TypedDict, total=False):
 
     memory_id: Required[str]
     memory_key: Required[str]
+    agent: NotRequired[Optional[str]]
+    user_id: NotRequired[Optional[str]]
+    session_id: NotRequired[Optional[str]]
     code: Required[str]
     title: Required[str]
     count: NotRequired[int]
@@ -38739,6 +38744,7 @@ class DedupCluster(TypedDict, total=False):
     canonical_agent: NotRequired[str]
     canonical_created_at: NotRequired[Optional[str]]
     bulk_revision: NotRequired[str]
+    ambiguous_ids: NotRequired[list[str]]
     dup_count: Required[int]
     duplicates: NotRequired[list["DedupDuplicate"]]
 
@@ -38748,6 +38754,7 @@ class DedupDuplicate(TypedDict, total=False):
     memory_key: Required[str]
     agent: Required[str]
     created_at: NotRequired[Optional[str]]
+    pair_revision: NotRequired[str]
 
 
 class MemoryDedupResolveInput(TypedDict, total=False):
@@ -38759,6 +38766,7 @@ class MemoryDedupResolveInput(TypedDict, total=False):
     duplicate_id: Required[str]
     decision: Required[Literal["keep_canonical", "keep_duplicate", "keep_both"]]
     confirm_canonical_key: Required[str]
+    if_match_pair: NotRequired[str]
     canonical_key: NotRequired[str]
     duplicate_key: NotRequired[str]
 
@@ -38772,6 +38780,7 @@ class MemoryDedupResolveBody(TypedDict, total=False):
     duplicate_id: Required[str]
     decision: Required[Literal["keep_canonical", "keep_duplicate", "keep_both"]]
     confirm_canonical_key: Required[str]
+    if_match_pair: NotRequired[str]
     canonical_key: NotRequired[str]
     duplicate_key: NotRequired[str]
 

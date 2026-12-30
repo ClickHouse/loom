@@ -5,9 +5,9 @@ memory id), so a second row of a key would take the capture's turns and, under F
 once the parts merge, leave one of the two rows without its link. The failure records the
 capture's session; one an older build recorded names it only in its source name, read when
 the name splits into exactly its operation, session and run. Otherwise the retry, and a
-chunk retry alike, reads and writes nothing and gives the failure up: the source name does
-not tell the session apart, and the repair gives it up rather than guess. A chunk retry
-reads the source's turns under the capture's session alone."""
+chunk retry alike, reads and writes nothing and gives the failure up as `unread_session`,
+since the name does not tell the session apart. A chunk retry reads the source's turns
+under the capture's session alone."""
 
 from __future__ import annotations
 
@@ -139,8 +139,8 @@ async def test_a_failure_whose_source_name_holds_no_exact_session_links_nothing(
 ) -> None:
     """Fails when an older build's failure that names no session is retried under a session
     read from part of its source name: that session's row of the key would take the
-    capture's turns. The source name does not tell the session apart, and the repair gives
-    the failure up rather than guess."""
+    capture's turns. The failure is given up as `unread_session`, since the name does not
+    tell the session apart."""
     ch = _store(tmp_path, row)
     failure = dataclasses.replace(_failure(["k1"]), source_resource_id=source)
     retried = await pf._retry(failure, ch=ch)
@@ -159,11 +159,20 @@ async def test_a_chunk_retry_whose_source_name_holds_no_exact_session_writes_not
     row: tuple[str, str, str, str],
 ) -> None:
     """Fails when an older build's failed chunk write that names no session is retried
-    under a session read from part of its source name: the capture's turns, chunked under
-    that session, would be served to its readers. The retry reads the turns by the whole
-    name, so it finds them."""
+    under a session read from part of its source name. The retry reads the turns under
+    that session: `proj` for `proj:42` finds none of the capture's turns, which are stored
+    under `proj:42`, and finds those of a capture in session `proj` whose run id spells the
+    same name, which it would chunk as this capture's; `-` for `:42` finds none. The
+    failure is given up as `unread_session`, with no chunk written."""
     from tests.unit.test_apart_turns_sql import _chunking
 
+    turns = [f"('o', 'n', 'a', 'u1', '{session}', '{source}', '{TURN}', 'user', 'the launch')"]
+    if row[1] == "proj":  # no capture in session `-` spells `::42:-`
+        # A turn another capture stored under the same source name: session `proj` with
+        # run `42:-` spells the name of session `proj:42` with run `-`.
+        turns.append(
+            f"('o', 'n', 'a', 'u1', 'proj', '{source}', '{OTHER_TURN}', 'user', 'a budget')"
+        )
     ch = KeptCH(
         tmp_path,
         "SET enable_quantized_codec = 1",
@@ -174,8 +183,7 @@ async def test_a_chunk_retry_whose_source_name_holds_no_exact_session_writes_not
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
         " memory_id, version) VALUES ('o', 'n', 'a', '{}', '{}', '{}', '{}', 1)".format(*row),
         "INSERT INTO loom.memory_evidence (org, namespace, agent, user_id, session_id,"
-        " source_resource_id, evidence_id, role, content) VALUES ('o', 'n', 'a', 'u1',"
-        f" '{session}', '{source}', '{TURN}', 'user', 'the launch moves to the spring')",
+        f" source_resource_id, evidence_id, role, content) VALUES {', '.join(turns)}",
     )
     _chunking(monkeypatch, ch)
     failure = dataclasses.replace(

@@ -11,6 +11,7 @@ from server.memory.api.models_evidence_transfer import (
 from server.memory.app.evidence_transfer import (
     handle_memory_export_evidence,
     handle_memory_import_evidence,
+    import_audit_subject,
 )
 from server.operations.base import Operation, Role
 
@@ -32,5 +33,6 @@ memory_import_evidence = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,
+    audit_subject=import_audit_subject,
     criticality="batch",
 )
