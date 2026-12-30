@@ -255,8 +255,10 @@ async def handle_memory_update_by_id(
     Embedding row is also rewritten when the memory_type is searchable,
     so memory.search picks up the new content. `in_namespace`: the namespace an
     in-process caller read the row in, written there and in no other holder of the id; such
-    a caller's revision takes no label from the request's reads, as memory.set's
-    in-process callers compute none. A wire call that sends content takes the label its
+    a caller's revision takes no label from the request's reads: it stores the label the
+    caller derived for what it writes (`_label`, as a memory.set caller for no request
+    passes one, the decision miner's from its document) joined with the row's, and the
+    row's own when it passes none. A wire call that sends content takes the label its
     writer's reads give it, joined with the row's (`_label_revision`).
     Returns updated=False when memory_id doesn't resolve to a live row. A share's dry
     run (`per_item_outcome: labelled` with `dry_run`) answers the share's per-item parts
@@ -405,12 +407,19 @@ async def revise_fetched_row(
     authorized and decided the revision on: the whole revision path (lock, expiry,
     `if_match_sha256`, conflict check, blacklist, review commit check, audit), refused
     (409 PRECONDITION_FAILED) when the head read under the key's lock is another version.
-    The request itself carried no value: one that `input` holds came from the store."""
+    The request itself carried no value: one that `input` holds came from the store. The
+    caller writes the version (an accepted change request's text, memory.apply_everywhere's
+    tags), so a revision that sends content takes the caller's label joined with the
+    row's, refused and counted under `op` as memory.update_by_id's is (`_label_revision`)."""
     from server.memory.app.id_namespace import refuse_wildcard_row
 
     refuse_wildcard_row(existing.namespace)
     with _value_carried(False):
-        return await _update_live_row(input, existing, get_client(), op=op, same_head=True)
+        out = await _update_live_row(
+            input, existing, get_client(), op=op, same_head=True, labelled=True
+        )
+    _count_labelled(input, out, op)
+    return out
 
 
 @contextmanager

@@ -192,7 +192,7 @@ async def test_the_extractors_tag_write_lands_in_the_namespace_of_the_row_it_rea
     alone holds the id."""
     world.state(state)
     row = SimpleNamespace(org="o", namespace="x", memory_id=MID, char_limit=None, value=VALUE)
-    assert await decision_extract._set_tags(row, TAGS) == ""  # type: ignore[arg-type]
+    assert await decision_extract._set_tags(row, TAGS, label=None) == ""  # type: ignore[arg-type]
     assert world.written == [("x", TAGS)]
     assert world.read == ["x"] and world.asked == [("x", Role.WRITER)]
 

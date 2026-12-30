@@ -4,11 +4,13 @@ everywhere (Revise), and the undo that gives it back the scope the last one remo
 Both write a new version through memory.update_by_id's revision path, which checks
 `if_match_sha256`, the lock, the expiry, conflicts (a pinned everywhere memory the new
 version contradicts refuses it, 409 PINNED_CONFLICT), the blacklist and the namespace's
-review rule, and writes the hash-only audit row. The write is conditional on the version
-the answer was decided on (a change since, of the tags alone included, answers 409), and
-keeps the row's char cap. The version drops the scope tags and keeps the provenance
-(`fact_scope.kept_tags`). An undo writes the previous version's tags back, only while the
-two newest versions are live versions of one memory that differ in their scope tags alone.
+review rule, labels the version as the caller's revision of the tags (its label joined
+with the row's, `update.revise_fetched_row`), and writes the hash-only audit row. The write
+is conditional on the version the answer was decided on (a change since, of the tags alone
+included, answers 409), and keeps the row's char cap. The version drops the scope tags and
+keeps the provenance (`fact_scope.kept_tags`). An undo writes the previous version's tags
+back, only while the two newest versions are live versions of one memory that differ in
+their scope tags alone.
 """
 
 from __future__ import annotations

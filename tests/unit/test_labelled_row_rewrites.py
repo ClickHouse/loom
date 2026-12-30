@@ -59,6 +59,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as mr
 from server.memory.api.models_crud import (
     MemoryAmendInput,
+    MemoryApplyEverywhereInput,
     MemoryDeleteInput,
     MemoryGetInput,
     MemoryGetOutput,
@@ -69,8 +70,11 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_move import CarriedEdge, MemoryMoveInput
 from server.memory.api.models_temporal import MemoryHistoryInput
 from server.memory.app import amend as amend_mod
+from server.memory.app import apply_everywhere as apply_mod
 from server.memory.app import (
+    change_requests,
     curation,
+    decision_extract,
     handlers,
     labels,
     ops,
@@ -322,10 +326,11 @@ async def _set(
     session_id: str = "-",
     trace: str = "",
     memory_type: str = "semantic",
+    tags: tuple[str, ...] = (),
 ) -> str:
     """A write of `value` at `key` under `agent`, `user_id` and `session_id`, of
-    `memory_type`, stored with `label` and, when given, the server's `trace` (a move's
-    marker); its memory id."""
+    `memory_type` with `tags`, stored with `label` and, when given, the server's `trace` (a
+    move's marker); its memory id."""
     body = MemorySetInput(
         org=ORG,
         namespace=NS,
@@ -336,6 +341,7 @@ async def _set(
         user_id=user_id,
         session_id=session_id,
         memory_type=memory_type,
+        tags=list(tags),
     )
     body._label = label
     if trace:
@@ -2901,3 +2907,215 @@ async def test_a_moves_dry_run_answers_a_hidden_row_at_the_new_key_as_none(
     hidden = await mv.handle_memory_move(_move(dry_run=True))
     assert hidden == empty
     assert reads == over_none
+
+
+# --- Revisions the server writes for a caller or for itself ------------------------------
+
+# The ops whose revision writes what its caller did not send: an accepted change request
+# writes the text its requester asked, as the accepting person's own revision, and
+# memory.apply_everywhere the row's tags without its scope.
+ASKED = ["memory.change_request_decide", "memory.apply_everywhere"]
+# A row kept for one session, which memory.apply_everywhere makes apply everywhere.
+SCOPED = ("freeze", "scope:session", "lineage:s1")
+# The decision miner's label for a document of a namespace whose default label every
+# write into it drops (`labels.derive_label`), and one that names a namespace.
+MINED = LabelSet((), DECLASSIFIED, "bot", "workload")
+MINED_NAMED = LabelSet(("r1#0",), (), "bot", "workload")
+# What the decision miner's tag write changes of its row beside its label.
+TAG_CHANGES = {"tags", "version", "updated_at"}
+
+
+async def _read_head(store: MemoryStore, memory_id: str) -> mr.MemoryRow:
+    """The live head of `memory_id`, read as a handler reads the row it revises."""
+    (name,) = {
+        r["namespace"]
+        for r in store.final().values()
+        if r["memory_id"] == memory_id and r["tombstoned_at"] is None
+    }
+    head = await mr.get_by_id(memory_id, org=ORG, namespace=name, scope=WHOLE_NAMESPACE)
+    assert head is not None
+    return head
+
+
+async def _asked(op: str, store: MemoryStore, memory_id: str) -> None:
+    """`op`'s revision of `memory_id`: an accept of a change that asked for `REWRITTEN`,
+    or an apply everywhere of the row's scope."""
+    if op == "memory.change_request_decide":
+        head = await _read_head(store, memory_id)
+        decided = SimpleNamespace(org=ORG, namespace=NS, memory_id=memory_id)
+        change = SimpleNamespace(action="text", memory_id=memory_id)
+        text = json.dumps(REWRITTEN)
+        await change_requests._accept(decided, change, head, text)  # type: ignore[arg-type]
+        return
+    out = await apply_mod.handle_memory_apply_everywhere(
+        MemoryApplyEverywhereInput(org=ORG, memory_id=memory_id)
+    )
+    assert out.applied is True
+
+
+def _asked_changes(op: str) -> set[str]:
+    """What `op`'s revision changes of its row beside its label."""
+    sent = {"value", "content_sha256"} if op == "memory.change_request_decide" else {"tags"}
+    return sent | {"version", "updated_at"}
+
+
+@pytest.mark.parametrize("op", ASKED)
+async def test_a_revision_a_caller_asks_for_takes_the_label_of_what_its_run_read(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded, op: str
+) -> None:
+    """Fails when an accepted change request or memory.apply_everywhere stores its
+    revision under its row's label alone after the caller's run read a row whose label
+    set names `s`: the caller writes the version, as memory.update_by_id's writer does, so
+    it stores the row's label with the caller's joined, that label's set first, counted
+    under the op and named on its receipt, as memory.update_by_id stores the same
+    writer's revision."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED, tags=SCOPED)
+    (before,) = _live(store, OLD).values()
+    recorded.labels.clear()
+    receipts = _receipts(monkeypatch)
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(labels, "count_stored", lambda o, label: counted.append((o, label)))
+    await _asked(op, store, memory_id)
+    after = _live(store, OLD)
+    assert list(after) == [SHADOW]
+    entries = sorted({*LABELLED.entries, READ_S})
+    assert {c: after[SHADOW][c] for c in LABEL_COLUMNS} == {
+        "input_namespaces": entries,
+        "label_set_id": label_scope.label_identity(entries, 0),
+        "reach_removed": before["reach_removed"],
+        "derived_from_run": "",
+    }
+    relabelled = {"input_namespaces", "label_set_id"}
+    assert _changed(before, after[SHADOW]) == _asked_changes(op) | relabelled
+    (stored,) = recorded.labels
+    assert (stored.entries, stored.writer_rule) == (tuple(entries), "bot")
+    assert [o for o, _ in counted] == [op]
+    assert _receipt(receipts, op)["writer_rule"] == "bot"
+
+
+@pytest.mark.parametrize("read", ["namespace", "item"])
+@pytest.mark.parametrize("op", ASKED)
+async def test_a_revision_a_caller_asks_for_over_a_target_row_is_refused_as_its_label_is(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, recorded: Recorded, op: str, read: str
+) -> None:
+    """Fails when an accepted change request or memory.apply_everywhere of a row stored in
+    its target itself, by a caller whose run read a row whose label set names `s` or a
+    mirrored document, stores the version there, served to every reader of the target: a
+    revision stays under its row's name, so it is refused as memory.update_by_id refuses
+    the same writer's, 422 `label_too_wide` with cause `revision` or 422
+    `derived_from_mirror`, with nothing stored."""
+    if read == "namespace":
+        _signed_in(monkeypatch, BOT)
+        _run_read(monkeypatch, READ_S)
+    else:
+        _signed_in(monkeypatch, MOVER)
+        _run_read(monkeypatch, items=(ITEM,), reader=MOVER.subject)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, tags=SCOPED)
+    before = list(store.versions)
+    recorded.labels.clear()
+    with pytest.raises(LoomServerError) as refused:
+        await _asked(op, store, memory_id)
+    if read == "namespace":
+        assert isinstance(refused.value, LabelTooWideError)
+        detail = refused.value.to_detail()
+        assert (detail["cause"], detail["namespaces"]) == ("revision", ["s"])
+    else:
+        assert isinstance(refused.value, DerivedFromMirrorError)
+    assert (store.versions, recorded.labels) == (before, [])
+
+
+@pytest.mark.parametrize("op", ASKED)
+async def test_a_revision_a_caller_asks_for_whose_run_cannot_be_read_is_refused_pending(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when an accepted change request or memory.apply_everywhere whose caller's run
+    record cannot be read stores the version under its row's label, though the run may
+    have read rows the row's readers may not: it is refused 503 `derivation_pending`, as
+    memory.update_by_id is, with nothing stored."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch)
+
+    async def unread(*_a: Any, **_kw: Any) -> RunReads:
+        raise run_reads.RunReadsUnavailable("the run's record could not be read")
+
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED, tags=SCOPED)
+    monkeypatch.setattr(run_reads, "label_reads", unread)
+    monkeypatch.setattr(run_reads, "marked_reads", unread)
+    before = list(store.versions)
+    with pytest.raises(DerivationPendingError):
+        await _asked(op, store, memory_id)
+    assert store.versions == before
+
+
+async def _tagged(store: MemoryStore, memory_id: str, label: LabelSet | None) -> str:
+    """The decision miner's tag write of `memory_id`, flagged `source-changed`, from a
+    document it derived `label` for."""
+    head = await _read_head(store, memory_id)
+    tags = [*head.tags, "source-changed"]
+    return await decision_extract._set_tags(head, tags, label=label)
+
+
+@pytest.mark.parametrize("asking", [None, BOT], ids=["no-request", "bot-request"])
+async def test_the_miners_tag_write_stores_its_documents_removal_with_its_rows_label(
+    store: MemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+    recorded: Recorded,
+    asking: AuthInfo | None,
+) -> None:
+    """Fails when the decision miner's tag write of a decision that lacks the removal of
+    the document it mines keeps the decision's label alone, served to readers the
+    document's label leaves out, though the flag is drawn from that document; or when it
+    takes a label from the reads of a request it runs in. The write stores the removal
+    joined with the row's label, in place, its label's set first, as the miner's own
+    decision.record of the row stores it."""
+    if asking is not None:
+        _signed_in(monkeypatch, asking)
+        _run_read(monkeypatch, READ_S)
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, memory_type="decision")
+    (before,) = _live(store, OLD).values()
+    recorded.labels.clear()
+    assert await _tagged(store, memory_id, MINED) == ""
+    after = _live(store, OLD)
+    assert list(after) == [NS]
+    (stored,) = recorded.labels
+    assert (stored.entries, stored.reach_removed) == ((), DECLASSIFIED)
+    assert {c: after[NS][c] for c in LABEL_COLUMNS} == labels.label_columns(stored)
+    assert _changed(before, after[NS]) == TAG_CHANGES | {"reach_removed"}
+
+
+@pytest.mark.parametrize("mined", [None, MINED], ids=["drops-nothing", "carried"])
+async def test_the_miners_tag_write_never_widens_its_rows_readers(
+    store: MemoryStore, recorded: Recorded, mined: LabelSet | None
+) -> None:
+    """Fails when the decision miner's tag write of a labelled decision stores another
+    label than the row's, where its document's label drops nothing or drops what the row
+    drops already: a write the server makes for no request leaves the row's readers as
+    they are, unless its own label narrows them."""
+    memory_id = await _set(
+        "Deploys freeze on Friday.", key=OLD, label=LABELLED, memory_type="decision"
+    )
+    (before,) = _live(store, OLD).values()
+    recorded.labels.clear()
+    assert await _tagged(store, memory_id, mined) == ""
+    after = _live(store, OLD)
+    assert list(after) == [SHADOW]
+    assert _changed(before, after[SHADOW]) == TAG_CHANGES
+    assert recorded.labels == []
+
+
+async def test_the_miners_tag_write_its_row_cannot_carry_is_refused(
+    store: MemoryStore, recorded: Recorded
+) -> None:
+    """Fails when the decision miner's tag write, from a document whose label names a
+    namespace, stores the flag over a decision of the target itself, served to every
+    reader of the target: a decision's record is kept only beside a row of its
+    namespace, so the write is refused in a kind row's words, with nothing stored."""
+    memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=None, memory_type="decision")
+    before = list(store.versions)
+    recorded.labels.clear()
+    with pytest.raises(LabelTooWideError) as refused:
+        await _tagged(store, memory_id, MINED_NAMED)
+    assert refused.value.to_detail()["cause"] == "record"
+    assert (store.versions, recorded.labels) == (before, [])

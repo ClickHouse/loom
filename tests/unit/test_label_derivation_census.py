@@ -424,10 +424,6 @@ UNLABELLED: dict[str, str] = {
         "appends memories in the namespace; a batch per-item reads attribute is stored whole "
         "in its derived shadow, labelled with their items or kept in its person's own scope"
     ),
-    "memory.change_request_decide": (
-        "an accept revises the memory in place with the text its requester asked, under "
-        "its row's label"
-    ),
     "memory.import_curated": "stores a curated file's memories in the namespace",
     "memory.import_evidence": "stores raw evidence and digests in the namespace",
     "memory.proposal_decide": (
@@ -470,14 +466,19 @@ UNLABELLED: dict[str, str] = {
     ),
 }
 
-# Ops that rewrite a row they read with the content they send: the writer's label,
-# computed from its reads as memory.set computes it for an implicit `labels: []` (they
-# take no declaration), is joined with the row's (`write.revised_label`,
-# `write.rewritten_label`) and refused where memory.set refuses it. A revision stays under
-# its row's name and user, so a joined label that name cannot carry is refused; a move
-# stores its row where memory.set would store it at the new key.
+# Ops that rewrite a row they read with the content they send, or with the text a change
+# request asked for that the writer accepts: the writer's label, computed from its reads
+# as memory.set computes it for an implicit `labels: []` (they take no declaration), is
+# joined with the row's (`write.revised_label`, `write.rewritten_label`) and refused where
+# memory.set refuses it. A revision stays under its row's name and user, so a joined label
+# that name cannot carry is refused; a move stores its row where memory.set would store it
+# at the new key.
 REVISES: dict[str, str] = {
     "memory.amend": "stores a past span's correction in place with the writer's label joined",
+    "memory.change_request_decide": (
+        "an accept revises the memory in place with the text its requester asked, the "
+        "accepting person's label joined"
+    ),
     "memory.move": (
         "moves a memory to a new key with its row's label, the mover's joined when it "
         "overrides the value, tags or entities"
@@ -503,6 +504,10 @@ IN_NAMESPACE: dict[str, str] = {
 # `carries:` when each stored row keeps the labels of the rows it came from, `unlabelled:`
 # when it is stored with no label yet.
 DERIVES: dict[str, str] = {
+    "memory.apply_everywhere": (
+        "carries:revises a memory in place with its own tags less or plus its scope, the "
+        "applier's label joined with its row's as memory.update_by_id joins a revision's"
+    ),
     "memory.consolidate": "carries:a merged summary keeps the union of the merged rows' labels",
     "memory.consolidate_apply": (
         "carries:a summary is written as memory.consolidate writes it, with the union of the "

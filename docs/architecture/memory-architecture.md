@@ -4118,7 +4118,9 @@ person. Tags match as stored, case-sensitively.
   review rule, the audit row), conditional on the version of the head it read (a
   revision since answers 409 `PRECONDITION_FAILED`, one of the tags alone included, which
   keeps the content hash), and keeps the row's `char_limit` and its provenance tags
-  (`fact_scope.kept_tags`).
+  (`fact_scope.kept_tags`). The version is labelled as the applier's `memory.update_by_id`
+  of those tags would be: the applier's label joined with the row's, refused as that
+  revision is ([revisions](./labels.md#revisions)).
   `undo` reads the two newest versions with the head's reach, not through
   `memory.history` (it serves no text), and writes the older one's tags back only while
   both are live versions of one memory that differ in scope tags alone (the history of a

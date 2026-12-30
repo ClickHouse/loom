@@ -682,8 +682,10 @@ async def _accept(
     input: ChangeRequestDecideInput, group: Group, head: MemoryRow, text: str
 ) -> None:
     """Write the suggested `text` (JSON) over `head` as the person's own revision, which
-    keeps the pin and the protection. A pin on another row of the key or a lock refuses it
-    as it refuses any edit of theirs, and the change keeps waiting."""
+    keeps the pin and the protection and takes their label joined with the row's
+    (`update.revise_fetched_row`). A pin on another row of the key, a lock or a label the
+    row cannot carry refuses it as it refuses any edit of theirs, and the change keeps
+    waiting."""
     from server.memory.api.models_crud import MemoryUpdateByIdInput
     from server.memory.app.update import revise_fetched_row
 
