@@ -927,6 +927,7 @@ class _LinkedCH(LocalCH):
             return await super().query_all(sql, params, **kw)
         return [
             {
+                "namespace": "ns",
                 "memory_key": "m1",
                 "memory_id": "id-m1",
                 "own_key": 1,

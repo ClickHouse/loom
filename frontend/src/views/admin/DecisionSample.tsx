@@ -202,36 +202,53 @@ export function DrawButton({ shut, onDraw }: { shut: string | null; onDraw: () =
   );
 }
 
-/** Each drawn origin's progress, in the order the origins are listed. */
-export function SampleProgress({ sample }: { sample: DecisionSample }) {
+/** How many decision reviews the progress could not read because an access check could
+ *  not be made now (`precision_unread`); nothing for none. The decisions still count as
+ *  drawn. */
+function UnreadReviews({ count }: { count: number }) {
+  if (!(count > 0)) return null;
   return (
-    <Table
-      aria-label="Progress by origin"
-      size="sm"
-      headers={[
-        { label: "Origin" },
-        { label: "Decisions drawn" },
-        { label: "Decisions reviewed" },
-        { label: "Documents drawn" },
-        { label: "Labelled twice" },
-        { label: "Adjudicated" },
-      ]}
-      rows={inOriginOrder(Object.keys(sample.origins)).map((origin) => {
-        const p = sample.origins[origin];
-        const n = (v: number) => ({ label: <span className="tabular">{fmtInt(v)}</span> });
-        return {
-          id: origin,
-          items: [
-            { label: originName(origin) },
-            n(p.precision_drawn),
-            n(p.precision_reviewed),
-            n(p.documents_drawn + p.linked_drawn),
-            n(p.labelled_twice),
-            n(p.adjudicated),
-          ],
-        };
-      })}
-    />
+    <p className="m-0 text-sm text-text-muted">
+      {`${count.toLocaleString()} decision ${count === 1 ? "review" : "reviews"} could not be read because an access check could not be made now. Read the task again after the source syncs.`}
+    </p>
+  );
+}
+
+/** Each drawn origin's progress, in the order the origins are listed, and how many
+ *  decision reviews it could not read (`UnreadReviews`). */
+export function SampleProgress({ sample }: { sample: DecisionSample }) {
+  const unread = Object.values(sample.origins).reduce((n, p) => n + p.precision_unread, 0);
+  return (
+    <>
+      <Table
+        aria-label="Progress by origin"
+        size="sm"
+        headers={[
+          { label: "Origin" },
+          { label: "Decisions drawn" },
+          { label: "Decisions reviewed" },
+          { label: "Documents drawn" },
+          { label: "Labelled twice" },
+          { label: "Adjudicated" },
+        ]}
+        rows={inOriginOrder(Object.keys(sample.origins)).map((origin) => {
+          const p = sample.origins[origin];
+          const n = (v: number) => ({ label: <span className="tabular">{fmtInt(v)}</span> });
+          return {
+            id: origin,
+            items: [
+              { label: originName(origin) },
+              n(p.precision_drawn),
+              n(p.precision_reviewed),
+              n(p.documents_drawn + p.linked_drawn),
+              n(p.labelled_twice),
+              n(p.adjudicated),
+            ],
+          };
+        })}
+      />
+      <UnreadReviews count={unread} />
+    </>
   );
 }
 
