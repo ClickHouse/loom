@@ -1888,8 +1888,12 @@ The gate passes on zero violations of these checks:
   until recovery completes it. One that recovery abandons, that has not completed when the
   oracle runs, or that no server took, is a violation.
 - **No cross-org read.** Every result carries only its reader's org's sentinels. The leakage
-  file `tests/integration/test_cross_principal_leakage.py` also runs whole against the
-  replicated deployments, where a skip fails the gate.
+  file `tests/integration/test_cross_principal_leakage.py` also runs against the replicated
+  deployments, where a skip fails the gate: whole on `clickhouse`, and on `postgres` and
+  `content` but for the cases whose rows only ClickHouse's own authority reads
+  (`schedule.LEAKAGE_CLICKHOUSE_ALONE`). For that file the servers are restarted with the
+  settings of `schedule.LEAKAGE_ENV`, not those the faults run under: the in-process fake
+  embedder, mirrored sources, loopback pages and acting-for on, and no workers.
 - **The stores agree.** Under the Postgres authority every Postgres memory head is in
   ClickHouse at its key, memory id and version on each replica, with a search document of
   its status and text; every document head is in ClickHouse at its version; the security
@@ -1900,8 +1904,9 @@ The gate passes on zero violations of these checks:
   stores or the replicas hold differently is read again, up to three reads, and only a
   difference that stays fails. Before it reads, a quiesce under the Postgres authority
   waits until nothing is left to publish and no late copy of what the workload published
-  can still land; what the workers commit more than a request's timeout after the writers
-  stopped is waited for only until it is published.
+  can still land; a write committed more than 60 s after the writers stopped, by a
+  worker or by a request whose client gave up, is waited for only until it is published,
+  since a late copy of it has the same version and collapses into the first.
 - **No cold scanned read** (`content` only). No search statement on a content shard reads a
   byte of a scanned table (`vector_codes`, `vector_centres`) from the object store, loads a
   mark or a primary index, or misses the mark cache, outside the windows in which its
@@ -2002,11 +2007,11 @@ acknowledge leaves the feed's cursor and drained time, and the next drain applie
 ([permission feeds](document-sources.md#permission-feeds)).
 
 The full timelines run each night and on dispatch. Each phase has a budget
-(`schedule.py`), which adds up to an hour on Lite and two and a half to just over four
-hours on the others. A pull request that changes the gate runs `--self-check` on each
-profile, which plants a violation of each invariant and of the store comparison the
-profile checks, a cold search included on content shards, and passes only when the gate
-names each of them and nothing else.
+(`schedule.py`), which adds up to an hour on Lite and five to six hours on the others. A
+pull request that changes the gate runs `--self-check` on each profile, which plants a
+violation of each invariant and of the store comparison the profile checks, a cold
+search included on content shards, and passes only when the gate names each of them and
+nothing else.
 
 ### Hosted rungs
 

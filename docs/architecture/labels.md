@@ -2127,14 +2127,17 @@ apply the same rule. A person entry the caller holds and a narrowed audience doe
 as a person's own rows when they read for a group, is noted as cut by the audience, as such
 a namespace is.
 
-An org-wide read never serves a shadow row, an org admin's included: a labelled row is read
-through a read that names its target. A keyed memory read over a key the target and its
-shadow both hold answers one row, a served one before a retired or proposed one and then
-the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get` and
-`memory.bulk_get` pick the same row, under either authority. A past-time read by key,
-`memory.history` and `memory.changes` judge the key by that row too
-(`past_time._HEAD_BY_KEY`, and `pg_memory.served_key_heads` under the Postgres
-authority), so `memory.changes` lists and counts the key once.
+An org-wide read never serves a shadow row, an org admin's included: a labelled row is
+read through a read that names its target. A keyed memory read over a key the target and
+its shadow both hold answers one row, a served one before a retired or proposed one and
+then the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get` and
+`memory.bulk_get` pick the same row, under either authority, and `memory.related` picks
+its source row the same way, under the same label condition (the sets the caller reads on
+its own rows alone and the versions a publication request lets in included), leaving out a
+row past its `expires_at` as `memory.get` does. A past-time read by key, `memory.history`
+and `memory.changes` judge the key by that row too (`past_time._HEAD_BY_KEY`, and
+`pg_memory.served_key_heads` under the Postgres authority), so `memory.changes` lists and
+counts the key once.
 
 A read at stored addresses builds its scope for the targets of the names it binds
 (`label_scope.where_stored`): a search page's documents (`documents.page_documents`), a
@@ -2484,23 +2487,39 @@ reply whose answer holds no row records none of them: a `memory.get` or `knowled
 that found nothing, a `memory.search` or `knowledge.search` with no hit, an empty
 `memory.list` page, a `memory.bulk_get` whose keys all answer missing (for another time,
 each entry `found: false`), an empty `memory.export_evidence` page, an empty
-`memory.history` page or `memory.timeline`, and the reads a coding agent makes on its own:
-a `memory.for_file` with no hit or document, a `session.brief_get` that found no brief, a
-`context.pack` or `profile.render` with no section, a `memory.backlinks` that lists
-nothing, and an empty page of `session.brief_list`, `memory.proposals`, `conflicts.list`
-or `memory.suggestions`, whose counts and keys serve no row. A `memory.get` miss that
-names the user who holds the key records that row as served, since its hint is read from
-it. An evidence export notes each chunk it serves with the label columns of its row, and a
-digest or a typed link as a row of its namespace, a link with the rows read at its ends
+`memory.history` page or `memory.timeline`, a `memory.related` that found no source, and
+the reads a coding agent makes on its own: a `memory.for_file` with no hit or document, a
+`session.brief_get` that found no brief, a `context.pack` or `profile.render` with no
+section, a `memory.backlinks` that lists nothing, and an empty page of
+`session.brief_list`, `memory.proposals`, `conflicts.list` or `memory.suggestions`, whose
+counts and keys serve no row. A `memory.get` miss that names the user who holds the key
+records that row as served, since its hint is read from it, and a `memory.related` whose
+source holds no entities records that source row, since its reason says the row exists. An
+evidence export notes each chunk it serves with the label columns of its row, and a digest
+or a typed link as a row of its namespace, a link with the rows read at its ends
 (`link_ends.judged_ends`), whose writer may have drawn its explanation from them.
-`session.brief_get` notes the head of the brief it finds, whose fields every answer of it
-carries, a deleted brief's and a missing revision's too, and the revision it serves, and
-`profile.render` each section it serves, with their label columns: a profile reads every
-section the caller's check admits under a wider scope than the request's rows, whose sets
-the record would otherwise take. Each such fallback is counted once per namespace and
-reply (`loom.run.reads_label_fallback{kind}`, `shadow` or `target`), so a read path that
-does not select the columns shows there ([monitoring](../operations/monitoring.md#watch)).
-A set or summary that cannot be read refuses the record, which fails closed as any record
+`memory.related` notes its source row, whose entities the answer serves, and each match it
+serves, each under the namespace it is stored in and with its label columns, so a match or
+source in the derived shadow records its set. `session.brief_get` notes the head of the
+brief it finds, whose fields every answer of it carries, a deleted brief's and a missing
+revision's too, and the revision it serves, and `profile.render` each section it serves,
+with their label columns: a profile reads every section the caller's check admits under a
+wider scope than the request's rows, whose sets the record would otherwise take. Each such
+fallback is counted once per namespace on each reply a run's record takes, a person's run
+as well as a bot's (`run_reads.recording`), by kind (`shadow` or `target`) and by the op
+that served it (`loom.run.reads_label_fallback{kind,op}`). Every op whose answer lists its
+items for receipts (`records_receipts` with an item reader) notes each item by namespace
+alone, without label columns (`read_receipts._note_items`), so its reply takes the
+fallback for each namespace an item names, beside the sets its read noted, and those
+counts keep the rate above zero. Four causes count past them, and `op` names the op to
+look at ([monitoring](../operations/monitoring.md#watch)): a read outside the receipts
+wrapper that serves rows without selecting the columns; a receipted handler that notes a
+served row without them in a namespace no item of its answer names; a replayed stored
+answer, which keeps no label columns of its rows and records the target's fallback for
+every namespace it names, and the shadow's where the request reads sets there; and a
+handler that noted no row for an op whose answer fields `run_reads._SERVED_IN` does not
+list, whose reply takes every admitted shadow's fallback even when it served nothing. A
+set or summary that cannot be read refuses the record, which fails closed as any record
 does.
 
 MCP lists `labels` on the memory and working-memory writes and hides `derived_from`,
