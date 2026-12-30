@@ -777,9 +777,14 @@ resolved failure row leaves 30 days after its resolve (the table's TTL); an aban
 follows and audit row) is shielded from cancellation, and a cancelled pass ends only once
 it has finished. A flag is
 `mark_peers_conflicted`; a clear removes the pair from each side's `conflict_with`, and a
-row left with no flag is `active` again, on its vector row too. One hash-only
-`memory.conflict_resolver` audit row per judged row that changed memory lists the pairs,
-actions, verdicts and confidences, never the text.
+row left with no flag is `active` again, on its vector row too. The hash-only
+`memory.conflict_resolver` audit row lists actions, verdicts and confidences.
+It omits the claims and the model's explanation. When two memories already
+flag each other and the general policy leaves them alone, the resolver can
+record a reason with `action: nothing`. It checks both versions, flags and
+protections under the key locks. A comparison that can only explain a flag
+cannot retire either memory under a policy change. An omitted answer adds
+no comparison.
 
 **Invariants.**
 

@@ -173,7 +173,7 @@ async def _read(
     for i, (_memory_id, version) in read.heads.items():
         heads.setdefault(i[3], []).append((i, version))
     current = _current(active)
-    rows = {k: upstream.key_rows(read, k) for k in wanted}
+    rows = {k: upstream.key_rows(read, k, now=at) for k in wanted}
     live = {k: _live_ids(rows[k], lagging.get(k, set()), at) for k in wanted}
     left = {k: _departure(k, rows[k], at) if not live[k] else None for k in wanted}
     # A superseded key's successor row, by id: its key is read in the same namespace.
