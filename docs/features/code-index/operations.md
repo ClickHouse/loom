@@ -786,6 +786,15 @@ no site.
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
 `expand` (one LLM hop to bridge wording to identifiers) and `cursor` for the next page.
 
+For a prose question, `code.search` favors implementation files over tests,
+benchmarks, lockfiles, CI workflows and documentation trees. A question that
+names a file or asks about one of those categories keeps its usual ranking.
+For a repository tour, search can lead with the source entry declared in the
+root `package.json` or a published workspace package. It favors a package whose
+directory matches the repository name. Path filters, exact symbol lookups and
+a reranker's picks keep their order. If search finds no matches, it skips the
+package lookup.
+
 A client that still sees inline source can pass `delivered_ranges` to
 `code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
 repository-relative `path`, inclusive `start_line` and `end_line` (1-based,

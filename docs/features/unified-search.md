@@ -1376,7 +1376,8 @@ working memory, profile, pins or a guide change.
   section alone. A line of the `decisions` section names its writer whoever wrote it, and a profile or knowledge
   entry of `memory_stack`, a `knowledge` passage and a `conversations` line name none. `code_state=`, `rev=` and the day are
   printed for a link that is not `fresh` ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
-  The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
+  `derived_from=` names the memories a session digest or a derived aggregate quotes: the first three keys, then `+N` for the
+  rest. The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
 - A session's hint note (`hint:<session>`) is a line of the `memories` section like a fact; of the hints the vector
   search finds, at most one is kept ([fact quality on the read side](./memory/extraction.md#fact-quality-on-the-read-side)).
   A hint line that does not fit is left out and the list goes on.

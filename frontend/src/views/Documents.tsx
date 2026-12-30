@@ -4108,7 +4108,8 @@ const DocRow = memo(function DocRow({
         onClick={() => (selecting && toggle ? toggle(rowKey) : actions.open(r))}
         className="list-row-open block w-full"
         aria-label={`Preview ${name}`}
-        aria-describedby={countId}
+        aria-describedby={showChunkCount ? countId : undefined}
+        aria-description={showChunkCount ? undefined : chunks}
       >
         {/* The document, its state and its source or upload date. */}
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -4165,10 +4166,12 @@ const DocRow = memo(function DocRow({
             title={showChunkCount ? undefined : chunks}
             className="ml-auto text-xs text-text-muted tabular sm:shrink-0 max-sm:order-last"
           >
-            <span id={countId} className={showChunkCount ? undefined : "sr-only"}>
-              {chunks}
-            </span>
-            {showChunkCount && " · "}
+            {showChunkCount && (
+              <>
+                <span id={countId}>{chunks}</span>
+                {" · "}
+              </>
+            )}
             {/* The date of its source when it has one, else when it was uploaded. */}
             {r.source_modified_at ? (
               <>
@@ -4179,9 +4182,15 @@ const DocRow = memo(function DocRow({
             )}
           </span>
           {(file || r.description) && (
-            <span className="min-w-0 flex-1 basis-24 truncate text-xs text-text-muted sm:basis-full sm:text-sm">
-              {file && <span className="text-xs">{file}</span>}
-              {file && r.description ? <span className="hidden sm:inline"> · {r.description}</span> : r.description}
+            <span
+              className={`min-w-0 flex-1 basis-24 truncate text-xs text-text-muted sm:basis-full ${file ? "sm:leading-[21px]" : "sm:text-sm"}`}
+            >
+              {file}
+              {file && r.description ? (
+                <span className="hidden sm:inline sm:text-sm"> · {r.description}</span>
+              ) : (
+                r.description
+              )}
             </span>
           )}
         </span>

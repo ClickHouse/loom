@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.cli.instance_bundle import (
     ACTIVITY_VERSION,
-    MIRRORED_VERSION,
+    MIRRORED_VERSIONS,
     BundleError,
     BundleWriter,
     TransferRefused,
@@ -236,7 +236,18 @@ async def _transfer_turn(
     if mirrored:
         from server.cli import instance_mirrored
 
-        label = await instance_mirrored.restore(run, d, row, dry=dry)
+        pair = (d.source_org, d.source)
+        token = sha256_text(json.dumps(row, sort_keys=True)) if run.plan.defer_wider_access else ""
+        if not dry and token and token in run.plan.deferred.get(pair, ()):
+            run.count(d, "turns_deferred")
+            return
+        try:
+            label = await instance_mirrored.restore(run, d, row, dry=dry)
+        except instance_mirrored.WiderAccess:
+            if not dry or not token:
+                raise
+            run.plan.deferred.setdefault(pair, set()).add(token)
+            return
     elif row.get("items") or row.get("input_namespaces") or row.get("label_set_id"):
         raise TransferRefused("a plain turn cannot carry document restrictions")
     if not dry:
@@ -257,9 +268,9 @@ async def transfer(run: _Run, *, dry: bool) -> None:
     selected = {(d.source_org, d.source): d for d in run.plan.namespaces if d.action != "skip"}
     checked: set[tuple[str, str]] = set()
     sections = ["turns", "todos"]
-    if run.bundle.manifest.get("version") in (ACTIVITY_VERSION, MIRRORED_VERSION):
+    if run.bundle.manifest.get("version") in (ACTIVITY_VERSION, *MIRRORED_VERSIONS):
         sections.append("review_tasks")
-    if run.bundle.manifest.get("version") == MIRRORED_VERSION:
+    if run.bundle.manifest.get("version") in MIRRORED_VERSIONS:
         from server.auth import machines
         from server.core import label_scope
 

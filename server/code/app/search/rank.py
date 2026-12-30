@@ -9,6 +9,7 @@ from typing import Any
 from server.code.app import fan_in as code_fan_in
 from server.code.app.search.connectivity import directed_request, rank_connected
 from server.code.app.search.definitions import _held_definitions, _place_definitions
+from server.code.app.search.entries import EntryPrior, entry_prior, lead_units
 from server.code.app.search.fusion import _extra_via_labels, leg_provenance
 from server.code.app.search.navigation import source_picks
 from server.code.app.search.preview import preview_source_path
@@ -162,17 +163,18 @@ async def _rank_units(
     # coherence. Applied to RRF scores BEFORE the outcome boost so both stay
     # multiplicative-capped priors under relevance; calibration already ran on the raw
     # fusion, so abstention is unaffected.
-    fusion_signals = False
-    if settings.code_fusion_signals:
-        ranked = _apply_fusion_signals(
-            ranked,
-            query,
-            prior_cap=0.0 if file_prior else prior_cap,
-            catalogue_penalty=_catalogue_penalty(work, prose=prose),
-            prose_penalty=_prose_penalty(eligible=prose),
-            generated_penalty=_generated_penalty(eligible=prose),
-        )
-        fusion_signals = True
+    ranked, entries = await _fusion_stage(
+        repo,
+        org,
+        ns,
+        st,
+        ranked,
+        query,
+        prose=prose,
+        path_prefix=path_prefix,
+        by_score=sort_by == "score" and not min_fan_in,
+        prior_cap=0.0 if file_prior else prior_cap,
+    )
 
     # ---- chunk-kind prior (default `flat`): the implementing
     # unit outranks the header that mentions it. Multiplicative, bounded to [0.6, 1.15],
@@ -220,7 +222,7 @@ async def _rank_units(
 
     if (
         file_prior
-        and fusion_signals
+        and st.fusion_signals
         and prior_cap
         and not st.definition_rows
         and preview_caller_boost_allowed(query, kind_table)
@@ -251,7 +253,7 @@ async def _rank_units(
         allow_source_pick=allow_source_pick and not constrained and not history_units,
     )
 
-    st.fan_in_explain, st.fusion_signals = fan_in_explain, fusion_signals
+    st.fan_in_explain = fan_in_explain
     st.kind_explain, st.tiebreak_applied = kind_explain, tiebreak_applied
     if connected:
         ranked = await rank_connected(
@@ -270,7 +272,41 @@ async def _rank_units(
         if risk_prefetch is not None and request:
             # A route can bring several new paths. Read the final head in one batch.
             risk_prefetch.start(_diversify(ranked, top_k))
+    if entries.lead and not st.reranked:
+        return lead_units(entries.lead, [*entries.extra, *ranked])
     return ranked
+
+
+async def _fusion_stage(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    *,
+    prose: bool,
+    path_prefix: str,
+    by_score: bool,
+    prior_cap: float,
+) -> tuple[list[CodeUnit], EntryPrior]:
+    """Only unconstrained searches by score can introduce a package entry."""
+    st.fusion_signals = settings.code_fusion_signals
+    entries = EntryPrior()
+    if st.fusion_signals:
+        if prose and not path_prefix and by_score:
+            entries = await entry_prior(repo, org, ns, st, query, ranked)
+        ranked = _apply_fusion_signals(
+            ranked,
+            query,
+            prior_cap=prior_cap,
+            catalogue_penalty=_catalogue_penalty(st.work, prose=prose),
+            prose_penalty=_prose_penalty(eligible=prose),
+            generated_penalty=_generated_penalty(eligible=prose),
+            prose=prose and not path_prefix,
+            entry_paths=entries.paths,
+        )
+    return ranked, entries
 
 
 async def _rerank_and_place(

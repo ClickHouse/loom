@@ -29,6 +29,17 @@ _STORED = (
 )
 
 
+def assign_acknowledged(base: str, admin: str, body: dict[str, Any]) -> Any:
+    """`knowledge.source.worker_assign` of `body` by the person `admin`, sending the
+    acknowledgement of its readers that its preview asks for, if any: a source of a mapped
+    spec needs one, and stores nothing without it."""
+    shown = _post(base, admin, "knowledge.source.worker_assign_preview", body)
+    assert shown.status_code == 200, shown.text[:300]
+    ack = shown.json()["ack_hash"]
+    sent = {**body, "collection_wide_ack": ack} if ack else body
+    return _post(base, admin, "knowledge.source.worker_assign", sent)
+
+
 def seed_source(
     ch: Any,
     org: str,

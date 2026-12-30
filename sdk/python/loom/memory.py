@@ -668,7 +668,9 @@ class MemorySearchHit:
     fact_scope_label: str = field(default="", kw_only=True)
     fact_scope_ended: bool = field(default=False, kw_only=True)
     entities: tuple[str, ...] = ()
-    # Digest hits: the keys the digest compressed.
+    # Digest hits: the keys the digest compressed. Current-state observation hits: the
+    # key of the memory row the observation repeats. Derived aggregate hits: the keys of
+    # the memories whose derived facts the excerpt lists or reads a sum's unit from.
     derived_from: tuple[str, ...] = ()
     # True on a row served short: a bodies "unit" or "source" value over the body budget
     # or one no read returned, or a summary served by its head (`short_summaries`).
@@ -2947,8 +2949,9 @@ class MemoryClient:
         long for this request's blacklist regexes: send it in a smaller
         request), `pinned`, `memory_protected`, `locked`, `rejected` (close to
         a pinned row; `pinned_blocker_id` names the row that refused the entry for
-        `pinned`, `memory_protected` and `rejected`), `checks_required` or
-        `review_required`. When independent review or writer proposals
+        `pinned`, `memory_protected` and `rejected`), `checks_required`,
+        `review_required` or `write_refused` (the write failed or was refused; `next`
+        says why and what to do). When independent review or writer proposals
         require this caller to submit proposals, the batch also answers
         `proposed` (keys stored for an admin to review) and
         `skipped_review_required` (keys already holding an accepted fact).
@@ -2965,7 +2968,11 @@ class MemoryClient:
         (e.g. a hash of the memory_keys) so the server collapses retries;
         omitting it lets the transport mint a fresh per-call uuid (no
         retry protection). Batch backfills that retry on transient failure
-        MUST pass one.
+        MUST pass one. The same key never writes an entry the first call left
+        out: send the `write_refused` entries of an answer, and the
+        `refused_entries` of a 503 `PUBLICATION_PENDING`, as a call of their
+        own under a new key, after reading the key of one that may be stored
+        (`next` says so; reason `outcome_unknown` or `not_tried`).
         """
         payload: dict[str, Any] = self._identity(user_id, session_id)
         payload["entries"] = entries

@@ -1430,7 +1430,11 @@ document's episodes (`document_marks.history_reads`, newest `opened_at` first, a
 erasure of the open key) is served closed `interrupted` at its last change, naming no
 one (`marks.interrupted`, served only, never stored). `knowledge.inspect` single-document
 mode serves them as `stale_history` through the same redaction (`marks_read.served`), each
-closed episode with `closed` taken from the last part its close closed, and no note.
+closed episode with `closed` taken from the last part its close closed, and no note. The
+report reads no episode and no ended edge of a document stored in a derived shadow, whose
+mark rows carry no label, and serves its open marks alone (`marks_for`'s `open_only`); it
+also reads the target's episodes and ended edges when a write moved the document from
+there (`serving.in_history_of`, [labels](labels.md#reading-a-shadow)).
 `knowledge.outline` reads the open marks beside its chunks and anchors and serves each
 section's code mark on its entry, the rest in `document_marks`.
 
@@ -1481,15 +1485,16 @@ decision mark of one of the repository's own documents (`repo-doc:<id>:`), since
 decision part names no repository.
 
 **`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
-check states of the repositories a stale list names whatever its rows: those the
-namespaces' live parse records are scoped to (`document_parses.repos_of_namespaces`, at
-most 200) and `repo`. `marks_read.page_checks` keeps a repository the caller reads with
-every field, and one they cannot read only when a served row's open code marks or
-tracking sections name it, with its state and reason alone. A scope alone never puts an
-unreadable repository in `checked`, so it answers as an unknown one does
-(`test_check_lists_answer_alike_for_unknown_and_unreadable_repositories`). A list with no
-rows answers `checked` too: a server that cannot check a repository never reads as one
-with nothing stale. A marks read that fails serves the rows with empty `marks` and
+check states of the repositories a stale list names whatever its rows. These are `repo`
+when the list names one, else the repositories that the live parse records of its
+namespaces are scoped to (`document_parses.repos_of_namespaces`, at most 200). A record
+counts only when the caller's label scope admits its document. `marks_read.page_checks`
+keeps a repository the caller reads with every field, and one they cannot read only when a
+served row's open code marks or tracking sections name it, with its state and reason alone.
+A scope alone never puts an unreadable repository in `checked`, so it answers as an unknown
+one does (`test_check_lists_answer_alike_for_unknown_and_unreadable_repositories`). A list
+with no rows answers `checked` too: a server that cannot check a repository never reads as
+one with nothing stale. A marks read that fails serves the rows with empty `marks` and
 `tracks_code_in` and notes `marks_unread`; it never fails the list.
 
 **Counts elsewhere.** `knowledge.inspect`'s `anchors` counts the namespace's live anchors
@@ -2446,9 +2451,11 @@ link made each `replaced` close (`CloseOut.replaced_by`): with `include_ended`,
 `page_links` also reads the ended replaces edges naming the document, and `serve` maps
 each edge id to its declaring document as the reader may know of it. `exclude_replaced`
 adds S5 (`document_links.replaced_targets_sql`: a `NOT IN` over the reverse table's range
-of the listed namespaces, decided on `document_links FINAL`, binding its own org and
-namespaces) to the list and folder statements and to a stale list's document term; a
-mirrored copy is never a target, so the mirror leg is unchanged.
+of every name the list reads documents under, decided on `document_links FINAL`, binding
+its own org and names) to the list and folder statements and to a stale list's document
+term; a mirrored copy is never a target, so the mirror leg is unchanged. An edge counts
+only when no label hides its declaring document from the caller
+([labels](labels.md#one-current-version-per-key)).
 
 ## Resting on decisions
 

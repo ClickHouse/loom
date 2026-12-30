@@ -178,6 +178,7 @@ class SharedPlanning(unittest.TestCase):
                 public_metadata_factory=factory,
                 inference=dict(kind="shared-gateway"),
                 budget_usd="10",
+                attempt_budget_usd="0.6",
             )
         return json.loads(path.read_text())
 
@@ -189,6 +190,7 @@ class SharedPlanning(unittest.TestCase):
         self.assertEqual(set(plan["arms"]), set(PRIMARY))
         self.assertEqual(plan["controller_source_identity"], self.identity)
         self.assertEqual(plan["inference"], dict(kind="shared-gateway"))
+        self.assertEqual(plan["attempt_budget_usd"], "0.6")
         self.assertEqual(plan["index_certificate_sha256"], sha(self.certificate))
         self.assertEqual(plan["schedule_sha256"], digest(self.rows))
         self.assertTrue(

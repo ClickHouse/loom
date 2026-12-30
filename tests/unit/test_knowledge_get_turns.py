@@ -19,6 +19,7 @@ import pytest
 
 from server.auth import reach
 from server.auth.authz import Role
+from server.core import naming
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     CursorFiltersChangedError,
@@ -196,6 +197,29 @@ def test_emails_go_to_namespace_admins_only(stored: dict[str, Any]) -> None:
     for refused in (False, None):
         stored["admin"] = refused
         assert [p.email for p in _discussion(_row()).participants] == [None, None]
+
+
+def test_a_labelled_discussion_s_emails_go_to_its_target_s_admins(
+    stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled email thread is stored in its target's derived shadow. Fails when the
+    admin check asks for the admin role on the shadow, which the gate refuses every caller,
+    so no admin of the namespace the thread is shown in is served its participants'
+    addresses."""
+    asked: list[str] = []
+
+    async def row_reach(org: str, ns: str, role: Any) -> bool | None:
+        asked.append(ns)
+        return not naming.is_reserved_name(ns) and stored["admin"]  # as the gate refuses
+
+    monkeypatch.setattr(discussion_hits.authz, "row_reach", row_reach)
+    stored["maps"][("team~derived", "zoom://m/1", 2)] = _map(450)
+    row = _row(namespace="team~derived")
+
+    assert [p.email for p in _discussion(row).participants] == ["ana@acme.com", None]
+    assert asked == ["team"]
+    stored["admin"] = False
+    assert [p.email for p in _discussion(row).participants] == [None, None]
 
 
 def test_a_read_narrowed_to_an_audience_answers_no_participant_email(

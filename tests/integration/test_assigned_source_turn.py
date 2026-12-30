@@ -40,6 +40,7 @@ from loom_source_worker.sync_types import (
 
 from tests.integration._eventually import within_cache_life
 from tests.integration._resources import require_mirrored_sources, unique_org
+from tests.integration._sources import assign_acknowledged
 from tests.integration.test_assigned_source_ch import _aged
 from tests.integration.test_knowledge_source_expiry import _pass_over
 from tests.integration.test_source_worker_turn_ch import HOME, HOST, WORKER, _post, _shown
@@ -64,6 +65,9 @@ _NO_COUNTS = dict.fromkeys(
         "acl_stale",
         "withheld_n1",
         "mailbox_refused",
+        "access_mismatch",
+        "mailbox_members_unknown",
+        "acl_too_large",
         "links_invalid",
         "facets_invalid",
         "links_capped",
@@ -219,18 +223,20 @@ def _assigned(
     mappings = tmp_path / "mappings"
     mappings.mkdir()
     (mappings / "docs.json").write_bytes(_MAPPING)
-    administrator = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    administrator = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     if access == "mirrored":
         require_mirrored_sources(base, administrator)
-    made = _post(
+    made = assign_acknowledged(
         base,
         administrator,
-        "knowledge.source.worker_assign",
         {
             "org": org,
             "namespace": HOME,
             "name": NAME,
             "worker_subject": WORKER,
+            "upstream_rights": "none",
             "reader": READER,
             "ref": REF,
             "generation": 1,

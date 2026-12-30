@@ -18,7 +18,6 @@ import pytest
 from server.knowledge.domain import email_thread
 from tests.fixtures.mining_sources import (
     DIGEST,
-    HOST,
     NAME,
     READERS,
     WORKER,
@@ -35,7 +34,8 @@ from tests.integration.test_decision_mining_engines_ch import served as served  
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
-HOME = "mail-scout"
+HOME = "fleet-scout"
+ADMIN = "uma.ortiz@example.com"
 BEN = {"name": "Ben Ode", "email": "ben.ode@example.com"}
 ANA = {"name": "Ana Ruiz", "email": "ana.ruiz@example.com"}
 # The contract the worker's spec declares: terms that keep copies and outside bodies.
@@ -74,7 +74,9 @@ async def _mail_source(
         [{"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]}],
     )
     await grant_rows(get_client(), [grant_row(org, HOME, WORKER, "admin")])
-    admin = str(mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST))
+    # Only a person's token acknowledges who reads a source.
+    person = {"subject": ADMIN, "is_service_account": False}
+    admin = str(mint_test_token(org=org, namespaces=[HOME], roles=["admin"], **person))
     body = {
         "org": org,
         "namespace": HOME,
@@ -88,12 +90,17 @@ async def _mail_source(
         "shape": "email_thread",
         "mailboxes": [mailbox],
         "access": "namespace",
+        "upstream_rights": "per_item",
     }
     preview = await post(served, admin, "knowledge.source.worker_assign_preview", body)
     assert preview.status_code == 200, preview.text[:300]
     sha = preview.json()["preview_sha256"]
     made = await post(
-        served, admin, "knowledge.source.worker_assign", {**body, "preview_sha256": sha}
+        served,
+        admin,
+        "knowledge.source.worker_assign",
+        # The acknowledgement of who reads the mail: a source without it stores nothing.
+        {**body, "preview_sha256": sha, "collection_wide_ack": preview.json()["ack_hash"]},
     )
     assert made.status_code == 200, made.text[:300]
     assert (await switch(served, admin, org, HOME, True)).status_code == 200
