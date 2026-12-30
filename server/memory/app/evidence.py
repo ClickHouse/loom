@@ -14,6 +14,7 @@ from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_text as _sha256_text
+from server.memory.domain.labels import LabelIds, stands_for
 from server.memory.store import apart_turns
 from server.memory.store.reads import heads_by_ids_for_write
 
@@ -153,7 +154,7 @@ async def link_belief_sources(
 async def unlink_moved(
     org: str,
     shadow: str,
-    linked: Mapping[str, tuple[str, int]],
+    linked: Mapping[str, tuple[str, int, LabelIds | None]],
     evidence_ids: Collection[str],
     *,
     ch: Any | None = None,
@@ -162,19 +163,20 @@ async def unlink_moved(
     each row's head again, from the authority (`heads_by_ids_for_write`: Postgres's under
     its authority, else ClickHouse with sequential consistency, whatever read-your-writes
     is set to, and the decision settings), and retire the links just written of each row
-    no longer at the version it was linked at (`linked`: memory id to its key and that
-    version), a row gone too (`apart_turns.retire_links` over `evidence_ids`). A writer
-    that stores such a row under a label admitting more readers retires its links before
-    its insert and again after it, so a link written between those two is caught by one
-    side: this read sees the new version, or the writer's second retirement sees the
-    link."""
+    whose head no longer stands for the version the write stored (`linked`: memory id to
+    its key, that version and its label, `labels.stands_for`), a row gone too
+    (`apart_turns.retire_links` over `evidence_ids`). A later version under the same label
+    set and removals, such as a pin's or the entity extractor's, keeps them. A writer that
+    stores such a row under a label admitting more readers retires its links before its
+    insert and again after it, so a link written between those two is caught by one side:
+    this read sees the new version, or the writer's second retirement sees the link."""
     if not linked:
         return
     with sequential_reads(), decision_reads():
         heads = await heads_by_ids_for_write(org, shadow, sorted(linked), ch=ch, strong=True)
-    for memory_id, (memory_key, version) in sorted(linked.items()):
+    for memory_id, (memory_key, version, label) in sorted(linked.items()):
         head = heads.get(memory_id)
-        if head is None or int(head.version) != version:
+        if head is None or not stands_for(head, version, label):
             await apart_turns.retire_links(
                 org, shadow, memory_key, memory_id, only=evidence_ids, ch=ch
             )

@@ -428,8 +428,7 @@ def _answer_alone(
     if version:
         result._set_chunks = done._set_chunks
         if done._row:
-            removed = tuple(sorted(str(r) for r in done._row.get("reach_removed") or ()))
-            result._stored_label = (int(done._row.get("label_set_id") or 0), removed)
+            result._stored_label = label_rules.label_ids(done._row)
     return result
 
 

@@ -76,11 +76,12 @@ async def _memory(
     label of the memory version whose link it follows, this one or a later version of the
     same id stored in the shadow again under another label. A retirement that fails stops
     the row unwritten; a write refused after it leaves the row with no links to them. Once
-    the row is in, they are retired again, whatever the steps after the write did: a
-    capture that linked the row between the two retirements and read its version before
-    the insert keeps its link otherwise (`evidence.unlink_moved`). That retirement records
-    a failure for repair, never raises (`labels.retire_landed`). Returns the announcement
-    of a row moved to the target (`Moved`), else None."""
+    the insert is sent, the row may be in whatever answers it, so they are retired again,
+    whatever the insert and the steps after it did: a capture that linked the row between
+    the two retirements and read its version before the insert keeps its link otherwise
+    (`evidence.unlink_moved`). That retirement records a failure for repair, never raises
+    (`labels.retire_landed`). Returns the announcement of a row moved to the target
+    (`Moved`), else None."""
     namespace, agent, user_id, session_id, key = row.key
     store_in = labels.store_namespace(target, label)
     other = naming.shadow_of(target) if store_in == target else target
@@ -109,12 +110,14 @@ async def _memory(
     )
     if naming.is_shadow(namespace):
         await apart_turns.retire_links(org, namespace, key, row.id, ch=ch)
-    try:
-        await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
-    except AdmissionContendedError:
-        return None
     moved: Moved | None = None
+    sent = True  # until the insert is refused before it is sent
     try:
+        try:
+            await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
+        except AdmissionContendedError:
+            sent = False  # refused before the insert was sent: nothing written
+            return None
         landed()
         if store_in != namespace:
             await labels.supersede_other_name([current], "governance.declassify")
@@ -130,8 +133,8 @@ async def _memory(
                 op="declassify",
             )
     finally:
-        if naming.is_shadow(namespace):
-            # Again once the row is in: a capture's link written between the first
+        if sent and naming.is_shadow(namespace):
+            # Again once the row may be in: a capture's link written between the first
             # retirement and the insert names the turns under the new version, and the
             # capture's own recheck may have read the version before it.
             shadow_row = {

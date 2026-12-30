@@ -17,7 +17,8 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import label_scope
+from server.core import ch as ch_module
+from server.core import diagnostics, label_scope
 from server.core.errors import ValidationError
 from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
@@ -868,7 +869,9 @@ async def test_a_labelled_set_over_a_deleted_kept_head_retires_its_links_around_
 
     async def retire(org: str, shadow: str, key: str, mid: str, **kw: Any) -> None:
         events.append("retire")
-        retired.append((org, shadow, key, mid))
+        retired.append(
+            (org, shadow, key, mid, diagnostics.codes_only(), ch_module._op_named_var.get())
+        )
 
     monkeypatch.setattr(apart_turns, "retire_links", retire)
     await memory_write.handle_memory_set(
@@ -877,8 +880,49 @@ async def test_a_labelled_set_over_a_deleted_kept_head_retires_its_links_around_
     row = _shadow_head(store)
     assert (str(row["memory_id"]), row["tombstoned_at"]) == (memory_id, None)
     assert "user:alice#kept" not in row["input_namespaces"]
-    assert retired == [("acme", "c~derived", "k", memory_id)] * 2
+    # Over a version the write is not served: as private work under the op's name, so the
+    # request's counted work does not tell the version is there.
+    assert retired == [("acme", "c~derived", "k", memory_id, True, True)] * 2
     assert events[0] == "retire" and events[-1] == "retire" and "memory" in events[1:-1]
+
+
+@pytest.mark.parametrize("failing", ["after_set", "insert_answer"])
+async def test_a_set_whose_step_after_its_insert_fails_still_retires_again(
+    stored: tuple[MemoryStore, list[str]], monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """A labelled write over Alice's deleted kept head whose hypothesis status step fails
+    once the row is in, or whose insert is sent and lands but its answer is lost: the
+    write fails, and the id's links are retired again whatever it failed at. Fails when
+    the second retirement is skipped with the step, or waits for an insert answered."""
+    store, events = stored
+    memory_id = await _deleted_kept_head(store)
+    retired: list[str] = []
+
+    async def retire(org: str, shadow: str, key: str, mid: str, **kw: Any) -> None:
+        retired.append(mid)
+
+    monkeypatch.setattr(apart_turns, "retire_links", retire)
+    if failing == "after_set":
+        monkeypatch.setattr(memory_write.kind_status, "after_set", _unavailable)
+    else:
+        insert = store.insert
+
+        def lost(table: str, rows: list[dict[str, Any]]) -> None:
+            insert(table, rows)
+            if table == "loom.memory":
+                raise RuntimeError("the backend is unavailable once the insert was sent")
+
+        monkeypatch.setattr(store, "insert", lost)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await memory_write.handle_memory_set(
+            _body(LABELLED, user_id="alice", value="w", per_item_outcome="labelled", classify=False)
+        )
+    assert str(_shadow_head(store)["memory_id"]) == memory_id
+    assert retired == [memory_id] * 2
+
+
+async def _unavailable(*a: Any, **kw: Any) -> None:
+    raise RuntimeError("the backend is unavailable")
 
 
 async def test_a_set_whose_second_retirement_fails_answers_and_records_it(

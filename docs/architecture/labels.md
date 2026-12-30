@@ -3145,17 +3145,22 @@ stored beside it in the shadow (`labels.retire_kept_links`): those turns were re
 the kept label, and the row keeps the id, so its readers would open them as
 [declassify](#declassify) describes. It retires them right before the row (memory.set's
 `_store_label_state`, a revision by id's `_land_revision`), where a retirement that fails
-refuses the write with nothing stored, and again once the row is in, whatever the steps
-after the insert did (`write._after_stored`, `_land_revision`), for a capture's link
-written between the two. The row stands by then, so a failure of that second retirement is
-recorded for the projection repair (`memory_belief_sources_retire`,
-`labels.retire_landed`), never answered; the repair retires the links the row holds when
-it runs, so a link a later capture wrote of a newer version goes too, and that row loses
-the evidence. A deleted head keeps its label columns (`build_memory_version_row`), so a
+refuses the write with nothing stored, and again once the row's insert or commit is sent,
+whether it was answered or its answer was lost and whatever the steps after it did
+(`write._after_stored`, `_land_revision`), for a capture's link written between the two.
+The row may stand by then, so a failure of that second retirement is recorded for the
+projection repair (`memory_belief_sources_retire`, `labels.retire_landed`), never
+answered; the repair retires the links the row holds that were written before the failure
+was recorded, allowing the stamp of another replica's clock to run ahead of its own
+(`declassify.LANDED_S`), so a link a later capture wrote of a version that stands keeps
+its evidence. A deleted head keeps its label columns (`build_memory_version_row`), so a
 write served a version under the other name that lands on a kept version deleted under the
-same id is judged by that version's kept entry. A kept row is its person's, as every row
-whose label carries a person's entry is: a write that names another `user_id` is refused
-422 `person_entry_user` ([person entries](#person-entries)).
+same id is judged by that version's kept entry. Retired over that head alone, a version
+the request may not be served, the retirement runs as private work under the op's name
+(`op_named`): the request's counted work and ledger row do not tell the version is there,
+and `system.query_log` still groups its statements under the op. A kept row is its
+person's, as every row whose label carries a person's entry is: a write that names another
+`user_id` is refused 422 `person_entry_user` ([person entries](#person-entries)).
 
 A `derived_from` item carries per-item entries too: a mirrored copy it cites carries the
 copy as an item, and a row it cites carries the items its label set holds, so the write is
@@ -3253,30 +3258,34 @@ fact is stored under, naming its memory id, the version the call stored and that
 erasure finds the record (`extract.evidence._link_apart`). The retry reads the row's head
 from the authority (`heads_by_ids_for_write`: Postgres's under its authority, else
 ClickHouse with sequential consistency and the decision settings) and links the row only
-while the head stands for that version (`projection_failures._retry_apart_links`): the
-version itself, or a later one under the same `label_set_id` and `reach_removed`, which
-admit the same readers. The turns were stored under that label, and a later version under
-another, such as a declassification's, may admit readers it did not. A failure that names
-a version without its label columns is linked at that version alone. A row that no longer
-stands, or has left the shadow (deleted, moved to the target, superseded), has the
-failure's links retired, in case the call or an earlier attempt wrote them, under the key
-the failure recorded for it, and links nothing; with no row left standing the failure is
-given up (`version_changed`), and so is a failure that names no version
-(`version_unrecorded`). A read that finds the row behind its version leaves the failure
-open.
+while the head stands for that version (`labels.stands_for`,
+`projection_failures._retry_apart_links`): the version itself, or another under the same
+`label_set_id` and `reach_removed`, which admit the same readers. The turns were stored
+under that label, and a later version under another, such as a declassification's, may
+admit readers it did not. A failure that names a version without its label columns is
+linked at that version alone. A row that no longer stands, or has left the shadow
+(deleted, moved to the target, superseded), has the failure's links retired, in case the
+call or an earlier attempt wrote them, under the key the failure recorded for it, and
+links nothing; with no row left standing the failure is given up (`version_changed`), and
+so is a failure that names no version (`version_unrecorded`). A read that finds the row
+behind its version, or ids not aligned with the failure's keys, leaves the failure open.
 
 Once its links are in, the call and the retry each read the row again the same way and
-retire their own links of a row no longer at the version they linked
-(`evidence.unlink_moved`). A write that stores the row under a label admitting more
+retire their own links of a row whose head no longer stands for the version the call
+stored (`evidence.unlink_moved`): another write of the key under the same label set and
+removals, a `memory.pin` or the entity extractor's version, keeps them, and one under
+another label retires them. A write that stores the row under a label admitting more
 readers retires its links before its insert and again after it, and every link insert is
 waited, so of a link and a write that race, the one that lands second sees the other: the
 writer's second retirement finds a link the capture's recheck read too early to judge, and
-the recheck finds a version the writer's retirements came too early to see. A recheck that
-fails is recorded for the repair as a failed link is. The rechecks read with sequential
-consistency whatever `LOOM_CH_READ_YOUR_WRITES` says. The call's recheck compares versions
-exactly, so another write of the key landing first, a `memory.pin` or the entity
-extractor's version among them, retires the call's links too: the row loses that evidence,
-and no reader is served a turn under a label it was not read under.
+the recheck finds a version the writer's retirements came too early to see. The rechecks
+read with sequential consistency whatever `LOOM_CH_READ_YOUR_WRITES` says. A recheck that
+fails leaves no link known to stand, so the call retires its own links of those rows as
+far as it can, then records them for the repair as a failed link is
+(`extract.evidence._retire_own`). Which of a memory's links name a turn stored in the
+shadow is read by the turns' ids alone, since a link carries neither the user nor the
+session its turn is stored under, through the `evidence_id_bloom` skip index of
+`loom.memory_evidence`.
 
 What the call stores from its turns takes its facts' outcome (`extract.handler._turns`).
 It stores them apart only once every live process runs migration 507
@@ -4310,15 +4319,16 @@ under another label, such as a write that reads another namespace revising the r
 moved. A link to a turn of the target stays, and a person erasure still finds the turns
 through the retired links. A retirement that fails stops the confirm with the row
 unwritten; a row whose write is then refused because its head moved keeps no link to those
-turns. The second retirement runs whatever the steps after the write did, and one that
-fails is recorded for the projection repair, as [outcomes](#outcomes) describes. A
-disclosure of a labelled row, rewritten by the same writer, retires them too, and so does
+turns. The second retirement runs once the write is sent, whatever the insert answered
+and the steps after it did, and one that fails is recorded for the projection repair, as
+[outcomes](#outcomes) describes. A disclosure of a labelled row, rewritten by the same
+writer, retires them too, and so does
 any row stored in the shadow that drops a kept entry of a version it is written over
 there, a share and a kept row's copy into the shadow included ([outcomes](#outcomes),
 [kept versions and sharing](#kept-versions-and-sharing)). A capture that links the row, or
 the repair of its failed link, reads the row again once its links are in and retires them
-when the row is no longer at the version it linked, so a link written while the confirm
-rewrites the row does not outlive it ([outcomes](#outcomes)). A document
+when the row no longer stands for the version it linked, so a link written while the
+confirm rewrites the row does not outlive it ([outcomes](#outcomes)). A document
 that stays is stored again with its chunks relabelled, and the links, facet values and
 derivation record it owns are written again under its new label; one that moves goes as
 `knowledge.move` moves it, and a document a source sync owns refuses. The confirm lowers
@@ -4531,20 +4541,21 @@ The confirm then writes:
   any row that drops a kept entry ([outcomes](#outcomes)). A copy into the target reads no
   link of the shadow, and a copy into the shadow refused before memory.set stores its
   label state stores nothing, so the kept row keeps its evidence. A copy refused after
-  that step (contention past the admission deadline, the write fence, a Postgres commit
-  refusal) has retired them already, as failing closed takes: the kept row loses that
-  evidence. The copy declares the row's class where that
-  is `external`, `imported` or `derived`, and `imported` for a row that stores none, so
-  text its publisher did not state stays marked. The copy of an `extracted` or `observed`
-  row carries a trace prefix that implies the class and names nothing; any other copy
-  carries no trace, since its new readers may not be served what a trace names. The copy
-  of a profile built under agent `-` keeps its trace in the row's own target:
-  `memory.redact` of a memory there finds the profiles built from it by the ids the trace
-  names. It finds no copy in another target or in the target's shadow. A copy that merges
-  into a row of the target that states the value already stores nothing, and the confirm
-  is refused 409 `already_stated`, with nothing recorded. A value whose text the read did
-  not carry cannot be copied as it is: once the checks above pass, the preview and the
-  confirm refuse it 422;
+  that step has retired them already, as failing closed takes, and the kept row loses that
+  evidence: contention past the admission deadline, the write fence, a Postgres commit
+  refusal, or under Postgres a verdict gone stale at the commit whose next round merges
+  the copy into a row that states the value, answered 409 `already_stated`. The copy
+  declares the row's class where that is `external`, `imported` or `derived`, and
+  `imported` for a row that stores none, so text its publisher did not state stays marked.
+  The copy of an `extracted` or `observed` row carries a trace prefix that implies the
+  class and names nothing; any other copy carries no trace, since its new readers may not
+  be served what a trace names. The copy of a profile built under agent `-` keeps its
+  trace in the row's own target: `memory.redact` of a memory there finds the profiles
+  built from it by the ids the trace names. It finds no copy in another target or in the
+  target's shadow. A copy that merges into a row of the target that states the value
+  already stores nothing, and the confirm is refused 409 `already_stated`, with nothing
+  recorded. A value whose text the read did not carry cannot be copied as it is: once the
+  checks above pass, the preview and the confirm refuse it 422;
 - a new write: stored in the target with neither the items nor a kept entry. A write that
   merges into a row the target already states stores nothing, and its confirm is refused
   409 `already_stated` as a copy's is. A write sent with `proposed` is refused 422

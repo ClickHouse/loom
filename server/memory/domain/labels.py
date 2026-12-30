@@ -990,6 +990,26 @@ def drops_kept(served: Any, row: Any) -> bool:
     return bool(kept - set(row_label(row)[0]))
 
 
+# A stored row's label as a read admits it: its label set's id and its removals, sorted.
+LabelIds = tuple[int, tuple[str, ...]]
+
+
+def label_ids(row: Any) -> LabelIds:
+    """`row`'s `label_set_id` and `reach_removed` (a mapping or an object)."""
+    removed = tuple(sorted({str(r) for r in column(row, "reach_removed") or ()}))
+    return (int(column(row, "label_set_id", 0) or 0), removed)
+
+
+def stands_for(head: Any, version: int, label: LabelIds | None) -> bool:
+    """Whether `head`, a row's head in the derived shadow, still stands for the version a
+    write stored of it there: that version, or another under the same label set and
+    removals (`label`), which admit the same readers, so the turns stored beside the one
+    are read as the other's. Without the stored version's label, that version alone."""
+    if int(column(head, "version", 0) or 0) == version:
+        return True
+    return label is not None and label_ids(head) == label
+
+
 def union(replaced: RowLabel, new: LabelSet) -> LabelSet:
     """`new` with the entries and removals of the version it replaces added: a revision
     keeps every namespace the replaced text came from, lapsed removals included. The

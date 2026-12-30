@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core.ch import decision_reads, sequential_reads
@@ -104,6 +104,8 @@ _LIVE_LINKS = """
     HAVING tomb_latest IS NULL
 """
 # Those of the links' evidence ids that name a turn stored in the shadow, in any version.
+# A link carries neither the user nor the session its turn is stored under, so the read
+# goes by the ids alone, through the `evidence_id_bloom` skip index (migration 533).
 _STORED_TURNS = """
     SELECT DISTINCT toString(evidence_id) AS eid
     FROM loom.memory_evidence
@@ -160,6 +162,7 @@ async def retire_links(
     memory_id: str,
     *,
     only: Collection[str] | None = None,
+    through: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> None:
     """Tombstone the live links of the memory `memory_id`, stored in `shadow` under
@@ -169,9 +172,12 @@ async def retire_links(
     under a label that admits more readers retires them, before its insert and again after
     it (`declassify_places`, `labels.retire_kept_links`), and a capture or repair that
     links the row retires its own links again when the row moved past the version it
-    linked (`evidence.unlink_moved`, those links' evidence ids in `only`). A link to a
-    turn of the target, which every reader of the shadow reads, stays, and so does a
-    consolidation's link to a source memory, which names no turn. Each tombstone is
+    linked (`evidence.unlink_moved`, those links' evidence ids in `only`). With `through`,
+    a link whose latest version was written after it stays: the repair of a retirement
+    that failed retires the links written before it, not a later capture's of a version
+    that stands (`projection_failures.LINKS_RETIRE`). A link to a turn of the target, which
+    every reader of the shadow reads, stays, and so does a consolidation's link to a
+    source memory, which names no turn. Each tombstone is
     written above its link's latest version, in a waited insert; a person erasure still
     finds the turns through them (`linked` reads every version). The reads decide what
     readers are served, so they read with sequential consistency and the decision
@@ -182,6 +188,8 @@ async def retire_links(
         links = await client.query_all(_LIVE_LINKS, params)
         if only is not None:
             links = [r for r in links if str(r["eid"]) in only]
+        if through is not None:
+            links = [r for r in links if to_naive_utc(r["at"]) <= through]
         eids = sorted({str(r["eid"]) for r in links})
         found = await query_all_sliced(client, _STORED_TURNS, {**params, "eids": eids}, "eids")
     stored = {str(r["eid"]) for r in found}

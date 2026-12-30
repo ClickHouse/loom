@@ -3376,11 +3376,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # Whether the rows a failed capture link stored apart stand at the versions it stored.
     "stored apart link repair": _stored_apart_link_repair,
-    # Whether a row stored apart still stands at the version a capture or repair linked.
+    # Whether a row stored apart still stands for the version a capture or repair linked.
     "stored apart link recheck": lambda c: memory_evidence.unlink_moved(
         "acme",
         "team~derived",
-        {"00000000-0000-4000-8000-00000000000a": ("k", 7)},
+        {"00000000-0000-4000-8000-00000000000a": ("k", 7, None)},
         ["00000000-0000-4000-8000-00000000000b"],
         ch=c,
     ),

@@ -1283,16 +1283,17 @@ async def _land_revision(
     asked about the version this replaced. A revision that drops the head's kept entry, a
     share's (`share.prepare`), retires the head's links to the turns stored beside it in
     the shadow (`labels.retire_kept_links`) before it lands, where a retirement that fails
-    raises with nothing written, and again once its row is in, whatever followed, for a
-    capture's link written between the two; that one records a failure for repair."""
+    raises with nothing written, and again once its row may be in, its insert or commit
+    sent, whatever followed, for a capture's link written between the two; that one
+    records a failure for repair."""
     from server.memory.app import publish_requests
 
     await labels.retire_kept_links(memory_row, existing)
-    landed = False
+    sent = False
 
-    def on_landed() -> None:
-        nonlocal landed
-        landed = True
+    def on_sent() -> None:
+        nonlocal sent
+        sent = True
 
     pending = None
     try:
@@ -1307,7 +1308,7 @@ async def _land_revision(
                 record=record,
                 op=op,
                 own=own,
-                on_landed=on_landed,
+                on_sent=on_sent,
             )
         else:
             await _land_inserted(
@@ -1318,11 +1319,11 @@ async def _land_revision(
                 retire_vectors=not searchable,
                 high=high,
                 record=record,
-                on_landed=on_landed,
+                on_sent=on_sent,
             )
         await publish_requests.withdraw_on_revision(memory_row["org"], existing, memory_row)
     finally:
-        if landed:
+        if sent:
             await labels.retire_kept_links(memory_row, existing, landed=True, op=op)
     return pending
 
@@ -1336,21 +1337,22 @@ async def _land_inserted(
     retire_vectors: bool,
     high: bool,
     record: Callable[[], Awaitable[None]],
-    on_landed: Callable[[], None] = lambda: None,
+    on_sent: Callable[[], None],
 ) -> None:
     """On ClickHouse: recorded once the version row is in, the first failure raised.
-    `on_landed` is called as the version row is in."""
+    `on_sent` is called as the version row's insert is sent, which may land whatever
+    answers it."""
     sent = False
     inserted = False
 
     def on_send() -> None:
         nonlocal sent
         sent = True
+        on_sent()
 
     def on_inserted() -> None:
         nonlocal inserted
         inserted = True
-        on_landed()
 
     async def follow() -> None:
         await record()
@@ -1391,21 +1393,22 @@ async def _land_committed(
     record: Callable[[], Awaitable[None]],
     op: str,
     own: bool,
-    on_landed: Callable[[], None] = lambda: None,
+    on_sent: Callable[[], None],
 ) -> pg_lease.PublicationPending | None:
     """Under Postgres: a commit refused before it ran raises with nothing in; a committed
     revision is recorded, and the first failure after it is returned as pending. A fence
     that fails once the revision may be in is recorded, never the answer: the revision
-    stands. `on_landed` is called once the revision is committed."""
+    stands. `on_sent` is called as the commit is sent, which may land whatever answers
+    it."""
 
     def _fence() -> list[tuple[Any, int]]:
         return [(identity_key(existing), int(memory_row["version"]))] if high else []
 
     keyed = await _commits_key(own)
     async with fenced_once_committed(_fence, op=op, ch=ch) as answer:
+        on_sent()
         committed = await _commit_revision(existing, memory_row, emb_rows, policy, own=keyed)
         answer.mark_committed()
-        on_landed()
         try:
             return await _publish_revision(committed)
         finally:

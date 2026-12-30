@@ -67,7 +67,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
@@ -88,6 +88,7 @@ from server.core import (
     request_work,
 )
 from server.core.background import bounded_gather, gather_or_cancel
+from server.core.ch import op_named
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -1773,33 +1774,50 @@ def is_kept(label: LabelSet | None) -> bool:
 
 
 async def retire_kept_links(
-    row: Mapping[str, Any], *over: Any, landed: bool = False, op: str = "memory.set"
+    row: Mapping[str, Any],
+    served: Any,
+    head: Any = None,
+    *,
+    landed: bool = False,
+    op: str = "memory.set",
 ) -> None:
     """Retire the links `row`, a version a write stores in the derived shadow, would read
     under its key and id (`apart_turns.retire_links`) when a version it is written over
-    there under that id holds a kept entry `row` drops (`rules.drops_kept`). `over`: the
-    version the write is served and the head under the name it lands in, a deleted one
-    too, whose label columns its tombstone carries. The turns those links name were read
-    under the kept label, and a read judges them by the label of the version whose link it
+    there under that id holds a kept entry `row` drops (`rules.drops_kept`): the version
+    the write is `served`, or the `head` under the name it lands in, a deleted one too,
+    whose label columns its tombstone carries. The turns those links name were read under
+    the kept label, and a read judges them by the label of the version whose link it
     follows. A row stored in the target reads no link of the shadow, so a kept version it
     leaves live keeps its links. Called right before the row is written, where a
-    retirement that fails raises with the row unwritten, and again once it is in
+    retirement that fails raises with the row unwritten, and again once it may be in
     (`landed`, `retire_landed`, which records a failure for repair under `op`), for a
-    capture's link written between the two (`evidence.unlink_moved`)."""
+    capture's link written between the two (`evidence.unlink_moved`). Retired over the
+    head alone, a version the request may not be served, it runs as private work under
+    the op's name (`op_named`), so the request's counted work and ledger row do not tell
+    that the version is there; its log lines follow the block."""
     shadow = str(row.get("namespace") or "")
     memory_id = str(row.get("memory_id") or "")
-    if not naming.is_shadow(shadow) or not any(
-        version is not None
-        and str(rules.column(version, "namespace")) == shadow
-        and str(rules.column(version, "memory_id")) == memory_id
-        and rules.drops_kept(version, row)
-        for version in over
-    ):
+
+    def drops(version: Any) -> bool:
+        return (
+            version is not None
+            and str(rules.column(version, "namespace")) == shadow
+            and str(rules.column(version, "memory_id")) == memory_id
+            and rules.drops_kept(version, row)
+        )
+
+    if not naming.is_shadow(shadow):
         return
-    if landed:
-        await retire_landed(row, op=op)
+    hidden = not drops(served)
+    if hidden and not drops(head):
         return
-    await apart_turns.retire_links(str(row["org"]), shadow, str(row["memory_key"]), memory_id)
+    with private_work(logs_after=True) if hidden else nullcontext(), op_named():
+        if landed:
+            await retire_landed(row, op=op)
+        else:
+            await apart_turns.retire_links(
+                str(row["org"]), shadow, str(row["memory_key"]), memory_id
+            )
 
 
 async def retire_landed(row: Mapping[str, Any], *, op: str, ch: Any = None) -> None:

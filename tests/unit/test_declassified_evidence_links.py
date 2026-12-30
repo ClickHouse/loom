@@ -23,6 +23,8 @@ checked too. The cases that run statements run them on clickhouse-local."""
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,7 +57,7 @@ from server.memory.store.declassify import Selected
 from server.memory.store.reads import memory_rows_by_identity_keys
 from server.memory.store.rows import build_memory_version_row
 from server.observability import degradations
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, migration, run
 from tests.unit.memory_rows import memory_head
 
 needs_ch = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -69,6 +71,8 @@ TURN_APART = "00000000-0000-0000-0000-0000000000e1"
 TURN_HOME = "00000000-0000-0000-0000-0000000000e2"
 # A later capture's turn stored beside the fact, whose link lands while a write narrows it.
 TURN_LATE = "00000000-0000-0000-0000-0000000000e3"
+# The turn of a capture after that, which links a version that stands.
+TURN_NEXT = "00000000-0000-0000-0000-0000000000e4"
 # A source memory a consolidation link names: no turn.
 SOURCE = "00000000-0000-0000-0000-0000000000f1"
 APART_TEXT = "the turn read under legal"
@@ -326,15 +330,26 @@ async def test_a_link_stored_while_the_writer_writes_is_retired_once_the_row_is_
 
 
 @needs_ch
+@pytest.mark.parametrize("failing", ["relabel", "insert"])
 async def test_a_writer_whose_step_after_the_write_fails_still_retires_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
     """A capture links the fact while the writer writes, and the relabel of the row's
-    vectors after the write fails. Fails when the second retirement is skipped with it:
-    the link stays live under `hr`."""
+    vectors after the write fails, or the insert itself fails once sent, when the row may
+    be in. Fails when the second retirement is skipped with it: the link stays live under
+    `hr`."""
     ch = _world(tmp_path, monkeypatch)
-    _writer(monkeypatch, ch, [], meanwhile=_link(TURN_LATE, "2024-10-02 08:00:00"))
-    monkeypatch.setattr(declassify_places.labels, "relabel_in_place", _refused)
+    late = _link(TURN_LATE, "2024-10-02 08:00:00")
+    _writer(monkeypatch, ch, [], meanwhile=late)
+    if failing == "relabel":
+        monkeypatch.setattr(declassify_places.labels, "relabel_in_place", _refused)
+    else:
+
+        async def lost(*a: Any, **kw: Any) -> None:
+            await ch.execute(late)
+            raise RuntimeError("the backend is unavailable once the insert was sent")
+
+        monkeypatch.setattr(declassify_places.memory_repo, "insert_versions_over_heads", lost)
     with pytest.raises(RuntimeError, match="unavailable"):
         await declassify_places.place("o", NS, _selected(), _label("hr#0"), lambda: None)
     await ch.execute(_memory(SHADOW, 2, HR_ONLY))
@@ -403,6 +418,67 @@ async def test_a_second_retirement_that_fails_is_recorded_and_repaired(
 
 
 @needs_ch
+async def test_a_failed_retirements_repair_retires_only_the_links_written_before_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `memory_belief_sources_retire` failure recorded once the row landed is repaired
+    after a later capture linked a version that stands to its own turn. Fails when the
+    repair retires that link too, which loses evidence no wider label ever read, or leaves
+    the link written before the failure live."""
+    ch = _world(tmp_path, monkeypatch)
+    await ch.execute(_turn(SHADOW, TURN_NEXT, "the next capture turn"))
+    await ch.execute(_link(TURN_LATE, "2024-10-02 08:00:00"))
+    await ch.execute(_link(TURN_NEXT, "2024-10-02 08:05:00"))
+    repair = pf.ProjectionFailureRow(
+        failure_id="00000000-0000-0000-0000-0000000000c3",
+        org="o",
+        namespace=SHADOW,
+        agent="a",
+        projection=pf.LINKS_RETIRE,
+        source_operation="governance.declassify",
+        source_resource_id=FACT,
+        memory_keys=["fact"],
+        error_type="RuntimeError",
+        error_message="the backend is unavailable",
+        payload={"memory_ids": [FACT]},
+        created_at=datetime(2024, 10, 2, 8, 0, 30),
+    )
+    result = await _retried(monkeypatch, ch, repair)
+    assert (result.retried, result.resolved, result.abandoned) == (True, True, False)
+    assert await _linked(ch) == sorted([TURN_HOME, SOURCE, TURN_NEXT])
+
+
+async def test_a_repair_whose_ids_are_not_aligned_with_its_keys_stays_open() -> None:
+    """Fails when a failure naming more ids than keys, or fewer, is read by position: a
+    row would be linked or retired under another row's key."""
+    for projection, named in (
+        (pf.LINKS_RETIRE, {"memory_ids": [FACT, SOURCE]}),
+        (
+            pf.BELIEF_SOURCES_APART,
+            {"evidence_ids": [TURN_LATE], "memory_ids": [], "versions": {FACT: _at(1)}},
+        ),
+    ):
+        failure = pf.ProjectionFailureRow(
+            failure_id="00000000-0000-0000-0000-0000000000c4",
+            org="o",
+            namespace=SHADOW,
+            agent="a",
+            projection=projection,
+            source_operation="memory.set_from_messages",
+            source_resource_id=FACT,
+            memory_keys=["fact"],
+            error_type="RuntimeError",
+            error_message="x",
+            payload=named,
+        )
+        with pytest.raises(ValueError, match="aligned"):
+            if projection == pf.LINKS_RETIRE:
+                await pf._retry_links_retire(failure, ch=object())
+            else:
+                await pf._retry_apart_links(failure, [TURN_LATE], ch=object())
+
+
+@needs_ch
 async def test_a_person_erasure_still_finds_the_turns_of_retired_links(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -432,6 +508,38 @@ async def test_links_that_cannot_be_retired_leave_the_row_unwritten(
 
 
 # --- the tombstones --------------------------------------------------------------------
+
+
+@needs_ch
+def test_a_retirement_finds_the_turns_its_links_name_through_the_evidence_id_index() -> None:
+    """The read of which turns a memory's links name in the shadow skips the granules that
+    hold none of their ids. Fails when it takes every turn of the shadow: `evidence_id`
+    follows the writer identity and the time in the sort key, and a link carries neither
+    the user nor the session its turn is stored under."""
+    turns = (
+        "INSERT INTO loom.memory_evidence (evidence_id, org, namespace, agent, user_id,"
+        " session_id, content, content_sha256, observed_at, created_at)"
+        " SELECT toUUID(concat('00000000-0000-4000-8000-', leftPad(toString(number), 12, '0'))),"
+        " 'o', 'ns~derived', 'agent', concat('u', toString(number % 5)),"
+        " concat('s', toString(intDiv(number, 1000))), 'a turn', repeat('0', 64),"
+        " toDateTime('2024-10-01 00:00:00') + number, toDateTime('2024-10-01 00:00:00')"
+        " FROM numbers(20000)"
+    )
+    setup = [ddl("memory_evidence"), *migration("533_memory_evidence_id_bloom.sql"), turns]
+    one = "00000000-0000-4000-8000-000000012345"
+    plan = [
+        str(r["explain"]).strip()
+        for r in run(
+            setup,
+            "EXPLAIN indexes = 1 " + apart_turns._STORED_TURNS,
+            {"org": "o", "ns": SHADOW, "eids": [one]},
+        )
+    ]
+    named = plan.index("Name: evidence_id_bloom")
+    read, of = (
+        next(line for line in plan[named:] if line.startswith("Granules:")).split()[1].split("/")
+    )
+    assert int(read) * 10 <= int(of), plan[named:]
 
 
 @needs_ch
@@ -608,7 +716,7 @@ async def test_a_share_by_id_that_drops_the_kept_entry_serves_no_kept_turn(
     async def land(existing: Any, row: dict[str, Any], *a: Any, **kw: Any) -> None:
         await ch.execute(_link(TURN_LATE, "2024-10-02 08:00:00"))
         await ch.execute(_memory(SHADOW, 2, HR_ONLY))
-        kw["on_landed"]()
+        kw["on_sent"]()
         landed.append(row)
 
     async def after(*a: Any, **kw: Any) -> None:
@@ -647,7 +755,7 @@ async def test_a_share_whose_landing_fails_once_its_row_is_in_still_retires_agai
     async def land(existing: Any, row: dict[str, Any], *a: Any, **kw: Any) -> None:
         await ch.execute(_link(TURN_LATE, "2024-10-02 08:00:00"))
         await ch.execute(_memory(SHADOW, 2, HR_ONLY))
-        kw["on_landed"]()
+        kw["on_sent"]()
         raise RuntimeError("the search document's insert failed")
 
     async def after(*a: Any, **kw: Any) -> None:
@@ -670,6 +778,53 @@ async def test_a_share_whose_landing_fails_once_its_row_is_in_still_retires_agai
         )
     _reads(monkeypatch, HR_ONLY)
     assert await _served(monkeypatch, ch) == _KEPT
+
+
+@pytest.mark.parametrize("commit", ["answered", "lost"])
+async def test_a_revision_committed_under_postgres_reports_its_commit_as_sent(
+    monkeypatch: pytest.MonkeyPatch, commit: str
+) -> None:
+    """Under Postgres the revision tells its caller its commit is sent before the commit
+    runs, so the second retirement runs whether the commit answered or its answer was
+    lost. Fails when the landing reports only a commit it saw answered."""
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def fenced(*a: Any, **kw: Any) -> AsyncIterator[Any]:
+        yield SimpleNamespace(mark_committed=lambda: events.append("committed"))
+
+    async def committing(*a: Any, **kw: Any) -> Any:
+        events.append("commit")
+        if commit == "lost":
+            raise ConnectionError("the commit's answer was lost")
+        return object()
+
+    async def published(committed: Any) -> None:
+        return None
+
+    monkeypatch.setattr(update, "fenced_once_committed", fenced)
+    monkeypatch.setattr(update, "_commits_key", AsyncMock(return_value=False))
+    monkeypatch.setattr(update, "_commit_revision", committing)
+    monkeypatch.setattr(update, "_publish_revision", published)
+    landing = update._land_committed(
+        _kept_row(),
+        _revision(),
+        [],
+        None,
+        object(),
+        high=False,
+        record=AsyncMock(),
+        op="memory.update_by_id",
+        own=True,
+        on_sent=lambda: events.append("sent"),
+    )
+    if commit == "lost":
+        with pytest.raises(ConnectionError):
+            await landing
+        assert events == ["sent", "commit"]
+    else:
+        await landing
+        assert events == ["sent", "commit", "committed"]
 
 
 async def test_links_that_cannot_be_retired_leave_the_revision_unwritten(
@@ -771,14 +926,14 @@ def _late_link(created_at: datetime, tombstoned_at: datetime | None = None) -> d
     }
 
 
-def _moves_once_linked(monkeypatch: pytest.MonkeyPatch, ch: KeptCH) -> None:
-    """A narrowing write lands right after the links are in: the fact's version 2, under
-    `hr` alone."""
+def _moves_once_linked(monkeypatch: pytest.MonkeyPatch, ch: KeptCH, label: int = HR_ONLY) -> None:
+    """A write lands right after the links are in: the fact's version 2, under `label`, by
+    default a narrowing one, `hr` alone."""
     link = evidence.link_belief_sources
 
     async def linked_then_moved(**kw: Any) -> None:
         await link(**kw)
-        await ch.execute(_memory(SHADOW, 2, HR_ONLY))
+        await ch.execute(_memory(SHADOW, 2, label))
 
     monkeypatch.setattr(evidence, "link_belief_sources", linked_then_moved)
 
@@ -857,6 +1012,25 @@ async def test_a_retry_whose_row_moves_once_it_linked_retires_its_link(
     _moves_once_linked(monkeypatch, ch)
     await _retried(monkeypatch, ch, _failed_link(versions={FACT: _at(1)}))
     assert await _late_links(ch) == [_late_link(LINKED_AT), _late_link(NOW, NOW)]
+
+
+@needs_ch
+@pytest.mark.parametrize("linker", ["capture", "repair"])
+async def test_a_link_of_a_row_revised_under_its_label_once_linked_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linker: str
+) -> None:
+    """A later version under the label set and removals the turn was read under, as a pin
+    or the entity extractor writes, lands right after the capture's or the repair's link is
+    in. Fails when the recheck compares versions alone and retires the link, which loses
+    evidence no wider label ever reads."""
+    ch = _world(tmp_path, monkeypatch)
+    _moves_once_linked(monkeypatch, ch, CAPTURED)
+    if linker == "capture":
+        apart = [("fact", FACT, "alice", 1, (CAPTURED, ()))]
+        await extract_evidence._link_apart(ch, _capture(), apart, [TURN_LATE], _UNSCOPED)
+    else:
+        await _retried(monkeypatch, ch, _failed_link(versions={FACT: _at(1)}))
+    assert await _late_links(ch) == [_late_link(LINKED_AT)]
 
 
 @needs_ch
@@ -975,27 +1149,39 @@ async def test_a_captures_link_of_a_row_that_moved_is_retired(
     assert "the later turn" not in (await _served(monkeypatch, ch))["deep"]
 
 
+@pytest.mark.parametrize("retired", [True, False])
 async def test_a_capture_whose_recheck_fails_records_its_links_for_repair(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, retired: bool
 ) -> None:
-    """Fails closed: a recheck that cannot read the row records the links for the repair,
-    which links only the version stored and reads the row again, as a failed link is. A
-    key written twice is recorded once, with its newer version and that version's label
-    columns."""
-    failures: list[dict[str, Any]] = []
+    """A recheck that cannot read the row leaves no link known to stand: the capture
+    retires its own links of the row, as far as it can, then records them for the repair,
+    which links only while the row stands for the version stored and reads it again, as
+    for a failed link. A retirement that fails too leaves them to that repair. A key
+    written twice is recorded once, with its newer version and that version's label
+    columns. Fails when the links stay live until the repair runs, or a failed retirement
+    keeps the failure unrecorded."""
+    done: list[Any] = []
 
     async def linked(*a: Any, **kw: Any) -> int:
         return 1
 
+    async def retire(org: str, shadow: str, key: str, mid: str, **kw: Any) -> None:
+        done.append(("retire", shadow, key, mid, kw["only"]))
+        if not retired:
+            raise RuntimeError("the backend is unavailable")
+
     async def record(_input: Any, **kw: Any) -> None:
-        failures.append(kw)
+        done.append(kw)
 
     monkeypatch.setattr(extract_evidence, "_link_pairs", linked)
     monkeypatch.setattr(evidence, "unlink_moved", _refused)
+    monkeypatch.setattr(apart_turns, "retire_links", retire)
     monkeypatch.setattr(extract_evidence, "record_input_projection_failure", record)
     apart = [("fact", FACT, "alice", 1, (CAPTURED, ())), ("fact", FACT, "alice", 0, None)]
     n = await extract_evidence._link_apart(object(), _capture(), apart, [TURN_LATE], _UNSCOPED)
     assert n == 0
+    assert done[0] == ("retire", SHADOW, "fact", FACT, [TURN_LATE])
+    failures = done[1:]
     assert [(f["projection"], f["namespace"], f["payload"]) for f in failures] == [
         (
             pf.BELIEF_SOURCES_APART,
@@ -1032,7 +1218,7 @@ async def test_the_rechecks_read_with_sequential_consistency_whatever_the_settin
 
     monkeypatch.setattr(settings, "ch_read_your_writes", False)
     client = _Statements()
-    await evidence.unlink_moved("o", SHADOW, {FACT: ("fact", 1)}, [TURN_LATE], ch=client)
+    await evidence.unlink_moved("o", SHADOW, {FACT: ("fact", 1, None)}, [TURN_LATE], ch=client)
     failure = _failed_link(versions={FACT: _at(1)})
     assert await pf._retry_apart_links(failure, [TURN_LATE], ch=client) == "version_changed"
     assert client.sequential and all(client.sequential), client.sequential
@@ -1057,7 +1243,7 @@ async def test_under_postgres_a_recheck_reads_the_authoritys_head(
 
     monkeypatch.setattr("server.memory.store.reads.pg.enabled", lambda: True)
     monkeypatch.setattr("server.memory.store.reads.pg_memory.heads_by_ids", authority)
-    await evidence.unlink_moved("o", SHADOW, {FACT: ("fact", 1)}, [TURN_LATE], ch=ch)
+    await evidence.unlink_moved("o", SHADOW, {FACT: ("fact", 1, None)}, [TURN_LATE], ch=ch)
     assert await _late_links(ch) == [
         {**_late_link(datetime(2024, 10, 2, 8, 0, 0)), "char_start": 3, "char_end": 10},
         {**_late_link(NOW, NOW), "char_start": 3, "char_end": 10},

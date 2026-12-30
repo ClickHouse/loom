@@ -434,6 +434,8 @@ class _SetWrite:
     max_distance: float = 0.0
     # The primary row was acknowledged, before cancellable follow-ups.
     inserted: bool = False
+    # Its insert or commit was sent: the row may be in, whatever answered.
+    sent: bool = False
     # The key's live versions under its target and derived shadow (`labels.key_pair`):
     # those under the other name than the row's are tombstoned once it is stored.
     pair: Pair[MemoryRow] | None = None
@@ -889,6 +891,7 @@ async def _land_plain_row(
         async with fenced_once_committed(_fence, op="memory.set", ch=ch) as answer:
             with traced("pg.commit.memory"):
                 targets = MEMORY_ROW | AUDIT_ROW | (SEARCH_DOC if document_follows else 0)
+                w.sent = True
                 committed = await commit_set_rows(w, [memory_row], targets)
             answer.mark_committed()
             w.inserted = True
@@ -946,7 +949,7 @@ async def _land_plain_clickhouse(
 
     def mark_sent() -> None:
         nonlocal sent
-        sent = True
+        sent = w.sent = True
 
     def mark_inserted() -> None:
         w.inserted = True
@@ -1566,6 +1569,7 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
     memory_row = w.memory_row
     if pg.enabled():
         with traced("pg.commit.memory"):
+            w.sent = True
             committed = await commit_set_rows(
                 w,
                 [memory_row],
@@ -1585,6 +1589,9 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
 
     w.inserted = False
 
+    def mark_sent() -> None:
+        w.sent = True
+
     def mark_inserted() -> None:
         w.inserted = True
 
@@ -1595,6 +1602,7 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
                 ch=ch,
                 read_heads=_read_heads(w),
                 starts_over=True,
+                on_send=mark_sent,
                 on_inserted=mark_inserted,
             )
 

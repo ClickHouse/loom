@@ -7,7 +7,7 @@ acyclic.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.core.ch import get_client, sequential_reads
@@ -19,7 +19,9 @@ from server.memory.app.projection_errors import (
     record_input_projection_failure,
 )
 from server.memory.app.projection_failures import BELIEF_SOURCES_APART
+from server.memory.domain.labels import LabelIds
 from server.memory.domain.provenance import repo_from_tags, source_class_for
+from server.memory.store import apart_turns
 
 log = logging.getLogger(__name__)
 
@@ -150,7 +152,7 @@ async def _written_links(ch: Any, input: Any, memory_keys: list[str]) -> list[tu
 # A row a capture stored apart for its label, linked by its id: (memory_key, memory_id,
 # the user it is stored under, the version the write stored, that version's
 # (label_set_id, reach_removed) or None when the write did not answer them).
-ApartLink = tuple[str, str, str, int, tuple[int, tuple[str, ...]] | None]
+ApartLink = tuple[str, str, str, int, LabelIds | None]
 
 
 async def _link_written_memories_to_evidence(
@@ -204,32 +206,34 @@ async def _link_apart(
     """The links of the rows stored apart for their label (`ApartLink`), keyed under the
     target's derived shadow (`labels.store_namespace`), as a user erasure, its census and
     search key a row's links by the namespace the row is in. Once written, each row is
-    read again and the links of a row no longer at the version the write stored are
-    retired (`evidence.unlink_moved`): the turns were stored under that version's label,
-    and a later version may admit other readers (a declassification's). A failed write or
-    recheck is recorded for the repair loop (`BELIEF_SOURCES_APART`) under that shadow and
-    under each user the rows are stored under, naming their ids and what the write stored
-    of each, the version and its label columns: a retry links those rows alone, not
-    another user's row of the same key, and only while each stands for that version; that
-    user's erasure finds the record."""
+    read again and the links of a row whose head no longer stands for the version the
+    write stored, under its label, are retired (`evidence.unlink_moved`): the turns were
+    stored under that label, and a later version under another may admit other readers (a
+    declassification's). A failed write or recheck retires the call's links of those rows
+    as far as it can (`_retire_own`), since a recheck that did not run leaves no link
+    known to stand, and is recorded for the repair loop (`BELIEF_SOURCES_APART`) under
+    that shadow and under each user the rows are stored under, naming their ids and what
+    the write stored of each, the version and its label columns: a retry links those rows
+    alone, not another user's row of the same key, and only while each stands for that
+    version; that user's erasure finds the record."""
     from server.memory.app.evidence import unlink_moved
 
     if not apart_links:
         return 0
     shadow = shadow_of(input.namespace)
     # What each row was stored at: the newest version, for a key the call wrote twice.
-    stored: dict[str, tuple[str, int, tuple[int, tuple[str, ...]] | None]] = {}
+    stored: dict[str, tuple[str, int, LabelIds | None]] = {}
     for key, memory_id, _, version, label in apart_links:
         if memory_id not in stored or version > stored[memory_id][1]:
             stored[memory_id] = (key, version, label)
     try:
         pairs = [(key, memory_id) for key, memory_id, *_ in apart_links]
         linked = await _link_pairs(ch, input.org, shadow, pairs, evidence_ids, **scoped)
-        at = {mid: (key, version) for mid, (key, version, _) in stored.items()}
-        await unlink_moved(input.org, shadow, at, evidence_ids, ch=ch)
+        await unlink_moved(input.org, shadow, stored, evidence_ids, ch=ch)
         return linked
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         log.warning("memory_belief_sources link of rows stored apart failed (non-fatal): %s", e)
+        await _retire_own(ch, input.org, shadow, stored, evidence_ids)
         by_user: dict[str, list[tuple[str, str]]] = {}
         for key, memory_id, user_id, *_ in apart_links:
             if (key, memory_id) not in by_user.setdefault(user_id, []):
@@ -251,7 +255,24 @@ async def _link_apart(
         return 0
 
 
-def _stored_entry(version: int, label: tuple[int, tuple[str, ...]] | None) -> dict[str, Any]:
+async def _retire_own(
+    ch: Any,
+    org: str,
+    shadow: str,
+    stored: Mapping[str, tuple[str, int, LabelIds | None]],
+    evidence_ids: list[str],
+) -> None:
+    """Retire the call's links (`evidence_ids`) of each row it stored apart in `shadow`, as
+    far as it can: a row whose retirement fails keeps them until the repair the call
+    records reads the row again (`projection_failures._retry_apart_links`)."""
+    for memory_id, (key, _, _) in sorted(stored.items()):
+        try:
+            await apart_turns.retire_links(org, shadow, key, memory_id, only=evidence_ids, ch=ch)
+        except Exception as e:  # noqa: BLE001 — the repair recorded next retires them
+            log.warning("retirement of a capture's unchecked links failed (repaired): %s", e)
+
+
+def _stored_entry(version: int, label: LabelIds | None) -> dict[str, Any]:
     """What a `BELIEF_SOURCES_APART` failure records of a row stored apart: its version
     and, when the write answered them, that version's `label_set_id` and `reach_removed`,
     by which the repair tells whether a later version still stands for it."""

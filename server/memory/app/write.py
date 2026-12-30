@@ -1478,7 +1478,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     try:
         out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
     finally:
-        if w.inserted:  # whether a follow-up failed or not
+        if w.sent:  # the row may be in, whether a follow-up failed or not
             await _after_stored(w)
     _answer_stored(out, w, pin_step)
     if review and _waits_for_review(out):
@@ -1513,18 +1513,20 @@ def _answer_stored(out: MemorySetOutput, w: _SetWrite, pin_step: str) -> None:
 
 
 async def _after_stored(w: _SetWrite) -> None:
-    """What follows once the row is in. The key's versions under the other name go
-    (`_supersede_other_name`, which never raises: the row stands): a crash between the two
-    leaves two live versions, which reads resolve by the served one, never a key with
-    neither. Then the status of the hypotheses this row's evidence or retype changes, judged
-    over the version the caller is served, which the row's fields come from (over a hidden
-    one it is a new row): a retry finds the row as the head. Last, whatever those did, the
+    """What follows once the row's insert or commit was sent. Once the row is in, the key's
+    versions under the other name go (`_supersede_other_name`, which never raises: the row
+    stands): a crash between the two leaves two live versions, which reads resolve by the
+    served one, never a key with neither. Then the status of the hypotheses this row's
+    evidence or retype changes, judged over the version the caller is served, which the
+    row's fields come from (over a hidden one it is a new row): a retry finds the row as
+    the head. Last, whatever those did, and whether or not the row was answered as in, the
     links the row reads to turns stored beside a kept version it dropped are retired
     again, for a capture's link written since the retirement before the insert; a failure
     is recorded for repair, never answered (`labels.retire_kept_links`, `landed`)."""
     try:
-        await _supersede_other_name(w)
-        await kind_status.after_set([w.memory_row], [w.existing])
+        if w.inserted:
+            await _supersede_other_name(w)
+            await kind_status.after_set([w.memory_row], [w.existing])
     finally:
         await labels.retire_kept_links(w.memory_row, w.existing, w.head, landed=True)
 
