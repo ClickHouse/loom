@@ -849,7 +849,7 @@ async def test_an_accept_of_a_waiting_change_takes_no_claim(
 async def test_an_accept_refused_for_its_label_leaves_the_change_waiting(
     asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.memory.app import update
+    from server.memory.app import update, write
 
     stored, events = _waiting_change(monkeypatch, asked)
     claims = memory_claims(monkeypatch)
@@ -860,11 +860,12 @@ async def test_an_accept_refused_for_its_label_leaves_the_change_waiting(
 
     async def too_wide(org: str, row: MemoryRow) -> Any:
         labelled.append(str(row.memory_id))
+        # A decision of the namespace itself, whose record a label stored apart cannot keep.
         raise LabelTooWideError(
-            "The text draws on more namespaces than a label holds.",
+            write.REVISION_KIND_LABEL_TEXT.format(names="s"),
             namespaces=["s"],
-            limit=1,
-            cause="label_limit",
+            limit=0,
+            cause="record",
         )
 
     monkeypatch.setattr(store, "texts", texts)

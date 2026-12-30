@@ -1835,16 +1835,15 @@ key's lock is, and the accept answers `MEMORY_MOVED`. What the requesting agent'
 read is not in the label. `memory.apply_everywhere`, its undo included, writes the row's
 tags less or plus its scope and adds no text of its own: as `memory.lock` does, it keeps
 the row's label where the row is stored and reads no run. The decision miner's tag writes
-(a `source-changed` flag, the repository's tag, a rolling copy's window tag) are
-revisions the server makes for no
-request: they read no run of a request the miner runs in, and carry the label the miner
-derives for the rows it writes (`labels.derive_label`): the document's, which the tags are
-drawn from, joined for a candidate's row with that of the decisions its placement showed
-the model, as the miner's `decision.record` of the row carries it. That label is joined
-with the row's as below, so a tag write narrows the row's readers by a removal the
-document passes on and never widens them; a document that drops nothing leaves the row's
-label as it is, and a label the row cannot carry refuses the write, which the run
-reports, with nothing written.
+(a `source-changed` flag, the repository's tag, a rolling copy's window tag) are revisions
+the server makes for no request: they read no run of a request the miner runs in, and
+carry the label the miner derives for the rows it writes (`labels.derive_label`): the
+document's, which the tags are drawn from, joined for a candidate's row with that of the
+decisions its placement showed the model, as the miner's `decision.record` of the row
+carries it. That label is joined with the row's as below, so a tag write narrows the row's
+readers by a removal the document passes on and never widens them; a document that drops
+nothing leaves the row's label as it is, and a label the row cannot carry refuses the
+write, which the run reports, with nothing written.
 
 The writer's label is joined with the label of the head the version is written over
 (`write.revised_label`): the head a conditional revision re-reads under the key's lock,

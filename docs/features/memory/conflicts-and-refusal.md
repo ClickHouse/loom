@@ -594,13 +594,14 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
   protection. It takes `text` alone, and not one that is withheld: any other change is made
   on the memory, which settles the request. The text is labelled as that person's
   `memory.update_by_id` of it would be, and stored or refused as that revision is: what
-  their run read is joined with the memory's label; a shared memory whose new label not
+  their run read is joined with the memory's label. A shared memory whose new label not
   every reader of the namespace reads is written as `memory.set` writes the same text,
   stored apart under the memory's id, while the memory is still the version they read
-  (409 `MEMORY_MOVED` otherwise). A label the memory cannot carry refuses the accept
-  (422), and 503 `derivation_pending` answers while the run's record cannot be read, with
-  nothing written and the request still open
-  ([revisions](../../architecture/labels.md#revisions)).
+  (409 `MEMORY_MOVED` otherwise). The shared version is retired (`memory.set` tombstones
+  it, `labels.SUPERSEDED_TRACE`), so the namespace's readers the new label leaves out no
+  longer read the memory at all. A label the memory cannot carry refuses the accept (422),
+  and 503 `derivation_pending` answers while the run's record cannot be read, with nothing
+  written and the request still open ([revisions](../../architecture/labels.md#revisions)).
 - `reject` writes nothing to the memory. Rejects of one change sent together record one
   decision: the one that waited answers `decided: false` with `rejected`, or 503
   `OVERLOADED` with `reason: "change_request_busy"` when the other one is still recording

@@ -98,10 +98,11 @@ async def _undo_tags(head: MemoryRow) -> tuple[list[str], UndoRefusal]:
     the head's identity, a deleted memory's included, so the version before must be a live
     version of the same memory. The two versions are read with the head's reach
     (`WHOLE_NAMESPACE`), not through memory.history, whose read scope, guards and audit are
-    for the text it serves: an undo serves none. They are read where the head is stored,
-    each judged by its target's label scope as the head was (`list_history`): a version
-    the caller may not read is absent, as one never stored, so the answer and the tags
-    written back never come from it."""
+    for the text it serves: an undo serves none. A head in a derived shadow reads that
+    shadow's versions alone; a head in the target reads the target's versions and the
+    shadow's versions the caller reads. Each is judged by the target's label scope
+    (`list_history`): a version the caller may not read is absent, as one never stored, so
+    the answer and the tags written back never come from it."""
     # Under the Postgres authority, once ClickHouse holds the namespace's committed rows.
     await pg_validation.admit(head.org, [head.namespace], owed=pg_memory.MEMORY_ROW)
     with sequential_reads():  # the versions decide a write
