@@ -22,7 +22,8 @@ the row carries the org the call acted in and that subject for erasure, and both
 transports consult the cache only after the token, authorization and policy gates
 have admitted the call. A replay therefore never reaches an anonymous caller,
 another tenant, another end user of the same subject, a call of the subject
-through another party or another operation.
+through another party or another operation. The body hash holds the audience a
+content call was answered for (`request_hash`).
 
 The row of a call to an op addressed by a row's id also records, in `row_namespace`,
 the namespace its handler's check admitted the caller on as the one that holds that
@@ -268,7 +269,7 @@ def request_hash(
     payload: Any,
     *,
     unset: tuple[str, ...] = (),
-    audience: str = "",
+    audience: str | Mapping[str, str | bool] = "",
     sent: Mapping[str, str] | None = None,
 ) -> str:
     """The hash an idempotency row keys a request's body on: the op's
@@ -278,13 +279,15 @@ def request_hash(
     argument defaults) that reset to the model default first — they say which
     connection carried the call, not what was asked. `memory.set`'s `wait_for_verdict`
     is hashed only when it is true, so a call without it hashes as on a build that has
-    no such field. `audience` is the audience a content read was
-    resolved for (`server.auth.reach`), which a header or a token's claim names outside
-    the input: it stands in the input's `AudienceInput.audience` field, so a retry for
-    another audience is another request and never replays an answer narrowed for the
-    first; a call for none hashes as the same body on a model without the field. `sent`
-    holds the fields the server addressed elsewhere (a private note's namespace), as the
-    caller sent them.
+    no such field. `audience` is the audience a content call was answered for
+    (`server.auth.reach`), which a header or a token's claim names outside the input: a
+    group, `everyone` or `public` as sent, and a person as sent with the principal the
+    name resolved to and whether the reach narrows. It stands in the input's
+    `AudienceInput.audience` field, so a retry for another audience, or for a person
+    audience that resolves or narrows otherwise, is another request and never replays the
+    answer of the first; a call for none hashes as the same body on a model without the
+    field. `sent` holds the fields the server addressed elsewhere (a private note's
+    namespace), as the caller sent them.
     A body with a credential field, at any depth, is hashed under a key only the
     deployment holds (`LOOM_JWT_SECRET`), so whoever reads the stored hash has nothing
     to test a guessed password or token against."""

@@ -1556,6 +1556,20 @@ async def note_key_org(org: str | None) -> None:
         request_work.note_org_labels(org, possible)
 
 
+def _answered_for(bound: reach.Reach | None) -> str | dict[str, str | bool]:
+    """The audience part of a keyed call's hash (`idempotency.request_hash`): '' for the
+    caller alone; the spelling of a group, `everyone` or `public`, which resolves to
+    itself and narrows the read in every mode; for a person the spelling, the principal
+    it resolved to (`Audience.wire`) and whether the reach narrows, which the directory
+    and the token decide beside the spelling."""
+    if bound is None or bound.audience.kind == "self":
+        return ""
+    audience = bound.audience
+    if audience.kind != "user":
+        return audience.sent
+    return {"sent": audience.sent, "principal": audience.wire(), "narrowed": bound.narrowed}
+
+
 async def idempotency_check(
     op: Operation,
     auth: AuthInfo | None,
@@ -1575,10 +1589,11 @@ async def idempotency_check(
     in-progress claim. Otherwise the key scoped to the verified caller, the end user its
     token is pinned to and the parties its call runs through (`acting_parties`) included (an
     anonymous call to the target's org), and the op, the validated input's hash — `unset`
-    names fields the transport filled for the caller, the audience the call reads for stands
-    in its `audience` field, and a private note's team and session in the fields that sent
-    them — and what the replay cache holds for them. The row is filed under the org the call
-    acted in (`target.org`), and under the caller's where the call has none.
+    names fields the transport filled for the caller, the audience the call was answered for
+    stands in its `audience` field (`_answered_for`), and a private note's team and session
+    in the fields that sent them — and what the replay cache holds for them. The row is
+    filed under the org the call acted in (`target.org`), and under the caller's where the
+    call has none.
     A store that cannot answer refuses the call under either authority (503
     BACKEND_UNAVAILABLE, `idempotency.unanswered()`), since running it could apply its
     write twice. Under ClickHouse a miss binds the key the revision of a row-replayed op
@@ -1627,12 +1642,11 @@ async def idempotency_check(
         acting_parties=acting_parties(auth),
         filed_under=filed_under,
     )
-    bound = reach.current()
     note = private_notes.addressed()
     body_hash = idempotency.request_hash(
         input_obj,
         unset=unset,
-        audience=bound.audience.sent if bound is not None else "",
+        audience=_answered_for(reach.current()),
         sent={"namespace": note.team, "session_id": note.session} if note is not None else None,
     )
     with request_work.gate_wait():
