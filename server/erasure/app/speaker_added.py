@@ -202,7 +202,7 @@ _GRANTS_UNREAD: Final = (
     "search could not be read; nothing was stored. Send the same request again."
 )
 PREVIEW_OP: Final = "erasure.speaker_preview"
-# What a preview or a person's export refused for a hidden field class may do instead.
+# What a preview or an export refused for a hidden field class may do instead.
 _SENT_ALONE: Final = (
     "send the call as an admin of the namespace alone, with no audience and through no bot "
     "or trusted caller"
@@ -211,15 +211,15 @@ _SENT_ALONE: Final = (
 
 async def refuse_hidden_classes(org: str, namespaces: Iterable[str], op: str) -> None:
     """403 `field_class_not_granted`, or 503 `field_classes_unavailable` where the classes
-    cannot be read, for `op`, a preview or a person's export, when a field class is
-    hidden from the request in one of `namespaces` (`field_masking.refuse_hidden`): the
-    answer names documents' titles, an export their text too, and masks none of it.
-    Called for the namespaces the call searches or exports, once the caller is admitted
-    as admin of each and before a document is read, and for each other namespace a
-    document the answer would serve is stored in, once the caller is admitted to it: an
-    added row's, a derived document's. An erasure itself is never refused this way. One
-    by speaker takes its preview's hash, so such a request asks for it after a way out
-    the refusal names: the call sent alone, or the class added to the grant."""
+    cannot be read, for `op`, a preview or an export, when a field class is hidden from
+    the request in one of `namespaces` (`field_masking.refuse_hidden`): the answer names
+    documents' titles, an export their text too, and masks none of it. Called for the
+    namespaces the call searches or exports, once the caller is admitted as admin of each
+    and before a document is read, and for each other namespace a document the answer
+    would serve is stored in, once the caller is admitted to it: an added row's, a
+    derived document's, a chunk's of an export. An erasure itself is never refused this
+    way. One by speaker takes its preview's hash, so such a request asks for it after a
+    way out the refusal names: the call sent alone, or the class added to the grant."""
     await field_masking.refuse_hidden(org, namespaces, op, instead=_SENT_ALONE)
 
 
