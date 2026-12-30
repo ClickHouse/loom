@@ -515,6 +515,7 @@ def mcp_op_result(
     hint: tuple[str, str] | None,
     *,
     toolset: str | None = None,
+    schema_profile: str | None = None,
     trim: bool = True,
     reads_by_address: bool = True,
 ) -> Any:
@@ -570,12 +571,12 @@ def mcp_op_result(
 
         followups: frozenset[str] = frozenset()
         if op_name == "code.grep" and (arguments or {}).get("include_body") is False:
-            # Both are code tools, which the listing of code tools alone keeps:
-            # the toolset decides, whatever the URL's profile.
             candidates = {"loom_code_read", "loom_code_edit_context"}
-            followups = frozenset(candidates.intersection(listed_tool_names(toolset)))
+            followups = frozenset(
+                candidates.intersection(listed_tool_names(toolset, schema_profile))
+            )
         elif op_name == "code.search":
-            followups = frozenset({"loom_code_symbol"} & listed_tool_names(toolset))
+            followups = frozenset({"loom_code_symbol"} & listed_tool_names(toolset, schema_profile))
         out = lean_code(op_name, out, arguments, followups=followups)
     # The request's fallbacks at the top, after the lean pass dropped the sections'
     # copies (`lean`).
