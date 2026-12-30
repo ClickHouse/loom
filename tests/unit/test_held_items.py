@@ -380,8 +380,9 @@ async def test_a_move_and_a_carried_revision_keep_every_value_past_a_page(
 
     monkeypatch.setattr(held_items, "_default_client", lambda: ch)
     monkeypatch.setattr(held_items, "stored_rows", replaced)
-    doc = SimpleNamespace(org="acme", namespace="eng", source_uri="docs/a.md", label_set_id=7)
-    doc.revision, doc.content = 4, ""
+    doc = SimpleNamespace(
+        org="acme", namespace="eng", source_uri="docs/a.md", label_set_id=7, revision=4, content=""
+    )
     # a relabel's copy: the rows of label set 7 go where it goes, with its new label
     copy = await move._copy_held(doc, {"namespace": "ops", "revision": 9, "label_set_id": 4})  # type: ignore[arg-type]
     assert [(r["match_hmac"], r["namespace"], r["revision"]) for r in copy.rows] == [
@@ -392,8 +393,12 @@ async def test_a_move_and_a_carried_revision_keep_every_value_past_a_page(
     } == {(4, (), 1)}
     text = " ".join(f"[secret held: cloud_key {r['placeholder_ref']}]" for r in stored)
     s = screening.Screened(text, "", "", screen.NO_EDITS, (), (), (), (), 0, 0, False)
-    args: dict[str, Any] = {"org": "acme", "namespace": "eng", "source_uri": "docs/a.md"}
-    args["revision"] = 4
+    args: dict[str, Any] = {
+        "org": "acme",
+        "namespace": "eng",
+        "source_uri": "docs/a.md",
+        "revision": 4,
+    }
     label = held_items.label_of(DOC_LABEL)
     rows = await screening.held_rows(
         s, chunk_of=lambda _: 0, author=AUTHOR, actor="sync", at=AT, label=label, scope=None, **args

@@ -10887,12 +10887,17 @@ A move of a namespace's document still copies such a row when it is held at the
 document's live revision under a placeholder the document's text holds, since the write
 of that revision placed it. A move leaves every other such row at the source, where the
 source's purge deletes it with its value, and a placeholder of it in the copy stays text.
-That includes a release or a purge stored before held rows carried a label: a purge of
-older versions carries a decided row to its floor at the address whatever document it
-was decided on, and the text holds no placeholder of it, so nothing ties it to the
-document, and copying it could bring another document's decision. It fails closed: the
-copy's next write screens a value a person had released by the namespace's policy, so
-holds, masks or refuses it, and a value a purge had masked is held or refused instead.
+That includes a release or a purge of a row stored before held rows carried a label,
+whichever build stored the decision, since a decision stores the row with the label it
+carries. A purge of older versions stores every decided row at the address again at its
+floor, the live revision, with its placeholder's reference, whatever document it was
+decided on, so only a row's state tells a held value the live revision placed from such
+a decision, and copying the decision could bring another document's. It fails closed:
+the copy's next write screens a value a person had released by the namespace's policy,
+so holds, masks or refuses it, and a value a purge had masked is held or refused
+instead. A release of the document's own value interrupted between its decision and its
+rewrite of the text leaves the placeholder in place; moved then, the value is lost to
+the source's purge, and the copy's placeholder of it is text.
 A release or a purge stores its decision over a relabel in place that lands between the
 op's read of the row and its decision: the row keeps the decision on its old label, so
 the document's new readers follow no decision on that value and their writes screen it

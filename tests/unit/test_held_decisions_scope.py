@@ -505,6 +505,20 @@ async def test_a_move_copies_the_rows_of_the_document_alone(
     assert {r["match_hmac"] for r in rows} == _its_rows(removed)
 
 
+def _live(namespace: str, text: str) -> SimpleNamespace:
+    """The live row of the document at URI in `namespace` as a move reads it: revision 1,
+    holding `text`, of label set READ in the shadow and of no label set in the target."""
+    return SimpleNamespace(
+        org=ORG,
+        namespace=namespace,
+        source_uri=URI,
+        revision=1,
+        content=text,
+        label_set_id=READ if namespace == SHADOW else 0,
+        reach_removed=[],
+    )
+
+
 @pytest.mark.parametrize("namespace", [TARGET, SHADOW])
 async def test_a_move_keeps_the_held_values_an_older_build_placed_in_its_live_revision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, namespace: str
@@ -518,15 +532,17 @@ async def test_a_move_keeps_the_held_values_an_older_build_placed_in_its_live_re
     label's document's. Fails when a move copies none of a namespace document's untied
     rows, so the source's purge deletes values the writer never asked to delete."""
     own = _row(namespace, "held", carried=False)
-    elsewhere = {**_row(namespace, "held", carried=False), "match_hmac": "h-rev", "item_id": "rev"}
-    elsewhere |= {"revision": 2, "placeholder_ref": "feedbeef"}
-    absent = {**_row(namespace, "held", carried=False), "match_hmac": "h-absent"}
-    absent |= {"item_id": "absent", "placeholder_ref": "deadbeef"}
+    elsewhere = {
+        **own,
+        "match_hmac": "h-rev",
+        "item_id": "rev",
+        "revision": 2,
+        "placeholder_ref": "feedbeef",
+    }
+    absent = {**own, "match_hmac": "h-absent", "item_id": "absent", "placeholder_ref": "deadbeef"}
     await _world(tmp_path / "w", monkeypatch, [own, elsewhere, absent])
     text = f"rotate {_placeholder(namespace)} and [secret held: cloud_key feedbeef] soon"
-    doc = SimpleNamespace(org=ORG, namespace=namespace, source_uri=URI, revision=1, content=text)
-    doc.label_set_id, doc.reach_removed = (READ if namespace == SHADOW else 0), []
-    copy = await move._copy_held(doc, {"namespace": "ops", "revision": 3})  # type: ignore[arg-type]
+    copy = await move._copy_held(_live(namespace, text), {"namespace": "ops", "revision": 3})  # type: ignore[arg-type]
     await copy.insert()
     listed = await held_items.listed(ORG, "ops", "", ("", ""), limit=10)
     assert [r["match_hmac"] for r in listed] == ([_key()] if namespace == TARGET else [])
@@ -538,39 +554,78 @@ async def test_a_move_keeps_the_held_values_an_older_build_placed_in_its_live_re
 _MASKED = f"deploy with {screen.mask('cloud_key')} now"
 
 
+async def _copy_has_none(state: str) -> None:
+    """The copy at "ops" keeps no row of CLOUD, and the source keeps its row in `state`,
+    with no label, for its purge."""
+    assert await held_items.item(ORG, "ops", "", held_items.item_id(URI, _key())) is None
+    source = await _item()
+    assert (source["state"], _label(source)) == (state, (0, [], 0))
+
+
 @pytest.mark.parametrize(
-    ("state", "text", "policy"),
+    ("state", "here", "text", "policy"),
     [
-        pytest.param("released", TEXT, "hold", id="a-release-held-again"),
-        pytest.param("released", TEXT, "redact", id="a-release-masked"),
-        pytest.param("released", TEXT, "refuse", id="a-release-refused"),
-        pytest.param("purged", _MASKED, "refuse", id="a-purge-refused"),
+        pytest.param("released", False, TEXT, "hold", id="a-release-held-again"),
+        pytest.param("released", False, TEXT, "redact", id="a-release-masked"),
+        pytest.param("released", False, TEXT, "refuse", id="a-release-refused"),
+        pytest.param("purged", False, _MASKED, "hold", id="a-purge-held"),
+        pytest.param("purged", False, _MASKED, "refuse", id="a-purge-refused"),
+        pytest.param("released", True, TEXT, "hold", id="a-release-here-held-again"),
+        pytest.param("released", True, TEXT, "redact", id="a-release-here-masked"),
+        pytest.param("released", True, TEXT, "refuse", id="a-release-here-refused"),
     ],
 )
-async def test_a_move_leaves_an_older_builds_decision_and_the_copy_screens_by_its_policy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str, text: str, policy: str
+async def test_a_move_leaves_a_decision_on_an_older_builds_row_and_the_copy_screens_by_policy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+    here: bool,
+    text: str,
+    policy: str,
 ) -> None:
-    """A release or a purge an older build stored on a namespace's document is not
-    copied by a move: nothing ties it to the document, since a purge's carry moves a
-    decided row to each floor at the address whatever document it was decided on, and
-    the text holds no placeholder of it. The copy keeps no row of the value, the source
-    keeps the row for its purge, and the copy's next write of the value, even one that
-    reads every row, is screened by the policy alone: held, masked or refused where a
-    person had released it, and refused where a purge had it masked (fail closed).
-    Fails when a move copies an untied decided row, which could be another document's
-    decision."""
-    await _world(tmp_path / "w", monkeypatch, [_row(TARGET, state, carried=False)])
-    doc = SimpleNamespace(org=ORG, namespace=TARGET, source_uri=URI, revision=1, content=text)
-    doc.label_set_id, doc.reach_removed = 0, []
-    copy = await move._copy_held(doc, {"namespace": "ops", "revision": 3})  # type: ignore[arg-type]
+    """A release or a purge of a row an older build wrote, whichever build stored it, is
+    not copied by a move of a namespace's document. A decision on this build (`here`)
+    stores the row as read, so the row stays untied, and nothing ties a decided untied row
+    to the document: a purge's carry stores every decided row at the address at its floor,
+    the live revision, with its reference kept, whatever document it was decided on. The
+    copy keeps no row of the value, the source keeps the row for its purge, and the copy's
+    next write of the value, even one that reads every row, is screened by the policy
+    alone: held, masked or refused where a person had released it, and held or refused
+    where a purge had it masked (fail closed). Fails when a move copies an untied decided
+    row, which could be another document's decision."""
+    await _world(
+        tmp_path / "w", monkeypatch, [_row(TARGET, "held" if here else state, carried=False)]
+    )
+    if here:
+        row = held_app._stored(await _item())
+        await held_items.insert_held([held_items.decided(row, state, at=datetime(2026, 1, 5))])  # type: ignore[arg-type]
+    copy = await move._copy_held(_live(TARGET, text), {"namespace": "ops", "revision": 3})  # type: ignore[arg-type]
     await copy.insert()
     assert list(copy.rows) == []
-    assert await held_items.item(ORG, "ops", "", held_items.item_id(URI, _key())) is None
-    assert (await _item())["state"] == state
+    await _copy_has_none(state)
     answer = await _answer("ops", policy, [(URI, TEXT)], None)
     held = [(TEXT.replace(CLOUD, _placeholder("ops")), [_key()])]
     expected = {"hold": held, "redact": [(_MASKED, [])]}
     assert answer[0] == "refused" if policy == "refuse" else answer == expected[policy]
+
+
+async def test_a_move_leaves_an_untied_decided_row_whose_placeholder_its_text_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An untied released row can stand at the document's live revision under a
+    placeholder its text holds: a purge's carry stores another document's decided row
+    there with its reference kept, and a release interrupted between its decision and its
+    rewrite leaves its own row so. Its state alone tells it from a held value the live
+    revision placed (`_PLACED_UNTIED`): a move leaves it at the source, and its
+    placeholder in the copy is text. That is the cost of the rule: an interrupted release
+    of the document's own value, moved, loses the released value to the source's purge.
+    Fails when a move takes an untied row by its revision and reference alone."""
+    await _world(tmp_path / "w", monkeypatch, [_row(TARGET, "released", carried=False)])
+    text = TEXT.replace(CLOUD, _placeholder(TARGET))
+    copy = await move._copy_held(_live(TARGET, text), {"namespace": "ops", "revision": 3})  # type: ignore[arg-type]
+    await copy.insert()
+    assert list(copy.rows) == []
+    await _copy_has_none("released")
 
 
 # A version past ClickHouse's clock: a row a host whose clock ran ahead stored.

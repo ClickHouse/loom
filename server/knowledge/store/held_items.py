@@ -56,9 +56,12 @@ _OF_DOCUMENT = (
 # write over another document at the address numbers its revision past that document's,
 # and a purge's carry moves decided rows alone, so no other document's held row stands at
 # that revision under that reference (`rows_of`). A released or purged row an older build
-# wrote is not taken: the carry moves it to each floor at the address, whatever document
-# it was decided on, and its text holds no placeholder of it, so nothing ties it to the
-# document; it stays, and the copy screens the value by its policy.
+# wrote, whichever build decided on it, is not taken: the carry stores each decided row at
+# the address at its floor, the live revision, with its reference kept, whatever document
+# it was decided on, so its state alone tells it from a held value that revision placed.
+# It stays, and the copy screens the value by its policy. The cost: a release of the
+# document's own value interrupted between its decision and its rewrite, which leaves the
+# placeholder in the text, then moved, loses the released value to the source's purge.
 _PLACED_UNTIED = (
     "(label_carried = 0 AND state = 'held' AND revision = {rev:UInt64} "
     "AND placeholder_ref IN {refs:Array(String)})"
@@ -316,10 +319,11 @@ async def rows_of(
     older build wrote that the write of that version placed (`_PLACED_UNTIED`, by the
     references of the placeholders its text holds), so a move keeps the document's own
     held values. Any other row an older build wrote stays, and goes with the source's
-    purge: a released or purged one, which nothing ties to the document, so the copy's
-    next write screens its value by the policy (fail closed), and in a derived shadow
-    every one, which may be another label's document's and is no decision for a writer
-    with a scope there. One read per list of references a parameter carries.
+    purge: a released or purged one, whichever build decided on it, which a purge's carry
+    can place at the live revision under its reference whatever document it was decided
+    on, so the copy's next write screens its value by the policy (fail closed), and in a
+    derived shadow every one, which may be another label's document's and is no decision
+    for a writer with a scope there. One read per list of references a parameter carries.
     A decision statement: a row it misses leaves a placeholder with no value, or drops a
     person's decision."""
     client = ch or _default_client()

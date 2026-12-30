@@ -28652,43 +28652,54 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       it was made on** (`533_held_item_labels.sql` and the content shards'
       `018_held_item_labels.sql`; no setting, no wire field; `held_items.decisions_for`,
       `held_items.held_by_ref`). The migrations add `label_set_id`, `reach_removed` and
-      `label_carried` to `knowledge_held_items`. N stores each held row with the label
-      set and removals of the document version it describes and `label_carried` 1, moves
-      the rows that carry a document's label set and no removal it lacks to its new
-      label on a relabel in place or a move, and a write on N reads a release, a purge
-      or a hold, and carries a row its text keeps a placeholder of, only from a row the
-      label scope it decides over the address with admits. N-1 writes no label: a held
-      row it stores or copies, and a release, a purge or a restore it stores again over
-      a row N wrote, keeps `label_carried` 0, and its relabel in place leaves the rows
-      on the old label. N reads a row with `label_carried` 0 as no decision in a derived
-      shadow, and in a namespace only for a writer whose scope leaves out none of the
-      namespace's rows, so for none while the org's removals cannot be read. So a value
-      N-1 held or a person released through N-1 is screened by the policy alone on N for
-      a writer that lacks a removal of the namespace or writes in a derived shadow, and
-      for every writer while the org's removals cannot be read, until a write on N holds
-      it again. Such a writer's text that keeps the row's placeholder leaves the row at
-      its old revision, out of the held list and unreleasable, until a write that reads
-      every row at the address (a sync, a job, a bulk batch) carries it again. N's
-      relabel in place takes no row with `label_carried` 0, which may describe another
-      document at the address, and leaves it as it was. N's move of a namespace's
-      document copies such a row only when it is held at the document's live revision
-      under a placeholder the document's text holds, which the write of that revision
-      placed: the document's own held values move with it. Any other such row, and every
-      one in a derived shadow, stays at the source, whose purge deletes it with its
-      sealed value, so a placeholder of it in the copy is text no one can release. That
-      includes a release or a purge N-1 stored: a purge of older versions carries a
-      decided row to its floor whatever document it was decided on, and the text holds
-      no placeholder of it, so nothing ties it to the moved document. It fails closed:
-      the copy's next write screens a value a person had released by the namespace's
-      policy, so holds, masks or refuses it, and a value a purge had masked is held or
-      refused instead. This holds for every row written before the upgrade, not only
-      while N-1 serves. N-1 reads every row at the address, so until it stops serving, a
-      write it screens can still follow a decision on a document its writer cannot read.
-      Both builds read and write the table, so a rollback leaves N's columns unread and
-      needs no step, and the upgrade needs no operator step.
-      `tests/unit/test_held_decisions_scope.py`, `tests/unit/test_held_label_writes.py`
-      and `tests/unit/test_held_items.py` check N's side; the mixed-version gate does
-      not check this rule.
+      `label_carried` to `knowledge_held_items`. N stores each held row a write stores
+      with the label set and removals of the document version it describes and
+      `label_carried` 1, stores a row again on a release, a purge or a restore with the
+      label it carries, moves the rows that carry a document's label set and no removal
+      it lacks to its new label on a relabel in place or a move, and a write on N reads
+      a release, a purge or a hold, and carries a row its text keeps a placeholder of,
+      only from a row the label scope it decides over the address with admits. N-1
+      writes no label: a held row it stores or copies, and a release, a purge or a
+      restore it stores again over a row N wrote, keeps `label_carried` 0, and its
+      relabel in place leaves the rows on the old label. N stores a release or a purge
+      one version past `next_version`, above the `version + 1` at which its relabel in
+      place stores a row. N-1 stores one at `next_version` itself, which equals that
+      version when the row is the namespace's newest and the clock reads behind it, so
+      while N-1 serves, its decision in a race with N's relabel can lose to the
+      relabel's later insert: a release reads `held` again on the new label, and a purge
+      leaves the sealed value in a version its delete of older versions does not reach.
+      N reads a row with `label_carried` 0 as no decision in a derived shadow, and in a
+      namespace only for a writer whose scope leaves out none of the namespace's rows,
+      so for none while the org's removals cannot be read. So a value N-1 held or a
+      person released through N-1 is screened by the policy alone on N for a writer that
+      lacks a removal of the namespace or writes in a derived shadow, and for every
+      writer while the org's removals cannot be read, until a write on N holds it again.
+      Such a writer's text that keeps the row's placeholder leaves the row at its old
+      revision, out of the held list and unreleasable, until a write that reads every
+      row at the address (a sync, a job, a bulk batch) carries it again. N's relabel in
+      place takes no row with `label_carried` 0, which may describe another document at
+      the address, and leaves it as it was. N's move of a namespace's document copies
+      such a row only when it is held at the document's live revision under a
+      placeholder the document's text holds, which the write of that revision placed:
+      the document's own held values move with it. Any other such row, and every one in
+      a derived shadow, stays at the source, whose purge deletes it with its sealed
+      value, so a placeholder of it in the copy is text no one can release. That
+      includes a release or a purge of a row N-1 wrote, whichever build stored it: a
+      purge of older versions stores every decided row at the address again at its
+      floor, the live revision, with its placeholder's reference, whatever document it
+      was decided on, so only the row's state tells it from a held value the live
+      revision placed. It fails closed: the copy's next write screens a value a person
+      had released by the namespace's policy, so holds, masks or refuses it, and a value
+      a purge had masked is held or refused instead. A release of the document's own
+      value interrupted between its decision and its rewrite leaves the placeholder in
+      the text; moved then, the value is lost to the source's purge. This holds for
+      every row written before the upgrade, not only while N-1 serves. N-1 reads every
+      row at the address, so until it stops serving, a write it screens can still follow
+      a decision on a document its writer cannot read. Both builds read and write the
+      table, so a rollback leaves N's columns unread and needs no step, and the upgrade
+      needs no operator step. `tests/unit/test_held_decisions_scope.py`,
+      `tests/unit/test_held_label_writes.py` and `tests/unit/test_held_items.py` check
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
