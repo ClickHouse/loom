@@ -9,6 +9,7 @@ import functools
 import logging
 from typing import Any
 
+from server.core import request_work
 from server.core.vectors.private_first import best_similarity, each, search_private_first
 from server.identity.app import namespace_visibility
 from server.memory.api.models_search import _MemorySearchHit
@@ -232,6 +233,13 @@ async def _run_vector_legs(
 
     reached = {ns for ns, _ in results_per_ns}
     ctx.looked.unreached = tuple(ns for ns in ctx.namespaces if ns not in reached)
+    if ctx.looked.unreached:
+        # The entity-vector boost, the graph stages and the overlay read every namespace of
+        # the search by its name alone, with no label condition. A namespace no leg reached
+        # had its scope loaded by none (`retrieval.label.labelled` decides for the others),
+        # so its figures are held back wherever the org may hold a row its caller is not
+        # served.
+        await request_work.withhold_store_parts_in(input.org)
 
     # Join the entity-store ANN task launched before the vector legs.
     if entity_boost_task is not None:

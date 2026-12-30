@@ -50,6 +50,7 @@ from server.memory.domain.search_types import (
     row_key_of,
     row_namespace,
 )
+from server.memory.store.reads import _hold_figures_under
 from server.memory.store.rows import key_in_namespace
 from server.observability import degradations
 
@@ -345,6 +346,7 @@ async def _key_match_rows(
 
     async def _rows_for_ns(ns: str) -> tuple[str, list[dict[str, Any]], bool]:
         label = await label_scope.scope(input.org, [ns])
+        await _hold_figures_under(input.org, label)
         leg = leg_input(input, ns)
         # A key holds a row per writer and session. Read as many as the window keeps.
         per_key = rows_per_key(ctx.query_shape) or limit

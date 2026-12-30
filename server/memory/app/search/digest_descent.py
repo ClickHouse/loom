@@ -23,6 +23,7 @@ from server.memory.domain.search_types import (
     row_key_of,
     row_namespace,
 )
+from server.memory.store.reads import _hold_figures_under
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -104,6 +105,7 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
                 "model": ctx.embedder.model_name,
             }
             label = await label_scope.scope(input.org, [ns])
+            await _hold_figures_under(input.org, label)
             where = _digest_descent_where(
                 leg_input(input, ns), params, label, entity_names_for(ctx, ns)
             )
