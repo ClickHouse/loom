@@ -132,6 +132,7 @@ async def run(budget_s: float) -> dict[str, int]:
     """One pass of the job within `budget_s`; its counts."""
     if not serves():
         return {"orgs": 0}
+    # not served: the deletions' own records, which hold no document text
     new, records, reactivated = await store.open_deletions()
     for record in reactivated:
         log.warning(

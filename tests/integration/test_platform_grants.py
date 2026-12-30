@@ -59,7 +59,8 @@ def _token(sub: str, org: str, namespaces: list[str], roles: list[str]) -> str:
         "iss": _ISS,
         "aud": _AUD,
         "iat": now,
-        "exp": now + 600,
+        # Minted at import, so it outlives the files that run before this one.
+        "exp": now + 6 * 3600,
         "jti": uuid.uuid4().hex,
     }
     return pyjwt.encode(payload, _SECRET, algorithm="HS256", headers={"kid": _KID})

@@ -41,6 +41,9 @@ NEVER_EMBEDDED = "never embedded"
 # most (a vector, then a stub), and its comment names the other sites.
 CLASSIFIED: dict[str, str] = {
     "cli/import_clickgap.py": WRITES_THE_VECTOR,
+    # A key's history: its head queues a stub (`queue_written`), its archived revisions are
+    # read by no search.
+    "cli/instance_import.py": QUEUES_A_STUB,
     # The correction is historical and the live head keeps its text and vector.
     "memory/app/amend.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/apply.py": CHANGES_NO_SEARCHABLE_ROW,  # tags and confidence of a stored key

@@ -172,6 +172,7 @@ SITES = {
     "server/core/schema/view_cutover.py::running_sql": "system.view_refreshes",
     "server/erasure/store/org_scope.py::_batch_sql": "a Postgres statement",
     "server/erasure/store/org_scope.py::_next_keys": "a Postgres statement",
+    "server/erasure/store/org_scope.py::delete_content_keys": "a Postgres statement",
     "server/erasure/store/org_scope.py::pg_counts": "a Postgres statement",
     "server/erasure/store/provider_copies.py::copy_residue": "embedding tables",
     "server/insights/store/admin.py::events_tail": "the agent events views",

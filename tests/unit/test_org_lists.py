@@ -883,7 +883,11 @@ async def test_a_masking_run_with_nothing_to_stage_still_sums_and_retires(
     async def no_marks(*_: Any, **__: Any) -> dict[Any, Any]:
         return {}
 
-    async def placements(c: Any) -> content_masking.Placements:
+    async def get_shard(shard: int) -> Any:
+        return SimpleNamespace(kind="pooled")
+
+    async def placements(c: Any, *, pooled: bool) -> content_masking.Placements:
+        assert pooled
         return content_masking.Placements([_entry(NS, ("m",))], [])
 
     async def now(c: Any) -> datetime:
@@ -900,6 +904,7 @@ async def test_a_masking_run_with_nothing_to_stage_still_sums_and_retires(
     from server.core import content_directory
 
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(content_directory, "get_shard", get_shard)
     monkeypatch.setattr(content_passes, "dropped_below", nothing)
     monkeypatch.setattr(content_passes, "marks", no_marks)
     monkeypatch.setattr(content_passes, "now", now)
