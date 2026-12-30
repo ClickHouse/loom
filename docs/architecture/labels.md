@@ -2139,6 +2139,33 @@ the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get` and
 (`past_time._HEAD_BY_KEY`, and `pg_memory.served_key_heads` under the Postgres
 authority), so `memory.changes` lists and counts the key once.
 
+A read at stored addresses builds its scope for the targets of the names it binds
+(`label_scope.where_stored`): a search page's documents (`documents.page_documents`), a
+document set's members, a listing's rows and their chunk counts (`list_rows_at`), the
+addresses a decision sample admits its items at (`documents.admitted_at`, which
+`decision_strata` takes), a grep's hit texts (`document_grep.grep_texts`), the chunks of a
+page read again at their keys and the keys a search proves (`source_candidates.chunks`,
+`chunk_keys`), and the memory heads read at their identities, such as those a code
+answer's path hint, a code read's lessons and an instructions plan read
+(`code_links.path_hint_heads`, `heads_by_identity`, `served_heads`). A scope built for a
+shadow's own name holds none of its label sets, since the loader reads none for a reserved
+name, and its plain filter admits every row of the shadow. The stored names bind the
+addresses and the chunk retirements alone, so a row rewritten under a set the reader does
+not hold after the legs admitted it, or one whose set the reader lost since its page was
+parked, answers as missing, and a request whose label sets could not be read is served no
+shadow row.
+
+The derived-from listing (`document_links.gone_sources`), the parse reports
+(`document_parses.parse_coverage`, `over_budget` and the reads through `current_of_live`,
+such as `warned` and `identical_bodies`) and the near-duplicate rule's check-off list
+(`near_duplicates._checked_out`, which reads a document's own switch under the label
+condition and its frontmatter in a record current for a document that condition keeps)
+match a link, a parse record or a check-off flag to its own document by namespace and
+address, never by address alone: the target and its shadow can each hold a document at one
+address, and the reader may read only one of them. The same-text read counts the documents
+holding a text by address: the target's and its shadow's at one address count once and
+take one place.
+
 A reply names the target wherever it would name the shadow (`label_scope.present_answer`,
 applied by the transport once the read is recorded): a `namespace`, the namespace of a
 reference such as `memory:<target>/<key>`, a name in text the server composed, a key of a
@@ -2982,11 +3009,20 @@ person's kept row, is not stored under; a call that stores no fact apart stores 
 its turns, since no link would reach them, and names `memory_evidence: projection_skipped`
 in `degraded` with the reason `no fact stored apart` (`extract.handler._EvidenceWrite`).
 `loom.memory_evidence` has no label column: `memory.evidence` reads the turns of a row's
-links under the namespace the row is stored in and its target, and search's source
-passages under each hit's, so a turn stored apart is served only through a fact its reader
-is served. Every other read that serves a session's turns reads the target alone, the
-session read that tells whether a session holds evidence turns among them
-(`session_lexical.session_source`), so such a turn never shows. Who may delete a session
+links under the namespace the row is stored in and its target. Search's source passages
+and `memory.ask`'s deep pass read a hit's memory under the name it is stored in, under the
+caller's label condition, and its links under that name and, for a shadow, the target,
+whose links they follow by the memory's id alone: a fact revised under a label keeps its
+id in the shadow and the links and turns of its earlier versions in the target. A link
+joins a turn stored under its own name and, for a link of the shadow, under the target: a
+capture no per-item read attributes that restates a key whose live version is labelled
+stores the fact and its link in the shadow and its turns in the target. A link of the
+target joins only a turn of the target (`payload._source_passages`,
+`deep_evidence.fetch_raw_evidence`), so a turn stored apart is served only through a fact
+its reader is served, never through a fact of the namespace that links it. Every other
+read that serves a session's turns reads the target alone, the session read that tells
+whether a session holds evidence turns among them (`session_lexical.session_source`), so
+such a turn never shows. Who may delete a session
 counts such a turn only for its writer and an admin of the namespace (`session_writers`,
 `session_reach.delete_verdict`): another reader's turn neither refuses a delete nor
 confirms the session, a session of the caller's turns there alone stays theirs to delete,
@@ -4307,12 +4343,13 @@ other version of the row, no older version a rollback brings back under the same
 with other content, no other row of its label set, no history read, no search and no read
 that leaves per-item rows out serves it. A read that reports on a namespace's rows or reads
 beside a code answer (`namespace.validate`'s checks, a finding's evidence, a code answer's
-lessons) reads no requested version either (`label_scope.without_requested`), nor does a
-listing of rows whose settle op answers one as missing: the worklist's stale verifications
-and duplicates, and `memory.dedup_list` (`memory.verify`, `memory.dedup_resolve`). The
-triples are read once per request (`namespace_labels.requested_rows`), and each open
-request is checked again against the holder's grants, lists and sources before it admits
-anyone (`publish_requests.
+lessons, the memory heads a hit's code links and the out-of-date marks are read from,
+`code_links.served_heads` and `heads_by_identity`) reads no requested version either
+(`label_scope.without_requested`), nor does a listing of rows whose settle op answers one
+as missing: the worklist's stale verifications and duplicates, and `memory.dedup_list`
+(`memory.verify`, `memory.dedup_resolve`). The triples are read once per request
+(`namespace_labels.requested_rows`), and each open request is checked again against the
+holder's grants, lists and sources before it admits anyone (`publish_requests.
 still_holds`), so a holder who loses one of them stops reading the row while the request
 stays open. A caller named in no request issues no statement for them: the org's open
 requests by holder are one value of the grant cache (`grant_cache.PUBLICATION_REQUESTS`),
