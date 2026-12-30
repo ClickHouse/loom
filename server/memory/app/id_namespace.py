@@ -73,7 +73,7 @@ async def namespace_for_id(
     request_work.note_lookup_by_id()
     holders = await _holders(org, memory_id, strong=strong, own_actor=own_actor)
     request_work.memo(_HOLDERS)[(org, memory_id)] = holders
-    reached = _noted_reached(org, holders, await _holders_verdicts(org, holders, role))
+    reached = _one_reached(org, holders, await _holders_verdicts(org, holders, role))
     if reached is not None or not via_request or role is not Role.VIEWER:
         return reached
     return await _requested_holder(org, memory_id, holders)
@@ -157,7 +157,7 @@ async def one_reached_holder(
     with `role`, soft-deleted ones left out (`without_soft_deleted`); None when it reaches
     none or several, or a holder's grant or the directory could not be read."""
     live = await without_soft_deleted(org, holders)
-    return _noted_reached(org, live, await _holders_verdicts(org, live, role))
+    return _one_reached(org, live, await _holders_verdicts(org, live, role))
 
 
 async def namespace_named(org: str, namespace: str, role: Role = Role.VIEWER) -> str | None:
@@ -167,10 +167,10 @@ async def namespace_named(org: str, namespace: str, role: Role = Role.VIEWER) ->
     soft-deleted one is reached, and no lookup by the id runs: the call's `mirrored` marks
     stay as its caller's reads set them (`request_work.note_lookup_by_id`). Its check counts
     in the request, as the check of a call that names its namespace does."""
-    return _noted_reached(org, [namespace], await _verdicts(org, [namespace], role))
+    return _one_reached(org, [namespace], await _verdicts(org, [namespace], role))
 
 
-def _noted_reached(
+def _one_reached(
     org: str, namespaces: Sequence[str], verdicts: Mapping[str, bool | None]
 ) -> str | None:
     """The one of `namespaces` the `verdicts` reach (`_only_reached`), noted for the call's
