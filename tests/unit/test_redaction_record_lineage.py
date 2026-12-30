@@ -141,6 +141,29 @@ def test_a_head_without_a_hash_keeps_every_record_from_its_stamp_on() -> None:
     assert records_of_versions(history, [10], records, live=20) == ["r1"]
 
 
+def test_a_head_is_judged_by_the_versions_under_its_own_name() -> None:
+    """A key live under its target and its derived shadow: `apart` names the versions
+    under the other name than the head's. One there with the head's text is no copy of
+    the head, so the redacted version keeps its record; a write there after the head's
+    run began ends the records the head keeps by their stamp, and a copy there (a
+    tombstone) does not."""
+    # The shadow's head at 20 holds the text of the target's version 10.
+    across = [Version(10, _sha("a")), Version(20, _sha("a"))]
+    records = [_record("r1", 11, "a"), _record("r2", 21, "a")]
+    assert records_of_versions(across, [10], records, live=20, apart={10}) == ["r1"]
+    assert records_of_versions(across, [10], records, live=20) == []
+    # The shadow's head at 5 is older than the target's write at 10 and its head at 30.
+    older = [Version(5, _sha("a")), Version(10, _sha("a")), Version(30, _sha("b"))]
+    records = [_record("r0", 6, "a"), _record("r1", 11, "a"), _record("r3", 31, "b")]
+    assert records_of_versions(older, [10], records, live=5, apart={10, 30}) == ["r1"]
+    # The target's head at 20, after the shadow's version 10, and the shadow's tombstone
+    # copy at 25: the record stamped after the copy, with fields the head's row does not
+    # state, is the head's.
+    copied = [Version(10, _sha("a")), Version(20, _sha("b")), Version(25, _sha("a"))]
+    records = [_record("r1", 11, "a"), _record("r2", 26, "c")]
+    assert records_of_versions(copied, [10, 25], records, live=20, apart={10, 25}) == ["r1"]
+
+
 def test_a_record_that_is_not_an_object_is_matched_by_its_stamp_alone() -> None:
     history = [Version(10, _sha("a")), Version(20, _sha("b"))]
     records = [

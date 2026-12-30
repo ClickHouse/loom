@@ -21,7 +21,7 @@ from server.core.hashing import sha256_value
 from server.core.label_scope import LabelScope
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemoryRedactInput, MemoryRedactOutput
-from server.memory.app import curation
+from server.memory.app import curation, definition_review
 from server.memory.store.rows import build_first_version_row
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -36,6 +36,10 @@ PLAIN_ID = "11111111-1111-1111-1111-111111111111"
 LABELLED_ID = "22222222-2222-2222-2222-222222222222"
 SECRET = "the launch moves to the ninth"
 CURRENT = "the launch date is not public"
+# A definition key, whose private drafts a redaction of its text scrubs.
+DEFINITION = {"agent": "-", "user_id": "-", "memory_key": "definition/launch"}
+DRAFT_ID = "33333333-3333-3333-3333-333333333333"
+_REDACT_CANDIDATES = definition_review.redact_candidates
 _WRITTEN = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(days=2)
 _SUPERSEDED_AT = _WRITTEN + timedelta(hours=1)
 # The columns the scrub writes on the redacted version's rows, in both version tables.
@@ -113,8 +117,8 @@ def redacting(
     announcements are kept."""
     import server.code.domain.index.repos as repos
     from server.core import authority_copy
-    from server.memory.app import definition_review, link_suggestions, webhooks
-    from server.memory.store import change_requests, history, reads, redaction
+    from server.memory.app import link_suggestions, webhooks
+    from server.memory.store import change_requests, history, learnings, reads, redaction
 
     local = KeptCH(
         tmp_path,
@@ -126,8 +130,9 @@ def redacting(
         ddl("memory_chunks"),
         ddl("memory_code_links"),
         ddl("memory_vector_state"),
+        ddl("learnings_queue"),
     )
-    for module in (history, reads, redaction):
+    for module in (history, learnings, reads, redaction):
         monkeypatch.setattr(module, "_default_client", lambda: local)
     monkeypatch.setattr("server.core.ch.get_client", lambda: local)
 
@@ -214,6 +219,52 @@ async def _rows(ch: KeptCH, table: str) -> list[dict[str, Any]]:
         f"SELECT * FROM {table} WHERE memory_key = {{k:String}} ORDER BY namespace, version",
         {"k": KEY},
     )
+
+
+async def _draft(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A private draft of `SECRET` filed under the target, and the redaction's real draft
+    scrub, with the draft's review claim and the writer fence granted."""
+    from server.core import lease_writes, leases
+
+    @asynccontextmanager
+    async def claimed(*_a: Any, **_k: Any) -> AsyncIterator[bool]:
+        yield True
+
+    @asynccontextmanager
+    async def fenced(*_a: Any, **_k: Any) -> AsyncIterator[Any]:
+        yield lambda _uncertain: None
+
+    monkeypatch.setattr(definition_review, "redact_candidates", _REDACT_CANDIDATES)
+    monkeypatch.setattr(leases, "holding", claimed)
+    monkeypatch.setattr(lease_writes, "fenced", fenced)
+    await ch.insert(
+        "loom.learnings_queue",
+        [
+            {
+                "candidate_id": DRAFT_ID,
+                "org": ORG,
+                "namespace": TARGET,
+                "memory_key": DEFINITION["memory_key"],
+                "memory_type": "semantic",
+                "proposed_value": json.dumps({"note": SECRET}),
+                "supporter_count": 1,
+                "confidence_avg": 1.0,
+                "supporters": [],
+                "status": "pending",
+                "version": 1,
+                "source_kind": "knowledge_gap",
+            }
+        ],
+    )
+
+
+async def _drafted(ch: KeptCH) -> str:
+    """The draft's proposed value as stored now."""
+    [row] = await ch.query_all(
+        "SELECT proposed_value FROM loom.learnings_queue FINAL WHERE candidate_id = {c:UUID}",
+        {"c": DRAFT_ID},
+    )
+    return str(row["proposed_value"])
 
 
 def _changed(before: dict[str, Any], after: dict[str, Any]) -> set[str]:
@@ -341,18 +392,11 @@ async def test_the_drafts_of_a_text_the_target_still_serves_are_spared(
     which a write that was not served version 100 stored, superseding the shadow at 200.
     Drafts are read under the target, so they are judged by the head that still serves
     the text. Fails when they are judged by the shadow's head alone (none), which blanks
-    the drafts of a text the key still serves."""
-    from server.memory.app import definition_review
-
+    the draft of a text the key still serves."""
     ch, _, _ = redacting
-    judged: list[Any] = []
-
-    async def drafts(org: str, target: Any, head: Any, copies: Any = ()) -> None:
-        judged.append(head)
-
-    monkeypatch.setattr(definition_review, "redact_candidates", drafts)
+    await _draft(ch, monkeypatch)
     for row in (
-        _row(LABELLED_ID, SHADOW, 100, SECRET),
+        _row(LABELLED_ID, SHADOW, 100, SECRET, **DEFINITION),
         _row(
             LABELLED_ID,
             SHADOW,
@@ -360,8 +404,9 @@ async def test_the_drafts_of_a_text_the_target_still_serves_are_spared(
             SECRET,
             tombstoned_at=_SUPERSEDED_AT,
             source_trace="superseded:label",
+            **DEFINITION,
         ),
-        _row(PLAIN_ID, TARGET, 300, SECRET),
+        _row(PLAIN_ID, TARGET, 300, SECRET, **DEFINITION),
     ):
         await ch.insert("loom.memory", [row])
 
@@ -370,12 +415,7 @@ async def test_the_drafts_of_a_text_the_target_still_serves_are_spared(
     )
 
     assert out.redacted is True
-    [head] = judged
-    assert (head.namespace, head.version, head.content_sha256) == (
-        TARGET,
-        300,
-        sha256_value({"note": SECRET}),
-    )
+    assert await _drafted(ch) == json.dumps({"note": SECRET})
 
 
 @pytest.mark.parametrize("hidden_head", [False, True], ids=["no_shadow_head", "hidden_head"])
@@ -388,24 +428,18 @@ async def test_a_shadow_head_the_caller_is_not_served_spares_no_draft(
     """An admin redacts the target's version 50, which they read; the target's version 60,
     a copy of its text, deleted the key and is scrubbed with it. With `hidden_head`, the
     key's live head is version 100 in the shadow, with the same text, under a label the
-    admin does not read. Fails when that head spares the target's drafts: listing them
-    afterwards would tell the admin that a version they are not served still holds the
-    text. The drafts are judged, and the answer given, as with no such head."""
-    from server.memory.app import definition_review
-
+    admin does not read. Fails when that head spares the target's draft of the text:
+    listing the drafts afterwards would tell the admin that a version they are not served
+    still holds the text. The draft is blanked, and the answer given, as with no such
+    head."""
     ch, _, announced = redacting
-    judged: list[Any] = []
-
-    async def drafts(org: str, target: Any, head: Any, copies: Any = ()) -> None:
-        judged.append(head)
-
-    monkeypatch.setattr(definition_review, "redact_candidates", drafts)
+    await _draft(ch, monkeypatch)
     rows = [
-        _row(PLAIN_ID, TARGET, 50, SECRET),
-        _row(PLAIN_ID, TARGET, 60, SECRET, tombstoned_at=_SUPERSEDED_AT),
+        _row(PLAIN_ID, TARGET, 50, SECRET, **DEFINITION),
+        _row(PLAIN_ID, TARGET, 60, SECRET, tombstoned_at=_SUPERSEDED_AT, **DEFINITION),
     ]
     if hidden_head:
-        rows.append(_row(LABELLED_ID, SHADOW, 100, SECRET, label_set_id=READ_SET + 1))
+        rows.append(_row(LABELLED_ID, SHADOW, 100, SECRET, label_set_id=READ_SET + 1, **DEFINITION))
     for row in rows:
         await ch.insert("loom.memory", [row])
 
@@ -414,7 +448,7 @@ async def test_a_shadow_head_the_caller_is_not_served_spares_no_draft(
     )
 
     assert out == MemoryRedactOutput(redacted=True, redacted_at=out.redacted_at)
-    assert judged == [None]
+    assert await _drafted(ch) == ""
     assert [(event, change["namespace"], change["version"]) for event, change in announced] == [
         ("memory.redacted", TARGET, 50),
         ("memory.redacted", TARGET, 60),

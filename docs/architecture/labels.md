@@ -3730,15 +3730,21 @@ tombstoned one included.
   org, id and number for an operator to scrub it again. A kind's records are filed under
   the target whichever name holds the row, so the scrub purges them there, matched to the
   key's versions under both names. The record of each of the key's live heads, under
-  either name, stays, since it exists only because that head does, so the count is that
-  of a key with no such head when the caller is not served it; a head's run of copies is
-  read under its own name, so a version under the other name with the same text is never
-  taken for a copy of it. A request to change the memory is filed under the name of the
-  head it was refused on or under the target a caller names, so the key's requests are
-  purged under both names. A definition's drafts and plans are filed under the target and
-  scrubbed there, unless the key's live head stored under the target still serves the
-  text; a head of the shadow spares none, since drafts kept for it would tell a caller it
-  does not serve that a live version still holds the text.
+  either name, stays, since it exists only because that head does, so the purge and the
+  count are those of a key with no such head when the caller is not served it. A head's
+  record is judged by the versions under its own name: one under the other name with the
+  same text is never taken for a copy of the head, and a write there after the head's run
+  began stamps its own record, which the head does not keep. A request to change the
+  memory is filed under the name of the head it was refused on or under the target a
+  caller names, so the key's requests are purged under both names. A definition's drafts
+  and plans are filed under the target and scrubbed there, unless the key's live head
+  stored under the target still serves the text. A head in the shadow spares none, since
+  drafts kept for it would tell a caller it does not serve that a live version still holds
+  the text; a reader of the label who redacts an older copy of the shadow head's text
+  therefore loses that text's drafts and plan item, where a key with no shadow keeps them.
+  A head stored under the target spares them even when a removal the caller lacks hides
+  it, as for a key with no shadow, so the drafts kept then show that a version the caller
+  is not served holds the text.
 - **Names.** The key lock, the record lock and the document source claim hash the
   target's name, so a write to a target and one to its shadow serialize on one name, and
   a build that never writes a shadow takes the same name. A build that stores labelled

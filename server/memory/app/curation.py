@@ -1230,6 +1230,10 @@ class KeyHeads(NamedTuple):
     stored: MemoryRow | None
     other: MemoryRow | None
 
+    def by_name(self) -> dict[str, MemoryRow]:
+        """The heads that are not redacted, by the name each is stored under."""
+        return {h.namespace: h for h in self if h is not None and h.redacted_at is None}
+
 
 async def live_heads(org: str, target: HistoryTarget) -> KeyHeads:
     """The live heads of `target`'s key under both of its names, as a redaction reads the
@@ -1316,8 +1320,7 @@ async def redact_version(
                 version,
                 memory_id=memory_id,
                 identity=identity,
-                head=head,
-                other_head=heads.other,
+                heads=heads,
                 profiles=profiles,
                 through=through,
                 reason=reason,
@@ -1334,8 +1337,7 @@ async def _scrub_version(
     *,
     memory_id: str,
     identity: Identity,
-    head: MemoryRow | None,
-    other_head: MemoryRow | None,
+    heads: KeyHeads,
     profiles: list[_ProfileScrub],
     through: int,
     reason: str,
@@ -1343,10 +1345,11 @@ async def _scrub_version(
     stated_only: bool = False,
     announce: bool = True,
 ) -> MemoryRedactOutput:
-    """`redact_version`'s writes, once nothing refuses it; `head` and `other_head` are the
-    key's live heads it read (`live_heads`)."""
+    """`redact_version`'s writes, once nothing refuses it; `heads` are the key's live
+    heads it read (`live_heads`)."""
     import server.memory.store as memory_repo
 
+    head = heads.stored
     now = naive_utc_now()
     reason_blob = reason[:512]
     by_blob = redacted_by[:128]
@@ -1377,13 +1380,10 @@ async def _scrub_version(
     )
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
+    # The scrub writes no row under the other name, so its head is the one read before.
+    live = heads._replace(stored=head_now).by_name()
     records = await _purge_kind_records(
-        org,
-        target,
-        [version, *copies],
-        head_now,
-        other=other_head,
-        stated_only=stated_only,
+        org, target, [version, *copies], live, stated_only=stated_only
     )
     scrubs = await memory_repo.key_derivative_scrubs(
         org,
@@ -1405,9 +1405,7 @@ async def _scrub_version(
     shared_keys = await _scrub_shared_copies(org, target, head_now)
     from server.memory.app.definition_review import redact_candidates
 
-    # Drafts and plans are read under the target, so only the key's live head stored
-    # there spares those of a text it still serves, whichever name holds the version.
-    await redact_candidates(org, target, _drafts_head(target, head_now, other_head), copies)
+    await redact_candidates(org, target, _drafts_head(target, live), copies)
     await _scrub_profile_derivatives(org, target, profiles, through=through)
     # Drop the link and kind suggestions bound to the redacted version, which quote or
     # paraphrase its text, unless the live head still serves that text (a pin, a touch or
@@ -1482,9 +1480,8 @@ async def _purge_kind_records(
     org: str,
     target: HistoryTarget,
     redacted: list[int],
-    head: MemoryRow | None,
+    heads: Mapping[str, MemoryRow],
     *,
-    other: MemoryRow | None = None,
     stated_only: bool = False,
 ) -> int:
     """Delete the typed records of the `redacted` versions of a kind's key (a decision,
@@ -1492,14 +1489,14 @@ async def _purge_kind_records(
     (`redaction_lineage.records_of_versions`, with `stated_only` those stating their text
     alone); returns how many records. The records are read and purged under the target
     of the version's namespace, where a record write files them whichever name holds the
-    key's row, and matched to the key's versions under both of its names. The key's live
-    heads are `head`, under the version's own name, and `other`, under the other name,
-    unless it is redacted: each keeps its record, so a record goes only when judging it
-    by every live head purges it. A head the caller is not served counts too: its record
-    exists only because the head does, so keeping it leaves the count as with no such
-    head. A version of any other memory reads no record table, and a key with no record
-    of its writer reads nothing more. A failed read or purge raises: the redaction is not
-    reported as made with a record left."""
+    key's row, and matched to the key's versions under both of its names. `heads` are the
+    key's live heads by the name each is stored under (`KeyHeads.by_name`): each keeps
+    its record, judged by the versions under its own name, so a record goes only when
+    judging it by every live head purges it. A head the caller is not served counts too:
+    its record exists only because the head does, so keeping it leaves the purge and the
+    count as with no such head. A version of any other memory reads no record table, and
+    a key with no record of its writer reads nothing more. A failed read or purge raises:
+    the redaction is not reported as made with a record left."""
     import server.memory.store as memory_repo
 
     schemas = _record_schemas(target)
@@ -1510,12 +1507,8 @@ async def _purge_kind_records(
     records = await memory_repo.kind_records((org, home, *writer), schemas)
     if not records:
         return 0
-    if other is not None and other.redacted_at is not None:
-        other = None
-    (other_name,) = (n for n in naming.key_names(home) if n != target.namespace)
-    heads = [(h, n) for h, n in ((head, target.namespace), (other, other_name)) if h is not None]
     # A key written again takes a new id.
-    memory_ids = sorted({target.memory_id, *(str(h.memory_id) for h, _ in heads)})
+    memory_ids = sorted({target.memory_id, *(str(h.memory_id) for h in heads.values())})
     by_name = {
         name: await memory_repo.key_versions((org, name, *writer), memory_ids)
         for name in naming.key_names(home)
@@ -1526,12 +1519,11 @@ async def _purge_kind_records(
             history,
             redacted,
             records,
-            live=h.version,
-            # A copy of a head is stored under the head's name.
+            live=head.version,
             apart={v.version for n, versions in by_name.items() if n != name for v in versions},
             stated_only=stated_only,
         )
-        for h, name in heads
+        for name, head in heads.items()
     ] or [records_of_versions(history, redacted, records, live=None, stated_only=stated_only)]
     record_ids = [r for r in judged[0] if all(r in ids for ids in judged[1:])]
     if not record_ids:
@@ -1681,21 +1673,19 @@ def _live_sha(head: MemoryRow | None) -> str:
     return head.content_sha256 if head is not None else ""
 
 
-def _drafts_head(
-    target: HistoryTarget, head_now: MemoryRow | None, other_head: MemoryRow | None
-) -> MemoryRow | None:
+def _drafts_head(target: HistoryTarget, heads: Mapping[str, MemoryRow]) -> MemoryRow | None:
     """The live head `redact_candidates` judges the drafts of `target`'s text by: of the
-    key's live heads under its two names, `head_now` under the version's own name and
-    `other_head` under the other, the one stored under the target, unless it is redacted;
-    None when there is none. Drafts and plans are filed under the target, so a head of
-    the shadow, which only its label's readers are served, spares none of them: drafts
-    kept for it would tell a caller it does not serve that a live version still holds the
-    text, so they are scrubbed as with no such head."""
-    home = naming.target_of(target.namespace)
-    for head in (head_now, other_head):
-        if head is not None and head.namespace == home and head.redacted_at is None:
-            return head
-    return None
+    key's unredacted heads by the name each is stored under (`KeyHeads.by_name`), the one
+    stored under the target, whichever name holds the version; None when there is none.
+    Drafts and plans are filed under the target, where every reader of the target lists
+    them, so a head in the shadow, served only to its label's readers, spares none: kept
+    for it, they would tell a caller it does not serve that a live version still holds
+    the text. They are scrubbed as with no such head, for a reader of the label too, who
+    then loses the drafts of a text the shadow's head still serves. A head stored under
+    the target spares them even when a removal the caller lacks hides it from the caller,
+    as for a key that has no shadow: the drafts kept then show that a version the caller
+    is not served holds the text."""
+    return heads.get(naming.target_of(target.namespace))
 
 
 async def _kept_set_chunks(

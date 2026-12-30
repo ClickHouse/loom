@@ -117,13 +117,16 @@ def records_of_versions(
     so the head's record is one first written at or after the first version of the
     head's unbroken run of copies. A copy is stored under the head's own name, so the
     versions of `history` under the key's other name (`apart`) neither extend nor break
-    that run, whatever their text. The head's record stays, unless it states a redacted
-    version's text and not the head's: that one is an overlapping write's late record or
-    a copy a racing write left, never the head's own. With `stated_only` the second rule
-    alone counts: a person erasure judged each record by its own texts and keeps one that
-    states no redacted text, though stamped in a redacted version's span (the other of
-    two overlapping writes, or a record it emptied, whose rewrite stamps it again). The
-    ids come back in the order of `records`, each once."""
+    that run, whatever their text; but a write there after the run began (a version that
+    starts a run of its own under that name, `_next_write`) stamps its own record, so a
+    record first written at or after it is not the head's by its stamp. The head's record
+    stays, unless it states a redacted version's text and not the head's: that one is an
+    overlapping write's late record or a copy a racing write left, never the head's own.
+    With `stated_only` the second rule alone counts: a person erasure judged each record
+    by its own texts and keeps one that states no redacted text, though stamped in a
+    redacted version's span (the other of two overlapping writes, or a record it emptied,
+    whose rewrite stamps it again). The ids come back in the order of `records`, each
+    once."""
     seen: dict[int, str] = {}
     for v in history:
         seen.setdefault(v.version, v.content_sha256)
@@ -134,13 +137,15 @@ def records_of_versions(
     kept = {seen[v] for v in ordered if v not in named and is_content_hash(seen[v])}
     live_hash = seen.get(live, "") if live is not None else ""
     head_from = _run_start([v for v in ordered if v not in apart], seen, live)
+    head_until = _next_write([v for v in ordered if v in apart], seen, head_from)
     out: list[str] = []
     for r in records:
         stated = statement_hashes(r.record_json, r.schema)
         states_redacted = bool(stated & hashes)
         if (
             head_from is not None
-            and r.first_version >= head_from
+            and head_from <= r.first_version
+            and (head_until is None or r.first_version < head_until)
             and not (states_redacted and is_content_hash(live_hash) and live_hash not in stated)
         ):
             continue  # the live head's record
@@ -210,6 +215,23 @@ def _run_start(ordered: Sequence[int], hashes: dict[int, str], live: int | None)
                 break
             start = v
     return start
+
+
+def _next_write(versions: Sequence[int], hashes: dict[int, str], after: int | None) -> int | None:
+    """The first of `versions`, one name's in ascending order, above `after` that starts a
+    run of its own there: no version precedes it under that name, the one before it holds
+    other text, or it has no content hash. A copy (a tombstone, a pin, a restore) writes
+    no record; such a version is a write, which stamps its record after its row."""
+    if after is None:
+        return None
+    before: int | None = None
+    for v in versions:
+        if v > after and (
+            before is None or hashes[before] != hashes[v] or not is_content_hash(hashes[v])
+        ):
+            return v
+        before = v
+    return None
 
 
 def statement_hashes(record_json: str, schema: str) -> set[str]:

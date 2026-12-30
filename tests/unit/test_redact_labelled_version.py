@@ -374,17 +374,21 @@ async def test_a_hidden_versions_scrub_adds_no_note_to_the_answer(
 
 
 def test_drafts_are_judged_by_the_keys_live_head_stored_under_the_target() -> None:
-    """Of the key's live heads under its two names, only the one stored under the target
-    spares the drafts, unless it is redacted: a head of the shadow, which only its label's
-    readers are served, never does."""
+    """Of the key's live heads under its two names (`KeyHeads`, stored and other), only
+    the one stored under the target spares the drafts, unless it is redacted: a head of
+    the shadow, which only its label's readers are served, never does."""
     shadow_version = HistoryTarget.from_row(_version())
     target_version = HistoryTarget.from_row(_version(TARGET))
     shadow_head = _locked(SHADOW, READ_SET, content_sha256="h1")
     target_head = _locked(TARGET, 0, content_sha256="h1")
-    assert curation._drafts_head(shadow_version, shadow_head, target_head) is target_head
-    assert curation._drafts_head(shadow_version, None, target_head) is target_head
-    assert curation._drafts_head(shadow_version, shadow_head, None) is None
-    assert curation._drafts_head(target_version, target_head, shadow_head) is target_head
-    assert curation._drafts_head(target_version, None, shadow_head) is None
+
+    def judged(version: HistoryTarget, stored: Any, other: Any) -> Any:
+        return curation._drafts_head(version, curation.KeyHeads(stored, other).by_name())
+
+    assert judged(shadow_version, shadow_head, target_head) is target_head
+    assert judged(shadow_version, None, target_head) is target_head
+    assert judged(shadow_version, shadow_head, None) is None
+    assert judged(target_version, target_head, shadow_head) is target_head
+    assert judged(target_version, None, shadow_head) is None
     scrubbed = _locked(TARGET, 0, content_sha256="h1", redacted_at=datetime(2030, 1, 1))
-    assert curation._drafts_head(shadow_version, None, scrubbed) is None
+    assert judged(shadow_version, None, scrubbed) is None
