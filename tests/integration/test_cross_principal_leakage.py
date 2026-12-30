@@ -24024,20 +24024,21 @@ def test_a_code_state_from_an_unreadable_repository_is_silent(
 
             def whole() -> httpx.Response | None:
                 """An answer, its text kept; None for one cut before the caller's own
-                notes were read, which is kept and asked again."""
+                notes or the page's code links were read, which is kept and asked again."""
                 r = past_rate_limit_sync(lambda: _post(control_plane_url, token, op, body))
                 texts.append(r.text)
-                if r.status_code == 200 and _NOTES_UNREAD in r.text:
+                if r.status_code == 200 and any(name in r.text for name in _READS_CUT):
                     cut.append(r)
                     return None
                 return r
 
             r = wait_until(whole, max_wait=30.0, interval=1.0, description=op)
             # Here and not in `whole`, which `wait_until` asks again when it fails: a cut
-            # answer names the caller's own notes in `degraded`, and nothing else unread.
+            # answer names one of these two reads in `degraded`, and nothing else unread.
             for answer in cut:
                 unread = answer.json().get("degraded")
-                assert unread and all(_NOTES_UNREAD in entry for entry in unread), (op, unread)
+                assert unread, (op, answer.text[:300])
+                assert all(any(n in entry for n in _READS_CUT) for entry in unread), (op, unread)
             assert r.status_code == 200, (op, r.text[:300])
             assert "degraded" not in r.json(), (op, r.json()["degraded"])
             return r.json()
@@ -26368,6 +26369,9 @@ def _team_reads() -> list[Any]:
 
 # What `degraded` names when a read's time ran out before the caller's own notes were read.
 _NOTES_UNREAD = "private_notes_unread"
+# And when either read with a short bound of its own ran out of time: those notes, or the
+# code links of a page, whose bound is a quarter of a second (`code_state.WITHIN_S`).
+_READS_CUT = (_NOTES_UNREAD, "code_links_dropped")
 
 
 def _tells_of_a_note(seed: _Seed, response: httpx.Response, sent: dict[str, Any]) -> list[str]:
