@@ -1758,9 +1758,66 @@ def test_the_report_hides_a_restricted_namespace_with_its_mirror(
     assert all(not e.namespace.startswith("acl-") for e in out.entries)
 
 
-def test_every_org_needs_a_platform_admin(world: World, fresh_watch: None) -> None:
-    with pytest.raises(AuthInsufficientError, match="PLATFORM_ADMIN"):
+def test_the_op_refuses_every_org_and_names_the_platform_route(
+    world: World, fresh_watch: None
+) -> None:
+    """Every org's report is a platform admin's read on its own route: the op refuses a call
+    that names no org, whoever makes it."""
+    with pytest.raises(AuthInsufficientError, match="/v1/admin/vector_search.report"):
         _report(world, org=None)
+
+
+def test_a_platform_admin_reads_every_orgs_report_on_its_route(
+    world: World, fresh_watch: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bare platform-admin token reads every org's scopes on the platform route, ranked
+    and paged as the op pages them, less an org that refuses it and a restricted namespace
+    hidden from it."""
+    from server.auth.jwt import AuthInfo
+    from server.insights.app import admin_routes
+    from server.operations.base import Role
+
+    world.sizes = [
+        store.Sized("memory", org, ns, "shared", rows, graphed=True)
+        for org, ns, rows in (
+            ("acme", "open", 950_000),
+            ("acme", "secret", 984_400),
+            ("globex", "open", 1_000_000),
+            ("x", "open", 984_400),
+        )
+    ]
+    run(world)
+    world.slots = world.slot_rows()
+    operator = AuthInfo(
+        subject="sa:ops",
+        org="ops",
+        namespaces=("*",),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=True,
+    )
+    asked: list[list[str]] = []
+
+    async def admitted(info: Any, orgs: Any) -> list[str]:
+        assert info is operator
+        return sorted(set(orgs) - {"x"})
+
+    async def hidden(info: Any, orgs: Any) -> list[tuple[str, str]]:
+        asked.append(sorted(orgs))
+        return [("acme", "secret")]
+
+    monkeypatch.setattr(admin_routes, "admitted_orgs", admitted)
+    monkeypatch.setattr(admin_routes, "hidden_namespaces", hidden)
+
+    def read(**kw: Any) -> dict[str, Any]:
+        return asyncio.run(
+            admin_routes.admin_vector_search_report(VectorSearchReportInput(**kw), operator)
+        )
+
+    first = read(page_size=1)
+    rest = read(page_size=1, cursor=first["next_cursor"])
+    listed = [(e["org"], e["namespace"]) for e in first["entries"] + rest["entries"]]
+    assert listed == [("globex", "open"), ("acme", "open")]
+    assert rest["next_cursor"] is None and asked == [["acme", "globex"]] * 2
 
 
 def test_an_unread_restricted_set_answers_no_entry(

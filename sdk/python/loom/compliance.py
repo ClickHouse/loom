@@ -8,7 +8,7 @@ the pack covers it, each file's size estimate, the role's fixed sentence), and
   await agent.compliance.export("evidence.zip", since=..., until=...)  # plans it first
 
 `loom compliance verify <pack>` (or `loom.compliance_verify.verify_pack`) checks a pack
-offline. Org admin of the org, or platform admin for any org.
+offline. Org admin of the org.
 """
 
 from __future__ import annotations

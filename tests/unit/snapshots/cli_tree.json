@@ -74,7 +74,7 @@
     "compliance": {
      "prog": "loom compliance",
      "usage": null,
-     "description": "`loom compliance export | verify | declassify`: an org's evidence pack, exported and\nchecked offline, and a person's governance decisions over labelled rows.\n\n  loom compliance export --from 2026-01-01 --to 2026-01-31\n  loom compliance export --from 2026-01-01 --to 2026-01-31 --check\n  loom compliance verify evidence-acme-20260101-20260201.zip\n  loom compliance declassify --namespace eng --run run-1 --drop legal --dry-run\n\n`export` asks `compliance.export` for the plan (the window as the pack covers it and each\nfile's size estimate), prints it, then streams the pack from POST /v1/compliance/pack into\nthe file through `<file>.partial`, renamed once the stream ended. A date --from starts at\nthat day's 00:00 UTC and a date --to covers its whole day; a time is taken as given, UTC\nwhen it names no zone. --check stops after the plan. Org admin of the org, or platform\nadmin for any org (--org). A plan the server made without a --sections or --read-rows\nit was sent prints only `not applied by this server: <field>; try again after the\nupgrade` on standard error, and no pack is written. Exit 0 when written, 1 on a refusal,\na server out of reach, a plan made without a field sent or a file that could not be\nwritten, 2 when the stream was cut short (the partial file is deleted).\n\n`verify` needs no login, no configuration and no network: it checks the manifest's\nsignature under the pack's key history (or the keys --trusted-key pins), the manifest's\ndigest and every file's digest and size. Exit 0 verified, 1 altered or signed by another\nkey, 2 incomplete or unreadable.\n\n`declassify` (`loom.cli_declassify`) removes namespaces from the labels of a target's\nlabelled rows, or marks a run's Declared complete writes reviewed, after a dry run (`loom\ncompliance declassify --help`).\n\nThe operator's `loom compliance verify-chain` is a server command: it checks the audit\ncheckpoint chain with database access, and is not part of this family.\n",
+     "description": "`loom compliance export | verify | declassify`: an org's evidence pack, exported and\nchecked offline, and a person's governance decisions over labelled rows.\n\n  loom compliance export --from 2026-01-01 --to 2026-01-31\n  loom compliance export --from 2026-01-01 --to 2026-01-31 --check\n  loom compliance verify evidence-acme-20260101-20260201.zip\n  loom compliance declassify --namespace eng --run run-1 --drop legal --dry-run\n\n`export` asks `compliance.export` for the plan (the window as the pack covers it and each\nfile's size estimate), prints it, then streams the pack from POST /v1/compliance/pack into\nthe file through `<file>.partial`, renamed once the stream ended. A date --from starts at\nthat day's 00:00 UTC and a date --to covers its whole day; a time is taken as given, UTC\nwhen it names no zone. --check stops after the plan. Org admin of the org. A plan the\nserver made without a --sections or --read-rows it was sent prints only `not applied by\nthis server: <field>; try again after the upgrade` on standard error, and no pack is\nwritten. Exit 0 when written, 1 on a refusal, a server out of reach, a plan made without\na field sent or a file that could not be written, 2 when the stream was cut short (the\npartial file is deleted).\n\n`verify` needs no login, no configuration and no network: it checks the manifest's\nsignature under the pack's key history (or the keys --trusted-key pins), the manifest's\ndigest and every file's digest and size. Exit 0 verified, 1 altered or signed by another\nkey, 2 incomplete or unreadable.\n\n`declassify` (`loom.cli_declassify`) removes namespaces from the labels of a target's\nlabelled rows, or marks a run's Declared complete writes reviewed, after a dry run (`loom\ncompliance declassify --help`).\n\nThe operator's `loom compliance verify-chain` is a server command: it checks the audit\ncheckpoint chain with database access, and is not part of this family.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -220,7 +220,7 @@
            "nargs": null,
            "type": "loom.cli_compliance:_sections",
            "required": false,
-           "help": "the sections, of audit, reads_summary, erasures, grants, bots, credentials, governance, residency, canaries (default: every section)",
+           "help": "the sections, of audit, reads_summary, erasures, grants, bots, credentials, governance, residency (default: every section)",
            "metavar": "A,B"
           },
           {
@@ -78980,7 +78980,7 @@
        "nargs": "+",
        "type": null,
        "required": false,
-       "help": "Roles the token grants (default writer). org_admin is minted only for a subject that already is an org admin of --org (the dashboard's Users → Make org admin, or org.admin.add).",
+       "help": "Roles the token grants (default writer). org_admin is minted only for a subject that already is an org admin of --org (the dashboard's Users → Make org admin, or org.admin.add); with Postgres and no router, which keeps no org admin rows, for any subject, audited in the org.",
        "metavar": null
       },
       {
@@ -78995,7 +78995,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Mint the platform_admin role, which spans every org, instead of --roles: for a service account (--subject sa:<name>, never an agent's) and with --ttl-days (at most 90); each mint is audited. The token reads, writes and administers every standard namespace of every org whatever --namespaces names: that claim (default '*') adds only what a claim covers, such as its own org's repositories.",
+       "help": "Mint the platform_admin role, the deployment's operations role, instead of --roles: for a service account (--subject sa:<name>, never an agent's) and with --ttl-days (at most 90); each mint is audited. It runs the platform ops and admin routes in every org and holds no tenant role, so --namespaces (default '*') opens no namespace by itself: one of another org opens only through a platform grant there.",
        "metavar": null
       },
       {

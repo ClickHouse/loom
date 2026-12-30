@@ -1039,12 +1039,13 @@ async def test_a_confirmation_holding_a_per_item_row_waits_for_the_rollout(
     assert (d.calls.count("preview_holds"), d.calls.count("preview_holds_copies")) == (6, 3)
 
 
-async def test_a_receipts_mirror_lines_reach_a_platform_admin_alone(
+async def test_a_receipts_mirror_lines_carry_figures_with_auth_off_alone(
     d: DerivedWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An org admin, a namespace admin and a viewer read the same receipt whether or not
-    the erasure counted rows behind a mirror; a platform admin reads each line's count, the
-    request's lines and a `leave` line for a mirror it did not name."""
+    """An org admin, a namespace admin, a viewer and a platform admin read the same
+    receipt whether or not the erasure counted rows behind a mirror; with auth off the
+    receipt carries each line's count, the request's lines and a `leave` line for a mirror
+    it did not name."""
     from server.erasure.api.erasure import ErasureStatusInput
 
     named = "acl-fedcba9876543210fedcba98"
@@ -1060,6 +1061,7 @@ async def test_a_receipts_mirror_lines_reach_a_platform_admin_alone(
         principal("org_admin", org=sw.ORG, namespaces=("*",)),
         principal("admin", org=sw.ORG, namespaces=(NS,)),
         principal("viewer", org=sw.ORG, namespaces=(NS,)),
+        principal("platform_admin", org=sw.ORG, namespaces=("*",)),
     ]
     for reader in readers:
         with acting_as(reader):
@@ -1073,7 +1075,7 @@ async def test_a_receipts_mirror_lines_reach_a_platform_admin_alone(
             {"code": named, "choice": "include", "count": None, "derived": None}
         ]
         assert hidden["derived_erased"] == {"document": 0, "memory": 1, "shadow": 0}
-    with acting_as(principal("platform_admin", org=sw.ORG, namespaces=("*",))):
+    with acting_as(None):
         out = await handlers.handle_erasure_status(status)
     assert [(m.code, m.choice, m.derived) for m in out.mirror_lines or []] == [
         (MIRROR, "leave", 3),
@@ -1082,7 +1084,7 @@ async def test_a_receipts_mirror_lines_reach_a_platform_admin_alone(
     assert out.derived_erased == {"document": 0, "memory": 1, "shadow": 0}
 
 
-async def test_a_list_answers_mirror_lines_to_a_platform_admin_alone(
+async def test_a_list_answers_mirror_lines_with_auth_off_alone(
     d: DerivedWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.erasure.api.erasure import ErasureListInput
@@ -1119,11 +1121,13 @@ async def test_a_list_answers_mirror_lines_to_a_platform_admin_alone(
     monkeypatch.setattr(handlers, "_list_scope", list_scope)
     monkeypatch.setattr(handlers.erasure_ledger, "list_requests", list_requests)
     monkeypatch.setattr(handlers, "_hold_fields", hold_fields)
-    with acting_as(principal("admin", org=sw.ORG, namespaces=(NS,))):
-        [listed] = (await handlers.handle_erasure_list(ErasureListInput(org=sw.ORG))).rows
-    assert listed.mirror_lines is None
-    assert listed.derived_erased == {"document": 0, "memory": 0, "shadow": 0}
-    with acting_as(principal("platform_admin", org=sw.ORG, namespaces=("*",))):
+    for reader in ("admin", "platform_admin"):
+        namespaces = (NS,) if reader == "admin" else ("*",)
+        with acting_as(principal(reader, org=sw.ORG, namespaces=namespaces)):
+            [listed] = (await handlers.handle_erasure_list(ErasureListInput(org=sw.ORG))).rows
+        assert listed.mirror_lines is None
+        assert listed.derived_erased == {"document": 0, "memory": 0, "shadow": 0}
+    with acting_as(None):
         [listed] = (await handlers.handle_erasure_list(ErasureListInput(org=sw.ORG))).rows
     assert [(m.code, m.choice, m.derived) for m in listed.mirror_lines or []] == [
         (MIRROR, "include", 2)

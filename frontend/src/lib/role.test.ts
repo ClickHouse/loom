@@ -36,9 +36,9 @@ const viewerJwt: WhoAmI = {
 const writerJwt: WhoAmI = { ...viewerJwt, roles: ["WRITER"] };
 const adminJwt: WhoAmI = { ...viewerJwt, roles: ["ADMIN"] };
 const platform: WhoAmI = { ...viewerJwt, roles: ["PLATFORM_ADMIN"] };
-// A scoped or delegated token, or a third-party client's session: it holds the role, and the
-// server counts it as writer (`wielded_roles`).
-const heldOnly: WhoAmI = { ...viewerJwt, roles: ["PLATFORM_ADMIN"], wielded_roles: ["WRITER"] };
+// A scoped or delegated token, or a third-party client's session: it holds the role beside
+// a sign-in's member role, and the server counts the member role alone (`wielded_roles`).
+const heldOnly: WhoAmI = { ...viewerJwt, roles: ["WRITER", "PLATFORM_ADMIN"], wielded_roles: ["WRITER"] };
 const authOff: WhoAmI = { authenticated: false };
 // The two admin claims the server admits past what the token names (whoami's `reads_org`):
 // an org admin's own reach, and a flat `*` claim.
@@ -61,11 +61,14 @@ const listed = (rows: MyNamespaceEntry[], token_roles_read: boolean) => Object.a
 describe("hasAdminClaim (a flat ADMIN reaching registry ops on every namespace)", () => {
   it("is the JWT roles claim reaching ADMIN, case-insensitively", () => {
     expect(hasAdminClaim(adminJwt)).toBe(true);
-    expect(hasAdminClaim(platform)).toBe(true);
     expect(hasAdminClaim({ ...viewerJwt, roles: ["org_admin"] })).toBe(true);
     expect(hasAdminClaim(writerJwt)).toBe(false);
     expect(hasAdminClaim(viewerJwt)).toBe(false);
     expect(hasAdminClaim(null)).toBe(false);
+  });
+
+  it("is never the platform admin role, an operations role that is no tenant role", () => {
+    expect(hasAdminClaim(platform)).toBe(false);
   });
 
   it("treats LOOM_AUTH_REQUIRED=false as the operator", () => {
@@ -77,11 +80,11 @@ describe("hasOrgAdminClaim (admin.users, ops.health, claim_release, org-wide aud
   it("is the JWT roles claim reaching ORG_ADMIN, case-insensitively", () => {
     expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["ORG_ADMIN"] })).toBe(true);
     expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["org_admin"] })).toBe(true);
-    expect(hasOrgAdminClaim(platform)).toBe(true);
-    expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["platform_admin"] })).toBe(true);
   });
 
-  it("an ADMIN claim, a lower claim or an unknown whoami does not reach it", () => {
+  it("an ADMIN claim, a lower claim, the platform role or an unknown whoami does not reach it", () => {
+    expect(hasOrgAdminClaim(platform)).toBe(false);
+    expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["platform_admin"] })).toBe(false);
     expect(hasOrgAdminClaim(adminJwt)).toBe(false);
     expect(hasOrgAdminClaim(writerJwt)).toBe(false);
     expect(hasOrgAdminClaim({ ...viewerJwt, roles: ["tenant_admin_viewer"] })).toBe(false);
@@ -112,11 +115,11 @@ describe("hasPlatformAdminClaim (/v1/admin/workers.status, /v1/admin/settings.*,
 
 describe("publicGrantAllowed (a grant to public: an admin of the target who is also an org admin)", () => {
   const orgAdmin: WhoAmI = { ...viewerJwt, roles: ["ORG_ADMIN"] };
-  // The server's rule is the org-wide view (`authz.org_wide_admin`), which no token of `*`,
-  // scoped token or delegated token holds.
+  // The server's rule is the org-wide view (`authz.org_reach`), which no token of `*`,
+  // scoped token, delegated token or platform admin's claim holds.
   it.each([
-    ["a platform admin, admin on the target", platform, true, true],
-    ["a platform admin, not admin on the target", platform, false, true],
+    ["a platform admin, admin on the target", platform, true, false],
+    ["a platform admin, not admin on the target", platform, false, false],
     ["an org admin, admin on the target", orgAdmin, true, true],
     ["an org admin, not admin on the target", orgAdmin, false, false],
     ["an org admin of org *, admin on the target", { ...orgAdmin, org: "*" }, true, false],
@@ -125,7 +128,7 @@ describe("publicGrantAllowed (a grant to public: an admin of the target who is a
     ["an admin on the target with no org admin claim", adminJwt, true, false],
     ["a viewer", viewerJwt, false, false],
     ["a platform admin the token does not wield", heldOnly, true, false],
-    ["the single user of a server with auth off", authOff, false, true],
+    ["the single user of a server with auth off", authOff, true, true],
     ["an unknown whoami", null, true, false],
   ] as const)("%s", (_case, whoami, adminOnTarget, allowed) => {
     expect(publicGrantAllowed(whoami, adminOnTarget)).toBe(allowed);
@@ -133,7 +136,7 @@ describe("publicGrantAllowed (a grant to public: an admin of the target who is a
 });
 
 describe("a platform_admin the token does not wield (whoami's wielded_roles)", () => {
-  it("counts as writer in every claim check, as the server counts it", () => {
+  it("counts for nothing in every claim check, as the server counts it", () => {
     expect(wieldedRoles(heldOnly)).toEqual(["WRITER"]);
     expect(hasPlatformAdminClaim(heldOnly)).toBe(false);
     expect(hasOrgAdminClaim(heldOnly)).toBe(false);
@@ -153,7 +156,7 @@ describe("a platform_admin the token does not wield (whoami's wielded_roles)", (
     expect(wieldedRoles({ ...viewerJwt, roles: ["ORG_ADMIN", "VIEWER"] })).toEqual(["ORG_ADMIN", "VIEWER"]);
     expect(wieldedRoles({})).toEqual([]);
     expect(hasPlatformAdminClaim(platform)).toBe(true);
-    expect(hasOrgAdminClaim(platform)).toBe(true);
+    expect(hasOrgAdminClaim(platform)).toBe(false);
   });
 });
 
@@ -165,8 +168,8 @@ describe("readsOrg and hasOwnReach (whoami's reads_org: the reach past the claim
     expect(readsOrg({ ...orgAdmin, org: "*", reads_org: false })).toBe(false);
     expect(readsOrg({ ...platform, reads_org: false })).toBe(false);
   });
-  it("falls back to the platform admin role when an older replica sends no field", () => {
-    expect(readsOrg(platform)).toBe(true);
+  it("is false when the server sends no field, whatever the roles say", () => {
+    expect(readsOrg(platform)).toBe(false);
     expect(readsOrg({ ...viewerJwt, roles: ["ORG_ADMIN"] })).toBe(false);
     expect(readsOrg(heldOnly)).toBe(false);
   });
@@ -174,9 +177,9 @@ describe("readsOrg and hasOwnReach (whoami's reads_org: the reach past the claim
     expect(readsOrg(authOff)).toBe(false);
     expect(hasOwnReach(authOff)).toBe(false);
   });
-  it("hasOwnReach: an org or platform admin's reach, not a `*` claim's", () => {
+  it("hasOwnReach: an org admin's reach, not a `*` claim's or a platform admin's", () => {
     expect(hasOwnReach(orgAdmin)).toBe(true);
-    expect(hasOwnReach(platform)).toBe(true);
+    expect(hasOwnReach({ ...platform, reads_org: true })).toBe(false);
     expect(hasOwnReach(starAdmin)).toBe(false);
     expect(hasOwnReach({ ...orgAdmin, reads_org: false })).toBe(false);
   });
@@ -192,7 +195,7 @@ describe("canSeeReads (the Audit log's Reads tab)", () => {
   it("is an org admin claim or auth off, and unknown grants leave it to the server", () => {
     // The claim alone, as an older replica's whoami carries it: without `reads_org`.
     expect(canSeeReads({ ...viewerJwt, roles: ["ORG_ADMIN"] }, [])).toBe(true);
-    expect(canSeeReads(platform, [])).toBe(true);
+    expect(canSeeReads(platform, [])).toBe(false);
     expect(canSeeReads(authOff, [])).toBe(true);
     expect(canSeeReads(viewerJwt, null)).toBe(true);
     expect(canSeeReads(null, null)).toBe(false);
@@ -218,12 +221,10 @@ describe("adminEverywhere (an admin claim on a token the server admits past its 
     expect(adminEverywhere(null)).toBe(false);
   });
 
-  it("is true for a platform admin claim the token wields, whatever its own org's reach", () => {
-    expect(adminEverywhere(platform)).toBe(true);
-    // A token of org `*` reads no org of its own, and its reach covers the org a tab opens.
-    expect(adminEverywhere({ ...platform, org: "*", reads_org: false })).toBe(true);
+  it("is false for a platform admin claim, which reaches no namespace", () => {
+    expect(adminEverywhere(platform)).toBe(false);
+    expect(adminEverywhere({ ...platform, reads_org: true })).toBe(false);
     expect(adminEverywhere(heldOnly)).toBe(false);
-    expect(adminEverywhere({ ...platform, delegated: true })).toBe(false);
   });
 
   it("reads an org admin or `*` admin claim per namespace on an older replica's whoami, which has no reads_org", () => {
@@ -288,7 +289,7 @@ describe("isNamespaceAdmin (the Admin drawer)", () => {
   it("is true on an admin claim the server admits past its claim, regardless of grants", () => {
     expect(isNamespaceAdmin(starAdmin, [row("team-a", "viewer")], "team-a")).toBe(true);
     expect(isNamespaceAdmin(orgAdmin, [], "anything")).toBe(true);
-    expect(isNamespaceAdmin(platform, [], "anything")).toBe(true);
+    expect(isNamespaceAdmin(platform, [], "anything")).toBe(false);
     expect(isNamespaceAdmin(authOff, null, "local")).toBe(true);
   });
 
@@ -337,9 +338,9 @@ describe("isNamespaceAdmin (the Admin drawer)", () => {
     expect(isNamespaceAdmin(starNamed, listed([row("team-a", "admin", "active")], true), "team-a")).toBe(true);
     const claimOnly = listed([{ ...row("team-a", "jwt", "active"), token_role: "admin" as const }], true);
     expect(isNamespaceAdmin(starNamed, claimOnly, "team-a")).toBe(true);
-    // An org or platform admin's own reach is capped by no grant row.
+    // An org admin's own reach is capped by no grant row; a platform admin's claim has none.
     expect(adminOn({ ...orgAdmin, namespaces: ["team-a"] }, "team-a")).toBe(true);
-    expect(adminOn({ ...platform, namespaces: ["team-a"] }, "team-a")).toBe(true);
+    expect(adminOn({ ...platform, namespaces: ["team-a"] }, "team-a")).toBe(false);
     expect(adminOn(authOff, "local")).toBe(true);
     expect(adminOn(null, "team-a")).toBe(false);
   });
@@ -376,10 +377,10 @@ describe("the role read on a row the gate answered (heldRole)", () => {
   const named = (who: WhoAmI): WhoAmI => ({ ...who, namespaces: ["sealed"] });
   const answered = (token_role: "admin" | null) => listed([{ ...row("sealed", "jwt", "active"), token_role }], true);
 
-  // Fails if an org or platform admin's reach is read over the gate's answer of no role, as
-  // on a restricted namespace its token names with no direct admin grant there.
-  it("reads no role where the gate answered none, under an org or platform admin", () => {
-    for (const who of [named(orgAdmin), named(platform)]) {
+  // Fails if an org admin's reach is read over the gate's answer of no role, as on a
+  // restricted namespace its token names with no direct admin grant there.
+  it("reads no role where the gate answered none, under an org admin", () => {
+    for (const who of [named(orgAdmin)]) {
       expect(adminOn(who, "sealed")).toBe(true);
       expect(roleOnNamespace(who, answered(null), "sealed")).toBe("none");
       expect(isNamespaceAdmin(who, answered(null), "sealed")).toBe(false);
@@ -415,13 +416,13 @@ describe("the role read on a row the gate answered (heldRole)", () => {
 });
 
 describe("adminOn on a collection (reached only through grants)", () => {
-  // Fails if a `*` admin claim or an org admin's own reach is read as admin on a collection,
-  // which the gate opens to a grant and to a platform admin alone.
-  it("is a platform admin's, and no `*` admin claim's or org admin's", () => {
+  // Fails if a claim or an org admin's own reach is read as admin on a collection, which
+  // the gate opens to a grant alone.
+  it("is no claim's: not a `*` admin claim's, an org admin's or a platform admin's", () => {
     expect(adminOn(starAdmin, "col-q3")).toBe(false);
     expect(adminOn(orgAdmin, "col-q3")).toBe(false);
     expect(adminOn(heldOnly, "col-q3")).toBe(false);
-    expect(adminOn(platform, "col-q3")).toBe(true);
+    expect(adminOn(platform, "col-q3")).toBe(false);
     expect(adminOn(authOff, "col-q3")).toBe(true);
   });
 
@@ -438,7 +439,7 @@ describe("adminOn on a collection (reached only through grants)", () => {
       // A namespace of the same org is the claim's as before.
       expect(roleOnNamespace(who, listed([], true), "team-b")).toBe("admin");
     }
-    expect(roleOnNamespace(platform, listed([], true), "col-q3")).toBe("admin");
+    expect(roleOnNamespace(platform, listed([], true), "col-q3")).toBeNull();
     expect(roleOnNamespace(authOff, null, "col-q3")).toBe("admin");
   });
 });
@@ -520,12 +521,13 @@ describe("holdsAdminGrant (grants.* from the namespace's own grant list)", () =>
 
 describe("holdsAdminGrant on a repository (its Access tab)", () => {
   it("counts no reach alone, which covers no repository above viewer", () => {
-    // `authz._reach_covers`: an org or platform admin's own reach covers no repository.
+    // `authz._reach_covers`: an org admin's own reach covers no repository, and a platform
+    // admin's claim reaches nothing.
     expect(holdsAdminGrant(orgAdmin, undefined, null, "code-app", "dev")).toBe(false);
     expect(holdsAdminGrant(platform, undefined, null, "code-app", "dev")).toBe(false);
-    // The same tokens administer a namespace that is no repository.
+    // An org admin administers a namespace that is no repository.
     expect(holdsAdminGrant(orgAdmin, undefined, null, "team-b")).toBe(true);
-    expect(holdsAdminGrant(platform, undefined, null, "team-b")).toBe(true);
+    expect(holdsAdminGrant(platform, undefined, null, "team-b")).toBe(false);
   });
 
   it("counts a claim that covers the repository, and the role its rows answer", () => {
@@ -533,12 +535,10 @@ describe("holdsAdminGrant on a repository (its Access tab)", () => {
     expect(holdsAdminGrant(starAdmin, undefined, null, "code-app", "dev")).toBe(true);
     expect(holdsAdminGrant({ ...orgAdmin, namespaces: ["*"] }, undefined, null, "code-app", "dev")).toBe(true);
     expect(holdsAdminGrant(authOff, undefined, null, "code-app", "dev")).toBe(true);
-    // A `*` claim covers its token's own org, and every org on a token of `*` (`can_access`):
-    // in another org a platform admin opened, the reach is all the token has there.
-    const star: WhoAmI = { ...platform, namespaces: ["*"] };
-    expect(holdsAdminGrant(star, undefined, null, "code-app", "dev")).toBe(true);
+    // A `*` claim covers its token's own org alone (`AuthorizationClaims.claims_org`).
+    const star: WhoAmI = { ...orgAdmin, namespaces: ["*"] };
     expect(holdsAdminGrant(star, undefined, null, "code-app", "acme")).toBe(false);
-    expect(holdsAdminGrant({ ...star, org: "*" }, undefined, null, "code-app", "acme")).toBe(true);
+    expect(holdsAdminGrant({ ...star, org: "*" }, undefined, null, "code-app", "acme")).toBe(false);
     // A maintainer grant of the caller's own in the repository's grant list.
     expect(holdsAdminGrant(orgAdmin, { role: "admin", status: "active" }, null, "code-app", "dev")).toBe(true);
     // A token that names it: the gate's answer on its list_mine row, capped at a grant held there.
@@ -552,9 +552,11 @@ describe("administersAccess (the grant ops the gate admits an org admin's own to
   it("is an org admin's own token of the org that holds org_admin itself", () => {
     expect(administersAccess(orgAdmin, "dev")).toBe(true);
     expect(administersAccess(orgAdmin, "acme")).toBe(false);
-    // `authz.holds_org_admin`: a platform admin's claim ranks above org_admin and is not one.
+    // `authz.org_reach`: a platform admin's claim is no org_admin.
     expect(administersAccess(platform, "dev")).toBe(false);
-    expect(administersAccess({ ...platform, roles: ["PLATFORM_ADMIN", "ORG_ADMIN"] }, "dev")).toBe(true);
+    expect(administersAccess({ ...platform, roles: ["PLATFORM_ADMIN", "ORG_ADMIN"], reads_org: true }, "dev")).toBe(
+      true,
+    );
     // No reach of its own: a token whoami says reads no further than its claim and grants.
     expect(administersAccess({ ...orgAdmin, reads_org: false }, "dev")).toBe(false);
     expect(administersAccess(adminJwt, "dev")).toBe(false);
@@ -596,9 +598,9 @@ describe("canUpdateNamespace on a repository (a row of kind code)", () => {
   const repository = { classification: "standard" as const, kind: "code" as const };
   const grant = (role: MyNamespaceEntry["role"]) => listed([{ ...row("code-app", role), kind: "code" }], true);
 
-  // `authz._reach_covers`: an org or platform admin's own reach covers no repository, and
-  // namespace.register is no op that administers access.
-  it("refuses an org or platform admin's own token that holds no maintainer grant there", () => {
+  // `authz._reach_covers`: an org admin's own reach covers no repository, a platform admin's
+  // claim reaches nothing, and namespace.register is no op that administers access.
+  it("refuses an org admin's own token, or a platform admin's, that holds no maintainer grant there", () => {
     expect(canUpdateNamespace(orgAdmin, listed([], true), scope, repository)).toBe(false);
     expect(canUpdateNamespace(orgAdmin, grant("viewer"), scope, repository)).toBe(false);
     expect(canUpdateNamespace(platform, listed([], true), scope, repository)).toBe(false);

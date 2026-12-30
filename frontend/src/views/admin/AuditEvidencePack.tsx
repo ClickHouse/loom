@@ -48,7 +48,6 @@ const FILE_LABELS: Record<Section | "reads", string> = {
   credentials: "Credentials",
   governance: "Sources, retention and legal holds",
   residency: "Where the data is kept",
-  canaries: "Security canary checks",
 };
 
 function fileLabel(name: string): string {
