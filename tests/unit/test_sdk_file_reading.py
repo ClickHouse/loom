@@ -202,6 +202,86 @@ def test_separate_routines_with_distinct_checks_keep_both_bodies(question: str) 
 
 
 @pytest.mark.parametrize(
+    ("question", "helper"),
+    [
+        (
+            "How does notify() report expired and pending items?",
+            "def notify(receipt):\n    return receipt.expired, receipt.pending\n",
+        ),
+        (
+            "How does process() handle expired and pending items? How does run() use an empty receipt?",
+            "def run(receipt):\n    return receipt.empty\n",
+        ),
+        (
+            "How does process() handle expired and pending items? How does run() use an empty receipt?",
+            "def run(receipt):\n    if receipt.empty:\n        cancel()\n",
+        ),
+        (
+            "How are expired and pending items processed? What happens with an empty receipt?",
+            "def notify(receipt):\n    if (\n        receipt.empty\n    ):\n        cancel()\n",
+        ),
+        (
+            "How does process() handle expired and pending items? What happens with an empty receipt?",
+            "def notify(receipt):\n    if receipt.empty:\n        cancel()\n",
+        ),
+    ],
+)
+def test_a_separately_requested_helper_stays_in_view(question: str, helper: str) -> None:
+    source = (
+        "def process(items):\n"
+        "    if items.expired:\n        discard(items)\n"
+        + "    prepare()\n" * 48
+        + "    if items.pending:\n        enqueue(items)\n\n"
+        + helper
+    )
+    selected = _selected({"jobs.py": source}, question)["jobs.py"]
+    assert set(range(55, 55 + helper.count("\n"))) <= selected
+
+
+@pytest.mark.parametrize("body", ["{ if (receipt.empty) { cancel(); } }", "receipt.empty"])
+def test_an_arrow_function_competes_with_a_named_routine(body: str) -> None:
+    source = (
+        "function process(items) {\n  if (items.expired) discard(items);\n"
+        + "  prepare();\n" * 48
+        + "  if (items.pending) enqueue(items);\n}\n"
+        f"const notify = (receipt) => {body};\n"
+    )
+    question = "How does process() handle expired and pending items? How does notify() use an empty receipt?"
+    assert 53 in _selected({"jobs.ts": source}, question)["jobs.ts"]
+
+
+def test_a_shared_condition_word_only_names_a_helper_when_marked_as_code() -> None:
+    source = (
+        "def prepare(batch):\n    if batch.expired:\n        discard(batch)\n"
+        + "    step()\n" * 48
+        + "    if batch.pending and batch.label:\n        write(batch)\n"
+        "\ndef label(entry):\n    if entry.label:\n        return prefix + entry.label\n"
+    )
+    files = {"jobs.py": source}
+    field = "How does a label affect expired and pending batches?"
+    call = "How does label() handle expired and pending batches with a prefix?"
+    assert _selected(files, field)["jobs.py"] == set(range(1, 54))
+    assert {55, 56, 57} <= _selected(files, call)["jobs.py"]
+
+
+@pytest.mark.parametrize("check", ["    if {}:  # {}\n", "    if ({}  # {}\n    ):\n"])
+def test_comments_cannot_supply_condition_terms(check: str) -> None:
+    source = (
+        "def process(enabled, retry):\n"
+        + check.format("enabled", "scheduled archive")
+        + "        step()\n"
+        + "    prepare()\n" * 48
+        + check.format("retry", "pending items")
+        + "        step()\n"
+        "\ndef notify(receipt):\n    return scheduled_archive(receipt.pending_items)\n"
+    )
+    selected = _selected({"jobs.py": source}, "Which pending items go to the scheduled archive?")[
+        "jobs.py"
+    ]
+    assert source.count("\n") in selected
+
+
+@pytest.mark.parametrize(
     "middle",
     [
         "    step()\n" * 96,

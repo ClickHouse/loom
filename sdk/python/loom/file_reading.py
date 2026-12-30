@@ -187,43 +187,77 @@ def _windows(
                 break
 
 
-def _checks(routine: Node) -> set[int]:
-    """Find conditions in the routine, excluding nested routines."""
-    checks = set()
-    stack = list(routine.named_children)
+def _checks(routine: Node, matches: list[set[str]]) -> dict[int, set[str]]:
+    """Match leaves of each condition, including continuations but excluding comments."""
+    checks: dict[int, set[str]] = defaultdict(set)
+    stack: list[tuple[Node, int | None]] = [(child, None) for child in routine.named_children]
     while stack:
-        node = stack.pop()
-        if node.type in _ROUTINES:
+        node, row = stack.pop()
+        if node.is_extra or node.type in _ROUTINES:
             continue
-        if (condition := node.child_by_field_name("condition")) is not None:
-            checks.add(condition.start_point.row)
-        stack.extend(node.named_children)
+        if row is not None and not node.named_child_count:
+            if words := matches[node.start_point.row] & _words(_text(node)):
+                checks[row].update(words)
+            continue
+        condition = node.child_by_field_name("condition")
+        for child in node.named_children:
+            stack.append((child, child.start_point.row if child == condition else row))
     return checks
 
 
-def _focus(windows: list[_Window], matches: list[set[str]], names: set[str]) -> Node | None:
+def _routine_name(routine: Node) -> str:
+    name = routine.child_by_field_name("name")
+    parent = routine.parent
+    if name is None and parent and parent.child_by_field_name("value") == routine:
+        name = parent.child_by_field_name("name")
+    return _text(name).lstrip("_")
+
+
+def _mentions(question: str, shared: set[str]) -> set[str]:
+    names = set()
+    for match in _WORD.finditer(question):
+        spelling = match[0]
+        words = _words(spelling)
+        # A word common to several predicates can describe the data. A call
+        # or a quoted name still identifies a routine with that spelling.
+        if (
+            words
+            and words <= shared
+            and not question[match.end() :].lstrip().startswith(("(", "`", "'", '"'))
+        ):
+            continue
+        names.add(spelling)
+    return names
+
+
+def _focus(windows: list[_Window], matches: list[set[str]], question: str) -> Node | None:
     """Narrow only if one routine explains checks that no single window covers."""
     routines = {w.routine for w in windows if w.routine is not None}
-    named = [r for r in routines if _text(r.child_by_field_name("name")).lstrip("_") in names]
-    if len(named) > 1:
-        return None
-    checks = {r: {i for i in _checks(r) if matches[i]} for r in routines}
-    if named and not any(checks[named[0]].issubset(w.lines) for w in windows):
-        return named[0]
-
-    # A common word in many conditions cannot identify a routine.
+    checks = {routine: _checks(routine, matches) for routine in routines}
     owners: dict[str, set[Node]] = defaultdict(set)
-    for routine, rows in checks.items():
-        for i in rows:
-            for word in matches[i]:
+    for routine, guards in checks.items():
+        for words in guards.values():
+            for word in words:
                 if word[0].isalpha():
                     owners[word].add(routine)
-    distinct = {term: next(iter(rs)) for term, rs in owners.items() if len(rs) == 1}
-    if len(distinct) < 2 or len(set(distinct.values())) != 1:
+    names = _mentions(question, {word for word, rs in owners.items() if len(rs) > 1})
+    named = [r for r in routines if _routine_name(r) in names]
+    if named:
+        if len(named) > 1 or not _words(_routine_name(named[0])):
+            return None
+        only = named[0]
+        if any(only not in rs for rs in owners.values()):
+            return None
+        rows = set(checks[only])
+    else:
+        distinct = {term: next(iter(rs)) for term, rs in owners.items() if len(rs) == 1}
+        if len(distinct) < 2 or len(set(distinct.values())) != 1:
+            return None
+        only = next(iter(distinct.values()))
+        rows = {i for i, words in checks[only].items() if words & distinct.keys()}
+    if len(rows) < 2 or any(rows.issubset(w.lines) for w in windows):
         return None
-    only = next(iter(distinct.values()))
-    rows = {i for i in checks[only] if matches[i] & distinct.keys()}
-    return None if any(rows.issubset(w.lines) for w in windows) else only
+    return only
 
 
 def _score(w: _Window, values: dict[str, float], seen: dict[str, set[str]]) -> float:
@@ -267,8 +301,7 @@ def _fit(window: _Window, sizes: list[int], chosen: set[int], space: int, count:
 def _routine_lines(
     windows: list[_Window], question: str, lines: list[str], matches: list[set[str]]
 ) -> set[int]:
-    names = {word for word in _WORD.findall(question) if _words(word)}
-    routine = _focus(windows, matches, names)
+    routine = _focus(windows, matches, question)
     if routine is None:
         return set()
     first = next(w for w in windows if w.routine == routine)
