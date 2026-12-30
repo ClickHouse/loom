@@ -20,6 +20,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.auth.context import OrgScopeFilter
+from server.core.naming import FINAL_SKIPS_RESERVED_EXACT
 
 
 def _rows_sql(ns: str) -> str:
@@ -123,9 +124,11 @@ async def owner_report(
     (rows_q, reads_q, usage_q), _ = build_queries(
         org=org, user_id=user_id, scope=scope, since_hours=since_hours, limit=limit
     )
-    rows = [dict(r) for r in await ch.query_all(rows_q[0], rows_q[1])]
-    reads = [dict(r) for r in await ch.query_all(reads_q[0], reads_q[1])]
-    usage = [dict(r) for r in await ch.query_all(usage_q[0], usage_q[1])]
+    # Each reads `loom.memory` under FINAL, and an org-wide scope's leaves out the reserved
+    # names, whose granules the table's index skips.
+    rows = [dict(r) for r in await ch.query_all(*rows_q, settings=FINAL_SKIPS_RESERVED_EXACT)]
+    reads = [dict(r) for r in await ch.query_all(*reads_q, settings=FINAL_SKIPS_RESERVED_EXACT)]
+    usage = [dict(r) for r in await ch.query_all(*usage_q, settings=FINAL_SKIPS_RESERVED_EXACT)]
     return {"rows": rows, "reads": reads, "usage": usage}
 
 

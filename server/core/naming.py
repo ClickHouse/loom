@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 import secrets
 from collections.abc import Iterable
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 NAMESPACE_MAX_LEN = 128
 
@@ -225,6 +225,21 @@ def not_reserved_sql(column: str = "namespace") -> str:
     of a read over `column`."""
     return f"NOT {reserved_name_sql(column)}"
 
+
+# The settings of a `FINAL` read whose scope leaves the reserved names out by
+# `not_reserved_sql`, of a table that carries the skip index `reserved_namespace_minmax` on
+# `reserved_name_sql`: sent, not left to a profile's default, since `FINAL` reads no skip
+# index without it. Exact mode is not needed while the table's other skip indexes are on
+# sort-key columns too: every version of a key shares their values.
+FINAL_SKIPS_RESERVED: Final = {"use_skip_indexes_if_final": 1}
+# The same for a table with a skip index on a column outside the sort key, as
+# `loom.memory`'s on `status` and `tags`: under `FINAL` that index can skip the granule of
+# a key's newest version and keep an older one, and exact mode reads every granule that
+# holds a version of a key the read keeps.
+FINAL_SKIPS_RESERVED_EXACT: Final = {
+    **FINAL_SKIPS_RESERVED,
+    "use_skip_indexes_if_final_exact_mode": 1,
+}
 
 # `not_reserved_sql` over `namespace`, in Postgres's regex operator.
 NOT_RESERVED_PG = f"namespace !~ '{RESERVED_NAME_PATTERN}'"

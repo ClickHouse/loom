@@ -17,6 +17,7 @@ from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params, label_scope, pg, pg_registry
+from server.core.naming import FINAL_SKIPS_RESERVED_EXACT
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.decision_schema import OUTCOME_KNOWN_TAG, OWNER_TAG
 from server.memory.store.reads import CURRENT_ROWS
@@ -181,7 +182,9 @@ async def count_by_owner(
         org=org,
         targets=None if namespace is None else [namespace],
     )
-    rows = await (ch or _default_client()).query_all(sql, params)
+    rows = await (ch or _default_client()).query_all(
+        sql, params, settings=FINAL_SKIPS_RESERVED_EXACT
+    )
     return [
         OwnerCount(
             str(r["place"]),

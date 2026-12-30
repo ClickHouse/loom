@@ -669,6 +669,7 @@ def test_the_journal_files() -> None:
         "533_import_chunks_apart_gate.sql",
         "534_decision_narrowing_keys_gate.sql",
         "535_ledger_reserved_namespace_index.sql",
+        "536_org_reads_reserved_namespace_index.sql",
     ]
 
 

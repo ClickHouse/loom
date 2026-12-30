@@ -471,6 +471,30 @@ be merged again, so a window over those months reads their reserved rows.
 tables builds the index into every part; it is a mutation, which no migration runs, so an
 operator runs it at a quiet time.
 
+The other org-wide reads of tables whose reserved namespaces hold rows skip them through
+the same index (migration 536): the speaker preview's namespace list (`documents`,
+`discussion_turns`), the vector index's namespace counts (`chunks`), a user's erasure
+export (`chunks`, `conversations`, `memory`, `audit_log`), the erasure's count of the
+memories a writer left and the decision owners' counts (`memory`), `memory.owner_report`
+(`memory`, `memory_usage_totals`), the decision namespaces and the namespaces holding a
+decision (`memory_records`), and the operator's audit summary and an org-wide
+`audit.query` (`audit_log`). The `memory` reads run under `FINAL` and send
+`naming.FINAL_SKIPS_RESERVED_EXACT`, which adds `use_skip_indexes_if_final_exact_mode = 1`:
+the table's skip indexes on `status`, `tags` and other columns outside the sort key would
+otherwise skip, under `FINAL`, the granule of a key's newest version and keep an older one,
+so the owner report would count a superseded decision as active. Exact mode also reads the
+granule past each end of a kept range. The `memory_records` read sends `naming.FINAL_SKIPS_RESERVED`, as the turn
+ledger's does, since its other index is on a sort-key column. On `chunks` the index is not
+among the text indexes `exclude_materialize_skip_indexes_on_merge` names, so merges build
+it whatever `knowledge_text_index_merges` says. Parts written before migration 536 read as
+before until a merge rewrites them, and the same `MATERIALIZE INDEX` step on each of these
+tables builds the index at once. The tables left out hold no reserved namespace's rows for
+their org-wide reads: the request's namespace names their rows (`events`,
+`code_search_outcome`, `memory_exposures`, `conversation_threads`, and `read_receipts`,
+whose `CHECK` refuses a reserved name), a reserved namespace holds a few state rows there
+(`knowledge_sources`, `code_index_state`, `knowledge_source_stats`), or the read lists its
+namespaces, which the sort key narrows to (`code_pr_history`).
+
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an
 empty table for its twin and refuses a table with rows, naming

@@ -1,15 +1,16 @@
-"""An org admin's ledger reads skip the granules of mirrors, code stores and derived
-shadows. Their scope leaves those namespaces out by the form of their names
-(`naming.not_reserved_sql`), a term the sort key cannot narrow to, so each ledger table
-carries a minmax skip index on the same expression, and the rows a read counts do not
-grow with those namespaces' rows. The reads run on clickhouse-local against the
-production table definitions."""
+"""An org admin's ledger reads, and the other org-wide reads of tables whose mirrors, code
+stores and derived shadows hold rows, skip those namespaces' granules. Their scope leaves
+those namespaces out by the form of their names (`naming.not_reserved_sql`), a term the
+sort key cannot narrow to, so each such table carries a minmax skip index on the same
+expression, and the rows a read counts do not grow with those namespaces' rows. The reads
+run on clickhouse-local against the production table definitions."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import re
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,12 @@ import pytest
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.core import naming
+from server.erasure.store import exports, writes_left
+from server.insights.store import admin as admin_store
 from server.insights.store import cost as cost_store
+from server.knowledge.store import speaker_matches, vector_index
+from server.memory.app import owner_report
+from server.memory.store import decision_owners, records
 from server.operations.base import Role
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
@@ -31,6 +37,20 @@ LEDGER_TABLES = (
     "agent_events_private",
     "agent_cost_rollup_daily",
     "agent_turn_usage",
+)
+# The other tables an org-wide read leaves the reserved namespaces out of by the same term,
+# whose reserved namespaces hold rows: the documents, turn maps, chunks and conversation
+# turns that mirrors and derived shadows hold, the memory, usage and decision records of
+# the shadows and the org layer, and their audit rows.
+ORG_READ_TABLES = (
+    "documents",
+    "discussion_turns",
+    "chunks",
+    "conversations",
+    "memory",
+    "memory_usage_totals",
+    "memory_records",
+    "audit_log",
 )
 ORG = "acme"
 # The rows of a granule, as each ledger table declares it.
@@ -52,11 +72,12 @@ DAY = date(2026, 6, 10)
 WINDOW = (date(2026, 6, 1), date(2026, 6, 30))
 
 
-def test_each_ledger_table_indexes_the_reserved_name_term() -> None:
-    """Fails when a ledger table loses its index, or the index's expression drifts from
-    the term `not_reserved_sql` negates: ClickHouse matches an index to a condition by
-    its expression, so a different text is an index no read uses."""
-    for table in LEDGER_TABLES:
+def test_each_table_an_org_wide_read_skips_reserved_names_in_indexes_the_term() -> None:
+    """Fails when a ledger table or another table an org-wide read leaves the reserved
+    namespaces out of loses its index, or the index's expression drifts from the term
+    `not_reserved_sql` negates: ClickHouse matches an index to a condition by its
+    expression, so a different text is an index no read uses."""
+    for table in (*LEDGER_TABLES, *ORG_READ_TABLES):
         indexes = re.findall(
             r"INDEX reserved_namespace_minmax (.+) TYPE (\w+) GRANULARITY (\d+)", ddl(table)
         )
@@ -188,3 +209,282 @@ def test_an_org_admins_ledger_reads_read_only_the_reserved_rows_at_a_shown_names
     # ledger its table under FINAL.
     for read, tables in zip(ch.read, (3, 2, 1), strict=True):
         assert read <= 2 * edges * GRANULE * tables, ch.read
+
+
+# The granules of each reserved namespace in each table an org-wide read reads below.
+ORG_READ_GRANULES = 6
+# The user whose rows the reads look for, the writer the erasure's count names, and the
+# owner tag the decision count reads: every row below is theirs.
+USER, WRITER, OWNER_TAG = "u1", "alice", "decision:owner:p1"
+# A day before the vector index's cutoff and the conversation export's `as_of`: the rows'
+# times are fixed, but the audit log's and the exposures', which their reads bound by the
+# clock.
+ROW_TIME, AS_OF = datetime(2026, 6, 10, 12), datetime(2026, 6, 11, tzinfo=UTC)
+
+
+def _granule(table: str) -> int:
+    """The rows of a granule, as `table` declares it."""
+    return int(re.findall(r"index_granularity = (\d+)", ddl(table))[0])
+
+
+def _held(table: str) -> int:
+    """The rows `OrgReadsCH` holds in `table`: the exposures and the service accounts hold
+    no reserved namespace's."""
+    reserved = len(RESERVED) * ORG_READ_GRANULES * _granule(table)
+    return sum(SHOWN.values()) + (reserved if table in ORG_READ_TABLES else 0)
+
+
+def _org_rows(table: str, namespace: str, n: int) -> str:
+    """`n` rows of `namespace` in `table`, each its own key, that each org-wide read below
+    keeps but for its reserved-name term: `USER`'s, written by `WRITER`, open decisions
+    of `OWNER_TAG`'s owner."""
+    ns, at = f"'{namespace}'", f"toDateTime64('{ROW_TIME}', 3)"
+    rows = f"FROM numbers({n})"
+    if table == "documents":
+        return (
+            "INSERT INTO loom.documents (org, namespace, source_uri, content, tags, metadata,"
+            f" version) SELECT '{ORG}', {ns}, toString(number), '', [],"
+            f" '{json.dumps({'source_kind': 'slack'})}', 1 {rows}"
+        )
+    if table == "discussion_turns":
+        return (
+            "INSERT INTO loom.discussion_turns (org, namespace, source_uri, revision, doc_id,"
+            " kind, item_type, time_precision, turn_speaker, turn_speaker_ref, turn_start_ms,"
+            " turn_end_ms, turn_file, turn_said_at, turn_char_start, turn_char_end,"
+            f" turn_permalink, turn_confidence, version) SELECT '{ORG}', {ns},"
+            " toString(number), 1, generateUUIDv4(), 'chat', 'thread', 'ms', [], [], [], [],"
+            f" [], [], [], [], [], [], 1 {rows}"
+        )
+    if table == "chunks":
+        return (
+            "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, tags,"
+            f" embedding_model, embedding, created_at, user_id) SELECT '{ORG}', {ns},"
+            f" toString(number), 0, '', [], 'm', [], {at}, '{USER}' {rows}"
+        )
+    if table == "conversations":
+        return (
+            "INSERT INTO loom.conversations (org, namespace, agent, user_id, thread_id, msg_id,"
+            f" role, content, ts) SELECT '{ORG}', {ns}, 'a', '{USER}', toString(number), '1',"
+            f" 'user', '', {at} {rows}"
+        )
+    if table == "memory":
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            " memory_id, memory_type, value, version, status, tags, actor)"
+            f" SELECT '{ORG}', {ns}, 'a', '{USER}', '-', toString(number), generateUUIDv4(),"
+            f" 'decision', '', 1, 'active', ['{OWNER_TAG}'], 'human:{WRITER}' {rows}"
+        )
+    if table == "memory_usage_totals":
+        # A shown namespace's rows count its memory rows' use; a reserved one's many rows
+        # are read whether or not they match one.
+        ids = "generateUUIDv4()" if naming.is_reserved_name(namespace) else "memory_id"
+        source = (
+            rows
+            if naming.is_reserved_name(namespace)
+            else f"FROM loom.memory WHERE org = '{ORG}' AND namespace = {ns}"
+        )
+        return (
+            "INSERT INTO loom.memory_usage_totals (memory_id, org, namespace, evidence_count,"
+            f" recall_count, used_count, harm_count) SELECT {ids}, '{ORG}', {ns}, 0, 1, 1, 0"
+            f" {source}"
+        )
+    if table == "memory_records":
+        return (
+            "INSERT INTO loom.memory_records (record_id, org, namespace, schema_id, schema_name,"
+            f" memory_key, status, version) SELECT generateUUIDv4(), '{ORG}', {ns},"
+            f" generateUUIDv4(), 'decision', toString(number % 1000), 'active', 1 {rows}"
+        )
+    if table == "audit_log":
+        return (
+            "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id)"
+            f" SELECT 'memory.revision', '{ORG}', {ns}, 'human:{WRITER}',"
+            f" '{json.dumps({'user_id': USER})}', toString(number) {rows}"
+        )
+    # memory_exposures: a read of a shown namespace's memory rows, each by its key.
+    return (
+        "INSERT INTO loom.memory_exposures (org, namespace, actor, agent, operation,"
+        f" returned_keys) SELECT '{ORG}', {ns}, 'human:bob', 'a', 'memory.search',"
+        f" [toString(number)] {rows}"
+    )
+
+
+class OrgReadsCH(KeptCH):
+    """`ORG_READ_TABLES`, each holding `SHOWN` and `ORG_READ_GRANULES` granules of each of
+    `RESERVED`, merged into one part, with the exposures of the shown memory rows and no
+    service account, read as a KeptCH that keeps the rows ClickHouse read for each
+    statement under a profile that turns `use_skip_indexes_if_final` off, so a `FINAL`
+    read skips a granule by an index only when it sends the setting, that narrows no
+    join's read by the keys of its other side, as a join past
+    `join_runtime_filter_exact_values_limit` keys does not, and that reads on one thread:
+    a `FINAL` read in the sort key's order on several splits its ranges into layers and
+    reads the granules at a layer's edge once for each layer, so its rows read grow with
+    the machine's cores."""
+
+    def __init__(self, path: Path) -> None:
+        setup = [ddl(t) for t in (*ORG_READ_TABLES, "memory_exposures", "service_accounts")]
+        for table in ORG_READ_TABLES:
+            setup += [_org_rows(table, ns, n) for ns, n in SHOWN.items()]
+            setup += [_org_rows(table, ns, ORG_READ_GRANULES * _granule(table)) for ns in RESERVED]
+            setup.append(f"OPTIMIZE TABLE loom.{table} FINAL")
+        setup += [_org_rows("memory_exposures", ns, n) for ns, n in SHOWN.items()]
+        super().__init__(path, *setup)
+        self.read: list[int] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        profile = {
+            "use_skip_indexes_if_final": 0,
+            "enable_join_runtime_filters_index_analysis": 0,
+            "max_threads": 1,
+        }
+        kw["settings"] = {**profile, **(kw.get("settings") or {})}
+        self.read.append(self.rows_read(sql, params, settings=kw["settings"]))
+        return await super().query_all(sql, params, **kw)
+
+
+async def _org_reads(ch: OrgReadsCH) -> list[tuple[str, set[str], tuple[tuple[str, ...], ...]]]:
+    """Each org-wide read, run in order: its name, the namespaces it answers, and the
+    tables each of its statements reads, in the order it sends them."""
+    scope = await auth_context.every_namespace_scope(ORG, labelled=True)
+    assert scope.label is not None and scope.label.targets is None
+    reads: list[tuple[str, set[str], tuple[tuple[str, ...], ...]]] = []
+    owners = await owner_report.owner_report(org=ORG, user_id=USER, scope=scope, ch=ch)
+    reads.append(
+        (
+            "owner report",
+            {r["namespace"] for part in owners.values() for r in part},
+            (("memory",), ("memory_exposures", "memory"), ("memory_usage_totals", "memory")),
+        )
+    )
+    found = await speaker_matches.discussion_namespaces(ORG, limit=100, ch=ch)
+    reads.append(("speaker preview's namespaces", set(found), (("discussion_turns", "documents"),)))
+    found = await vector_index.namespace_sizes(ORG, model="m", rows=1, ch=ch)
+    reads.append(("vector index's namespace sizes", set(found), (("chunks",),)))
+    found = await vector_index.namespaces_before(ORG, int(AS_OF.timestamp()), ch=ch)
+    reads.append(("vector index's namespaces before", set(found), (("chunks",),)))
+    chunks = await exports.export_knowledge(ORG, "user_id", USER, limit=1000, ch=ch)
+    reads.append(("erasure export's chunks", {r["namespace"] for r in chunks}, (("chunks",),)))
+    memory = await exports.export_memory(
+        ORG, "user_id", USER, include_tombstoned=False, limit=1000, ch=ch
+    )
+    reads.append(("erasure export's memory", {r["namespace"] for r in memory}, (("memory",),)))
+    turns, _ = await exports.export_conversations(
+        ORG,
+        "user_id",
+        USER,
+        include_tombstoned=False,
+        limit=1000,
+        max_bytes=1 << 20,
+        as_of=AS_OF,
+        ch=ch,
+    )
+    reads.append(
+        (
+            "erasure export's conversations",
+            {r["namespace"] for r in turns},
+            (("conversations",), ("conversations",)),
+        )
+    )
+    audit = await exports.export_audit_by_subject_substring(ORG, USER, limit=1000, ch=ch)
+    reads.append(
+        ("erasure export's audit rows", {r["namespace"] for r in audit}, (("audit_log",),))
+    )
+    written, _ = await writes_left.memories_written_left(
+        ORG, "nobody", [WRITER], shown=exports.Shown(), ch=ch
+    )
+    reads.append(("erasure's writes left", {ns for ns, _ in written}, (("memory",),)))
+    owned = await decision_owners.count_by_owner(ORG, None, {OWNER_TAG: 1}, ch=ch)
+    reads.append(("decision owners' counts", {c.namespace for c in owned}, (("memory",),)))
+    found = await records.decision_namespaces(ORG, ch=ch)
+    reads.append(("decision namespaces", set(found), (("memory_records",),)))
+    found = await records.namespaces_holding(ORG, "5", limit=100, ch=ch)
+    reads.append(("namespaces holding a decision", set(found), (("memory_records",),)))
+    # The operator's summary reads every org: one row for the org's one event type.
+    summary = await admin_store.audit_summary(3600, ch=ch)
+    reads.append(("audit summary", {str(int(r["cnt"])) for r in summary}, (("audit_log",),)))
+    return reads
+
+
+@sql_test
+def test_org_wide_reads_read_only_the_reserved_rows_at_a_shown_namespaces_edge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an org-wide read of a table whose reserved namespaces hold rows reads a
+    mirror's, a code store's or a derived shadow's rows past the granules at the edges of
+    a shown namespace's key range, a `FINAL` read that does not send
+    `use_skip_indexes_if_final` included, or when the read drops a shown namespace, one
+    whose name only starts as a reserved one does included."""
+
+    async def nothing_hidden(org: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(auth_context, "org_wide_read_hidden", nothing_hidden)
+    ch = OrgReadsCH(tmp_path)
+    reads = asyncio.run(_org_reads(ch))
+    shown = {name: set(SHOWN) for name, _, _ in reads}
+    shown["audit summary"] = {str(sum(SHOWN.values()))}
+    assert {name: answer for name, answer, _ in reads} == shown
+    # Every shown namespace meets a reserved one at both ends of its key range: the
+    # granule at each edge can hold reserved rows, and under FINAL ClickHouse also reads
+    # the granule past it, for the versions of the keys at the edge.
+    edges = 2 * len(SHOWN)
+    bounds = [
+        (f"{name}, statement {i}", sum(min(2 * edges * _granule(t), _held(t)) for t in tables))
+        for name, _, statements in reads
+        for i, tables in enumerate(statements, 1)
+    ]
+    assert len(bounds) == len(ch.read)
+    over = {
+        statement: (read, bound)
+        for (statement, bound), read in zip(bounds, ch.read, strict=True)
+        if read > bound
+    }
+    assert over == {}
+
+
+class VersionsCH(KeptCH):
+    """`loom.memory` holding one key of `SHOWN`'s first namespace in two parts: an active
+    version of `OWNER_TAG`'s decision, then a superseded version without the tag. Read
+    under a profile that turns
+    `use_skip_indexes_if_final_exact_mode` off, as ClickHouse's default did before it
+    turned it on, so a read has exact mode only when it sends it."""
+
+    def __init__(self, path: Path) -> None:
+        versions = [(1, "active", OWNER_TAG), (2, "superseded", "")]
+        rows = [
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            " memory_id, memory_type, value, version, status, tags, actor) SELECT"
+            f" '{ORG}', '{next(iter(SHOWN))}', 'a', '{USER}', '-', 'k',"
+            f" toUUID('00000000-0000-0000-0000-000000000001'), 'decision', '', {version},"
+            f" '{status}', arrayFilter(t -> t != '', ['{tag}']), 'human:{WRITER}'"
+            for version, status, tag in versions
+        ]
+        tables = ("memory", "memory_exposures", "memory_usage_totals")
+        super().__init__(path, *(ddl(t) for t in tables), *rows)
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        settings = {"use_skip_indexes_if_final_exact_mode": 0, **(kw.get("settings") or {})}
+        return await super().query_all(sql, params, settings=settings)
+
+
+@sql_test
+def test_a_memory_read_that_skips_reserved_names_under_final_reads_each_keys_newest_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `FINAL` read of `loom.memory` that sends `use_skip_indexes_if_final`
+    does not also send its exact mode: the table's skip indexes on `status` and `tags`
+    skip the part of a key's newest version, which is no longer active and no longer holds
+    the owner's tag, and the read counts the older one."""
+
+    async def nothing_hidden(org: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(auth_context, "org_wide_read_hidden", nothing_hidden)
+    ch = VersionsCH(tmp_path)
+
+    async def reads() -> dict[str, list[Any]]:
+        scope = await auth_context.every_namespace_scope(ORG, labelled=True)
+        owners = await owner_report.owner_report(org=ORG, user_id=USER, scope=scope, ch=ch)
+        owned = await decision_owners.count_by_owner(ORG, None, {OWNER_TAG: 1}, ch=ch)
+        return {"owner report": owners["rows"], "decision owners": owned}
+
+    assert asyncio.run(reads()) == {"owner report": [], "decision owners": []}
