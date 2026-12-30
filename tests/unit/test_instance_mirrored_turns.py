@@ -33,6 +33,29 @@ def _run() -> Any:
     )
 
 
+@pytest.mark.parametrize("dry", [True, False])
+async def test_mirrored_turns_require_readiness_even_with_the_switch_on(
+    monkeypatch: pytest.MonkeyPatch, dry: bool
+) -> None:
+    from server.cli import instance_activity
+    from server.knowledge.app import mirror_readiness
+    from server.settings import settings
+
+    async def unready() -> bool:
+        return False
+
+    run = _run()
+    run.bundle.manifest["content"] = {"a": ["docs"]}
+    run.bundle.rows = lambda section: int(section == "mirrored_turns")
+    monkeypatch.setattr(instance_activity.pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(mirror_readiness, "serving", unready)
+    with pytest.raises(bundle.TransferRefused, match="green mirror readiness"):
+        await instance_activity.transfer(run, dry=dry)
+
+
 def _record() -> dict[str, Any]:
     return {
         "items": [["docs", "manual", "doc:one", "proof"]],
