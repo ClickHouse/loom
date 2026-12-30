@@ -1743,8 +1743,10 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   which would name the decisions it ranked that the caller may not read. A timeout
   while checking a candidate's owner or reviewers could also identify a match. The
   ranking keeps its warnings private and keeps a partial answer out of Loom's
-  caches. A failed search of the whole mirror and checks made on admitted records
-  still report failures. The decisions served are credited no recall and recorded
+  caches. When the vector search fails and returns no decisions, both reads report
+  `item_decisions_dropped` with the reason `vector_leg_empty`. The warning names
+  neither a record nor its mirror. Checks on admitted records still report failures.
+  The decisions served are credited no recall and recorded
   in no exposure row (see Counts below). The
   `search.query` fold runs beside the home search and reads the addressed namespace's
   mirror alone, on a first page. It takes the mirror's decisions whatever that search's

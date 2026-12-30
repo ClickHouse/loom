@@ -89,6 +89,34 @@ async def test_an_unadmitted_decision_leaves_no_trace_on_either_read(
 
 
 @pytest.mark.parametrize("mcp", TRANSPORTS)
+async def test_a_failed_decision_search_reports_an_incomplete_answer_even_without_matches(
+    unmined: ItemDecisions,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    mcp: bool,
+) -> None:
+    from server.memory.app import retrieval
+
+    await unmined.mine()
+    search = retrieval.vector_search
+
+    async def failed(q: Any, **kwargs: Any) -> Any:
+        if q.namespace == unmined.mirror:
+            raise RuntimeError(
+                "Code: 10. DB::Exception: Not found column org: in block memory_key String String(size = 0)"
+            )
+        return await search(q, **kwargs)
+
+    monkeypatch.setattr(retrieval, "vector_search", failed)
+    body = {"namespace": ENG, "query": "zxqvbnm", "sections": ["memory"]}
+    found = await unmined.call("x", "search.query", body, mcp=mcp)
+    related = await unmined.precedents("x", mcp=mcp, query="zxqvbnm")
+    assert not found["memory"].get("results") and not related.get("precedents")
+    for answer, op in ((found, "loom_search"), (related, "decision.precedents")):
+        assert answer.get("degraded") == [f"{op}: item_decisions_dropped (vector_leg_empty)"]
+        assert unmined.mirror not in json.dumps(answer)
+
+
+@pytest.mark.parametrize("mcp", TRANSPORTS)
 async def test_a_private_ranking_timeout_names_no_decision_to_a_refused_reader(
     unmined: ItemDecisions,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
