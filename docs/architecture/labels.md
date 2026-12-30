@@ -3911,6 +3911,21 @@ tombstoned one included.
   on the served versions alone would instead let a caller without the label tombstone a
   summary whose evidence its readers still hold. `memory.unpin` answers a missing key
   when nothing is served.
+- **Version delete.** `memory.delete_version` removes the version its caller is served.
+  Its check then reads the key's newest version, and its recovery the key's head, under
+  the name that version is stored in, a derived shadow included, whatever the caller
+  reads, so a write it did not see, of any label set, is written back above its
+  tombstone. In a request the check judges what it read by the request's label scope of
+  the target (`handlers._caller_served`), and no audit row of the call takes the label
+  of a row the scope leaves out. A head the recovery reads before it writes a missing
+  tombstone again answers, when the scope leaves it out, as no head: `found=false`, with
+  the statements of a key with no head. A newest version the scope leaves out answers
+  `found=false` too, as another remover's tombstone does, and is still written back
+  above the tombstone as a served one is: the other writer's write stays, so the check
+  runs the statements of a key that moved on, not those of a delete that stands. A scope
+  that cannot be loaded fails the check, which stays owed. The `delete_version_check`
+  worker, which finishes an owed check for the system, has no caller and judges every
+  row it reads.
 - **Own writer.** `memory.update_by_id`, `memory.delete` and `memory.unpin` also admit the
   caller's own versions (`label_scope.OWN_ACTOR_COLUMNS`: the `actor` column of
   `loom.memory`), so the writer of a row its reach no longer admits may revise or delete

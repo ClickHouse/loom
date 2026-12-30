@@ -2966,7 +2966,9 @@ removed the key (`found=false`); one below this tombstone is written back above 
 stamped as this delete's own tombstone, unless this delete's tombstone already carries
 every column of that row a copy would carry, the remover's own stamps aside (that remover
 took the very row it checked), so a restore brings back the row it removed and a write
-after it lifts over the copy as over this tombstone. Under the Postgres authority the delete
+after it lifts over the copy as over this tombstone. A newest version the caller's label
+scope leaves out answers `found=false` either way, and is still written back
+([labels](labels.md#one-current-version-per-key)). Under the Postgres authority the delete
 reads the key's history once ClickHouse holds every row of the key committed (a write can
 answer at its commit, before ClickHouse has its row). The delete's own call does not wait
 for its own tombstone, which the check sets aside; a retry and the background worker do,
@@ -3069,7 +3071,8 @@ retry's tombstone of the same version when one committed, or writes one first wh
 came after the removed version, at a new version so the namespace's watermark moves, and
 then runs as after any tombstone: the delete finishes. When the key moved on, it writes
 nothing and answers `version_changed` (a live row) or `found=false` (another remover's
-tombstone). An insert that timed out can still commit late: every tombstone aimed at the
+tombstone, or in a request a head the caller's label scope leaves out). An insert that
+timed out can still commit late: every tombstone aimed at the
 same version (a late or retried insert, or a copy written back) is this same delete, so
 the check judges the newest version other than those, writes a live one back above all of
 them, and copies another remover's tombstone on top unless the newest of them already

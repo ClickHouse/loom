@@ -2257,7 +2257,8 @@ async def _recover_missing_tombstone(
     """Retry known pre-send races; an uncertain send leaves the check owed. The tombstone
     written here refuses the removed text or not as the check's choice says (`refuses`: a
     check without one refuses). `owes_job`: it commits the check's job
-    (`rerun_delete_check`)."""
+    (`rerun_delete_check`). A head the caller is not served answers as no head
+    (`_strong_head` with `served`)."""
     for _ in range(4):
         same_delete, others = await _after_checked(
             removed,
@@ -2275,7 +2276,7 @@ async def _recover_missing_tombstone(
             # Close this terminal check so it cannot starve newer recovery jobs.
             await _close_check(check)
             return MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
-        current = await _strong_head(removed)
+        current = await _strong_head(removed, served=True)
         # A same-version collision is invisible to the history's version range.
         if not unchanged(removed, current):
             await _close_check(check)
@@ -2312,7 +2313,9 @@ async def _key_moved_on(
     so the key's head is the row it removed; a head that already carries that row is
     left, and so is the other choice's tombstone, which holds the row this delete names.
     A write still in flight lands above it (`write_fence`, whose module docstring says
-    how under each authority)."""
+    how under each authority). A newest version the caller is not served
+    (`_caller_served`) answers `found=False`, as for a key with no head, and is written
+    back all the same, its label noted for no audit row of the call."""
     same_delete, others = await _after_checked(
         existing, checked=checked, tombstone=tombstone, withdrawn=withdrawn
     )
@@ -2320,6 +2323,7 @@ async def _key_moved_on(
         return None
     row = await _version_row(existing, max(others))
     gone = row.tombstoned_at is not None  # another remover took the key
+    hidden = not await _caller_served(row)
     top = max([tombstone, *same_delete])
     # A copy of the other choice's tombstone under this delete's marker would read as a
     # tombstone this delete wrote, with the refusal or without it as this choice says.
@@ -2330,8 +2334,9 @@ async def _key_moved_on(
     ):
         # A sweep's marker stays on the sweep's tombstone, which keeps the writes it caught.
         trace = delete_version_trace(checked, withdrawn=withdrawn) if gone else None
-        await _write_above(row, tombstone=top, source_trace=trace)
-    if gone:
+        with audit_label.unnoted() if hidden else nullcontext():
+            await _write_above(row, tombstone=top, source_trace=trace)
+    if gone or hidden:
         return MemoryDeleteVersionOutput(tombstoned=False, found=False)
     return MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
 
@@ -2530,7 +2535,9 @@ async def _write_above(row: Any, *, tombstone: int, source_trace: str | None = N
     """`row` written again above `tombstone` (`_above_lift_band`), `source_trace` replacing
     its own when given. Under Postgres a write below the head never becomes the head, so
     `row` is copied only when the head is the tombstone itself, and only over that very
-    head: a write landing since refuses the copy (`ADMISSION_CONTENDED`)."""
+    head: a write landing since refuses the copy (`ADMISSION_CONTENDED`). Only this
+    delete's own tombstone lets the copy through, so the head is read whatever the caller
+    is served: any other head, served or not, leaves the copy unwritten."""
     import server.memory.store as memory_repo
 
     if not pg.enabled():
@@ -2560,24 +2567,53 @@ def _copy_above(row: Any, tombstone: int, source_trace: str | None) -> dict[str,
     )
 
 
-async def _strong_head(row: Any) -> Any:
-    """The key's head under the identity of `row`, a tombstone included, read strongly."""
+async def _strong_head(row: Any, *, served: bool = False) -> Any:
+    """The key's head under the identity of `row`, a tombstone included, read strongly. In
+    a request, a head of a derived shadow is read under the shadow's name whatever the
+    caller may read (a scope of the bare shadow would read every label set's rows there
+    too) and noted for the call's audit rows only when the caller is served it
+    (`_caller_served`): a note of a head the caller is not served would drop the call's
+    audit row from its own audit list. With `served`, such a head answers None, as for a
+    key with no head. Any other head is read under the request's label scope of `row`'s
+    namespace, which leaves out the heads the caller is not served, and a worker's under
+    the plain filter, which leaves out none."""
     import server.memory.store as memory_repo
 
-    return await memory_repo.get_by_key(
-        Identity(
-            org=row.org,
-            namespace=row.namespace,
-            agent=row.agent,
-            user_id=row.user_id,
-            session_id=row.session_id,
-        ),
-        row.memory_key,
-        fresh=True,
-        strong=True,
-        include_tombstoned=True,
-        scope=WHOLE_NAMESPACE,
+    identity = Identity(
+        org=row.org,
+        namespace=row.namespace,
+        agent=row.agent,
+        user_id=row.user_id,
+        session_id=row.session_id,
     )
+    read: dict[str, Any] = {
+        "fresh": True,
+        "strong": True,
+        "include_tombstoned": True,
+        "scope": WHOLE_NAMESPACE,
+    }
+    if current_auth() is None or not naming.is_shadow(row.namespace):
+        return await memory_repo.get_by_key(identity, row.memory_key, **read)
+    head = await memory_repo.get_by_key_for_write(identity, row.memory_key, **read)
+    if head is None:
+        return None
+    if await _caller_served(head):
+        audit_label.note(head)  # as `get_by_key` notes the head it serves
+        return head
+    return None if served else head
+
+
+async def _caller_served(row: Any) -> bool:
+    """Whether the caller is served `row`, a version of the key a delete's check read
+    whatever the caller may read: whether the request's label scope of the row's target
+    keeps it, as a read of the key under that scope does (`label_scope.admits`). A worker,
+    and a request with auth off, has no caller to hide a row from and judges every row, as
+    its plain label scope reads them. A scope that cannot be loaded raises, and the check
+    stays owed."""
+    if current_auth() is None:
+        return True
+    scope = await label_scope.scope(row.org, [naming.target_of(row.namespace)])
+    return label_scope.admits(row, scope, table="loom.memory")
 
 
 async def _write_tombstone_row(
