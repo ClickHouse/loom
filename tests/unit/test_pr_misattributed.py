@@ -199,6 +199,34 @@ async def test_the_items_sync_marks_the_ledger_before_it_builds_its_rows(
     assert done == ["mark", "row"]
 
 
+@pytest.mark.parametrize("error", [None, github.GitHubError("404")], ids=["no_prs", "no_answer"])
+@pytest.mark.asyncio
+async def test_a_sync_that_stores_nothing_marks_the_ledger_with_the_new_fork(
+    monkeypatch: pytest.MonkeyPatch, error: Exception | None
+) -> None:
+    """Fails when an entry moved to a fork without pull requests of its own keeps the first
+    fork's mark, so that the first fork's pull requests go on counting."""
+    state = {closing.REMOTE_HISTORY: "SomeFork/w"}
+
+    class Repo:
+        async def get_state(self, _org: str, _ns: str, key: str) -> str:
+            return state.get(key, "")
+
+        async def set_state(self, _org: str, _ns: str, key: str, value: str) -> None:
+            state[key] = value
+
+    async def merged(*_: Any) -> list[Any]:
+        if error:
+            raise error
+        return []
+
+    monkeypatch.setattr(worker, "_merged_prs", merged)
+    cfg = _entry("code-z-fork", "NextFork/w")
+    answered = await worker._sync_repo(cfg, Repo(), worker.CodePrHistoryResult(), None)  # type: ignore[arg-type]
+    assert answered is (error is None)
+    assert state == {closing.REMOTE_HISTORY: "NextFork/w"}
+
+
 @pytest.fixture
 def asked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The namespaces the count is asked of; the fork's holds 12 rows from before the mark."""

@@ -816,6 +816,9 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Kee
     else:
         since = naive_utc_now() - timedelta(days=30 * settings.code_pr_backfill_months)
 
+    # Before the read, so a remote that answers with nothing, or not at all, is marked too;
+    # and before the rows' `created_at`.
+    await closing.note_remote(cfg, repo)
     try:
         # Only PRs merged INTO this entry's branch: a release-branch namespace
         # is about its backports, not master's firehose.
@@ -836,7 +839,6 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Kee
         result.cursor = cursor_raw
         return True
 
-    await closing.note_remote(cfg, repo)  # its time is before the rows' `created_at`
     rows, bodies = await pr_rows(repo, org, ns, prs, repository=cfg.remote_repo)
     await keep.blank("code_pr_history", rows)
     pass_context.check_stop()  # after the GitHub reads: a lost lease writes nothing

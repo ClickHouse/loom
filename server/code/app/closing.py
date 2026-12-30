@@ -97,7 +97,7 @@ def _cut(row: Mapping[str, Any]) -> bool:
 
 
 async def note_remote(cfg: Any, repo: Any) -> None:
-    """Mark the ledger with a differently named remote before the first write from it, and
+    """Mark the ledger with a differently named remote before the first read from it, and
     again when the entry has another such remote: the time of the mark is where its history
     starts. A "1" names no remote and stands."""
     if cfg.remote_repo == cfg.repo:
