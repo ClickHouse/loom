@@ -856,6 +856,7 @@ CALLER_ROLES = {
     ("server/core/schema/content_migrate.py", "apply_shard"): "writer",
     ("server/erasure/app/content_compaction.py", "compact_shard"): "writer",
     ("server/knowledge/app/content_backups.py", "back_up"): "writer",
+    ("server/knowledge/app/content_cutover.py", "cutover_namespace"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
     ("server/knowledge/app/content_erasure.py", "_finish_shard"): "writer",
@@ -904,6 +905,8 @@ CALLER_ROLES = {
     ("server/knowledge/app/shard_reads.py", "_mirror_kept"): "search",
     ("server/knowledge/store/shard_heads.py", "statement"): "search",
     ("server/knowledge/store/shard_segments.py", "_rows"): "search",
+    ("server/knowledge/store/shard_sync.py", "_insert_members"): "writer",
+    ("server/knowledge/store/shard_sync.py", "statement"): "search",
 }
 _RESOLVERS = {
     "writer_client": "writer",
