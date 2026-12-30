@@ -48,9 +48,10 @@ def _row(
     namespace: str = SHADOW,
     status: str = "active",
     source: str = "",
+    expires_at: str = "NULL",
 ) -> dict[str, str]:
     """One version of the key `k`, in the target's shadow unless `namespace` says
-    otherwise, under the identity `agent`, as SQL literals; `source` is its
+    otherwise, under the identity `agent`, as SQL values; `source` is its
     `source_resource_id`, which a lineage names."""
     return {
         "org": f"'{ORG}'",
@@ -68,6 +69,7 @@ def _row(
         "actor": f"'{actor}'",
         "label_set_id": str(label_set),
         "source_resource_id": f"'{source}'",
+        "expires_at": expires_at,
     }
 
 
@@ -215,19 +217,34 @@ async def test_a_lineage_names_a_served_row_before_a_newer_superseded_one(
     assert lineage.source_resource_id == "served"
 
 
-async def test_a_lineage_names_the_readers_newer_kept_row_over_the_targets(
+async def test_a_lineage_names_the_readers_newer_own_row_over_the_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The reader's own kept row in the shadow is newer than the target's row of the key:
-    the lineage names the kept row, as `memory.get` serves the newer of the two. Fails
-    when the target's row answers first."""
+    """The reader's own row in the shadow is newer than the target's row of the key: the
+    lineage names the own row, as `memory.get` serves the newer of the two. Fails when the
+    target's row answers first."""
     kept = KeptCH(tmp_path, ddl("memory"))
     await _insert(
         kept,
         _target_row(THEIRS, agent="a", version=1, source="target"),
-        _row(MINE, actor=WRITER, agent="a", version=2, source="kept"),
+        _row(MINE, actor=WRITER, agent="a", version=2, source="own row"),
     )
     reader, _ = own_reader("own_only")
     _install(monkeypatch, reader)
     lineage = await dedup._lineage_from_memory_tags(_lineage(monkeypatch, kept))
-    assert lineage.source_resource_id == "kept"
+    assert lineage.source_resource_id == "own row"
+
+
+async def test_a_lineage_names_no_row_past_its_expiry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The newer of two served rows of the key is past its `expires_at`: the lineage names
+    the live one, as `memory.get` serves it. Fails when the expired row answers."""
+    kept = KeptCH(tmp_path, ddl("memory"))
+    await _insert(
+        kept,
+        _target_row(MINE, agent="a", version=1, source="live"),
+        _target_row(THEIRS, agent="b", version=2, expires_at="now() - INTERVAL 1 DAY"),
+    )
+    lineage = await dedup._lineage_from_memory_tags(_lineage(monkeypatch, kept))
+    assert lineage.source_resource_id == "live"

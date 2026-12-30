@@ -2299,8 +2299,8 @@ then the newest, as a wildcard read picks it (`WILDCARD_KEY_ORDER`); `memory.get
 its source row the same way, under the same label condition (the sets the caller reads on
 its own rows alone and the versions a publication request lets in included), leaving out a
 row past its `expires_at` as `memory.get` does. `memory.lineage` of a memory never promoted
-names the same row, of those its scope reads with no requested version. A past-time read
-by key, `memory.history`
+names the same row of those its scope reads with no requested version, and leaves out a
+row past its `expires_at` too. A past-time read by key, `memory.history`
 and `memory.changes` judge the key by that row too (`past_time._HEAD_BY_KEY`, and
 `pg_memory.served_key_heads` under the Postgres authority), so `memory.changes` lists and
 counts the key once.
@@ -2856,8 +2856,10 @@ names none reads fewer rows than the caller may read, never more.
 holds the read's `FROM`, or in a helper of it that reads no labelled table itself, and lists
 each one that still names none with why (the history and as-of reads, the Postgres heads
 and the reads paired with them, a write's reads of its peers, and the rest still to
-convert). It does not see a condition rendered in a function that the read's own function
-does not call, such as one a handler renders and passes to a store function. An answer
+convert); a helper is listed with each read that calls it, so a new caller is checked. It
+does not see a condition rendered in a function that the read's own function does not
+call, such as one a handler renders and passes to a store function, nor a helper called as
+a method (`self._x()`), which its call graph does not resolve. An answer
 that could not be verified, a check that fails and a process with no check installed admit
 nothing, and an unverified answer marks the reply the server's. A request loads at most
 `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for the rows it serves, and checks only
@@ -4604,10 +4606,10 @@ lessons, the memory heads a hit's code links and the out-of-date marks are read 
 `code_links.served_heads` and `heads_by_identity`) reads no requested version either
 (`label_scope.without_requested`). The worklist's stale verifications and duplicates, and
 `memory.dedup_list`, report on the namespace's rows too, and list no requested version,
-and `memory.dedup_resolve` settles none. Neither do `memory.inspect`, `memory.lineage`,
-the curator's and the mentor's reads, a namespace's summary, taxonomy and tuning reads,
-`memory.ask`'s lookups, `memory.aggregate`, nor a read that picks rows to delete, to check
-a write against, or to cite as evidence. The triples are read once per request
+and `memory.dedup_resolve` settles none. `memory.inspect`, `memory.lineage`, the curator's
+and the mentor's reads, a namespace's summary, taxonomy and tuning reads, `memory.ask`'s
+lookups and `memory.aggregate` read no requested version either, nor does a read that picks
+rows to delete, to check a write against, or to cite as evidence. The triples are read once per request
 (`namespace_labels.requested_rows`), and each open request is checked again against the
 holder's grants, lists and sources before it admits anyone
 (`publish_requests.still_holds`), so a holder who loses one of them stops reading the row

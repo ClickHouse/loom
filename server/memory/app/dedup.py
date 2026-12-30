@@ -74,10 +74,8 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
     in_label = await label_scope.where(
         params, org=input.org, targets=[input.namespace], table="loom.memory", requested=False
     )
-    # The row a key read with an open axis serves (`WILDCARD_KEY_ORDER`): a served row before
-    # one that is not, then the newest, the shadow's kept version among them. The target and
-    # its shadow can hold the key under one identity, so the name and the identity end the
-    # order and one row answers.
+    # As a key read with an open axis picks it; the name and identity make it total (target
+    # and shadow can share an identity).
     row = await ch.query_one(
         f"""
         SELECT tags, created_at, user_id, agent, actor, source_trace, source_resource_id,
@@ -87,6 +85,7 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
           AND {in_label}
           AND memory_key = {{k:String}}
           AND tombstoned_at IS NULL
+          AND (expires_at IS NULL OR expires_at > now())
         ORDER BY {WILDCARD_KEY_ORDER}, namespace, agent, user_id, session_id
         LIMIT 1
         """,
