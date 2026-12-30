@@ -142,7 +142,8 @@ predicate has live memories in other categories, the search computes over those 
 the answer `[category filter broadened]`. A revised memory is live: the amounts written
 with the value it replaced still count beside those of its current value. Each listed
 item names the memory it was read from (`memory_key`), and the row that carries the
-answer in `results` names the memories of the items it prints (`derived_from`).
+answer in `results` names the memories of the items it prints and, for a sum, of the item
+its unit was read from (`derived_from`).
 
 `LOOM_READS_LLM_FREE=true` applies the same rule to every search, whatever its recipe or budget, and
 to every other read: a search also skips the spelling-fix embedding and runs no
@@ -1075,33 +1076,30 @@ key is no pin on the turn; it leaves out a chunk and a current-state observation
 same reason, and a governed definition, whose text is the approved shared copy and no
 memory row's. It prints each trusted fact from the window's hit of that same stored row:
 one key holds a row for each writer and session, so when the window holds two rows of one
-key, a pin or an attestation on one marks no other. It judges no trusted fact whose key
-the window prints more than once (another row of the key, or a typed record written for
-the memory): the note the synthesis reads names the fact by its key, which stands for two
-texts there, so the ask reports no premise conflict with that fact. The other model calls
-of the ask, the premise check among them, are cached under the request's `llm_cache` and
-the rules of the [response cache](../../architecture/llm-architecture.md#response-cache).
-The ask publishes one list of keys when its window is settled, and every model response
-it caches from then on lists it: the keys of each row of the window and of each ranked
-row the window leaves out. A model call of the ask that prints memory rows while the list
-is empty runs outside the cache. A hit is listed under its own key and under the keys of
-the memories it quotes, as its leg read them: a chunk's parent memory
-(`parent_memory_key`), the memories a session digest compressed, the memory a
-current-state observation repeats and the memories whose derived facts a derived
-aggregate lists (`derived_from`). A derived aggregate is a count, a sum or a date span
-over derived facts, and lists the object, amount and date of up to eight of them. A
-synthesis prompt stands for the ranked rows the window leaves out with one line (their
-count, a date span and some of their keys), the choice of the facts whose source turns to
-open prints them as candidates, and the consistency check reads an answer written from
-such a prompt. An entity summary restates memories and carries none of their keys, so a
-call that prints one runs outside the cache too. A hit that neither quotes nor restates a
-memory row (the interval between two event dates, which prints the dates alone, and a
-typed record or a session passage with no parent memory) is listed under its own key. A
-stored answer lists each hit of its window under the hit's own key alone, since the read
-that serves it compares that list with the fresh window. So an answer is not stored when
-its window holds a hit that quotes a memory under another key (a chunk with a parent
-memory, a digest of memories it names, an observation, a derived aggregate) or an entity
-summary.
+key, a pin or an attestation on one marks no other. The other model calls of the ask, the
+premise check among them, are cached under the request's `llm_cache` and the rules of the
+[response cache](../../architecture/llm-architecture.md#response-cache). The ask
+publishes one list of keys when its window is settled, and every model response it caches
+from then on lists it: the keys of each row of the window and of each ranked row the
+window leaves out. A model call of the ask that prints memory rows while the list is
+empty runs outside the cache. A hit is listed under its own key and under the keys of the
+memories it quotes, as its leg read them: a chunk's parent memory (`parent_memory_key`),
+the memories a session digest compressed, the memory a current-state observation repeats
+and the memories whose derived facts a derived aggregate lists (`derived_from`). A
+derived aggregate is a count, a sum or a date span over derived facts, and lists the
+object, amount and date of up to eight of them; a sum also prints the unit of the first
+fact that carries one, and names that fact's memory. A synthesis prompt stands for the
+ranked rows the window leaves out with one line (their count, a date span and some of
+their keys), the choice of the facts whose source turns to open prints them as
+candidates, and the consistency check reads an answer written from such a prompt. An
+entity summary restates memories and carries none of their keys, so a call that prints
+one runs outside the cache too. A hit that neither quotes nor restates a memory row (the
+interval between two event dates, which prints the dates alone, and a typed record or a
+session passage with no parent memory) is listed under its own key. A stored answer lists
+each hit of its window under the hit's own key alone, since the read that serves it
+compares that list with the fresh window. So an answer is not stored when its window
+holds a hit that quotes a memory under another key (a chunk with a parent memory, a
+digest of memories it names, an observation, a derived aggregate) or an entity summary.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text

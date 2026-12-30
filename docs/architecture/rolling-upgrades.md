@@ -27911,20 +27911,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       current-state observation repeats and the memories whose derived facts a derived
       aggregate lists (`derived_from`). A derived aggregate is a count, a sum or a date
       span over derived facts, and lists the object, amount and date of up to eight of
-      them. N serves those keys in `derived_from` of a `memory.search` hit of a digest, of
-      an observation and of a derived aggregate, the one field an ask reads them from, and
-      names in each item of `derived_aggregate` the memory its fact was read from
-      (`memory_key`). N-1 serves an empty `derived_from` there and no `memory_key` on an
-      item, so during the upgrade a client reads the keys or none by the replica that
-      answers, and `context.pack` prints `derived_from=` on such a hit's line on N alone.
-      An entity summary restates memories and carries none of their keys: on N a model
-      call of the ask that prints one runs outside the cache, as does one that prints
-      memory rows while the ask has published no key. A hit that neither quotes nor
-      restates a memory row (the interval between two event dates, which prints the dates
-      alone, and a typed record or a session passage with no parent memory) is listed
-      under its own key on both builds. A precedent (`loom.memory_ask_precedents`) lists
-      each hit of its window under the hit's own key alone on both builds, since the read
-      that serves a precedent compares that list with the fresh window. N stores no
+      them; a sum also prints the unit of the first fact that carries one, and names that
+      fact's memory. N serves those keys in `derived_from` of a hit of a digest, of an
+      observation and of a derived aggregate, the one field an ask reads them from,
+      wherever the hit is served (`memory.search`, the `results` of `memory.ask`,
+      `search.query`), and names in each item of `derived_aggregate` the memory its fact
+      was read from (`memory_key`). N-1 serves an empty `derived_from` there and no
+      `memory_key` on an item, so during the upgrade a client reads the keys or none by
+      the replica that answers, and `context.pack` prints `derived_from=` on such a hit's
+      line on N alone. An entity summary restates memories and carries none of their keys:
+      on N a model call of the ask that prints one runs outside the cache, as does one
+      that prints memory rows while the ask has published no key. A hit that neither
+      quotes nor restates a memory row (the interval between two event dates, which prints
+      the dates alone, and a typed record or a session passage with no parent memory) is
+      listed under its own key on both builds. A precedent (`loom.memory_ask_precedents`)
+      lists each hit of its window under the hit's own key alone on both builds, since the
+      read that serves a precedent compares that list with the fresh window. N stores no
       precedent for a window that holds a hit that quotes a memory under another key (a
       chunk with a parent memory, a digest of memories it names, an observation, a derived
       aggregate) or an entity summary. N-1 stores a precedent for such a window, caches
@@ -27939,15 +27941,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `precedent_rows_deleted` of `memory.redact` count on N the deleted rows of the
       redacted memory's own namespace (the `memory.ask` responses and precedents asked
       there and the `code.ask` answers written from its memory) and on N-1 every deleted
-      row of the org; the delete is the same statement on both. N's premise check judges
-      no pinned or human-verified row whose key the window prints more than once, so an
-      ask can name a premise conflict with such a row on an N-1 replica that N does not.
-      No operator step is needed. After a rollback N-1 stores what it stored before, and
-      serves and deletes the rows N stored by the keys they list; a rollback needs no
-      step. `tests/unit/test_ask_cache_window_keys.py`,
-      `tests/unit/test_ask_premise_check.py`, `tests/unit/test_profile_redaction.py` and
-      `tests/unit/test_erasure_cache_key_axis.py` check N's side, and the mixed-version
-      gate does not check this rule.
+      row of the org; the delete is the same statement on both. No operator step is
+      needed. After a rollback N-1 stores what it stored before, and serves and deletes
+      the rows N stored by the keys they list; a rollback needs no step.
+      `tests/unit/test_ask_cache_window_keys.py`, `tests/unit/test_profile_redaction.py`
+      and `tests/unit/test_erasure_cache_key_axis.py` check N's side, and the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

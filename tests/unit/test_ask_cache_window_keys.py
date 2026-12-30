@@ -186,6 +186,27 @@ async def _aggregate() -> Any:
     return _derived_evidence_hit(aggregate | {"op": "count"}, [], namespace="ns")
 
 
+@pytest.mark.asyncio
+async def test_a_sum_names_the_memory_its_unit_was_read_from() -> None:
+    """A sum over nine derived facts prints eight of them, and its unit is the ninth's,
+    the first that carries one. The hit names that fact's memory beside the eight
+    printed. Fails when the hit names the printed facts alone: the answer then prints a
+    writer's unit under no key whose delete removes a cached response written from it."""
+    facts = [
+        {"object": f"trip {n}", "numeric_value": 50.0, "unit": "", "memory_key": f"trip_{n}"}
+        for n in range(8)
+    ]
+    facts.append({"object": "rail", "numeric_value": 0.0, "unit": "euros", "memory_key": "rail"})
+    summed = {"cnt": len(facts), "s": 400.0, "a": 44.4, "source_classes": []}
+    aggregate = await fetch_derived_aggregate(_GrabCH([[summed], facts]), org="o", namespace="ns")
+    assert aggregate is not None
+    hit = _derived_evidence_hit(aggregate | {"op": "sum"}, [], namespace="ns")
+    assert "total = 400 euros" in hit.content_excerpt and "rail" not in hit.content_excerpt
+    assert hit.derived_from == [*(f"trip_{n}" for n in range(8)), "rail"]
+    counted = _derived_evidence_hit(aggregate | {"op": "count"}, [], namespace="ns")
+    assert counted.derived_from == [f"trip_{n}" for n in range(8)]
+
+
 def _chunk(key: str, parent: str, text: str) -> _MemorySearchHit:
     """A chunk hit: a passage of the long value stored under the memory `parent`."""
     return _MemorySearchHit(

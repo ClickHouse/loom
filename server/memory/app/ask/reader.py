@@ -4,7 +4,6 @@ length and the premise check."""
 from __future__ import annotations
 
 import logging
-from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -14,7 +13,6 @@ from server.memory.app.ask.pool import _AskRun
 from server.memory.app.ask.question_shapes import is_count_intent
 from server.memory.app.ask.result import _keys_of
 from server.memory.app.ask.synthesis import _holds_unkeyed_text, _uncached_when, _unkeyed_hit
-from server.memory.domain.prompt_fence import printed_key
 from server.memory.domain.search_types import RowKey, hit_row_key, names_row, stored_namespace
 from server.observability import degradations
 
@@ -128,9 +126,8 @@ async def _check_premise(run: _AskRun, *, llm: Any, llm_cheap: Any) -> tuple[Any
     a hit that prints text no memory key of the hit names (`synthesis._unkeyed_hit`), a
     hit keyed for the hit that quotes another row (`_QUOTING_SOURCES`) and a governed
     definition, whose text is the shared copy's. Each prompt holds the text of the hit
-    whose own stored row is the trusted one (`_trusted_in_pool`), and only when the window
-    prints that row's key once (`_shown_once`). Its prompts print memory rows, so the call
-    runs outside the response cache while the ask has published no key
+    whose own stored row is the trusted one (`_trusted_in_pool`). Its prompts print memory
+    rows, so the call runs outside the response cache while the ask has published no key
     (`synthesis._holds_unkeyed_text`). What each kind of hit holds:
     docs/features/memory/search-and-ask.md, "memory.ask"."""
     search_input, _settings = run.search_input, run.settings
@@ -143,7 +140,7 @@ async def _check_premise(run: _AskRun, *, llm: Any, llm_cheap: Any) -> tuple[Any
             and str(getattr(m, "source", "") or "") not in _QUOTING_SOURCES
             and not getattr(m, "governed", None)
         ]
-        trusted = _shown_once(await _trusted_in_pool(search_input, own_text), run.memories)
+        trusted = await _trusted_in_pool(search_input, own_text)
         if trusted:
             from server.memory.app import answer_consistency as _acp
 
@@ -164,25 +161,6 @@ def _ac_premise_default() -> Any:
     from server.memory.app.answer_consistency import PremiseVerdict
 
     return PremiseVerdict()
-
-
-def _shown_once(trusted: list[tuple[Any, Any]], window: list[Any]) -> list[tuple[Any, Any]]:
-    """`trusted` less each row whose key more than one hit of `window` prints under:
-    another row of the key, or a typed record written for the memory. The note the
-    synthesis reads names a trusted row by its key (`answer_consistency.premise_note`),
-    and the window prints every hit of a key under the same `[key]`
-    (`prompt_fence.printed_key`), so the note would not say which of those texts is the
-    trusted one. Such a row is not judged, and the ask reports no premise conflict with
-    it."""
-    printed = Counter(printed_key(str(getattr(m, "memory_key", "") or "")) for m in window)
-    once = [(hit, row) for hit, row in trusted if printed[printed_key(str(hit.memory_key))] == 1]
-    if len(once) < len(trusted):
-        logger.info(
-            "memory.ask premise check: %d trusted row(s) not judged, the window prints "
-            "their key more than once",
-            len(trusted) - len(once),
-        )
-    return once
 
 
 async def _trusted_in_pool(search_input: Any, memories: list[Any]) -> list[tuple[Any, Any]]:

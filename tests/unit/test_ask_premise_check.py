@@ -536,81 +536,29 @@ async def test_premise_check_prints_each_trusted_row_from_its_own_hit() -> None:
     assert "memory [k] (human-verified) contradicts." in ac.premise_note(v)
 
 
-class _ConflictWithEveryTrustedRow(_FakeLLM):
-    """A model that answers each premise prompt with a conflict with the row the prompt
-    prints, and any other prompt with its one reply."""
-
-    async def complete(self, system: str, user: str, max_tokens: int = 0, **kw: Any) -> Any:
-        self.calls.append((system, user))
-        text = self._replies[0]
-        if system == ac._PREMISE_SYSTEM:
-            (key,) = re.findall(r"^\[([^\]]+)\] \(", user, flags=re.MULTILINE)
-            text = json.dumps({"conflict": True, "memory_key": key, "premise": "PR 117959 merged"})
-        return SimpleNamespace(text=text, model=self.model)
-
-
-_OPEN = "PR 117959 is still open, waiting on CI."
-_MERGED = "PR 117959 merged on Monday."
-# The hit a window holds beside the pinned row of `m_pin`, under that row's key.
-_SAME_KEY = {
-    "another_users_row": lambda: _hit("m_pin", _MERGED, user="u2"),
-    "a_typed_record_of_the_memory": lambda: _record_of("m_pin", _MERGED),
-}
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize("other", sorted(_SAME_KEY))
-@pytest.mark.parametrize("pinned_first", [True, False])
-async def test_a_trusted_row_whose_key_the_window_prints_twice_is_not_judged(
-    env, other: str, pinned_first: bool
+@pytest.mark.parametrize("pinned_user", ["u1", "u2"])
+async def test_the_premise_check_prints_the_pinned_row_of_a_key_two_users_hold(
+    env, pinned_user: str
 ) -> None:
-    """The window holds the pinned row of a key and one more hit under that key, another
-    user's row or a typed record written for the memory, and prints both under the same
-    `[key]`. A note names the trusted row by that key, so it would not say which of the
-    two texts is the trusted one: the check judges no such row, the synthesis reads no
-    note and the ask reports no premise conflict. Fails when a premise prompt is sent
-    for the row, or when a conflict with it reaches the synthesis instructions."""
+    """An ask across users holds two rows of one key in its window, and one user's is
+    pinned. The check prints that row's own text under the trusted heading, wherever it
+    stands in the window, and never the other user's. Fails when the check matches its
+    trust read by key: the text it then prints as pinned is the key's last hit."""
     from server.memory.app.ask.handler import handle_memory_ask
 
-    hits = [_hit("m_pin", _OPEN), _SAME_KEY[other]()]
+    said = {"u1": "PR 117959 is still open, waiting on CI.", "u2": "PR 117959 merged on Monday."}
     env.search_output = MemorySearchOutput(
-        results=hits if pinned_first else hits[::-1], embedding_model="fake"
+        results=[_hit("m_pin", said[user], user=user) for user in said], embedding_model="fake"
     )
-    env.llm = _ConflictWithEveryTrustedRow(["PR 117959 is open [m_pin]."])
-    out = await handle_memory_ask(_ask())
-    assert env.asked == [["m_pin"]], "the trust read ran and found the pinned row"
-    [(system, window)] = env.llm.calls
-    assert _OPEN in window and _MERGED in window, "the window holds both hits"
-    assert "Do NOT adopt" not in system
-    assert (out.premise_conflict, out.premise_note) == ("", "")
-    assert out.answer == "PR 117959 is open [m_pin]."
-
-
-@pytest.mark.asyncio
-async def test_a_trusted_row_the_window_prints_once_is_judged_beside_one_it_prints_twice(
-    env,
-) -> None:
-    """The window holds two users' rows of one key, one of them pinned, and a verified row
-    under a key of its own. The check judges the verified row alone, and the note names
-    it: its key stands for one text of the window. Fails when the check judges the pinned
-    row, whose key stands for two, or drops the row the window prints once with it."""
-    from server.memory.app.ask.handler import handle_memory_ask
-
-    env.search_output = MemorySearchOutput(
-        results=[
-            _hit("m_pin", _OPEN),
-            _hit("m_pin", _MERGED, user="u2"),
-            _hit("m_ver", "PR 117959 needs one more review."),
-        ],
-        embedding_model="fake",
-    )
-    env.trusted_rows = [_stored("m_pin"), _stored("m_ver", pinned=0, verified_by="human:avery")]
-    env.llm = _ConflictWithEveryTrustedRow(["PR 117959 needs one more review [m_ver]."])
-    out = await handle_memory_ask(_ask())
-    (_judge_system, judge_user), (system, _window) = env.llm.calls
-    assert "[m_ver] (human-verified)" in judge_user and "m_pin" not in judge_user
-    assert "memory [m_ver] (human-verified) contradicts." in system
-    assert out.premise_conflict == "m_ver"
+    env.trusted_rows = [_stored("m_pin", user=pinned_user)]
+    env.llm._replies = ['{"conflict": false}', "PR 117959 is open [m_pin]."]
+    await handle_memory_ask(_ask())
+    (_judge_system, judge_user), (_system, window) = env.llm.calls
+    assert said["u1"] in window and said["u2"] in window, "the window holds both rows"
+    other = "u2" if pinned_user == "u1" else "u1"
+    assert "Trusted memories:" in judge_user and "[m_pin] (pinned)" in judge_user
+    assert said[pinned_user] in judge_user and said[other] not in judge_user
 
 
 @pytest.mark.asyncio

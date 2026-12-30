@@ -914,7 +914,8 @@ keys of the memories it quotes, as its leg read them: a chunk's parent memory
 (`parent_memory_key`), the memories a session digest compressed, the memory a current-state
 observation repeats and the memories whose derived facts a derived aggregate lists
 (`derived_from`). A derived aggregate is a count, a sum or a date span over derived facts,
-and lists the object, amount and date of up to eight of them. The parent of a chunk of a
+and lists the object, amount and date of up to eight of them; a sum also prints the unit of
+the first fact that carries one, and names that fact's memory. The parent of a chunk of a
 long value is the memory it was cut from. The parent of a session passage is the first
 memory its extraction served; the other memories that extraction served are linked in
 `loom.memory_chunk_sources`, from which the chunk search reads no memory key, and no delete
@@ -924,13 +925,13 @@ of their keys), the choice of the facts whose source turns to open prints them a
 candidates, and the consistency judge reads an answer written from such a prompt. A user
 erasure also deletes the rows that carried a summary of the user's memories (tagged
 `consolidated` and `src:<key>`), since that summary quotes them under another identity's
-key. A `memory.ask` whose plan source access marks answers under [private
-work](live-broker.md#private-work) and `llm.cache.bypass()`, so its calls neither read nor
-write the cache (`server/memory/app/ask/source_context.py`), as [the mirror's
-rule](document-sources.md#the-mirror) asks of every cache shared across readers. A model
-call of `memory.ask` whose prompt holds a raw session turn (a turn read from the evidence
-rows or from a batch still waiting for extraction), a source passage, the request's recent
-turns or a run's notes runs outside the cache the same way
+key. A `memory.ask` whose plan source access marks answers under
+[private work](live-broker.md#private-work) and `llm.cache.bypass()`, so its calls neither
+read nor write the cache (`server/memory/app/ask/source_context.py`), as
+[the mirror's rule](document-sources.md#the-mirror) asks of every cache shared across
+readers. A model call of `memory.ask` whose prompt holds a raw session turn (a turn read
+from the evidence rows or from a batch still waiting for extraction), a source passage, the
+request's recent turns or a run's notes runs outside the cache the same way
 (`server/memory/app/ask/synthesis.py`), and so does the consistency judge of an ask that
 sent such a prompt: a memory key names a memory row, never the evidence row a turn or a
 passage is the text of, a recent turn or a run's note, so `window_keys` cannot name what
