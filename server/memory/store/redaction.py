@@ -229,15 +229,20 @@ _REDACTED_ROWS = (
 @dataclass(frozen=True)
 class Scrub:
     """One table's rewrite: `update` is the ALTER ... UPDATE or DELETE FROM
-    head, and `where` selects the rows that still hold text."""
+    head, and `where` selects the rows that still hold text. `reported`, when set, is a
+    condition on those rows, its parameters among `params`: the rewrite takes every row,
+    and the number `run_scrubs` answers is of the rows that meet the condition, read by
+    the statement that counts them all."""
 
     table: str
     update: str
     where: str
     params: dict[str, Any] = field(default_factory=dict)
+    reported: str = ""
 
     def count_sql(self) -> str:
-        return f"SELECT count() AS n FROM {self.table} WHERE {self.where}"
+        share = f", countIf({self.reported}) AS reported" if self.reported else ""
+        return f"SELECT count() AS n{share} FROM {self.table} WHERE {self.where}"
 
     def update_sql(self) -> str:
         sync = "mutations_sync" if self.update.startswith("ALTER") else "lightweight_deletes_sync"
@@ -247,18 +252,20 @@ class Scrub:
 async def run_scrubs(
     scrubs: list[Scrub], *, apply: bool, ch: _CHClient | None = None
 ) -> dict[str, int]:
-    """Rows holding text per table; with `apply`, rewrite them (a table whose
-    count is 0 is not rewritten). A delete of search documents, or of memory chunks, is
-    followed by a purge request for their namespace's index (`_PURGED`): the memory
-    vector index and the memory chunk index hold copies of their vectors, which the
-    index's next audit drops with a rebuild. Until then no search serves one, since a
-    search takes its rows from `loom.memory_embeddings` and `loom.memory_chunks`."""
+    """Rows holding text per table, or those of them a scrub reports (`Scrub.reported`);
+    with `apply`, rewrite them (a table whose count is 0 is not rewritten). A delete of
+    search documents, or of memory chunks, is followed by a purge request for their
+    namespace's index (`_PURGED`): the memory vector index and the memory chunk index hold
+    copies of their vectors, which the index's next audit drops with a rebuild. Until then
+    no search serves one, since a search takes its rows from `loom.memory_embeddings` and
+    `loom.memory_chunks`."""
     ch = ch or _default_client()
     counts: dict[str, int] = {}
     for s in scrubs:
-        row = await ch.query_one(s.count_sql(), params=s.params)
-        n = int((row or {}).get("n") or 0)
-        counts[s.table] = counts.get(s.table, 0) + n
+        row = await ch.query_one(s.count_sql(), params=s.params) or {}
+        n = int(row.get("n") or 0)
+        reported = int(row.get("reported") or 0) if s.reported else n
+        counts[s.table] = counts.get(s.table, 0) + reported
         if apply and n:
             orgs = [s.params["org"]] if "org" in s.params else None
             await mutate_org(orgs, s.update_sql(), params=s.params, client=ch)
@@ -270,40 +277,57 @@ async def run_scrubs(
 
 
 async def delete_by_key(
-    table: str, where: str, params: dict[str, Any], *, ch: _CHClient | None = None
+    table: str,
+    where: str,
+    params: dict[str, Any],
+    *,
+    reported: str = "",
+    ch: _CHClient | None = None,
 ) -> int:
     """Delete `table`'s rows matching `where`; the number deleted (none: no
-    mutation is issued)."""
+    mutation is issued), or the number of them that meet `reported` when it is given
+    (`Scrub.reported`)."""
     counts = await run_scrubs(
-        [Scrub(table, f"ALTER TABLE {table} DELETE", where, params)], apply=True, ch=ch
+        [Scrub(table, f"ALTER TABLE {table} DELETE", where, params, reported=reported)],
+        apply=True,
+        ch=ch,
     )
     return counts[table]
 
 
 async def delete_llm_response_cache_by_key(
-    org: str, memory_key: str, *, ch: _CHClient | None = None
+    org: str, memory_key: str, *, namespace: str, ch: _CHClient | None = None
 ) -> int:
-    """`memory.redact`: every cached answer whose window held the redacted
-    key leaves with the value it quoted."""
+    """`memory.redact`: every cached answer of the org whose window held the redacted
+    key leaves with the value it quoted. Answers the number of them an ask of
+    `namespace`, the redacted memory's, stored: the others are answers to asks of other
+    namespaces."""
     return await delete_by_key(
         "loom.llm_response_cache",
         "org = {org:String} AND has(window_keys, {key:String})",
-        {"org": org, "key": memory_key},
+        {"org": org, "key": memory_key, "ns": namespace},
+        reported="namespace = {ns:String}",
         ch=ch,
     )
 
 
 async def delete_code_answers_by_key(
-    org: str, memory_key: str, *, ch: _CHClient | None = None
+    org: str, memory_key: str, *, namespace: str, ch: _CHClient | None = None
 ) -> int:
-    """`memory.redact`: every cached code.ask answer whose memory excerpts held the
-    redacted key, its tombstone versions included. The count that decides whether to
+    """`memory.redact`: every cached code.ask answer of the org whose memory excerpts held
+    the redacted key, its tombstone versions included. Answers the number of them written
+    from the memory of `namespace`, the redacted memory's (`memory_namespace`): the others
+    quote a key of the same name in another namespace. The count that decides whether to
     delete reads sequentially, so it sees an answer another replica just stored. A
     lightweight delete, gone from every replica's reads when this returns: the table
     carries a vector column a mutation would rewrite."""
     where = "org = {org:String} AND has(memory_keys, {key:String})"
     scrub = Scrub(
-        "loom.code_answers", "DELETE FROM loom.code_answers", where, {"org": org, "key": memory_key}
+        "loom.code_answers",
+        "DELETE FROM loom.code_answers",
+        where,
+        {"org": org, "key": memory_key, "ns": namespace},
+        reported="memory_namespace = {ns:String}",
     )
     with sequential_reads():
         counts = await run_scrubs([scrub], apply=True, ch=ch)
@@ -347,14 +371,16 @@ async def keys_redacted(
 
 
 async def delete_ask_precedents_by_key(
-    org: str, memory_key: str, *, ch: _CHClient | None = None
+    org: str, memory_key: str, *, namespace: str, ch: _CHClient | None = None
 ) -> int:
-    """`memory.redact`: every precedent whose window or citations held the
-    redacted key."""
+    """`memory.redact`: every precedent of the org whose window or citations held the
+    redacted key. Answers the number of them an ask of `namespace`, the redacted
+    memory's, stored, as `delete_llm_response_cache_by_key` does."""
     return await delete_by_key(
         "loom.memory_ask_precedents",
         "org = {org:String} AND has(arrayConcat(window_keys, cited_keys), {key:String})",
-        {"org": org, "key": memory_key},
+        {"org": org, "key": memory_key, "ns": namespace},
+        reported="namespace = {ns:String}",
         ch=ch,
     )
 

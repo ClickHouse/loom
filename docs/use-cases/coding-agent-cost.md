@@ -47,6 +47,17 @@ For memory read by a model instead of a whole chat history, see
 - **Saved context instead of rediscovery.** Decisions and findings a session saves are
   loaded at the next session's start. [Shared memory](agent-memory.md)
 
+## Why does Claude Code keep re-reading the same files?
+
+Inside an indexed checkout, the Claude Code plugin's code shunt answers a whole-file
+read from the code index when the file is unchanged since the indexed commit, longer
+than `LOOM_SHUNT_MAX_LINES` (800), and outlined in full. The denial is that answer.
+Repeating the identical call runs the original read. Targeted reads still pass.
+[The code shunt](../features/integrations/claude-code.md#the-code-shunt). Cursor,
+GitHub Copilot CLI, Gemini CLI and OpenCode use the
+[code hook](../guides/code-hook-in-other-clients.md), which answers the same whole-file
+read when the file is unchanged since the indexed commit.
+
 ## Decide whether retrieval pays for your workload
 
 Loom is worth evaluating when agents repeatedly need the same repository structure or

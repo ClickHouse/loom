@@ -185,11 +185,24 @@ map its namespace with `merge`. The registration ids can differ. Keep the
 source registrations and permissions stable until the import finishes.
 
 The plan checks the upstream address, document text, host id and reader
-list on both copies. A missing or different destination copy stops the
-import. Map each private turn's user to the exact destination login handle.
+list on both copies. The destination can have fewer grants or a different
+sync time. Each grant must appear on the source in the same form. For
+example, a domain grant cannot replace a list of individual addresses.
+A missing copy, a changed document or an extra grant stops the import.
+Plan again if the destination list changes before you apply.
+Map each private turn's user to the exact destination login handle.
 Future reads follow the destination mirror. Turns with missing source
 copies, unselected dependencies or private labels tied to a session or bot
 stay behind. Check `conversations_with_items` in the export report.
+
+### Wait for an erasure in progress
+
+`instance export`, `instance merge --from-env` and `instance absorb --as-org`
+stop immediately if a selected org has unfinished erasures. Add
+`--wait-for-erasures 300` to wait up to five minutes before copying.
+The command only checks progress. Leave the source worker running so it
+can finish the erasure. For a rename, use the wait on a `--live` pass
+and stop the source before the final pass. A timeout stops the transfer.
 
 Check `turns_imported`, `tasks_created` and `tasks_for_review` in the apply
 receipt. A retry uses the same message and task keys. Use a whole-org
@@ -226,15 +239,19 @@ sensitivity retries. Pending owner claims expire during a rename. Use
 
 Loom can move address history, directory identities, participant keys and
 completed email-only speaker erasures when it can verify every identifier
-against a linked sign-in address or a verified discussion participant.
+against a verified account or alias, a linked sign-in address or a
+verified discussion participant.
 For person keys, pass `--source-secret-file` on both runs. Both deployments
 must already hold readable entity keys. The destination uses its own key
 and the destination org name for future matches.
 
 Loom checks the preview markers and person records of a completed
-email-only erasure against the receipt. Keep the original name for
-unconfirmed previews, detailed document or run lists, unresolved identities,
-unsettled outside rows and rules that also name a speaker or upstream id.
+email-only erasure against the receipt. The document work list stays
+available for hold releases. Previews move as history, including unconfirmed
+ones. Run a fresh preview on the destination before confirming a deletion.
+Keep the original name for unresolved identities, unsettled outside rows,
+work on runs outside the selected scope and rules that also name a speaker
+or upstream id.
 The plan also refuses a rename for unfinished erasures, opt-outs,
 personal namespaces, person-scoped memories, decision person references, memory
 suggestions and their rejections, private drafts, assistant rule candidates
