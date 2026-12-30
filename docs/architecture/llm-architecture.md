@@ -908,37 +908,53 @@ the memory keys its prompt was written from (`window_keys`), so erasure and reda
 delete it by key. A `memory.ask` publishes one list of keys when its window is settled
 (`server/memory/app/ask/synthesis.py`), and every model response it caches from then on
 lists it: the keys of each row of the window and of each ranked row the window leaves out.
-An ask starts with an empty list, and a synthesis that prints memory rows while the list is
-empty runs outside the cache. A hit is listed under its own key and, where it carries them,
-under the keys of the memories it quotes: a chunk's parent memory (`parent_memory_key`),
-the memories a session digest compressed, and the memory a current-state observation
-repeats. The parent of a chunk of a long value is the memory it was cut from. The parent of
-a session passage is the first memory its extraction served; the other memories that
-extraction served are linked in `loom.memory_chunk_sources` and not on the hit, so the row
-does not list them. A synthesis prompt stands for the ranked rows the window leaves out
-with one line (their count, a date span and some of their keys), the choice of the facts
-whose source turns to open prints them as candidates, and the consistency judge reads an
-answer written from such a prompt. A user erasure also deletes the rows that carried a
-summary of the user's memories (tagged `consolidated` and `src:<key>`), since that summary
-quotes them under another identity's key. A `memory.ask` whose plan source access marks
-answers under [private work](live-broker.md#private-work) and `llm.cache.bypass()`, so its
-calls neither read nor write the cache (`server/memory/app/ask/source_context.py`), as [the
-mirror's rule](document-sources.md#the-mirror) asks of every cache shared across readers. A
-model call of `memory.ask` whose prompt holds a raw session turn (a turn read from the
-evidence rows or from a batch still waiting for extraction), a source passage, the
+An ask starts with an empty list, and a model call of the ask that prints memory rows while
+the list is empty runs outside the cache. A hit is listed under its own key and under the
+keys of the memories it quotes, as its leg read them: a chunk's parent memory
+(`parent_memory_key`), the memories a session digest compressed, the memory a current-state
+observation repeats and the memories whose derived facts a derived aggregate lists
+(`derived_from`). A derived aggregate is a count, a sum or a date span over derived facts,
+and lists the object, amount and date of up to eight of them; a sum also prints the unit of
+the first fact that carries one, and names that fact's memory. The count, the total and a
+span's two dates are computed over every matching fact and add no key. The parent of a
+chunk of a long value is the memory it was cut from. The parent of a session passage is the
+first memory its extraction served; the other memories that extraction served are linked in
+`loom.memory_chunk_sources`, from which the chunk search reads no memory key, and no delete
+by their keys removes the passage, so the row does not list them. A synthesis prompt stands
+for the ranked rows the window leaves out with one line (their count, a date span and some
+of their keys), the choice of the facts whose source turns to open prints them as
+candidates, and the consistency judge reads an answer written from such a prompt. A user
+erasure also deletes the rows that carried a summary of the user's memories (tagged
+`consolidated` and `src:<key>`), since that summary quotes them under another identity's
+key. A `memory.ask` whose plan source access marks answers under
+[private work](live-broker.md#private-work) and `llm.cache.bypass()`, so its calls neither
+read nor write the cache (`server/memory/app/ask/source_context.py`), as
+[the mirror's rule](document-sources.md#the-mirror) asks of every cache shared across
+readers. A model call of `memory.ask` whose prompt holds a raw session turn (a turn read
+from the evidence rows or from a batch still waiting for extraction), a source passage, the
 request's recent turns or a run's notes runs outside the cache the same way
 (`server/memory/app/ask/synthesis.py`), and so does the consistency judge of an ask that
 sent such a prompt: a memory key names a memory row, never the evidence row a turn or a
 passage is the text of, a recent turn or a run's note, so `window_keys` cannot name what
 such a response was written from
-([`memory.ask`](../features/memory/search-and-ask.md#memoryask)). A session chunk or digest
-hit is no raw turn for this rule: a call that prints one stays cached. A hit that carries
-no key of a memory row (an entity summary, a computed row, a typed record or a session
+([`memory.ask`](../features/memory/search-and-ask.md#memoryask)). An entity summary
+restates memories and carries none of their keys, so a call that prints one runs outside
+the cache too. A session chunk or digest hit is no raw turn for this rule: a call that
+prints one stays cached. A hit that neither quotes nor restates a memory row (the interval
+between two event dates, which prints the dates alone, and a typed record or a session
 passage with no parent memory) is listed under its own key: a `user_id` erasure deletes the
 rows that list the key of a row it deletes, in the step that deletes that row
 ([erasure](../features/memory/retention-and-erasure.md#erasure)), and a delete by one
 memory's key (`memory.redact`) finds a row written from such a hit through the other rows
-of its window, the row otherwise leaving with its TTL.
+of its window, the row otherwise leaving with its TTL. A typed record written for a memory
+is keyed by that memory. A precedent, an answer stored to serve a later ask
+([stored answers](../features/memory/search-and-ask.md#memoryask),
+`loom.memory_ask_precedents`), lists each hit of its window under the hit's own key alone,
+since the read that serves a precedent compares that list with the fresh window. So an
+answer is stored as no precedent when its window holds an entity summary, or a hit that
+quotes a memory under another key (a chunk with a parent memory, a digest of memories it
+names, an observation, a derived aggregate) while no hit of the window has that memory's
+key.
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |

@@ -365,6 +365,9 @@ async def test_retention_apply_emits_multiif_with_per_namespace_overrides(
     ]
 
     managed = [t.table for t in _ro.TARGETS]
+    # The override reaches each table that keeps rows by namespace; the audit log, the
+    # usage events and the receipts have windows of their own.
+    reached = [t for t in managed if _ro.namespace_retention_applies(t)]
 
     async def _unfinished() -> int:
         row = await ch.query_one(
@@ -406,10 +409,10 @@ async def test_retention_apply_emits_multiif_with_per_namespace_overrides(
                 namespace_overrides=overrides,
                 leader=True,
             )
-            if n >= 9:
+            if n >= len(reached):
                 break
             await _drain()
-        assert n == 9  # Audit retention is configured independently.
+        assert n == len(reached)
 
         audit = await ch.query_one(
             "SELECT engine_full FROM system.tables WHERE database='loom' AND name='audit_log'",

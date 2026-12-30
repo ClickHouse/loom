@@ -1160,13 +1160,15 @@ def _arm(
     columns: str,
     filters: str,
     params: dict[str, Any],
+    tail: str,
 ) -> str:
-    """The arm of the `i`th key: its rows in key order past `at`, `per_end` at most."""
+    """The arm of the `i`th key: its rows in key order past `at`, `per_end` at most, ending
+    in `tail`."""
     return (
         f"(SELECT {columns} FROM {ENDS_TABLE} FINAL "
         f"WHERE org = {{org:String}} AND end_key = {{k{i}:UInt64}}"
         f"{_position_term(i, at, params)}{filters} "
-        f"ORDER BY {_ARM_ORDER} LIMIT {{per_end:UInt32}})"
+        f"ORDER BY {_ARM_ORDER} LIMIT {{per_end:UInt32}}{tail})"
     )
 
 
@@ -1180,16 +1182,17 @@ async def _arm_rows(
     tail: str = "",
 ) -> list[dict[str, Any]]:
     """The rows of one `_arm` per key of `keys` under `UNION ALL`, each past its position
-    in `after` (a key absent from it reads from its start): END_ARMS_MAX arms a statement
-    ending in `tail`, END_STATEMENTS_AT_ONCE statements at once."""
+    in `after` (a key absent from it reads from its start): END_ARMS_MAX arms a statement,
+    END_STATEMENTS_AT_ONCE statements at once. `tail`, a `SETTINGS` clause, ends each arm:
+    after the last one it would take the place of the clause the chDB driver appends."""
 
     async def statement(part: tuple[int, ...]) -> list[dict[str, Any]]:
         bound = dict(params)
         arms = []
         for i, k in enumerate(part):
             bound[f"k{i}"] = k
-            arms.append(_arm(i, after.get(k), columns, filters, bound))
-        return await client.query_all(" UNION ALL ".join(arms) + tail, params=bound)
+            arms.append(_arm(i, after.get(k), columns, filters, bound, tail))
+        return await client.query_all(" UNION ALL ".join(arms), params=bound)
 
     pages = await bounded_gather(
         END_STATEMENTS_AT_ONCE, (statement(part) for part in batched(keys, END_ARMS_MAX))
@@ -1454,13 +1457,12 @@ async def entity_alias_targets(
 # --- The mentions of entity addresses ----------------------------------------------------
 
 _MENTION_COLUMNS: Final = "namespace, owner_uri, end_key"
-# The live `mentions` links asserted in the readable namespaces, in `item_link_ends`' key
-# order: ClickHouse reads in that order, and a row of a namespace the reader cannot read
-# never fills a limit.
-_MENTIONS_WHERE: Final = (
-    "relation = 'mentions' AND direction = 'in' AND removed = 0 "
-    "AND namespace IN {readable:Array(String)}"
-)
+# The live `mentions` links the request's label condition admits (`/*label*/`, filled by
+# `label_scope.filled`), in `item_link_ends`' key order: ClickHouse reads in that order,
+# and a row of a namespace the reader cannot read, or of a label set it lacks or under a
+# removal it does not hold, which each link copies from its owner head, never fills a
+# limit.
+_MENTIONS_WHERE: Final = "relation = 'mentions' AND direction = 'in' AND removed = 0 AND /*label*/"
 # A read in key order stops near its LIMIT only in blocks of one granule of
 # `item_link_ends` (index_granularity 1024) and without buffering: by default each part's
 # first block runs to max_block_size rows, about 65,000.
@@ -1479,44 +1481,42 @@ def _mentions(rows: Sequence[Mapping[str, Any]]) -> list[tuple[str, str, int]]:
 async def mention_ends(
     org: str,
     keys: Sequence[int],
-    readable: Sequence[str],
+    targets: Sequence[str],
     *,
     limit: int,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, int]]:
-    """`(namespace, owner_uri, end_key)` of the live `mentions` links into `keys` asserted
-    in `readable`, in key order, at most `limit`: one read, none for no key or no
-    namespace."""
-    if not keys or not readable:
+    """`(namespace, owner_uri, end_key)` of the live `mentions` links into `keys` that the
+    request's label condition over `targets` admits (their readable shadows' rows of the
+    sets it reads among them), in key order, at most `limit`: one read, none for no key or
+    no namespace."""
+    if not keys or not targets:
         return []
-    params = {
-        "org": org,
-        "keys": sorted(set(keys)),
-        "readable": sorted(set(readable)),
-        "limit": limit,
-    }
-    return _mentions(await (ch or _default_client()).query_all(MENTION_ENDS, params=params))
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys)), "limit": limit}
+    sql = await label_scope.filled(MENTION_ENDS, params, org=org, targets=targets)
+    return _mentions(await (ch or _default_client()).query_all(sql, params=params))
 
 
 async def mention_examples(
     org: str,
     keys: Sequence[int],
-    readable: Sequence[str],
+    targets: Sequence[str],
     *,
     per_key: int,
     ch: _CHClient | None = None,
 ) -> list[tuple[str, str, int]]:
     """The same rows, at most `per_key` of each of `keys`: one `_arm` a key, so a key many
     items mention is read only to its own LIMIT; none for no key or no namespace."""
-    if not keys or not readable:
+    if not keys or not targets:
         return []
-    params = {"org": org, "readable": sorted(set(readable)), "per_end": per_key}
+    params: dict[str, Any] = {"org": org, "per_end": per_key}
+    filters = await label_scope.filled(f" AND {_MENTIONS_WHERE}", params, org=org, targets=targets)
     rows = await _arm_rows(
         ch or _default_client(),
         sorted(set(keys)),
         {},
         _MENTION_COLUMNS,
-        f" AND {_MENTIONS_WHERE}",
+        filters,
         params,
         _ENDS_IN_ORDER,
     )
@@ -1606,7 +1606,8 @@ async def witness_candidates(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The next `n` candidates of `f` in key order after `after`, `(namespace,
-    source_uri)`, with the columns a reader's check reads: one key range of
+    source_uri)`, with the columns a reader's check reads (`input_namespaces` judges a
+    capped shadow's row, as the label condition here does): one key range of
     `loom.documents` under the request's label scope over `f.namespaces`, less the
     copies `exclude` leaves out (`copy_freshness.Withheld.sql`). Over mirrors, `f` names
     the sources whose copies the read keeps, the stored keys that may admit the reader and
@@ -1624,7 +1625,7 @@ async def witness_candidates(
     if exclude is not None and (withheld := exclude(params)):
         where.append(withheld)
     return await (ch or _default_client()).query_all(
-        "SELECT namespace, source_uri, tags, label_set_id, reach_removed "
+        "SELECT namespace, source_uri, tags, input_namespaces, label_set_id, reach_removed "
         f"FROM loom.documents FINAL WHERE {' AND '.join(where)} "
         "ORDER BY namespace, source_uri LIMIT {n:UInt32}",
         params=params,

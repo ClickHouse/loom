@@ -280,6 +280,7 @@ def test_a_lightweight_update_of_the_vector_during_recall_stops_the_swap(
     patch part is the finished ALTER UPDATE below."""
     table = patchable_table
     insert(ch, table, 1, [1.0] * 8)
+    insert(ch, table, 2, [1.0] * 8, version=2)  # the last copy takes this version alone
     job = vcr.VectorRebuild(ch, vcr.parse(args(table)))
     if why := job.codec_refusal():
         pytest.skip(why)
@@ -295,7 +296,9 @@ def test_a_lightweight_update_of_the_vector_during_recall_stops_the_swap(
         monkeypatch.setattr(vcr.VectorRebuild, "recall", update_during_recall)
         assert vcr.main([*args(table), "--yes"], ch=ch) == tr.GATE_FAILED
         assert "the source changed during the gates" in capsys.readouterr().out
-        assert ch.query(f"SELECT embedding FROM loom.{table} FINAL").result_rows == [([2.0] * 8,)]
+        assert ch.query(f"SELECT embedding FROM loom.{table} FINAL WHERE id = 1").result_rows == [
+            ([2.0] * 8,)
+        ]
         assert ch.query(f"EXISTS TABLE loom.{table}{tr.PRE_SUFFIX}").result_rows == [(0,)]
     finally:
         ch.command(f"SYSTEM START MERGES loom.{table}")
@@ -396,6 +399,7 @@ def test_a_finished_alter_update_during_recall_stops_the_swap(
     """An erasure tombstone is an ALTER UPDATE that keeps the key and its version; one that
     finishes before the swap leaves no unfinished mutation, and the row hash shows it."""
     insert(ch, table, 1, [1.0] * 8)
+    insert(ch, table, 2, [1.0] * 8, version=2)  # the last copy takes this version alone
     job = vcr.VectorRebuild(ch, vcr.parse(args(table)))
     if why := job.codec_refusal():
         pytest.skip(why)
@@ -412,7 +416,9 @@ def test_a_finished_alter_update_during_recall_stops_the_swap(
     assert vcr.main([*args(table), "--yes"], ch=ch) == tr.GATE_FAILED
     assert "the source changed during the gates" in capsys.readouterr().out
     assert ch.query(f"EXISTS TABLE loom.{table}{tr.PRE_SUFFIX}").result_rows == [(0,)]
-    assert ch.query(f"SELECT embedding FROM loom.{table} FINAL").result_rows == [([2.0] * 8,)]
+    assert ch.query(f"SELECT embedding FROM loom.{table} FINAL WHERE id = 1").result_rows == [
+        ([2.0] * 8,)
+    ]
 
 
 def test_an_update_of_another_column_during_recall_stops_the_swap(
@@ -425,6 +431,7 @@ def test_an_update_of_another_column_during_recall_stops_the_swap(
     content hash shows it, whether or not its patch part is still there."""
     table = patchable_table
     insert(ch, table, 1, [1.0] * 8)
+    insert(ch, table, 2, [1.0] * 8, version=2)  # the last copy takes this version alone
     job = vcr.VectorRebuild(ch, vcr.parse(args(table)))
     if why := job.codec_refusal():
         pytest.skip(why)

@@ -180,6 +180,7 @@ async def test_a_later_assignment_keeps_the_switch(
             "namespace": HOME,
             "name": NAME,
             "worker_subject": WORKER,
+            "upstream_rights": "none",
             "reader": "pages",
             "ref": f"{NAME}-1",
             "generation": 2,

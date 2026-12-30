@@ -112,10 +112,11 @@ _HOLDERS = (
 _LEAVES = (
     "/* content:org_lists_leaves */ SELECT list, sumForEachMergeIf(sums, level = {fine:UInt8}) "
     "AS sums, sumIf(size, level = {fine:UInt8}) AS size, "
-    "anyIf(centre, level = {centre:UInt8}) AS centre, anyIf(scale, level = {centre:UInt8}) "
-    "AS scale FROM loom.content_org_lists WHERE org_id = {org_id:UInt64} "
+    "anyIf(centre, level = {centre_level:UInt8}) AS centre, "
+    "anyIf(scale, level = {centre_level:UInt8}) AS scale "
+    "FROM loom.content_org_lists WHERE org_id = {org_id:UInt64} "
     "AND model = {model:String} AND generation = {generation:UInt8} "
-    "AND level IN ({fine:UInt8}, {centre:UInt8}) AND {lists_in} GROUP BY list ORDER BY list"
+    "AND level IN ({fine:UInt8}, {centre_level:UInt8}) AND {lists_in} GROUP BY list ORDER BY list"
 )
 # The lists of one generation with a member in their sums.
 _FILLED = (
@@ -342,7 +343,7 @@ async def leaves(
         "model": model,
         "generation": generation,
         "fine": domain.FINE,
-        "centre": CENTRE,
+        "centre_level": CENTRE,
     }
     sql = _LEAVES.replace("{lists_in}", _one_of(params, "list", lists, "lists", "UInt32"))
     rows = await (client or ch.get_client()).query_all(sql, params)

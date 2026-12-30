@@ -49,7 +49,7 @@ async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         # The database has no sender: a registry write owes its delivery and does not wait.
         monkeypatch.setattr(pg_mirrors, "landed", _unsent)
         monkeypatch.setattr(org_retention, "one_org", lambda org: None)
-        monkeypatch.setattr(org_retention, "caller", lambda: ("admin", None))
+        monkeypatch.setattr(org_retention, "caller", lambda org: ("admin", None))
         try:
             yield target
         finally:

@@ -59,7 +59,8 @@ def _token(sub: str, org: str, namespaces: list[str], roles: list[str]) -> str:
         "iss": _ISS,
         "aud": _AUD,
         "iat": now,
-        "exp": now + 600,
+        # Minted at import, so it outlives the files that run before this one.
+        "exp": now + 6 * 3600,
         "jti": uuid.uuid4().hex,
     }
     return pyjwt.encode(payload, _SECRET, algorithm="HS256", headers={"kid": _KID})
@@ -195,23 +196,23 @@ def test_the_operator_joins_nothing_and_reads_no_orgs_grant_list(base: str) -> N
     ns = _namespace(base)
     _refused(
         _call(base, "namespace.join", OPERATOR_TOKEN, namespace=ns, role="viewer"),
-        422,
-        "given only with grants.create",
+        403,
+        "token is for another org",
     )
-    _refused(_call(base, "org.platform_grants", OPERATOR_TOKEN), 403, "its own org admins")
+    _refused(_call(base, "org.platform_grants", OPERATOR_TOKEN), 403, "token is for another org")
     other_admin = _token("boss", OTHER, ["*"], ["org_admin"])
     _refused(_call(base, "org.platform_grants", other_admin), 403, "another org")
 
 
 def test_the_operator_registers_no_namespace_in_the_org(base: str) -> None:
-    """Its creator administers a namespace, and a platform admin row is no platform grant:
-    the operator's register of a new name is refused before anything is written, so no grant
-    names the operator or the member who shares its handle there."""
+    """Its creator administers a namespace, and the operator holds no grant on a new name:
+    its register is refused at the org check, before anything is written, so no grant names
+    the operator or the member who shares its handle there."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     _refused(
         _call(base, "namespace.register", OPERATOR_TOKEN, namespace=ns, owner_email=""),
         403,
-        "creates no namespace",
+        "token is for another org",
     )
     assert _ok(base, "grants.list", BOSS, namespace=ns)["rows"] == []
 
