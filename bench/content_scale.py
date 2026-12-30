@@ -469,7 +469,7 @@ def _refused(args: argparse.Namespace) -> str | None:
     return why or gates.refusal(rung)
 
 
-def _saver(path: Path) -> Callable[[dict[str, Any]], None]:
+def saver(path: Path) -> Callable[[dict[str, Any]], None]:
     """Results written to `path` whole each time, through a file beside it, so a run that
     stops leaves the last rows it saved."""
 
@@ -492,7 +492,7 @@ def run(args: argparse.Namespace) -> int:
 
     out, points = Path(args.out), points_path(args.out)
     asyncio.run(
-        content_scale_hosted.rung(args, _saver(out), lambda found: save_points(points, found))
+        content_scale_hosted.rung(args, saver(out), lambda found: save_points(points, found))
     )
     print(f"wrote {args.out} and {points}")
     return 0
@@ -525,8 +525,8 @@ def _rung_l(args: argparse.Namespace) -> int:
             )
             return 2
         kept = earlier.get("searches") or []
-    results = asyncio.run(content_scale_run.rung_l(args, spec, _saver(out), kept))
-    _saver(out)(results)
+    results = asyncio.run(content_scale_run.rung_l(args, spec, saver(out), kept))
+    saver(out)(results)
     print(f"wrote {args.out}")
     return 0
 
@@ -543,7 +543,7 @@ def drop(args: argparse.Namespace) -> int:
         print(f"refused: {why}", file=sys.stderr)
         return 2
     left = asyncio.run(content_scale_hosted.drop_kept(results))
-    _saver(out)(results)
+    saver(out)(results)
     if left:
         print(f"services NOT dropped, drop them by hand: {', '.join(left)}", file=sys.stderr)
         return 1

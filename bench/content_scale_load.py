@@ -75,7 +75,7 @@ from server.knowledge.store import vector_codes as code_store
 from server.settings import settings
 
 ORG = "scale-content"
-ANSWERS_ORG = f"{ORG}-answers"  # the answers run's (`content_scale_answers`)
+ANSWERS_ORG = f"{ORG}-answers"  # the org content_scale_answers writes its sets under
 NAMESPACES = tuple(f"ns{i}" for i in range(8))
 # How documents are dealt over NAMESPACES, by index modulo its length: the first namespace
 # takes 3 in 10, so the one-namespace class's slice (2.58 x 10^6 chunks at rung L) is past
