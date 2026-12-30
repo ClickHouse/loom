@@ -28257,7 +28257,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       active. A rollback needs no other step. `tests/unit/test_duplicates_not_served.py`
       checks N's side; the mixed-version gate does not check this rule.
 
-1099. **A failed evidence link is linked again under its capture's identity alone, and a
+1103. **A failed evidence link is linked again under its capture's identity alone, and a
       repair that cannot read a capture's session writes nothing** (no migration, no
       setting, no wire field; the payload of a `memory_belief_sources`, `memory_chunks`
       or `memory_chunks_apart` failure also holds `session_id`, and a repair gives a
