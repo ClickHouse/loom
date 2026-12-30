@@ -27968,6 +27968,31 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_namespace_labels_items.py` and `tests/unit/test_request_scope.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1096. **A rollback retires a shadow memory's links to the turns stored beside it before it
+      writes a version that would serve them under another label, and reads the shadow's
+      history within the shadow's own retention window** (no migration, no setting, no
+      wire field; `namespace_rollback._retire_turn_links`, `namespace_rollback._windows`).
+      Before a batch of a derived shadow is written, N tombstones in
+      `loom.memory_belief_sources` the links to turns stored in the shadow of each memory
+      the batch removes, of each deletion it reinstates, of each version of another memory
+      than the key's live one, and of each version whose label lacks an entry, a removal or
+      the item-carrying label set of the live version (`rollback.keeps_turn_links`). N-1
+      retires none: the links a rollback N-1 applies leaves live stay live after every
+      process runs N, and their turns are served to the reinstated version's readers.
+      Both builds read a tombstoned link as gone, and a person erasure on either finds the
+      retired links' turns (`apart_turns.linked`). Under the ClickHouse authority N reads
+      the shadow's history within the shadow's window, its org's default, else the
+      table's, where N-1 reads it within the namespace's: while both serve, a plan for a
+      namespace whose window is shorter than the shadow's can list on N a shadow key that
+      N-1 leaves, and one for a namespace whose window is longer can leave on N a shadow
+      key whose versions past the shadow's window N-1 reads until a merge removes them.
+      Under the Postgres authority no memory window applies, and both builds read the same
+      history. A process answers by its own build. The change stores tombstones of links
+      alone, no operator step is needed, and a rollback to N-1 needs none: a retired link
+      stays retired. `tests/unit/test_rollback_shadow_links.py`,
+      `tests/unit/test_rollback_plan.py` and `tests/unit/test_namespace_rollback_window.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
