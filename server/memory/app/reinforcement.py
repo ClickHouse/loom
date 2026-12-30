@@ -8,9 +8,10 @@ lazy step. The fact leg reads this table after its fetch for
 the candidates it returned and recomputes the decayed boost here, in Python,
 with the same formula the SQL rank expression uses for the write-time base.
 A pinned row takes no boost and a locked or verified one does not decay
-(`reads.Hold`). A row takes a folded row only when it was folded for the memory the row
-holds, which the hold read names: the table holds one row per identity with no session, so
-two memories of one identity, in two sessions or under two label sets, share a row.
+(`reads.Hold`). The table holds one row per identity with no session and no label column,
+so two memories of one identity, in two sessions or under two label sets, share a row: a
+row of the namespace takes it only when it was folded for the memory the row holds, which
+the hold read names, and a row of the derived shadow takes none (`_own_fold`).
 
 Everything that touches the table is in this module: the column set (the
 RMT rule — every column on every row), the insert funnel, the keyed lookup
@@ -30,7 +31,7 @@ from server.core.datetimes import to_naive_utc as _naive
 from server.core.naming import is_shadow
 from server.core.repo_base import query_all_sliced
 from server.memory.store.reads import Hold, HoldKey, hold_key
-from server.memory.store.rows import next_version
+from server.memory.store.rows import next_version, uuid_or_none
 
 log = logging.getLogger(__name__)
 
@@ -168,21 +169,32 @@ class _Plan(NamedTuple):
     hold: Hold
 
 
-def _own_fold(folded: Mapping[FoldKey, Folded], ident: HoldKey, hold: Hold) -> Folded | None:
-    """The folded row of `ident`'s fold identity when it was written for the memory the row
-    holds (`hold.memory_id`, read with its hold), else None. The fold writes one row per
-    identity with no session, the values of the memory it folded last: a row of another
-    session under the identity, or one stored under labels the reader does not hold, never
-    lends its count to this one. A row whose hold was not read proves no fold.
+def takes_fold(namespace: str, fold: Folded, memory_ids: Collection[str]) -> bool:
+    """Whether a row stored in `namespace` that holds one of `memory_ids` takes `fold`, the
+    folded row of its identity.
 
-    `folded` holds the requested namespace's rows (`fetch_reinforcement` reads that name):
-    a row stored in its derived shadow owns none of them, a person's kept version included,
-    which keeps the shared row's memory id."""
+    The fold writes one row per identity with no session and no label column, the values
+    of the memory it folded last, so a row of the derived shadow takes none: whether a copy
+    the reader is not served was folded since would move it. It keeps its write-time base
+    until the fold keeps a row per memory. The fold's rows read for the namespace are its
+    own, which a kept version in the shadow, keeping the shared row's id, never takes either.
+
+    A row of the namespace itself takes the folded row written for a memory it holds, so a
+    copy in another session never lends it its count, and one that names none of them (a
+    hold that was not read) takes none. A folded row that names no memory, as a build before
+    the fold stamped the id writes it, counts by its identity, as that build ranks it, until
+    a refold names its memory."""
+    if is_shadow(namespace):
+        return False
+    return not uuid_or_none(fold.memory_id) or fold.memory_id in memory_ids
+
+
+def _own_fold(folded: Mapping[FoldKey, Folded], ident: HoldKey, hold: Hold) -> Folded | None:
+    """The folded row of `ident`'s fold identity that the row takes (`takes_fold`), by the
+    memory its hold names, else None."""
     namespace, agent, user, _session, key = ident
     hit = folded.get((agent, user, key))
-    if hit is None or is_shadow(namespace) or not hold.memory_id:
-        return None
-    return hit if hit.memory_id == hold.memory_id else None
+    return hit if hit is not None and takes_fold(namespace, hit, (hold.memory_id,)) else None
 
 
 def _plan_rows(
@@ -241,10 +253,11 @@ def apply_folded_reinforcement(
     whatever the counts' absolute scale (the SQL term saturates at its cap
     past a count of ~29), never exceeds `weight`, and lifts the pool by zero
     net. The SQL's own boost is replaced. `holds` names the pinned rows, which
-    get no boost, and the held ones, which do not decay, and the memory each row holds: a
-    row takes only a fold written for that memory (`_own_fold`), so one with no hold read
-    keeps its write-time base. A row whose `source_class` is not in `eligible` counts as
-    unused (None: every class may earn a boost). Returns the number of rows re-scored."""
+    get no boost, and the held ones, which do not decay, and the memory each row holds,
+    which decides the folded row it takes (`_own_fold`): a row of the derived shadow takes
+    none and keeps its write-time base. A row whose `source_class` is not in `eligible`
+    counts as unused (None: every class may earn a boost). Returns the number of rows
+    re-scored."""
     if weight <= 0.0:
         return 0
     plan = _plan_rows(rows, folded, holds or {})
@@ -299,4 +312,5 @@ __all__ = [
     "fetch_reinforcement",
     "insert_reinforcement_rows",
     "reinforcement_lookup_sql",
+    "takes_fold",
 ]

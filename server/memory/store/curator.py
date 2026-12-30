@@ -128,42 +128,49 @@ _DECISIONS_BY_PEOPLE_SQL = (
 )
 
 
-def _credited_rows(ids: str) -> str:
-    """The live rows of `ids` (the right side of an `IN`) that the request's label condition
-    admits (`/*label*/`), each by the namespace it is stored in. The ledger names a credit
-    by the namespace and memory id it was recorded under and holds no label column, so a
-    credit counts for the row stored under that name alone: one under labels the request
-    does not hold, such as a person's kept version, which keeps the shared version's id
-    under the shadow, adds nothing to a row the request reads. The ids bound the read
-    through the memory_id skip index."""
-    return f"""
-        SELECT DISTINCT namespace, memory_id
-        FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND /*label*/ AND tombstoned_at IS NULL
-          AND memory_id IN {ids}"""
+def _read_rows(bound: str) -> str:
+    """`(namespace, memory_id)` of the live rows that the request's label condition admits
+    (`/*label*/`) among those `bound`, a condition over `loom.memory`, names. The ledger
+    names a credit by the namespace and memory id it was recorded under and holds no label
+    column, so a credit counts for the row stored under that name alone: one under labels
+    the request does not hold, such as a person's kept version, which keeps the shared
+    version's id under the shadow, adds nothing to a row the request reads."""
+    return (
+        "(SELECT namespace, memory_id FROM loom.memory FINAL"
+        " WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL"
+        f" AND {bound})"
+    )
+
+
+def _totals_with(column: str, columns: str = "memory_id") -> str:
+    """`columns` of the namespace's totals, under both names, whose `column` is not 0."""
+    return (
+        f"(SELECT {columns} FROM loom.memory_usage_totals"
+        " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
+        f" AND {column} != 0)"
+    )
 
 
 # `AS id`, not `AS memory_id`: a same-name alias shadows the column the GROUP BY reads.
 # Every recall, use and evidence event writes a total with no harm, which cannot change
-# the sum: only the totals that hold a report or a retraction are grouped, and only for the
-# live rows the request reads (`_credited_rows`), so a row it does not read is neither
-# listed nor counted toward the cap.
-_HARMED_SQL = f"""
-    SELECT toString(u.memory_id) AS id, sum(u.harm_count) AS harm
-    FROM loom.memory_usage_totals AS u
-    INNER JOIN ({
-    _credited_rows('''(
-        SELECT memory_id FROM loom.memory_usage_totals
-        WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND harm_count != 0)''')
-}
-    ) AS m ON u.namespace = m.namespace AND u.memory_id = m.memory_id
-    WHERE u.org = {{org:String}} AND u.namespace IN {{nss:Array(String)}}
-      AND u.harm_count != 0
-    GROUP BY u.memory_id
+# the sum: only the totals that hold a report or a retraction are grouped, and only those
+# of a live row the request reads (`_read_rows`, bound through the memory_id skip index by
+# the reported ids), so a row it does not read is neither listed nor counted toward the cap.
+_HARMED_SQL = (
+    """
+    SELECT toString(memory_id) AS id, sum(harm_count) AS harm
+    FROM loom.memory_usage_totals
+    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+      AND harm_count != 0
+      AND (namespace, memory_id) IN """
+    + _read_rows("memory_id IN " + _totals_with("harm_count"))
+    + """
+    GROUP BY memory_id
     HAVING harm > 0
-    ORDER BY harm DESC, u.memory_id
-    LIMIT {{lim:UInt32}}
+    ORDER BY harm DESC, memory_id
+    LIMIT {lim:UInt32}
 """
+)
 
 # A run counts once for each key it relied on, as `memory.proposals` counts graded runs.
 # The empty key is dropped where the keys are unrolled, so the WHERE names no alias.
@@ -277,42 +284,44 @@ _SERVED_DAYS_OF_SQL = """
     LIMIT {lim:UInt32}
 """
 
-# The totals hold one row a memory, so the probe is bounded by the namespace's memories
-# and not by its events. It finds a `used` label of a live row the request reads
-# (`_credited_rows`) alone.
-_USAGE_LABELLED_SQL = f"""
+# Whether a live row the request reads has a `used` label under the name it is stored in:
+# one scan of the rows its label condition admits, which stops at the first. The totals
+# hold one row a memory, so the set it is tested against is bounded by the namespace's
+# memories and not by its events.
+_USAGE_LABELLED_SQL = (
+    """
     SELECT 1 AS labelled
-    FROM loom.memory_usage_totals AS u
-    INNER JOIN ({
-    _credited_rows('''(
-        SELECT memory_id FROM loom.memory_usage_totals
-        WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND used_count != 0)''')
-}
-    ) AS m ON u.namespace = m.namespace AND u.memory_id = m.memory_id
-    WHERE u.org = {{org:String}} AND u.namespace IN {{nss:Array(String)}}
-      AND u.used_count != 0
+    FROM loom.memory FINAL
+    WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL
+      AND (namespace, memory_id) IN """
+    + _totals_with("used_count", "namespace, memory_id")
+    + """
     LIMIT 1
 """
+)
 
 # The credits of a labelled memory are recorded under the namespace's derived shadow, so
 # the read takes both names, and counts a credit for the live row the request reads under
-# the name it was recorded under (`_credited_rows`).
+# the name it was recorded under (`_read_rows`).
 # A range of the sort key (org, namespace, memory_id, ts) for each name and id; the time
 # bound keeps the read from the whole history of a pin, inside what a usage retention keeps
 # (at least 31 days). A retracted label subtracts its count.
-_USED_SQL = f"""
-    SELECT toString(e.memory_id) AS id, sum(e.event_count) AS used
-    FROM loom.memory_usage_events AS e
-    INNER JOIN ({_credited_rows("{ids:Array(UUID)}")}
-    ) AS m ON e.namespace = m.namespace AND e.memory_id = m.memory_id
-    WHERE e.org = {{org:String}} AND e.namespace IN {{nss:Array(String)}}
-      AND e.memory_id IN {{ids:Array(UUID)}}
-      AND e.ts >= now() - toIntervalDay({{days:UInt32}})
-      AND e.event_type = 'used'
-    GROUP BY e.memory_id
+_USED_SQL = (
+    """
+    SELECT toString(memory_id) AS id, sum(event_count) AS used
+    FROM loom.memory_usage_events
+    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+      AND memory_id IN {ids:Array(UUID)}
+      AND ts >= now() - toIntervalDay({days:UInt32})
+      AND event_type = 'used'
+      AND (namespace, memory_id) IN """
+    + _read_rows("memory_id IN {ids:Array(UUID)}")
+    + """
+    GROUP BY memory_id
     HAVING used > 0
-    LIMIT {{lim:UInt32}}
+    LIMIT {lim:UInt32}
 """
+)
 
 
 async def proposal_queue(

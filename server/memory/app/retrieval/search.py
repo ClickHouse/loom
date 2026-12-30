@@ -59,7 +59,10 @@ from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
 
-# not a setting: what the holds, an optional correction of the boost, may add to a search
+# not a setting: how long the holds may add to a search. They name the memory each row
+# holds, which a folded count must name too: with no pool slot free or past this wait, a
+# row takes only a folded count that names no memory, by its identity, and keeps its
+# write-time base otherwise.
 HOLDS_WAIT_S = 0.25
 
 
@@ -97,8 +100,8 @@ async def _read_holds(
 ) -> dict[HoldKey, Hold]:
     """The rows' holds, each with the memory the row holds; none when the ClickHouse pool
     has no slot free for the read, or it fails or takes longer than `HOLDS_WAIT_S`, so no
-    row proves a fold of its own memory and every row keeps its write-time base, boosted
-    and decaying."""
+    row proves a fold of its own memory: every row is boosted and decays, by a folded count
+    that names no memory or else by its write-time base (`reinforcement._own_fold`)."""
     if not pool_has_room(1):
         degradations.partial("memory.search", "reinforcement_unread", "no free ClickHouse slot")
         return {}

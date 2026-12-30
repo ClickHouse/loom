@@ -1,11 +1,12 @@
-"""The fact leg's reinforcement boost takes a folded row only when the fold wrote it for the
-memory the ranked row holds, which the holds read names (`reinforcement._own_fold`).
+"""Which folded row the fact leg's reinforcement boost takes (`reinforcement.takes_fold`).
 
-`loom.memory_reinforcement` holds one row per (namespace, agent, user_id, memory_key), the
-values of the memory the fold wrote last. Two memories share that row: a key the writer
-holds in two sessions, which a reader whose labels admit one copy and not the other can be
-served apart, and a labelled row of the derived shadow beside the namespace's row at the
-same identity. A row never ranks by the count of a memory it is not."""
+`loom.memory_reinforcement` holds one row per (namespace, agent, user_id, memory_key), with
+no session and no label column, the values of the memory the fold wrote last. Two memories
+share that row: a key the writer holds in two sessions, which a reader whose labels admit
+one copy and not the other can be served apart, and copies under two label sets in the
+derived shadow. A row of the namespace takes the folded row written for the memory it holds,
+which the holds read names, or one that names no memory by its identity; a row of the
+shadow takes none, so its rank never moves with a copy its reader is not served."""
 
 from __future__ import annotations
 
@@ -24,6 +25,8 @@ NOW = datetime(2026, 9, 16)
 SEEN = "6b47c9b7-0000-0000-0000-000000000001"
 HIDDEN = "6b47c9b7-0000-0000-0000-000000000002"
 OTHER = "6b47c9b7-0000-0000-0000-000000000003"
+# The id a fold row carries when a build before the fold stamped the id wrote it.
+NO_MEMORY = "00000000-0000-0000-0000-000000000000"
 
 
 def _row(key: str, session: str, namespace: str = "n") -> dict[str, Any]:
@@ -74,9 +77,37 @@ def test_a_shadow_row_takes_no_fold_of_the_namespaces_row_at_its_identity() -> N
     assert _counts([kept], shared, {hold_key(kept): _hold(SEEN)}) == [1]
 
 
+def test_a_shadow_rows_rank_does_not_move_with_a_hidden_copys_fold() -> None:
+    """The fold keeps one row for a key the writer holds in two sessions of the shadow, the
+    reader's copy under its set and another under a set it does not hold, with the values
+    of whichever it folded last. Fails when the reader's copy takes its own fold (`[50]`)
+    and loses it once the hidden copy is folded after it (`[1]`): its rank would then tell
+    whether that copy was used."""
+    seen = _row("k", "s1", namespace="n~derived")
+    holds = {hold_key(seen): _hold(SEEN)}
+    own = {("a", "-", "k"): R.Folded(50, NOW, SEEN)}
+    hidden = {("a", "-", "k"): R.Folded(80, NOW, HIDDEN)}
+    assert _counts([seen], own, holds) == _counts([seen], hidden, holds) == [1]
+    assert _counts([seen], {}, holds) == [1]
+
+
+def test_a_fold_row_that_names_no_memory_counts_for_a_row_of_the_namespace_alone() -> None:
+    """A build before the fold stamped the memory id writes the zero id, which a refold
+    replaces. A row of the namespace takes such a row by its identity, as that build ranks
+    it, whether or not its hold was read; a row of the shadow takes none. Fails when the
+    namespace's row ignores it (`[1]`) or the shadow's takes it (`[50]`)."""
+    row = _row("k", "-")
+    shadow = _row("k", "-", namespace="n~derived")
+    folded = {("a", "-", "k"): R.Folded(50, NOW, NO_MEMORY)}
+    assert _counts([row], folded, {hold_key(row): _hold(SEEN)}) == [50]
+    assert _counts([row], folded, {}) == [50]
+    assert _counts([shadow], folded, {hold_key(shadow): _hold(SEEN)}) == [1]
+
+
 def test_a_row_whose_hold_was_not_read_proves_no_fold() -> None:
     """A holds read that failed, timed out or found no row names no memory: the row keeps
-    its write-time base rather than rank by whichever memory the fold wrote last."""
+    its write-time base rather than rank by whichever memory the fold wrote last, when
+    that row names one."""
     row = _row("k", "-")
     folded = {("a", "-", "k"): R.Folded(50, NOW, SEEN)}
     assert _counts([row], folded, {}) == [1]
@@ -131,16 +162,18 @@ async def test_the_fact_leg_boosts_a_row_by_the_fold_of_the_memory_its_hold_name
     )
     ch.query_all_returns.append(
         [
-            {**ident, "hold": (False, False), "mid": mid}
-            for ident, mid in (
-                ({"namespace": "ns", "agent": "bot", "user_id": "-", "session_id": "-"}, OTHER),
-                ({"namespace": "ns", "agent": "bot", "user_id": "-", "session_id": "s1"}, SEEN),
-                ({"namespace": "ns", "agent": "bot", "user_id": "-", "session_id": "s2"}, HIDDEN),
-            )
+            {
+                "namespace": "ns",
+                "agent": "bot",
+                "user_id": "-",
+                "session_id": session,
+                "memory_key": key,
+                "hold": (False, False),
+                "mid": mid,
+            }
+            for key, session, mid in (("a", "-", OTHER), ("b", "s1", SEEN), ("b", "s2", HIDDEN))
         ]
     )
-    for row in ch.query_all_returns[-1]:
-        row["memory_key"] = "a" if row["session_id"] == "-" else "b"
     out = await vector_search(
         _q(
             search_mode="temporal",

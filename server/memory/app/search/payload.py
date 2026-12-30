@@ -16,7 +16,7 @@ from server.core import label_scope, pg, usage_counters
 from server.core.ch import CHClient, get_client
 from server.core.escaped_text import escaped_len
 from server.core.hashing import hash_text
-from server.core.naming import SENTINEL, target_of
+from server.core.naming import SENTINEL, is_shadow, target_of
 from server.core.read_envelope import current_budget
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
@@ -202,8 +202,9 @@ def _credit_owners(
 
 async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | None = None) -> int:
     """Under `include_usage`, every served hit carries its reliance counters —
-    `reinforcement_count` (the folded reinforcement signal the fact leg ranks on,
-    `greatest(folded, write-time base)` like the leg), `used_count` (an agent's label),
+    `reinforcement_count` (`greatest(folded, write-time base)`, the folded count of a copy
+    the read serves as the fact leg takes it, `reinforcement.takes_fold`: none for a row of
+    the derived shadow), `used_count` (an agent's label),
     `used_cited_count` (memory.ask's own credit), `harm_count`, `evidence_count`,
     `acted_count` and `pinned`. Three keyed statements over the served fact keys only; chunk /
     digest / derived hits read 0 / false. A hit's row is the one in the namespace it is stored
@@ -265,9 +266,11 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                 acc = counts_by_key.setdefault(owner, dict.fromkeys(_USAGE_COUNTERS, 0))
                 for name in _USAGE_COUNTERS:
                     acc[name] += int(c.get(name) or 0)
-        from server.memory.app.reinforcement import fetch_reinforcement
+        from server.memory.app.reinforcement import fetch_reinforcement, takes_fold
 
-        for ns in sorted({ns for ns, _k in rows_by_key}):
+        # A row of the derived shadow takes no folded count (`takes_fold`), so its names
+        # are not read.
+        for ns in sorted({ns for ns, _k in rows_by_key if not is_shadow(ns)}):
             folded = await fetch_reinforcement(
                 ch,
                 org=input.org,
@@ -277,6 +280,9 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
             for (_agent, uid, key), hit in folded.items():
                 if "uid" in scope_params and str(uid) != scope_params["uid"]:
                     continue  # another user's reinforcement of the key
+                served = rows_by_key.get((ns, key)) or {}
+                if not takes_fold(ns, hit, {str(m) for m in served.get("mids") or ()}):
+                    continue  # folded for a copy the read does not serve
                 prev = folded_by_key.get((ns, key), 0)
                 folded_by_key[(ns, key)] = max(prev, hit.score)
     except Exception as e:  # noqa: BLE001 — counters are additive, never a failure

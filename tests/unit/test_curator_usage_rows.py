@@ -1,5 +1,5 @@
 """The curator's usage reads count a credit for a live row the request reads, by the name
-the credit was recorded under (`curator._credited_rows`), on clickhouse-local.
+the credit was recorded under (`curator._read_rows`), on clickhouse-local.
 
 A person's kept version keeps the shared row's memory id in the namespace's derived shadow,
 beside the shared row in the namespace, and its credits are recorded under the shadow. A
@@ -20,10 +20,14 @@ from server.core.label_scope import LabelScope
 from server.memory.store import curator
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.test_search_requested_versions import (
+    HOLDER,
+    KEPT_ID,
     KEPT_SET,
+    KEPT_SHA,
     NS,
     ORG,
     SHADOW,
+    SHARED_ID,
     SHARED_SET,
     _credit,
     _memory_row,
@@ -156,3 +160,52 @@ async def test_a_pins_used_labels_are_its_own_copys(reader: None) -> None:
 async def test_the_persons_pin_counts_the_labels_of_both_copies(person: None) -> None:
     stored = LocalCH(*TABLES, SHARED, KEPT_COPY, *USED)
     assert await curator.used_since(ORG, NS, [X], days=30, ch=stored) == {X: 5}
+
+
+# A removal the reader does not hold, on a row of the namespace itself.
+REMOVAL = "finance#1:default_label"
+W = "00000000-0000-0000-0000-0000000000f6"
+REMOVED = _memory_row(NS, "-", W, 0, "e" * 64, "removed", key="k4", removed=(REMOVAL,))
+
+
+@pytest.fixture
+def unremoved(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A reader of the namespace who does not hold the removal on `REMOVED`."""
+    _scoped(monkeypatch, LabelScope(targets=(NS,), org=ORG, unheld={NS: (REMOVAL,)}))
+    yield
+
+
+async def test_a_hidden_row_of_the_namespace_neither_lists_nor_labels(unremoved: None) -> None:
+    """A row of the namespace itself that a removal hides from the reader answers like a
+    missing one. Fails when its harm is listed or its `used` label labels the namespace."""
+    used = _total(W, "used_count", 1)
+    stored = LocalCH(*TABLES, SHARED, REMOVED, _total(W, "harm_count", 2), used)
+    assert await curator.harmed(ORG, NS, limit=10, ch=stored) == []
+    assert await curator.usage_labelled(ORG, NS, ch=stored) is False
+
+
+@pytest.fixture
+def holder(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The holder of an open publication request, who reads the kept version it names by
+    its id alone (`test_search_requested_versions.HOLDER`)."""
+    _scoped(monkeypatch, HOLDER)
+    yield
+
+
+SHARED_VERSION = _memory_row(SHADOW, "-", SHARED_ID, SHARED_SET, "a" * 64, "shared", pinned=1)
+REQUESTED = _memory_row(SHADOW, "pat", KEPT_ID, KEPT_SET, KEPT_SHA, "kept", pinned=1)
+
+
+async def test_a_version_only_a_request_admits_counts_for_nothing(holder: None) -> None:
+    """A report on a namespace reads no version that only an open publication request lets
+    its holder read. Fails when the requested version's harm is listed, its `used` label
+    labels the namespace, or its pin's labels are counted."""
+    usage = (
+        _total(KEPT_ID, "harm_count", 3, SHADOW),
+        _total(KEPT_ID, "used_count", 2, SHADOW),
+        _credit(KEPT_ID, "used", 2, SHADOW),
+    )
+    stored = LocalCH(*TABLES, SHARED_VERSION, REQUESTED, *usage)
+    assert await curator.harmed(ORG, NS, limit=10, ch=stored) == []
+    assert await curator.usage_labelled(ORG, NS, ch=stored) is False
+    assert await curator.used_since(ORG, NS, [KEPT_ID], days=30, ch=stored) == {}
