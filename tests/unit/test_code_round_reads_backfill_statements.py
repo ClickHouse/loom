@@ -433,11 +433,11 @@ EDGE = ("code_edges", {"path": "a.py", "edge_kind": "inherits", "from_symbol_id"
 @pytest.mark.parametrize(
     ("read", "written"),
     [
-        (lambda r: r.name_candidate_views(ORG, NS, ["f"]), ["code_symbols", "code_edges"]),
+        (lambda r: r.name_candidate_views(ORG, NS, ["f"]), []),
         (lambda r: r.name_candidate_views(ORG, NS, ["g"]), []),
         (
             lambda r: r.return_types_for_qualified(ORG, NS, ["pkg.f"]),
-            ["code_symbols", "code_edges"],
+            [],
         ),
         (lambda r: r.return_types_for_qualified(ORG, NS, ["pkg.g"]), []),
         (
@@ -498,3 +498,74 @@ def test_a_read_waits_for_a_row_that_is_being_written() -> None:
         return order
 
     assert asyncio.run(go()) == ["written", "read"]
+
+
+def test_a_buffered_name_is_a_candidate_without_a_write() -> None:
+    async def go() -> tuple[list[str], Any, Any]:
+        repo = _Repo()
+        reads = RoundReads(repo, ORG, NS)
+        row = _symbol("f", "pkg.f", "s1")
+        row["kind"] = "function"
+        await reads.insert_rows("code_symbols", [row])
+        merged, preferred = await reads.name_candidate_views(ORG, NS, ["f"])
+        return list(repo.inserted), merged, preferred
+
+    inserted, merged, preferred = asyncio.run(go())
+    assert inserted == []
+    assert merged["f"] == [("s1", "pkg.f", "function")]
+    assert preferred["f"] == [("s1", "pkg.f", "function")]
+
+
+def test_a_buffered_return_type_is_visible_without_a_write() -> None:
+    class _Typed(_Repo):
+        async def return_types_for_qualified(self, org: str, ns: str, names: list[str]) -> Any:
+            return {"pkg.f": "Stored"}
+
+    async def go() -> tuple[list[str], dict[str, str]]:
+        repo = _Typed()
+        reads = RoundReads(repo, ORG, NS)
+        row = _symbol("f", "pkg.f", "s1")
+        row["return_type"] = "Parsed"
+        row["tier"] = "treesitter"
+        await reads.insert_rows("code_symbols", [row])
+        got = await reads.return_types_for_qualified(ORG, NS, ["pkg.f"])
+        return list(repo.inserted), got
+
+    inserted, got = asyncio.run(go())
+    assert inserted == []
+    assert got == {"pkg.f": "Parsed"}
+
+
+def test_a_buffered_tombstone_drops_the_stored_return_type() -> None:
+    class _Typed(_Repo):
+        async def return_types_for_qualified(self, org: str, ns: str, names: list[str]) -> Any:
+            return {"pkg.f": "Stored"}
+
+    async def go() -> dict[str, str]:
+        reads = RoundReads(_Typed(), ORG, NS)
+        row = _symbol("f", "pkg.f", "s1")
+        row["tombstoned_at"] = "2020-01-01 00:00:00"
+        row["tier"] = "treesitter"
+        await reads.insert_rows("code_symbols", [row])
+        return await reads.return_types_for_qualified(ORG, NS, ["pkg.f"])
+
+    assert asyncio.run(go()) == {}
+
+
+def test_a_buffered_tombstone_hides_the_stored_name() -> None:
+    class _Named(_Repo):
+        async def name_candidate_views(self, org: str, ns: str, names: list[str]) -> Any:
+            cand = [("s1", "pkg.f", "function")]
+            return {"f": cand}, {"f": cand}
+
+    async def go() -> Any:
+        repo = _Named()
+        reads = RoundReads(repo, ORG, NS)
+        row = _symbol("f", "pkg.f", "s1")
+        row["tombstoned_at"] = "2020-01-01 00:00:00"
+        await reads.insert_rows("code_symbols", [row])
+        merged, _preferred = await reads.name_candidate_views(ORG, NS, ["f"])
+        assert repo.inserted == []
+        return merged
+
+    assert "f" not in asyncio.run(go())

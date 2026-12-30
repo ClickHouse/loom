@@ -50,12 +50,16 @@ opens with `prefetch_live` instead: the same reads of the live rows, every path'
 row and chunk index, the registration rows of the paths it retires, and nothing parsed.
 
 The round's writes are buffered, and a read of this namespace writes the buffer first
-when it could see a buffered row. `name_candidate_views` (and `name_candidates`, which
-goes through it), `return_types_for_qualified`, `declared_types_for_symbols` and a callee
-read of `edges_for_symbols` do only when an unwritten row carries one of their keys
-(`_BufferedKeys`); a read called with a non-empty `path` or a `paths` argument does only
-when it names a buffered path; any other read, such as `symbols_by_name` without `path`
-or with an empty one, does whenever the round holds an unwritten row.
+when it could see a buffered row. `declared_types_for_symbols` and a callee read of
+`edges_for_symbols` do only when an unwritten row carries one of their keys
+(`_BufferedKeys`). `name_candidate_views` (and `name_candidates`, which goes through it)
+and `return_types_for_qualified` wait only for a key whose write has started, and fold
+a key that is still only buffered into that read, so a file that defines a name does
+not write the round before the next file resolves it. A read called with a non-empty
+`path` or a
+`paths` argument writes only when it names a buffered path; any other read, such as
+`symbols_by_name` without `path` or with an empty one, does whenever the round holds
+an unwritten row.
 
 Rows are the same either way: the round-wide edge read groups by the same full key with
 `path` in it, and the name read groups per key with no LIMIT, so a name's candidates
@@ -75,6 +79,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from server.code.domain.contracts import is_contract_path
 from server.code.domain.extract.registrations import FACT_LANGS
 from server.code.store.index.edges import EDGE_READ_IDS_MAX, ordered_edges
+from server.code.store.index.symbol_rank import return_type_from_signature
 from server.code.store.index.symbols import NameCandidates
 
 if TYPE_CHECKING:
@@ -180,6 +185,10 @@ class RoundReads:
         # The round's writes, one INSERT per table when a read could see them or the
         # round ends (`flush`) — not one per file.
         self._pending: dict[str, list[dict[str, Any]]] = {}
+        # The buffered symbol rows by the keys the name and return-type reads fold on,
+        # so those reads do not scan the whole buffer.
+        self._by_name: dict[str, list[dict[str, Any]]] = {}
+        self._by_qualified: dict[str, list[dict[str, Any]]] = {}
         self._pending_paths: set[str] = set()
         self._pending_rows = 0
         self.flushes = 0
@@ -272,6 +281,8 @@ class RoundReads:
         kept for `check_landed`."""
         async with self._flush_lock:
             pending, self._pending = self._pending, {}
+            self._by_name.clear()
+            self._by_qualified.clear()
             self._inflight_paths, self._pending_paths = self._pending_paths, set()
             self._inflight_keys, self._pending_keys = self._pending_keys, _BufferedKeys()
             self._pending_rows = 0
@@ -690,9 +701,15 @@ class RoundReads:
         missing = sorted({n for n in names if n not in self._known})
         if missing:
             self.misses += 1
-            if self._buffers("names", missing):
-                await self.flush()  # a name read sees every symbol the round wrote
+            wanted = set(missing)
+            # A name whose INSERT has started is not in the buffer to fold in, and the
+            # read has to wait until that write is visible. A name still only buffered
+            # is folded in below, which is the same candidates a flush would publish.
+            if not wanted.isdisjoint(self._inflight_keys.names):
+                await self.flush()
             fetched, reads_fetched = await self._repo.name_candidate_views(org, ns, missing)
+            if not wanted.isdisjoint(self._pending_keys.names):
+                fetched, reads_fetched = self._fold_pending_names(wanted, fetched, reads_fetched)
             self._names.update(fetched)
             self._read_names.update(reads_fetched)
             self._known.update(missing)
@@ -703,11 +720,81 @@ class RoundReads:
             {n: list(self._read_names[n]) for n in names if n in self._read_names},
         )
 
+    def _fold_pending_names(
+        self,
+        names: set[str],
+        merged: NameCandidates,
+        reads: NameCandidates,
+    ) -> tuple[NameCandidates, NameCandidates]:
+        """Live buffered symbols join the name read. A buffered tombstone drops that key.
+
+        Parser-tier rows (`treesitter`, the tier this round writes) are the preferred
+        candidates, as the store's own read prefers them once they are written."""
+        live: dict[str, set[tuple[str, str, str]]] = {}
+        preferred: dict[str, set[tuple[str, str, str]]] = {}
+        dead: dict[str, set[tuple[str, str]]] = {}
+        for name in names:
+            for row in self._by_name.get(name, ()):
+                key = (str(row.get("symbol_id") or ""), str(row.get("qualified_name") or ""))
+                if row.get("tombstoned_at"):
+                    dead.setdefault(name, set()).add(key)
+                    continue
+                cand = (*key, str(row.get("kind") or ""))
+                live.setdefault(name, set()).add(cand)
+                if str(row.get("tier") or TIER) == TIER:
+                    preferred.setdefault(name, set()).add(cand)
+        folded: NameCandidates = {}
+        folded_reads: NameCandidates = {}
+        for name in names:
+            gone = dead.get(name, set())
+            have = {c for c in merged.get(name, []) if (c[0], c[1]) not in gone}
+            have |= {c for c in live.get(name, set()) if (c[0], c[1]) not in gone}
+            if not have:
+                continue
+            parser = {c for c in preferred.get(name, set()) if (c[0], c[1]) not in gone}
+            parser_names = {c[1] for c in parser}
+            folded[name] = sorted(have)
+            if parser:
+                folded_reads[name] = sorted(
+                    c for c in have if c in parser or c[1] not in parser_names
+                )
+            else:
+                kept = [c for c in reads.get(name, []) if (c[0], c[1]) not in gone]
+                folded_reads[name] = kept
+        return folded, folded_reads
+
+    def _fold_pending_return_types(self, names: set[str], got: dict[str, str]) -> dict[str, str]:
+        """The newest buffered parser row for a name replaces the stored type.
+
+        A tombstone or a row with no type drops the name, which is what the
+        store's newest-version read does once that row is written."""
+        latest: dict[str, dict[str, Any]] = {}
+        for qualified in names:
+            for row in self._by_qualified.get(qualified, ()):
+                if str(row.get("tier") or TIER) != TIER:
+                    continue
+                latest[qualified] = row
+        if not latest:
+            return got
+        folded = dict(got)
+        for qualified, row in latest.items():
+            if row.get("tombstoned_at"):
+                folded.pop(qualified, None)
+                continue
+            typed = str(row.get("return_type") or "") or return_type_from_signature(
+                str(row.get("signature") or "")
+            )
+            if typed:
+                folded[qualified] = typed
+            else:
+                folded.pop(qualified, None)
+        return folded
+
     async def return_types_for_qualified(
         self, org: str, ns: str, qualified_names: list[str]
     ) -> dict[str, str]:
-        """One read per name per round, not one per call site. A name a buffered symbol
-        row carries was dropped at its insert and is read after a flush."""
+        """One read per name per round, not one per call site. A name whose write has
+        started is read after that write; a name still only buffered is folded in."""
         if (org, ns) != (self._org, self._ns):
             other: dict[str, str] = await self._repo.return_types_for_qualified(
                 org, ns, qualified_names
@@ -716,9 +803,12 @@ class RoundReads:
         missing = sorted({q for q in qualified_names if q not in self._return_types})
         if missing:
             self.misses += 1
-            if self._buffers("qualified", missing):
+            wanted = set(missing)
+            if not wanted.isdisjoint(self._inflight_keys.qualified):
                 await self.flush()
             got = await self._repo.return_types_for_qualified(org, ns, missing)
+            if not wanted.isdisjoint(self._pending_keys.qualified):
+                got = self._fold_pending_return_types(wanted, got)
             for q in missing:
                 self._return_types[q] = got.get(q)
         else:
@@ -824,6 +914,9 @@ class RoundReads:
         if table == "code_symbols":
             for r in rows:
                 name = str(r.get("name") or "")
+                qualified = str(r.get("qualified_name") or "")
+                self._by_name.setdefault(name, []).append(r)
+                self._by_qualified.setdefault(qualified, []).append(r)
                 self._known.discard(name)
                 self._names.pop(name, None)
                 self._read_names.pop(name, None)
