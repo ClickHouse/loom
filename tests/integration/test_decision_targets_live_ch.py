@@ -320,7 +320,7 @@ async def test_a_scoped_row_is_live_as_the_upstream_rule_reads_it(org: str) -> N
     live: dict[str, bool] = {}
     for name, key in keys.items():
         (row,) = scoped[key]
-        (versions,) = upstream.key_rows(read, key).values()
+        (versions,) = upstream.key_rows(read, key, now=now).values()
         assert row.live == alive(versions[-1], now), name
         live[name] = row.live
     assert live == {

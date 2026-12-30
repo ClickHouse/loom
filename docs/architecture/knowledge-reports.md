@@ -962,7 +962,10 @@ once recovery has stopped retrying it.
 
 A change that adds a name to either table's keys, in a new column or an existing one, needs
 a [rolling-upgrade rule](rolling-upgrades.md#the-rules) of its own: a write by the build
-before it sets a row's keys from the names that build reads, without the new name's key.
+before it sets a row's keys from the names that build reads, without the new name's key. It
+also adds the name's column to that table's statement in the troubleshooting entry, where an
+operator reads the names to key by hand; `tests/unit/test_pg_reports.py` compares each
+statement with the names its table's keys hold.
 
 ## Rolling upgrades
 
