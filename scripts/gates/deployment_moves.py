@@ -1489,12 +1489,8 @@ def _merge_with_history(central: Deployment, team: Deployment, work: Path, org: 
     kept = "".join(f"  {org}/user:{vol_user('m', u)}: keep\n" for u in range(VOLUME["users"]))
     mapping.write_text(
         f"namespaces:\n  {org}/team: {{merge: team-west}}\n"
-        f"subjects:
-  {org}/viewer-m: drop
-  {org}/moves-gate: drop
-"
-        f"  {org}/user:reader: 'user:reader-west'
-{kept}"
+        f"subjects:\n  {org}/viewer-m: drop\n  {org}/moves-gate: drop\n"
+        f"  {org}/user:reader: 'user:reader-west'\n{kept}"
     )
     merge = [
         "instance",
