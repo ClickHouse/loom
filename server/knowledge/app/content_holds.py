@@ -32,6 +32,7 @@ namespace it brings back that holds or held a hold (`rule_after_restore`).
 from __future__ import annotations
 
 import logging
+import secrets
 import time
 import uuid
 from collections.abc import Mapping, Sequence
@@ -366,10 +367,11 @@ class Released:
 async def release_holds(result: Released, stop_at: float) -> None:
     """For each hold let go, until `stop_at` (monotonic): the rule on every content
     namespace it covered, then its keys deleted. A hold whose release fails is noted on the
-    pass and keeps its key, so a later pass reads it again."""
+    pass and keeps its key, so a later pass reads it again. A pass reads one page of them
+    from a random start, which keeps holds that stay in place from filling every page."""
     page = int(settings.content_hold_release_page)
     async with pg.connection() as conn:
-        let_go = await hold_keys.let_go(conn, page)
+        let_go = await hold_keys.let_go(conn, page, secrets.randbits(63))
     for org, owner, hold_no in let_go:
         if time.monotonic() >= stop_at:
             result.left = True
