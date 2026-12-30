@@ -542,10 +542,16 @@ def test_a_held_request_that_fails_files_its_row_with_the_note(
 
 
 def _cut_off(
-    monkeypatch: pytest.MonkeyPatch, error: BaseException, *, held: bool, marked: bool = False
+    monkeypatch: pytest.MonkeyPatch,
+    error: BaseException,
+    *,
+    held: bool,
+    marked: bool = False,
+    earlier_entry_held: bool = False,
 ) -> list[Any]:
     """The rows `required_call_exit` files for a call that raises `error`, having held its
-    store parts back or not, marked or not; `error` escapes unchanged."""
+    store parts back or not, marked or not, and as an MCP batch's entry after one that held
+    its store parts back (`earlier_entry_held`) or alone; `error` escapes unchanged."""
     from server.observability import ledger
 
     rows: list[Any] = []
@@ -556,7 +562,11 @@ def _cut_off(
 
     async def call() -> None:
         with request_work.http_owner({}):
-            bag = request_work.begin()
+            if earlier_entry_held:
+                # The batch's earlier entry: its hold reaches the request's owner bag too.
+                request_work.begin()
+                request_work.withhold_store_parts()
+            bag = request_work.begin()  # this entry's own, as `begin_call` binds it
             bag.mirror_marked = marked
             if held:
                 request_work.withhold_store_parts()
@@ -593,6 +603,19 @@ def test_a_held_call_cut_off_files_its_interrupted_row_with_the_note(
     assert (row.success, row.error_code, _figures(row)) == (False, "REQUEST_INTERRUPTED", _HELD)
     assert _cut_off(monkeypatch, RuntimeError("raised"), held=True) == []
     assert _cut_off(monkeypatch, asyncio.CancelledError(), held=False) == []
+
+
+def test_a_plain_batch_entry_cut_off_after_a_held_one_files_no_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An MCP batch shares one owner bag across its entries, so an earlier entry's hold
+    marks the request's. A later entry that held nothing back and is cut off files no
+    `REQUEST_INTERRUPTED` row; one that held its own files it, with the note. A check that
+    reads the request's flag files a row for the plain entry."""
+    cut = asyncio.CancelledError()
+    assert _cut_off(monkeypatch, cut, held=False, earlier_entry_held=True) == []
+    (row,) = _cut_off(monkeypatch, cut, held=True, earlier_entry_held=True)
+    assert (row.error_code, _figures(row)) == ("REQUEST_INTERRUPTED", _HELD)
 
 
 def test_a_marked_held_call_cut_off_files_one_row(monkeypatch: pytest.MonkeyPatch) -> None:

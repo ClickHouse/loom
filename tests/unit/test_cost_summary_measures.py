@@ -49,8 +49,9 @@ def _row(**dims: Any) -> dict[str, Any]:
 
 class _Reads:
     """The store's reads, each recorded: the ledger rows, storage, CPU and its first day,
-    and the org's ledger retention, none set unless a test sets `retention`. `counted_from`
-    is the compute statement's first day, or "no statement" when none ran."""
+    and the org's ledger retention, none set unless a test sets `retention`, and raising
+    `retention_error` when a test sets it. `counted_from` is the compute statement's first
+    day, or "no statement" when none ran."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
         self.calls: list[tuple[str, Any]] = []
@@ -58,6 +59,7 @@ class _Reads:
         self.retention: tuple[int, datetime | None] = (0, None)
         self.logged_from: date | None = date(2026, 3, 10)
         self.counted_from: date | None | str = "no statement"
+        self.retention_error: Exception | None = None
         monkeypatch.setattr(h.registration, "ledger_retention", self.ledger_retention)
         monkeypatch.setattr(h, "get_client", lambda: object())
         monkeypatch.setattr(cost_store, "summary_rows", self.summary_rows)
@@ -102,6 +104,8 @@ class _Reads:
 
     async def ledger_retention(self, org: str, **_: Any) -> tuple[int, datetime | None]:
         self.calls.append(("retention", org))
+        if self.retention_error is not None:
+            raise self.retention_error
         return self.retention
 
     async def index(self, org: str, namespace: str | None, scope: Any) -> dict[str, int]:
@@ -316,3 +320,20 @@ def test_a_viewers_compute_starts_where_the_orgs_ledger_retention_allows(
     assert (reads.counted_from, out.compute_from) == (counted_from, compute_from)
     assert out.total_compute_cpu_s == (0.0 if counted_from == "no statement" else 6.0)
     assert (("retention", "acme") in reads.calls) is not org_admin
+
+
+def test_a_viewers_compute_fails_when_the_orgs_ledger_retention_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A viewer's compute counts no day the org's ledger retention may have dropped, so a
+    retention read that fails fails the summary, and no compute statement runs: counting
+    from the query log's first day would count a held call whose row retention dropped. A
+    fallback that reads the failure as no retention fails this."""
+    monkeypatch.setattr(h, "_org_admin", lambda org: False)
+    reads = _Reads(monkeypatch, [_row()])
+    reads.retention_error = ConnectionError("the retention read failed")
+    with pytest.raises(ConnectionError, match="the retention read failed"):
+        _summary([], measures=["compute"])
+    assert ("retention", "acme") in reads.calls
+    assert [c for c in reads.calls if c[0] == "compute"] == []
+    assert reads.counted_from == "no statement"

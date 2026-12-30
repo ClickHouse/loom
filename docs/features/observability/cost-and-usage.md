@@ -250,12 +250,14 @@ about 2 s to read over 7 days and about 10 s over 30 days on one thread: read co
 over a short window, and a long one past the statement timeout answers 504. Every
 compute read by a caller who is not an org admin also reads the org's ledger rows in
 every namespace, from a day before the first day it counts to a day after the window,
-whatever the summary's scope, and holds the marked and held calls among them in memory
-to leave them out, so its cost also grows with the org's traffic. For the dashboard's
-7-day read of one namespace, in an org of 8 million ledger rows over those eight days
-with one call in ten held, that read added 8 million rows, 0.4 GiB read and 137 MiB of
-memory to the statement: about 170 bytes for each held or marked call. When no day of
-the window counts, no statement runs.
+whatever the summary's scope, and streams the marked and held calls among them past a
+table of the scope's calls to leave them out, so what it reads grows with the org's
+traffic and its memory with the scope's calls. For the dashboard's 7-day read of one
+namespace, in an org of 8 million ledger rows over those eight days with one call in
+ten held, that read added 8 million rows and 0.26 GiB read to the statement and no
+memory beyond an org admin's read; for a scope of all 1,000 namespaces it added 14
+million rows, 0.66 GiB read and 0.68 GiB of memory to the 2.15 GiB that read already
+takes. When no day of the window counts, no statement runs.
 
 What the measures leave out:
 
@@ -299,9 +301,14 @@ What the measures leave out:
   not the caller's, since a call in a namespace the caller does not read can share the
   tag of one it does. So one namespace's short retention, a retired namespace's too,
   moves the compute of every such caller in the org (a retention of one day leaves no
-  day to count), a lengthening by any namespace's administrator counts no day before the
-  second after it, and `compute_from` can tell a caller that some namespace keeps its
-  rows only a few days.
+  day to count), and a lengthening by any namespace's administrator counts no day
+  before the second after it. `compute_from` then tells such a caller two things about
+  every namespace of the org, those it cannot read included: the exact shortest
+  retention, whenever it is shorter than the query log's window, and the day of the
+  latest lengthening, for as long as that day is later than today less the shortest
+  retention or, with none, until the query log's window passes it. A request tag the
+  server mints and records on the ledger row, which no caller can choose, would remove
+  both; that is left for a follow-up.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide

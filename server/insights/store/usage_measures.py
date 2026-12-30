@@ -136,46 +136,49 @@ def compute_sql(where: str, *, dims: Sequence[str], keys: str, org_admin: bool) 
         grouping = f"GROUP BY GROUPING SETS (({grouped}), ()) HAVING whole = 1 OR {keys}"
     else:
         selected, grouping = f"1 AS whole, {cpu} AS compute_cpu_s", ""
+    calls = f"""
+                SELECT DISTINCT request_id, operation{", " + keyed if keyed else ""}
+                FROM {scan_source(dims)}
+                WHERE org = {{org:String}}
+                  AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
+                  AND request_id != ''
+                  {where}"""
+    if not org_admin:
+        # The scope's calls build the join's table and the org's left-out calls stream
+        # through it, so the read's memory follows the scope, not the org's held calls.
+        calls = f"""
+                SELECT * FROM ({_LEFT_OUT}) AS h
+                RIGHT ANTI JOIN ({calls}) AS d USING (request_id, operation)"""
     # The org's rows build the join's table: they are fewer than the log's statements.
     return f"""
         SELECT {selected}
         FROM ({_REQUEST_CPU_SQL}) AS c
         INNER JOIN (
             SELECT request_id, operation{named}, {once} AS once
-            FROM (
-                SELECT DISTINCT request_id, operation{", " + keyed if keyed else ""}
-                FROM {scan_source(dims)}
-                WHERE org = {{org:String}}
-                  AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
-                  AND request_id != ''
-                  {where}
-            )
-            {"" if org_admin else _LEFT_OUT}
+            FROM ({calls})
         ) AS r USING (request_id, operation)
         {grouping}
     """
 
 
-# The WHERE term that leaves out each call (its operation and request id) of which any of
-# the org's ledger rows is marked or held its store parts back (`STORE_PARTS_WITHHELD`): a
+# The calls (operation and request id) the read leaves out: those of which any of the
+# org's ledger rows is marked or held its store parts back (`STORE_PARTS_WITHHELD`): a
 # marked call's work goes to no reader but an org admin and a platform admin, and what a
 # held call's statements read depends on rows its caller may not be admitted to. The call
 # is left out whole, with every row of it in any namespace, since its statements carry only
 # its operation and request id: a call of the same operation that a caller sent under the
 # same id (`X-Request-Id`) shares them. Its rows are read from a day before the first day
 # whose statements count (`counted_from`) to a day after the window, as a call's
-# statements may fall on another day than its row. The term reads the keys of `args` alone
+# statements may fall on another day than its row. It reads the keys of `args` alone
 # (`args.keys`), not its values.
 _LEFT_OUT: Final = f"""
-            WHERE (request_id, operation) NOT IN (
-                SELECT request_id, operation
-                FROM {ALL_EVENTS}
-                WHERE org = {{org:String}}
-                  AND toDate(ts) BETWEEN subtractDays({{counted_from:Date}}, 1)
-                                     AND addDays({{to_d:Date}}, 1)
-                  AND request_id != ''
-                  AND (mirror_marked != 0 OR has(args.keys, '{STORE_PARTS_WITHHELD}'))
-            )"""
+                    SELECT request_id, operation
+                    FROM {ALL_EVENTS}
+                    WHERE org = {{org:String}}
+                      AND toDate(ts) BETWEEN subtractDays({{counted_from:Date}}, 1)
+                                         AND addDays({{to_d:Date}}, 1)
+                      AND request_id != ''
+                      AND (mirror_marked != 0 OR has(args.keys, '{STORE_PARTS_WITHHELD}'))"""
 
 
 async def compute_rows(

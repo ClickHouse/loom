@@ -777,11 +777,14 @@ def _capture_cut_off_held_call(metadata: dict[str, Any], began: float) -> None:
     """The `REQUEST_INTERRUPTED` row of an unmarked call cut off (cancelled) after it held
     its store parts back, which the transports, catching `Exception` alone, file no row
     for: its row is what leaves its statements out of `cost.summary`'s compute for a call
-    sent with its id. A marked call's row is `_capture_interrupted_call`'s."""
+    sent with its id. The call's own bag decides, not its HTTP request's, which an earlier
+    entry of an MCP batch may have held. A marked call's row is
+    `_capture_interrupted_call`'s."""
     from server.core import request_work
 
     try:
-        if not request_work.store_parts_withheld() or request_work.mirror_marked():
+        bag = request_work.current()
+        if bag is None or not bag.store_parts_withheld or request_work.mirror_marked():
             return
         emit_agent_event(
             **metadata,

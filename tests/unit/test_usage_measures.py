@@ -814,7 +814,7 @@ def test_under_postgres_the_namespace_bounds_are_one_statement_on_the_head_rows(
     """Under the Postgres authority the shortest own retention and the latest lengthening
     come from one statement on the org's head rows; asyncpg's aware time reads as naive
     UTC, and an org with no row reads as none set. An org Postgres cannot store sends
-    nothing."""
+    nothing. The statement itself runs in tests/integration/test_org_retention_pg.py."""
     answers = [
         {"days": 4, "lengthened": _NS_LENGTHENED},
         {"days": 4, "lengthened": _NS_LENGTHENED},
@@ -833,9 +833,6 @@ def test_under_postgres_the_namespace_bounds_are_one_statement_on_the_head_rows(
     assert asyncio.run(retention_store.namespace_bounds("initech")) == (0, datetime(1970, 1, 1))
     assert asyncio.run(retention_store.namespace_bounds("ac\x00me")) == (0, datetime(1970, 1, 1))
     assert [args for _, args in sent] == [("acme",), ("acme",), ("initech",)]
-    sql = sent[0][0]
-    assert "FILTER (WHERE retention_days > 0)" in sql and "max(retention_lengthened_at)" in sql
-    assert sql.endswith("FROM loom.namespaces WHERE org = $1")
 
 
 @sql_test
