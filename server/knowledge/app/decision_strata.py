@@ -1129,17 +1129,15 @@ async def _caller_items(org: str, namespace: str, items: Sequence[Mapping[str, A
     asked = sorted(
         {ds.item_address(r) for r in items if r["per_item"] and r["item_namespace"] == mirror}
     )
-    copied = {str(r["memory_key"]) for r in precision if not r["per_item"]}
-    if not asked and not copied:
+    if not asked and all(r["per_item"] for r in precision):
         return _Adding(mirror)
     plan = await decision_mirror.counting_plan(org, namespace)
     admitted = await decision_mirror.counted_copies(plan, namespace, asked) if asked else set()
     keys = sorted(
-        copied
-        | {
+        {
             str(r["memory_key"])
             for r in precision
-            if r["per_item"] and ds.item_address(r) in admitted
+            if not r["per_item"] or ds.item_address(r) in admitted
         }
     )
     held = await decision_mirror.counted_records(plan, org, namespace, mirror, keys) if keys else []

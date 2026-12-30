@@ -381,6 +381,16 @@ class _Copied:
     wrote: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class _Strays:
+    """What a removal of a move's copies left, by the source's key: copies whose removal
+    is not confirmed (`left`), and copies a write made at the target since keeps
+    (`kept`)."""
+
+    left: set[str] = field(default_factory=set)
+    kept: set[str] = field(default_factory=set)
+
+
 async def _heads(
     org: str, namespace: str, keys: Collection[str], *, tombstoned: bool = True
 ) -> dict[str, MemoryRow]:
@@ -780,28 +790,33 @@ async def _remove_held_strays(
     to_store: str,
     renamed: Mapping[str, str],
     until: float,
-) -> set[str]:
+) -> _Strays:
     """Purge from the target what a move copied of the decisions `memory_ids` (key -> its
     memory id) that the source still holds under that id (`_strays`), at the key the move
     writes each at (`_at`): a move that stopped before the source's deletes ran. The caller
     holds the review leases `leased` names, those of `memory_ids` among them. A target head
-    past the source's version, a write made there since the copy, keeps its rows, as does
-    one written while the purge waits for its fence (`decision_purge.HeadsMoved`). The purge
-    is called again while a key is not confirmed, until `until` (`_purge`). The keys whose
-    copy is left: their removal not confirmed, or, on a failure, logged, every key of
-    `memory_ids`. A later widening finds such a copy again by its rows or its edges."""
+    that is not one of the source's own versions of the key under the decision's memory id
+    (`_copied_head`) is a write made there since the copy, which keeps its rows, as does one
+    written while the purge waits for its fence (`decision_purge.HeadsMoved`). The purge is
+    called again while a key is not confirmed, until `until` (`_purge`). The keys whose copy
+    is left, their removal not confirmed (or, on a failure, logged, every key of
+    `memory_ids`), and those whose copy a write there keeps. A later widening finds such a
+    copy again by its rows or its edges."""
     try:
         heads = await _heads(org, from_store, memory_ids)
         held = {k: i for k, i in memory_ids.items() if k in heads and str(heads[k].memory_id) == i}
         strays = await _strays(org, held, from_store=from_store, to_store=to_store, renamed=renamed)
         at = {k: _at(renamed, k) for k in strays}
         there = await _heads(org, to_store, at.values())
-        left = {
-            t: k for k, t in at.items() if t not in there or there[t].version <= heads[k].version
+        kept = {
+            k
+            for k, t in at.items()
+            if t in there and not await _copied_head(org, there[t], from_store, k, held[k])
         }
+        left = {t: k for k, t in at.items() if k not in kept}
         versions = {t: int(there[t].version) for t in left if t in there}
         # The decision stays in the source: a link to its copy names it there again.
-        confirmed, kept = await _purge(
+        confirmed, stale = await _purge(
             org,
             to_store,
             sorted(left),
@@ -811,10 +826,26 @@ async def _remove_held_strays(
             held=versions,
             leased=leased,
         )
-        return {k for t, k in left.items() if t not in confirmed | kept}
+        kept |= {k for t, k in left.items() if t in stale}
+        return _Strays({k for t, k in left.items() if t not in confirmed | stale}, kept)
     except Exception as e:  # noqa: BLE001 — a copy left behind is removed by the next widening
         log.warning("decisions of %s: copies in %s not removed: %s", from_store, to_store, e)
-        return set(memory_ids)
+        return _Strays(set(memory_ids))
+
+
+async def _copied_head(
+    org: str, head: MemoryRow, from_store: str, memory_key: str, memory_id: str
+) -> bool:
+    """Whether `head`, the target's newest row at the key a move of the source's decision
+    `memory_key` wrote, is a row the move copied: under the decision's memory id `memory_id`
+    at a version the source holds of the key, which a copy keeps and every other write
+    draws afresh. Versions are each store's own stamps, so no order between the two stores'
+    says which write came last."""
+    if str(head.memory_id) != memory_id:
+        return False
+    with decision_reads(), own_write_reads():
+        versions = await store.memory_versions(org, from_store, memory_key)
+    return int(head.version) in versions
 
 
 async def _remove_strays(
@@ -825,13 +856,14 @@ async def _remove_strays(
     to_store: str,
     until: float,
     renamed: Mapping[str, str] = NONE_MOVED,
-) -> set[str]:
+) -> _Strays:
     """`_remove_held_strays` for those of `memory_keys` whose target holds a copy, at the
     key a move writes each at (`_at`), under their review leases, taken here: a move holds
     them from its first copy through its purge, so no copy in progress is taken for one
     left behind. The keys whose copy is left, a key whose lease another holds or that was
-    not reached by `until` included, for the caller to keep where its next run finds them;
-    on a failure, logged, every key of `memory_keys`."""
+    not reached by `until` included, for the caller to keep where its next run finds them
+    (on a failure, logged, every key of `memory_keys`), and those whose copy a write made
+    at the target since keeps."""
     try:
         heads = await _heads(org, from_store, memory_keys)
         found = await _strays(
@@ -843,10 +875,10 @@ async def _remove_strays(
         )
         ids = {k: str(heads[k].memory_id) for k in found}
         if not ids:
-            return set()
+            return _Strays()
         async with _leased(org, ids, until=until) as missed:
             held = {k: i for k, i in ids.items() if k not in missed}
-            left = await _remove_held_strays(
+            out = await _remove_held_strays(
                 org,
                 held,
                 leased=held.values(),
@@ -855,10 +887,10 @@ async def _remove_strays(
                 renamed=renamed,
                 until=until,
             )
-        return left | missed.keys()
+        return _Strays(out.left | missed.keys(), out.kept)
     except Exception as e:  # noqa: BLE001 — a copy left behind is removed by the next widening
         log.warning("decisions of %s: copies in %s not removed: %s", from_store, to_store, e)
-        return set(memory_keys)
+        return _Strays(set(memory_keys))
 
 
 async def _copy_versions(
@@ -1447,15 +1479,16 @@ async def move(
 
 async def remove_moved(
     org: str, memory_key: str, *, from_store: str, to_store: str, to_key: str
-) -> bool:
+) -> str:
     """Remove from `to_store` what a move of the decision `memory_key` to `to_key` copied
     there and left, the source still holding the decision under the same memory id: a
     move that stopped before the source's purge, its copy's removal not confirmed
     (`_move_keys`). Under the decision's review lease, taken here, as a widening removes
     such a copy (`_remove_strays`); a link another decision holds to the copy names the
-    decision at the source again. Whether nothing of the copy is left, up to
-    `PURGE_WAIT_S`; False for a lease another holds or a removal not confirmed."""
-    left = await _remove_strays(
+    decision at the source again. '' once nothing of the copy is left, waiting up to
+    `PURGE_WAIT_S`; `busy` for a lease another holds or a removal not confirmed;
+    `refused` for a copy a write made at `to_key` since keeps (`_copied_head`)."""
+    out = await _remove_strays(
         org,
         [memory_key],
         from_store=from_store,
@@ -1463,7 +1496,9 @@ async def remove_moved(
         until=time.monotonic() + PURGE_WAIT_S,
         renamed={memory_key: to_key},
     )
-    return memory_key not in left
+    if memory_key in out.kept:
+        return "refused"
+    return "busy" if memory_key in out.left else ""
 
 
 async def purge_moved(org: str, namespace: str, heads: Mapping[str, MemoryRow]) -> set[str]:
@@ -1519,13 +1554,15 @@ async def widen(
         )
         unjudged = [k for k in keys if k not in judged and k not in waiting]
         present = await _heads(org, mirror, unjudged)
-        removing = await _remove_strays(
-            org,
-            [k for k in keys if (k in judged and not judged[k].frozen) or k in present],
-            from_store=mirror,
-            to_store=collection,
-            until=until,
-        )
+        removing = (
+            await _remove_strays(
+                org,
+                [k for k in keys if (k in judged and not judged[k].frozen) or k in present],
+                from_store=mirror,
+                to_store=collection,
+                until=until,
+            )
+        ).left
         # A decision whose copy is left in the collection does not retire yet: the retire
         # drops the edges by which the next widening finds it, and so the copy.
         retiring = {k: j for k, j in judged.items() if k not in removing}

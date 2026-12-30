@@ -1660,18 +1660,19 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   decision never merges into a decision of the whole namespace or of another list origin.
   It is joined to no decision of another scope by a link either (`link_scopes`): a link
   would name it to readers its list does not admit.
-- **Collisions.** Every key this build writes in a mirror carries a list origin's
-  digest: a per-item decision's (`item_key`), and a narrowed one's, which a narrowing
-  derives from the namespace decision's key (`under_origin`,
+- **Collisions.** A per-item decision's key carries its list origin's digest (`item_key`),
+  and so does a narrowed one's once every live server writes a narrowing's key forms: a
+  narrowing derives it from the namespace decision's key (`under_origin`,
   [narrowing a source](#narrowing-a-source)), for a part it copies and for a decision it
-  moves whole with its memory id alike, once every live server writes that form. A
-  mirror of an upgraded deployment may still hold decisions at keys of the whole
-  namespace, which an earlier build's narrowing moved there under their own key, and
-  copies at keys with a second suffix, where that build copied a part (rolling-upgrade
-  rule 1092). A new decision of the whole namespace, from the extractor or from
-  `decision.record`, takes the key it derives with no read of a mirror's decisions: the
-  key a writer is answered says nothing of what a mirror holds, which the mirror's item
-  lists may refuse that writer, and so it may share its key with such a mirror decision.
+  moves whole with its memory id alike, but for a move begun before then, which goes on
+  at the decision's own key. Before then a narrowing, as an earlier build's, moves a
+  decision whole under its own key and copies a part at a key with a second suffix, so a
+  mirror may hold decisions at keys of the whole namespace and such copies
+  (rolling-upgrade rule 1092). A new decision of the whole namespace, from the extractor
+  or from `decision.record`, takes the key it derives with no read of a mirror's
+  decisions: the key a writer is answered says nothing of what a mirror holds, which the
+  mirror's item lists may refuse that writer, and so it may share its key with such a
+  mirror decision.
   A widening moves a kept decision from the mirror into the namespace with its key
   ([path changes](#path-changes)), so the namespace may hold a per-item key. A new
   per-item decision whose key the namespace holds takes the key with `~s` and 8 hex of its
@@ -2097,8 +2098,11 @@ what an earlier one left.
   namespace's rows of the key that carry a memory id or record id the mirror's rows of
   the key hold, which no other decision's rows do, or a live or kept edge under the
   mirror head's memory id, which a removal whose rows went leaves until its edges are
-  written `deleted`. A head in the namespace past the mirror's version, a write made
-  there since the copy, keeps its rows. A link another decision holds to the copy names
+  written `deleted`. A head in the namespace that is no version the mirror holds of the
+  key under the decision's memory id, a write made there since the copy, keeps its rows:
+  a copy keeps each version's stamp and every other write draws one afresh, and the two
+  stores' stamps say nothing of which write came last. A link another decision holds to
+  the copy names
   the decision at its mirror address again, where it stays. The removal is purged again
   while it is not confirmed, as the mirror's purge is. A widening also looks for such a
   copy of a decision that stays in the mirror (one about to retire, one a person deleted,
@@ -2215,13 +2219,19 @@ reader still reads, so it is split by version rather than moved whole.
   too. While the key under the part's list origin holds no copy of the part, the
   disambiguated key is the part's once it holds anything, so every later run finds the
   copy there, whatever mining did to the mined decision since: withdrew it or dropped its
-  edge. What a move of the decision whole left at the part's key (below), the decision's
-  own records under their ids, when the move stopped and its copy's removal was not
-  confirmed, is removed there first, under the decision's review lease
-  (`decision_moves.remove_moved`), and never copied onto, so no row of the mirror keeps
-  the decision's memory id while the collection holds it; while any of it is left, the
-  decision is left `busy`. A key the mirror holds otherwise leaves the decision as it is,
-  named `refused`.
+  edge. Before a run copies a part, it removes what a move of the decision whole (below)
+  that an earlier run began left in the mirror, when the move stopped and its copy's
+  removal was not confirmed, at each key such a move writes that no move of this run goes
+  on at: the decision's own key, where every move begun before the mark writes, and the
+  key under each part's list origin with that key disambiguated
+  (`decision_narrowing._moves_left`). What the mirror holds at a key is the decision's own
+  when a memory id or a record id there is one the collection's key holds. Each is removed
+  under the decision's review lease, as a move's copy left behind is
+  ([path changes](#path-changes), Copies left behind; `decision_moves.remove_moved`), and
+  no part is copied onto it, so no row of the mirror keeps the decision's memory id while
+  the collection holds it: the decision is left `busy` while any of it is left, and
+  `refused` while a write made at its key since keeps it. A key the mirror holds otherwise
+  leaves the decision as it is, named `refused`.
 - **Nothing stays.** When no version stays, the part holding every version, the
   originating item's first, keeps the decision's memory id: the other parts are copied,
   then the decision moves whole ([path changes](#path-changes)) to the decision's base key
@@ -2230,12 +2240,15 @@ reader still reads, so it is split by version rather than moved whole.
   key a copy of the part takes, but for a per-item decision a widening moved into the
   collection and narrowed back to its own list origin, which keeps its key while a copy of
   its part goes beside it (above). It is that key disambiguated by the part's scope while
-  another decision holds it, in the mirror or in the collection, or once an earlier run's
-  move wrote there (`decision_narrowing._keeper_key`, which reads a row there as the
-  decision's own when its memory id or record id is one the collection's key holds, in any
-  version or state). Until every live server moves a decision there
-  (`decision_gates.narrowing_keys_ready`), the decision moves under its own key, as an
-  older build moves it, and a move begun there goes on there once the mark holds. Every
+  another decision holds it, in the mirror or in the collection. Until every live server
+  moves a decision there (`decision_gates.narrowing_keys_ready`), the decision moves under
+  its own key, as an older build moves it. A move an earlier run began goes on where it
+  wrote, whatever the mark: at the decision's own key, beside the key, or under it while
+  no other decision holds it (`decision_narrowing._keeper_key`, which reads a row there as
+  the decision's own when its memory id or record id is one the collection's key holds,
+  in any version or state). What such a move wrote at a key this one does not go on at
+  (under the key, which the collection or another decision took since, or beside the key
+  it goes on at) is removed first, as before a part is copied (above). Every
   memory version, a writer's own edit among them, every record, review record and edge,
   and every row the decision's memory id or key names (`decision_moves.MOVE_TABLES`: a
   change request, a code link, an event or instruction reference, a belief source, its

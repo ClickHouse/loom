@@ -1,10 +1,11 @@
 """The fleet marks a decision writer reads (`server.memory.app.decision_gates`): the lineage
 mark is the decision lineage migration, the people mark needs it and the person erasure's
 decision migration, the revision, removals and narrowing keys marks are each their own
-migration, whose file the constant names, the maker backfill mark is the decision categories migration,
-the versions mark needs the people marks and the versions migration, and the links mark
-needs the versions mark and the lineage links migration, the files of both named by their
-constants. Every other unit test reads them unset (`conftest`)."""
+migration, whose file the constant names, the maker backfill mark is the decision
+categories migration, the versions mark needs the people marks and the versions
+migration, and the links mark needs the versions mark and the lineage links migration,
+the files of both named by their constants. Every other unit test reads them unset
+(`conftest`)."""
 
 from __future__ import annotations
 

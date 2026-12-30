@@ -27842,11 +27842,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       build reads as a per-item key, and N's is `K~<16hex>`. A widened decision narrowed
       back to its own list origin derives its own key, which the collection holds, so N
       copies a part of it at that key with a `~s` suffix and moves it whole under its own
-      key. Once the gate holds, N goes on from a copy begun at either form and from a move
-      begun at the decision's own key or beside its key
-      (`decision_narrowing._keeper_key`), so a split or a move begun before the gate
-      leaves no second decision of a part and no rows of the decision beside the moved
-      one. N reads no mirror when it keys a new decision of the whole collection
+      key. Once the gate holds, N goes on from a copy begun at either form. Whatever the
+      gate, N goes on from a move where it began: at the decision's own key, beside the
+      part's key, or under it while no other decision holds it
+      (`decision_narrowing._keeper_key`). Before it moves the decision to another of
+      those keys or copies a part, N removes what a move left at them and at the
+      decision's own key (`decision_narrowing._moves_left`), and answers `busy` while any
+      of it is left (`refused` while a write made there since keeps it). So a split or a
+      move begun on either side of the gate leaves no second decision of a part and no
+      rows of the decision in the mirror under its memory id while the collection holds
+      it. N reads no mirror when it keys a new decision of the whole collection
       (`decision_scope_keys.may_be_disambiguated`, which reads only the registry of the
       collection's mirrors); N-1 reads every mirror the collection has had and gives the
       decision a `~s` key when one holds the plain key. N revises a decision of the whole
