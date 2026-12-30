@@ -3735,12 +3735,14 @@ jobs:
             "ruff==0.16.9"
           uv pip check --python "$RUNNER_TEMP/pipecat-venv/bin/python"
       - name: Test, typecheck and lint the installed package
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
         run: |
           cd "$RUNNER_TEMP"
           env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m pytest -q \
             "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom/tests"
           env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m mypy --strict \
-            --python-version "${{ matrix.python }}" \
+            --python-version "$PYTHON_VERSION" \
             "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom/src/pipecat_clickhouse_loom"
           env -u PYTHONPATH "$RUNNER_TEMP/pipecat-venv/bin/python" -I -m ruff check \
             "$GITHUB_WORKSPACE/integrations/pipecat-clickhouse-loom"
