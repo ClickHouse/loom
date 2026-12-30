@@ -109,18 +109,25 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   brackets, each quoted, or gives their count when they cannot be listed together: when
   one of them would read `(name not shown)`, or when together they are more than 2,046
   bytes as an answer lists them or as the list writes them; the `UNKNOWN_FIELD` of a record
-  write lists the fields its schema does not declare, or gives their count, the same way. A
-  name that is empty, that is not valid UTF-8, that is more than 2,046 bytes as an answer
-  lists it (the bound of [unknown fields](./http-api.md#unknown-and-removed-fields)), or
-  whose quoted form is more than 2,046 bytes, is written `(name not shown)` and is never
-  cut. `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH`, the refusal of branches
-  that could not be checked and the record refusals that name a schema or a field a caller
-  chose (`SCHEMA_ACTIVE`, `SCHEMA_NOT_FOUND`, `UNKNOWN_FIELD`, `MISSING_REQUIRED_FIELD`,
-  `MISSING_IDENTITY_FIELD`, `BAD_FIELD_NAME`, and the refusal of the relation a record
-  schema's `link` names, from `memory.record.write` and `knowledge.links.confirm`) write
-  the name they quote by the same rule, `(name not shown)` included. A value is no name:
-  `BAD_FIELD_VALUE`, `ENUM_VIOLATION` and `CONSTRAINT_VIOLATION` quote the value a record
-  write sent in at most 500 characters, and a longer one is cut and ends in `…`. The fields
+  write lists the fields its schema does not declare, `ENUM_VIOLATION` the values of the
+  field's enumeration and the `profile_schema.set` refusal the keywords it does not
+  support, or give their count, the same way. A name that is empty, that is not valid
+  UTF-8, that is more than 2,046 bytes as an answer lists it (the bound of
+  [unknown fields](./http-api.md#unknown-and-removed-fields)), or whose quoted form is more
+  than 2,046 bytes, is written `(name not shown)` and is never cut. `IDENTITY_INCOMPLETE`,
+  `RATE_LIMITED`, `UNKNOWN_BRANCH`, the refusal of branches that could not be checked and
+  the record refusals that name a schema or a field a caller chose (`SCHEMA_ACTIVE`,
+  `SCHEMA_NOT_FOUND`, `UNKNOWN_FIELD`, `MISSING_REQUIRED_FIELD`, `MISSING_IDENTITY_FIELD`,
+  `BAD_FIELD_NAME`, the refusal of a field or a relation a record schema's `link` names,
+  from `memory_schema.register` and `memory_schema.propose`, and the refusal of the
+  relation a record schema's `link` names, from `memory.record.write` and
+  `knowledge.links.confirm`) write the name they quote by the same rule, `(name not shown)`
+  included. So do the refusals of `hypothesis.record`, `requirement.record`,
+  `experiment.record`, `memory.set_aside` and `memory.chain` that name a memory key or the
+  type of the row it holds, and the `profile_schema.set` refusal of a property's name. A
+  value is no name: `BAD_FIELD_VALUE`, `ENUM_VIOLATION` and `CONSTRAINT_VIOLATION` quote
+  the value a record write sent, and the `profile_schema.set` refusal the `type` of a
+  property, in at most 500 characters, and a longer one is cut and ends in `…`. The fields
   follow the name alone, as sent: the code or tracker index refusal carries `namespace`
   whenever the namespace itself can be listed, also where the text writes
   `(name not shown)` for the pair, and leaves it out otherwise; `UNKNOWN_BRANCH` carries an
