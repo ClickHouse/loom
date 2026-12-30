@@ -873,6 +873,7 @@ async def test_a_merge_into_another_users_row_does_not_name_it(monkeypatch, dry_
     _bind(PINNED, U1)
     theirs = SimpleNamespace(
         memory_id="theirs",
+        namespace="n",
         memory_key="v/secret",
         value="vault 1234",
         agent="a",

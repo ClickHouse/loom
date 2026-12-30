@@ -4240,7 +4240,7 @@ def test_run_numbers_are_null_and_the_call_answers_when_the_receipt_read_fails(
         raise RuntimeError("the receipts are away: detail-of-the-failure")
 
     under_stewardship.append(_steward_item("k1", "overdue", agent="bot"))
-    usage = [{"mid": _id(1), "used": 4, "harm": 1}]
+    usage = [{"namespace": "n", "mid": _id(1), "used": 4, "harm": 1}]
     ranked = [_row("conflict", 1, served=2, total=3)]
     _ch(ranked, usage=usage, served=9, runs=boom).install(monkeypatch)
     with caplog.at_level(logging.WARNING), degradations.scoped():
@@ -4285,7 +4285,7 @@ def test_grades_sum_to_the_readable_runs_and_never_move_used_or_harm(
 ) -> None:
     """Fails when the three grades do not sum to `runs_readable`, when the map holds
     another key, or when a grade changes a served, used or harm number."""
-    usage = [{"mid": _id(1), "used": 4, "harm": 1}]
+    usage = [{"namespace": "n", "mid": _id(1), "used": 4, "harm": 1}]
     ranked = [_row("conflict", 1, served=6)]
     _ch(ranked, usage=usage).install(monkeypatch)
     before = _run().items[0]

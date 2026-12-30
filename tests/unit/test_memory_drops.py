@@ -224,7 +224,7 @@ async def test_pipeline_records_the_verifier_drops_by_reason(
     }
 
     async def _near(state, facts):
-        stored = SimpleNamespace(memory_id="m1", value="The list has an entry.")
+        stored = SimpleNamespace(memory_id="m1", namespace="n", value="The list has an entry.")
         return [[], [], [], [stored], []]
 
     reinforced: list[str] = []
