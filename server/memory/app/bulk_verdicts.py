@@ -117,7 +117,7 @@ def _fold_verdict(
         drop.add(idx)
         plan.merged.append(key)
         if getattr(v, "existing_memory_id", ""):
-            into = (str(getattr(v, "existing_namespace", "")), str(v.existing_memory_id))
+            into = (str(v.existing_namespace), str(v.existing_memory_id))
             plan.reinforced.append(into)
             plan.merged_into[id(row)] = into
     elif verdict == "rejected":

@@ -948,7 +948,7 @@ CENSUS = {
     "server/identity/app/dashboard_routes.py:_from_own_origin": "a",
     "server/identity/app/dashboard_routes.py:dashboard_page": "c",
     "server/identity/app/mail.py:link_base": "c",
-    "server/identity/app/orgs.py:claim_url": "c",
+    "server/identity/app/orgs.py:_at_host": "c",
     "server/insights/app/security_canary.py:_precheck": "d",
     "server/insights/app/security_canary.py:_round": "c",
     "server/observability/problems.py:_exposure_problems": "d",

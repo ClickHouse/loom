@@ -315,7 +315,10 @@ async def document_heads(
     document is absent, and so is a document a read leaves out: a copy of an assigned
     source nobody verified within the bound, a document of a native source withheld
     past its deletion bound, or one whose newest row the label condition leaves out
-    (`documents.label_hidden`), which answers as missing, as `knowledge.get` answers it."""
+    (`documents.label_hidden`), which answers as missing. Only the namespace's own rows
+    are read, never its derived shadow's, so a document a labelled write stored there is
+    absent too: a read that answers as `knowledge.get` does reads
+    `source_claims.served_document_heads` instead."""
     from server.knowledge.store import documents as documents_repo
 
     heads = await served_heads(org, namespace, source_uris)
@@ -1080,12 +1083,15 @@ def _cursor_scope(org: str, namespaces: list[str], order: str, repo_id: str = ""
 
 async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOutlineOutput:
     """A document's current admitted sections, including chunks awaiting embedding; the
-    chunks whose text the original hid are left out unless a person asked for them."""
+    chunks whose text the original hid are left out unless a person asked for them. The
+    document is the one `knowledge.get` serves at the address, under the namespace or its
+    derived shadow (`source_claims.served_document`), and its sections are those of its
+    chunks under the name it is stored under. The outline notes no row on the run's
+    record, so its record takes every set its label scopes admit (`run_reads`), those of
+    the document's marks included."""
     # served: hidden_text.served
-    from server.core.ch import own_write_reads
-    from server.knowledge.app import source_access, source_documents
+    from server.knowledge.app import source_access, source_claims, source_documents
     from server.knowledge.store import chunks as knowledge_repo
-    from server.knowledge.store import documents as documents_repo
 
     if input.include_hidden:  # before any read
         document_rules.require_person("include_hidden")
@@ -1094,12 +1100,10 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     # A withheld document is not read: the outline goes on as for an address that holds
     # nothing.
     if not await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
-        with own_write_reads():
-            doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
-    if doc is not None and not await label_scope.admits_row(input.org, input.namespace, doc):
-        doc = None
+        doc = await source_claims.served_document(input.org, input.namespace, input.source_uri)
     if doc is not None:
         listed, anchors, marks = await asyncio.gather(
+            # Under the namespace's label condition, which reads its readable shadow.
             knowledge_repo.list_for_doc(
                 input.org,
                 input.namespace,
@@ -1109,8 +1113,8 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
             anchor_views.read(doc),
             _outline_marks(doc),
         )
-        # The chunks stored with the document outlined: a person's kept document in the
-        # derived shadow at its address is another document.
+        # The chunks stored with the document outlined: the other name at its address can
+        # hold another document, a person's kept version beside the shared one.
         stored = [r for r in listed if r.namespace == doc.namespace]
         rows, _ = await pg_serving.keep_served(input.org, stored)
         shown = [r for r in rows if input.include_hidden or not r.hidden]

@@ -53,6 +53,17 @@ def test_fixed_vectors_under_a_fixed_key() -> None:
 
 
 @pytest.mark.usefixtures("loaded")
+def test_a_pass_using_both_entity_keys_leaves_the_loaded_one_alone() -> None:
+    h = person_hash("acme", "email", ADA)
+    here = keyed_hash.person_key(h)
+    assert keyed_hash.person_key(h, entity_key=KEY) == here
+    assert keyed_hash.person_key(h, entity_key=b"x" * keyed_hash.ENTITY_KEY_BYTES) != here
+    assert keyed_hash.person_key(h) == here
+    with pytest.raises(ValueError):
+        keyed_hash.person_key(h, entity_key=b"short")
+
+
+@pytest.mark.usefixtures("loaded")
 def test_a_root_secret_rotation_moves_no_hash(monkeypatch: pytest.MonkeyPatch) -> None:
     h = person_hash("acme", "email", ADA)
     outputs = []

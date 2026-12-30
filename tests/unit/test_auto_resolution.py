@@ -628,7 +628,7 @@ async def test_a_restatement_of_a_merged_new_key_reinforces_the_merge_target(
 
     from server.memory.app.bulk_rows import _BulkWriteState
 
-    merge = NS(verdict="merge", existing_memory_id="old", peers=[])
+    merge = NS(verdict="merge", existing_memory_id="old", existing_namespace="ns", peers=[])
     assert await _restatement_reinforces(monkeypatch, _BulkWriteState(), merge) == ["old", "old"]
 
 
@@ -646,7 +646,7 @@ async def test_a_restatement_of_a_revision_reinforces_the_row_the_revision_reach
         state.existing_ids, state.existing_sha = {"k": "e1"}, {"k": "s1"}
         return state
 
-    merge = NS(verdict="merge", existing_memory_id="old", peers=[])
+    merge = NS(verdict="merge", existing_memory_id="old", existing_namespace="ns", peers=[])
     rejected = NS(verdict="rejected", peers=[])
     clear = NS(verdict="clear", peers=[])
     assert await _restatement_reinforces(monkeypatch, stored(), merge) == ["old", "old"]
