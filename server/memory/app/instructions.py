@@ -726,14 +726,15 @@ async def _unwritable(
     their derived shadow, at most `MAX_UNWRITABLE`, in the order tried. A namespace held
     only by a marker counts only while its watermark is older than the commit: a sync of it
     at the commit already applied the markers. A declined, kept or undeclined id always
-    counts. A stored ref holds its namespace only where the token reads the namespace and
-    the request serves its memory (`_hidden_refs`). An id no namespace tried can hold is
-    left alone, whatever refs it has. Any other id is known by a served ref of the call's
-    namespaces, or of a readable namespace this call tried, and is located as one no ref
-    knows otherwise, so a ref of a namespace the token does not read changes no answer. A
-    failed read of the refs' heads serves none of them and locates no id they know, noted.
-    Reads nothing when no stored ref can hold a namespace and every id is left alone or
-    known by the call's refs; locates only ids no ref knows; writes nothing."""
+    counts. An id no namespace tried can hold is left alone, whatever refs it has; once any
+    other id is left, the namespaces the token reads are checked, whatever refs it has. A
+    stored ref holds its namespace only where the token reads the namespace and the request
+    serves its memory (`_hidden_refs`). A marker's, decline's or keep's id is known by a
+    served ref of the call's namespaces, or of a readable namespace this call tried, and is
+    located as one no ref knows otherwise, so a ref of a namespace the token does not read
+    changes no answer; an undeclined id is never located. A failed read of the refs' heads
+    serves none of the refs it was to judge and locates no id one of them knows, noted.
+    Writes nothing."""
     if not candidates or not (markers or reviewed or undeclined):
         return []
 
@@ -748,6 +749,8 @@ async def _unwritable(
     # reads are known.
     stored: list[RefRow] = []
     tried_by: list[tuple[str, list[RefRow], list[str]]] = []
+    # Whether an id passed the gate: the reach checks run then, whatever refs it has.
+    passed = False
     unknown_markers: list[str] = []
     unknown_reviewed: list[str] = []
     for ids, by_marker, unknown in (
@@ -756,18 +759,19 @@ async def _unwritable(
         (undeclined, False, None),
     ):
         for p in ids:
+            if not any(holds(ns, by_marker=by_marker) for ns in candidates):
+                continue
+            passed = True
             found = refs.served(p)
             stored += [ref for ref in found if holds(ref.namespace, by_marker=by_marker)]
-            if unknown is None or not any(holds(ns, by_marker=by_marker) for ns in candidates):
-                continue
-            if any(target_of(r.namespace) in refs.namespaces for r in found):
+            if unknown is None or any(target_of(r.namespace) in refs.namespaces for r in found):
                 continue
             tried = [r for r in found if target_of(r.namespace) in candidates]
             if tried:
                 tried_by.append((p, tried, unknown))
             else:
                 unknown.append(p)
-    if not stored and not tried_by and not (unknown_markers or unknown_reviewed):
+    if not passed:
         return []
     readable = await _readable(input.org, candidates, limit=MAX_DEFAULT_NAMESPACES)
     if not readable:
@@ -776,15 +780,19 @@ async def _unwritable(
     judged = {ref.key: ref for ref in of_readable}
     for _, tried, _ in tried_by:
         judged |= {ref.key: ref for ref in tried if target_of(ref.namespace) in readable}
+    # The judged refs that know their id: the served ones, or all of them when their heads
+    # could not be read, so no ref left unjudged decides whether an id is located.
+    knows = set(judged)
     try:
         hidden = await _hidden_refs(input.org, judged.values(), readable)
     except Exception as e:  # noqa: BLE001 — the sync's rows landed; the answer names fewer
         degradations.partial(_SYNC, "unwritable_labels_unread", e)
         hidden = set(judged)
     else:
-        for p, tried, unknown in tried_by:
-            if all(ref.key in hidden or ref.key not in judged for ref in tried):
-                unknown.append(p)
+        knows -= hidden
+    for p, tried, unknown in tried_by:
+        if not any(ref.key in knows for ref in tried):
+            unknown.append(p)
     held = {target_of(ref.namespace) for ref in of_readable if ref.key not in hidden}
     if unknown_markers or unknown_reviewed:
         prefixes = [uuid_prefix(p) for p in dict.fromkeys([*unknown_markers, *unknown_reviewed])]

@@ -28317,36 +28317,40 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       unmatched and N-1 writes nothing for it, for a marker until N applies a later commit
       that holds it. Whether or not a namespace applies the commit, N-1 then also names a
       readable, unwritable namespace that holds a ref of the id in
-      `unwritable_namespaces`, where N names none. N looks up any id that a namespace
-      tried can hold and that no served ref of the call's namespaces or of a readable
-      namespace tried knows, in the readable namespaces tried, and names those that hold
-      it. N-1 takes any ref of the id as knowing it, one of a namespace the token does not
-      read, of a readable namespace the call did not try, or a hidden ref of a readable
-      namespace tried included, looks nothing up, and names none of them. N-1's sync
-      judges no stored ref, by read scope or by label: every ref of the namespace's own
-      name is there for the call and counts in its answer, whoever calls. A sync N-1
-      applies moves the namespace's watermark past a commit without the marker and leaves
-      the shadow's `present` ref as it was, so a session in the repository keeps not
-      receiving that memory at that hash until N applies a later commit, which declines
-      it. N's sync, N's plan and N's lists under `instruction_state` leave their statement
-      counts and bytes read out of `Server-Timing`. N's `memory.get`, `memory.get_by_id`
-      and `memory.list` read a memory's refs, N's hide, plan and sync read a repository's
-      refs, and N's plan reads the label columns of its located keys and marked refs, as
-      private work, counted in no request, and N's hide and lists under
-      `instruction_state` ask no probe of whether the org holds a ref first; N-1 counts
-      those reads, asks that probe before the hide's read and the list's, and answers
-      every store part. N hides a served row by a ref of its key under either name; N-1
-      (`instruction_hide._present_masks`) by the name the ref is stored under, so on N-1 a
-      ref synced before its key moved hides nothing, and a shadow's ref still hides the
-      shadow's row. N's `memory.list` probes and matches `instruction_state` over the
-      namespace and its shadow by a row's name and id: a ref's own name, or the other name
-      when the version under the ref's name is the one a move left. It reads each entry's
-      `instruction_refs` the same way, and a list whose answer notes what the per-item
-      scope leaves out or asks for skips the probe; N-1 reads the namespace's own name, by
-      id alone, so N-1 lists a labelled memory, and serves it refs on the list, only
-      through a ref of its id under the namespace's own name: a key moved into the shadow
-      after its ref was synced, or a person's kept version beside a shared row that has a
-      ref, which N-1 lists with the shared row's ref. N's `memory.get` and
+      `unwritable_namespaces`, where N names none. N looks up any marker's, decline's or
+      keep's id that a namespace tried can hold and that no served ref of the call's
+      namespaces or of a readable namespace tried knows, in the readable namespaces tried,
+      and names those that hold it; when the head read of those refs fails, any ref of a
+      readable namespace tried knows the id. N-1 takes any ref of the id as knowing it,
+      one of a namespace the token does not read, of a readable namespace the call did not
+      try, or a hidden ref of a readable namespace tried included, looks nothing up, and
+      names none of them. N checks the token's reach on the namespaces tried whenever an
+      id is left that a namespace tried can hold, where N-1 checks it only when a
+      namespace tried that can hold the id holds a ref of it, or no ref knows the id.
+      N-1's sync judges no stored ref, by read scope or by label: every ref of the
+      namespace's own name is there for the call and counts in its answer, whoever calls.
+      A sync N-1 applies moves the namespace's watermark past a commit without the marker
+      and leaves the shadow's `present` ref as it was, so a session in the repository
+      keeps not receiving that memory at that hash until N applies a later commit, which
+      declines it. N's sync, N's plan and N's lists under `instruction_state` leave their
+      statement counts and bytes read out of `Server-Timing`. N's `memory.get`,
+      `memory.get_by_id` and `memory.list` read a memory's refs, N's hide, plan and sync
+      read a repository's refs, and N's plan reads the label columns of its located keys
+      and marked refs, as private work, counted in no request, and N's hide and lists
+      under `instruction_state` ask no probe of whether the org holds a ref first; N-1
+      counts those reads, asks that probe before the hide's read and the list's, and
+      answers every store part. N hides a served row by a ref of its key under either
+      name; N-1 (`instruction_hide._present_masks`) by the name the ref is stored under,
+      so on N-1 a ref synced before its key moved hides nothing, and a shadow's ref still
+      hides the shadow's row. N's `memory.list` probes and matches `instruction_state`
+      over the namespace and its shadow by a row's name and id: a ref's own name, or the
+      other name when the version under the ref's name is the one a move left. It reads
+      each entry's `instruction_refs` the same way, and a list whose answer notes what the
+      per-item scope leaves out or asks for skips the probe; N-1 reads the namespace's own
+      name, by id alone, so N-1 lists a labelled memory, and serves it refs on the list,
+      only through a ref of its id under the namespace's own name: a key moved into the
+      shadow after its ref was synced, or a person's kept version beside a shared row that
+      has a ref, which N-1 lists with the shared row's ref. N's `memory.get` and
       `memory.get_by_id` read a row's refs by the same rule; N-1's by the name the row is
       stored under and its id. While both serve, a sync's counts and a list's matches
       depend on the replica that served the call. After a rollback the shadow's `present`

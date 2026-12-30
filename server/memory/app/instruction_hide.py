@@ -122,9 +122,8 @@ async def present_refs(org: str, *, op: str) -> Stated:
     served). The read selects refs of every namespace of the org, so it runs uncounted in
     the request (`ch.uncounted_in_request`): in no statement total, `Server-Timing` or
     ledger row, with the op alone in its `log_comment`, and what it logs is logged once it
-    ends. No probe of whether
-    the org holds a ref gates it: whether it runs, and so whether it can fail, would
-    depend on refs of namespaces the caller does not read."""
+    ends. No probe of whether the org holds a ref gates it: whether it runs, and so whether
+    it can fail, would depend on refs of namespaces the caller does not read."""
     repo_id = current_request_repo()
     if not repo_id:
         return NOTHING
