@@ -501,9 +501,9 @@ async def _store_label_state(w: _SetWrite) -> None:
             await protection_gate.refuse_row(w.memory_row, w.pair.live)
         await early_admission.refuse_hidden_text(w.memory_row, w.pair)
     if w.label is not None:
-        await labels.record_write(
-            input.org, input.namespace, w.label, actor=app_provenance.writer_actor() or ""
-        )
+        # A rename's carried label counts no per-item outcome: no read of the move settled it.
+        record = labels.record_carried if input._label_carried else labels.record_write
+        await record(input.org, input.namespace, w.label, actor=app_provenance.writer_actor() or "")
 
 
 async def finished[T](w: _SetWrite, step: Awaitable[T]) -> T:
