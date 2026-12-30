@@ -4002,6 +4002,27 @@ async def heads_by_ids(
     return {str(r["memory_id"]): _counted(r) for r in rows}
 
 
+async def head_keys_by_ids(
+    org: str, namespace: str, memory_ids: Sequence[str]
+) -> dict[str, set[str]]:
+    """Every key at which the authority holds a head of each of `memory_ids` in
+    `namespace`, a tombstoned or expired one too, keyed by the id: what a delete by
+    (namespace, id) takes (`delete_pg_memory_keys`). One statement."""
+    if not memory_ids or pg.unstorable(org) or pg.unstorable(namespace):
+        return {}
+    rows = await pg.fetch(
+        "SELECT memory_id, memory_key FROM loom.memory_current "
+        "WHERE org = $1 AND memory_id = ANY($2::uuid[]) AND namespace = $3",
+        org,
+        [UUID(mid) for mid in memory_ids],
+        namespace,
+    )
+    out: dict[str, set[str]] = {}
+    for r in rows:
+        out.setdefault(str(r["memory_id"]), set()).add(str(r["memory_key"]))
+    return out
+
+
 async def live_versions_by_ids(
     org: str, namespace: str, memory_ids: Sequence[str], *, scope: Any
 ) -> dict[str, int]:

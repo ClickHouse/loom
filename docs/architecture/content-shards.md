@@ -1593,6 +1593,46 @@ yet. For a namespace it:
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
 on the shard are deleted first. ClickHouse-only and Loom Lite never run it.
 
+## Stale readers
+
+Under the Postgres authority a namespace's documents live on its content shards, and main's
+tables of the same rows stay in the cell's schema with no rows: a reader that still named
+one would answer empty. `server/core/shard_replaced_tables.py` holds those tables,
+`GUARDED`: every cell table that heads, segments, the vector tables, postings and `term_df`
+replace, and every per-document table that moves whole to a shard. The link tables are not
+in it, since only their rows derived from a content document move.
+
+`shard_replaced_tables.guard` is a statement guard of the ClickHouse client. It refuses,
+with `ContentTableInPostgresMode`, a statement or an insert that names a table of the set in
+the cell's own database, by the `loom` alias or the configured name. A shard's statements
+name their tables without a database and run in the shard's, so it never matches them. No
+mode registers it yet: the change that moves every document reader and writer onto the
+shards registers it, with a unit test that fails on a reference to these tables outside a
+ClickHouse-only module. That test is the gate, and the guard a backstop: a reader that
+catches every exception logs the refusal and answers as it does for any failed read.
+
+Inside `shard_replaced_tables.migrating()` the guard passes every statement. The cutover
+copy and the first Postgres boot's one-time steps (`boot.carry_moved_queues`, at boot and in
+`loom migrate`) run there, since they read these tables before the deployment serves. The
+schema migrations go through the migration runner's own client, which the guard does not
+see.
+
+Every run-time listing of the cell's tables that sends a statement to what it lists leaves
+out `shard_replaced_tables.guarded()`, the registered guard's set: org deletion, `loom
+backup`, the sign-up and namespace probes, the cell scan, the cell move's removal and the
+usage readers. `tests/unit/test_shard_replaced_tables.py` holds each to it, and fails on a
+new module that lists the cell's org-keyed tables without reading it. An absorb lists and
+copies through raw drivers, which the guard does not see, so its list keeps every table.
+With no guard registered, as in ClickHouse-only and Loom Lite, the set is empty and every
+listing keeps every table.
+
+In place of these tables, the in-use checks of a name and of an org
+(`steps_pg.pg_holds_namespace`, `steps_pg.pg_holds_org`) read the keys a namespace's
+documents are sealed under, `loom.content_source_keys`: a name whose documents live only on
+its shard stays held until its erasure deletes them. The org check counts any row, so the
+keyless row an erasure keeps as its count holds the org until the org is deleted. Neither
+check reads the directory row, which outlives the name's content.
+
 ## The recall check
 
 The recall check (`server/knowledge/app/recall_check.py`) measures what probing costs a
