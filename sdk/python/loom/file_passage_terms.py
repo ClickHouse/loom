@@ -441,6 +441,27 @@ def _value_words(name: str) -> tuple[str, ...]:
     return tuple(word.lower() for word in _PART.findall(name)) if name.isascii() else ()
 
 
+def _result_nodes(module: ast.Module, source: str) -> Iterator[ast.AST]:
+    # Only yield can occur inside an expression. In ordinary modules walk
+    # the statement lists, skipping arguments, annotations and expressions.
+    if "yield" in source:
+        yield from ast.walk(module)
+        return
+    stack: list[ast.AST] = list(module.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Return):
+            yield node
+        else:
+            stack.extend(getattr(node, "body", ()))
+            stack.extend(getattr(node, "orelse", ()))
+            if isinstance(node, (ast.Try, ast.TryStar)):
+                stack.extend(node.handlers)
+                stack.extend(node.finalbody)
+            elif isinstance(node, ast.Match):
+                stack.extend(node.cases)
+
+
 def _python_results(
     path: str, sources: Mapping[str, str], trees: dict[str, ast.Module]
 ) -> dict[int, tuple[int, str | None]]:
@@ -455,7 +476,7 @@ def _python_results(
     # separate the first member from the rest of a calculation.
     found: dict[int, tuple[int, str | None]] = {
         node.lineno - 1: (node.lineno - 1, None)
-        for node in ast.walk(module)
+        for node in _result_nodes(module, sources[path])
         if isinstance(node, (ast.Return, ast.Yield))
         and node.end_lineno == node.lineno
         and isinstance(node.value, ast.Attribute)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from loom import file_passage_terms
 
 from tests.unit import test_sdk_file_linked_preview as linked
 from tests.unit import test_sdk_file_question_candidates as reports
@@ -187,6 +188,23 @@ def test_only_a_nearby_return_can_explain_a_requested_result(extra: str) -> None
     text = text.replace("return balance", "log(balance)") + extra
     index = linked._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
     assert not index.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD)
+
+
+@pytest.mark.parametrize(
+    "suite",
+    [
+        "if ready:\n        pass\n    else:\n        return invoice.balance",
+        "try:\n        log(invoice)\n    except KeyError:\n        return invoice.balance",
+        "try:\n        log(invoice)\n    finally:\n        return invoice.balance",
+        "match invoice:\n        case _:\n            return invoice.balance",
+        "with lock:\n        for invoice in invoices:\n            return invoice.balance",
+        "value = (\n        yield invoice.balance\n    )",
+    ],
+)
+def test_nested_statements_keep_the_returned_field(suite: str) -> None:
+    text = f"def transfer(invoice):\n    {suite}\n"
+    line = next(i for i, row in enumerate(text.splitlines()) if "invoice.balance" in row)
+    assert file_passage_terms._python_results(_PATH, {_PATH: text}, {}) == {line: (line, None)}
 
 
 @pytest.mark.parametrize("result", ["return invoice.balance", "yield balance", "return total"])
