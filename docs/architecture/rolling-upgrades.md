@@ -29020,40 +29020,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_redact_kind_records.py` check N's side, and the mixed-version gate
       does not check this rule.
 
-1125. **A correction plan's item, a disclosure and a declassification refuse a decision's
-      or another kind's row stored apart** (no migration, no setting, no wire field; no
-      stored row changes shape; `correction_plan.item_write`,
+1125. **A correction plan's item, a disclosure, a publication request and `memory.amend`
+      refuse a decision's or another kind's row stored apart** (no migration, no setting, no
+      wire field; no stored row changes shape; `correction_plan.item_write`,
       `disclose_row._publish_copy`, `disclosure.kind_disclosure_refusal`,
-      `declassify_places`). A plan's item and a kept row's disclosure copy write through
-      `memory.set` under their row's type and tags, with the label of the version their
-      writer is served, and for a disclosure the kept row's label without its kept entry;
-      a labelled row's disclosure rewrites it in place without its item set, and
-      `governance.declassify` without the namespaces it drops. Where that row is a
-      decision's, a requirement's, a hypothesis's or an experiment's, or is tagged a
-      decision, and its new version would be stored in the derived shadow, N refuses it
-      422 `label_too_wide`, `detail.cause` `record`: the plan's check
+      `amend.handle_memory_amend`). A plan's item and a kept row's disclosure copy write
+      through `memory.set` under their row's type and tags, with the label of the version
+      their writer is served, and for a disclosure the kept row's label without its kept
+      entry; a labelled row's disclosure rewrites it in place without its item set. Where
+      that row is a decision's, a requirement's, a hypothesis's or an experiment's, or is
+      tagged a decision, and its new version would be stored in the derived shadow, N
+      refuses it 422 `label_too_wide`, `detail.cause` `record`: the plan's check
       (`knowledge.corrections.close` with a plan) names the item;
-      `knowledge.corrections.apply` records the item `refused` with `VALIDATION_FAILED`
-      and `reason: "label_too_wide"`; `memory.update_by_id` with `disclosure` of a kept or
-      a labelled row refuses the preview, and the confirm stores and records nothing;
-      `memory.publish_request` refuses a request for such a kept row, its dry run too.
-      `governance.declassify` leaves such a row as it was, uncounted in `declassified`. A
-      read's label view offers neither `can_disclose` nor `can_request_publication` on
-      such a row, and no `can_share` on any decision's or other kind's row, whose share
-      the revision refusal of rule 1124 already refuses. N-1 stores the row's next version
-      in the shadow, records the item `applied`, previews and records the disclosure,
-      opens the request, declassifies the row and offers all three. So during the upgrade
-      such a plan is stored by one build and refused by the other, its accept publishes
-      the item on N-1 and refuses it on N, such a disclosure or request is answered on N-1
-      and refused on N, and such a row is declassified on N-1 and left on N, by the
-      replica that answers; a plan N-1 stored is refused at its accept on N, and a request
-      N-1 opened stays open on N, where its holders' disclosure is refused and the drawer
-      shows it no more. A version N-1 stored in the shadow stays, and N refuses a plan
-      item on it. A write whose served version stands under the namespace, and one of a
-      row of another type, is answered alike on both builds. A rollback needs no step.
-      `tests/unit/test_label_one_version.py`, `tests/unit/test_declassify_confirm.py`,
-      `tests/unit/test_label_view_facts.py` and `tests/unit/test_kept_share.py` check N's
-      side; the mixed-version gate does not check this rule.
+      `knowledge.corrections.apply` records the item `refused` with `VALIDATION_FAILED` and
+      `reason: "label_too_wide"`; `memory.update_by_id` with `disclosure` of a kept or a
+      labelled row refuses the preview, and the confirm stores and records nothing;
+      `memory.publish_request` refuses a request for such a kept row, its dry run too, and
+      the worklist lists no declined request of one; `memory.amend` of such a row stored in
+      the shadow is refused, naming no namespace. A read's label view offers neither
+      `can_disclose` nor `can_request_publication` on such a row, and no `can_share` on any
+      decision's or other kind's row, whose share the revision refusal of rule 1124 already
+      refuses. `governance.declassify` rewrites such a row whose new label still names a
+      namespace in the shadow, its text unchanged, on both builds, as a touch, a verify, an
+      unpin and an item re-point do. N-1 stores the row's next version in the shadow,
+      records the item `applied`, previews and records the disclosure, opens the request,
+      amends the row and offers all three. So during the upgrade such a plan is stored by
+      one build and refused by the other, its accept publishes the item on N-1 and refuses
+      it on N, and such a disclosure, request or amend is answered on N-1 and refused on N,
+      by the replica that answers; a plan N-1 stored is refused at its accept on N, and a
+      request N-1 opened stays open on N, where its holders' disclosure is refused and
+      neither the drawer nor, once declined, the worklist shows it. A version N-1 stored in
+      the shadow stays, and N refuses a plan item on it. A write whose served version stands
+      under the namespace, and one of a row of another type, is answered alike on both
+      builds. A rollback needs no step. `tests/unit/test_label_one_version.py`,
+      `tests/unit/test_declassify_confirm.py`, `tests/unit/test_label_view_facts.py`,
+      `tests/unit/test_kept_share.py` and `tests/unit/test_publication_request_closing.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

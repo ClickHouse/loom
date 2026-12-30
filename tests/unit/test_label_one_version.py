@@ -10,7 +10,7 @@ import json
 from collections import Counter
 from collections.abc import Awaitable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 import pytest
@@ -34,6 +34,8 @@ from server.memory.domain.labels import SUPERSEDED_TRACE, LabelSet
 from tests.unit.memory_store import MemoryStore, wire_memory_store
 
 ORG, NS, SHADOW, KEY = "acme", "c", "c~derived", "k"
+# How a refusal of a kind's row stored apart says to save the text instead.
+_NO_KIND = "under a type of no kind and without the `decision` tag."
 WHO = {"agent": "a", "user_id": "-", "session_id": "-"}
 LABELLED = LabelSet(("r1#0",), (), "bot", "agent")
 
@@ -1129,8 +1131,9 @@ async def test_a_decision_set_under_a_label_stored_apart_is_refused(
 ) -> None:
     """memory.set of a decision, or of a row tagged one, under a label that narrows its
     readers is refused 422 `label_too_wide`, cause `record`, with nothing stored, as a
-    decision's record op is. The same label on a fact stores the row in the shadow. Fails
-    when the decision row lands in the shadow."""
+    decision's record op is, saying to save it under a type of no kind and without the
+    `decision` tag. The same label on a fact stores the row in the shadow. Fails when the
+    decision row lands in the shadow."""
     from server.core.errors import LabelTooWideError
 
     _scope(monkeypatch, served=True)
@@ -1143,6 +1146,8 @@ async def test_a_decision_set_under_a_label_stored_apart_is_refused(
             await write.handle_memory_set_op(sent)
         extra = refused.value.extra
         assert (extra["cause"], extra["namespaces"]) == ("record", ["r1"])
+        # What to do: a type of no kind, and no `decision` tag, which a tagged fact carries.
+        assert refused.value.message.endswith(_NO_KIND)
     assert store.versions == []
     await write.handle_memory_set_op(_body("the queue holds a day", memory_type="semantic"))
     assert list(_live(store)) == [SHADOW]
@@ -1608,6 +1613,74 @@ async def test_a_curator_drafts_rewrite_never_stores_a_kind_row(
             await write.handle_memory_set(sent)
         assert conflict.value.status_code == 409
     assert store.versions == before
+
+
+@pytest.mark.parametrize("held", list(_REWRITTEN))
+async def test_an_amend_of_a_kind_row_in_the_shadow_is_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """memory.amend stores a past span's text, and a copy of the head above it, where the
+    key's head is stored. A decision's row, or one tagged a decision, in the shadow, where
+    a previous build or memory.move stored it, is refused 422 `label_too_wide`, cause
+    `record`, naming no namespace, with nothing stored; a decision under the target and a
+    fact in the shadow are amended where they stand. Fails when the amend stores a decision
+    version in the shadow, apart from the namespace's record."""
+    from server.core.errors import LabelTooWideError
+    from server.memory.api.models_crud import MemoryAmendInput
+    from server.memory.app import amend
+
+    where, memory_type, tags = _REWRITTEN[held]
+    _scope(monkeypatch, served=True)
+    await _stored_at(where, memory_type, tags)
+    stored: list[dict[str, Any]] = []
+
+    async def insert(rows: list[dict[str, Any]], heads: Any, **_kw: Any) -> None:
+        stored.extend(rows)
+
+    async def passes(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def candidates(input: Any, _ch: Any) -> list[dict[str, Any]]:
+        # The key's live rows under the target and the shadow's sets the scope admits, as
+        # memory.update's resolution reads them (`label_scope.where`).
+        scope = await label_scope.scope(ORG, [NS])
+        return [
+            r
+            for r in store.final().values()
+            if r["memory_key"] == KEY
+            and r["namespace"] in (NS, SHADOW)
+            and r["tombstoned_at"] is None
+            and label_scope.admits(r, scope, table="loom.memory")
+        ]
+
+    monkeypatch.setattr(amend, "live_rows_for_key", candidates)
+    monkeypatch.setattr(amend, "refuse_blacklisted", passes)
+    monkeypatch.setattr(amend, "refuse_hidden_text", passes)
+    monkeypatch.setattr(amend, "_mirror_start", passes)
+    monkeypatch.setattr(mr, "insert_versions_over_heads", insert)
+    before = list(store.versions)
+    now = datetime.now(UTC)
+    sent = MemoryAmendInput(
+        org=ORG,
+        namespace=NS,
+        memory_key=KEY,
+        value="we chose the log",
+        valid_from=now - timedelta(days=9),
+        valid_to=now - timedelta(days=5),
+        **WHO,
+    )
+    if held in ("kind_in_shadow", "tagged_in_shadow"):
+        with pytest.raises(LabelTooWideError) as refused:
+            await amend.handle_memory_amend(sent)
+        extra = refused.value.extra
+        assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, [])
+        assert "memory.amend" in refused.value.message
+        assert refused.value.message.endswith(_NO_KIND)
+        assert (stored, store.versions) == ([], before)
+        return
+    out = await amend.handle_memory_amend(sent)
+    assert out.amended
+    assert [(r["namespace"], r["memory_type"]) for r in stored] == [(where, memory_type)] * 2
 
 
 # x's kept label with no namespace entry: a disclosure's copy of a row under it is stored in

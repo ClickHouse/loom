@@ -125,7 +125,8 @@ _KIND_ROW_APART: Final = (
     labels.KIND_ROW_STORED + " This write's row would be stored under a label, its own or "
     "that of the version of the key it replaces, that {what}. Nothing was written. Write "
     "the key from a call that reads none of it and is served no labelled version of the "
-    "key, or save the content with memory.set under another type."
+    "key, or save the content with memory.set under a type of no kind and without the "
+    "`decision` tag."
 )
 KIND_ROW_LABEL_TEXT: Final = _KIND_ROW_APART.replace(
     "{what}", "names namespaces or a person not every reader there reads: {names}"

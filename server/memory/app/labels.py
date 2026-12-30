@@ -1989,7 +1989,8 @@ KIND_ROW_SHADOW_TEXT: Final = (
     KIND_ROW_STORED + " This row is stored apart from the namespace, under a label, so a "
     "version {op} wrote from it would be stored apart too. Nothing was written. Write the "
     "content again from a call that reads none of the label and is served no labelled "
-    "version of the key, or save it with memory.set under another type."
+    "version of the key, or save it with memory.set under a type of no kind and without the "
+    "`decision` tag."
 )
 
 
