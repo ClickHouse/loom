@@ -262,9 +262,9 @@ def test_a_held_derived_page_is_erased_and_counted_only_after_its_release(
     assert "waiting_on_holds" not in status, status
     rows = _rows(ch_client, org, ns, PAGE)
     assert rows and all(SHIP in content for _t, content in rows), rows
-    # The kept page keeps its quoting revision beside its current one until the release.
+    # The kept page keeps its current revision. The quoting one stays beside it until the
+    # release or a merge of the table's parts, whichever is first, so it is not asserted.
     kept = _rows(ch_client, org, ns, KEPT_PAGE)
-    assert any(SHIP in content for _t, content in kept), kept
     assert any(MOVED in content for _t, content in kept), kept
 
     preview = _post(

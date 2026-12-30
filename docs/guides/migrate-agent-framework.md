@@ -536,7 +536,7 @@ Search for it and read it on a connection opened with
 `?toolset=context&reply_chars=4000`. The `loom_search` arguments:
 
 ```json
-{ "query": "<report title>", "namespace": "<namespace>", "top_k": 5 }
+{ "query": "<report title>", "sections": ["knowledge"], "top_k": 5 }
 ```
 
 The `loom_fetch` arguments:

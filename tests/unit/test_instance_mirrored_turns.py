@@ -112,6 +112,43 @@ async def test_a_narrower_list_still_pins_the_grants_reviewed_in_the_plan(monkey
 
 
 @pytest.mark.asyncio
+async def test_wider_grants_can_defer_only_the_reviewed_turn(monkeypatch):
+    from server.cli import instance_activity as activity
+    from server.cli import instance_mirrored as m
+    from server.cli.instance_plan import Plan
+    from server.knowledge.app import conversations
+
+    calls = []
+
+    async def wider(*args, **kwargs):
+        raise m.WiderAccess("additional grants")
+
+    async def unexpected(*args, **kwargs):
+        raise AssertionError("a deferred turn must never be written")
+
+    monkeypatch.setattr(m, "restore", wider)
+    monkeypatch.setattr(conversations, "import_turn", unexpected)
+    monkeypatch.setattr(activity, "_turn", lambda *args, **kwargs: None)
+    d = NsDecision("a", "chat", "b", "chat", "merge")
+    run = _run()
+    run.plan = Plan("bundle", {}, [d], [], [], {})
+    run.count = lambda d, reason: calls.append(reason)
+    row = {**_record(), "thread_id": "thread", "msg_id": "one"}
+    transfer = activity._transfer_turn
+    with pytest.raises(bundle.TransferRefused):
+        await transfer(run, d, "key", row, dry=True, mirrored=True)
+    run.plan.defer_wider_access = True
+    digest = run.plan.digest
+    await transfer(run, d, "key", row, dry=True, mirrored=True)
+    assert run.plan.digest != digest
+    assert ("a", "chat") in run.plan.deferred
+    await transfer(run, d, "key", row, dry=False, mirrored=True)
+    assert calls == ["turns_deferred"]
+    with pytest.raises(bundle.TransferRefused):
+        await transfer(run, d, "key", {**row, "msg_id": "two"}, dry=False, mirrored=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("items", [[], [["missing", "doc:one", "proof"]], [["docs", "", ""]]])
 async def test_an_unbound_dependency_never_becomes_a_plain_turn(items) -> None:
     from server.cli import instance_mirrored as m

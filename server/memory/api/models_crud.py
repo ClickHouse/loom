@@ -1733,7 +1733,8 @@ class _MemoryListEntry(
     # The row's value is longer than the `value`
     # sent (the preview was cut), so a caller that needs the whole value
     # reads the row; the stored hash and cap ride so it need not otherwise.
-    # A high row comes with no value, no hash and no entities: read it by key.
+    # A high row comes with no value, no hash and no entities, and a high decision with
+    # no people fields and no check flags: read it by key.
     value_truncated: bool = False
     content_sha256: str = ""
     char_limit: int | None = None
@@ -1907,7 +1908,8 @@ class MemoryGetByIdInput(ReplyResume, PerItemInput, AudienceInput):
     as_of: datetime | None = Field(default=None, description=AS_OF_HELP)
     # With a time field: withhold a version whose world start its writer did not state.
     stated_dates_only: bool = False
-    # True answers a 'high' row without its value or hash, and audits no sensitive read.
+    # True answers a 'high' row without its value or hash, a 'high' decision also without
+    # its people, check flags and quoted words, and audits no sensitive read.
     omit_high_value: bool = False
     # True also answers the decision's review records, oldest first, with a correction's
     # text before and after; reject reasons and notes only to writers. Unlisted on MCP:

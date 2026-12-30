@@ -338,6 +338,8 @@ async def test_a_hold_whose_release_fails_is_noted_and_the_others_are_let_go(
 ) -> None:
     noted: list[str] = []
     monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
+    # The read starts at the hold that fails, so the other hold is read after a failure.
+    monkeypatch.setattr(content_holds.secrets, "randbits", lambda _bits: 0)
     let_go.keys = [("acme", "team", 1), ("zeta", "docs", 1)]
     let_go.fails = {"acme"}
     result = content_holds.Released()
@@ -350,6 +352,28 @@ async def test_a_hold_whose_release_fails_is_noted_and_the_others_are_let_go(
     await content_holds.release_holds(again, FOREVER)
     assert (again.holds, again.failed) == (1, []) and let_go.keys == []
     assert noted == ["content hold release"]
+
+
+async def test_a_hold_let_go_under_unreadable_holds_is_counted_and_not_noted(
+    let_go: _LetGo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when holds that cannot be read are noted on the pass as a failure, or stop the
+    holds read after them: the hold let go is counted `unreadable` and keeps its key."""
+    noted: list[str] = []
+    monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
+    monkeypatch.setattr(content_holds.secrets, "randbits", lambda _bits: 0)
+
+    async def read(entry: Entry) -> content_holds.Holds:
+        if entry.org == "acme":
+            raise content_holds.unreadable(entry.namespace)
+        return content_holds.Holds(entry.namespace)
+
+    monkeypatch.setattr(content_holds, "read", read)
+    let_go.keys = [("acme", "team", 1), ("zeta", "docs", 1)]
+    result = content_holds.Released()
+    await content_holds.release_holds(result, FOREVER)
+    assert (result.unreadable, result.holds, result.failed) == (1, 1, [])
+    assert noted == [] and let_go.keys == [("acme", "team", 1)]
 
 
 async def test_a_page_of_holds_that_never_finish_leaves_the_later_holds_to_be_let_go(
@@ -381,10 +405,9 @@ async def test_the_read_of_the_holds_let_go_sends_its_limit_and_its_start() -> N
             return [{"org": "acme", "namespace": "team", "hold_no": 3}]
 
     assert await hold_keys.let_go(Conn(), 100, 2**62) == [("acme", "team", 3)]
-    [(sql, args)] = sent
+    # What the statement returns for a start is held on Postgres, by the integration case.
+    [(_sql, args)] = sent
     assert args == (100, 2**62)
-    # Those from the start first (false sorts first), then from the first key.
-    assert sql.rstrip().endswith("ORDER BY n < $2::bigint % total, n\nLIMIT $1")
 
 
 # -- a step's keys -------------------------------------------------------------------------

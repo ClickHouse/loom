@@ -367,6 +367,14 @@ the catalog. The host checks each selected file against its digest and
 any opening lines from the preview. A mismatch or a missing file cancels
 the comparison.
 
+For two separate questions about the same observation, the host can
+compare a preview hit with another file in the catalog. Each must lead
+one question on words found in code. Together they must also be the two
+strongest code matches for the report. The extra file needs a match in
+code beyond the terms in the observation. The host checks the opening lines
+of every implementation hit, including those it leaves out. A tie at
+either decision leaves the preview open.
+
 When the preview stays open, `choice.preview_evidence(question,
 sources=index, texts=texts, expected_commit=head)` can compare two or
 three files already in the preview. Use a short observation followed by
@@ -418,6 +426,36 @@ implementation, and the name must be unique in the catalog. The files
 must use the same language family. For example, a JavaScript test can
 support a TypeScript implementation. The comparison shows only
 implementation lines.
+
+For a report with two questions, a leading test can point to code in
+the same directory. The test must lead vector search and match text
+search. If both implementation hits match strings and no code in their
+strongest passages, the comparison can show a third file. Its base name
+must match the test and be unique in the catalog. The file must rank
+among the first two matches in code and ahead of both visible hits.
+
+The test name and code near a branch or return must share words from both
+questions. A conditional question such as “If a surcharge and a discount
+apply, which one takes priority?” needs a match for each alternative.
+The words must fit on the displayed lines of indexed functions or methods.
+Ordinary type annotations count as code. The excerpts suggest where to
+look. Check the implementation before deciding what executes. The
+comparison keeps both original implementation hits and leaves the choice
+open.
+
+The name and line range must match the declaration in the source. A
+nested routine can supply unrelated words, so the comparison skips the
+enclosing routine. Python checks module functions and direct methods of
+classes. JavaScript and TypeScript need the optional parser grammars in
+the `scip` extra. This comparison supports `.js`, `.mjs`, `.cjs`, `.ts`,
+`.mts` and `.cts` implementations. The passage index excludes `.jsx` and
+`.tsx` files. JavaScript expressions inside JSX and template strings can
+supply evidence. The comparison excludes comments, regular expressions
+and literal text. For Go and scripts, the first line must contain the
+complete signature and open the body. Only lines between the opening and
+closing braces can supply evidence. Without a Go grammar, the comparison
+matches the outer braces of simple named functions and methods, including
+those with grouped results. A nested signature rules out the match.
 
 The result contains up to three `(path, line_numbers)` pairs. A path can
 come from outside the preview. Show the named lines with outer whitespace
@@ -634,6 +672,14 @@ or a write and read of the same field can support a second location.
 For a single file, each question needs a distinct code term beyond the
 observation. The best passage for the report must support both actions,
 or it must support one and a second passage must support both.
+With two separate questions, a report can also describe an action
+the program skips. One file can answer both questions if it leads
+each one on code terms, leads the full report with and without prose,
+and has evidence of both actions near control flow. For Python, words
+in a function or class signature alone cannot establish either action.
+Two questions about where operations happen can share a file when
+the code supports both. A request to skip files still limits the search.
+
 When a question asks when a recipient from the
 observation gets a value, the same passage may call one helper to store
 it and another to send it. In a close comparison the recipient name
@@ -1096,6 +1142,17 @@ An abbreviated key can match a field when just one method on the record
 uses that abbreviation as a parameter name. The method must assign the
 parameter directly to the field on the record or a copy. Other uses of
 the parameter rule out that match.
+
+For a Go package setting, ask about its default and the effect of
+setting it to zero. For example, “The parcel stays in the queue. What
+is the default number of attempts? If I set it to zero, why does
+delivery cancel?” With `include_links=True` and the Python SDK's
+`scip` extra, the catalog can suggest the file declaring the positive
+default and the file that checks it. The variable's doc comment must
+match the report. One branch must pass the value to a call and the
+other must pass a message that matches the reported effect. Another
+use of the variable rules out this suggestion. If the declaration or
+reader targets one platform, name that platform in the observation.
 
 For a Go list that stays unchanged after a conversion fails, give the
 integer type and the comma-separated input. For example, “My list of

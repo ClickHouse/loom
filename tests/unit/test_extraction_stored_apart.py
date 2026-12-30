@@ -229,8 +229,7 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
 ) -> None:
     """Fails when the repair of a failed link of rows stored apart links every live row of
     their keys in the derived shadow, or any row when the failure names no id: another
-    user's row of the same key there would take this call's evidence. A
-    `memory_belief_sources` failure links every live row of its keys."""
+    user's row of the same key there would take this call's evidence."""
     import dataclasses
 
     from server.memory.app import evidence
@@ -267,10 +266,9 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
         payload={"evidence_ids": ["e1"], "memory_ids": ["m2"], "user_id": "p1"},
     )
     no_ids = dataclasses.replace(apart, payload={"evidence_ids": ["e1"], "user_id": "p1"})
-    by_keys = dataclasses.replace(no_ids, projection="memory_belief_sources")
-    retried = [await pf._retry(f, ch=Rows()) for f in (apart, no_ids, by_keys)]
-    assert [r.resolved for r in retried] == [True, False, True]
-    assert linked == [[("k1", "m2")], [("k1", "m2"), ("k1", "m9")]]
+    retried = [await pf._retry(f, ch=Rows()) for f in (apart, no_ids)]
+    assert [r.resolved for r in retried] == [True, False]
+    assert linked == [[("k1", "m2")]]
 
 
 @pytest.mark.parametrize("apart", [False, True])
@@ -516,6 +514,7 @@ async def test_the_chunks_of_turns_stored_apart_carry_their_label_and_name_a_fac
     assert kw["memory_keys"] == ["k1", "k2"]
     assert kw["payload"] == {
         "message_count": 1,
+        "session_id": "s1",
         "label_set_id": 7,
         "reach_removed": [],
         "evidence_ids": ["e1"],
@@ -560,7 +559,7 @@ async def test_a_retry_of_chunks_stored_apart_writes_them_with_their_label(
         agent="a",
         projection=pf.CHUNKS_APART,
         source_operation="memory.set_from_messages",
-        source_resource_id="memory.set_from_messages:s1",
+        source_resource_id="memory.set_from_messages:s1:-",
         memory_keys=["k1"],
         error_type="RuntimeError",
         error_message="insert failed",

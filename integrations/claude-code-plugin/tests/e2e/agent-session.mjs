@@ -572,7 +572,8 @@ async function claudeSession(opts, box, url) {
   // Windows the plugin sets none.
   const echo = calls.find((c) => c.command === RUN_ID_ECHO && c.ran);
   const runId = process.platform === "win32" ? "" : `cc-${sid}`;
-  const printed = echo?.output.replace(/e2e-ok\s*$/, "").trim();
+  // Claude Code may add a line of its own after the command's output.
+  const printed = echo?.output.split("e2e-ok")[0].trim();
   if (echo && printed !== runId)
     problems.push(`the session's shell held LOOM_RUN_ID ${JSON.stringify(printed)}, not ${JSON.stringify(runId)}`);
   // A hook's stdout reaches the agent: the primer is SessionStart's.

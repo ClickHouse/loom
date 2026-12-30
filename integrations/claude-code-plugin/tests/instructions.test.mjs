@@ -18,6 +18,7 @@ process.env.LOOM_HOOK_NO_MAIN = "1";
 const lib = await import("../lib/instructions.mjs");
 const cli = await import("../bin/loom-instructions.mjs");
 const attention = await import("../lib/attention.mjs");
+const { writeOffhold } = await import("../lib/session-lineage.mjs");
 const { repoIdentity } = await import("../lib/loom-client.mjs");
 
 const BIN = fileURLToPath(new URL("../bin/loom-instructions.mjs", import.meta.url));
@@ -1510,7 +1511,7 @@ function offerBox(t, mode = "both") {
     patch: (state) => inBox(() => lib.setOfferState(REPO_ID, state)),
     state: () => inBox(() => lib.offerState(REPO_ID)),
     provide: (now, scope = OFFER_SCOPE) =>
-      inBox(() => lib.instructionsOfferProvider({ scope, ...job, now, spawnImpl })),
+      inBox(() => lib.instructionsOfferProvider({ scope, ...job, payload: { session_id: "s1" }, now, spawnImpl })),
     yields: (items) => inBox(() => lib.offerYields(items, "s1")),
     note: (printed, now = Date.now()) =>
       inBox(() => lib.noteOfferPrinted(REPO_ID, printed, job, { sessionId: "s1", now, spawnImpl })),
@@ -1587,7 +1588,7 @@ test("the provider needs 2 rules counted within a week, and refreshes the count 
   box.seed({});
   assert.deepEqual(await box.provide(now), []);
   assert.equal(box.spawned.length, 1);
-  assert.deepEqual(box.spawned[0].job, { root: "/checkout", client: "codex" });
+  assert.deepEqual(box.spawned[0].job, { root: "/checkout", client: "codex", session_id: "s1" });
   assert.equal(path.basename(box.spawned[0].argv[0]), "loom-instructions.mjs");
   assert.equal(box.spawned[0].argv[1], "offer-refresh");
   assert.equal(box.state().refreshing_at, now);
@@ -1640,7 +1641,7 @@ test("a printed offer takes the session question and starts one count-only refre
   assert.equal(box.asked(), true);
   assert.deepEqual(box.state(), { last: now, shown_at: Math.floor(now / 1000), unanswered: 1, pending: null });
   assert.equal(box.spawned.length, 1);
-  assert.deepEqual(box.spawned[0].job, { root: "/checkout", client: "codex" });
+  assert.deepEqual(box.spawned[0].job, { root: "/checkout", client: "codex", session_id: "s1" });
   assert.equal(box.spawned[0].argv[1], "offer-refresh");
 });
 
@@ -1723,9 +1724,9 @@ function localOrigin(t, dir, branches = []) {
 
 /** Run `offer-refresh` from the plugin's folder, as SessionStart's detached
  *  child does, with a job file for `dir`. */
-async function offerRefresh(home, dir, env) {
+async function offerRefresh(home, dir, env, session = {}) {
   const job = path.join(home, `loom-instructions-offer-${Date.now()}-1.json`);
-  fs.writeFileSync(job, JSON.stringify({ root: dir, client: "claude-code" }));
+  fs.writeFileSync(job, JSON.stringify({ root: dir, client: "claude-code", ...session }));
   const result = await run(home, home, ["offer-refresh", job], env);
   assert.equal(fs.existsSync(job), false, "the child removes its job file");
   return result;
@@ -1769,6 +1770,21 @@ test("offer refresh sends redacted files and saves the count; a private key bloc
   server.calls.length = 0;
   assert.equal((await offerRefresh(home, keyed, { LOOM_BASE_URL: server.url })).code, 0);
   assert.deepEqual(server.calls, []);
+});
+
+test("the offer's plan is not sent once its session is off the record", async (t) => {
+  const home = tempDir(t, "loom-instr-home-");
+  const dir = checkout(t, { "AGENTS.md": "# Rules\n" });
+  localOrigin(t, dir);
+  seedOffer(home, { refreshing_at: 5 });
+  const server = await stub(t, () => [200, { ...base({}), scanned: { addable: 4 } }]);
+  const env = { LOOM_BASE_URL: server.url };
+  // The person switched after the start hook left the job.
+  withTmpdir(home, () => writeOffhold({ session_id: "off" }, Date.now()));
+  assert.equal((await offerRefresh(home, dir, env, { session_id: "off" })).code, 0);
+  assert.deepEqual([server.calls, offerStateIn(home)], [[], { refreshing_at: 5 }]);
+  assert.equal((await offerRefresh(home, dir, env, { session_id: "on" })).code, 0);
+  assert.equal(plans(server).length, 1);
 });
 
 test("offer skipped while branch exists: on the remote, or as last fetched when the remote does not answer", async (t) => {
