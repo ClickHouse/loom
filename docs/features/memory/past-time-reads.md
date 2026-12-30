@@ -754,7 +754,11 @@ ingestion by its number and is not combined with a time
 ([reading a document at a past time](../knowledge.md#reading-a-document-at-a-past-time)).
 `knowledge.inspect` with `source_uri` lists the document's ingestions under
 `revisions`, newest first, at most 50. A read at a past time never returns a
-document's original file.
+document's original file. It reads the passages of the namespace and of its derived
+shadow that the caller's label condition admits, and judges each ingestion by the
+retirements filed under the name it is stored under, so a labelled document deleted or
+replaced by then is not served. `knowledge.inspect` dates each revision's retirement
+the same way.
 
 | Operation          | Answers at `known_as_of`                                  | Block              |
 | ------------------ | --------------------------------------------------------- | ------------------ |
@@ -782,12 +786,12 @@ document's original file.
   now; `title`, `tags`, `ranking` and `vectors` on a search, which ranks with the model,
   the statistics and the reranker in use now.
 - **Gaps.** `todays` counts the answers whose text is an earlier ingestion's.
-  `before_retained_history`: the time is before the namespace's oldest stored
-  ingestion. `retention_window`: the time is older than the chunk retention window,
-  the audit log's, or, in a namespace that holds a document of class `imported`,
-  the time a replaced version of such a document is kept
-  (`LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, seven days by default), so a chunk
-  or a restore's record of then may be gone.
+  `before_retained_history`: the time is before the oldest stored ingestion the caller
+  may read, in the namespace or its derived shadow. `retention_window`: the time is
+  older than the chunk retention window, the audit log's, or, in a namespace that holds
+  a document of class `imported`, the time a replaced version of such a document is
+  kept (`LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, seven days by default), so a
+  chunk or a restore's record of then may be gone.
   `below_precision`: a retirement is stamped in the second asked, the precision a
   retirement is recorded to. It counts only when the caller is served the ingestion it
   retired, judged by that ingestion's own chunks under the label condition the document
@@ -966,10 +970,10 @@ incomplete.
 
 `retained_from` of `skills` is when the namespace's oldest stored act on a skill was
 recorded, of `guides` when its oldest stored guide revision was written, and of
-`documents` when its oldest stored ingestion was recorded: one aggregate each, with no
-text. A caller who may not write to the namespace is dated from
-the oldest `publish` act, since the time of a draft is its writers' to read. A caller
-who may not read the namespace is given neither.
+`documents` when the oldest stored ingestion the caller may read, in the namespace or
+its derived shadow, was recorded: one aggregate each, with no text. A caller who may not
+write to the namespace is dated from the oldest `publish` act, since the time of a draft
+is its writers' to read. A caller who may not read the namespace is given neither.
 
 The bounds and the counts are read under the caller's read scope: a token bounded to
 one user learns where that user's rows start, not where the namespace's do. While an
