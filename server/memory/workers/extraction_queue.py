@@ -43,12 +43,12 @@ import httpx
 
 from server.clients._retry import last_failure
 from server.core import jobs, org_quota, org_registry, pg, pg_lease
-from server.core.errors import QuotaExceededError, caller_text
+from server.core.errors import ErasureUnfinished, QuotaExceededError, caller_text
 from server.llm.anthropic import CacheTtl, cache_ttl
 from server.llm.gateway import GatewayUnavailable
 from server.memory.app import extraction_queue as q
 from server.memory.store import pg_extraction_jobs as pg_jobs
-from server.memory.store.refusals import ErasureUnfinished, RefusalLocked
+from server.memory.store.refusals import RefusalLocked
 from server.observability import cost_accumulator
 from server.workers.cost_event import emit_worker_cost_event_for
 from server.workers.holds import hold_seconds

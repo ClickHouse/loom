@@ -3861,7 +3861,9 @@ added to a channel's entry later reaches that administrator only once the list n
 so the read of the channel's members (`acl_state`: `ok`, `unread` or
 `members_over_limit`) reaches only a caller shown the channel in full. The follow item,
 and the follow block's patterns and channel names, of a source of private channels go to
-a namespace admin alone; a member of one of its channels gets the counts.
+a namespace admin alone; a member of one of its channels gets the counts. The audit row
+of an add or an update, which every viewer of the namespace reads, names that follow item
+only by its type (`source_items_view.audit_items`).
 
 A tracker source's team is a container too, judged by the same rule, its fields'
 allow-list `listing_visibility.TEAM_NAME_ONLY_FIELDS` (id, key, name, status, whether it
@@ -3890,9 +3892,12 @@ followed channel (`container_state_unread`). With sign-in off no list admits any
 the grant check passes any role: every caller reads a namespace-read source of private
 channels as its administrator, as the update that confirms a waiting channel and the work
 list that names it do, and no caller is an administrator of a mirrored source (exception
-3), whose private channels are hidden. An agent that calls these ops through `loom_op`
-gets the answer the same caller gets over HTTP: the handlers apply the view, and the
-transport adds and removes nothing.
+3), whose private channels are hidden. A request narrowed to an audience has no
+administrator: an update answers a chat source's channels and items as a list does, as to
+a reader who is no administrator
+([reading for an audience](sharing.md#reading-for-an-audience)). An agent that calls these
+ops through `loom_op` gets the answer the same caller gets over HTTP: the handlers apply
+the view, and the transport adds and removes nothing.
 
 ### The mirror
 

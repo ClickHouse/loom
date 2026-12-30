@@ -376,7 +376,7 @@ class _ScoreCH:
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         self.sent.append(sql)
-        if sql == usage_counters.TOTALS_BY_ID:
+        if sql == usage_counters.TOTALS_BY_NAME:
             return []  # the served rows' usage, read by id
         return self.rows
 

@@ -32,6 +32,7 @@ saga runs it again without counting the attempt.
 from __future__ import annotations
 
 import logging
+import secrets
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -208,9 +209,13 @@ async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
     document no active hold names any more, and its rows written done, until `stop_at`
     (monotonic). A shard that cannot be read, or a namespace whose holds cannot be read or
     whose run fails, is left for a later pass; a shard's or a run's failure is noted on the
-    pass."""
+    pass. A pass takes the shards, and a shard's namespaces, in an order it draws whole at
+    random, and walks the waits of a namespace with more than a page of them from one drawn
+    at random and round once. Every pass reads the waits a hold still names again: a fixed
+    order never reaches what comes after those that outlast its time, and a drawn order has
+    each namespace before one whose waits outlast the pass in half the passes."""
     entries: dict[str, dict[int, Entry]] = {}
-    for shard_id in await content_directory.serving_shards():
+    for shard_id in _drawn_order(await content_directory.serving_shards()):
         if time.monotonic() >= stop_at:
             result.left = True
             return
@@ -222,6 +227,16 @@ async def finish_waits(result: content_holds.Released, stop_at: float) -> None:
             result.failed.append(f"shard {shard_id}")
 
 
+def _drawn_order[T](items: Sequence[T]) -> list[T]:
+    """`items` in an order drawn at random, every order as likely as another: each place
+    takes one drawn from those no earlier place took."""
+    order = list(items)
+    for at in range(len(order) - 1):
+        pick = at + secrets.randbelow(len(order) - at)
+        order[at], order[pick] = order[pick], order[at]
+    return order
+
+
 async def _finish_shard(
     shard_id: int,
     entries: dict[str, dict[int, Entry]],
@@ -230,17 +245,18 @@ async def _finish_shard(
 ) -> None:
     """`finish_waits` on shard `shard_id`, `entries` caching each org's directory rows."""
     c = await content_directory.writer_client(shard_id)
-    for _, ns_id, org in await shard_holds.waiting_namespaces(c):
+    for listed in _drawn_order(await shard_holds.waiting_namespaces(c, secrets.randbits(63))):
         if time.monotonic() >= stop_at:
             result.left = True
             return
+        org = listed.org
         if org not in entries:
             entries[org] = {e.ns_id: e for e in await content_directory.org_entries(org)}
-        entry = entries[org].get(ns_id)
+        entry = entries[org].get(listed.ns_id)
         if entry is None or entry.state != "active":
             continue
         try:
-            await _finish_on(entry, shard_id, c, result, stop_at)
+            await _finish_on(entry, shard_id, c, result, stop_at, listed)
         except HoldsUnreadableError as e:
             log.warning("content erasure: waits of %s left: %s", log_value(org), e)
             result.unreadable += 1
@@ -256,17 +272,25 @@ async def _finish_on(
     c: ch.ContentShardClient,
     result: content_holds.Released,
     stop_at: float,
+    listed: shard_holds.WaitingNamespace,
 ) -> None:
     """`finish_waits` on one namespace's waiting rows on the shard behind `c`, a page of
-    `content_hold_release_page` at a time in key order, until they or `stop_at` run out."""
+    `content_hold_release_page` at a time in key order, until they or `stop_at` run out:
+    from the first where they fit a page, else from past the one `listed` drew, round to
+    the first and on to it."""
     # in-body: saga_steps imports this module
     from server.erasure.app.saga_steps import folded_spellings
 
     holds = await content_holds.read(entry)
-    after = shard_holds.WAIT_START
+    after, upto = shard_holds.WAIT_START, shard_holds.WAIT_END
+    round_to: tuple[int, UUID, bytes] | None = None
+    if listed.count > int(settings.content_hold_release_page):
+        after = round_to = listed.drawn
     while True:
         page = int(settings.content_hold_release_page)
-        waits = await shard_holds.waiting(c, entry.org_id, entry.ns_id, page, after)
+        waits = await shard_holds.waiting(
+            c, entry.org_id, entry.ns_id, page, after=after, upto=upto
+        )
         still = await shard_holds.named(
             c, entry.org_id, entry.ns_id, holds.shard, {w.doc_key for w in waits}
         )
@@ -278,7 +302,7 @@ async def _finish_on(
             names = await folded_spellings(entry.org, user_id)
             await _erase_user_on(shard_id, [entry], user_id, names, erasure, sorted(doc_keys))
         # A done row goes to the shard alone: a restore that loses it, or replays its wait
-        # above it, leaves the wait to the next pass, whose step finds nothing left to end.
+        # above it, leaves the wait to a later pass, whose step finds nothing left to end.
         await shard_holds.insert_waits(
             c,
             [
@@ -287,13 +311,16 @@ async def _finish_on(
             ],
         )
         result.waits += len(free)
-        if len(waits) < page:
+        if len(waits) == page:
+            last = waits[-1]
+            after = (last.hold, last.erasure, last.doc_key)
+        elif round_to is None:
             return
+        else:  # past the last wait: round to the first, and on to the one drawn
+            after, upto, round_to = shard_holds.WAIT_START, round_to, None
         if time.monotonic() >= stop_at:
             result.left = True
             return
-        last = waits[-1]
-        after = (last.hold, last.erasure, last.doc_key)
 
 
 # -- the namespace step ------------------------------------------------------------------

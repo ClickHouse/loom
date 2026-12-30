@@ -43,6 +43,7 @@ async def org() -> str:
 
 async def _record(org: str, scenario: str, outcome: str = "Blue-green", **kw: Any) -> str:
     from server.memory.api.models_decision import DecisionRecordInput
+    from server.memory.app import after_write
     from server.memory.app.decision import handle_decision_record
 
     out = await handle_decision_record(
@@ -58,6 +59,8 @@ async def _record(org: str, scenario: str, outcome: str = "Blue-green", **kw: An
             **kw,
         )
     )
+    # The conflict verdict follows the answer, and writes a version of its own.
+    await after_write.drain(timeout_s=30)
     return out.memory_key
 
 
@@ -317,7 +320,7 @@ async def test_a_scoped_row_is_live_as_the_upstream_rule_reads_it(org: str) -> N
     live: dict[str, bool] = {}
     for name, key in keys.items():
         (row,) = scoped[key]
-        (versions,) = upstream.key_rows(read, key).values()
+        (versions,) = upstream.key_rows(read, key, now=now).values()
         assert row.live == alive(versions[-1], now), name
         live[name] = row.live
     assert live == {

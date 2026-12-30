@@ -252,7 +252,8 @@ async def fresh_item(
     at `STORED_REVISION`), and a client with an admin's headers; yields them with the
     copy's address. The test scripts the page source's reads."""
     from server.core import background
-    from server.knowledge.app import source_probes
+    from server.knowledge.app import collection_wide_ack, source_probes
+    from server.knowledge.domain.exposure import Exposure
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_tag
     from server.main import app
     from server.settings import settings
@@ -264,32 +265,38 @@ async def fresh_item(
     monkeypatch.setattr(
         source_probes, "probe", AsyncMock(return_value=source_probes.Probe(documents=0, items=[]))
     )
-    token = mint(
-        org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"], subject=PAGES_ADMIN
-    )
-    headers = {"Authorization": f"Bearer {token}"}
+    claims = {"org": org, "namespaces": ["*"], "roles": ["org_admin", "admin", "writer"]}
+    headers = {"Authorization": f"Bearer {mint(**claims, subject=PAGES_ADMIN)}"}
+    # A person acknowledges who reads the collection: a source a service token adds is
+    # withheld until one does.
+    person = mint(**claims, subject=PAGES_ADMIN, is_service_account=False)
+    as_person = {"Authorization": f"Bearer {person}"}
+    shared = Exposure((), more_roots=0, other=0, counted=0, complete=True, roots_digest="")
+    pages = {
+        "name": "pages",
+        "kind": "notion",
+        "items": [{"type": "page", "id": page_id}],
+        "credential": CREDENTIAL,
+    }
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=30
         ) as client:
-            for op, body in (
-                ("namespace.register", {"owner_email": PAGES_ADMIN}),
-                (
-                    "knowledge.source.add",
-                    {
-                        "name": "pages",
-                        "kind": "notion",
-                        "items": [{"type": "page", "id": page_id}],
-                        "credential": CREDENTIAL,
-                        # Its path: a service token's acknowledgement stores it due.
-                        "collection_wide_ack": "0" * 64,
-                    },
-                ),
-            ):
+
+            async def ok(op: str, body: dict[str, Any]) -> dict[str, Any]:
                 response = await client.post(
-                    f"/v1/{op}", headers=headers, json={"org": org, "namespace": ns, **body}
+                    f"/v1/{op}", headers=as_person, json={"org": org, "namespace": ns, **body}
                 )
                 assert response.status_code == 200, response.text
+                return dict(response.json())
+
+            await ok("namespace.register", {"owner_email": PAGES_ADMIN})
+            with monkeypatch.context() as patched:
+                # What the source shares, which its preview would ask its provider.
+                patched.setattr(collection_wide_ack, "exposure_of", AsyncMock(return_value=shared))
+                shown = await ok("knowledge.source.add", {**pages, "dry_run": True})
+                ack = {"collection_wide_ack": shown["ack_hash"]}
+                await ok("knowledge.source.add", {**pages, **ack})
             await _mirrored_copy.document(
                 org,
                 ns,

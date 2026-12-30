@@ -2222,7 +2222,8 @@ run would do, and a count of zero has no line:
 - How many memories would be proposed to the namespace's reviewers, or that there is
   nothing new to propose.
 - How many the namespace already holds an unchanged copy of.
-- How many wait because the rule holds 25 undecided proposals at most.
+- How many wait because the rule holds 25 undecided proposals at most, counting any
+  that some readers do not see, and how many undecided ones the viewer sees.
 - How many are held back, with the count for each reason.
 
 Under the counts the dialog says that everyone who can read the namespace can read a
@@ -2309,28 +2310,30 @@ Under the schedule every viewer of the namespace reads what the rule's last run 
 when the next is due:
 
 - "Not run yet; due" and a time, for a scheduled rule that never ran.
-- "Last run", a time and "proposed" with a count, then "Undecided" with the rule's
-  undecided proposals when that run ended. Writes that failed are counted on the same
-  line.
+- "Last run", a time and "proposed" with a count and "that every reader here sees", then
+  "Undecided proposals every reader here sees" with the rule's undecided proposals that
+  every reader of the namespace reads, those that run found and those it wrote. Neither
+  count depends on who ran the rule or who reads it, and a labelled proposal is in
+  neither. Writes that failed are counted on the same line.
 - "Last run", a time and one of the lines below, for a run that waited, stopped or failed.
 - "Last run by hand" in place of "Last run" when that run was the owner's own. A restricted
   namespace stops only a scheduled or requested run.
 - "Next run" and a time. A due time that has passed reads "due now". A paused rule and a
   rule with no schedule keep their last run line and show no due time.
 
-| Line                                                                                | The last run                                                                      |
-| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Waiting: 25 proposals undecided. Decide some and the next run proposes more.        | Proposed nothing, because the rule held its 25 undecided proposals.               |
-| Stopped: the owner no longer reads the source or writes here by a grant.            | Was refused: the owner lost a grant on the source or on this namespace.           |
-| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.    | Was refused: the owner can no longer sign in.                                     |
-| Stopped: a scheduled run never reads a restricted namespace.                        | Was refused: the source or this namespace is restricted.                          |
-| Stopped: the rule selects more than 1,000 memories. Narrow it.                      | Was refused: a run never covers a part of what a rule selects.                    |
-| Stopped: read receipts are off, so the served-to condition cannot be checked.       | Was refused: a condition on recorded reads cannot be checked.                     |
-| Stopped: this server cannot read what the rule selects.                             | Was refused: the stored conditions hold one this build does not know.             |
-| Failed: the owner's access could not be checked. It is tried again within the hour. | Failed while reading the owner's access.                                          |
-| Failed. It is tried again within the hour.                                          | Failed for another reason. The server log holds it.                               |
-| Stopped. The reason is shown to the rule's owner and to readers of the source.      | Was refused or failed, and the viewer neither owns the rule nor reads its source. |
-| Stopped for a reason this dashboard does not know, with the code.                   | Has an outcome or a reason a later build of the server names.                     |
+| Line                                                                                                                                              | The last run                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Waiting: the rule holds 25 undecided proposals, its limit, counting any that some readers do not see. Decide some and the next run proposes more. | Proposed nothing, because the rule held its 25 undecided proposals, some of them perhaps in rows a reader does not read. |
+| Stopped: the owner no longer reads the source or writes here by a grant.                                                                          | Was refused: the owner lost a grant on the source or on this namespace.                                                  |
+| Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.                                                                  | Was refused: the owner can no longer sign in.                                                                            |
+| Stopped: a scheduled run never reads a restricted namespace.                                                                                      | Was refused: the source or this namespace is restricted.                                                                 |
+| Stopped: the rule selects more than 1,000 memories. Narrow it.                                                                                    | Was refused: a run never covers a part of what a rule selects.                                                           |
+| Stopped: read receipts are off, so the served-to condition cannot be checked.                                                                     | Was refused: a condition on recorded reads cannot be checked.                                                            |
+| Stopped: this server cannot read what the rule selects.                                                                                           | Was refused: the stored conditions hold one this build does not know.                                                    |
+| Failed: the owner's access could not be checked. It is tried again within the hour.                                                               | Failed while reading the owner's access.                                                                                 |
+| Failed. It is tried again within the hour.                                                                                                        | Failed for another reason. The server log holds it.                                                                      |
+| Stopped. The reason is shown to the rule's owner and to readers of the source.                                                                    | Was refused or failed, and the viewer neither owns the rule nor reads its source.                                        |
+| Stopped for a reason this dashboard does not know, with the code.                                                                                 | Has an outcome or a reason a later build of the server names.                                                            |
 
 When the deployment makes no scheduled run
 ([the switch](../architecture/copy-rules.md#the-switch)), the page says above the rules
@@ -3224,9 +3227,9 @@ what each kind lists and gives their order). A section is headed by the dashboar
 for its kind, with why its rows wait and its count; a count the server could only bound
 reads "at least M". A section shows five rows, and **Show the other N listed** shows the
 rest of a kind the card read whole. A kind the dashboard does not know yet shows under its
-own name, and its rows open nothing. A question row is named by the question's text, with
-its inbox after its state. The text comes from one read of the inbox's open questions for
-you, which the card shares for 30 seconds; an inbox whose shared read lacks a question
+name in words, and its rows open nothing. A question row is named by the question's text,
+with its inbox after its state. The text comes from one read of the inbox's open questions
+for you, which the card shares for 30 seconds; an inbox whose shared read lacks a question
 listed, as one asked since, is read once more. A question whose text could not be read is
 named by its inbox. A memory row names its key, its writer (the agent, and the
 user or session it is filed under) and a high sensitivity. Under the key, **Review owner**
@@ -3271,6 +3274,19 @@ The row shows no word of the draft. A row under
 Skill drafts shows the skill's name, its revision and "Waiting for review", and opens the
 skill's page on Changes at that revision. Writers can approve another person's draft.
 An administrator can publish it, send it back or approve it so the author can publish.
+A row under Changes agents ask for is a memory an agent asks to change: it shows the
+memory's key and agent, "Waiting for a person" and the newest change asked for. A row under
+Kinds and links Loom suggested is a suggestion: it shows the key of the memory it is listed
+under, "Waiting for review" and what is suggested, a kind with its status or a link in the
+relation's words. Both open the Review queue's Suggestions tab. The count of Kinds and
+links Loom suggested holds the pending suggestions (one on a session memory held for
+review only for a caller who sees every held row), and the rows only those whose memories
+the caller reads as they were when suggested. So where the card counts more of that kind
+than it lists, having read it whole or listed it with **List all** short of its 100 rows
+under a count of at most 500, the pending suggestions one list read examines, or where
+**List all** lists none of it, a line under the rows says "The count includes suggestions
+that name memories you cannot read or that changed since.", in the tab's words for what it
+does not show.
 A row under Corrections is a correction that stopped or whose change plan waits: it
 shows the correction's id, its state in the Corrections view's words ("Interrupted",
 "Awaiting review" or "Partly published"), "N of M plan items applied" for a plan applied
@@ -3323,14 +3339,17 @@ focus when that answer came hands it to the card's heading.
 A kind that holds more than the card read shows its first five rows over a line such as
 "Showing 5 of 37" with **List all**, which reads that kind again, up to the 100 rows the
 operation serves. A kind that holds more than those reads "Showing the first 100 of 240.
-Settle these to list the rest." and has no button. When the read fails, the rows on hand
-stay over "Showing 10 of 37. The rest could not be read." with **Retry**. An
-administrator's row under Draft suite cases is a regression suite whose draft cases
-wait: it names the suite, says how many of its draft cases wait and "Waiting for
-review", and opens [that suite's page](#regression-suites). For an answer that is
-missing a part, the card shows the "Part of this answer is missing:" notice of the
-Memories search above its sections, and "Nothing waits in what was read." when such an
-answer lists nothing.
+Settle these to list the rest." and has no button. Under Kinds and links Loom suggested
+the sentence ends "to list the rest, except suggestions that name memories you cannot
+read or that changed since.", and where **List all** lists fewer than 100 of a count of
+at most 500, or none of a larger one, the line on what the count includes stands in its
+place. When the read fails, the rows on hand stay over "Showing 10 of 37. The rest could
+not be read." with **Retry**. An administrator's row under Draft suite cases is a
+regression suite whose draft cases wait: it names the suite, says how many of its draft
+cases wait and "Waiting for review", and opens [that suite's page](#regression-suites).
+For an answer that is missing a part, the card shows the "Part of this answer is
+missing:" notice of the Memories search above its sections, and "Nothing waits in what
+was read." when such an answer lists nothing.
 
 **A draft's action is the person's own click**, under their role. A guide or category draft
 has a tick box, and **Apply selected** opens a dialog that shows each ticked draft once: its
@@ -4104,6 +4123,9 @@ The To decide tabs, in order:
   memory was first saved. Uncheck any group to leave it alone. This needs no model.
   If two keys look the same, compare the writers and memory IDs. Open a copy and choose
   **Open original** to follow it by ID. If the ID no longer matches, refresh the list.
+  A restore can leave one ID under several writers. Loom skips the affected group
+  and shows the shared IDs. Choose **Open Memories** and compare the writer, user
+  and session. A decision checks that the original and copy still match the preview.
   **Preview merges** skips memories in open conflicts and values kept with
   **Allow both**. It asks the model for the text of each group and writes nothing.
   Under `LOOM_LLM_PROVIDER=none` it is
@@ -4156,9 +4178,11 @@ The To decide tabs, in order:
   Each end says what it is, then its address: a record's names, origin, partition and
   state, or a name-only mention's text with a link to the Library document of one item
   that mentions it, in that item's namespace; then the pair's evidence and when it
-  opened. **Same**, **Different** and, in the Decided view, **Revoke** open a dialog that
-  first lists the mentions the decision resolves differently, before and after, and
-  records it with a reason. **Same** says which address the pair is shown as, and on two
+  opened. On a page whose example read ran out of time, a name-only end with no example
+  says its example was not read. **Same**, **Different** and, in the Decided view,
+  **Revoke** open a dialog that first lists the mentions the decision resolves
+  differently, before and after, or says they could not be read in time, and records it
+  with a reason. **Same** says which address the pair is shown as, and on two
   records lets the admin pick it. A decided pair no decision holds any more, left so by
   a revoke that failed part way, says so and offers **Revoke**, which finishes it. A pair
   whose record is gone or retired, or a decision already gone, is said and the list read
@@ -4211,10 +4235,10 @@ The To decide tabs, in order:
   changed; review the new count before confirming." A run with more rows than one call
   takes (`declassify_rows_max`) is declassified in parts: the dialog takes a written-from
   and written-before time and dry-runs the run's rows written in that range.
-- **Other**: what waits in the worklist kinds that have no tab of their own, a section
-  per kind, headed as on the Worklist card (Contradicted by the user, Misleading
-  memories, Evidence changed, Possibly stale sections, Possibly stale terms, Stale
-  verifications, Reviews, Draft suite cases, Channels waiting for their notice and
+- **Other**: what waits in the kinds the Review queue counts that have no tab of their
+  own, a section per kind, headed as on the Worklist card (Contradicted by the user,
+  Misleading memories, Evidence changed, Possibly stale sections, Possibly stale terms,
+  Stale verifications, Reviews, Draft suite cases, Channels waiting for their notice and
   Questions). A section says why its rows wait, and each row opens where it is settled: a
   misleading memory opens [Clean up](#clean-up) at its row. A question is named by its
   text, as on the Worklist card, and a question whose text could not be read by its

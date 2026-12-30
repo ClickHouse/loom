@@ -7,8 +7,9 @@ values it names when it names any, and `not_linked` leaves out each candidate do
 that holds a visible link of its relations. Both read links as a links read serves them
 (`item_links_read.node_links`), under the one authority rule: a link counts only when
 the reader reads the item that asserts it and both its ends, so a link an unreadable
-item asserts neither keeps nor leaves out a document, and no refusal counts one. A
-search compiles them once, before any leg reads, and refuses past a bound rather than
+item asserts neither keeps nor leaves out a document, and no refusal counts one. The
+rows a filter's answer is drawn from are noted on the run's record of the reader's reads.
+A search compiles them once, before any leg reads, and refuses past a bound rather than
 filter part of what it names: past `knowledge_links_traverse_max_nodes` links of the
 item or candidates holding one, or past the candidates one `not_linked` reads, it
 answers 422 with the narrowing to send.
@@ -240,7 +241,10 @@ async def _linked_to(
     widened scope joins `plans`. More than `limit` links refuse, counted before the
     attributes are matched, and at a board's address, whose items' links neither
     relations nor a direction narrows, the refusal names the setting alone; an entity
-    end is no document."""
+    end is no document. What the filter keeps is drawn from the item and every link it
+    read, kept or not: their rows are noted on the run's record of the reader's reads
+    (`item_links_read.served_rows`), so a write drawn from the search carries a labelled
+    item's label set."""
     at = await _item_namespace(input, lt)
     if at is None:
         return ()
@@ -271,6 +275,8 @@ async def _linked_to(
             raise _past_nodes("linked_to", "the board has more links", "", limit)
         narrow = "name relations or a direction"
         raise _past_nodes("linked_to", "the item has more links", narrow, limit)
+    drawn = (r for link in got.links for r in item_links_read.served_rows(seed, got, link))
+    item_links_read.note_served([seed.row, *drawn])
     links = [
         link for link in got.links if (end := got.resolved.get(link.link)) and end.state == "live"
     ]
@@ -544,11 +550,15 @@ async def _linked(
 ) -> set[Address]:
     """Those of `rows`, candidates their check kept, that hold a visible link of `pairs`,
     none stored under a relation `skip` names: each a seed of `node_links`, which stops
-    it at its first."""
+    it at its first. A candidate left out is left out on the word of its own row and of
+    the rows its first link draws on, which are noted on the run's record of the reader's
+    reads (`item_links_read.served_rows`): a labelled document behind it then labels a
+    write drawn from the search."""
     refs: list[SeedRef] = []
     for row in rows:
         ns, uri = _address(row)
-        refs.append(SeedRef(ns, uri, strip_mirror(uri, list(row.get("tags") or ())), ns, ()))
+        address = strip_mirror(uri, list(row.get("tags") or ()))
+        refs.append(SeedRef(ns, uri, address, ns, (), row=item_links_read.served_row(scope, row)))
     if not refs:
         return set()
     seeds = [ref for ref in await item_links_read.with_keys(scope.org, refs) if ref.keys]
@@ -560,5 +570,12 @@ async def _linked(
         got = await item_links_read.node_links(
             scope, part, pairs, terms, 0, hub_degree=hub_degree, skip=skip, direction=direction
         )
-        found |= {(s.namespace, s.source_uri) for s in part if got[s].links}
+        held = [s for s in part if got[s].links]
+        item_links_read.note_served(
+            r
+            for s in held
+            for link in got[s].links
+            for r in item_links_read.served_rows(s, got[s], link)
+        )
+        found |= {(s.namespace, s.source_uri) for s in held}
     return found

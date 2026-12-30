@@ -476,6 +476,8 @@ async def test_the_literal_read_holds_outside_the_version_pick(held: bool) -> No
         held_out=held,
         reach=everyone("n"),
         ch=ch,
+        session_id=None,
+        session_ids=[],
     )
     pick, outer = ch.sql[0].split("LIMIT 1 BY evidence_id")
     assert "'external'" not in pick
@@ -487,7 +489,14 @@ def _run(question: str, ranked: list[Any], *, held: bool) -> pool._AskRun:
     """An ask's run over `ranked`, under the hold the ask read (`held`)."""
     run = pool._AskRun(
         search_input=NS(
-            query=question, namespace="n", org="o", agent="a", user_id="-", observation_date=None
+            query=question,
+            namespace="n",
+            org="o",
+            agent="a",
+            user_id="-",
+            session_id=None,
+            session_ids=[],
+            observation_date=None,
         ),
         question=question,
         settings=settings,
@@ -762,7 +771,7 @@ async def test_the_not_recorded_reading_recalls_a_turn_by_the_class_its_row_stor
     such turn is left out of the dated turns and of their count. Fails when one is
     rendered under the hold."""
     recalled += [_kept_turn(8, stored, PAGE), _kept_turn(9, "extracted", SAID)]
-    asked = NS(org="o", namespace="n", agent="a", user_id=None, observation_date=None)
+    asked = MemorySearchInput(org="o", namespace="n", agent="a", query="q")
     text, _note, turns = await synthesis._not_recorded_turns(
         asked, "When did she meet Samantha?", _NOT_RECORDED, held_out=held
     )
@@ -780,7 +789,9 @@ async def test_the_order_window_reads_a_turn_by_the_class_its_row_stores(
     and keep a turn of any other class, of none and of one Loom does not know."""
     recalled += [_kept_turn(8, stored, PAGE), _kept_turn(9, "extracted", SAID)]
     ask_settings = NS(memory_ask_order_window_max_days=95, memory_ask_cue_window_turns_top_k=24)
-    asked = NS(org="o", namespace="n", agent="a", user_id=None, observation_date="2023-01-30")
+    asked = MemorySearchInput(
+        org="o", namespace="n", agent="a", query=_ORDER_QUESTION, observation_date="2023-01-30"
+    )
     text, note = await _order_window_turns(asked, _ORDER_QUESTION, ask_settings, held_out=held)
     assert (PAGE in text) is _stays(stored, held) and SAID in text
     assert note == awe.ORDER_TURNS_NOTE
@@ -1060,7 +1071,11 @@ def _evidence_table(monkeypatch: pytest.MonkeyPatch, *versions: str) -> None:
 
 async def _literal_hits(*, held: bool, max_hits: int = 40) -> list[Any]:
     return await le.literal_complete(
-        NS(org="o", namespace="n"), _COUNT_QUESTION, [], max_hits=max_hits, held_out=held
+        NS(org="o", namespace="n", session_id=None, session_ids=[]),
+        _COUNT_QUESTION,
+        [],
+        max_hits=max_hits,
+        held_out=held,
     )
 
 
@@ -1174,6 +1189,8 @@ async def test_a_held_dated_turn_takes_none_of_the_turns_the_recall_is_limited_t
         question="When did she meet Samantha at the harbour office?",
         top_k=top_k,
         held_out=True,
+        session_id=None,
+        session_ids=[],
     )
     assert [(t.day, t.content) for t in turns] == [("2023-01-09", SAID)]
     asked = MemoryRecallInput(
@@ -1208,6 +1225,8 @@ async def test_a_dated_turn_kept_under_two_classes_is_read_by_its_copy_of_anothe
         question="When did she meet Samantha at the beach outing?",
         top_k=2,
         held_out=True,
+        session_id=None,
+        session_ids=[],
     )
     assert [(t.day, t.content) for t in turns] == [("2023-01-04", SAID)]
     asked = MemoryRecallInput(
@@ -1278,6 +1297,7 @@ async def test_an_answer_of_a_build_that_stores_an_ask_that_read_a_turn_is_keyed
     unmarked = asked.model_dump(exclude=excluded, exclude_defaults=True)
     unmarked["label_scope"] = {"beside": []}
     unmarked["held_turns"] = True
+    unmarked["side_reads_in_bounds"] = True
     hashed = await ask_shape_sha256(asked, live, scopes, held_out=True)
     assert hashed == digest({**unmarked, "read_no_turn": True})
     assert hashed != digest(unmarked)

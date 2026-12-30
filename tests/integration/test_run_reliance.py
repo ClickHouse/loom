@@ -1218,7 +1218,7 @@ async def test_a_row_written_again_without_the_column_reads_reported(
 
 
 async def test_two_completes_of_one_run_store_one_calls_keys_and_versions(
-    control_plane_url: str,
+    control_plane_url: str, mint_test_token: Any
 ) -> None:
     """Two closes of one run that land together: the row holds one call's keys with that
     call's versions, or the first close's then the keys only the later one reported, each
@@ -1229,7 +1229,13 @@ async def test_two_completes_of_one_run_store_one_calls_keys_and_versions(
     one = {"memories_used": ["snapshots", "billing"], "used_versions": [11, 12]}
     other = {"memories_used": ["billing", "pager"], "used_versions": [21, 22]}
     stored = []
-    async with Agent(org=org, namespace=ns, agent="w", base_url=control_plane_url) as a:
+    async with Agent(
+        org=org,
+        namespace=ns,
+        agent="w",
+        base_url=control_plane_url,
+        api_key=mint_test_token(org=org),
+    ) as a:
         await a.memory.set("snapshots", FIRST, memory_type="semantic")
         await a.memory.set("billing", THIRD, memory_type="semantic")
         await a.memory.set("pager", "the on-call pager follows rotation 7", memory_type="semantic")

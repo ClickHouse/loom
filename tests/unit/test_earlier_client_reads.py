@@ -470,6 +470,31 @@ async def test_a_path_hint_ranks_the_file_of_the_callers_own_labelled_lesson(
 
 
 @needs_clickhouse
+async def test_a_stale_link_stays_with_its_writer(world: None) -> None:
+    links = [link for link in _LINKS if link["memory_id"] == PLAIN]
+    for change in ({"agent": "other"}, {"session_id": "other"}, {"namespace": SHADOW}):
+        ch = LocalCH(
+            ddl("memory"),
+            ddl("memory_code_links"),
+            item_link_rows.insert_sql("loom.memory", [_memory(PLAIN, *ROWS[PLAIN])]),
+            item_link_rows.insert_sql("loom.memory_code_links", [links[0] | change]),
+        )
+        stale, _ = await _served(
+            lambda ch=ch: code_links.stale_of_served(
+                ORG,
+                NS,
+                ["changed"],
+                trunk=CODE,
+                tag_namespaces=[],
+                readable=[CODE],
+                limit=10,
+                ch=ch,
+            )
+        )
+        assert not stale, change
+
+
+@needs_clickhouse
 async def test_the_code_checks_read_the_callers_own_labelled_memories(world: None) -> None:
     stale, entry = await _served(
         lambda: code_links.stale_of_served(

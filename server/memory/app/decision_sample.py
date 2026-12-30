@@ -340,26 +340,30 @@ async def _served_heads(
 async def served_item_decisions(
     org: str, collection: str, refs: Iterable[tuple[str, str, str]]
 ) -> set[tuple[str, str]]:
-    """The `(memory_key, memory_id)` pairs of `refs`, each `(mirror, memory_key,
-    memory_id)` a decision of `collection` first said in a per-item item of a mirror, that
-    the request reads in that mirror now: the collection's live mirror, whose admission
-    may admit the request (`decision_mirror.item_admission`, `Admission.opens`), served
-    there as `served_decisions` serves a row of the namespace, and admitted to the caller
-    by the current list of the item it governs from (`Admission.admit`). One whose mirror
-    is no longer the live one is not read there, nor one the mirror no longer stores, as
-    one moved into the collection. None, with no read of the mirror's rows, while the
-    request is admitted to no per-item decision; a check that fails admits none, and one
-    that raises fails the read. The mirror's rows and the check are read as private work,
-    counted in no part of `Server-Timing`, and the rows are noted for the request's audit
-    rows only once admitted (`audit_label.note`), so a request whose lists refuse every
-    decision asked reads and notes as one asking of decisions the mirror never held."""
+    """The `(memory_key, memory_id)` pairs of `refs`, each `(item_namespace, memory_key,
+    memory_id)` a decision of `collection` first said in a document of `item_namespace`,
+    that the request reads in the collection's live mirror now: one first said in a per-item
+    item of that mirror, or in a document of the collection itself, as a decision a
+    narrowing moved or copied into the mirror with its edges is. The live mirror is the one
+    whose admission may admit the request (`decision_mirror.item_admission`,
+    `Admission.opens`); a decision is served there as `served_decisions` serves a row of the
+    namespace, and admitted to the caller by the current list of the item it governs from
+    (`Admission.admit`). One first said in a mirror that is no longer the live one is not
+    read, nor one the mirror no longer stores, as one moved into the collection. None, with
+    no read of the mirror's rows, while the request is admitted to no per-item decision; a
+    check that fails admits none, and one that raises fails the read. The mirror's rows and
+    the check are read as private work, counted in no part of `Server-Timing`, and the rows
+    are noted for the request's audit rows only once admitted (`audit_label.note`), so a
+    request whose lists refuse every decision asked reads and notes as one asking of
+    decisions the mirror never held."""
     asked = set(refs)
     if not asked:
         return set()
     admission = await decision_mirror.item_admission(org, collection)
     if admission is None or not await admission.opens():
         return set()
-    held = {(key, memory_id) for mirror, key, memory_id in asked if mirror == admission.mirror}
+    stores = {collection, admission.mirror}
+    held = {(key, memory_id) for first, key, memory_id in asked if first in stores}
     with private_work(), audit_label.unnoted():
         heads = await _served_heads(org, admission.mirror, held)
         admitted = await admission.admit(sorted({key for key, _ in heads}))

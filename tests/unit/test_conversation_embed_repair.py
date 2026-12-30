@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import ErasureUnfinished
 from server.knowledge.store.conversations import ThreadLockBusy, WalkedTurn
 from server.knowledge.workers import conversation_embed_repair as repair
 from server.llm import customer
@@ -330,6 +331,51 @@ async def test_a_busy_thread_is_one_thread_under_both_names(walk) -> None:
     counts, _ = await _pass()
     assert walk.tried == ["kept"]
     assert (counts["busy"], counts["walked"]) == (2, 2)
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_erasure_passes_its_namespace_over_and_the_walk_goes_on(walk) -> None:
+    """Fails when the walk reads ErasureUnfinished as a store that cannot answer, which
+    fails the pass on that turn for every org until the erasure ends. The erasure's
+    namespace is asked once in a pass, its shadow with it; other namespaces' turns are
+    embedded, and the cursor stays before the first turn left, so a pass after the erasure
+    embeds them."""
+    walk.turns = [
+        _turn(30, "first"),
+        _turn(29, "gone-1", thread="t1")._replace(namespace="gone"),
+        _turn(28, "other", thread="t2"),
+        _turn(27, "gone-2", thread="t3")._replace(namespace="gone"),
+        _turn(26, "gone-3", thread="t4")._replace(namespace="gone~derived", label_set_id=9),
+    ]
+    walk.fail["gone-1"] = ErasureUnfinished("held", whole_namespace=True)
+    counts, ctx = await _pass()
+    assert walk.tried == ["first", "gone-1", "other"]
+    assert walk.embedded == ["first", "other"]
+    behind = int((_window_end() - walk.turns[1].ts).total_seconds())
+    assert counts == _counts(walked=5, tried=3, embedded=2, held=3, behind_seconds=behind)
+    assert json.loads(ctx.cursor)[-1] == "first"
+    assert ctx.count == 0, "an erasure's hold is no failure of the pass"
+    del walk.fail["gone-1"]
+    await _pass(ctx.cursor)
+    assert walk.embedded == ["first", "other", "gone-1", "gone-2", "gone-3"]
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_session_erasure_passes_only_its_thread_over(walk) -> None:
+    """A session erasure reaches its own thread (`whole_namespace` false): the thread's
+    later turns wait with no try, and the namespace's other threads are embedded."""
+    walk.turns = [
+        _turn(30, "erasing-1", thread="erasing"),
+        _turn(29, "calm-1", thread="calm"),
+        _turn(28, "erasing-2", thread="erasing"),
+    ]
+    walk.fail["erasing-1"] = ErasureUnfinished("held", whole_namespace=False)
+    counts, ctx = await _pass()
+    assert walk.tried == ["erasing-1", "calm-1"]
+    assert walk.embedded == ["calm-1"]
+    behind = int((_window_end() - walk.turns[0].ts).total_seconds())
+    assert counts == _counts(walked=3, tried=2, embedded=1, held=2, behind_seconds=behind)
+    assert ctx.count == 0
 
 
 def _held_for_every_org() -> list[BaseException]:

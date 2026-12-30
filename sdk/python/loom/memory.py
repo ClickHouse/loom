@@ -2221,12 +2221,13 @@ class MemoryClient:
         *,
         decision: Literal["keep_canonical", "keep_duplicate", "keep_both"],
         confirm_canonical_key: str,
+        if_match_pair: str = "",
     ) -> MemoryDedupResolveOutput:
         """Resolve one duplicate pair (ADMIN role), named by the two memory
         ids of a `dedup_list` cluster.
 
-        `confirm_canonical_key` must equal the canonical row's key —
-        mid-weight defense mirroring memory.clear's `confirm_subject`.
+        Repeat the original's key in `confirm_canonical_key`. Pass the copy's
+        `pair_revision` in `if_match_pair` to refuse changes since the preview.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2236,6 +2237,8 @@ class MemoryClient:
             "decision": decision,
             "confirm_canonical_key": confirm_canonical_key,
         }
+        if if_match_pair:
+            payload["if_match_pair"] = if_match_pair
         return cast(
             "MemoryDedupResolveOutput",
             await self._agent.transport.post("/v1/memory.dedup_resolve", payload),
@@ -2949,8 +2952,9 @@ class MemoryClient:
         long for this request's blacklist regexes: send it in a smaller
         request), `pinned`, `memory_protected`, `locked`, `rejected` (close to
         a pinned row; `pinned_blocker_id` names the row that refused the entry for
-        `pinned`, `memory_protected` and `rejected`), `checks_required` or
-        `review_required`. When independent review or writer proposals
+        `pinned`, `memory_protected` and `rejected`), `checks_required`,
+        `review_required` or `write_refused` (the write failed or was refused; `next`
+        says why and what to do). When independent review or writer proposals
         require this caller to submit proposals, the batch also answers
         `proposed` (keys stored for an admin to review) and
         `skipped_review_required` (keys already holding an accepted fact).
@@ -2967,7 +2971,11 @@ class MemoryClient:
         (e.g. a hash of the memory_keys) so the server collapses retries;
         omitting it lets the transport mint a fresh per-call uuid (no
         retry protection). Batch backfills that retry on transient failure
-        MUST pass one.
+        MUST pass one. The same key never writes an entry the first call left
+        out: send the `write_refused` entries of an answer, and the
+        `refused_entries` of a 503 `PUBLICATION_PENDING`, as a call of their
+        own under a new key, after reading the key of one that may be stored
+        (`next` says so; reason `outcome_unknown` or `not_tried`).
         """
         payload: dict[str, Any] = self._identity(user_id, session_id)
         payload["entries"] = entries

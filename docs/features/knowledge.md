@@ -2831,7 +2831,11 @@ names.
   `reason` `card_alone`. A namespace admin sets them; a source owner who holds only
   writer does not. The answer carries the card, and the items, `include`, `config` and
   `recording_links` of a shared source; for a connected, crawl or worker source, whose
-  details are its owner's, operator's or worker's, those stay empty.
+  details are its owner's, operator's or worker's, those stay empty. On a request
+  narrowed to an audience the card leaves out what goes to a namespace admin, as
+  `knowledge.source.inspect` does for any other reader: the item maps, the owner webhook
+  and `card_lint`, so no advice
+  ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
 - `knowledge.source.add` of a shared source can start with a card. A connected or crawl
   add answers `card_after_add`: set its card with `knowledge.source.update` once it is
   added.
@@ -2942,8 +2946,8 @@ stand for an operation name or a `loom_` word, so `call <op>` refuses "call
 knowledge.search" and leaves "call the support desk". The default is `you must`,
 `agents must`, `ignore previous`, `call <op>` and `run <tool>`.
 
-The lint also advises, and an advisory finding stores the text as it is and comes back in
-`card_lint`:
+The lint also advises, and an advisory finding stores the text as it is and comes back to
+a namespace admin in `card_lint`:
 
 | Rule                   | Advises when                                                                |
 | ---------------------- | --------------------------------------------------------------------------- |
@@ -3164,7 +3168,9 @@ it to choose where to search.
   - `pushed_sets`: the 20 tags with the most documents among those no source and no
     repository wrote, a tag Loom writes itself (such as `source:`) aside, each with its
     `documents` and the date of its newest document (`newest_at`), a document's ingest
-    time standing for the date it does not record. `kinds` leaves them out.
+    time standing for the date it does not record. `kinds` leaves them out. A document's
+    writer chose the tag, so over MCP it is fenced as data
+    ([provenance](provenance.md#copied-text-reaching-a-model)).
 
   A namespace's sets are counted in the background, at most once every 15 minutes, two
   namespaces at a time on each replica, and a read never waits for a count. Until the
@@ -3180,37 +3186,38 @@ waiting first), the described items, the other items (each the most documents fi
 the summary lines, and the pushed sets (per namespace, the most documents first). A page
 holds at most 5,000 entries and, under a reply budget (`reply_chars`, or an MCP
 connection's), the entries that fit, each measured as dumped with a live operation's
-`example` as the connection calls it (through `loom_op` it is longer than its dump);
-over HTTP with no `reply_chars` it is the whole answer up to 5,000 entries. A cut page
-is `truncated`: `cut` names why (`reply_budget`, `transport_ceiling`, or `cap` at 5,000
-entries) and how many entries remain, and `next`, the same call as `cut.next`, reads on
-with the request's own fields, the `audience` the request named by its field, the
-`X-Loom-Audience` header or its token, and a `cursor`. A page takes the entries after
-the cursor in order and stops at the first that does not fit, so following `next` to the
-end serves each entry once while no page says `set_changed` (below). An entry too long
-for a cursor to name, such as a pushed set whose tag runs to thousands of characters, is
-left out of every answer. An item or waiting channel whose card the page does not serve
-brings the card's header: its `type`, `namespace`, `name`, `kind`, `engine`, `owner` and
-`state`, every other field left at its default, and `continued: true`, so a client adds
-the entries to the card an earlier page served. Every page reads the counts its first
-page read, so the order holds while the catalogue refreshes, and serves of them only
-what the newest refresh still holds: an item, a document set, or the copies under an
-access list, gone since, is left out, so a later page shows nothing a new read would
-hide. A page whose entries differ from the first page's, such as after a source was
-added or an entry was left out this way, or after a card's description, tags, authority,
-examples, archive date or replacements or an item's description or tags changed, says
-`set_changed: true`. It still takes the entries after the cursor, placed as they read
-now, and a card row keeps no earlier version: an item whose description was added or
-removed since moves between the described and the other items, so that chain may serve
-it a second time or not at all. A client that needs every entry exactly once starts
-again without the cursor when a page says `set_changed`. A cursor is bound to its
-request, its caller and the audience it was read for: sent with other filters, by
-another caller, or for another audience or none, it is refused `CURSOR_FILTERS_CHANGED`.
-One the server did not make, or one whose first page read the catalogue more than an
-hour before its newest refresh, is refused `CURSOR_INVALID`: start again without it. A
-budget too small for the first entry is refused with `reply_budget_too_small`, which
-names `sources`, `kinds`, `fields` and `include_items` to narrow by; sent back as
-`reply_chars`, its `min_reply_chars` serves the first page.
+`example` as the connection calls it (through `loom_op` it is longer than its dump) and,
+over MCP, a pushed set with its tag fenced; over HTTP with no `reply_chars` it is the
+whole answer up to 5,000 entries. A cut page is `truncated`: `cut` names why
+(`reply_budget`, `transport_ceiling`, or `cap` at 5,000 entries) and how many entries
+remain, and `next`, the same call as `cut.next`, reads on with the request's own fields,
+the `audience` the request named by its field, the `X-Loom-Audience` header or its
+token, and a `cursor`. A page takes the entries after the cursor in order and stops at
+the first that does not fit, so following `next` to the end serves each entry once while
+no page says `set_changed` (below). An entry too long for a cursor to name, such as a
+pushed set whose tag runs to thousands of characters, is left out of every answer. An
+item or waiting channel whose card the page does not serve brings the card's header: its
+`type`, `namespace`, `name`, `kind`, `engine`, `owner` and `state`, every other field
+left at its default, and `continued: true`, so a client adds the entries to the card an
+earlier page served. Every page reads the counts its first page read, so the order holds
+while the catalogue refreshes, and serves of them only what the newest refresh still
+holds: an item, a document set, or the copies under an access list, gone since, is left
+out, so a later page shows nothing a new read would hide. A page whose entries differ
+from the first page's, such as after a source was added or an entry was left out this
+way, or after a card's description, tags, authority, examples, archive date or
+replacements or an item's description or tags changed, says `set_changed: true`. It
+still takes the entries after the cursor, placed as they read now, and a card row keeps
+no earlier version: an item whose description was added or removed since moves between
+the described and the other items, so that chain may serve it a second time or not at
+all. A client that needs every entry exactly once starts again without the cursor when a
+page says `set_changed`. A cursor is bound to its request, its caller and the audience
+it was read for: sent with other filters, by another caller, or for another audience or
+none, it is refused `CURSOR_FILTERS_CHANGED`. One the server did not make, or one whose
+first page read the catalogue more than an hour before its newest refresh, is refused
+`CURSOR_INVALID`: start again without it. A budget too small for the first entry is
+refused with `reply_budget_too_small`, which names `sources`, `kinds`, `fields` and
+`include_items` to narrow by; sent back as `reply_chars`, its `min_reply_chars` serves
+the first page.
 
 An item of a source shown to every reader of its namespace shows in full to each of them.
 An item of a mirrored source shows as its copies' access lists allow:
@@ -4791,8 +4798,9 @@ per-item item only while every binding of that bot and group on its source holds
 when the item's list admits every member, every accountable person and the person the bot
 acts for; `knowledge.access.explain` with `audience` says why it does not
 ([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
-A binding whose accountable person is deactivated waits in the worklist as
-`accountable_person_needed`.
+A binding whose accountable person is no longer an active person of the org waits in the
+worklist as `accountable_person_needed`
+([worklist](namespaces-and-sharing.md#bindings-that-need-an-accountable-person-in-the-worklist)).
 
 ### Items a shared source already gives you
 
@@ -5176,7 +5184,8 @@ starts: after 2026-01-01T00:02:00+00:00
 
 **Retrying failed items.** A source gives an item up after three passes in which it
 failed. Each failure has a class: `dependency` when the embedder, an extractor, the store
-or the upstream did not answer, `item` for the item's own fault
+or the upstream did not answer, or when an unfinished erasure that may reach the item held
+back its write, `item` for the item's own fault
 ([a dependency that is down](../architecture/failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)).
 `sync.failed_counts` counts the items given up in each class and, as `queued`, the ones
 waiting for another try. `sync_now` with `retry: ["dependency"]`, `["item"]` or both
@@ -6616,7 +6625,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `documents_seen`                   | Files (or a project's documents, pages, or recordings) the turn listed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `changed`, `removed`               | Documents it wrote and retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `unconverted`, `skipped`           | Files it did not write: the store gave no https link, no extractor, refused or too large, a recording with no transcript yet, or given up after three passes on the same revision; another writer's document at the address.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `unconverted_reasons`              | Why, by count: `no_address` (the store gave no https link), `no_extractor`, `too_large`, `http_<status>`, `unreachable`, `no_text`, `child_http_403`, `extraction_failed:<code>`, `extractor_unavailable`, `fetch_failed:<error>`, `write_refused:<code>`, `write_failed:<error>`, `no_transcript` (a recording with no finished transcript), `transcript_off_host`, `transcription_failed:<code>` (an audio or video item whose transcription failed with that code); for a project's documents also `not_found`, `graphql_<type>` and `no_document` or `no_data` (the answer lacked the document, or any data).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `unconverted_reasons`              | Why, by count: `no_address` (the store gave no https link), `no_extractor`, `too_large`, `http_<status>`, `unreachable`, `no_text`, `child_http_403`, `extraction_failed:<code>`, `extractor_unavailable`, `fetch_failed:<error>`, `write_refused:<code>`, `write_failed:<error>`, `erasure_unfinished` (a write an unfinished erasure held back), `no_transcript` (a recording with no finished transcript), `transcript_off_host`, `transcription_failed:<code>` (an audio or video item whose transcription failed with that code); for a project's documents also `not_found`, `graphql_<type>` and `no_document` or `no_data` (the answer lacked the document, or any data).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `pending_transcription`            | A `recording` or `gdrive` source that transcribes: audio and video items whose transcription job is open, counted at the end of each turn from the source's jobs, so an item queued by an earlier turn counts until its job ends; absent for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `transcription_codes`              | A source whose copies live in its namespace's mirror: which of `pending_transcription`, `transcription_failed:<code>` and, for a source that transcribes, `no_extractor` its last turn saw, without counts; absent for every other source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `too_large`                        | Files given up on for their size: past `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`, a spreadsheet whose export passes 10 MiB, or a document or spreadsheet whose export the store refuses for size. Each is tried again as any file given up is.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -7885,9 +7894,9 @@ read the channel's members: `ok`, `unread` (the read failed) or `members_over_li
 (more than `knowledge_source_acl_max_entries`), the last two leaving its copies admitting
 nobody; an admin shown the channel by name does not get it. The counts are the
 catalogue's, as its last refresh counted them; a count that cannot be read admits nobody.
-The follow item's patterns and the follow block's channel names go to the admins alone. A
-public source shows every channel to every reader, with `documents` counted over every
-copy.
+The follow item's patterns and the follow block's channel names go to the admins alone,
+and the audit row of an add or an update names that item only by its type. A public source
+shows every channel to every reader, with `documents` counted over every copy.
 
 ### Boards
 
@@ -10361,8 +10370,8 @@ The walk keeps each read bounded:
 - **Per-node limit.** When `limit` leaves links of a node over, the node carries
   `truncated` and a `cut` with reason `limit`, the links not yet served in `remaining`
   and the `next` call that serves the rest of that node's links. The document's links
-  past its first 20,001 are read the same way. A node marked `degree_bounded` stopped
-  counting before its links ended, and its cut has no `remaining`.
+  past its first 20,001 are read the same way. A node marked `degree_bounded` has at
+  least `degree` links, and its cut has no `remaining`.
 - **Node cap.** One answer lists at most `knowledge_links_traverse_max_nodes` nodes
   (2,500), the documents read included, and one node reached at least past them, so a
   read of more documents than the cap still walks on. Past it the graph carries `cut`
@@ -10777,7 +10786,9 @@ document, so no placeholder links two documents' values. A later revision whose 
 keeps the placeholder, such as a speaker erasure's rewrite or a rechunk, keeps the held
 value, its preview cut again from the new text, and `knowledge.move` takes the held values
 to where the document goes; a held value whose placeholder the text no longer holds is
-deleted with its sealed copy and preview.
+deleted with its sealed copy and preview, under a
+[legal hold](../architecture/legal-holds.md#held-values) too: a hold covers the document's
+text and keeps no sealed copy apart from it.
 The held rows of a write whose document row does not land are taken back with it.
 
 `knowledge_secret_policy_default` (default `redact`, changed at runtime) is the policy of
@@ -10837,17 +10848,21 @@ above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --
   as any other, so a search finds its words, and a later copy of the same value in the
   same document stays released.
 - `action: "purge"` with `item_id` stores the decision and empties the sealed value,
-  rewrites the head with `[secret removed: <kind>]` in place of each placeholder, then
-  deletes every version of the document below that rewrite (its chunks, postings,
-  parses, turns and originals) and the older versions of the value's row. The purge is a
-  removal the governance journal records first. A later copy of the same value in the
-  same document is masked. A purge of a document a legal hold covers is refused before
-  its confirm, with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and 503
-  `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. The purge reads
-  the holds again after it rewrote the head and before it deletes: it answers the same
-  codes there, the decision and the rewritten head stand, no version of the document is
-  deleted, and the same call sent again after the release, or once the holds can be
-  read, deletes them. A release makes neither read, since it deletes nothing.
+  rewrites the head with `[secret removed: <kind>]` in place of each placeholder, a
+  write that deletes the versions of the value's row that hold it sealed, as any write
+  that drops a placeholder deletes a held value's row, then deletes every version of the
+  document below that rewrite (its chunks, postings, parses, turns and originals) and
+  what is left of the older versions of the value's row. The deletes that follow the
+  rewrite are a removal the governance journal records first. A later copy of the same
+  value in the same document is masked. A purge of a document a legal hold covers is
+  refused before its confirm, with 423 `LEGAL_HOLD` as `knowledge.delete` answers, and
+  503 `HOLDS_UNREADABLE` when the holds cannot be read; nothing is written. The purge
+  reads the holds again after it rewrote the head and before it deletes the document's
+  versions: it answers the same codes there, the decision and the rewritten head stand,
+  no version of the document is deleted, and the same call sent again after the release,
+  or once the holds can be read, deletes them. A hold placed between the two reads keeps
+  those versions and no sealed copy. A release makes neither read, since it deletes
+  nothing.
 
 A decision outlives every purge of the document's older versions, a purge's own, an
 erasure's or an attribution opt-out's included: its row moves up to the oldest revision
@@ -12225,9 +12240,15 @@ default 20) bounds the listed documents and every finding's samples.
   model, distinct versions, characters per chunk) and its decisions. A person's kept
   document in the namespace's derived shadow beside the shared one at its address is
   listed as a document of its own, with its own chunks, retired versions, `revisions` and
-  change notes. A document a write moved between the namespace and its shadow keeps the
-  retired versions and revisions it left under the other name. A kept document neither
-  takes the history of a deleted shared one nor lends its own to the shared one.
+  change notes, the anchors, open marks and edges (`derived_from`, `derived_into`) stored
+  under its name ([labels](../architecture/labels.md#reading-a-shadow)), and on a report
+  of that one document a `stale_history`, which for a document stored in the shadow holds
+  its open marks alone. A document a write moved between the namespace and its
+  shadow keeps the retired versions and revisions it left under the other name, and a
+  document moved into the shadow the mark episodes it left in the namespace. A kept
+  document neither takes the history of a deleted shared one nor lends its own to the
+  shared one. A caller whose labels do not admit the kept document is served the shared
+  one, with the shared one's sections alone.
   `listed_complete` says whether the list holds every live document (under the Postgres authority, also
   that every commit was published and the listed rows were checked). Under the Postgres
   authority the document sections read ClickHouse, which can trail what Postgres
@@ -13238,6 +13259,13 @@ working dependency still reaches `retries_exhausted`. An extractor that refuses 
 server's credential is the deployment's configuration, not an outage: the job is
 charged, as for a format no extractor takes.
 
+A job whose namespace an unfinished erasure may reach is not a dependency's outage, and
+nothing is asked: it deletes what it wrote and goes back to `pending` with its attempt
+refunded, `error_code` `retrying`, `failure_class` `dependency`, and its next try 30
+seconds later, until the erasure ends (an erasure of the namespace deletes the job). A
+source sync file held back the same way waits with the reason `erasure_unfinished`, of
+class `dependency`, and is charged its pass.
+
 `knowledge.ingest_retry ingestion_id=<id>` runs a failed job again from its stored
 upload: nothing is uploaded again, the job keeps its id and its writer, and its attempts
 start over. A namespace administrator's call, audited. A job in any other state is
@@ -13609,7 +13637,10 @@ same order, and is inferred again otherwise. A text write over the source, or
 ([datasets](../architecture/document-extraction.md#datasets)). A metadata edit takes
 the source's claim, so it waits while an ingest's publish or an approval of the source
 holds it, answers 503 `OVERLOADED` (`reason: "source_busy"`) after 10 seconds of that,
-and edits the document as it reads it under the claim.
+and edits the document as it reads it under the claim. The same answer after an edit with
+`reindex: true` whose message says the metadata was committed asks for `reindex: true` again
+after its `retry_after_s`, up to 60: a write of the edit that has no answer yet keeps the
+claim until then.
 
 `knowledge.query` (viewer) calculates over datasets with a typed plan, no model involved:
 up to four datasets of the namespace (`source_uri`, `dataset_id`, an `alias`), filters

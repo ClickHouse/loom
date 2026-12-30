@@ -62,6 +62,10 @@ COMPUTED_TARGETS = {
         "a move's copy of an org's rows from another cell, each with the stamps that cell gave it"
     ),
     ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
+    ("server/knowledge/store/content_restores.py", "copy_sql"): (
+        "a content shard table, outside namespace retention: a restore's rows as the "
+        "backup held them"
+    ),
     ("server/core/vectors/index/class_store.py", "fill_sql"): (
         "a class index's fill into its graph table or its staging table, neither under "
         "namespace retention"

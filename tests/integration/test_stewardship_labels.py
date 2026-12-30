@@ -20,7 +20,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._eventually import wait_until
+from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import unique_org
 
 VALUE = "The r1 incident review names three follow-ups for the platform team."
@@ -93,6 +93,8 @@ class _World:
             "labels": [],
         }
         assert self.ok(self.token(self.c), "memory.set", plain)["input_namespaces"] == []
+        # Another web process reads the new label set once it adopts the change.
+        acl_change_adopted()
         return x
 
     def hidden_from_c(self) -> None:

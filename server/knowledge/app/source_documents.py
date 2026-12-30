@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import pg, request_work
-from server.core.ch import sequential_reads, set_query_tag
+from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import to_naive_utc_second
 from server.core.diagnostics import private_work
 from server.knowledge.app import source_search
@@ -27,26 +27,26 @@ class CheckedDocument:
 
 async def _discover(plan: ReadPlan, pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
     out = []
-    set_query_tag("knowledge.mirror.document_discovery")
-    for start in range(0, len(pairs), 64):
-        batch = pairs[start : start + 64]
-        try:
-            rows = (
-                [head.row for head in (await evidence.heads(plan.org, batch)).values()]
-                if pg.enabled()
-                else await evidence.metadata(plan.org, batch)
-            )
-            wanted = set(batch)
-            for row in rows:
-                key = (row["namespace"], row["source_uri"])
-                if key not in wanted:
-                    raise ValueError("unexpected document discovery row")
-                wanted.remove(key)
-                out.append({"namespace": key[0], "source_uri": key[1]})
-        except Exception:  # noqa: BLE001 — every selected discovery read must fail closed uniformly
-            degradations.partial("knowledge", "mirror_unread")
-            plan.failed = plan.unread = True
-            request_work.mark_mirrored()
+    with query_tag("knowledge.mirror.document_discovery"):
+        for start in range(0, len(pairs), 64):
+            batch = pairs[start : start + 64]
+            try:
+                rows = (
+                    [head.row for head in (await evidence.heads(plan.org, batch)).values()]
+                    if pg.enabled()
+                    else await evidence.metadata(plan.org, batch)
+                )
+                wanted = set(batch)
+                for row in rows:
+                    key = (row["namespace"], row["source_uri"])
+                    if key not in wanted:
+                        raise ValueError("unexpected document discovery row")
+                    wanted.remove(key)
+                    out.append({"namespace": key[0], "source_uri": key[1]})
+            except Exception:  # noqa: BLE001 — every selected discovery read must fail closed uniformly
+                degradations.partial("knowledge", "mirror_unread")
+                plan.failed = plan.unread = True
+                request_work.mark_mirrored()
     return out
 
 
@@ -99,8 +99,7 @@ async def get(
     )
     if copy is not None:
         pairs = [pair for pair in pairs if pair == copy]
-    set_query_tag("knowledge.mirror.document")
-    with private_work(), sequential_reads():
+    with query_tag("knowledge.mirror.document"), private_work(), sequential_reads():
         candidates = await _discover(plan, pairs)
         if plan.failed or plan.unread:
             return None
@@ -156,8 +155,7 @@ async def admitted_copies(
             if plan.discovery_sources.get((mirror, uri.rpartition("#")[2])) == namespace
         }
     )
-    set_query_tag("knowledge.mirror.document_admission")
-    with private_work(), sequential_reads():
+    with query_tag("knowledge.mirror.document_admission"), private_work(), sequential_reads():
         candidates = await _discover(plan, pairs)
         admitted: list[Admitted] = []
         for start in range(0, len(candidates), 64):
@@ -186,9 +184,8 @@ async def chunks(plan: ReadPlan, document: CheckedDocument, *, model: str) -> li
     """Read an admitted copy's chunks; None distinguishes failure from an empty document."""
     if plan.failed or plan.unread:
         return None
-    set_query_tag("knowledge.mirror.document_chunks")
     try:
-        with private_work(), sequential_reads():
+        with query_tag("knowledge.mirror.document_chunks"), private_work(), sequential_reads():
             row = document.row
             retained: dict[int, Hydrated] = {}
             async with store.chunk_candidates(

@@ -399,6 +399,7 @@ def estimate_memory_search_work(
     pool_top_k: int,
     sub_query_count: int = 0,
     entity_count: int = 0,
+    graph_stages_open: bool = True,
     graph_triples_enabled: bool = False,
     external_rerank_enabled: bool = False,
     llm_rerank: bool = False,
@@ -407,7 +408,10 @@ def estimate_memory_search_work(
 
     The estimate is intentionally simple and deterministic. It is not a
     billing oracle; it gives the handler and operators a stable shape-level
-    view of why an agentic query is expensive.
+    view of why an agentic query is expensive. It counts the legs that open:
+    `entity_count` is the entity vectors the read looks up (none under a session
+    bound), and a graph plane whose stages do not open for the read
+    (`graph_stages_open` False) counts no graph query.
     """
 
     ns = max(1, int(namespace_count or 1))
@@ -441,7 +445,7 @@ def estimate_memory_search_work(
         "embedding_calls": int(1 + (sub_queries if "subquery" in planes else 0) + entities),
         "vector_queries": int(vector_queries),
         "lexical_queries": int(ns if planes.intersection({"lexical", "chunk"}) else 0),
-        "graph_queries": int(ns if "graph" in planes else 0),
+        "graph_queries": int(ns if graph_stages_open and "graph" in planes else 0),
         "structured_queries": int(ns if "record" in planes else 0),
         "namespace_count": int(ns),
         "top_k": int(top_k),
