@@ -145,13 +145,23 @@ definitions, call paths, numbered source lines and related tests.
 Each arrow links a call line to a definition. A bare line number in
 parentheses stays in the caller's file. A file and line switch to that
 file for the next step. Each path shows up to three static calls.
-If the tour exceeds the token budget, Loom moves up to three call paths
-ahead of the module excerpts.
+With paths from multiple files, the tour leads with up to four of them.
+If the tour exceeds the token budget, Loom puts up to three paths first.
 For large factory functions, the tour also lists selected local bindings
 with their declaration lines. These locations do not imply a call.
 A test can import the module or match a file or symbol name. For example,
 `request-queue.test.ts` can match `RequestQueue`. Neither link proves coverage.
 The map uses the indexed revision. Check local changes before editing.
+
+A coding client bound to a repository with `X-Loom-Code-Scope` can request
+`/mcp?toolset=coding&schema_profile=graph`. This profile lists one tool,
+`loom_op`. Use `{"op":"code.context_pack","arguments":{}}` for a tour.
+The profile changes tool discovery. Each operation keeps its permission checks.
+
+For an unpaged tour without a task or PR, the compact MCP result can include
+`evidence` and `next.action`. An action of `answer` means the tour includes
+call paths, nearby code and test examples and fits the budget. Check the
+revision and look up any details the question needs beyond those examples.
 
 `code.symbol` and `code.grep` start their answer with a `lead` block: what a
 text search cannot answer about the definition they found. It covers one
