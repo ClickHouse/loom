@@ -2685,9 +2685,12 @@ open mark whose episode the head does not serve (`document_marks.foreign_marks`:
 newest stored version is withheld or carries another label, or none is stored): that mark
 closes, `text_changed` for a code mark and `rebuilt` for a page's source mark, and the
 part opens a new episode, which takes the head's label (`anchor_plan.plan_marks`,
-`link_effects.LinkWave`). The plans read those labels once for the wave, only when one
-parses a text at a shadow address that holds open marks (`WaveReads.foreign`), and once
-more when the wave rebuilds a shadow page that holds a source mark. Inside a request, a
+`link_effects.LinkWave`). Such a source mark's parts otherwise close as any other's,
+`rebuilt` when the page is built again from a source's live text and `source_dropped` when
+the page drops the source, before a raise closes what is left of it. The plans read those
+labels once for the wave, only when one parses a text at a shadow address that holds open
+marks (`WaveReads.foreign`), and once more only when a shadow page that holds a source
+mark raises a part (`link_effects._foreign_sources`). Inside a request, a
 wave that holds a shadow's document runs uncounted in it, from its reads of the records
 and marks through its plans to their insert (`ch.uncounted_in_request`): the read returns
 the marks the caller is not served too, which decide what the plans read, and a close of

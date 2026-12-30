@@ -183,6 +183,7 @@ class _Store:
             return {}  # no parse record, as `records` reads none
 
         async def episode_labels(keys: Any, **_: Any) -> dict[Any, EpisodeLabel]:
+            self.reads.append("labels")
             return {k: self.episodes[k][1] for k in keys if k in self.episodes}
 
         async def open_key_versions(org: str, keys: Any, **_: Any) -> dict[Any, int]:
@@ -413,6 +414,73 @@ async def test_a_part_a_shadow_pages_rebuild_raises_goes_into_no_source_mark_its
     (((before, after),), answered) = runs[0]
     assert before is None and answered == [after.mark_id]
     assert [(p["key"], p["state"]) for p in after.parts] == [("e1", "revised")]
+
+
+# what a shadow page's write sends: its sources, and whether it raises a part
+_SENT = {
+    "rebuilt": ((A, 4, TargetHead(4, "h4", "-", False)),),
+    "source_dropped": (),
+    "dropped-beside-a-raise": ((B, 2, TargetHead(3, "h3", "-", False)),),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "label", [EpisodeLabel((9, ()), withheld=True), None], ids=["withheld", "no-episode"]
+)
+@pytest.mark.parametrize("sent", list(_SENT))
+async def test_a_shadow_pages_write_closes_the_parts_of_a_source_mark_its_head_does_not_serve(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, label: EpisodeLabel | None, sent: str
+) -> None:
+    """Page B of set 7 in the derived shadow, built from A through edge e1, whose part is
+    open in the source mark m1, whose episode B does not serve (withheld with set 9, or
+    with no stored version). A write that rebuilds B from A's live text closes e1's part
+    `rebuilt`; one that sends no source closes it `source_dropped`, as does one that
+    sends B's revision 2 in its place, whose part opens a new episode. A caller not served
+    m1 is answered as over the page with no source mark, the edges written are the same,
+    and the wave reads m1's label only when it raises a part. Fails when m1's part stays
+    open or closes otherwise."""
+    monkeypatch.setattr(link_effects, "_new_edge_id", lambda: "e2")  # the same in each run
+    edge = _edge("e1", A, page=SHADOW_PAGE)
+    held = _source_mark(edge, page=SHADOW_PAGE)
+    if label is not None:
+        store.episodes[(ORG, *SHADOW_PAGE, "source", held.mark_id)] = (1, label)
+    runs: list[tuple[Any, ...]] = []
+    for marks_there in ([], [held]):
+        store.edges, store.reads = [edge], []
+        store.marks = {SHADOW_PAGE: list(marks_there)}
+        sources = tuple(
+            _source(uri, rev, head, i) for i, (uri, rev, head) in enumerate(_SENT[sent])
+        )
+        item = LinkItem(
+            key=SHADOW_PAGE,
+            prior=_doc(namespace=SHADOW_PAGE[0], label_set_id=7),
+            row=_doc(revision=3, sha="p3", namespace=SHADOW_PAGE[0], label_set_id=7),
+            links=LinkPlan(sources),
+            actor="human:ada",
+            channel="cli",
+        )
+        wave = LinkWave(ORG, AT)
+        await link_effects.plan_links(wave, [item], store.marks, links_open=False)
+        plan = wave.to_plan()
+        m1 = [t.after for t in plan.marks.transitions if t.after.mark_id == held.mark_id]
+        if marks_there:
+            (after,) = m1
+            how = "rebuilt" if sent == "rebuilt" else "source_dropped"
+            assert (after.open, [(p["key"], p["how"]) for p in after.parts]) == (
+                False,
+                [("e1", how)],
+            )
+        answer = document_effects._merged(AnchorOutcome(), wave.outcomes[SHADOW_PAGE])
+        answer = answer.without(frozenset({held.mark_id}))
+        others = [(t.before, t.after) for t in plan.marks.transitions if t.after not in m1]
+        edges = sorted((r["edge_id"], r["state"], r["tombstoned_at"]) for r in plan.links)
+        runs.append((answer, others, edges, store.reads))
+    raising = sent == "dropped-beside-a-raise"
+    assert runs[1][:3] == runs[0][:3]
+    assert runs[1][3] == runs[0][3] + (["labels"] if raising else [])
+    opened = [after for _, after in runs[0][1]]
+    assert [[p["state"] for p in m.parts] for m in opened] == ([["revised"]] if raising else [])
 
 
 class _Waves:

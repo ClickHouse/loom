@@ -2523,11 +2523,12 @@ live when its effects did not land, and closes their parts the same way
 (`link_effects._decision_closes`), and a restore that revives the parse record revives
 the edges the delete ended (`anchoring.revive`), since every build reads that record as
 current and none links them again. An identity move carries them to the new identity
-(`_item_diff`), and a `knowledge.move` copies them to the destination with its
-derived_from edges (`link_effects.carry_on_move`). The links leg observes no `rests_on`
-edge against a document head: it only writes one again whose reverse row is missing
-(`link_pass._page_effects`). The tombstone purge and the erasure bind the three-value
-enums (`document_purge._KIND`, `steps_living_documents._EDGE_KEY`).
+(`_item_diff`). A `knowledge.move` copies them to the destination with its derived_from
+edges while the parse in force was taken from the moved text, and otherwise ends them
+where the document was (`link_effects.carry_on_move`). The links leg observes no
+`rests_on` edge against a document head: it only writes one again whose reverse row is
+missing (`link_pass._page_effects`). The tombstone purge and the erasure bind the
+three-value enums (`document_purge._KIND`, `steps_living_documents._EDGE_KEY`).
 
 **Writing links.** Parse version 7 reads the `decisions:` list
 (`frontmatter.Frontmatter.decisions`: a list, or one key as a single value), and the
