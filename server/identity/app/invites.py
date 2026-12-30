@@ -745,7 +745,7 @@ async def _grant_signed_up(invite: domain.Invite, role: GrantRoleStr, subject: s
     accept signed in."""
     try:
         held = await _grant(invite, role, subject)
-    except Exception as e:  # noqa: BLE001 — the account stands, so its token is the answer
+    except Exception as e:  # noqa: BLE001 — the account stands; its sign-in session is the answer
         landed = await _reopen_after_failure(invite, subject, grant_sent=True)
         if landed is None:
             log.warning(

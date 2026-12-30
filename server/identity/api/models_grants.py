@@ -524,7 +524,8 @@ class GrantsInviteOutput(RenewalAnswer):
     emailed: bool = False
     # On "invited": whether someone with no account can sign up through the link, as its
     # maker and the settings stand now: the maker is an org admin of the org, or self-signup
-    # makes accounts there. Otherwise only an account accepts it.
+    # makes accounts there. Otherwise only an account accepts it. A dry run leaves it False,
+    # as it leaves the link's other fields empty.
     signs_up: bool = False
 
 

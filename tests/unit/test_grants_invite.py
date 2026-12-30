@@ -2417,7 +2417,6 @@ def signup_ch(
     monkeypatch.setattr(settings, "self_signup", "off")
     monkeypatch.setattr(settings, "self_signup_org", "dev")
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
-    monkeypatch.setattr(revocation, "_loaded", True)
     world.org_admins = {"admin-ann"}
     fake = SignupCH()
     monkeypatch.setattr(ss, "get_client", lambda: fake)
