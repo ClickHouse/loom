@@ -3896,6 +3896,7 @@ async def head_by_id(
     namespace: str,
     include_tombstoned: bool = False,
     own_actor: str = "",
+    at_key: KeyInNamespace | None = None,
 ) -> dict[str, Any] | None:
     """The head of (`org`, `namespace`) that carries `memory_id`, or None; None too for a
     head the request's label scope leaves out (`label_scope.where_pg`), unless
@@ -3910,6 +3911,14 @@ async def head_by_id(
     where = "memory_id = $1 AND org = $2 AND " + await label_scope.where_pg(
         args, org=org, targets=[namespace], own_actor=own_actor, table="loom.memory"
     )
+    if at_key is not None:
+        if pg.unstorable(at_key):
+            return None
+        for column, value in zip(
+            ("agent", "user_id", "session_id", "memory_key"), at_key, strict=True
+        ):
+            args.append(value)
+            where += f" AND {column} = ${len(args)}"
     where += pg_scope_and(scope, args) + _live_sql(include_tombstoned, include_expired=True)
     row = await pg.fetchrow(
         _counted_pick(

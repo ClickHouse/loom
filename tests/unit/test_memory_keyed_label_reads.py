@@ -102,6 +102,23 @@ async def test_an_id_read_locates_by_names_and_tests_the_removals_on_the_head(
     assert hiding == [(ORG, (NS,))]
 
 
+async def test_a_keyed_id_read_checks_the_id_after_merging_the_exact_writer_key(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    ch = RecordingCH().on("PREWHERE", [])
+    session = ReadFilters(scope="own_session", user_id="owner", session_id="here")
+    key = ("bot", "owner", "here", "runbook")
+    got = await memory_reads.get_by_id(MID, scope=session, org=ORG, namespace=NS, ch=ch, at_key=key)
+    assert got is None
+    (head,) = ch.calls
+    before, after = _before_and_after(head.sql)
+    assert NAMES in before and "memory_id =" not in before and "reach_removed" not in before
+    assert "user_id = {scope_uid:String}" in before and "session_id = {scope_sid:String}" in before
+    assert tuple(head.params[name] for name in ("agent", "uid", "sid", "key")) == key
+    assert TESTS in after and "memory_id = {mid:UUID}" in after
+    assert "tombstoned_at IS NULL" in after
+
+
 async def test_a_bulk_key_read_fetches_its_located_versions_by_names_alone(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:

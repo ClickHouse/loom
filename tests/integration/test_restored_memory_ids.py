@@ -92,6 +92,71 @@ async def test_a_restored_id_follows_the_newest_live_key(call: Any) -> None:
     assert remaining.json()["found"] and remaining.json()["memory_key"] == "k", remaining.text
 
 
+@pytest.mark.parametrize("action", ["update", "guarded", "amend", "unpin", "apply_everywhere"])
+@pytest.mark.parametrize("axis", ["memory_key", "agent", "user_id", "session_id"])
+async def test_a_keyed_write_updates_only_the_requested_copy(
+    call: Any, action: str, axis: str
+) -> None:
+    """A newer copy with the same ID and text must not receive the first key's write."""
+    ns = f"src-{uuid.uuid4().hex[:8]}"
+    first = {
+        "namespace": ns,
+        "agent": "a",
+        "user_id": "a-reader",
+        "session_id": "first",
+        "memory_key": "k",
+    }
+    value = "Run the backup after lunch."
+    wanted = {**_set(ns, value), **first, "wait_for_verdict": True}
+    if action == "apply_everywhere":
+        wanted["tags"] = ["scope:session"]
+    saved = await call("memory.pin" if action == "unpin" else "memory.set", wanted)
+    assert saved.status_code == 200, saved.text
+    snapshot = await call("namespace.snapshot", {"namespace": ns})
+    assert snapshot.status_code == 200, snapshot.text
+    payload = snapshot.json()
+    (memory,) = payload["memories"]
+    second = {**first, axis: "second"}
+    memory[axis] = second[axis]
+    restored = await call("namespace.restore", {"target_namespace": ns, "payload": payload})
+    assert restored.status_code == 200 and restored.json()["restored"], restored.text
+
+    async def read(key: dict[str, str]) -> dict[str, Any]:
+        got = await call("memory.get", key)
+        assert got.status_code == 200 and got.json()["found"], got.text
+        return dict(got.json())
+
+    requested, other = await read(first), await read(second)
+    assert requested["memory_id"] == other["memory_id"] == saved.json()["memory_id"]
+    assert requested["version"] < other["version"]
+    assert requested["content_sha256"] == other["content_sha256"]
+    fields: dict[str, Any] = {}
+    if action in ("update", "guarded"):
+        fields["tags"] = ["revised"]
+    elif action == "amend":
+        fields.update(
+            valid_from="2025-08-01T00:00:00Z",
+            valid_to="2025-08-03T00:00:00Z",
+            value="Run it on Monday.",
+        )
+    if action in ("guarded", "apply_everywhere"):
+        fields["if_match_sha256"] = requested["content_sha256"]
+    op = "memory.update" if action == "guarded" else f"memory.{action}"
+    result = await call(op, {**first, **fields})
+    assert result.status_code == 200, result.text
+    done = {"unpin": "unpinned", "apply_everywhere": "applied", "amend": "amended"}.get(
+        action, "updated"
+    )
+    assert result.json()[done], result.text
+    assert (await read(second))["version"] == other["version"], result.text
+    newer = await read(first)
+    assert newer["version"] > requested["version"]
+    if action == "unpin":
+        assert not newer["pinned"] and (await read(second))["pinned"]
+    else:
+        assert result.json()["memory_key"] == first["memory_key"]
+
+
 async def test_a_deleted_copy_leaves_the_source_addressable_by_id(call: Any) -> None:
     source = f"src-{uuid.uuid4().hex[:8]}"
     out = (await call("memory.set", _set(source, "the deploy window is tuesday"))).json()

@@ -104,7 +104,7 @@ async def test_by_id_lookup_retries_the_same_way() -> None:
     assert retry.strip() == first.strip() + "\n        SETTINGS select_sequential_consistency = 1"
     before, after = first.split("PREWHERE", 1)[1].split("\n        WHERE", 1)
     assert "FROM loom.memory FINAL" in first
-    assert "FROM loom.memory\n" in before and "FINAL" not in before
+    assert "FROM loom.memory WHERE " in " ".join(before.split()) and "FINAL" not in before
     assert "(namespace, agent, user_id, session_id, memory_key) IN (" in before
     for pred in ("org = {org:String}", "namespace IN {lk_n:Array(String)}"):
         assert before.count(pred) == 2

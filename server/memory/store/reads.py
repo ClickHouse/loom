@@ -18,6 +18,7 @@ from server.core import audit_label, label_scope, pg, usage_counters
 from server.core.ch import decision_reads, query_step_tag, sequential_reads_active
 from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc, naive_utc_now
+from server.core.final_reads import keys_holding
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.label_scope import LabelScope
@@ -78,6 +79,7 @@ from server.memory.store.rows import (
     Identity,
     IdentityKey,
     IdHead,
+    KeyInNamespace,
     MemoryRow,
     _hydrate,
     identity_key,
@@ -825,6 +827,7 @@ async def get_by_id(
     strong: bool = False,
     include_tombstoned: bool = False,
     own_actor: str = "",
+    at_key: KeyInNamespace | None = None,
 ) -> MemoryRow | None:
     """Lookup by surrogate ID within `org`. Used by ops that address memories by their
     UUID rather than the (identity, key) tuple — `memory.update_by_id`,
@@ -832,7 +835,9 @@ async def get_by_id(
 
     `namespace`: the row of that namespace. A namespace restored from another's snapshot
     keeps its memory ids, so every lookup names the namespace; an op addressed by the id
-    alone finds it first (`id_namespace.namespace_for_id`).
+    alone finds it first (`id_namespace.namespace_for_id`). A write that has already
+    chosen a key passes that writer and key as `at_key`. A newer copy of the ID
+    under another key cannot take its place.
 
     `fresh`: the row may have been written moments ago — on a miss, read once more
     with sequential consistency (see `_point_lookup`).
@@ -856,6 +861,7 @@ async def get_by_id(
         strong=strong,
         include_tombstoned=include_tombstoned,
         own_actor=own_actor,
+        at_key=at_key,
     )
     if row is None:
         return None
@@ -874,6 +880,7 @@ async def _row_by_id(
     strong: bool,
     include_tombstoned: bool,
     own_actor: str,
+    at_key: KeyInNamespace | None,
 ) -> MemoryRow | None:
     """`get_by_id`'s read, under either authority, without the usage totals."""
     if pg.enabled():
@@ -884,6 +891,7 @@ async def _row_by_id(
             namespace=namespace,
             include_tombstoned=include_tombstoned,
             own_actor=own_actor,
+            at_key=at_key,
         )
         return None if head is None else _hydrate(head)
     try:
@@ -894,9 +902,20 @@ async def _row_by_id(
     label = await label_scope.scope(org, [namespace])
     names = label_scope.key_sql(label, params, own_actor=own_actor, table="loom.memory")
     keys = f"org = {{org:String}} AND {names}" + scope_and(scope, params)
-    # FINAL expands skip-index hits to whole key ranges. Find every key the ID
-    # has held without FINAL, then merge only those keys. A restore can change
-    # created_at or move the ID. Check the ID, label and tombstone on the merged rows.
+    if at_key is None:
+        # A restore can change created_at or move the ID. Merge every key it has
+        # held, then check the ID, label and tombstone on the merged rows.
+        held = keys_holding(
+            "loom.memory",
+            "namespace, agent, user_id, session_id, memory_key",
+            keys + " AND memory_id = {mid:UUID}",
+        )
+    else:
+        params["agent"], params["uid"], params["sid"], params["key"] = at_key
+        held = (
+            "agent = {agent:String} AND user_id = {uid:String} "
+            "AND session_id = {sid:String} AND memory_key = {key:String}"
+        )
     where = [
         label_scope.namespaces_sql(label, params, own_actor=own_actor, table="loom.memory"),
         "memory_id = {mid:UUID}",
@@ -907,10 +926,7 @@ async def _row_by_id(
         ch,
         f"""{_MEMORY_FINAL_PROJECTION}
         PREWHERE {keys}
-          AND (namespace, agent, user_id, session_id, memory_key) IN (
-              SELECT namespace, agent, user_id, session_id, memory_key
-              FROM loom.memory
-              WHERE {keys} AND memory_id = {{mid:UUID}})
+          AND {held}
         WHERE {" AND ".join(where)}
         ORDER BY version DESC
         LIMIT 1

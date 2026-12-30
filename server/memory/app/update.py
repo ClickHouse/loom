@@ -104,9 +104,11 @@ from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
 from server.memory.store.rows import (
+    KeyInNamespace,
     identity_key,
     identity_of,
     json_column,
+    key_in_namespace,
     row_field,
     serves_unread_text,
     version_over,
@@ -463,6 +465,7 @@ async def handle_memory_update(input: MemoryUpdateInput) -> MemoryUpdateOutput:
         memory_id,
         org=input.org,
         namespace=input.namespace,
+        at_key=candidate_key(candidates[0], input.memory_key),
         fresh=True,
         strong=True,  # always — the head feeds a write
         scope=WHOLE_NAMESPACE,
@@ -532,6 +535,12 @@ def ambiguous_key(
             "candidates": [c.model_dump() for c in rows],
         },
     )
+
+
+def candidate_key(candidate: Mapping[str, Any], memory_key: str) -> KeyInNamespace:
+    """The exact writer and key chosen from `live_rows_for_key`. A restore can
+    leave the same ID under several writers and keys in one namespace."""
+    return key_in_namespace({**candidate, "memory_key": memory_key})
 
 
 async def live_rows_for_key(
@@ -1132,11 +1141,12 @@ async def _update_live_row(
             str(existing.memory_id),
             org=input.org,
             namespace=existing.namespace,
+            at_key=key_in_namespace(existing),
             fresh=True,
             strong=True,
             scope=WHOLE_NAMESPACE,
         )
-        if head is None:
+        if head is None or head.namespace != existing.namespace:
             return MemoryUpdateByIdOutput(updated=False)
         if same_head and head.version != existing.version:
             raise PreconditionFailedError(
