@@ -792,6 +792,20 @@ def test_a_match_only_in_the_report_keeps_the_wider_read() -> None:
     assert 15 in _selected(files, _POLICY)["tree.py"]
 
 
+@pytest.mark.parametrize(
+    "decoy", ["# save_one(status)", "note = 'save_one(status)'", "saved = save_one"]
+)
+def test_a_mention_cannot_replace_an_explicit_call(decoy: str) -> None:
+    files = _policy_files()
+    files["tree.py"] = (
+        files["tree.py"]
+        .replace("# show and save parent policy reports to storage", "save_one(status)")
+        .replace("    save(child)", f"    {decoy}\n    save(child)")
+    )
+    found = _selected(files, _POLICY + " Where is save_one() called?")
+    assert 16 in found["tree.py"]
+
+
 def test_a_called_helper_can_finish_without_following_another_hop() -> None:
     files = _policy_files()
     store = files["store.py"].replace("    return child", "    commit(child)\n    return child")
@@ -873,6 +887,58 @@ def test_a_use_cannot_replace_the_definition_of_a_constant() -> None:
     }
     found = _selected(files, "What value of RETRY_DELAY does enqueue() use for a job?")
     assert {1, 3, 4} <= found["queue.py"]
+
+
+@pytest.mark.parametrize("padding", [42, 112])
+@pytest.mark.parametrize("name", ["submit()", "submit"])
+def test_a_call_cannot_replace_a_nested_function(padding: int, name: str) -> None:
+    files = {
+        "jobs.py": (
+            "from queue import enqueue\n\n"
+            "def build():\n"
+            "    def submit(job):\n"
+            "        if job.pending:\n"
+            "            enqueue(job)\n"
+            "        else:\n"
+            "            archive(job)\n" + "    tick()\n" * padding + "    return submit\n\n"
+            "def retry(job):\n"
+            "    submit = build()\n"
+            "    if job.failed:\n"
+            "        return submit(job)\n"
+            "    return enqueue(job)\n"
+        ),
+        "queue.py": "def enqueue(job):\n    return queue.put(job, pending=False)\n",
+    }
+    found = _selected(files, f"When does {name} enqueue a pending job?")
+    assert set(range(4, 9)) <= found["jobs.py"]
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("const helpers = {\n  submit: ", "  }\n};"),
+        ("const helpers = {};\nhelpers.submit = ", "};"),
+    ],
+)
+@pytest.mark.parametrize("name", ["helpers.submit()", "submit"])
+def test_a_call_cannot_replace_a_property_initializer(start: str, end: str, name: str) -> None:
+    files = {
+        "jobs.ts": (
+            "import { enqueue } from './queue'\n\n" + start + "job => {\n"
+            "    if (job.pending) enqueue(job)\n    else archive(job)\n"
+            + "    tick()\n"
+            * 42
+            + f"    return job\n{end}\n\n"
+            "function retry(job) {\n"
+            "    if (job.failed) return helpers.submit(job)\n"
+            "    return enqueue(job)\n}\n"
+        ),
+        "queue.ts": (
+            "export function enqueue(job) {\n    return queue.put(job, {pending: false})\n}\n"
+        ),
+    }
+    found = _selected(files, f"When does {name} enqueue a pending job?")
+    assert {4, 5, 6} <= found["jobs.ts"]
 
 
 @pytest.mark.parametrize("padding", [42, 112])

@@ -620,6 +620,25 @@ def _references(question: str) -> set[str]:
     return names
 
 
+def _drops_routine(root: Node | None, names: set[str], dropped: set[int]) -> bool:
+    """A mention in a caller cannot replace a branch of the requested routine."""
+    if not root or not dropped:
+        return False
+    # Sections are disjoint. Look inside a factory for nested definitions too.
+    for node in _nodes(root, *_ROUTINES):
+        name = _routine_name(node)
+        parent = node.parent
+        if not name and parent:
+            target = parent.child_by_field_name("key") or parent.child_by_field_name("left")
+            if target:
+                name = _text(target.child_by_field_name("property") or target)
+        if name in names:
+            start, end = node.start_point.row, node.end_point.row
+            if any(start <= i <= end for i in dropped):
+                return True
+    return False
+
+
 class _Bodies(NamedTuple):
     anchors: set[int]
     neighbors: list[tuple[int, set[int]]]
@@ -646,10 +665,6 @@ def _bodies(
             continue
         if head not in picked and original.isdisjoint(range(head, end)):
             continue
-        named = _routine_name(routine) in names
-        if named:
-            # The same name in a caller cannot replace a selected branch.
-            result.protected.update(i for i in original if head <= i < end)
         if end - head - len(omit) > _LINES:
             continue
         body = {i for i in range(head, end) if i not in omit}
@@ -662,7 +677,7 @@ def _bodies(
         rows = body | (set(range(first, head)) & picked)
         result.neighbors.append((head, rows))
         if body <= picked:
-            if named:
+            if _routine_name(routine) in names:
                 result.anchors.update(rows)
             if len(terms) > strength:
                 strength, best = len(terms), rows
@@ -716,10 +731,12 @@ def _compact(
             q != p and j in chosen[q] for i in rows for q, j in links.get((p, i), ())
         ):
             return original
-        if explicit:
-            lost = {w for i in original[p] - rows for w in _spellings(lines[p][i])} & explicit
-            if lost and not lost <= {w for i in rows for w in _spellings(lines[p][i])}:
-                return original
+        dropped = original[p] - rows
+        # A comment, string or different use cannot replace an explicit reference.
+        if explicit and any(explicit & _spellings(lines[p][i]) for i in dropped):
+            return original
+        if _drops_routine(roots[p], names, dropped):
+            return original
 
     def cost(plan: dict[str, set[int]]) -> int:
         return sum(_size(p, rows, sizes[p]) for p, rows in plan.items())
