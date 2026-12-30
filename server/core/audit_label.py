@@ -189,7 +189,9 @@ def unnoted() -> Iterator[None]:
     """Note no row written inside: the versions a keyed write or delete leaves behind that
     its caller is not answered about, under the other name or hidden from it. No audit row
     of the request names them, so none takes their labels, and a caller's own row of a
-    plain key is listed as it would be with no such version."""
+    plain key is listed as it would be with no such version. A read wraps its judging of
+    rows it serves none of too, such as the heads of the ingestions a search at a past
+    time finds under another embedding model (`past_time._left_out`)."""
     token = _unnoted.set(True)
     try:
         yield
