@@ -27997,38 +27997,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 1097. **A labelled write meets the pinned rows and the conflict peers of the label set its
       row stores** (no migration, no setting, no wire field;
       `conflict_candidates.pinned_key_holders`, `pg_memory.pinned_key_heads` and
-      `set_commit._label_set_id`). N reads the pinned rows that hold a write's key among
-      the rows the write is judged beside (`label_scope.beside_write`): the target's and,
-      for a row stored in the shadow, those of its own label set there where the request
-      reads that set, under any per-item mode, or where its scope leaves that set out with
-      no check that judged it and the caller holds every entry of it now
-      (`conflict_candidates._reads_unseen`: an entry the scope did not find held is asked
-      of the gate, and a set of items needs every item admitting the caller, as the
-      write's own settlement found), and for a write with no caller, keeping one pinned
+      `set_commit._label_set_id`). N reads the pinned rows that hold a write's key among the
+      rows the write is judged beside (`label_scope.beside_write`): the target's and, for a
+      row stored in the shadow, those of its own label set there where the request reads
+      that set, under any per-item mode, or where its scope leaves that set out with no
+      check that judged it and the caller holds every entry of it now
+      (`conflict_candidates._reads_unseen`: an entry the scope did not find held is asked of
+      the gate, and a set of items needs every item admitting the caller, as the write's own
+      settlement found, a share's too), and for a write with no caller, keeping one pinned
       row of each name and judging the write beside each; where the request's label sets
-      could not be read and its scope does not read that set, or the gate cannot answer
-      for an entry of that set, or an update or a restore keeps a label of items whose
-      check could not be verified, it refuses the write 503 `label_state_unavailable`
-      before reading any. So `memory.set`, a `memory.bulk_set` entry written alone, an
-      update, a restore and a copy of a labelled row are refused 409 `PINNED_CONFLICT`
-      beside another identity's pinned row of that set, and an agent's new pin 423
+      could not be read and its scope does not read that set, or the gate cannot answer for
+      an entry of that set, or an update or a restore keeps a label of items whose check
+      could not be verified, it refuses the write 503 `label_state_unavailable` before
+      reading any. So `memory.set`, a `memory.bulk_set` entry written alone, an update, a
+      restore and a copy of a labelled row are refused 409 `PINNED_CONFLICT` beside another
+      identity's pinned row of that set, and an agent's new pin 423
       (`pin_guard.pin_refusal`) beside a person's row of it. N judges a restatement of the
       text the served version, or the row revised, holds as a new text, beside a pin of
       either name, where the label it stores drops an entry or the items of that version
       (`pin_guard.reaches_past`): `memory.set`'s labelled revision of the writer's kept
-      version and its disclosure, a share (`memory.update_by_id` with `per_item_outcome`
-      set to `labelled`, its dry run too) and a labelled row's disclosure by id, its
-      preview too, before the row is rewritten; N-1 lets each pass. N's `memory.set` takes
-      its conflict peers by the set its row stores, the computed label with the served
-      version's added; N-1 takes them by the computed label. N-1 reads no pinned row of
-      the shadow for such a write, so the same write served by an N-1 replica stands
-      beside that pin, lands where the request's label sets or the gate could not be read
-      or its check of item sets verified, and is weighed against the rows of the label it
-      computed, until every replica runs N. Both builds read the same stored columns and
-      store nothing new, so a rollback needs no step and no operator step is needed.
-      `tests/unit/test_pin_guard.py`, `tests/unit/test_per_item_write.py`,
-      `tests/unit/test_copy_labels.py` and `tests/unit/test_label_storage_rows.py` check
-      N's side; the mixed-version gate does not check this rule.
+      version and its disclosure, a share (`memory.update_by_id` with `per_item_outcome` set
+      to `labelled`, its dry run too) and a labelled row's disclosure by id, its preview
+      too, before the row is rewritten; N-1 lets each pass. N's `memory.set` takes its
+      conflict peers by the set its row stores, the computed label with the served version's
+      added; N-1 takes them by the computed label. N-1 reads no pinned row of the shadow for
+      such a write, so the same write served by an N-1 replica stands beside that pin, lands
+      where the request's label sets or the gate could not be read or its check of item sets
+      verified, and is weighed against the rows of the label it computed, until every
+      replica runs N. Both builds read the same stored columns and store nothing new, so a
+      rollback needs no step and no operator step is needed. `tests/unit/test_pin_guard.py`,
+      `tests/unit/test_per_item_write.py`, `tests/unit/test_kept_share.py`,
+      `tests/unit/test_copy_labels.py` and `tests/unit/test_label_storage_rows.py` check N's
+      side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

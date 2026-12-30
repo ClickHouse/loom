@@ -9,16 +9,16 @@ unless an open publication request naming the caller lets it read that version
 that the call names, else the row's own (`disclosure.own_target`), else the newest such
 request's. A caller who reads the row through requests alone and names another target is
 answered as for a missing row, and the requests stay open. A kept row's disclosure, once
-recorded, closes its open requests to the target. A labelled row is
-rewritten in place without its items (`declassify.drop_items`), once no pinned row of another
-identity holds its key against the readers that adds (`_refuse_beside_pin`, its preview
-too); a kept row is copied into
-the target as a write of its key over memory.set's path, which stores the copy's label
-without the items or the kept entry once it is settled over the version it revises, and
-retires no kept row, so the kept row stays as it was; a copy the target already states in
-another row stores nothing and is refused (409 `already_stated`). The call publishes the row
-as it is: a change to the row beside the disclosure is refused, and `dry_run` previews a
-disclosure, or a share (`share.asks_share`), never a revision.
+recorded, closes its open requests to the target. A labelled row is rewritten in place
+without its items (`declassify.drop_items`), once no pinned row of another identity holds
+its key against the readers the rewrite adds (`_refuse_beside_pin`, at its preview too); a
+kept row is copied into the target as a write of its key over memory.set's path, which
+stores the copy's label without the items or the kept entry once it is settled over the
+version it revises, and retires no kept row, so the kept row stays as it was; a copy the
+target already states in another row stores nothing and is refused (409
+`already_stated`). The call publishes the row as it is: a change to the row beside the
+disclosure is refused, and `dry_run` previews a disclosure, or a share
+(`share.asks_share`), never a revision.
 """
 
 from __future__ import annotations
@@ -138,12 +138,12 @@ async def handle_disclosure_by_id(
 async def _refuse_beside_pin(row: MemoryRow, target: str) -> None:
     """Refuse a labelled row's disclosure, its preview too, as `pin_guard.refuse_relabelled`
     refuses the version it would store: the row without its items
-    (`declassify.disclosed_label`), in the target's shadow while that label names a
+    (`declassify.drop_items_label`), in the target's shadow while that label names a
     namespace, else in the target. Its text reaches readers the items left out, so a pinned
     row of another identity among the rows that label is judged beside holds the key
     against it, as against a new text (`pin_guard.reaches_past`). A kept row's copy goes
     through memory.set, which judges it so."""
-    label = declassify.disclosed_label(row)
+    label = declassify.drop_items_label(row)
     stored = naming.shadow_of(target) if label.entries else target
     columns = {"namespace": stored, **labels.label_columns(label)}
     await pin_guard.refuse_relabelled(row, columns, ch=get_client())
@@ -257,7 +257,7 @@ async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...])
         sensitivity=row.sensitivity or "",
     )
     entries, removed = label_rules.row_label(row)
-    copy._label = disclosure.disclosed_label(
+    copy._label = label_rules.disclosed_label(
         label_rules.LabelSet(entries, removed, "person", "person")
     )
     copy._disclosed = items

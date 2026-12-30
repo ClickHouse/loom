@@ -73,6 +73,14 @@ class Share:
     columns: Mapping[str, Any] | None
     char_limit: int | None
 
+    @property
+    def items_read(self) -> bool:
+        """Whether every item the shared row carries admits the caller, as the share's
+        settlement found (`Resolved.names_items`): whether its pin guard reads the pinned
+        rows of the set it moves to where the request's scope did not check that set
+        (`conflict_candidates.pinned_key_holders`)."""
+        return self.resolved.names_items
+
 
 def asks_share(input: MemoryUpdateByIdInput) -> bool:
     """Whether a revision by id asks to share the row it revises."""

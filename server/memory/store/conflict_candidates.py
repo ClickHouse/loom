@@ -312,8 +312,8 @@ class WrittenLabel(NamedTuple):
     row's `input_namespaces`), and whether the write has no caller (`unattended`: a
     worker's, or one with auth off), whose request scope reads no shadow. `items_read`
     says whether every item of a set that carries items admits the caller, as the request
-    that computed the label checked them (`Resolved.names_items`); None where no check of
-    the request answers it: a revision keeps its row's label."""
+    that computed or shared the label checked them (`Resolved.names_items`); None where no
+    check of the request answers it: an update or a restore keeps its row's label."""
 
     label_set_id: int = 0
     entries: tuple[str, ...] = ()
@@ -458,13 +458,14 @@ async def _reads_unseen(
     closed where the scope may leave the set out though the caller reads it: a set of no
     items in a capped shadow, whose sets the loader did not load whole, and a set that
     carries items whose items the loader did not check (`LabelScope.items_judged`) and the
-    request that computed the label found every one of admitting the caller
+    request that computed or shared the label found every one of admitting the caller
     (`items_read`). Either is read only when the caller holds every entry of the set now
     (`_holds`). A set whose items the loader checked and refused is never read, nor one
-    whose items no check of this request answers (a revision's): where the loader's check
-    of item sets could not be verified (`items_unchecked`), such a write is refused, 503,
-    as for unread label sets, and otherwise it meets no pin of that set. So no answer
-    tells the caller whether another identity pinned a key among rows it does not read."""
+    whose items no check of this request answers (an update's or a restore's): where the
+    loader's check of item sets could not be verified (`items_unchecked`), such a write is
+    refused, 503, as for unread label sets, and otherwise it meets no pin of that set. So
+    no answer tells the caller whether another identity pinned a key among rows it does
+    not read."""
     if written.carries_items:
         if written.label_set_id in label.items_judged.get(shadow, ()):
             return False

@@ -1532,6 +1532,89 @@ async def test_a_share_of_a_kept_row_meets_a_pin_of_another_text_its_new_readers
 
 
 @pytest.mark.pinned_holders
+@pytest.mark.parametrize(
+    ("where", "unchecked"),
+    [("own-set", False), ("target", False), ("own-set", True)],
+    ids=["own-set", "target", "own-set-past-bound"],
+)
+async def test_a_shares_dry_run_is_refused_beside_a_pin_its_share_is_refused_beside(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, where: str, unchecked: bool
+) -> None:
+    """Fails when a share's dry run (`memory.update_by_id` with `per_item_outcome:
+    labelled` and `dry_run`) answers its count beside another identity's pin of another
+    text, in the set the row moves to or in the target, that refuses its share 409. Where
+    the request's scope left that set out past a bound, unchecked, the share's own
+    settlement, every item admitting the caller, reads that set's pins: the pin refuses
+    the dry run unnamed."""
+    import server.memory.store as memory_repo
+    from server.memory.app import id_namespace
+    from server.memory.store import protection_gate
+
+    if unchecked:
+
+        async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            held = _holding(pins, *_HELD)
+            return LabelScope(targets=targets, org=org, items_past_bound=True, **held)
+
+        monkeypatch.setattr(label_scope, "_loader", loader)
+        per_item = _MODES["admitted"][0]
+    else:
+        per_item = _reading_both(pins, monkeypatch)
+    kept = (*_HELD, label_scope.kept_entry("alice"))
+    said = {"value": _PINNED, "content_sha256": sha256_value(_PINNED)}
+    head = _labelled_head(label_scope.label_identity(kept, _ITEMS), kept).model_copy(update=said)
+    other = {"value": _OTHER, "content_sha256": sha256_value(_OTHER)}
+    pin = (
+        _pinned_in(_SHADOW, 3, agent="pinner-3", **_set_columns(_HELD, _ITEMS), **other)
+        if where == "own-set"
+        else _pinned_in("n", 3, **other)
+    )
+    await _hold(pins, pin)
+    revised = RevisedRow(
+        items=(ItemRef("kb", "https://wiki.example.com/p"),), kept=True, person="alice", home="n"
+    )
+
+    async def namespace_for_id(*_: Any, **__: Any) -> str:
+        return "n"
+
+    async def get_by_id(*_: Any, **__: Any) -> MemoryRow:
+        return head
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def revised_with_set(_org: str, _row: Any) -> tuple[RevisedRow, int]:
+        return revised, _ITEMS
+
+    async def serves(_org: str, _row: Any) -> bool:
+        return True
+
+    async def key_pair(*_: Any, **__: Any) -> Pair[Any]:
+        return Pair(None, (), ())
+
+    async def shared_outcome(_org: str, _home: str, items: Any, person: str) -> Resolved:
+        return Resolved("labelled", tuple(items), person, "derived_from_mirror", names_items=True)
+
+    monkeypatch.setattr(update_mod, "get_client", lambda: pins.ch)
+    monkeypatch.setattr(update_mod, "gate_row", nothing)
+    monkeypatch.setattr(id_namespace, "namespace_for_id", namespace_for_id)
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(labels, "revised_with_set", revised_with_set)
+    monkeypatch.setattr(labels, "serves", serves)
+    monkeypatch.setattr(labels, "request_person", lambda: "alice")
+    monkeypatch.setattr(labels, "key_pair", key_pair)
+    monkeypatch.setattr(labels, "shared_outcome", shared_outcome)
+    monkeypatch.setattr(protection_gate, "refuse_early", nothing)
+    call = MemoryUpdateByIdInput(
+        org="o", memory_id=head.memory_id, per_item_outcome="labelled", dry_run=True
+    )
+    with per_item_scope.bound(per_item), pytest.raises(HTTPException) as refused:
+        await update_mod.handle_memory_update_by_id(call)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["pinned_blocker_id"] == ("" if unchecked else _PIN)
+
+
+@pytest.mark.pinned_holders
 @pytest.mark.parametrize("where", ["own-set", "target"])
 @pytest.mark.parametrize(
     ("pinned_text", "dry_run"),

@@ -1117,3 +1117,17 @@ def declassified(
     }
     left = {r for r in removed if r.rpartition(":")[0] not in drop}
     return tuple(sorted(kept)), tuple(sorted(left))
+
+
+def disclosed_label(label: LabelSet) -> LabelSet:
+    """`label` as a disclosure stores it: its namespace entries and removals, with neither
+    its item set nor a kept entry (`declassified` with `drop_items`)."""
+    entries, removed = declassified(label.entries, label.reach_removed, (), drop_items=True)
+    return LabelSet(
+        entries=entries,
+        reach_removed=removed,
+        writer_rule=label.writer_rule,
+        writer_kind=label.writer_kind,
+        derived_from_run=label.derived_from_run,
+        checked=label.checked,
+    )

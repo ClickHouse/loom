@@ -97,8 +97,9 @@ def _written(
 ) -> WrittenLabel:
     """The label set `label_set_id` naming `entries` as the pin guard of a row stored with
     it judges it (`conflict_candidates.pinned_key_holders`): `unattended` for a write with
-    no caller. A row a revision writes keeps its label, whose items no check of this
-    request answers (`items_read` None)."""
+    no caller. A row an update or a restore writes keeps its label, whose items no check
+    of this request answers (`items_read` None); a share's settles them
+    (`share.Share.items_read`)."""
     return WrittenLabel(
         label_set_id, tuple(entries), unattended=current_auth() is None, items_read=items_read
     )
@@ -242,7 +243,12 @@ async def pin_refusal(
 
 
 async def refuse_beside_pin(
-    row: Mapping[str, Any], *, ch: Any, head: MemoryRow | None = None, value: Any = None
+    row: Mapping[str, Any],
+    *,
+    ch: Any,
+    head: MemoryRow | None = None,
+    value: Any = None,
+    items_read: bool | None = None,
 ) -> None:
     """Refuse (409 PINNED_CONFLICT) the version row `row`, about to be written over `head`,
     where a pinned row holds its key and scope. One that pins, a proposal or a retired row
@@ -253,12 +259,16 @@ async def refuse_beside_pin(
     text, where `row` does not hold it yet. The holders are those memory.set reads for a
     row of its label set, whichever name `row` is stored under
     (`conflict_candidates.pinned_key_holders`): the target's, and for a labelled row the
-    pinned rows of its own set in the shadow."""
+    pinned rows of its own set in the shadow. `items_read`: whether every item of `row`'s
+    label admits the caller, as the request's settlement of them found (a share's,
+    `share.Share.items_read`); None for a label no check of the request answers."""
     sha, scope_id = str(row["content_sha256"]), fact_scope.scope_id(row["tags"], row["session_id"])
     pins = bool(row["pinned"])
     if pins and not (row["pinned_by"] == AGENT and protection_gate.judges()):
         return
-    written = _written(int(row.get("label_set_id") or 0), row.get("input_namespaces") or ())
+    written = _written(
+        int(row.get("label_set_id") or 0), row.get("input_namespaces") or (), items_read=items_read
+    )
     if row["status"] not in LIVE_STATUSES or (
         _keeps_text(head, sha, scope_id, row) and not reaches_past(head, written)
     ):
@@ -290,13 +300,17 @@ async def refuse_beside_pin(
         raise await offered_refusal(key, blocker_id(blocking), change)
 
 
-async def refuse_relabelled(head: MemoryRow, columns: Mapping[str, Any], *, ch: Any) -> None:
+async def refuse_relabelled(
+    head: MemoryRow, columns: Mapping[str, Any], *, ch: Any, items_read: bool | None = None
+) -> None:
     """Refuse, as `refuse_beside_pin` does, the next version of `head` stored with `columns`
     in place of its own name and label columns, its text and the rest as they are: a
-    share's of a kept row, at its dry run too, and a labelled row's disclosure by id, its
-    preview too. Where that label reaches readers `head` does not (`reaches_past`), its
-    text is new to them, and a pinned row of another text holds the key against it."""
-    await refuse_beside_pin(build_memory_version_row(head, **columns), ch=ch, head=head)
+    share's dry run, and a labelled row's disclosure by id, its preview too. Where that
+    label reaches readers `head` does not (`reaches_past`), its text is new to them, and a
+    pinned row of another text holds the key against it. `items_read`: as
+    `refuse_beside_pin` takes it."""
+    row = build_memory_version_row(head, **columns)
+    await refuse_beside_pin(row, ch=ch, head=head, items_read=items_read)
 
 
 async def refuse_new_text(

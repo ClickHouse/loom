@@ -681,18 +681,14 @@ async def _rewrite(
         )
 
 
-def disclosed_label(row: MemoryRow) -> label_rules.LabelSet:
-    """The label `drop_items` stores `row` with: its namespace entries and removals as they
-    are, and neither its item set nor a kept entry."""
-    entries, removed = label_rules.declassified(
-        tuple(row.input_namespaces), tuple(row.reach_removed), (), drop_items=True
-    )
-    return label_rules.LabelSet(
-        entries=entries,
-        reach_removed=removed,
-        writer_rule="person",
-        writer_kind="person",
-        derived_from_run=row.derived_from_run,
+def drop_items_label(row: MemoryRow) -> label_rules.LabelSet:
+    """The label `drop_items` stores `row` with: the row's label, written by a person, as a
+    disclosure stores it (`label_rules.disclosed_label`)."""
+    entries, removed = label_rules.row_label(row)
+    return label_rules.disclosed_label(
+        label_rules.LabelSet(
+            entries, removed, "person", "person", derived_from_run=row.derived_from_run
+        )
     )
 
 
@@ -718,7 +714,7 @@ async def drop_items(org: str, target: str, row: MemoryRow) -> label_rules.Label
         written_at=row.updated_at or row.created_at,
         first_written_at=row.created_at,
     )
-    label = disclosed_label(row)
+    label = drop_items_label(row)
     await labels.record_write(org, target, label, actor=writer_actor() or "")
     landed: list[bool] = []
     moved = await declassify_places.place(org, target, selected, label, lambda: landed.append(True))

@@ -357,30 +357,14 @@ async def with_item_set(subject: Subject) -> Subject:
 def settled(items: Iterable[ItemRef], label: label_rules.LabelSet) -> label_rules.LabelSet:
     """The label a write decided as a disclosure of `items` stores, once its own label is
     settled over the version it revises (`label`): without the items or a kept entry
-    (`disclosed_label`). Refused when that version brought what the decision did not see:
-    an item (409 `preview_changed`; the confirm was decided over other items) or an
-    audience person entry (422)."""
+    (`label_rules.disclosed_label`). Refused when that version brought what the decision
+    did not see: an item (409 `preview_changed`; the confirm was decided over other
+    items) or an audience person entry (422)."""
     if not set(label.items) <= set(items):
         raise PreconditionFailedError(CHANGED_TEXT, reason="preview_changed")
     if label_scope.holds_audience_entry(label.entries):
         raise AudiencePersonEntryError()
-    return disclosed_label(label)
-
-
-def disclosed_label(label: label_rules.LabelSet) -> label_rules.LabelSet:
-    """`label` as a disclosure stores it: its namespace entries and removals, with neither
-    its item set nor a kept entry."""
-    entries, removed = label_rules.declassified(
-        label.entries, label.reach_removed, (), drop_items=True
-    )
-    return label_rules.LabelSet(
-        entries=entries,
-        reach_removed=removed,
-        writer_rule=label.writer_rule,
-        writer_kind=label.writer_kind,
-        derived_from_run=label.derived_from_run,
-        checked=label.checked,
-    )
+    return label_rules.disclosed_label(label)
 
 
 # --- What the drawer offers on a row ----------------------------------------------------
@@ -620,7 +604,6 @@ __all__ = [
     "already_stated",
     "bind",
     "decide",
-    "disclosed_label",
     "item_id",
     "may_disclose",
     "no_target",

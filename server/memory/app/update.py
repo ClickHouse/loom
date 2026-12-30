@@ -314,7 +314,9 @@ async def handle_memory_update_by_id(
         # the pinned rows its new readers read among them, and nothing stored.
         _refuse_unrevisable(input, existing, op="memory.update_by_id")
         if shared.columns is not None:
-            await pin_guard.refuse_relabelled(existing, shared.columns, ch=ch)
+            await pin_guard.refuse_relabelled(
+                existing, shared.columns, ch=ch, items_read=shared.items_read
+            )
         return MemoryUpdateByIdOutput(updated=False, dry_run=True, **share.answer(shared))
     if shared is not None:
         input.char_limit = shared.char_limit
@@ -327,6 +329,7 @@ async def handle_memory_update_by_id(
             ch,
             op="memory.update_by_id",
             relabel=None if shared is None else shared.columns,
+            items_read=None if shared is None else shared.items_read,
         )
     if not out.updated:
         return _no_live_row()
@@ -1102,15 +1105,16 @@ async def _update_live_row(
     owed_ok: bool = False,
     same_head: bool = False,
     relabel: Mapping[str, Any] | None = None,
+    items_read: bool | None = None,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
     pipeline's (always conditional) is refused there over a head it may not revise, or
     whose `files` are not `if_match_files`. With `same_head` the update is conditional on
     `existing`'s version: a revision since, of the tags alone included (which keeps the
-    content hash), refuses it. `owed_ok`: as `revise_as_pipeline`'s; `relabel`: as
-    `_write_revision`'s. A resend of a keyed memory.update or memory.update_by_id answers
-    the revision its key recorded (`_replayed_revision`), before any precondition that
-    revision has since moved."""
+    content hash), refuses it. `owed_ok`: as `revise_as_pipeline`'s; `relabel` and
+    `items_read`: as `_write_revision`'s. A resend of a keyed memory.update or
+    memory.update_by_id answers the revision its key recorded (`_replayed_revision`),
+    before any precondition that revision has since moved."""
     if (bound := idempotency.row_key()) and not pipeline:
         replayed = await _replayed_revision(existing, bound, op=op)
         if replayed is not None:
@@ -1118,7 +1122,13 @@ async def _update_live_row(
     if not (input.if_match_sha256 or same_head):
         with review_policy.known():
             return await _write_revision(
-                input, existing, ch, op=op, pipeline=pipeline, relabel=relabel
+                input,
+                existing,
+                ch,
+                op=op,
+                pipeline=pipeline,
+                relabel=relabel,
+                items_read=items_read,
             )
     import server.memory.store as memory_repo
 
@@ -1161,6 +1171,7 @@ async def _update_live_row(
                 files=files,
                 owed_ok=owed_ok,
                 relabel=relabel,
+                items_read=items_read,
             )
 
 
@@ -1607,6 +1618,7 @@ async def _write_revision(
     files: Sequence[str] | None = None,
     owed_ok: bool = False,
     relabel: Mapping[str, Any] | None = None,
+    items_read: bool | None = None,
 ) -> MemoryUpdateByIdOutput:
     """The write half shared by memory.update_by_id and memory.update: lock, expiry/revive, hash
     precondition, char cap, blacklist, one new version row, its audit row, embedding refresh,
@@ -1616,7 +1628,8 @@ async def _write_revision(
     (`revise_as_pipeline`), which may give the row's `files`; a caller's keeps them. With
     `owed_ok`, its `clear` revision that owes the resolver a judgement keeps the owed mark.
     `relabel`: the label columns the row stores in place of its own, a share's
-    (`share.prepare`)."""
+    (`share.prepare`), and `items_read` whether every item of that label admits the caller,
+    as the share's settlement found (`share.Share.items_read`), for its pin guard."""
     import server.memory.store as memory_repo
 
     _refuse_unrevisable(input, existing, op=op)
@@ -1698,7 +1711,7 @@ async def _write_revision(
         **(relabel or {}),
     )
     if not pin_asked:
-        await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing)
+        await pin_guard.refuse_beside_pin(memory_row, ch=ch, head=existing, items_read=items_read)
     if not pipeline:
         await refuse_hidden_text(existing, memory_row, ch=ch)
     mark = await same_key_mark(

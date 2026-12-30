@@ -167,10 +167,10 @@ async def test_a_shares_dry_run_answers_as_the_share_and_stores_nothing(
     async def revise(*a: Any, **kw: Any) -> Any:
         raise AssertionError("a share's dry run stored a revision")
 
-    guarded: list[tuple[str, Any]] = []
+    guarded: list[tuple[str, Any, bool | None]] = []
 
-    async def relabelled(head: Any, columns: Any, *, ch: Any) -> None:
-        guarded.append((head.memory_id, dict(columns)))
+    async def relabelled(head: Any, columns: Any, *, ch: Any, items_read: bool | None) -> None:
+        guarded.append((head.memory_id, dict(columns), items_read))
 
     monkeypatch.setattr(update, "get_client", lambda: None)
     monkeypatch.setattr(update, "_update_live_row", revise)
@@ -188,10 +188,42 @@ async def test_a_shares_dry_run_answers_as_the_share_and_stores_nothing(
         assert out.withheld.kept_in is None
     assert world.judged == [((world.shared_head,), "text")]
     assert world.recorded == [] and world.superseded == []
-    # The next version it would store, without the kept entry, meets the pin guard.
-    assert [(memory_id, cols["input_namespaces"]) for memory_id, cols in guarded] == [
-        ("m-kept", ["r1#0"])
+    # The next version it would store, without the kept entry, meets the pin guard with
+    # the share's own settlement of its items.
+    assert [(memory_id, cols["input_namespaces"], read) for memory_id, cols, read in guarded] == [
+        ("m-kept", ["r1#0"], outside is not None)
     ]
+
+
+# Fails when a share's write judges the row it stores beside the pinned rows without the
+# share's own settlement of its items, which says whether the caller reads the set the row
+# moves to where the request's scope did not check that set.
+@pytest.mark.parametrize("outside", [2, None], ids=["admitted", "not-admitted"])
+async def test_a_shares_write_takes_its_settlement_to_the_pin_guard(
+    world: World,
+    unwritten: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    outside: int | None,
+) -> None:
+    from server.memory.api.models_crud import MemoryUpdateByIdOutput
+    from server.memory.app import update
+
+    revisions: list[dict[str, Any]] = []
+
+    async def revise(input: Any, existing: Any, ch: Any, **kw: Any) -> MemoryUpdateByIdOutput:
+        revisions.append(kw)
+        return MemoryUpdateByIdOutput(updated=True)
+
+    monkeypatch.setattr(update, "get_client", lambda: None)
+    monkeypatch.setattr(update, "_write_revision", revise)
+    unwritten["row"] = SimpleNamespace(**vars(_row()), content_sha256="", entities=[])
+    world.outside = outside
+    out = await update.handle_memory_update_by_id(_input())
+    assert out.updated
+    ((_, label),) = world.recorded
+    (kw,) = revisions
+    assert kw["relabel"] == {"input_namespaces": ["r1#0"], "label_set_id": label.label_set_id}
+    assert kw["items_read"] is (outside is not None)
 
 
 async def test_a_shares_dry_run_is_refused_as_the_share_is(
