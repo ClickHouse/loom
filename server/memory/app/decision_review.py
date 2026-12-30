@@ -105,6 +105,7 @@ from server.memory.app.decision_trust import (
     fallback_origins,
     is_mined,
     review_offer,
+    review_record_stamp,
     revision_out,
     row_facts,
     served_flags,
@@ -1138,7 +1139,7 @@ async def _checked_inputs(
     if input.if_record_version is not None:
         # A record write or the retirement of a revision can change the owner
         # without changing the memory row. Check before recording any review.
-        stamp = str(active.version) if active is not None else "absent"
+        stamp = review_record_stamp(active)
         if stamp != input.if_record_version:
             raise _changed(head)
     if input.action in HASHED_ACTIONS:

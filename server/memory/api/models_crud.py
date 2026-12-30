@@ -1974,7 +1974,7 @@ class MemoryGetByIdOutput(
     # With include_review_text, the active record's text when the row still states it
     # and the caller may correct it. Omitted with a withheld value.
     review_text: DecisionReviewText | None = Field(default=None, exclude_if=operator.not_)
-    # With include_review_text, the active record's decimal version or "absent".
+    # With include_review_text, a digest of the active record's ID and version or "absent".
     # A reviewer can send it as decision.review's if_record_version.
     review_record_version: str | None = Field(default=None, exclude_if=operator.not_)
     # The id asked for; '' when not found.

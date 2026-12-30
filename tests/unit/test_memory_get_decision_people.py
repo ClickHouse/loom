@@ -238,7 +238,9 @@ async def test_an_edit_uses_the_reviewers_record_and_never_a_withheld_value(
     assert "review_text" not in await _served("memory.get_by_id")
     assert "review_record_version" not in await _served("memory.get_by_id")
     served = await _served("memory.get_by_id", include_review_text=True)
-    assert served["review_record_version"] == str(2**60 + 7)
+    from server.core.hashing import served_content_sha256
+
+    assert served["review_record_version"] == served_content_sha256(["r-k", str(2**60 + 7)])
     assert served["review_text"] == recorded.text
     assert served["source_class"] == "external"
     fenced, _ = fence_untrusted(served, NONCE)

@@ -218,12 +218,13 @@ async def test_a_correction_sets_the_people_fields_as_reviewed(people: _People) 
 
 
 @pytest.mark.parametrize("action", ["correct", "preview", "confirm"])
-@pytest.mark.parametrize("replacement", [9, 11])
+@pytest.mark.parametrize("replacement", [9, 10, 11])
 async def test_a_record_change_without_a_new_statement_stops_a_review(
     people: _People, action: str, replacement: int
 ) -> None:
     """A record write can replace an owner, and retirement can restore an earlier
-    owner with the same statement. Neither needs to change the memory row."""
+    owner with the same statement. Access to another record can also change
+    which record is visible when their versions tie."""
     from server.memory.app import decision, write
 
     op = people.m.op
@@ -234,7 +235,8 @@ async def test_a_record_change_without_a_new_statement_stops_a_review(
         value=decision.memory_value(people.record),
     )
     people.m.edges.clear()
-    stamp = str(people.version)
+    stamp = dr.review_record_stamp(await dr._active_record(op.head))
+    assert stamp != "absent"
     sha = write.served_sha256(op.head)
     people.record["owner"] = "Bob"
     people.version = replacement
@@ -288,7 +290,7 @@ async def test_a_review_never_rewrites_a_record_the_reviewer_cannot_read(
         return [] if visible == "absent" else [shown]
 
     monkeypatch.setattr(dr, "active_decision_records", readable)
-    stamp = "absent" if visible == "absent" else str(shown.version)
+    stamp = dr.review_record_stamp(await dr._active_record(head))
     versions = {"if_version": str(head.version), "if_record_version": stamp} if guarded else {}
     people.propose(base=shown.record_id)
     error = PreconditionFailedError if action == "accept" and visible == "absent" else NotFoundError
@@ -326,8 +328,9 @@ async def test_a_record_version_alone_checks_under_the_record_lease(
         checked.append(any(lock.name == key and not lock.released for lock in taken))
         return await read(*args, **kwargs)
 
+    stamp = dr.review_record_stamp(await read(op.head))
     monkeypatch.setattr(dr, "_active_record", capture)
-    await _review(BEN, if_record_version=str(people.version))
+    await _review(BEN, if_record_version=stamp)
     assert checked and all(checked)
     assert all(lock.released for lock in taken)
 

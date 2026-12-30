@@ -421,9 +421,9 @@ class DecisionReviewInput(PerItemInput, AudienceInput):
     # Send version_text from memory.get_by_id to refuse a review of a different memory row.
     if_version: ReviewedVersion | None = None
     # Send review_record_version from the same edit read to check the owner and other
-    # record fields, including "absent" when the decision has no record.
+    # record fields. Send the digest unchanged or "absent" for no record.
     if_record_version: str | None = Field(
-        default=None, max_length=24, pattern=r"^(absent|[0-9]{1,20})$"
+        default=None, max_length=64, pattern=r"^(absent|[0-9a-f]{64})$"
     )
     # correct only (refused with another action: fields): the fields you changed.
     fields: Annotated[CorrectFields | None, LEDGER_WITHHELD] = None

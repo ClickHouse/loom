@@ -95,7 +95,7 @@ export async function readDecisionForReview(
     typeof row.version_text !== "string" ||
     !/^\d+$/.test(row.version_text) ||
     typeof row.review_record_version !== "string" ||
-    !/^\d+$/.test(row.review_record_version) ||
+    !/^[a-f0-9]{64}$/.test(row.review_record_version) ||
     !row.review_actions?.includes("correct") ||
     !row.review_text
   )

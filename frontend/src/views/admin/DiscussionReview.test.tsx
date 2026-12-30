@@ -724,7 +724,7 @@ describe("DiscussionReviewPanel", () => {
     // its owner, and Edit and confirm… opens on Owner.
     vi.mocked(readDecisionForReview).mockResolvedValue({
       version_text: "1152921504606846977",
-      review_record_version: "1152921504606846991",
+      review_record_version: "a".repeat(64),
       outcome: "Roll out payments in Rusk at 18%",
       reasoning: "",
       alternatives: [],
@@ -861,7 +861,7 @@ describe("DiscussionReviewPanel", () => {
     expect(screen.queryByRole("button", { name: SHOW_OWNER_LEFT })).toBeNull();
     vi.mocked(readDecisionForReview).mockResolvedValue({
       version_text: "1152921504606846977",
-      review_record_version: "1152921504606846991",
+      review_record_version: "a".repeat(64),
       outcome: "Roll out payments in Rusk at 18%",
       reasoning: "",
       alternatives: [],

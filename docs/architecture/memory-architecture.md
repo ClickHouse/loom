@@ -3425,7 +3425,10 @@ and content. `server/memory/domain/review_state.py` holds every fold, with no I/
   value is withheld. The editor checks the ID, namespace, key and hash before opening.
   It sends the row's `version_text` as `if_version` and the active record's
   `review_record_version` as `if_record_version` for both preview and save.
-  These are decimal strings. A direct record write or the retirement of a revision
+  The row version is decimal text. The record version is a digest of the active
+  record ID and its exact version, or `absent`. Two records for one key can share
+  a version. A change to the reader's grants can switch which one they see.
+  A direct record write or the retirement of a revision
   can change the owner while both the statement hash and the row version stay the same.
   The server checks the row on entry and checks both versions under the review lease
   before it saves a review.
@@ -3441,6 +3444,7 @@ and content. `server/memory/domain/review_state.py` holds every fold, with no I/
   or confirmation, including a repeated confirmation that finishes updating the
   owner. The record key covers all writers of the same decision on both stores.
   A preview takes neither lease and writes nothing.
+
 - **Attestations no record explains.** A build without records, or `namespace.restore`,
   can leave an attestation with no record behind it. Every read folds it as an `upgrade`
   record of its actor (`adopted`), whose id is a UUIDv5 of the decision, the content, the

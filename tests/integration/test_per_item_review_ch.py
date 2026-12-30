@@ -469,7 +469,8 @@ async def test_only_a_current_reviewer_gets_the_text_for_an_edit(org: str) -> No
     guard = participant["version_text"]
     assert guard == str(participant["version"])
     stamp = participant["review_record_version"]
-    assert stamp.isdecimal() and "review_record_version" not in await read(ANA, editing=False)
+    assert len(stamp) == 64 and set(stamp) <= set("0123456789abcdef")
+    assert "review_record_version" not in await read(ANA, editing=False)
     assert "review_record_version" not in writer
     changed = await _review(
         c,

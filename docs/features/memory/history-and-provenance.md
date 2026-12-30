@@ -958,6 +958,7 @@ can leave it unchanged. Read `memory.get_by_id` with `include_review_text` set t
 
 - `if_version` takes `version_text` and checks the memory row.
 - `if_record_version` takes `review_record_version` and checks the assignment record.
+  Send the string unchanged. It identifies both the record and its version.
   A record write or restoring an earlier revision can change who owns the decision
   while the memory row stays the same. The value `absent` checks that the writer
   still has no active record.

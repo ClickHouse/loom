@@ -48,6 +48,7 @@ from server.auth.authz import row_reach
 from server.core import request_work
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc
+from server.core.hashing import served_content_sha256
 from server.core.naming import is_mirror_name, target_of
 from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app import discussion_reads, field_masking
@@ -1258,7 +1259,7 @@ async def _set_reviews(
             if mid not in out or not out[mid].review_actions:
                 continue
             active = records.held.get(mid)
-            out[mid].review_record_version = "absent" if active is None else str(active.version)
+            out[mid].review_record_version = review_record_stamp(active)
             if "correct" in (out[mid].review_actions or ()):
                 out[mid].review_text = _review_text(row, active, review_item)
 
@@ -1394,6 +1395,14 @@ class ActiveRecord(NamedTuple):
         agent = rec.identity[0]
         people = read_people(fields, writer_agent=agent)
         return cls(str(rec.record_id), fields, people, agent, rec.version, rec.source_class)
+
+
+def review_record_stamp(active: ActiveRecord | None) -> str:
+    """A change in grants can select another record with the same version.
+    Bind the check to both fields without exposing the record ID."""
+    if active is None:
+        return "absent"
+    return served_content_sha256([active.record_id, str(active.version)])
 
 
 def _review_text(row: Row, active: ActiveRecord | None, item: str) -> DecisionReviewText | None:

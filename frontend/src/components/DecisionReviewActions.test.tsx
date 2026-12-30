@@ -119,7 +119,7 @@ const REVISION: DecisionProposedRevision = {
 };
 
 const VERSION = "1152921504606846977";
-const RECORD_VERSION = "1152921504606846981";
+const RECORD_VERSION = "a".repeat(64);
 const RECORD = {
   version_text: VERSION,
   review_record_version: RECORD_VERSION,

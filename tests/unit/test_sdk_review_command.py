@@ -302,12 +302,12 @@ def test_saved_and_interactive_reviews_send_the_version_the_person_read(
 ) -> None:
     version = 2**60 + 1
     server.answer = _decision(
-        version=version, version_text=str(version), review_record_version=str(version + 100)
+        version=version, version_text=str(version), review_record_version="f" * 64
     )
     path = tmp_path / "review.json"
     assert _run("--save", str(path)) == 0
     assert json.loads(path.read_text())["version_text"] == str(version)
-    assert json.loads(path.read_text())["review_record_version"] == str(version + 100)
+    assert json.loads(path.read_text())["review_record_version"] == "f" * 64
     monkeypatch.setattr("sys.stdin", _Stdin("y\n"))
     assert _act("correct", "--owner", "Dana") == 0
     server.answer = _decision(version=version + 1, version_text=str(version + 1))
@@ -315,7 +315,7 @@ def test_saved_and_interactive_reviews_send_the_version_the_person_read(
     assert len(server.reviews) == 2
     for review in server.reviews:
         assert review["if_version"] == str(version) and review["if_match_sha256"] == SHA
-        assert review["if_record_version"] == str(version + 100)
+        assert review["if_record_version"] == "f" * 64
 
 
 @pytest.mark.parametrize("asked", [MID.upper(), MID.replace("-", "")])
