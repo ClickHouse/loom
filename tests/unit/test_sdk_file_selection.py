@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from loom.code import CodeClient
+
+from tests.unit.test_sdk_file_linked_preview import (
+    _FILES,
+    _HEAD,
+    _ORIGIN,
+    _QUERY,
+    _TARGET,
+    _catalog,
+    _row,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -134,6 +145,165 @@ async def test_uncertain_definitions_leave_the_full_preview_to_the_caller(
     assert [c.args[0] for c in calls] == ["/v1/code.symbol", "/v1/code.search"]
     for c in calls:
         assert c.args[1]["org"] == "docs" and c.args[1]["namespace"] == "code-lib"
+
+
+def _scope_reply(*paths: str, **changes: Any) -> dict[str, Any]:
+    return {
+        "results": [
+            _row(p) if p in (_ORIGIN, _TARGET) else dict(_row(_ORIGIN), path=p, kind="other")
+            for p in paths
+        ],
+        "as_of": {"status": "fresh", "commit": _HEAD},
+        "retrieval_risk": "low",
+        **changes,
+    }
+
+
+@pytest.mark.parametrize("defer", [False, True])
+async def test_only_a_blocked_preview_retries_and_keeps_both_traces(defer: bool) -> None:
+    sources = _catalog()
+    catalog = replace(sources.catalog, extension=".py")
+    reader = Mock(return_value=_FILES)
+    index = (
+        catalog.defer_sources(reader, expected_commit=catalog.commit)
+        if defer
+        else replace(sources, catalog=catalog)
+    )
+    assert index
+    first = _scope_reply("src/messages.json", _ORIGIN, trace_run_id="first")
+    retry = _scope_reply(_ORIGIN, _TARGET, trace_run_id="second")
+    agent = _agent(first, retry)
+    agent.org = catalog.org
+    choice = await CodeClient(agent).file_selection(
+        _QUERY, namespace=catalog.namespace, sources=index
+    )
+    one, two = agent.transport.post.await_args_list
+    assert "path_globs" not in one.args[1]
+    assert two.args == ("/v1/code.search", {**one.args[1], "path_globs": ["**/*.py"]})
+    assert choice.preview is retry
+    assert choice.previews == (first, retry)
+    assert reader.call_count <= 1
+
+
+async def test_a_supported_choice_does_not_retry_for_an_unrelated_hit() -> None:
+    sources = _catalog()
+    catalog = replace(sources.catalog, extension=".py")
+    first = _scope_reply(_ORIGIN, "src/messages.json")
+    first["results"][0]["symbol"] = "src.submit::submit"
+    agent = _agent(first)
+    agent.org = catalog.org
+    choice = await CodeClient(agent).file_selection(
+        "Where is submit?", namespace=catalog.namespace, sources=replace(sources, catalog=catalog)
+    )
+    agent.transport.post.assert_awaited_once()
+    assert choice.shortlist == (_ORIGIN,) and choice.preview is first
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        _scope_reply(_ORIGIN, partial=True),
+        _scope_reply(_ORIGIN, retrieval_risk="high"),
+        _scope_reply(_ORIGIN, namespace="another"),
+        _scope_reply(_ORIGIN, as_of={"status": "fresh", "commit": "f" * 40}),
+        _scope_reply("src/unlisted.py"),
+        _scope_reply("src/plain.json"),
+        _scope_reply(_ORIGIN, ignored_args=["path_globs"]),
+        _scope_reply(abstain=True),
+        {"results": [None]},
+    ],
+)
+async def test_invalid_retry_retains_the_initial_preview_without_reading_source(
+    bad: dict[str, Any],
+) -> None:
+    sources = _catalog()
+    catalog = replace(sources.catalog, extension=".py")
+    reader = Mock()
+    deferred = catalog.defer_sources(reader, expected_commit=catalog.commit)
+    assert deferred
+    first = _scope_reply("src/messages.json")
+    agent = _agent(first, bad)
+    agent.org = catalog.org
+    choice = await CodeClient(agent).file_selection(
+        _QUERY, namespace=catalog.namespace, sources=deferred
+    )
+    assert choice.preview is first and choice.previews == (first, bad)
+    assert not choice.shortlist
+    assert agent.transport.post.await_args.args[1]["path_globs"] == ["**/*.py"]
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        _scope_reply(_ORIGIN, _TARGET),
+        _scope_reply("src/messages.json", partial=True),
+        _scope_reply("src/messages.json", ambiguous=True),
+        _scope_reply("src/messages.json", route="symbol_miss_hybrid"),
+        _scope_reply("src/messages.json", set_changed=True),
+        _scope_reply("src/messages.json", namespaces_unread_count=1),
+        _scope_reply("src/messages.json", not_covered=True),
+        _scope_reply("src/messages.json", org="elsewhere"),
+        _scope_reply("src/messages.json", retrieval_risk="high"),
+        _scope_reply("src/messages.json", as_of={"status": "fresh", "commit": "f" * 40}),
+        _scope_reply("src/messages.json", as_of={"status": "stale", "commit": _HEAD}),
+        _scope_reply("src/messages.json", "src/absent.py"),
+        _scope_reply("docs/guide.md", _ORIGIN),
+        _scope_reply(results=[dict(_row(_ORIGIN), path="src/a.json", tier="overlay")]),
+        _scope_reply(results=[dict(_row(_ORIGIN), path="src/a.json", body="invalid")]),
+    ],
+)
+async def test_preview_does_not_retry_an_invalid_or_inspectable_response(
+    first: dict[str, Any],
+) -> None:
+    sources = _catalog()
+    catalog = replace(sources.catalog, extension=".py")
+    agent = _agent(first)
+    agent.org = catalog.org
+    choice = await CodeClient(agent).file_selection(
+        _QUERY, namespace=catalog.namespace, sources=replace(sources, catalog=catalog)
+    )
+    agent.transport.post.assert_awaited_once()
+    assert choice.preview is first and choice.previews == (first,)
+
+
+@pytest.mark.parametrize(
+    ("query", "changes"),
+    [
+        ("Where is the parcel weight added?", {"org": "different"}),
+        ("Where is the parcel weight added?", {"namespace": "different"}),
+        ("Where is the parcel weight added?", {"path_prefix": "src/"}),
+        ("Where is the parcel weight added?", {"extension": ""}),
+        ("Where do the tests cover the tariff?", {}),
+        ("How do the docs explain the tariff?", {}),
+        ("Where does the README explain the tariff?", {}),
+        ("How does pytest check the tariff?", {}),
+        ("Where is the tariff implemented and documented?", {}),
+        ("Where is Reader defined?", {}),
+        ("Where is Reader?", {}),
+        ("Where is `submit`?", {}),
+        ("Where is invoice::Reader implemented?", {}),
+        ("How is the parcelWeight rounded?", {}),
+        ("Where does the calculate_tariff helper return?", {}),
+        ("How does submit.py differ from submit.ts?", {}),
+        ("Where is the reference to src/submit?", {}),
+        ("tariff", {}),
+        ("parcel::Reader", {}),
+    ],
+)
+async def test_only_matching_prose_searches_use_the_catalog_extension(
+    query: str, changes: dict[str, str]
+) -> None:
+    sources = _catalog()
+    catalog = replace(sources.catalog, **({"extension": ".py"} | changes))
+    agent = _agent(_scope_reply("src/messages.json"), _scope_reply("src/messages.json"))
+    agent.org = sources.catalog.org
+    await CodeClient(agent).file_selection(
+        query, namespace=sources.catalog.namespace, sources=replace(sources, catalog=catalog)
+    )
+    op, request = agent.transport.post.await_args.args
+    assert op == "/v1/code.search" and "path_globs" not in request
+    assert sum(c.args[0] == op for c in agent.transport.post.await_args_list) == 1
 
 
 async def test_permission_error_is_not_a_miss() -> None:

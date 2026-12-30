@@ -18,12 +18,17 @@ you did with the results via `outcome(...)` — it feeds ranking quality.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.file_catalog import FileCatalog, catalog_request, from_files
+from loom.file_preview_lines import _display_files
 from loom.file_selection import (
+    _OTHER_INTENT,
     FileSelection,
+    _ordered_anchors,
+    definition_reference,
     definition_request,
     exact_path,
     looks_named,
@@ -31,7 +36,14 @@ from loom.file_selection import (
     shortlist,
 )
 from loom.file_sources import DeferredSources, SourceCatalog, _digest, check_classes
-from loom.pointers import DEFAULT_POINTERS, block_for, search_request
+from loom.pointers import (
+    DEFAULT_POINTERS,
+    DOC_WORDS,
+    TEST_WORDS,
+    _intent_lexemes,
+    block_for,
+    search_request,
+)
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -93,6 +105,66 @@ def search_body(
     if not include_lessons:
         body["include_lessons"] = False
     return body
+
+
+def _catalog_hits(catalog: FileCatalog, preview: dict[str, Any]) -> set[str]:
+    if (
+        not isinstance(preview, dict)
+        or preview.get("org", catalog.org) != catalog.org
+        or preview.get("namespace", catalog.namespace) != catalog.namespace
+        or preview.get("ignored_args")
+        or preview.get("route") in ("symbol_exact", "symbol_miss_hybrid")
+        or preview.get("set_changed")
+        or preview.get("namespaces_unread_count")
+        or preview.get("not_covered")
+    ):
+        return set()
+    return set(_display_files(catalog.namespace, preview, catalog.commit, org=catalog.org))
+
+
+def _retry_paths(
+    query: str, org: str, namespace: str, catalog: FileCatalog, preview: dict[str, Any]
+) -> tuple[str, ...]:
+    if not (
+        catalog.extension
+        and not catalog.path_prefix
+        and catalog.org == org
+        and catalog.namespace == namespace
+        and " " in query
+        and len(query) <= 256
+        and query.isprintable()
+        and not _ordered_anchors(query)
+        and not _OTHER_INTENT.search(query)
+        and (DOC_WORDS | TEST_WORDS).isdisjoint(_intent_lexemes(query))
+        and not re.search(r"[/\\]|\.[A-Za-z_]|::|`|\(\)", query)
+        and not re.fullmatch(r"(?:where is|find|locate|show) \w+[.?]?", query, re.I)
+        and definition_reference(query)[0] == query
+    ):
+        return ()
+    hits = _catalog_hits(catalog, preview)
+    if all(p.endswith(catalog.extension) for p in hits):
+        return ()
+    # An extension can repair an otherwise valid preview only if every
+    # missing implementation belongs to a different extension.
+    paths = catalog.source_paths
+    return paths if all(p in paths for p in hits if p.endswith(catalog.extension)) else ()
+
+
+async def _preview_paths(
+    query: str,
+    org: str,
+    namespace: str,
+    preview: dict[str, Any],
+    sources: SourceCatalog | DeferredSources | None,
+) -> tuple[str, ...]:
+    paths = shortlist(query, namespace, preview)
+    if sources is None or (
+        paths and not check_classes(sources, query, org, namespace, preview, paths)
+    ):
+        return paths
+    if isinstance(sources, DeferredSources):
+        return await sources._check_preview(query, org, namespace, preview)
+    return sources._check_preview(query, org, namespace, preview)
 
 
 class CodeClient:
@@ -231,9 +303,11 @@ class CodeClient:
         selecting files. For quick triage, shortlist suggests files where the
         query and rank agree. A suggestion can miss other relevant files.
         Pass sources from the same checkout and reader to check one behavior
-        or two stages against local code. The source stays local.
+        or two stages against local code. If other extensions prevent inspection
+        of an unresolved behavior question, search may retry once using the
+        catalog extension. The source stays local.
         A deferred reader runs in a worker thread only for an eligible preview.
-        Keep both replies for their trace IDs. A definition
+        Keep the definition and previews for their trace IDs. A definition
         is an index location, not verification of the current working tree.
         """
         if not namespace or namespace == "-" or namespace != namespace.strip():
@@ -241,7 +315,8 @@ class CodeClient:
         query = query.strip()
         if not query:
             raise ValueError("file selection needs a query")
-        scope = {"org": self._agent.org, "namespace": namespace}
+        org = self._agent.org
+        scope = {"org": org, "namespace": namespace}
         definition = None
         if looks_named(query):
             definition = await self._agent.transport.post(
@@ -250,22 +325,37 @@ class CodeClient:
             path = exact_path(query, namespace, definition)
             if path is not None:
                 return FileSelection(path, definition, None, (path,))
-        preview = await self._agent.transport.post(
-            "/v1/code.search", {**scope, **preview_request(query)}
-        )
-        paths = shortlist(query, namespace, preview)
-        if sources is not None and (
-            not paths or check_classes(sources, query, scope["org"], namespace, preview, paths)
-        ):
-            if isinstance(sources, DeferredSources):
-                paths = await sources._check_preview(query, scope["org"], namespace, preview)
-            else:
-                paths = sources._check_preview(query, scope["org"], namespace, preview)
+        body = {**scope, **preview_request(query)}
+        preview = await self._agent.transport.post("/v1/code.search", body)
+        replies = [preview]
+        paths = await _preview_paths(query, org, namespace, preview, sources)
+        if sources is not None and not paths and definition is None:
+            catalog = sources._catalog if isinstance(sources, DeferredSources) else sources.catalog
+            if allowed := _retry_paths(query, org, namespace, catalog, preview):
+                glob = catalog_request(org, namespace, "", catalog.extension)["glob"]
+                retry = await self._agent.transport.post(
+                    "/v1/code.search", {**body, "path_globs": [glob]}
+                )
+                replies.append(retry)
+                hits = _catalog_hits(catalog, retry)
+                if (
+                    hits
+                    and hits.issubset(allowed)
+                    and all(row["path"].endswith(catalog.extension) for row in retry["results"])
+                ):
+                    preview = retry
+                    paths = await _preview_paths(query, org, namespace, preview, sources)
         request = None
         if not paths and definition is None and len(query) <= 256 and query.isprintable():
-            request = scope["org"], _digest(query)
+            request = org, _digest(query)
         return FileSelection(
-            None, definition, preview, paths, _namespace=namespace, _request=request
+            None,
+            definition,
+            preview,
+            paths,
+            previews=tuple(replies),
+            _namespace=namespace,
+            _request=request,
         )
 
     async def pointer_block(

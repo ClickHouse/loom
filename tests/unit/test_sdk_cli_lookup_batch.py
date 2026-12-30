@@ -63,10 +63,13 @@ class _Index:
             ],
         )
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.first_preview: dict[str, Any] | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
         self.calls.append((op, json.loads(request.content)))
+        if op == "code.search" and self.first_preview and "path_globs" not in self.calls[-1][1]:
+            return httpx.Response(200, json=self.first_preview)
         return httpx.Response(
             200, json={"code.files": self.catalog, "code.search": self.preview}[op]
         )
@@ -127,8 +130,29 @@ def test_explicit_search_sends_only_unresolved_prose(
     assert [op for op, _ in catalog.calls] == ["code.files", "code.search"]
     request = catalog.calls[-1][1]
     assert request["query"] == _QUERY and request["bodies"] == "preview"
+    assert "path_globs" not in request
     assert request["llm_legs"] == request["rerank"] == "none"
     assert "def submit" not in out + json.dumps(catalog.calls)
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_search_misses_retries_only_for_hits_outside_the_catalog_extension(
+    catalog: _Index, capsys: pytest.CaptureFixture[str], outside: bool
+) -> None:
+    if outside:
+        row = dict(catalog.preview["results"][0], path="src/locales.json", kind="other")
+        catalog.first_preview = dict(catalog.preview, results=[row])
+    status, out, err = _run(
+        capsys, "batch", "--extension", ".py", "--search-misses", "--json", _QUERY, _QUERY
+    )
+    assert status == 0 and not err
+    assert json.loads(out)["results"][0]["files"] == [_ORIGIN, _TARGET]
+    (_, files), (op, first), *rest = catalog.calls
+    assert op == "code.search" and "path_globs" not in first
+    if outside:
+        assert rest == [("code.search", {**first, "path_globs": [files["glob"]]})]
+    else:
+        assert not rest
 
 
 @pytest.mark.parametrize("bad", ["revision", "namespace", "stale", "truncated", "size"])
