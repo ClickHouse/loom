@@ -137,6 +137,7 @@ from server.transport.mcp_op import (
 )
 from server.transport.mcp_runs import CallerSession
 from server.transport.mcp_schemas import (
+    CODE_GRAPH_PROFILE,
     _strip_blob_fields_from_knowledge,
     _without_unused_defs,
     apply_schema_profile,
@@ -1092,10 +1093,9 @@ def lists_follow_code_scope(toolset: str | None, schema_profile: str | None) -> 
     cache may keep either answer."""
     from server.settings import settings
 
-    return (
-        resolve_toolset(toolset, settings.mcp_toolset) == "coding"
-        and str(schema_profile or "").lower() == "compact"
-    )
+    return resolve_toolset(toolset, settings.mcp_toolset) == "coding" and str(
+        schema_profile or ""
+    ).lower() in {"compact", CODE_GRAPH_PROFILE}
 
 
 def tools_follow_loading_header(schema_profile: str | None) -> bool:
@@ -1229,6 +1229,32 @@ def _identity_and_listing_fields(
     return input_schema
 
 
+def graph_listing(toolset: str | None, schema_profile: str | None) -> bool:
+    """Only the bound coding projection uses the existing operation router alone."""
+    return (
+        str(schema_profile or "").lower() == CODE_GRAPH_PROFILE
+        and lists_follow_code_scope(toolset, schema_profile)
+        and current_code_scope() is not None
+    )
+
+
+_GRAPH_DESCRIPTION = (
+    "Explore the bound repository through Loom's code graph. Choose the operation "
+    "that answers the question and put its inputs in arguments.\n"
+    'Orientation, architecture or a code tour: {"op":"code.context_pack","arguments":{}}. '
+    "This single request covers entry points, execution paths, nearby code, source locations "
+    "and tests together. Answer the broad question directly from its context. "
+    "The paths are ranked and static. Distinguish source facts from inferred behavior. "
+    "An example path can answer a general question without tracing every branch. "
+    "Inspect further for a requirement the tour does not cover.\n"
+    "Focused lookups: code.search with query, code.grep with pattern, code.symbol with name, "
+    "code.read with ranges (file:start-end), code.callers for incoming calls, "
+    "code.callees for outgoing calls, code.impact for a change, code.edit_context before edits. "
+    'Discover other operations and their fields with {"op":"help","query":"code"}. '
+    "Use local tools for edits, tests, Git and unindexed paths."
+)
+
+
 async def _tools_descriptor(
     *,
     schema_profile: str | None = None,
@@ -1251,6 +1277,10 @@ async def _tools_descriptor(
     toolset = resolve_toolset(toolset, settings.mcp_toolset)
     profile = resolve_schema_profile(schema_profile, settings.mcp_schema_profile)
     descriptors: list[dict[str, Any]] = []
+    if selected is None and graph_listing(toolset, schema_profile):
+        # Only discovery changes. Keep the router's input schema, annotations,
+        # grant checks and normal per-operation dispatch.
+        return [{**LOOM_OP_DESCRIPTOR, "description": _GRAPH_DESCRIPTION}]
     # The guided client already chose a fixed set. A checkout header cannot narrow it.
     plane = "" if selected is not None else listing_plane(toolset, schema_profile)
     code_only = plane == "code"

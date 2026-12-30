@@ -68,6 +68,7 @@ from server.transport.mcp_tools import (
     _emit_mcp_event,
     assistant_connection,
     code_only_listing,
+    graph_listing,
     listed_ops,
     mentor_text_for_toolset,
     name_ops_for_toolset,
@@ -1105,6 +1106,14 @@ def _coding_instructions(
     descriptions carry their routing."""
     from server.settings import settings
 
+    if graph_listing(toolset, schema_profile):
+        return (
+            "Use loom_op to inspect the bound revision. "
+            "For an overview, call code.context_pack with empty arguments once. "
+            "Treat its returned paths and numbered source as citations. "
+            "For a specific symbol, edit or evidence missing from the overview, "
+            "use the focused code operations. Check the revision before editing."
+        )
     compact = resolve_toolset(toolset, settings.mcp_toolset) == "coding" and (
         resolve_schema_profile(schema_profile, settings.mcp_schema_profile) == "compact"
     )
