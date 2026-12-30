@@ -9,7 +9,6 @@ import logging
 import secrets
 import string
 from datetime import UTC, datetime
-from functools import partial
 from typing import Any
 
 from server.core import audit_label, label_scope, usage_counters, write_deadline
@@ -918,29 +917,6 @@ async def _recalled_rows(
     return rows
 
 
-async def _traced_keys(input: MemoryOutcomeRunInput, ch: Any, after: str, limit: int) -> list[str]:
-    """Distinct keys memory.search returned under the run, from the trace log, in key
-    order, at most `limit` after `after` (`key_holders.served_pages`)."""
-    rows = await ch.query_all(
-        """
-        SELECT DISTINCT k AS memory_key
-        FROM loom.search_trace_log ARRAY JOIN returned_keys AS k
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND run_id = {rid:String} AND k > {after:String}
-        ORDER BY memory_key
-        LIMIT {lim:UInt32}
-        """,
-        params={
-            "org": input.org,
-            "ns": input.namespace,
-            "rid": input.run_id,
-            "after": after,
-            "lim": limit,
-        },
-    )
-    return [str(r["memory_key"]) for r in rows if r.get("memory_key")]
-
-
 async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutcomeRunOutput:
     """Apply an outcome to every memory recalled under a run_id, in one call.
 
@@ -965,11 +941,10 @@ async def handle_memory_outcome_run(input: MemoryOutcomeRunInput) -> MemoryOutco
     if not keys and named(input.run_id):
         # A trace row lists every key its search served, whoever searched: a key the
         # caller's label scope does not serve now is neither credited nor counted, and
-        # takes no place in the cut.
-        keys, _ = await key_holders.served_pages(
-            partial(_traced_keys, input, ch),
-            partial(key_holders.keys_read, input.org, input.namespace),
-            int(input.max_keys),
+        # takes no place in the cut. The op holds no run row, so no start bounds the
+        # read: each page reads every row the namespace's trace log keeps.
+        keys, _ = await key_holders.run_keys_served(
+            input.org, input.namespace, input.run_id, int(input.max_keys), ch=ch
         )
     keys = keys[: int(input.max_keys)]
     if not keys:

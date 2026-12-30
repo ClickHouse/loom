@@ -165,6 +165,10 @@ _KEY_FIELDS: Final = ("memories_used", "memories_misled", "memories_likely_used"
 # be taken back.
 # not a setting: only a store that is down takes longer
 _PRIVATE_WRITE_S: Final = 5.0
+# How long before a run's start the trace log is read for the run's searches: the servers
+# that stamp a run's start and a search's time each read their own clock.
+# not a setting: a bound on the clock skew between servers, not a policy
+_TRACE_CLOCK_MARGIN: Final = timedelta(seconds=60)
 # The metadata key that says who ends a run with a coding plugin's `environment`
 # (`_hook_began`): true, its agent, which began it over MCP; false, written once a begin is
 # sent again on it, the plugin, whose hook began it over HTTP.
@@ -503,21 +507,27 @@ def _merge_recalled(existing: Any, incoming: Any, cap: int = 500) -> list[str]:
 
 
 async def _recalled(
-    ch: Any, org: str, ns: str, run_id: str, *, also: Collection[str] = ()
+    ch: Any, org: str, ns: str, run: RunLedgerRow, *, also: Collection[str] = ()
 ) -> tuple[list[str] | None, set[str]]:
-    """The keys memory.search returned under the run that the caller is served
+    """The keys memory.search returned under `run` that the caller is served
     (`_served_recalled`), at most `DERIVED_LIMIT`, None when the trace log is off (absence
     of telemetry is not zero recalls); and those of `also` served, judged with the first
     page of the trace's keys. The log is read a page at a time in key order, each page
-    judged before the cut (`key_holders.served_pages`), so a key left out takes no place
-    in it."""
+    judged before the cut (`key_holders.run_keys_served`), so a key left out takes no place
+    in it, and from `_TRACE_CLOCK_MARGIN` before the run's start: a search labelled with
+    the run's id earlier than that, before its `run.begin`, is not counted."""
     if not settings.search_trace_log_enabled:
         return None, await _served_recalled(org, ns, also)
-    return await key_holders.served_pages(
-        partial(runs_store.traced_recall_keys, ch, org, ns, run_id),
-        partial(_served_recalled, org, ns),
+    started = run.get("started_at")
+    return await key_holders.run_keys_served(
+        org,
+        ns,
+        str(run["run_id"]),
         runs_store.DERIVED_LIMIT,
+        since=to_naive_utc(started) - _TRACE_CLOCK_MARGIN if started else None,
+        judge=partial(_served_recalled, org, ns),
         also=also,
+        ch=ch,
     )
 
 
@@ -541,10 +551,15 @@ async def _served_recalled(org: str, namespace: str, keys: Collection[str]) -> s
     items = sorted(k for k in asked if is_item_key(k))
     if not items:
         return await key_holders.keys_read(org, namespace, asked)
-    served, held = await gather_or_cancel(
-        key_holders.keys_read(org, namespace, asked),
-        key_holders.keys_held(org, namespace, items),
-    )
+    # The scope is taken here, where its notes reach the request. The item check then runs
+    # as private work, as `keys_read`'s reads do: whether it runs follows the keys a search
+    # listed, whoever searched, so it would tell of a key hidden from the caller.
+    await label_scope.scope(org, [namespace])
+    with private_work():
+        served, held = await gather_or_cancel(
+            key_holders.keys_read(org, namespace, asked),
+            key_holders.keys_held(org, namespace, items),
+        )
     return served - (set(items) - held)
 
 
@@ -1396,7 +1411,7 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     # Before any write: the count of the run's recalled keys the caller is served reads
     # the trace log and judges its keys, and a read that fails closes nothing, so a retry
     # never counts the run's usage twice.
-    recalled, _ = await _recalled(ch, input.org, input.namespace, input.run_id)
+    recalled, _ = await _recalled(ch, input.org, input.namespace, existing)
     # Before the close and its credit: a close the run's limit of checks refuses, or whose
     # checks or links fail to land, closes nothing, so a retry never counts the run's
     # usage twice.
@@ -1518,6 +1533,16 @@ async def _take_report(
     started = existing.get("started_at")
     if duration_ms <= 0 and isinstance(started, datetime):
         duration_ms = max(0, int((now - started.replace(tzinfo=None)).total_seconds() * 1000))
+    # Before the credit: a count that fails fails the close with nothing credited, so a
+    # retry never counts the run's usage twice.
+    if scope is None:
+        scope = request_scope()
+    written = await runs_store.written_keys(
+        ch, input.org, input.namespace, input.run_id, scope=scope
+    )
+    observations = await runs_store.observation_count(
+        ch, input.org, input.namespace, input.run_id, scope=scope
+    )
     room = MEMORIES_USED_MAX - len(existing.get("memories_used") or [])
     credit = await _credit_used(ch, input, existing, outcome, room=room)
     counts = credit.counts
@@ -1540,14 +1565,6 @@ async def _take_report(
         said = {"status": status} if later else {}
         reflection_key = await _write_reflection(existing, input.model_copy(update=said))
 
-    if scope is None:
-        scope = request_scope()
-    written = await runs_store.written_keys(
-        ch, input.org, input.namespace, input.run_id, scope=scope
-    )
-    observations = await runs_store.observation_count(
-        ch, input.org, input.namespace, input.run_id, scope=scope
-    )
     from server.memory.app.recall_credit import note_closer_from_request
 
     note_closer_from_request(input.org)  # this consumer closes the usage loop
@@ -2391,7 +2408,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         runs_store.observation_count(
             ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
         ),
-        _recalled(ch, input.org, input.namespace, input.run_id, also=_stored_recalled([run])),
+        _recalled(ch, input.org, input.namespace, existing, also=_stored_recalled([run])),
         run_progress.run_story(ch, existing, input),
         _private_signals("run.get", input.org, input.namespace, [input.run_id]),
     )

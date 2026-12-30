@@ -1,12 +1,15 @@
 """Which memory keys a namespace holds now, for a caller that serves a key only while
 the namespace holds a row at it, and which keys a search hit names a request is served
 (`keys_read`), for a read that lists the keys a search served, a page at a time when it
-reads them by run (`served_pages`)."""
+reads them by run (`run_keys_served`)."""
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import nullcontext
+from datetime import datetime
+from functools import partial
 from typing import Any, Final, NamedTuple
 
 import server.memory.store as memory_repo
@@ -28,7 +31,7 @@ COMPUTED_KEYS: Final = frozenset({"derived_aggregate", "temporal_diff"})
 OBSERVATION_PREFIX: Final = "observation:"
 # An entity summary hit's key: the prefix, then the entity (`fetch_entity_summaries`).
 ENTITY_SUMMARY_PREFIX: Final = "entity_summary:"
-# The keys one read of a run's trace rows takes (`served_pages`).
+# The keys one read of a run's trace rows takes (`run_keys_served`).
 TRACE_KEYS_PAGE: Final = 10_000  # not a setting: a scale bound
 
 
@@ -156,35 +159,41 @@ async def keys_read(org: str, namespace: str, keys: Collection[str]) -> set[str]
     return served
 
 
-async def served_pages(
-    read_page: Callable[[str, int], Awaitable[list[str]]],
-    judge: Callable[[set[str]], Awaitable[AbstractSet[str]]],
+async def run_keys_served(
+    org: str,
+    namespace: str,
+    run_id: str,
     cut: int,
     *,
+    since: datetime | None = None,
+    judge: Callable[[set[str]], Awaitable[AbstractSet[str]]] | None = None,
     also: Collection[str] = (),
+    ch: Any = None,
 ) -> tuple[list[str], set[str]]:
-    """The keys `read_page` lists that `judge` serves, in its order, at most `cut`, and the
-    keys of `also` it serves, judged with the first page. `read_page(after, limit)` lists
-    at most `limit` keys after `after` in key order ('' first): a page of
-    `TRACE_KEYS_PAGE` is read and judged, then the next, until `cut` keys are served or a
-    page comes back short, so a key left out takes no place in the cut, and no bound but
-    the keys' own decides which served keys are read. A page past the first is read only
-    because hidden keys left the cut short, so it is read as private work."""
+    """The distinct keys memory.search returned under `run_id` in `namespace` that `judge`
+    serves (default `keys_read`), in key order, at most `cut`, and the keys of `also` it
+    serves, judged with the first page. The trace log is read `TRACE_KEYS_PAGE` keys a
+    page (`run_trace_keys`), each page judged before the next is read, until `cut` keys
+    are served or a page comes back short, so a key left out takes no place in the cut,
+    and no bound but the keys' own decides which served keys are read. A page past the
+    first is read only because hidden keys left the cut short, so it and its judgment are
+    private work. `since`, a time before the run began, lets each read skip the rows
+    logged before it; with none, each page reads every row the namespace's log keeps."""
+    judged_by = judge or partial(keys_read, org, namespace)
     served: list[str] = []
     pending = {k for k in also if k}
     held: set[str] = set()
     after = ""
     while True:
-        if after:
-            with private_work():
-                page = await read_page(after, TRACE_KEYS_PAGE)
-        else:
-            page = await read_page(after, TRACE_KEYS_PAGE)
-        if page or pending:
-            judged = await judge(set(page) | pending)
-            held |= pending & set(judged)
-            pending = set()
-            served += [k for k in page if k in judged]
+        with private_work() if after else nullcontext():
+            page = await memory_repo.run_trace_keys(
+                org, namespace, run_id, after, TRACE_KEYS_PAGE, since=since, ch=ch
+            )
+            if page or pending:
+                judged = await judged_by(set(page) | pending)
+                held |= pending & set(judged)
+                pending = set()
+                served += [k for k in page if k in judged]
         if len(served) >= cut or len(page) < TRACE_KEYS_PAGE:
             return served[:cut], held
         after = page[-1]

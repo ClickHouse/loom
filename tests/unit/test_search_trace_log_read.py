@@ -640,3 +640,38 @@ async def test_the_keys_judged_leave_no_statement_on_the_request(monkeypatch):
         assert [r.returned_keys for r in out.rows] == [[]]
         counts.append((bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes))
     assert counts[0] == counts[1] == (1, 1, 10)
+
+
+def _run_row(ts: str, run_id: str, keys: list[str], namespace: str = "n") -> str:
+    listed = ", ".join(f"'{k}'" for k in keys)
+    return (
+        "INSERT INTO loom.search_trace_log (ts, org, namespace, agent, query, returned_keys,"
+        f" run_id) VALUES ('{ts}', 'o', '{namespace}', 'agent-a', 'q', [{listed}], '{run_id}')"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_runs_trace_keys_are_read_in_pages_from_its_start() -> None:
+    """Run against the table. Fails when a page of a run's trace keys repeats a key, holds
+    one of another run or namespace, is out of key order, starts at or before the key it
+    reads after, or, given the run's start, holds a key only a search logged before that
+    start served."""
+    from server.memory.store import run_trace_keys
+
+    ch = LocalCH(
+        ddl("search_trace_log"),
+        _run_row("2026-10-01 10:00:00", "r1", ["b", "a", "c"]),
+        _run_row("2026-10-01 10:05:00", "r1", ["a", "d"]),
+        _run_row("2026-10-01 09:00:00", "r1", ["early"]),
+        _run_row("2026-10-01 10:00:00", "r2", ["other-run"]),
+        _run_row("2026-10-01 10:00:00", "r1", ["other-ns"], namespace="n2"),
+    )
+    since = datetime(2026, 10, 1, 9, 59, 59, 500000)
+    pages = [
+        await run_trace_keys("o", "n", "r1", after, 2, since=since, ch=ch)  # type: ignore[arg-type]
+        for after in ("", "b", "d")
+    ]
+    assert pages == [["a", "b"], ["c", "d"], []]
+    # With no start every row the log keeps is read.
+    whole = await run_trace_keys("o", "n", "r1", "", 10, ch=ch)  # type: ignore[arg-type]
+    assert whole == ["a", "b", "c", "d", "early"]

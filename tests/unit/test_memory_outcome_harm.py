@@ -319,6 +319,8 @@ def _paged_trace(fake: Any, monkeypatch: Any, keys: list[str]) -> list[tuple[str
             return await answered(sql, params)
         bound = params or {}
         assert "ORDER BY memory_key" in sql and "k > {after:String}" in sql
+        # The op holds no run row: no start bounds the read.
+        assert "since" not in bound
         reads.append((bound["after"], bound["lim"]))
         later = sorted(k for k in set(keys) if k > bound["after"])
         return [{"memory_key": k} for k in later[: bound["lim"]]]

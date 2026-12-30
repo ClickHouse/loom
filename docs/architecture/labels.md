@@ -2294,10 +2294,17 @@ metadata; `run.list` leaves them out of each row's metadata. `run.complete` leav
 of its `recalled` count, which it counts under a narrowed request too, as it names no key.
 A client's close counts before it writes anything, so a count that fails writes nothing and
 its retry starts clean; a close the server makes (an idle run's sweep, a session's end)
-counts none. `run.get`, `run.complete` and `memory.outcome_run` read a run's distinct trace
-keys in key order, 10,000 a page, judge each page and read the next until the served keys
-fill the cut or the keys run out, so a key left out takes no place in the cut; a page past
-the first is private work. `memory.outcome_run` neither credits nor counts in
+counts none. The per-item decision check these reads add for a decision's key
+(`keys_held`) runs as private work too, after the label scope is read as the request's own.
+`run.get`, `run.complete` and `memory.outcome_run` read a run's distinct trace keys in key
+order, 10,000 a page (`key_holders.run_keys_served`), judge each page and read the next
+until the served keys fill the cut or the keys run out, so a key left out takes no place in
+the cut. A page past the first is read only because hidden keys left the cut short, so it
+and its judgment are private work. The log is sorted by namespace and time, with no index
+on the run: `run.get` and `run.complete` read it from a minute before the run's start, which
+skips the rows logged earlier, so a search labelled with the run's id before its
+`run.begin` is not counted; `memory.outcome_run` holds no run row, so each page it reads
+scans every row the namespace's log keeps. `memory.outcome_run` neither credits nor counts in
 `keys_matched` a key not served, and credits, and counts in `applied`, only the
 namespace's own rows at the run's keys the scope reads: it records the outcome under the
 namespace it names, where the usage fold finds no memory of the shadow, so a labelled row

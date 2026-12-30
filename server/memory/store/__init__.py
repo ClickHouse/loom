@@ -25,6 +25,7 @@ imports only the ones above it:
 - `lookups`     — memory.ask's identifier, facet, prefix and term finders
 - `entities`    — the entity extractor's reads and writes
 - `sweeps`      — expiry and embedding-queue scans for the workers
+- `run_traces`  — the keys a run's searches served, from loom.search_trace_log
 
 A test that replaces a function replaces it where it is looked up: on this
 package for a caller outside it, on the submodule for a call from inside.
@@ -268,6 +269,7 @@ from server.memory.store.rows import (
     version_time,
     written_now,
 )
+from server.memory.store.run_traces import run_trace_keys
 from server.memory.store.sql import (
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
@@ -419,6 +421,7 @@ __all__ = [
     "ReadChunk",
     "read_chunks",
     "read_entity_summaries",
+    "run_trace_keys",
     "high_memory_ids",
     "identity_tally",
     "list_by_namespace",

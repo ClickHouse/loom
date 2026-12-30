@@ -44,6 +44,8 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 | `questions`                        | stored            | `question.ask`: the questions the run asked a person, newest first, the 50 newest, each with its status and, once answered, the answer ([questions](tasks-and-decisions.md#questions)); a question in another namespace's inbox only when you read that namespace; when your grant there cannot be read, it is left out and `degraded` names `identity: question_reads_unverified`                                                                                           |
 
 `recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and no `recalled_keys` were sent.
+It counts the searches logged under the `run_id` from a minute before the run began; a search
+labelled with the id before its `run.begin` is not counted.
 
 Which revision of a memory row or document a read of the run carried is kept apart, in
 `loom.read_receipts` under the run's `run_id`, so it can still be told after the item
@@ -1182,8 +1184,9 @@ whoever searched, and a label may have lapsed since. `run.get` and `run.list` se
 `run.get` and `run.complete` count in `recalled`, only the recalled keys whose rows, chunks,
 digests or summaries your labels read now, as `memory.search_trace_log` lists them
 ([labels](../architecture/labels.md)); a key no row holds any more is left out too.
-`run.complete` counts before it writes anything, so a count that fails fails the call with
-nothing written, and the call can be sent again.
+`run.complete` counts its recalled keys before it writes anything, and what the run wrote
+before it credits the memories you name, so a count that fails fails the call with nothing
+credited, and the call can be sent again.
 
 **Your private notes.** A run's row names the memories of its namespace alone. A key of your
 own [private notes](namespaces-and-sharing.md#private-notes) is taken out of every list
