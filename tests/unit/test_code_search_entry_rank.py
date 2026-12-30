@@ -212,6 +212,10 @@ def test_a_lead_injects_nothing_when_the_repository_names_no_entry() -> None:
         ("how do I use src/string.spec.ts", "src/string.spec.ts"),
         ("how do I use src/widget.spec.jsx", "src/widget.spec.jsx"),
         ("explain src/widget.spec.jsx.", "src/widget.spec.jsx"),
+        ("explain styles.css", "website/styles.css"),
+        ("explain index.html", "website/index.html"),
+        ("explain Card.vue", "website/Card.vue"),
+        ("explain intro.mdx", "website/intro.mdx"),
         ("explain website/styles.css", "website/styles.css"),
         ("explain website/index.html", "website/index.html"),
         ("explain `docs/sidebar.mdx`", "docs/sidebar.mdx"),
@@ -290,6 +294,12 @@ async def _tour(
         **options,
     )
     return [unit.path for unit in result.units]
+
+
+async def test_a_tour_does_not_turn_an_empty_search_into_a_match(packages: _Packages) -> None:
+    packages.rows = ()
+    assert await _tour(packages) == []
+    assert packages.manifest_reads == 0
 
 
 async def test_entry_lead_uses_the_selected_model_and_batches_manifests(
