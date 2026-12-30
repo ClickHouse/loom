@@ -5,19 +5,23 @@ grow with a row the caller is not served: another label set's row in the derived
 or a row of the namespace carrying a removal the caller does not hold. Those figures reach
 the caller in the `ch` and `pg` parts of `Server-Timing` and the request's ledger row. So a
 request whose label scope can leave such a row out holds its store figures back
-(`reads.hold_figures_under`), decided by the scope before the read; a scope that hides
-nothing keeps them.
+(`reads.hold_figures_under`), decided by the scope and the org before the read. The plain
+filter holds them back too where the org may hold a labelled row: a namespace's merged
+granule holds its shadow's first rows beside its own last. In an org that holds none, a
+scan under the plain filter keeps them.
 
 A defect these fail on: a scan under a scope that reads a label set of the shadow, or that
 leaves rows of the namespace out by their removals, whose figures differ between a world
 with a hidden row and one without; a scan under the plain filter that holds its figures
-back; and a search under the Postgres authority or an entity type that leaves a namespace
-of its fan-out unreached, whose gap or type read took that namespace with no label
-condition, that keeps its figures in an org that may hold a labelled row.
+back in an org with no labelled row, or keeps them in one that may hold one; and a search
+under the Postgres authority or an entity type that leaves a namespace of its fan-out
+unreached, whose gap or type read took that namespace with no label condition, that keeps
+its figures in an org that may hold a labelled row.
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import tempfile
 import time
@@ -289,15 +293,17 @@ READERS: dict[str, Read] = {
     ),
     "past-time shared vector leg": _past_shared_legs,
     "audience user rows, a namespace the legs never reached": lambda ch: _audience_user_rows(
-        _ctx(input=_search_input(reviewed_only=True)), [NS]
+        _ctx(), [NS]
     ),
 }
 
 
 async def _audience_user_rows(ctx: Any, namespaces: list[str]) -> Any:
     """An audience's read of whether `namespaces` hold a row of one user, with no namespace
-    the audience cut: it takes each by its name, reached by the legs or not."""
-    return await audience_count._reads(ctx, namespaces, ())
+    the audience cut, after the scopes `launch` loads once for it: it takes each namespace
+    by its name, reached by the legs or not."""
+    loaded = asyncio.create_task(audience_count._scopes(ctx.input.org, namespaces))
+    return await audience_count._reads(ctx, namespaces, (), loaded)
 
 
 async def _readable_shadow_version(ch: Any) -> int:
@@ -371,21 +377,43 @@ async def test_a_hidden_row_changes_no_figure_of_a_scan(
     assert alone == beside
 
 
+def _labels(monkeypatch: pytest.MonkeyPatch, possible: bool) -> None:
+    """Whether the org may hold a labelled row, as `label_scope.may_hold_labelled_rows`
+    answers it."""
+
+    async def labels_possible(org: str) -> bool:
+        return possible
+
+    monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
+
+
 @pytest.mark.parametrize("name", sorted(READERS))
-async def test_a_scan_under_a_scope_that_hides_nothing_keeps_its_figures(
+async def test_a_scan_under_the_plain_filter_keeps_its_figures_in_an_org_with_no_labelled_row(
     name: str, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The plain filter names no shadow and leaves no row of its target out: every reader
-    of the namespace reads the same rows, so the figures tell nothing of a hidden one."""
+    """An org that holds no labelled row holds no shadow row: every reader of the namespace
+    reads the same rows under the plain filter, and the request reports its figures."""
     scope_of(PLAIN)
+    _labels(monkeypatch, False)
     # A first run fills what the process keeps between requests (index settings).
     await _figures(READERS[name], SERVED, monkeypatch)
-    alone = await _figures(READERS[name], SERVED, monkeypatch)
-    beside = await _figures(READERS[name], [*SERVED, HIDDEN["plain"]], monkeypatch)
-    assert alone == beside
-    header, columns = alone
+    header, columns = await _figures(READERS[name], SERVED, monkeypatch)
     assert "ch;dur=" in header, header
     assert int(columns["out_ch_statements"]) > 0, columns
+
+
+@pytest.mark.parametrize("name", sorted(READERS))
+async def test_a_scan_under_the_plain_filter_holds_its_figures_where_labels_may_be(
+    name: str, scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once a namespace's parts merge, the granule that holds its last rows holds its
+    derived shadow's first rows, which the plain filter's scan reads too: in an org that may
+    hold a labelled row, the request holds its figures back."""
+    scope_of(PLAIN)
+    _labels(monkeypatch, True)
+    header, columns = await _figures(READERS[name], [*SERVED, HIDDEN["plain"]], monkeypatch)
+    assert "ch;dur=" not in header, header
+    assert "out_ch_statements" not in columns, columns
 
 
 async def test_a_kept_count_holds_its_figures_back(
@@ -465,11 +493,11 @@ async def test_a_fan_out_that_leaves_a_namespace_unreached_holds_its_figures_whe
 async def test_an_audience_search_that_leaves_a_namespace_unreached_keeps_no_figure_of_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Under ClickHouse with no type, a fan-out that stops before `other`, whose rows the
-    caller's scope leaves out by a removal, holds nothing itself. Under `reviewed_only` the
-    session summaries and their entity list are off, and a query with no loose spelling
-    reads no spelling, so an audience's read of user rows is the one read that takes
-    `other`: the ledger figures read the same with its hidden row and without it."""
+    """`_run_vector_legs` under ClickHouse with no type, over a fan-out that stops before
+    `other`, whose rows the caller's scope leaves out by a removal, then an audience's read
+    of user rows over every namespace of the fan-out (`audience_count._reads`): the fan-out
+    holds nothing itself, and the ledger figures read the same with `other`'s hidden row and
+    without it."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
@@ -489,7 +517,7 @@ async def test_an_audience_search_that_leaves_a_namespace_unreached_keeps_no_fig
 
     async def search(ch: Any) -> None:
         ctx = _ctx(
-            input=_search_input(namespace_scope="all_mine", reviewed_only=True),
+            input=_search_input(namespace_scope="all_mine"),
             namespaces=[NS, "other"],
             namespace_order="token",
             entity_boost_by_key={},

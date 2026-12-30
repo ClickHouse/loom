@@ -23,8 +23,9 @@ are read beside them the same way, one fact leg a namespace over those rows alon
 read a shadow settles it (`coverage_tally.labels_counted`); one that did not leaves the
 tally marked. Those reads run in a task of their own, joined apart from the reads of the
 cut namespaces, so either count stands when the other is not sent, fails or runs past the
-wait. The namespaces' label scopes load inside that task, under the count's step, and its
-reads start only then, when the pool has a free slot for each of their statements.
+wait. The namespaces' label scopes load once, in a task of their own under the count's
+step that this task and the reads of the cut namespaces both take, and its reads start only
+then, when the pool has a free slot for each of their statements.
 
 An audience also costs the search the rows of each user (`user_id` other than `-`) of
 every namespace it reads, cut or not: a read for an audience serves the rows of no user.
@@ -164,12 +165,15 @@ def launch(
     reads = labelled = held = asker = None
     if cut is not None:
         namespaces = [*searched, *cut.names]
+        # Each namespace's label scope, loaded once for both reads below.
+        loaded = create_deferred_task(_scopes(input.org, namespaces))
+        started.append(loaded)
         if pool_has_room(1 + statements * len(cut.names)):
-            reads = create_deferred_task(_reads(nested, namespaces, cut.names))
+            reads = create_deferred_task(_reads(nested, namespaces, cut.names, loaded))
             started.append(reads)
         else:
             _uncounted("no free ClickHouse pool slots")
-        labelled = create_deferred_task(_labelled(nested, namespaces))
+        labelled = create_deferred_task(_labelled(nested, namespaces, loaded))
         started.append(labelled)
     if carried and pool_has_room(statements * len(carried)):
         held = create_deferred_task(_carried_reads(nested, carried))
@@ -259,13 +263,19 @@ def _ranked(found: list[tuple[str, list[Any]]], floor: float) -> set[tuple[str, 
     return {(ns, h.memory_key) for ns, hits in found for h in hits if float(h.rank_score) >= floor}
 
 
-async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, ...]) -> _Reads:
+async def _reads(
+    nested: SearchContext,
+    namespaces: list[str],
+    cut: tuple[str, ...],
+    loaded: asyncio.Task[list[LabelScope]],
+) -> _Reads:
     """Whether any of `namespaces` holds a row of one user the search would serve, and the
     main vector search of each of `cut` under `nested`'s plan, at once (`_gathered`). The
     first reads every one of `namespaces` by its name with no label condition, those the
     search's legs never reached too, so the rows and bytes it reads grow with a row the
-    caller is not served: each namespace's scope, the one `_withheld_scopes` takes, decides
-    first whether the request's store figures are held back (`reads.hold_figures_under`)."""
+    caller is not served: each namespace's scope (`loaded`, which `_labelled` takes too)
+    decides first whether the request's store figures are held back
+    (`reads.hold_figures_under`)."""
     input = nested.input
     statuses = served_statuses(
         include_duplicates=input.include_duplicates,
@@ -273,8 +283,11 @@ async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, .
         include_proposed=input.include_proposed,
     )
     with query_step_tag("audience_count"), stops_when_cut():
-        scopes = await gather_or_cancel(*(label_scope.scope(input.org, [ns]) for ns in namespaces))
-        for scope in scopes:
+        # Not `scope.leaves_out`, which answers for removals alone: once a namespace's parts
+        # merge, the granule that holds its last rows holds its shadow's first rows, so this
+        # read takes rows of sets the caller does not read too, as `hold_figures_under`
+        # judges them.
+        for scope in await asyncio.shield(loaded):
             await hold_figures_under(input.org, scope)
         user_rows, *found = await _gathered(
             embeddings.holds_user_rows(input.org, namespaces, statuses),
@@ -293,16 +306,15 @@ async def _carried_reads(
         return await coverage_tally.apart(_gathered(*(_read(nested, ns) for ns in names)))
 
 
-async def _labelled(nested: SearchContext, namespaces: list[str]) -> list[tuple[str, list[Any]]]:
+async def _labelled(
+    nested: SearchContext, namespaces: list[str], loaded: asyncio.Task[list[LabelScope]]
+) -> list[tuple[str, list[Any]]]:
     """The main vector search of the rows of each of `namespaces` the audience withheld for
-    their label (`_withheld_scopes`), read together (`_gathered`) after their label scopes
-    load: none, which marks the tally, when the pool then has no free slot for each
-    statement they send. The scope loads' own statements (an incarnation read, for one)
-    run in the count's step and block too, so a cancel stops them; the gate checks and
-    cache fills a load starts are shared work, which a cancel does not stop
-    (`ch.shared_context()`)."""
+    their label (`_withheld`), read together (`_gathered`) after their label scopes load
+    (`loaded`, which `_reads` takes too): none, which marks the tally, when the pool then
+    has no free slot for each statement they send."""
     with query_step_tag("audience_count"), stops_when_cut():
-        labelled = await _withheld_scopes(nested, namespaces)
+        labelled = _withheld(namespaces, await asyncio.shield(loaded))
         statements = _statements(nested.search_plan.planes, nested.input.search_mode)
         if labelled and not pool_has_room(statements * len(labelled)):
             _uncounted("no free ClickHouse pool slots")
@@ -322,7 +334,7 @@ async def _asker_labelled(
 
     async def read() -> list[tuple[str, list[Any]]]:
         with namespace_labels.judged_for_asker(cut):
-            labelled = await _withheld_scopes(nested, namespaces)
+            labelled = _withheld(namespaces, await _scopes(nested.input.org, namespaces))
             statements = _statements(nested.search_plan.planes, nested.input.search_mode)
             if labelled and not pool_has_room(statements * len(labelled)):
                 return []
@@ -346,13 +358,18 @@ async def _gathered(*parts: Awaitable[Any]) -> list[Any]:
     return found
 
 
-async def _withheld_scopes(
-    nested: SearchContext, namespaces: list[str]
-) -> list[tuple[str, LabelScope]]:
-    """Each of `namespaces` whose label scope holds sets the audience withheld, with the
-    scope of their rows alone (`label_scope.withheld_scope`)."""
-    org = nested.input.org
-    scopes = await gather_or_cancel(*(label_scope.scope(org, [ns]) for ns in namespaces))
+async def _scopes(org: str, namespaces: list[str]) -> list[LabelScope]:
+    """The label scope of each of `namespaces`, in order. The loads' own statements (an
+    incarnation read, for one) run in the count's step and block, so a cancel stops them;
+    the gate checks and cache fills a load starts are shared work, which a cancel does not
+    stop (`ch.shared_context()`)."""
+    with query_step_tag("audience_count"), stops_when_cut():
+        return await gather_or_cancel(*(label_scope.scope(org, [ns]) for ns in namespaces))
+
+
+def _withheld(namespaces: list[str], scopes: Sequence[LabelScope]) -> list[tuple[str, LabelScope]]:
+    """Each of `namespaces` whose label scope (`scopes`, in the same order) holds sets the
+    audience withheld, with the scope of their rows alone (`label_scope.withheld_scope`)."""
     return [
         (ns, label_scope.withheld_scope(scope))
         for ns, scope in zip(namespaces, scopes, strict=True)

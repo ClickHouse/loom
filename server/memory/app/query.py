@@ -962,8 +962,8 @@ async def _shadow_version(input: MemoryListInput, label: label_scope.LabelScope)
     revision that adds an entry the request does not hold takes the row out of its list.
     So the counts are remembered under both. 0 for a list that reads no row of the shadow,
     which no such write changes. The read takes every version of the shadow, those of the
-    sets the request does not read too, so `label` holds the request's store figures back
-    first (`reads.hold_figures_under`)."""
+    sets the request does not read too, so the request holds its store figures back under
+    `label` first (`reads.hold_figures_under`)."""
     import server.memory.store as memory_repo
 
     shadows = label_scope.reads_shadows(label, [input.namespace], table="loom.memory")
