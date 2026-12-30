@@ -2305,24 +2305,23 @@ reader still reads, so it is split by version rather than moved whole.
   it. A decision nothing stays of waits so too, before any writer's own edit is read,
   rather than moving whole beside such a row at its keeping part's key, which may be a
   copy an earlier run made of that part (below), unless that copy is whole, which takes
-  only the review records it lacks. The retirement worker counts the decisions so left,
-  and its runs note their keys in the source's sync state, which
-  `knowledge.source.inspect` shows the collection's admins (below). Most such waits end
-  on their own: a pending send lands with the publish loop, and a mining cut off before
-  its record is mined again at the next pass, whose record, which takes no precondition,
-  states the row when that mining derives the same key. These do not: a mining's row
-  whose record never lands, its tries given up (`failures.GIVE_UP_PASSES`) or its next
-  mining deriving another key; a row that states none of the part's versions at a copy
-  that is not whole; and the first copy of a decision a widening moved into the
-  collection whose record write failed after its row. No column of the row can name the
-  narrowing that wrote it without a reader seeing it, so the run cannot take that last
-  row for its own. Each leaves its decision `unrecorded` at every run, readable to the
-  whole collection, until a mining of the mirror records a decision at that key. A
-  switch of the source back to be read by the whole collection ends the owed split, with
-  its count and its note, and leaves the row: the widening moves back the mirror's
-  decisions that hold an edge from the source's documents, which none of these rows
-  holds, and no token opens the mirror, so a later narrowing of the source derives the
-  same key and waits on that same row again. The mining of the item's copy derives the
+  only the review records it lacks. The retirement worker counts the decisions so left
+  (below), and no answer names them. Most such waits end on their own: a pending send
+  lands with the publish loop, and a mining cut off before its record is mined again at
+  the next pass, whose record, which takes no precondition, states the row when that
+  mining derives the same key. These do not: a mining's row whose record never lands,
+  its tries given up (`failures.GIVE_UP_PASSES`) or its next mining deriving another
+  key; a row that states none of the part's versions at a copy that is not whole; and
+  the first copy of a decision a widening moved into the collection whose record write
+  failed after its row. No column of the row can name the narrowing that wrote it
+  without a reader seeing it, so the run cannot take that last row for its own. Each
+  leaves its decision `unrecorded` at every run, readable to the whole collection, until
+  a mining of the mirror records a decision at that key. A switch of the source back to
+  be read by the whole collection ends the owed split, with its count, and leaves the
+  row: the widening moves back the mirror's decisions that hold an edge from the
+  source's documents, which none of these rows holds, and no token opens the mirror, so
+  a later narrowing of the source derives the same key and waits on that same row again.
+  The mining of the item's copy derives the
   same key when the copy's list names no origin, so a split run after the copies
   retired (an owed one, below) can find there, in either form, the decision the mirror
   mined from that copy, served or retired by the cascade, which keeps its records and
@@ -2508,12 +2507,12 @@ reader still reads, so it is split by version rather than moved whole.
   that finds another holding the lease does nothing. A run starts no decision's retire
   or split once its time is spent (the request's `decision_moves.SWITCH_BUDGET_S`, or
   the retirement pass's budget), and a split once started runs to its end. A decision
-  whose mutations are behind (`behind`), whose split changed under the lease, whose
-  copy's key was refused, whose copy's key serves a row no record there states
-  (`unrecorded`), whose purge was not confirmed, whose writer's own edit the split would
-  lose (`edited`), that a person stands behind and whose versions read none, the
-  extractor holding no active record of it (`unread`), that a person stood behind since
-  the run's read (`kept`) or that the run had no time to start (`later`) is named in
+  whose mutations are behind, whose split changed under the lease, whose copy's key was
+  refused, whose copy's key serves a row no record there states (`unrecorded`), whose
+  purge was not confirmed, whose writer's own edit the split would lose (`edited`), that
+  a person stands behind and whose versions read none, the extractor holding no active
+  record of it (`unread`), that a person stood behind since the run's read (`kept`) or
+  that the run had no time to start (`later`) is named in
   `decisions_left` in the answer's `degraded`, and keeps the source's edges. The
   retirement of the copies the switch left in the collection (`source_retirements`)
   splits the source's decisions again first and holds the retirement while a decision a
@@ -2543,33 +2542,24 @@ reader still reads, so it is split by version rather than moved whole.
   keeps the scan's run and the retirement's apart. A decision so left keeps its edges
   from the source's documents, `kept` once the copies retire, which the split counts as
   it counts a live edge. The switch's `decisions_left` note names each decision its run
-  left for a person or `unrecorded`, by reason
-  (`edited: <key>; refused: <key>; unread: <key>; unrecorded: <key>`), so the admin who
-  made the switch learns which decisions stay readable to the whole collection. The
-  retirement worker's runs are private work, whose log lines are dropped, so each pass
-  counts what they leave, with no key or address, in its status row (the `counts` of the
-  `knowledge_source_retire` entry of `GET /v1/admin/workers.status`):
+  left for a person, by reason (`edited: <key>; refused: <key>; unread: <key>`), so the
+  admin who made the switch learns which decisions stay readable to the whole
+  collection. It names no decision left `unrecorded`, as it names none left `busy` or
+  `later`, and no answer, sync state or log names one at any run: which decisions
+  wait turns on rows of the mirror that admin may not be admitted to (a row no record
+  states at a part's key), one bit per decision that every run reads again, and an
+  answer must not depend on a row its caller cannot read ([access follows the
+  source](document-sources.md#access-follows-the-source)). Such a decision stays owed,
+  and each run of the split tries it again. The retirement worker's runs are private
+  work, whose log lines are dropped, so each pass counts what they leave, with no key or
+  address, in its status row (the `counts` of the `knowledge_source_retire` entry of
+  `GET /v1/admin/workers.status`, a platform admin's view of the whole deployment):
   `narrowed_for_a_person`, the decisions left for a person, `narrowed_unasked`, the
   documents left unasked to be mined again, and `narrowed_unrecorded`, the decisions
-  left `unrecorded` (above), of which a count above zero pass after pass may be a wait
-  no run ends. The runs of the owed split, the retirement's and the scan's, note the
-  keys of the decisions they leave `unrecorded` beside the mark (`SPLIT_UNRECORDED`: the
-  switch and at most 50 keys, in key order), each keeping those of the last note that it
-  left before reading any key of theirs (`later`, `failed`, or `behind`, the
-  collection's mutations behind), and drop the note once a run leaves none, and with the
-  mark; a run that judged nothing (`waiting`, `running`) leaves it as it is. The
-  retirement entry's run writes it after the mark it writes for an entry with none. The
-  collection's admins read the keys in `knowledge.source.inspect`
-  (`unrecorded_decision_keys`), source by source: the decisions a lasting
-  `narrowed_unrecorded` count stands for. The list is `[]` while none is noted, as
-  before the entry's first run: the switch's own run names its keys in its note alone.
-  Which decisions the list holds turns on rows of the mirror the admin may not be
-  admitted to, a row no record states at a part's key, one bit per decision. The
-  switch's `decisions_left` note already shows that admin the same bit for the decisions
-  its run leaves (`unrecorded: <key>`), so the list opens no new channel; it goes to no
-  other reader, and only on a request marked as one that serves the mirror. Each run
-  queues under the same change id (the switch's source id and when its retirement entry
-  was queued), so a version queued once is not queued twice.
+  left `unrecorded` (above), each summed over every org, of which a count above zero
+  pass after pass may be a wait no run ends. Each run queues under the same change id
+  (the switch's source id and when its retirement entry was queued), so a version queued
+  once is not queued twice.
 - **Rollout.** Nothing is split before every live server reads a scoped key (migration
   519, rule 1059): until then a run reads only whether a decision holds a live or kept
   edge from the source's documents (one key at most). When one does, it answers

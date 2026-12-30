@@ -1456,9 +1456,8 @@ async def _narrow_decisions(row: KnowledgeSource, queued_at: str) -> None:
     live server reads a scoped decision key (`waiting`): the switch stands, and the
     retirement of the copies the switch left runs the split again before it retires them,
     and the copy age scan after, while the switch's mark says it is owed (`_switch_from`).
-    The note names each decision left that waits for a person rather than a rerun, or for
-    a record at its copy's key in the mirror (`_named_left`), which stays readable to the
-    whole namespace once the copies retire, or while it waits.
+    The note names each decision left that waits for a person rather than a rerun
+    (`_for_a_person`), which stays readable to the whole namespace once the copies retire.
     The other sources' documents the run took off a decision and left unasked to be mined
     again (`Narrowed.unasked`) are counted as `documents_unasked`: their edges left with
     the decision, so no later run finds them. A split another run holds is left to it
@@ -1476,7 +1475,7 @@ async def _narrow_decisions(row: KnowledgeSource, queued_at: str) -> None:
         degradations.partial("knowledge.source.worker_assign", "decisions_left")
     elif out.left:
         degradations.partial(
-            "knowledge.source.worker_assign", "decisions_left", _named_left(out.left)
+            "knowledge.source.worker_assign", "decisions_left", _for_a_person(out.left)
         )
     if out.unasked:
         n = out.unasked
@@ -1487,17 +1486,13 @@ async def _narrow_decisions(row: KnowledgeSource, queued_at: str) -> None:
         )
 
 
-def _named_left(left: Mapping[str, str]) -> str:
+def _for_a_person(left: Mapping[str, str]) -> str:
     """The decisions of `left` (key: why it was left) that wait for a person, not a rerun
-    (`decision_narrowing.FINAL_REASONS`), or for a record at their copy's key in the
-    mirror that may never land (`decision_narrowing.UNRECORDED`), by reason: `edited:
-    <key>, <key>; refused: <key>; unrecorded: <key>`; '' for none. Those the retirement
-    worker's later runs leave waiting are noted in the source's sync state instead
-    (`source_retirements._note_unrecorded`), which `knowledge.source.inspect` shows."""
-    named = decision_narrowing.FINAL_REASONS | {decision_narrowing.UNRECORDED}
+    (`decision_narrowing.FINAL_REASONS`), by reason: `edited: <key>, <key>; refused:
+    <key>`; '' for none."""
     by_reason: dict[str, list[str]] = {}
     for key, why in sorted(left.items()):
-        if why in named:
+        if why in decision_narrowing.FINAL_REASONS:
             by_reason.setdefault(why, []).append(key)
     return "; ".join(f"{why}: {', '.join(keys)}" for why, keys in sorted(by_reason.items()))
 

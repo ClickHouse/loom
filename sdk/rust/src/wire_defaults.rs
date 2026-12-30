@@ -14469,9 +14469,6 @@ fn default_source_decisions_frozen() -> Integer {
 fn default_knowledge_source_inspect_output_decisions() -> SourceDecisions {
     serde_json::from_str("{\"unfrozen\":0,\"frozen\":0}").expect("schema default")
 }
-fn default_knowledge_source_inspect_output_unrecorded_decision_keys() -> Option<Vec<String>> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_knowledge_source_inspect_output_card() -> Option<SourceCardSummary> {
     serde_json::from_str("null").expect("schema default")
 }

@@ -106,10 +106,6 @@ FINAL_REASONS: Final = frozenset({"edited", "refused", "unread"})
 # record there states that the copy cannot take for its own (`_waits`): a later run judges
 # the key once a record states it.
 UNRECORDED: Final = "unrecorded"
-# The reason a decision a version of which stays is left while the namespace's mutations
-# are behind (`decision_purge.mutations_behind`): before any key its parts go to is read,
-# so this run judged none of them.
-BEHIND: Final = "behind"
 
 Outcome = Literal["moved", "split", "none"]
 # A decision's head version and review count, as its copies were made from it.
@@ -418,9 +414,8 @@ async def _started(change: _Change, read: _Read, spent: Callable[[], bool]) -> t
 
 async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
     """Split one kept decision: the mirror's copies of the parts that leave first, then
-    the collection's side. What was done, and '' or why the decision was left (`behind`,
-    `busy`, `refused`, `changed`, `purging`, `edited`, `unrecorded`, or a move's reason),
-    `behind` while a version stays and the namespace's mutations are behind. The part
+    the collection's side. What was done, and '' or why the decision was left (`busy`,
+    `refused`, `changed`, `purging`, `edited`, `unrecorded`, or a move's reason). The part
     that would keep the decision's id when nothing stays is copied like the others when an
     earlier run left a copy of it already (`_copied_before`), which is then reused, never
     made twice, and the decision is left `unrecorded` before any edit is judged while
@@ -439,7 +434,7 @@ async def _narrow_one(change: _Change, read: _Read) -> tuple[Outcome, str]:
     leaving = _leaving(plan, q)
     stays = len(leaving) < len(plan.versions)
     if stays and await decision_purge.mutations_behind():
-        return "none", BEHIND
+        return "none", "busy"
     keeper = None if stays else plan.keeper
     held = await _records(change.org, change.collection, read.memory_key)
     own = await _own(change, read)
@@ -778,7 +773,7 @@ async def _fork(
     if _edged(target):
         if left := await _clear_edged(change, target):
             return left, ""
-        target, judged = await _read_target(change.org, change.mirror, target.key), False
+        target = await _read_target(change.org, change.mirror, target.key)
         if _edged(target):
             return "busy", ""
     if (target.copies and target.head is None) or _mined(change, read, part, target):
@@ -1644,7 +1639,6 @@ def _latest(by_id: Mapping[str, VersionRead], ids: Collection[str]) -> str | Non
 
 
 __all__ = [
-    "BEHIND",
     "CAUSE",
     "FINAL_REASONS",
     "LEASE_TTL_S",

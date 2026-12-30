@@ -16308,8 +16308,6 @@ export interface KnowledgeSourceInspectOutput {
   rules?: RuleOut[] | null;
   cascade?: CascadeCounts;
   decisions?: SourceDecisions;
-  /** Of a source read per item, to a namespace admin: the keys, at most 50, of the decisions its owed split last left waiting on a mirror row no record states… */
-  unrecorded_decision_keys?: string[] | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it… */
   card?: SourceCardSummary | null;
   /** The source's contract: each data set's mode, the words it is proven to keep, its lag bounds, terms and credential mode, and to a namespace admin its… */

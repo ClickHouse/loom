@@ -406,7 +406,7 @@ describe("WorkersPanel", () => {
     };
     const counts = { expired_silent: 0, expired_waiting: 0, silent_over_day: 0 };
     const narrowed = "Last pass, narrowed sources:";
-    const waiting = "waiting for a record at their copy's key in the mirror";
+    const waiting = "waiting for a record at";
     for (const [left, shown] of [
       [{ narrowed_for_a_person: 0, narrowed_unasked: 0, narrowed_unrecorded: 0 }, null],
       [
@@ -425,7 +425,7 @@ describe("WorkersPanel", () => {
         { narrowed_for_a_person: 0, narrowed_unasked: 0, narrowed_unrecorded: 2 },
         "2 kept decisions waiting for a record at their copy's key in the mirror",
       ],
-      [{ narrowed_unrecorded: 1 }, "1 kept decision waiting for a record at their copy's key in the mirror"],
+      [{ narrowed_unrecorded: 1 }, "1 kept decision waiting for a record at its copy's key in the mirror"],
     ] as const) {
       const entry = { ...worker, source: "store", items_done: 1, counts: { ...counts, ...left } };
       respond({ workers: { knowledge_source_retire: entry } });

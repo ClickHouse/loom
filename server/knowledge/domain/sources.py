@@ -2900,27 +2900,6 @@ def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, A
     return shown
 
 
-# The key of a narrowed source's sync state under which the runs of its owed split note the
-# collection's decisions they left `unrecorded`, each waiting on a row of the mirror that no
-# record states: the switch they ran under and the keys, at most UNRECORDED_KEYS_MAX in key
-# order (`source_retirements._note_unrecorded`), which `knowledge.source.inspect` shows the
-# namespace's admins. No reader's sync block shows it (`SYNC_FIELDS`).
-SPLIT_UNRECORDED = "decisions_split_unrecorded"
-UNRECORDED_KEYS_MAX = 50
-
-
-def unrecorded_keys(detail: Mapping[str, Any], switch: str) -> list[str]:
-    """The decision keys the note in the sync state detail `detail` names
-    (`SPLIT_UNRECORDED`) for the switch queued at `switch`; [] without one, for no switch,
-    and for a note of another switch, such as one a build that keeps no note left when it
-    cleared that switch's split."""
-    note = detail.get(SPLIT_UNRECORDED)
-    if not switch or not isinstance(note, dict) or note.get("switch") != switch:
-        return []
-    keys = note.get("keys")
-    return [str(k) for k in keys[:UNRECORDED_KEYS_MAX]] if isinstance(keys, list) else []
-
-
 __all__ = [
     "ACCESS_LISTS_MIGRATION",
     "ACCESS_SWITCH_MIGRATION",
@@ -3050,7 +3029,6 @@ __all__ = [
     "SOURCE_ACTORS",
     "SOURCE_KEY_FIELDS",
     "SOURCE_PAUSE_MIGRATION",
-    "SPLIT_UNRECORDED",
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
     "SYNC_STATE_CONSUMER",
@@ -3061,7 +3039,6 @@ __all__ = [
     "TIER_MIGRATION",
     "TOO_MANY_ENTRIES",
     "TRACKER_ID_RE",
-    "UNRECORDED_KEYS_MAX",
     "UPSTREAM_DISABLED",
     "UPSTREAM_DISABLED_MIGRATION",
     "UPSTREAM_RIGHTS",
@@ -3187,7 +3164,6 @@ __all__ = [
     "unique_items",
     "unknown_keys",
     "unread_file_note",
-    "unrecorded_keys",
     "user_of",
     "valid_name",
     "wire_kind",

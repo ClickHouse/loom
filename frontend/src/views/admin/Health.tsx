@@ -207,7 +207,7 @@ function RetirementCounts({ w }: { w: WorkerRow }) {
       {unrecorded > 0 && (
         <span className="block mt-0.5">
           Last pass, narrowed sources: {unrecorded} kept {unrecorded === 1 ? "decision" : "decisions"} waiting for a
-          record at their copy's key in the mirror
+          record at {unrecorded === 1 ? "its" : "their"} copy's key in the mirror
         </span>
       )}
       {reading && (

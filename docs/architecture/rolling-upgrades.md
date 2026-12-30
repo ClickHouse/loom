@@ -28571,12 +28571,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       no record the authority holds there states it (`decision_narrowing._waits`); a
       copy that holds a record of each of the part's versions writes none, and takes its
       review records and edges whatever its head states. Otherwise N writes nothing and
-      leaves the decision `unrecorded`: counted as `narrowed_unrecorded` in the
-      retirement worker's status row, named in the switch's note, and noted beside the
-      owed split's mark in the source's sync state (`decisions_split_unrecorded`), which
-      `knowledge.source.inspect` shows only for the switch whose split the mark names.
-      N-1 neither writes nor reads the count or the note, and a mark N-1 clears leaves
-      the note, shown for no switch. The exceptions are such a row that names a document
+      leaves the decision `unrecorded`, owed and tried again at each run of the split, and
+      counted as `narrowed_unrecorded` in the retirement worker's status row, which N-1
+      neither writes nor reads. The exceptions are such a row that names a document
       of the mirror at the part's key, beside which N copies the part at once, and a row
       under any memory id the collection's key has held, which a move stopped before its
       records leaves; nor does N move a decision whole beside a row it waits on at its

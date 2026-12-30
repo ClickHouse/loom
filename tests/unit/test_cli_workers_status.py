@@ -305,7 +305,7 @@ def test_the_retirement_worker_keeps_its_two_readings_and_prints_no_outcome_line
         "copy's key in the mirror"
     ]
     assert cli.count_lines({"counts": {**one, "narrowed_unrecorded": 1}})[2] == (
-        "last pass, narrowed sources: 1 kept decision waiting for a record at their "
+        "last pass, narrowed sources: 1 kept decision waiting for a record at its "
         "copy's key in the mirror"
     )
     # No other worker prints the sentences.
