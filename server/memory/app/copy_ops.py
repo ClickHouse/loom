@@ -13,7 +13,7 @@ import json
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.core import label_scope, naming, pg, pg_lease
 from server.core.datetimes import naive_utc_now
@@ -37,7 +37,12 @@ from server.memory.app import after_write, labels, pin_guard
 from server.memory.app.provenance import acting_actor
 from server.memory.domain import labels as label_rules
 from server.memory.domain import lock, protection, trust
-from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
+from server.memory.domain.copy_outcome import (
+    Outcome,
+    deciding_copy,
+    outcome_with,
+    source_exclusion,
+)
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of, set_aside_marked
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
@@ -215,6 +220,15 @@ async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:
     return published
 
 
+class Proposed(NamedTuple):
+    """What `copy_one` did: its outcome, and the destination's row that answers for the
+    source when the write judged the key again and wrote nothing (`deciding_copy`), with
+    the name it is stored under and its label columns; None for any other outcome."""
+
+    outcome: Outcome
+    decided_by: Mapping[str, Any] | None = None
+
+
 async def copy_one(
     read: MemoryRow,
     *,
@@ -227,10 +241,10 @@ async def copy_one(
     trigger: str,
     now: datetime,
     ch: Any,
-) -> Outcome:
+) -> Proposed:
     """Propose `read`, a source memory an evaluation judged new, as `namespace`'s copy of
     it under the trace `origin`: `applied` with the copy's id, or the outcome that wrote
-    nothing.
+    nothing (`Proposed`).
 
     The run's caller names who it runs for and reads no request state here: the source
     is read in `scope`, the proposal is stored under `actor`, the rule's owner, and the
@@ -265,13 +279,13 @@ async def copy_one(
     # derived shadow at the same identity, which the read picks over the namespace's
     # own. That row was never this proposal's source.
     if src is None or (src.memory_id, src.namespace) != (read.memory_id, read.namespace):
-        return Outcome("refused", "changed", "")
+        return Proposed(Outcome("refused", "changed", ""))
     if (
         src.content_sha256 != read.content_sha256
         or source_exclusion(src, now=now) is not None
         or not selects(src)
     ):
-        return Outcome("refused", "changed", "")
+        return Proposed(Outcome("refused", "changed", ""))
     label = await labels.label_for_copy(src.org, src, namespace, trust.subject_of(actor))
     store = labels.store_namespace(namespace, label)
     other_name = naming.shadow_of(namespace) if store == namespace else namespace
@@ -281,9 +295,10 @@ async def copy_one(
     )
     head, other = heads.get(keys[0]), heads.get(keys[1])
     at_key = [h.model_dump() for h in (head, other) if h is not None]
-    outcome = destination_outcome(src, at_key)
+    copy = deciding_copy(src, at_key)
+    outcome = outcome_with(src, at_key, copy)
     if outcome.status != "would_apply":
-        return outcome
+        return Proposed(outcome, copy)
     value = json.dumps(src.value)
     await enforce_on_insert(org=src.org, namespace=namespace, value=value)
     # A live head the copy replaces, under either name, is this source's undecided or
@@ -341,7 +356,7 @@ async def copy_one(
         },
         request_id=memory_id,
     )
-    return Outcome("applied", "", memory_id)
+    return Proposed(Outcome("applied", "", memory_id))
 
 
 async def handle_memory_cross_promote(

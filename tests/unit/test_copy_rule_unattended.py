@@ -107,10 +107,10 @@ def world(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         stubbed.order.append("claim")
         yield stubbed.claimed
 
-    async def copy_one(row: Any, **named: Any) -> Outcome:
+    async def copy_one(row: Any, **named: Any) -> copy_ops.Proposed:
         stubbed.written.append(row.memory_key)
         stubbed.named.append({k: named[k] for k in ("scope", "actor", "audit_actor", "trigger")})
-        return Outcome("applied", "", f"copy-of-{row.memory_key}")
+        return copy_ops.Proposed(Outcome("applied", "", f"copy-of-{row.memory_key}"))
 
     async def every_replica(*_: Any) -> bool:
         return True

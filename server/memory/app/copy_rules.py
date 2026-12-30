@@ -641,22 +641,25 @@ async def evaluated(
     judged = await _evaluate(
         org, namespace, rule_id, source, conditions, dry_run=dry_run, scope=scope, now=now, ch=ch
     )
-    outcomes = judged.outcomes
-    # Whether the copy that answers for each candidate decided its outcome. Of the outcomes
-    # the evaluation judged it did, a new match and a deferral aside; an excluded candidate
+    # Each outcome the evaluation judged, with the copy that decided it: the copy that
+    # answers for the candidate, but for a new match and a deferral. An excluded candidate
     # has no copy, and the later of two candidates of one key answers `collision` whoever
     # decided it.
-    by_copy = [o.status != "would_apply" and o.reason != "deferred" for o in outcomes]
+    made = [
+        _Made(o, None if o.status == "would_apply" or o.reason == "deferred" else copy)
+        for o, copy in zip(judged.outcomes, judged.deciding, strict=True)
+    ]
     if not dry_run:
         # Each proposal is a new key in the destination: a run past the org's memories
         # limit is refused whole before the first, not cut off partway.
-        proposals = sum(1 for o in outcomes if o.status == "would_apply")
+        proposals = sum(1 for m in made if m.outcome.status == "would_apply")
         await org_quota.refuse(org, org_quota.MEMORIES, proposals, read=True)
         origin = copy_rule_trace(rule_id, int(stored["revision"]))
         made = [
             await _propose(
                 row,
-                outcome,
+                m.outcome,
+                copy,
                 namespace=namespace,
                 origin=origin,
                 selects=lambda src: matches(conditions, src, now),
@@ -667,32 +670,25 @@ async def evaluated(
                 now=now,
                 ch=ch,
             )
-            if outcome.status == "would_apply"
-            else (outcome, decided)
-            for row, outcome, decided in zip(judged.rows, outcomes, by_copy, strict=True)
+            if m.outcome.status == "would_apply"
+            else m
+            for row, m, copy in zip(judged.rows, made, judged.deciding, strict=True)
         ]
-        outcomes = [outcome for outcome, _ in made]
-        by_copy = [decided for _, decided in made]
-    # A write judged again beside another copy than the one evaluated, one written since,
-    # names a copy the caller is not known to read.
-    hidden = [
-        unread or (decided and outcome.target_memory_id != first.target_memory_id)
-        for unread, decided, outcome, first in zip(
-            judged.hidden, by_copy, outcomes, judged.outcomes, strict=True
-        )
-    ]
-    shown = [
-        _as_served(outcome, hidden=unread, by_copy=decided)
-        for outcome, unread, decided in zip(outcomes, hidden, by_copy, strict=True)
-    ]
-    # The audit row counts the state of each copy that decided an outcome, a collision
-    # aside, which tells nothing of a copy, and of each stopped copy the caller reads: it
-    # carries the label of each labelled one (`_labelled_subject`).
-    counted = [
-        copy
-        for copy, decided, outcome in zip(judged.deciding, by_copy, outcomes, strict=True)
-        if copy is not None and decided and outcome.reason != "collision"
-    ]
+    outcomes = [m.outcome for m in made]
+    shown: list[Outcome] = []
+    counted: list[Mapping[str, Any]] = []
+    for (outcome, decider), first in zip(made, judged.deciding, strict=True):
+        # The caller is told nothing of the copy that answered for the candidate when it
+        # does not read it, nor of one a write found in its place, written since the
+        # evaluation, which it is not known to read.
+        unread = first is not None and not first["served"]
+        since = decider is not None and not _same_row(decider, first)
+        shown.append(_as_served(outcome, hidden=unread or since, by_copy=decider is not None))
+        # The audit row counts the state of each copy that decided an outcome, a collision
+        # aside, which tells nothing of a copy: it carries the label of each labelled one,
+        # and of each stopped copy it counts (`_labelled_subject`).
+        if decider is not None and outcome.reason != "collision":
+            counted.append(decider)
     labels = audit_label.subject_field(*counted, *judged.stopped_labels)[audit_label.FIELD]
     return Evaluated(
         whole=_answer(stored, judged, outcomes, dry_run=dry_run, pending=judged.shared),
@@ -703,6 +699,22 @@ async def evaluated(
             for outcome in outcomes
             if outcome.status == "applied" and outcome.target_memory_id in judged.shared_ids
         ),
+    )
+
+
+class _Made(NamedTuple):
+    """What a call did with one candidate: its outcome, and the destination's row that
+    decided it, None when no copy did."""
+
+    outcome: Outcome
+    decider: Mapping[str, Any] | None
+
+
+def _same_row(row: Mapping[str, Any], other: Mapping[str, Any] | None) -> bool:
+    """Whether `row` is `other`: the same id under the same name."""
+    return other is not None and (str(row["memory_id"]), row.get("namespace")) == (
+        str(other["memory_id"]),
+        other.get("namespace"),
     )
 
 
@@ -822,9 +834,8 @@ class _Evaluation(NamedTuple):
     # The rule's undecided proposals every reader of the destination reads, whoever asks.
     shared: int
     # The row of the destination that answers for each candidate (`deciding_copy`), None
-    # for none, in `outcomes`' order, and whether it is a row the caller does not read.
+    # for none, in `outcomes`' order, with `served`, whether the caller reads it.
     deciding: list[Mapping[str, Any] | None]
-    hidden: list[bool]
     # The name each stopped copy counted is stored under and its label columns.
     stopped_labels: list[dict[str, Any]]
     # The ids of the undecided proposals `shared` counts.
@@ -914,7 +925,6 @@ async def _evaluate(
         stopped_rows,
         shared=mine["shared"],
         deciding=deciding,
-        hidden=[copy is not None and not copy["served"] for copy in deciding],
         stopped_labels=mine["stopped_labels"] if stopped else [],
         shared_ids=mine["shared_ids"],
     )
@@ -960,20 +970,21 @@ def _bounded(outcomes: list[Outcome], room: int) -> list[Outcome]:
     return out
 
 
-async def _propose(row: Any, judged: Outcome, **write: Any) -> tuple[Outcome, bool]:
-    """`row` proposed (`copy_ops.copy_one`), and whether the copy at its key decided the
-    outcome: a write judged again beside it (`destination_outcome`), or refused by its lock
-    (423). A source that changed, a refusal or a failure of the write is not decided so. A
-    refusal or a failure is the row's outcome and never fails the run: a 403, 409, 422 or
-    423 is `refused` with a code, and anything else is `failed` with the error's code, for
-    the next run to try again."""
+async def _propose(
+    row: Any, judged: Outcome, copy: Mapping[str, Any] | None, **write: Any
+) -> _Made:
+    """`row`, judged new beside `copy`, the copy that answers for it, None for none,
+    proposed (`copy_ops.copy_one`), and the row that decided the outcome: the one the write
+    judged the key again beside, or `copy` when its lock refused the write (423). A source
+    that changed, a refusal or a failure of the write is decided by no copy. A refusal or a
+    failure is the row's outcome and never fails the run: a 403, 409, 422 or 423 is
+    `refused` with a code, and anything else is `failed` with the error's code, for the
+    next run to try again."""
     try:
-        outcome = await copy_one(row, **write)
-        decided = outcome.status != "applied" and outcome.reason != "changed"
-        return (
-            outcome._replace(target_memory_id=outcome.target_memory_id or judged.target_memory_id),
-            decided,
-        )
+        done = await copy_one(row, **write)
+        outcome = done.outcome
+        target = outcome.target_memory_id or judged.target_memory_id
+        return _Made(outcome._replace(target_memory_id=target), done.decided_by)
     except HTTPException as e:
         detail: dict[str, Any] = e.detail if isinstance(e.detail, dict) else {}
         status, code, why = e.status_code, str(detail.get("code") or ""), ""
@@ -991,7 +1002,7 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> tuple[Outcome, bo
             code,
             request_id_var.get() or "-",
         )
-        return Outcome("failed", code.lower(), judged.target_memory_id), False
+        return _Made(Outcome("failed", code.lower(), judged.target_memory_id), None)
     # A deleted value's refusal is the removal it records; a 423 is a lock on the key;
     # a copy whose label cannot be stored names the label rule that refused it.
     if why == "forgotten":
@@ -1000,7 +1011,9 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> tuple[Outcome, bo
         reason = why
     else:
         reason = "held" if status == 423 else code.lower()
-    return Outcome("refused", reason, judged.target_memory_id), status == 423
+    return _Made(
+        Outcome("refused", reason, judged.target_memory_id), copy if status == 423 else None
+    )
 
 
 def _outcomes(
