@@ -1117,6 +1117,17 @@ describe("the token form", () => {
     expect(registerNamespace).toHaveBeenCalledTimes(2);
   });
 
+  it("explains a one-time storage refusal inside the namespace request and retries", async () => {
+    vi.mocked(listMine).mockRejectedValueOnce(new DOMException("blocked", "SecurityError"));
+    render(<Setup />);
+    expect(await screen.findByText(/Allow site storage for Loom to read your session/, {}, WAIT)).toBeVisible();
+    expect(screen.queryByText(/Check your connection/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry loading namespaces" }));
+    await waitFor(() => expect(savesTo()).toHaveTextContent(/^ns-a/), WAIT);
+    expect(screen.queryByText(/Allow site storage/)).not.toBeInTheDocument();
+    expect(listMine).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["missing", "pending", "skip"])("waits for access after a confirmed creation (%s)", async (stage) => {
     vi.mocked(registerNamespace).mockResolvedValueOnce({
       registered: true,

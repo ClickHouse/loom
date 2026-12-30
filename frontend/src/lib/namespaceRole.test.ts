@@ -404,29 +404,57 @@ describe("useNamespaceRoleRead", () => {
     expect(await sharedMine("dev")).toEqual([row("team", "viewer")]);
   });
 
-  it.each(["during", "after"])("explains blocked storage %s a second check of a refused namespace", async (when) => {
+  it("preserves a newer list when an older access check loses storage", async () => {
     signIn();
     useStore.setState({ reachRefused: "team" });
     listMine.mockResolvedValueOnce([row("team", "admin")]);
+    let latest!: Promise<MyNamespaceEntry[]>;
     vi.mocked(getNamespace).mockImplementationOnce(async () => {
-      vi.mocked(storedToken).mockImplementationOnce(() => {
-        throw new DOMException("blocked", "SecurityError");
-      });
-      if (when === "during") membershipToken();
-      return null;
+      resetNamespaceRoleCache();
+      listMine.mockResolvedValueOnce([row("team", "viewer")]);
+      latest = sharedMine("dev");
+      await latest;
+      throw new DOMException("blocked", "SecurityError");
     });
     try {
       await expect(recoverMemberships("dev")).rejects.toBe(storageBlocked);
-      expect(getNamespace).toHaveBeenCalledWith({ org: "dev", namespace: "team" });
       expect(useStore.getState().myNamespaces).toBeNull();
-      listMine.mockResolvedValueOnce([row("team", "viewer")]);
-      expect(await sharedMine("dev")).toEqual([row("team", "viewer")]);
+      expect(sharedMine("dev")).toBe(latest);
+      expect(await latest).toEqual([row("team", "viewer")]);
       expect(listMine).toHaveBeenCalledTimes(2);
     } finally {
       useStore.setState({ reachRefused: null });
       vi.mocked(getNamespace).mockReset();
     }
   });
+
+  it.each(["during", "inside the request for", "after"])(
+    "explains blocked storage %s a second check of a refused namespace",
+    async (when) => {
+      signIn();
+      useStore.setState({ reachRefused: "team" });
+      listMine.mockResolvedValueOnce([row("team", "admin")]);
+      vi.mocked(getNamespace).mockImplementationOnce(async () => {
+        if (when === "inside the request for") throw new DOMException("blocked", "SecurityError");
+        vi.mocked(storedToken).mockImplementationOnce(() => {
+          throw new DOMException("blocked", "SecurityError");
+        });
+        if (when === "during") membershipToken();
+        return null;
+      });
+      try {
+        await expect(recoverMemberships("dev")).rejects.toBe(storageBlocked);
+        expect(getNamespace).toHaveBeenCalledWith({ org: "dev", namespace: "team" });
+        expect(useStore.getState().myNamespaces).toBeNull();
+        listMine.mockResolvedValueOnce([row("team", "viewer")]);
+        expect(await sharedMine("dev")).toEqual([row("team", "viewer")]);
+        expect(listMine).toHaveBeenCalledTimes(2);
+      } finally {
+        useStore.setState({ reachRefused: null });
+        vi.mocked(getNamespace).mockReset();
+      }
+    },
+  );
 
   it("reports a blocked session check when a membership answer arrives", async () => {
     signIn();

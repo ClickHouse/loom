@@ -6,6 +6,11 @@ import { reachRow, standardMemoryAccess } from "./ownReach";
 import { currentMine, forgetShared, membershipStorageFailures, sharedMine, storageBlocked } from "./sharedReads";
 import { pageNamespace, useStore } from "./state";
 
+// A request may read storage directly when preparing its headers.
+export function isStorageBlocked(error: unknown): boolean {
+  return error === storageBlocked || (error instanceof DOMException && error.name === "SecurityError");
+}
+
 // The picker and a retry may share a membership read. Share the checks
 // until both the current page and any earlier refusal have answers.
 type ReachChecks = Map<string, MyNamespaceEntry | null | undefined>;
@@ -17,7 +22,13 @@ function recheck(request: Promise<MyNamespaceEntry[]>, org: string, names: strin
   if (pending?.key === key) return pending.result;
   const result = Promise.all(
     names.map(async (name) => {
-      const row = await reachRow(org, name).catch(() => undefined);
+      const row = await reachRow(org, name).catch((error: unknown) => {
+        if (isStorageBlocked(error)) {
+          if (currentMine(org, request)) forgetShared(`mine:${org}`);
+          throw storageBlocked;
+        }
+        return undefined;
+      });
       return [name, row] as const;
     }),
   )

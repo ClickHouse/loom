@@ -57,8 +57,8 @@ import {
 } from "../lib/tokenScope";
 import { TokenReadScopePanel } from "../components/TokenReadScope";
 import { CopyButton } from "../components/CopyButton";
-import { recoverMemberships } from "../lib/recoverMemberships";
-import { forgetShared, sharedCodeRepos, sharedMine, storageBlocked } from "../lib/sharedReads";
+import { isStorageBlocked, recoverMemberships } from "../lib/recoverMemberships";
+import { forgetShared, sharedCodeRepos, sharedMine } from "../lib/sharedReads";
 import {
   collectionPlace,
   collectionTitleOf,
@@ -712,12 +712,11 @@ function TokenForm({
     const saved = registered.current;
     const prefix = saved ? (saved.created === false ? `${existedLine(saved.ns)}. ` : `Created ${saved.ns}. `) : "";
     setRows(null);
-    const reason =
-      error === storageBlocked
-        ? "Allow site storage for Loom to read your session, then retry."
-        : error instanceof ApiError
-          ? errorLine(error, { read: true })
-          : "Check your connection and try again.";
+    const reason = isStorageBlocked(error)
+      ? "Allow site storage for Loom to read your session, then retry."
+      : error instanceof ApiError
+        ? errorLine(error, { read: true })
+        : "Check your connection and try again.";
     setLoadFailure({ message: `${prefix}Could not load your namespaces. ${reason}` });
   };
   const showMemberships = (fresh: MyNamespaceEntry[]) => {
