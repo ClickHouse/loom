@@ -664,7 +664,8 @@ def test_the_journal_files() -> None:
         "529_content_org_lists.sql",
         "530_org_owner_claim_opens_at.sql",
         "531_project_lesson_routing_gate.sql",
-        "532_decision_narrowing_keys_gate.sql",
+        "532_org_delete_schedule.sql",
+        "533_decision_narrowing_keys_gate.sql",
     ]
 
 
