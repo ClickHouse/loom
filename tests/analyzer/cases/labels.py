@@ -18,8 +18,7 @@ what an audience withheld for their label read those rows alone (`label.withheld
 shadow's rows under the scope (`label.list_watermark`). The reads of memory at a past time
 run again under a scope that reads one of a shadow's two kept sets ("kept"), so their
 version, bounds and reduction statements leave out the other's rows
-(`label.kept.memory_repo.past_time`), and so do the upstream rule's ladder and state reads
-(`label.kept.memory_repo.upstream`).
+(`label.kept.memory_repo.past_time`).
 """
 
 from __future__ import annotations
@@ -492,16 +491,6 @@ def cases() -> list[Case]:
             _under_forms(past.drive),
             {**past.axes, "label": ("kept",)},
             past.rows,
-        )
-    )
-    upstream = by_name["memory_repo.upstream"]
-    out.append(
-        Case(
-            "label.kept.memory_repo.upstream",
-            upstream.module,
-            _under_forms(upstream.drive),
-            {**upstream.axes, "label": ("kept",)},
-            upstream.rows,
         )
     )
     return out

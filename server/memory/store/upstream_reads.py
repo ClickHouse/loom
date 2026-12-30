@@ -33,11 +33,6 @@ the identity's list ends above it and reads as cut there, and the rule answers u
 where it would need the versions below. Under the Postgres authority the heads read beside
 the ladder are judged the same way, so an identity whose head is hidden reads as cut even
 before the history holds that head.
-
-Another person's kept version, which lies beside the shared one under the same identity, is
-no version of the key for a reader who does not read its set: the ladder and the state read
-leave it out before a list is cut, and under the Postgres authority its head is no head of
-the identity (`past_time.unkept_and`).
 """
 
 from __future__ import annotations
@@ -48,7 +43,7 @@ from datetime import datetime, timedelta
 from typing import Any, NamedTuple, cast
 from uuid import UUID
 
-from server.core import label_scope, naming, pg
+from server.core import label_scope, pg
 from server.core.background import gather_or_cancel
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
@@ -80,7 +75,7 @@ from server.memory.domain.upstream import (
     merge_change_reads,
 )
 from server.memory.store import pg_memory
-from server.memory.store.past_time import LADDER_VERSIONS, KeyId, scope_filled, unkept_filled
+from server.memory.store.past_time import LADDER_VERSIONS, KeyId, scope_filled
 from server.memory.store.rows import version_time
 
 _SCOPE = "/*scope*/"
@@ -99,9 +94,7 @@ _HOLDERS = """(agent, user_id, session_id, memory_key) IN (
 # `past_time._LADDER_SQL` with the columns the rule reads and, while the condition reads
 # them (`/*label_columns*/`), the label columns `ladder_versions` judges each version by.
 # The move marker is cut out of the trace here, so no trace leaves the server; a
-# `memory.amend` correction and an event distilled from a run are flagged. Another person's
-# kept version is no version of the identity for the request: left out after `FINAL`, since
-# the label set is no column of the sort key, and before the `LIMIT` (`unkept_and`).
+# `memory.amend` correction and an event distilled from a run are flagged.
 _LADDER_VERSIONS_SQL = (
     """
         SELECT namespace, agent, user_id, session_id, memory_key,
@@ -122,7 +115,7 @@ _LADDER_VERSIONS_SQL = (
         PREWHERE org = {org:String} AND /*key*/
           AND """
     + _HOLDERS
-    + """/*unkept_where*/
+    + """
         ORDER BY memory_key, version DESC
         LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
         """
@@ -153,7 +146,7 @@ _OLDEST_ADMITTED_SQL = (
 # The state and cause of each requirement, hypothesis, experiment and decision version of
 # the identities holding a key, newest first as the ladder reads them: kind versions only,
 # so an identity's `per` newest under each name hold every kind version among the `per`
-# the ladder lists there, less the same kept versions.
+# the ladder lists there.
 # What `Version.state` and `Version.state_cause` hold, set only on the versions the
 # ladder lists and judged.
 _VERSION_STATES_SQL = (
@@ -165,7 +158,7 @@ _VERSION_STATES_SQL = (
           AND memory_type IN {{kinds:Array(String)}}
           AND """
     + _HOLDERS
-    + """/*unkept_where*/
+    + """
         ORDER BY memory_key, version DESC
         LIMIT {per:UInt32} BY namespace, agent, user_id, session_id, memory_key
         """
@@ -233,10 +226,7 @@ async def ladder_versions(
     leaves out, and the identity reads as cut there: a hidden head leaves it no version,
     and a hidden version below a readable one never lets the version below it stand for
     its time. An identity's versions under the target and its derived shadow are one list.
-    Another person's kept version, which `label` does not read, is no version of the
-    identity (`past_time.unkept_and`): left out before the list is cut, so it neither cuts
-    the list nor stands for the shared one. A scope with nothing to leave out selects and
-    judges no label column."""
+    A scope with nothing to leave out selects and judges no label column."""
     read = await _ladder(
         org, namespace, keys, scope=scope, label=label, states=states, ch=ch, by_name=False
     )
@@ -317,7 +307,6 @@ async def _ladder(
     if label is None:
         label = await label_scope.scope(org, [namespace])
     sql = _LADDER_VERSIONS_SQL.replace(_SCOPE, scope_and(scope, params))
-    sql = unkept_filled(sql, label, namespace, params)
     if by_name:
         sql = sql.replace(_LABEL_COLUMNS, f", {', '.join(label_scope.DEPENDENT_COLUMNS)}")
     reads = [query_all_sliced(ch, label_scope.fill(sql, label, params), params, "keys")]
@@ -380,10 +369,9 @@ async def version_states(
 ) -> dict[tuple[str, int], VersionState]:
     """The kind state (`record_kinds.state_value`) and cause (`cause_value`) of each
     version of `keys` inside `scope` that holds a state, by (memory_id, version), every
-    identity's newest `LADDER_VERSIONS` kind versions under each name read, less another
-    person's kept versions, as the ladder reads none (`past_time.unkept_and`). The
-    namespace is read by its names alone: a caller sets a state only on a version its
-    ladder lists, which `ladder_versions` judged by its label columns."""
+    identity's newest `LADDER_VERSIONS` kind versions under each name read. The namespace
+    is read by its names alone: a caller sets a state only on a version its ladder lists,
+    which `ladder_versions` judged by its label columns."""
     if not keys:
         return {}
     params: dict[str, Any] = {
@@ -418,18 +406,14 @@ async def pg_head_versions(
     it decides on (`label_scope.every_row`). A caller reads a hidden head's identity as cut
     with no version, as `ladder_versions` reads one, whatever version of it the history
     holds yet: one the history has not received would otherwise leave its older version
-    standing for the key. Another person's kept head, which `label` does not read, is no
-    head of the identity, as the ladder reads no version of it (`past_time.unkept_and`)."""
+    standing for the key."""
     if not pg.enabled():
         return {}, set()
     if label is None:
         label = await label_scope.scope(org, [namespace])
-    shadow, unkept = naming.shadow_of(namespace), label_scope.kept_unread(label, namespace)
     heads: dict[KeyId, tuple[str, int]] = {}
     hidden: set[KeyId] = set()
     for r in await pg_memory.head_versions_at_keys(org, namespace, keys, scope=scope, label=label):
-        if r["namespace"] == shadow and int(r["label_set_id"] or 0) in unkept:
-            continue
         key_id: KeyId = (
             str(r["agent"]),
             str(r["user_id"]),

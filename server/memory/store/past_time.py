@@ -422,25 +422,19 @@ def unkept_and(label: LabelScope, namespace: str, params: dict[str, Any], *, of:
     return f" AND ({of}namespace != {{uk_shadow:String}} OR {term})"
 
 
-def unkept_filled(sql: str, label: LabelScope, namespace: str, params: dict[str, Any]) -> str:
-    """`sql` with the kept sets of `namespace`'s shadow `label` does not read left out at
-    `/*unkept*/`, or as a `WHERE` at `/*unkept_where*/` (`unkept_and`)."""
-    if _UNKEPT not in sql and _UNKEPT_WHERE not in sql:
-        return sql
-    unkept = unkept_and(label, namespace, params)
-    where = "\n        WHERE " + unkept.removeprefix(" AND ") if unkept else ""
-    return sql.replace(_UNKEPT, unkept).replace(_UNKEPT_WHERE, where)
-
-
 async def scope_filled(
     sql: str, scope: ReadFilters, params: dict[str, Any], *, org: str, namespace: str
 ) -> str:
     """`sql` with the caller's read scope at `/*scope*/`, the request's label condition of
     `namespace` at its places (`label_scope.fill`), and the kept sets it does not read left
-    out (`unkept_filled`)."""
+    out at `/*unkept*/`, or as a `WHERE` at `/*unkept_where*/` (`unkept_and`)."""
     label = await label_scope.scope(org, [namespace])
     sql = sql.replace(_SCOPE, scope_and(scope, params))
-    return label_scope.fill(unkept_filled(sql, label, namespace, params), label, params)
+    if _UNKEPT in sql or _UNKEPT_WHERE in sql:
+        unkept = unkept_and(label, namespace, params)
+        where = "\n        WHERE " + unkept.removeprefix(" AND ") if unkept else ""
+        sql = sql.replace(_UNKEPT, unkept).replace(_UNKEPT_WHERE, where)
+    return label_scope.fill(sql, label, params)
 
 
 async def versions_at(
