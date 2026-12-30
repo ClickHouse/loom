@@ -1052,7 +1052,7 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     async def resting_pages(org, namespace, keys, *, limit, ch=None):
         return [page]
 
-    async def readable(org, targets, *, verified=False):
+    async def readable(org, targets):
         return set(targets)
 
     async def document_heads(org, targets, *, deleted=False):
@@ -1069,7 +1069,7 @@ def test_resting_documents_whose_field_classes_cannot_be_read_are_not_listed(
     monkeypatch.setattr(h, "supersede_keys", supersede)
     monkeypatch.setattr(h, "resting_documents", resting_documents)
     monkeypatch.setattr(document_links, "resting_pages", resting_pages)
-    monkeypatch.setattr(link_targets, "readable", readable)
+    monkeypatch.setattr(link_targets, "readable_rows", readable)
     monkeypatch.setattr(link_targets, "document_heads", document_heads)
     monkeypatch.setattr(documents, "page_documents", page_documents)
     monkeypatch.setattr(field_masking, "org_classes", unread)
