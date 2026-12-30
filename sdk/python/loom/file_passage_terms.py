@@ -45,6 +45,20 @@ _BRACES = _COMMON | {"while", "switch", "case", "throw", "try", "catch"}
 _JAVA = _BRACES | {"assert"}
 _ACTIVE = {".py": _PYTHON, ".go": _GO, ".rs": _RUST, ".java": _JAVA}
 _TYPESCRIPT = (".ts", ".mts", ".cts")
+_CALL = re.compile(rb"[\w$](?=[ \t]*\()")
+_ROLE_CALL = re.compile(rb"tor(?=[ \t]*\()", re.I)
+_CALLEE = {
+    "call": "function",
+    "call_expression": "function",
+    "new_expression": "constructor",
+    "method_invocation": "name",
+    "object_creation_expression": "type",
+}
+_MEMBER = {
+    "attribute": "attribute",
+    "member_expression": "property",
+    "selector_expression": "field",
+}
 
 
 _TRANSFER = 2
@@ -121,6 +135,48 @@ def role_terms(text: str, digest: _Digest) -> tuple[tuple[bytes, bytes], ...]:
     )
 
 
+def _callee(node: Node) -> bool:
+    if node.type not in (
+        "identifier",
+        "property_identifier",
+        "field_identifier",
+        "type_identifier",
+    ):
+        return False
+    parent = node.parent
+    if parent and (member := _MEMBER.get(parent.type)):
+        if parent.child_by_field_name(member) != node:
+            return False
+        node, parent = parent, parent.parent
+    if not parent or not (field := _CALLEE.get(parent.type)):
+        return False
+    return parent.child_by_field_name(field) == node
+
+
+def called_names(
+    path: str, source: bytes, candidates: re.Pattern[bytes] = _CALL
+) -> Iterator[tuple[str, int]]:
+    """Yield the terminal name and one-based line of each verified call."""
+    # Parsing is unnecessary when no name has the requested suffix.
+    if not candidates.search(source):
+        return
+    extension = path[path.rfind(".") :]
+    if extension in (*_TYPESCRIPT, ".js", ".mjs", ".cjs"):
+        extension = ".ts"
+    if not (parser := _parser(extension)):
+        return
+    try:
+        root = parser.parse(source).root_node
+    except (ValueError, OverflowError):
+        return
+    if root.has_error or root.descendant_count > 30_000:
+        return
+    for match in candidates.finditer(source):
+        node = root.descendant_for_byte_range(*match.span())
+        if node and node.end_byte == match.end() and _callee(node):
+            yield source[node.start_byte : node.end_byte].decode(), node.start_point.row + 1
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class Document:
     path: str
@@ -136,24 +192,12 @@ def build(
     catalog: FileCatalog, verified: Mapping[str, str], digest: _Digest
 ) -> tuple[tuple[Document, ...], connections.Links]:
     masks: dict[str, bytearray] = {}
-    calls: dict[str, set[tuple[bytes, int]]] = defaultdict(set)
-
-    def record_role(path: str, line: int, name: str) -> None:
-        # A role can be local or imported without a link to another indexed file.
-        if name.lower().endswith("tor") and (parts := _parts(name)):
-            calls[path].add((digest(parts[-1]), (line - 1) // passages.SECTION_LINES))
-
     links = connections.build(
-        catalog,
-        verified,
-        digest,
-        terms=lambda text: terms(text, digest),
-        masks=masks,
-        on_call=record_role,
+        catalog, verified, digest, terms=lambda text: terms(text, digest), masks=masks
     )
     if len(masks) < 2 or any(passages._eligible(path) and path not in masks for path in verified):
         return (), MappingProxyType({})
-    docs = _build(verified, masks, digest, calls)
+    docs = _build(verified, masks, digest)
     return docs, links if docs else MappingProxyType({})
 
 
@@ -219,10 +263,7 @@ def _type_only(parser: Parser, source: bytes) -> bool:
 
 
 def _build(
-    verified: Mapping[str, str],
-    masks: dict[str, bytearray],
-    digest: _Digest,
-    calls: Mapping[str, set[tuple[bytes, int]]],
+    verified: Mapping[str, str], masks: dict[str, bytearray], digest: _Digest
 ) -> tuple[Document, ...]:
     """Discard the temporary lexicon when source indexing finishes."""
     remaining = _MAX_TOKENS
@@ -293,7 +334,11 @@ def _build(
                 sha256(source).digest(),
                 bytes(active),
                 type_only,
-                frozenset(calls.get(path, ())),
+                frozenset(
+                    (digest(parts[-1]), (line - 1) // passages.SECTION_LINES)
+                    for name, line in called_names(path, source, _ROLE_CALL)
+                    if (parts := _parts(name))
+                ),
             )
         )
     return tuple(docs)

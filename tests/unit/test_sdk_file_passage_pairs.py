@@ -567,6 +567,8 @@ def test_single_file_needs_distinct_code_for_each_action_in_one_passage() -> Non
         ("Gateway(transfer)", "from .tax import (\n    Calculator,\n)\n", "", ()),
         ("Gateway(transfer)", "alias = Calculator\n", "", ()),
         ("Gateway(transfer)", "class Calculator(Base): pass\n", "", ()),
+        ("Gateway(transfer)", "class \\\n    Calculator(Base): pass\n", "", ()),
+        ("Gateway(transfer)", "match value:\n    case Calculator(): pass\n", "", ()),
         ("Calculator(transfer)", "from .tax import Calculator\n", "", ("lib/payment.py",)),
     ],
 )
