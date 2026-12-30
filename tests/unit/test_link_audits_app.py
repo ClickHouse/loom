@@ -1299,7 +1299,11 @@ async def test_a_status_that_misses_the_serving_index_moves_no_figure_with_a_hid
     monkeypatch.setattr(item_links_read, "scope_for", scope_for)
     monkeypatch.setattr(sources_store, "index_sources_of", index_sources_of)
     monkeypatch.setattr(source_profile, "read_org", read_org)
-    monkeypatch.setattr(store, "org_label_counts", lambda org: org_label_counts(org, ch=labels_ch))
+    monkeypatch.setattr(
+        store,
+        "org_label_counts",
+        lambda org: org_label_counts(org, ch=labels_ch),  # type: ignore[arg-type]
+    )
 
     async def call(hidden: bool) -> _Figures:
         link_audits._serving.clear()

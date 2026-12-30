@@ -733,12 +733,13 @@ the start.
 Open Review queue → **Link audits**, pick the extractor and label each sample. A sample
 shows the text that matched, with the item it was found in, the relation and both ends.
 **Skip** leaves a sample for later. The header shows the counts, the interval and, while
-the version's links are leads, how many more correct labels would make them strong. The
-counts are of the samples you can read; the interval, the verdict and the labels still
-needed count every label of the version, including labels on items you cannot read. A
-shipped rule below the floor needs only enough to lift its share of correct labels to
-the floor, fewer than a pass needs. A sample whose item no longer holds the
-match shows no text and offers only **Skip**, and no later draw shows it again; nor does
+the version's links are leads, how many more correct labels the samples you can read would
+need to pass. The counts, the interval and that number are of the samples you can read.
+Whether the links are strong or leads, and whether the version is below the floor, are
+decided over every label of the version, including labels on items you cannot read, so
+they can differ from what your interval shows. A shipped rule below the floor needs only enough to lift its share of
+correct labels to the floor, fewer than a pass needs. A sample whose item no longer holds
+the match shows no text and offers only **Skip**, and no later draw shows it again; nor does
 one whose item was deleted. The server refuses a label of a sample whose item changed
 after the draw (409 `audit_sample_stale`): a card whose label is refused so, or whose
 sample is gone, leaves without a skip, and a later draw cuts a changed one again from the

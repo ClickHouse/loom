@@ -290,7 +290,7 @@ describe("The Review queue's Link audits tab", () => {
     render(<LinkAuditsPanel />);
     expect(await screen.findByText("Links are strong")).toBeInTheDocument();
     expect(auditCalls(fetchMock)[0]).toMatchObject({ source: "wiki", extractor: "page_refs" });
-    expect(screen.getByText("Every sample of this version is labelled.")).toBeInTheDocument();
+    expect(screen.getByText("Every sample you can read is labelled.")).toBeInTheDocument();
   });
 
   // Fails if a card of an owner changed since the draw shows text the span no longer counts,
@@ -349,9 +349,9 @@ describe("The Review queue's Link audits tab", () => {
     // The label's answer leaves no card, and the next draw is under way.
     await waitFor(() => expect(answers).toHaveLength(3));
     expect(screen.getByRole("status", { name: "Loading samples" })).toBeInTheDocument();
-    expect(screen.queryByText("Every sample of this version is labelled.")).toBeNull();
+    expect(screen.queryByText("Every sample you can read is labelled.")).toBeNull();
     answers[2](json(audit({ labels: 1, correct: 1, unlabelled: 0 })));
-    expect(await screen.findByText("Every sample of this version is labelled.")).toBeInTheDocument();
+    expect(await screen.findByText("Every sample you can read is labelled.")).toBeInTheDocument();
     expect(screen.queryByRole("status", { name: "Loading samples" })).toBeNull();
   });
 
@@ -432,7 +432,7 @@ describe("the audit's words", () => {
   // Fails if a draw that answers no card calls a version with no label fully labelled.
   it("says why a draw shows no card", () => {
     expect(emptyWords({ labels: 3, unlabelled: 2 }, 2)).toBe("Every sample drawn is labelled or skipped.");
-    expect(emptyWords({ labels: 3, unlabelled: 0 }, 0)).toBe("Every sample of this version is labelled.");
+    expect(emptyWords({ labels: 3, unlabelled: 0 }, 0)).toBe("Every sample you can read is labelled.");
     expect(emptyWords({ labels: 0, unlabelled: 0 }, 0)).toBe("No link of this version can be sampled right now.");
     expect(emptyWords({ labels: 0, unlabelled: 2 }, 0)).toBe("No link of this version can be sampled right now.");
   });

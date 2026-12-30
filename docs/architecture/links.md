@@ -1463,32 +1463,39 @@ row, a check a repeat of the call must pass or the audience's cut, reaches the r
 for a row they keep (`link_targets.readable_rows`), and nothing for the decisions and
 records they resolve (`item_links_read._unnoted`).
 
-**Counts.** An answer's `labels`, `correct`, `incorrect` and `unlabelled` count only the
+**Counts.** An answer's `labels`, `correct`, `incorrect` and `unlabelled`, the interval's
+`lower_bound` and `upper_bound`, and `labels_to_promote` are computed over only the
 samples the caller may read, so two admins who read different items read different
-counts, and a sample one of them may not read moves neither its counts nor its figures. A
-sample counts when the caller's link scope reads the source's items where the sample is
-stored and the caller may read its owner and both ends: the check `label` passes, made by
-`_readable` as for the samples answered (`link_audits._counted`). A sample whose owner
-was deleted or is left out of reads of its namespace counts for no caller, and so does one
-whose check could not verify, which marks the answer the server's. The counts judge the
-version's first 2,000 samples in sample-id order (`SAMPLES_COUNTED`, twice the most
-labels `knowledge_extractor_audit_min_labels` can ask for): a sample past them counts in
-none of them, so a version that holds more counts short. Each call reads the version's
-labels in one statement and those samples in one more, then checks their owners and ends
-in the reads `label`'s check makes, each in as many statements as its parameter needs:
-the private work grows with the samples the version holds, up to that bound. On
-clickhouse-local, over 180,600 samples of 60 versions with 3,600 rows of the version read
-in two parts, the samples' read with `LIMIT 2000` read 590 KB (418 KB compressed) in
-11 ms against the 1.04 MB the walk's read of every sample takes. Its `read_rows` reads
-8,288 where the label read reads 5,384, because the second step of lazy materialization
-counts again the rows it takes.
+figures, and a sample one of them may not read moves no field of its answer but `serving`
+and `verdict`, and none of its request's figures. A sample counts when the caller's link
+scope reads the source's items where the sample is stored and the caller may read its
+owner and both ends: the check `label` passes, made by `_readable` as for the samples
+answered (`link_audits._counted`). A sample whose owner was deleted or is left out of
+reads of its namespace counts for no caller, and so does one whose check could not
+verify, which marks the answer the server's. The counts read every live sample of the
+version, 2,000 at a time in sample-id order (`COUNT_PAGE`), each page after the last
+sample id of the page before, and check each page's owners and ends in the reads
+`label`'s check makes, so the private work grows with the samples the version holds. A
+version holds about as many samples as it has labels, and one draw's waiting samples
+more, since a draw answers the waiting samples before it draws others. On
+clickhouse-local, over rows generated on the tables' schema with every sample readable,
+the private work of a `status` call read 9,204 rows (819 KB) in 7 statements at 2,000
+samples, and 157,876 rows (14.0 MB) in 31 statements at 10,000: under `FINAL`, each page's
+read reads the version's samples from the page's first to the last, and each page's head
+reads read the `documents` granules that hold its owners and ends. Since every call takes
+the caller's link scope, a `status` answer also carries what building it notes: the
+request is marked mirrored when the caller's reads hold a mirrored source it is admitted
+to, and it carries the `mirror_unread` and `extractor_links_lead` notes.
 
-The serving verdict is the one exception: `serving`, `verdict`, `lower_bound`,
-`upper_bound` and `labels_to_promote` are the version's, every label counted, those of
-samples the caller may not read too. The verdict decides the authority the version's
-links serve at for every reader ([serving](#extractor-audits)), so it is a property of
-the extractor version, not of the rows one caller reads; the interval is then computed over
-more labels than `labels` counts whenever a sample the caller may not read is labelled.
+`serving` and `verdict` are the exception: they are the version's, every label counted,
+those of samples the caller may not read too. They decide the authority the version's
+links serve at for every reader ([serving](#extractor-audits)), so they are a property of
+the extractor version, not of the rows one caller reads. The interval and
+`labels_to_promote` stay the caller's, since an interval over every label, or a count of
+labels to promote from it, gives back how many labels the caller may not read and how
+many of those are correct. So the interval an answer shows can lie on the other side of
+the floor from its verdict, and `labels_to_promote` is null unless the version's links
+serve leads.
 
 **Worklist and counts.** The `extractor_audit_due` worklist kind lists, for a namespace
 admin, each current version of the namespace's sources that serves leads, with the labels

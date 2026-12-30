@@ -24,9 +24,10 @@ import { useUrlParam } from "../../lib/useUrlParam";
 
 /**
  * Link audits — a namespace admin labels samples of one source extractor's links correct or
- * incorrect. The labels' interval against the precision floor decides whether the
- * extractor's links are read as strong or as leads. The picker lists every extractor the
- * namespace's sources run, those whose links are leads first; the address keeps the one
+ * incorrect. The interval of every label of the version against the precision floor decides
+ * whether the extractor's links are read as strong or as leads; the header's counts and
+ * interval are those of the samples the admin may read. The picker lists every extractor
+ * the namespace's sources run, those whose links are leads first; the address keeps the one
  * picked (`audit_source`, `audit_extractor`), which an Extractor audits worklist entry and
  * a source's Audit links set. Each card shows the text that matched, its item, the relation
  * and both ends, with Correct, Incorrect and Skip in Tab order (Skip alone on a card whose
@@ -68,11 +69,11 @@ export function promoteWords(a: Pick<LinkAudit, "serving" | "verdict" | "labels_
 }
 
 /** Why a draw shows no card: every sample drawn is labelled or skipped, every sample of
- *  the version is labelled, or no link of it can be drawn now (none live, none the admin
- *  may read, or the draws went through every link this hour). */
+ *  the version the admin may read is labelled, or no link of it can be drawn now (none
+ *  live, none the admin may read, or the draws went through every link this hour). */
 export function emptyWords(a: Pick<LinkAudit, "labels" | "unlabelled">, skipped: number): string {
   if (a.unlabelled > 0 && skipped > 0) return "Every sample drawn is labelled or skipped.";
-  if (a.labels > 0 && a.unlabelled === 0) return "Every sample of this version is labelled.";
+  if (a.labels > 0 && a.unlabelled === 0) return "Every sample you can read is labelled.";
   return "No link of this version can be sampled right now.";
 }
 
@@ -326,8 +327,9 @@ function ExtractorAudit({ source, extractor }: { source: string; extractor: stri
   );
 }
 
-/** The counts, the interval and the floor as percentages, how its links are read and what
- *  would promote it; updated from each label's answer. */
+/** The counts and the interval of the samples the admin may read, the floor as a
+ *  percentage, how the version's links are read and what would promote it; updated from
+ *  each label's answer. */
 function AuditHeader({ audit, headingRef }: { audit: LinkAudit; headingRef: RefObject<HTMLDivElement> }) {
   const promote = promoteWords(audit);
   return (
