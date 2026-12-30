@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import clickhouse_connect
 import pytest
+import pytest_asyncio
 from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 import server.core.ch as ch_mod
@@ -21,12 +22,24 @@ from server.core.errors import BackendTimeoutError
 from server.transport._common import _busy_lease
 from tests.unit.ch_fake import server_error
 from tests.unit.claims_fake import FakeLockTable, keys_one_by_one, lease_rows
+from tests.unit.clock_fake import ManualClock, idle_time
 
 
 @pytest.fixture(autouse=True)
 def _keys_one_by_one(monkeypatch: pytest.MonkeyPatch) -> None:
     """The multi-key tests here stub `leases.take`; a one-key fence takes no wave."""
     keys_one_by_one(monkeypatch)
+
+
+@pytest_asyncio.fixture
+async def idle_loop() -> AsyncIterator[ManualClock]:
+    """The test's loop on a clock that moves only while every task waits
+    (`clock_fake.idle_time`). An admission ends its wait on the module's clock or on the
+    loop's, whichever is first: a test that sets the module's clock takes this fixture, so
+    the time its own steps take on the host ends no wait."""
+    loop = asyncio.get_running_loop()
+    with idle_time(loop, ManualClock(t=loop.time())) as clock:
+        yield clock
 
 
 @pytest.mark.asyncio
@@ -185,7 +198,7 @@ async def test_batch_release_does_not_overload_its_own_pool(monkeypatch, pool):
 
 
 @pytest.mark.asyncio
-async def test_waiting_batch_releases_partial_admission_before_retry(monkeypatch):
+async def test_waiting_batch_releases_partial_admission_before_retry(monkeypatch, idle_loop):
     held = set()
     attempts = iter(["a", None, "a", "b"])
     elapsed = 0.0
@@ -216,7 +229,7 @@ async def test_waiting_batch_releases_partial_admission_before_retry(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_admission_wait_stops_at_its_deadline(monkeypatch):
+async def test_admission_wait_stops_at_its_deadline(monkeypatch, idle_loop):
     elapsed = 0.0
 
     async def pause(delay):
@@ -382,7 +395,7 @@ async def test_zero_wait_refuses_after_one_attempt(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_writer_can_finish_after_its_admission_budget(monkeypatch):
+async def test_writer_can_finish_after_its_admission_budget(monkeypatch, idle_loop):
     loop = asyncio.get_running_loop()
     deadlines = []
     native_timeout = asyncio.timeout_at
@@ -399,6 +412,8 @@ async def test_writer_can_finish_after_its_admission_budget(monkeypatch):
     monkeypatch.setattr(writes.leases, "take", AsyncMock(return_value=lease))
     monkeypatch.setattr(writes.leases, "work_left", lambda *args: 24)
     monkeypatch.setattr(writes.leases, "release_shielded", release)
+    # The admission's two clocks are one, which moves only for the wait in the block.
+    monkeypatch.setattr(writes, "time", idle_loop)
     async with writes.fenced_many(["key"], wait_s=0.05):
         admission_end = deadlines[0].when()
         handle = loop.call_at(admission_end + 0.001, complete.set)
@@ -657,7 +672,7 @@ async def test_a_busy_fence_names_the_key_found_busy(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_an_admission_past_its_wait_names_the_last_busy_fence(monkeypatch) -> None:
+async def test_an_admission_past_its_wait_names_the_last_busy_fence(monkeypatch, idle_loop) -> None:
     elapsed = 0.0
 
     async def pause(delay):
@@ -680,7 +695,9 @@ async def test_an_admission_past_its_wait_names_the_last_busy_fence(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_a_busy_take_that_uses_up_the_wait_is_an_admission_deadline(monkeypatch) -> None:
+async def test_a_busy_take_that_uses_up_the_wait_is_an_admission_deadline(
+    monkeypatch, idle_loop
+) -> None:
     elapsed = 0.0
     attempts = 0
 
@@ -801,7 +818,7 @@ async def test_the_first_failing_key_of_a_wave_decides_its_refusal(monkeypatch) 
 
 
 @pytest.mark.asyncio
-async def test_a_wait_refused_after_a_pause_names_the_busy_lease(monkeypatch) -> None:
+async def test_a_wait_refused_after_a_pause_names_the_busy_lease(monkeypatch, idle_loop) -> None:
     elapsed = 0.0
     takes = 0
 
@@ -826,7 +843,7 @@ async def test_a_wait_refused_after_a_pause_names_the_busy_lease(monkeypatch) ->
 
 
 @pytest.mark.asyncio
-async def test_a_take_that_uses_up_the_wait_names_the_busy_lease(monkeypatch) -> None:
+async def test_a_take_that_uses_up_the_wait_names_the_busy_lease(monkeypatch, idle_loop) -> None:
     elapsed = 0.0
 
     async def take(name, **kw):
@@ -873,7 +890,7 @@ async def test_a_take_the_admission_timer_ends_names_the_busy_lease(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_a_take_won_past_the_deadline_is_released_and_names_the_busy_lease(
-    monkeypatch,
+    monkeypatch, idle_loop
 ) -> None:
     elapsed = 0.0
     takes = 0
@@ -905,7 +922,7 @@ async def test_a_take_won_past_the_deadline_is_released_and_names_the_busy_lease
 
 @pytest.mark.asyncio
 async def test_a_waiting_wave_over_a_live_key_names_that_key_at_its_deadline(
-    monkeypatch,
+    monkeypatch, idle_loop
 ) -> None:
     elapsed = 0.0
 
@@ -937,7 +954,7 @@ async def test_an_expired_write_lease_is_its_own_kind(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_counting_admission_records_each_send_it_gathers(monkeypatch) -> None:
+async def test_counting_admission_records_each_send_it_gathers(monkeypatch, idle_loop) -> None:
     from server.core import leases
 
     elapsed = 0.0

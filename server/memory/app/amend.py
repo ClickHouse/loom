@@ -17,9 +17,11 @@ The checks are a revision's (ownership, lock, expiry, hash precondition, size, r
 value, and the insert's own review and refusal checks), so the call writes nothing
 memory.set would refuse for the caller and the key. The correction is the caller's text,
 so it carries the label the caller's reads give it joined with the head's, as a revision
-does (`write.revision_label`, `write.revised_label`), and the copy keeps the head's. The
-head's text does not change, so there is no embedding call, conflict read, supersession,
-graph projection or webhook event.
+does (`write.revision_label`, `write.revised_label`), and the copy keeps the head's. A
+correction of a row of the target whose label only the derived shadow carries is refused
+(`refused_apart`), where memory.update hands such a revision to memory.set. The head's
+text does not change, so there is no embedding call, conflict read, supersession, graph
+projection or webhook event.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 from fastapi import HTTPException
 
@@ -57,7 +59,7 @@ from server.memory.app.update import (
     refuse_hidden_text,
     update_sensitivity,
 )
-from server.memory.app.write import revised_label, revision_label
+from server.memory.app.write import StoredApart, revised_label, revision_label
 from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import amend_trace
 from server.memory.domain.labels import LabelSet
@@ -65,10 +67,32 @@ from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.past_time import world_start
 from server.memory.domain.provenance import source_class_for
 from server.memory.store.rows import MemoryRow, amend_versions, json_column
+from server.observability import metrics
 
 log = logging.getLogger("loom.memory.amend")
 
 _OP = "memory.amend"
+# The reason of an amend whose correction's label only a row of the derived shadow carries,
+# over a row stored in its target (`refused_apart`).
+STORED_APART: Final = "amend_stored_apart"
+STORED_APART_TEXT: Final = (
+    "memory.amend corrects a past span where its memory is stored, served to every reader "
+    "of its namespace, and this correction draws on namespaces, a person or restricted "
+    "documents that not every reader there reads, so it could only be stored apart from "
+    "the memory. Nothing was written. Revise the memory with memory.update, which stores "
+    "such a version apart and supersedes the memory there, or amend it from a run that "
+    "read none of them."
+)
+
+
+def refused_apart(apart: StoredApart) -> ValidationError:
+    """The 422 `amend_stored_apart` of a correction whose label only a row of the derived
+    shadow carries, over a row of the target (`write.StoredApart`): a corrected past span
+    under the other name means nothing, as the head's text there does not change. One drawn
+    from per-item reads is counted as a refused write drawn from a mirror."""
+    if apart.stored.items:
+        metrics.count_write_derived_from_mirror("refused", apart.stored.writer_kind)
+    return ValidationError(STORED_APART_TEXT, reason=STORED_APART)
 
 
 def _not_found(input: MemoryAmendInput) -> MemoryAmendOutput:
@@ -233,7 +257,10 @@ async def handle_memory_amend(input: MemoryAmendInput) -> MemoryAmendOutput:
     sha = sha256_value(input.value)
     enforce_char_limit(head.char_limit, serialized)
     policy = await refuse_blacklisted(input.org, head.namespace, serialized)
-    label = await revised_label(input.org, computed, head)
+    try:
+        label = await revised_label(input.org, computed, head)
+    except StoredApart as apart:
+        raise refused_apart(apart) from None
 
     correction_version, head_version = amend_versions(head)
     correction = await _correction_row(

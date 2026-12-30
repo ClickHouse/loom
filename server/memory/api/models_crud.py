@@ -926,8 +926,17 @@ class MemorySetInput(
     # an entry of a bulk write that reinforces nothing (memory.import) written alone.
     _reinforce: bool = PrivateAttr(default=True)
     # Not on the wire: the op its audit row names; a bulk write's entry written alone for
-    # its label is audited as the bulk op.
+    # its label is audited as the bulk op, a revision handed to memory.set as its own.
     _audited_as: str = PrivateAttr(default="memory.set")
+    # Not on the wire: a revision of the version the write is served that memory.update or
+    # memory.update_by_id hands to memory.set (`update._revise_apart`), which keeps a
+    # revision's meaning: the version's expiry stays unless `clear_expiry` (its `revive`),
+    # with no type retention or sensitive retention window started, and a restatement of
+    # another row is stored as that row's duplicate, not skipped (`update.status_columns`).
+    _revision: bool = PrivateAttr(default=False)
+    # Not on the wire: the code concepts the row stores, a revision's (`_revision`); a
+    # memory.set of its own stores none.
+    _concepts: list[str] = PrivateAttr(default_factory=list)
     # The user the request named, before a label that names a person filed the row under
     # that person (`labels.file_under_person`, `write._kept_beside`).
     _asked_user: str = PrivateAttr(default="")
@@ -2510,14 +2519,14 @@ class MemoryRedactOutput(BaseModel):
     refused_head: bool = False  # True when the target was the live head
     # UTC time of the scrub; None when nothing was redacted.
     redacted_at: datetime | None = None
-    # The cached answers (the model response cache and code.ask's) whose window or quoted
-    # memory keys held the redacted key, a profile key the redact reached or a shared
-    # copy's key, deleted with it: the stored text that quoted the value. A profile key is
-    # shared by every user's profile, so its rows are deleted across the org.
+    # The cached answers of the memory's own namespace (the model response cache's and
+    # code.ask's) that listed the redacted key, a profile key the redact reached or a
+    # shared copy's key, deleted with it. One of another namespace that listed the key is
+    # deleted too and not counted.
     cache_rows_deleted: int = 0
-    # Stored `memory.ask` precedents that quoted the redacted key, a profile key the
-    # redact reached or a shared copy's key, deleted with it, across the org for a
-    # profile key.
+    # The stored `memory.ask` precedents of the memory's own namespace that listed the
+    # redacted key, a profile key the redact reached or a shared copy's key, deleted with
+    # it. One of another namespace that listed the key is deleted too and not counted.
     precedent_rows_deleted: int = 0
     # The typed records of a decision, requirement, hypothesis or experiment deleted with the
     # redacted versions they were written with: records, not rows. 0 for any other memory

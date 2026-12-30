@@ -593,10 +593,13 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
 - `accept` writes the suggested text as that person's revision and keeps the pin and the
   protection. It takes `text` alone, and not one that is withheld: any other change is made
   on the memory, which settles the request. The text is labelled as that person's
-  `memory.update_by_id` of it would be: what their run read is joined with the memory's
-  label, and a label the memory cannot carry where it is refuses the accept, 422
-  `label_too_wide` or `derived_from_mirror`, or 503 `derivation_pending` while the run's
-  record cannot be read, with nothing written and the request still open
+  `memory.update_by_id` of it would be, and stored or refused as that revision is: what
+  their run read is joined with the memory's label; a shared memory whose new label not
+  every reader of the namespace reads is written as `memory.set` writes the same text,
+  stored apart under the memory's id, while the memory still holds the text they read
+  (409 `MEMORY_MOVED` otherwise). A label the memory cannot carry refuses the accept
+  (422), and 503 `derivation_pending` answers while the run's record cannot be read, with
+  nothing written and the request still open
   ([revisions](../../architecture/labels.md#revisions)).
 - `reject` writes nothing to the memory. Rejects of one change sent together record one
   decision: the one that waited answers `decided: false` with `rejected`, or 503

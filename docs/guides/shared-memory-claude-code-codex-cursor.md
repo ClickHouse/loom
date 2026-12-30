@@ -135,3 +135,7 @@ Connect both to the same ClickHouse Loom MCP endpoint with tokens for the same n
 ### Can several chats on the same project see what the others learned?
 
 Yes, when each one is connected to the same ClickHouse Loom server. Memory lives on the server rather than in one chat's context, so a lesson one session saves is searchable from every other connected session on that project, whichever client it runs in.
+
+### What happens when I hit the Claude Code limit and switch to Codex?
+
+The session brief one client saved is what Codex reads when you ask for it. The working-memory note stays with Claude Code and is not in Codex's session-start primer. [Switch between Claude Code and Codex without re-explaining everything](switch-between-claude-code-and-codex.md).

@@ -529,7 +529,7 @@ class DerivedFromMirrorError(ValidationError):
     """422 VALIDATION_FAILED, reason `derived_from_mirror`: a copy or a source's upload
     whose label would name an access-mirrored namespace (`namespaces`), or carry per-item
     entries, which it cannot carry, and decision or review text per-item reads attribute,
-    and a revision's label over a row stored in its namespace.
+    and the label of a revision of a kind row stored in its namespace.
     A write that stores content takes such reads into its per-item entries instead
     (`PerItemLabelOverLimitError` past the most one row carries). `items` holds the
     documents review text of a decision stored in a mirror drew on beside the decision's
@@ -640,8 +640,6 @@ class LabelTooWideError(ValidationError):
     typed record, which is stored in its namespace too, names a namespace or a person, or
     removes a namespace its writer's memory row does not, or a revision or move of a kind
     row (a decision, requirement, hypothesis or experiment) of the namespace names one
-    (`limit` 0);
-    `revision`, a revision written in place over a row stored in its namespace names one
     (`limit` 0). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
@@ -2183,33 +2181,9 @@ class OrgNameRetiredError(LoomServerError):
         super().__init__(f"org {quoted_name(org)} was deleted, and its name is retired", org=org)
 
 
-class OrgNotSuspendedError(LoomServerError):
-    """409 — `org.delete` names an org that is not suspended: a platform admin suspends an
-    org with org.update before deleting it (docs/architecture/cells.md, "Deleting an
-    org"). Nothing was written."""
-
-    code = "ORG_NOT_SUSPENDED"
-    status_code = 409
-
-    def __init__(self, message: str, org: str) -> None:
-        super().__init__(message, org=org)
-
-
-class OrgDeleteGraceError(LoomServerError):
-    """409 — `org.delete` names an org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago,
-    with no `immediate` (docs/architecture/cells.md, "Deleting an org"). Nothing was
-    written; delete it after `deletable_at`, or with `immediate` and a reason."""
-
-    code = "ORG_DELETE_GRACE"
-    status_code = 409
-
-    def __init__(self, message: str, org: str, deletable_at: str) -> None:
-        super().__init__(message, org=org, deletable_at=deletable_at)
-
-
 class OrgRegistryRequiredError(LoomServerError):
-    """409 — `org.delete` on a first cell whose org registry is not required yet: a deleted
-    org has no live row, and only a required registry refuses an org with none
+    """409 — `org.delete` on a cell whose org registry is not required yet: a deleted org
+    has no live row, and only a required registry refuses an org with none
     (docs/architecture/cells.md, "The org registry"). Nothing was written; an operator makes
     the registry required first."""
 

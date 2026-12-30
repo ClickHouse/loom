@@ -575,21 +575,32 @@ memory drawer's History section send the same call.
 `memory.update`, `memory.update_by_id` and `memory.amend` label the content they send as
 `memory.set` labels a write, from what the caller's runs read, joined with the row's
 label: a correction drawn from a namespace that some readers of the row do not read is
-served only to readers of both. The revision stays where its row is, under its namespace
-and user, so one the row cannot carry there is refused with nothing written:
+served only to readers of both. A revision keeps who reads its row, its user and kept
+entries: one that would move the row to the other side of its key is refused 422
+`renamed_readers` with nothing written (a label that keeps the row for one person or
+writer, shares a kept row, or files a shared row under the one person a bot reads for),
+and one whose person entry names another user's row 422 `person_entry_user`. Namespaces,
+document items and a person entry otherwise only narrow who is served the row: a bot
+reading for a person revises that person's own row, and other readers are no longer
+served it.
 
-- 422 `label_too_wide` with `cause: revision`, or `derived_from_mirror` when it draws on
-  restricted documents, for a row every reader of the namespace reads; `cause: record` for
-  such a decision, requirement, hypothesis or experiment.
-- 422 for one that would move the row to the other side of its key: a label that keeps
-  the row for one person or writer, shares a kept row, or files a shared row under the
-  one person a bot reads for, and `person_entry_user` for another user's row. Namespaces
-  and a person entry otherwise only narrow who is served the row: a bot reading for a
-  person revises that person's own row of the derived shadow in place, and other readers
-  are no longer served it.
+Where the row is served to every reader of its namespace and the new label is not, the
+revision cannot stay where the row is:
 
-Save such text with `memory.set`, which serves it only to the readers its label admits. A
-revision that sends no content, such as a new `char_limit` or a revival, keeps the row's
+- `memory.update` and `memory.update_by_id` write it as `memory.set` writes the same text:
+  the new version is stored apart from the namespace's shared rows under the row's memory
+  id, the shared row is deleted, and the audit row names the revision's op. The fields
+  keep a revision's meaning: `char_limit` as sent (none drops the cap), the row's expiry
+  kept unless `revive` clears it, the row's tags, concepts and entities unless sent, and a
+  text another row already holds stored as that row's duplicate. A resend with the same
+  `Idempotency-Key` answers that version. Under a review rule the text is refused as a
+  revision's is, not held as a proposal.
+- `memory.amend` refuses it, 422 `amend_stored_apart`: a corrected past span apart from
+  the current text means nothing. Revise the memory with `memory.update`.
+- A decision, requirement, hypothesis or experiment is refused, 422 `label_too_wide` with
+  `cause: record`, or `derived_from_mirror` when it draws on restricted documents.
+
+A revision that sends no content, such as a new `char_limit` or a revival, keeps the row's
 label. See [revisions](../../architecture/labels.md#revisions).
 
 ## Provenance fields
@@ -1227,7 +1238,8 @@ the `source_trace` a write carried and does not verify that the text came from i
 `readable` means the caller can read every id of `refs`: a conversation with a live
 message in the caller's [session reach](../../architecture/security.md#session-reach), a
 review candidate, a run, both sessions of a contrast, a document of the
-namespace, or a memory's key live in the namespace the trace names
+namespace as `knowledge.get` serves it (one a labelled write stored in the namespace's
+derived shadow included), or a memory's key live in the namespace the trace names
 (`memory:<namespace>/<key>`), which the caller reads. `unavailable` means at least one
 cannot be read. A source that does not
 exist and one the caller may not read are that one state, and it serves no id, so the
