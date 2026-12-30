@@ -133,7 +133,9 @@ describe("Sample mode on the picked namespace", () => {
     expect(option).toHaveAttribute("aria-disabled", "true");
     // styles.css gives it the button group's disabled look.
     expect(option).toHaveAttribute("data-unavailable", "group");
-    expect(option).toHaveAccessibleDescription("Needs writer on team. An admin of it can grant that.");
+    expect(option).toHaveAccessibleDescription(
+      "Sample is unavailable. Needs writer on team. An admin of it can grant that.",
+    );
     await user.click(option);
     expect(urlParam("decisions_mode")).toBeNull();
     await waitFor(() => expect(listReviewQueue).toHaveBeenCalled());
