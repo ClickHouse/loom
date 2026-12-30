@@ -1163,11 +1163,11 @@ whose `hold_waits` rows no active hold names any more, and writes the rows' done
 run out. A pass walks the shards, a shard's namespaces and, in a namespace with more than a
 page of them, the waiting rows from one picked at random and wrapping round once, so the
 rows a hold still names, which every pass reads again, do not keep the walk from the rows
-after them. A hold whose release fails waits for a later pass, and a shard that cannot be
-read, or a namespace whose holds cannot be read or whose step fails, waits for a later pass,
-while the others run. Each of these is noted on the pass as a failure, except holds that
-cannot be read. A namespace being moved, restored or dropped leaves its holds for a later
-pass, and a pass cut short runs again to the same end. The
+after them. A hold whose release fails, a shard that cannot be read, and a namespace whose
+holds cannot be read or whose step fails each wait for a later pass, while the others run.
+Each of these is noted on the pass as a failure, except holds that cannot be read. A
+namespace being moved, restored or dropped leaves its holds for a later pass, and a pass cut
+short runs again to the same end. The
 [compaction pass](content-shards.md#the-compaction-pass) deletes a wait's rows, the user's
 id with them, 90 days after its done row. A done row goes to the shard alone: a restore that
 loses it leaves the wait to a later pass, whose user step finds nothing left to end.
