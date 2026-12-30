@@ -1053,12 +1053,27 @@ describe("the token form", () => {
     );
   });
 
-  it("says so, and creates nothing, when your namespaces cannot be read", async () => {
+  it("waits for a fresh membership read on retry without discarding the token name", async () => {
     vi.mocked(listMine).mockRejectedValue(new Error("down"));
     render(<Setup />);
-    expect(await screen.findByText(/Could not load your namespaces/, undefined, WAIT)).toBeInTheDocument();
+    expect(await screen.findByText(/Could not load your namespaces/, undefined, WAIT)).toHaveTextContent(
+      "Check your connection",
+    );
     expect(screen.getByTestId("token-saves-loading")).toHaveTextContent("Unknown");
-    expect(screen.getByRole("button", { name: /Create token/ })).toBeDisabled();
+    await userEvent.click(screen.getByRole("radio", { name: "Standard token" }));
+    const create = screen.getByRole("button", { name: /Create token/ });
+    expect(create).toBeDisabled();
+    const name = screen.getByRole("textbox", { name: "Name" });
+    await userEvent.type(name, "weekly-review");
+    let answer!: (rows: MyNamespaceEntry[]) => void;
+    vi.mocked(listMine).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await userEvent.click(screen.getByRole("button", { name: "Retry loading namespaces" }));
+    expect(create).toBeDisabled();
+    expect(createToken).not.toHaveBeenCalled();
+    await act(async () => answer(ROWS));
+    await waitFor(() => expect(create).toBeEnabled());
+    expect(name).toHaveValue("weekly-review");
+    expect(screen.queryByText(/Could not load your namespaces/)).not.toBeInTheDocument();
   });
 
   it("a read-only list token says so, and a script gets the export line and the Python snippet", async () => {

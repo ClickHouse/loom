@@ -76,14 +76,28 @@ export function pauseMemberships(whileChecking: () => boolean): void {
   checkingIdentity = whileChecking;
 }
 
+export class MembershipStorageError extends Error {}
+
+// A proxy session has no stored token. A blocked session read cannot confirm
+// whose permissions are cached, even if storage works again before the reply.
+function membershipToken(): string | null | undefined {
+  try {
+    return storedToken();
+  } catch {
+    invalidateShared("mine:");
+    return undefined;
+  }
+}
+
 /** One list_mine per org per 30 s shared by every asker. */
 export function sharedMine(org: string): Promise<MineRows> {
   if (checkingIdentity?.()) return Promise.reject(new Error("Checking the new sign-in."));
   checkingIdentity = undefined;
   // A second token for the same person may carry narrower roles. Check both an
   // answer already held and one that all the page's panels are still waiting for.
-  const sent = storedToken();
-  const current = () => storedToken() === sent && ownsToken(sent);
+  const sent = membershipToken();
+  if (sent === undefined) return Promise.reject(new MembershipStorageError("Cannot read the current session."));
+  const current = () => membershipToken() === sent && ownsToken(sent);
   const request: Promise<MineRows> = shared(
     `mine:${org}`,
     30_000,

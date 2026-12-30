@@ -56,7 +56,7 @@ import {
 import { TokenReadScopePanel } from "../components/TokenReadScope";
 import { CopyButton } from "../components/CopyButton";
 import { recoverMemberships } from "../lib/recoverMemberships";
-import { forgetShared, sharedCodeRepos, sharedMine } from "../lib/sharedReads";
+import { forgetShared, MembershipStorageError, sharedCodeRepos, sharedMine } from "../lib/sharedReads";
 import {
   collectionPlace,
   collectionTitleOf,
@@ -702,25 +702,33 @@ function TokenForm({
   };
   const newNsError = useId();
   const touch = useMedia(COARSE_POINTER);
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadFailure, setLoadFailure] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   // The last move of the search order, said to a screen reader (`moveTo`).
   const [moved, setMoved] = useState("");
 
-  // Once per org; an answer for an org the page has left is dropped.
+  // A retry keeps the form. An answer for an org the page has left is dropped.
   useAbortableEffect(
     async (_signal, live) => {
       let all: MyNamespaceEntry[];
       try {
         all = await sharedMine(identity.org);
-      } catch {
-        if (live()) setLoadFailed(true);
+      } catch (error) {
+        if (live()) {
+          setRows(null);
+          setLoadFailure(
+            error instanceof MembershipStorageError
+              ? "Could not load your namespaces. Allow site storage for Loom to read your session, then retry."
+              : "Could not load your namespaces. Check your connection and try again.",
+          );
+        }
         return;
       }
       if (!live()) return;
-      setLoadFailed(false);
+      setLoadFailure(null);
       setRows(all);
     },
-    [identity.org],
+    [identity.org, loadAttempt],
   );
 
   // Three groups: namespaces, collections and repositories. A collection is offered only
@@ -964,7 +972,7 @@ function TokenForm({
   const nothingListed =
     mine !== null && eligibleNs.length === 0 && eligibleCollections.length === 0 && eligibleRepos.length === 0;
   // Not before the memberships load: the form would describe a token it cannot know.
-  const canCreate = rows !== null && type !== "" && (reach === "everything" || selectedNs.length > 0);
+  const canCreate = !loadFailure && rows !== null && type !== "" && (reach === "everything" || selectedNs.length > 0);
   // What the ticked list means; how to reorder it is the list's own description (SearchOrder).
   const listHint =
     selectedNs.length === 0
@@ -1231,14 +1239,26 @@ function TokenForm({
         </fieldset>
       )}
 
-      {loadFailed && (
-        <Alert state="danger" size="small" text="Could not load your namespaces. Reload the page to try again." />
+      {loadFailure && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Alert role="alert" state="danger" size="small" text={loadFailure} />
+          <Button
+            type="secondary"
+            htmlType="button"
+            onClick={() => {
+              setLoadFailure(null);
+              setLoadAttempt((n) => n + 1);
+            }}
+          >
+            Retry loading namespaces
+          </Button>
+        </div>
       )}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         {rows === null ? (
           <div className="text-xs" data-testid="token-saves-loading">
             <div className="font-medium text-text-muted mb-1">Saves memories to</div>
-            <div className="text-text-muted">{loadFailed ? "Unknown" : "Loading…"}</div>
+            <div className="text-text-muted">{loadFailure ? "Unknown" : "Loading…"}</div>
           </div>
         ) : reach === "everything" && !everythingHome ? (
           <div className="text-xs" data-testid="token-saves-nowhere">

@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type MyNamespaceEntry, type WhoAmI, storedToken } from "../api";
 import { recoverMemberships } from "./recoverMemberships";
-import { sharedMine } from "./sharedReads";
+import { currentMine, sharedMine } from "./sharedReads";
 import { canWrite, needsRole, roleOnNamespace, resetNamespaceRoleCache, useNamespaceRoleRead } from "./namespaceRole";
 import { useStore } from "./state";
 import { useWriterReason } from "./callReason";
@@ -386,6 +386,36 @@ describe("useNamespaceRoleRead", () => {
     vi.mocked(storedToken).mockReturnValue("second");
     listMine.mockResolvedValueOnce([row("team", "viewer")]);
     expect(await recoverMemberships("dev")).toEqual([row("team", "viewer")]);
+  });
+
+  it("rejects a membership read when session storage is blocked and forgets the previous answer", async () => {
+    signIn();
+    listMine.mockResolvedValueOnce([row("team", "admin")]);
+    const previous = sharedMine("dev");
+    await previous;
+    vi.mocked(storedToken).mockImplementationOnce(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    await expect(sharedMine("dev")).rejects.toThrow();
+    expect(currentMine("dev", previous)).toBe(false);
+    expect(listMine).toHaveBeenCalledTimes(1);
+    listMine.mockResolvedValueOnce([row("team", "viewer")]);
+    expect(await sharedMine("dev")).toEqual([row("team", "viewer")]);
+  });
+
+  it("drops a pending answer if the session becomes unreadable, even when storage recovers", async () => {
+    signIn();
+    let answer!: (rows: MyNamespaceEntry[]) => void;
+    listMine.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const pending = sharedMine("dev");
+    vi.mocked(storedToken).mockImplementationOnce(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    expect(currentMine("dev", pending)).toBe(false);
+    answer([row("team", "admin")]);
+    await expect(pending).rejects.toThrow();
+    listMine.mockResolvedValueOnce([row("team", "viewer")]);
+    expect(await sharedMine("dev")).toEqual([row("team", "viewer")]);
   });
 
   it("does not restore a stale role when a separate answer fills the empty store first", async () => {
