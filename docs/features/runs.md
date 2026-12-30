@@ -1182,9 +1182,11 @@ read. The plugins send no key served with `access: "per_item"` in
 
 **Labelled rows.** The search trace log and a run's `recalled_keys` list what a search served
 whoever searched, and a label may have lapsed since. `run.get` serves, and `run.get` and
-`run.complete` count in `recalled`, only the recalled keys whose rows, chunks, digests or
-summaries your labels read now, as `memory.search_trace_log` lists them
-([labels](../architecture/labels.md)); a key no row holds any more is left out too.
+`run.complete` count in `recalled`, only the recalled keys of which your labels read now the
+row a search served, as `memory.search_trace_log` lists them
+([labels](../architecture/labels.md)); a key the log names no row for, such as one in the
+run's row or one an older build logged, only while your labels read every row, chunk,
+digest or summary at it. A key no row holds any more is left out too.
 `run.list` leaves `recalled_keys` out of each run's `metadata`: judging them would read the
 namespace's rows at every key a page of runs stores.
 `run.complete` counts its recalled keys before it writes anything, and what the run wrote
@@ -3025,7 +3027,9 @@ page alone cannot tell it.
 
 The full field lists are in the [operations reference](../reference/operations.md#run).
 `memory.outcome_run` records one helped / hurt outcome for every memory a run's
-searches returned, for callers that grade in bulk rather than naming keys.
+searches returned, for callers that grade in bulk rather than naming keys. Given only a
+`run_id`, it credits the rows the searches' hits came from, as the search trace log names
+them: no other row at their keys, and none for a key the log names no row for.
 
 ## Example
 

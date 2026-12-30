@@ -10,7 +10,6 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
-
 from uuid import NAMESPACE_OID, uuid5
 
 import pytest
@@ -354,7 +353,8 @@ def _paged_trace(fake: Any, monkeypatch: Any, keys: list[str]) -> list[tuple[str
         after = (bound["after"], bound["after_ns"], bound["after_id"])
         later = sorted(h for h in {(k, "n", _key_id(k)) for k in keys} if h > after)
         return [
-            {"memory_key": k, "row_namespace": ns, "row_id": i} for k, ns, i in later[: bound["lim"]]
+            {"memory_key": k, "row_namespace": ns, "row_id": i}
+            for k, ns, i in later[: bound["lim"]]
         ]
 
     monkeypatch.setattr(fake, "query_all", query_all)

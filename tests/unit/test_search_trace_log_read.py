@@ -224,7 +224,9 @@ async def test_a_row_lists_a_digest_the_reader_is_served_and_no_key_no_row_holds
     async def hidden_keys(org: str, namespace: str, keys, **_kw) -> HiddenKeys:
         keys_asked.append((org, namespace, sorted(keys)))
         read = {"k1": [{"memory_key": "k1"}]}
-        return HiddenKeys({"summary:s3"}, {"k1", "summary:s3"}, read, _whole({"k1"}, {"summary:s3"}))
+        return HiddenKeys(
+            {"summary:s3"}, {"k1", "summary:s3"}, read, _whole({"k1"}, {"summary:s3"})
+        )
 
     monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
     asked = _chunks_read(monkeypatch, [])

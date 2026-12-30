@@ -332,9 +332,9 @@ from server.memory.store import (
     publication_requests,
     read_chunks,
     read_entity_summaries,
-    rows_read,
     record_query,
     review_gate,
+    rows_read,
     withheld_writer_keys,
 )
 from server.memory.store import decision_purge as decision_purge_store

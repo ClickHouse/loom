@@ -218,7 +218,11 @@ async def test_a_named_row_is_read_while_every_row_of_its_id_is_read(
         ("team", "not-an-id", "prefs"),
     ]
     found = await reads.rows_read("acme", "team", asked, ch=ch)  # type: ignore[arg-type]
-    assert found == {("team", _ID(1), "prefs"), (_SHADOW, _ID(3), "prefs"), ("team", _ID(5), "gone")}
+    assert found == {
+        ("team", _ID(1), "prefs"),
+        (_SHADOW, _ID(3), "prefs"),
+        ("team", _ID(5), "gone"),
+    }
     assert len(ch.answers) == 1
     assert await reads.rows_read("acme", "team", [("team", "not-an-id", "k")], ch=ch) == set()  # type: ignore[arg-type]
     assert len(ch.answers) == 1
