@@ -125,12 +125,21 @@ PROJECT_ROUTING_MIGRATION = 531
 
 _BUSY = "another change to this namespace's copy rules is being saved; retry shortly"
 
+# The reason of a copy of a decision's or another kind's row whose label would store it
+# apart (`label_too_wide` with cause `record`, `labels.label_for_copy`): no label the
+# owner can change lets it through, only conditions that leave such rows out.
+KIND_ROW_APART = "kind_row_apart"
 # The label rules' refusals of a copy, each reported as the row's reason.
-_LABEL_REFUSALS = frozenset({"label_too_wide", "derived_from_mirror"})
+_LABEL_REFUSALS = frozenset({"label_too_wide", "derived_from_mirror", KIND_ROW_APART})
 
-# A run's claim on its rule. The evaluation and at most `MAX_PENDING` proposals, four
-# statements each, end within the share of the TTL a claim's work gets (48 s), and one
-# statement within 18 s.
+# How many times a run hands the place of a refused write to the next deferred candidate
+# (`_proposals`), so it writes at most twice `MAX_PENDING` rows.
+# not a setting: it follows from the bound of proposals one run writes
+HANDED_ON_MAX = MAX_PENDING
+
+# A run's claim on its rule. The evaluation and at most `MAX_PENDING` proposals and
+# `HANDED_ON_MAX` refused writes, four statements each, end within the share of the TTL a
+# claim's work gets (48 s), and one statement within 18 s.
 # not a setting: it follows from the bound of proposals one run writes
 RUN_CLAIM_TTL_S = 120
 
@@ -669,28 +678,22 @@ async def evaluated(
         # limit is refused whole before the first, not cut off partway.
         proposals = sum(1 for o in outcomes if o.status == "would_apply")
         await org_quota.refuse(org, org_quota.MEMORIES, proposals, read=True)
-        origin = copy_rule_trace(rule_id, int(stored["revision"]))
-        outcomes = [
-            await _propose(
-                row,
-                outcome,
-                namespace=namespace,
-                origin=origin,
-                selects=lambda src: (
-                    matches(conditions, src, now)
-                    and team_contribution.routed_to(src, namespace, rule_id)
-                ),
-                scope=scope,
-                actor=actor,
-                audit_actor=audit_actor,
-                trigger=trigger,
-                now=now,
-                ch=ch,
-            )
-            if outcome.status == "would_apply"
-            else outcome
-            for row, outcome in zip(judged.rows, outcomes, strict=True)
-        ]
+        outcomes = await _proposals(
+            judged.rows,
+            outcomes,
+            namespace=namespace,
+            origin=copy_rule_trace(rule_id, int(stored["revision"])),
+            selects=lambda src: (
+                matches(conditions, src, now)
+                and team_contribution.routed_to(src, namespace, rule_id)
+            ),
+            scope=scope,
+            actor=actor,
+            audit_actor=audit_actor,
+            trigger=trigger,
+            now=now,
+            ch=ch,
+        )
     counts = Counter(outcome.status for outcome in outcomes)
     reasons = Counter(o.reason for o in outcomes if o.reason)
     if judged.stopped:
@@ -878,6 +881,27 @@ def _bounded(outcomes: list[Outcome], room: int) -> list[Outcome]:
     return out
 
 
+async def _proposals(rows: list[Any], outcomes: list[Outcome], **write: Any) -> list[Outcome]:
+    """Each candidate's outcome once a run wrote: every `would_apply` row proposed in
+    candidate order (`_propose`). A write refused stores no proposal, so its place goes to
+    the next row the bound deferred, at most `HANDED_ON_MAX` times a run: rows every run
+    refuses, such as a kind's rows whose label stores them apart, then take no place a
+    later candidate needs. A failed write keeps its place, for the next run to try
+    again."""
+    out = list(outcomes)
+    free = handed = 0
+    for i, (row, outcome) in enumerate(zip(rows, outcomes, strict=True)):
+        if outcome.status != "would_apply":
+            if outcome.reason != "deferred" or not free:
+                continue
+            free -= 1
+            outcome = outcome._replace(status="would_apply", reason="")
+        out[i] = await _propose(row, outcome, **write)
+        if out[i].status == "refused" and handed < HANDED_ON_MAX:
+            free, handed = free + 1, handed + 1
+    return out
+
+
 async def _propose(row: Any, judged: Outcome, **write: Any) -> Outcome:
     """`row` proposed (`copy_ops.copy_one`). A refusal or a failure of its write is the
     row's outcome and never fails the run: a 403, 409, 422 or 423 is `refused` with a
@@ -893,6 +917,8 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> Outcome:
         status, code, why = e.status_code, str(detail.get("code") or ""), ""
     except LoomServerError as e:
         status, code, why = e.status_code, e.code, str(e.extra.get("reason") or "")
+        if why == "label_too_wide" and e.extra.get("cause") == "record":
+            why = KIND_ROW_APART
     except Exception:  # one row's failure must not fail the run
         log.exception("memory.copy_rule.run: the copy of %s failed", row.memory_key)
         status, code, why = 500, "INTERNAL_ERROR", ""
@@ -907,7 +933,8 @@ async def _propose(row: Any, judged: Outcome, **write: Any) -> Outcome:
         )
         return Outcome("failed", code.lower(), judged.target_memory_id)
     # A deleted value's refusal is the removal it records; a 423 is a lock on the key;
-    # a copy whose label cannot be stored names the label rule that refused it.
+    # a copy whose label cannot be stored names the label rule that refused it, and a
+    # kind's row whose label stores it apart says so.
     if why == "forgotten":
         reason = "removed"
     elif why in _LABEL_REFUSALS:

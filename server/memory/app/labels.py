@@ -1992,7 +1992,7 @@ KIND_ROW_SHADOW_TEXT: Final = (
     "version of the key, or save it with memory.set under another type."
 )
 # A copy of a kind's or a decision's row whose label stores it apart
-# (`refuse_kind_copy_apart`).
+# (`_copied_kind_row`).
 KIND_COPY_APART_TEXT: Final = (
     KIND_ROW_STORED + " A copy keeps its source's type and tags, and this copy's label "
     "names namespaces or a person not every reader of the destination reads: {names}. "
@@ -2011,21 +2011,24 @@ def refuse_kind_row_in_shadow(
 ) -> None:
     """Refuse 422 `label_too_wide`, cause `record`, a revision or a restore of a kind's or
     a decision's row stored in a derived shadow (`naming.is_shadow`): one a previous build
-    stored there, or memory.move, which sets no `MemorySetInput._kind_row`. The refusal
-    names none of its label, which the caller may not read."""
+    stored there, or memory.move, a disclosure's copy of a kept row or namespace.restore,
+    which judge no kind's row. The refusal names none of its label, which the caller may
+    not read."""
     if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
         raise not_carried(KIND_ROW_SHADOW_TEXT.replace("{op}", op), (), cause="record")
 
 
-def refuse_kind_copy_apart(src: Any, label: LabelSet | None) -> None:
-    """Refuse 422 `label_too_wide`, cause `record`, a copy (memory.copy_to,
-    memory.cross_promote, a copy rule's run) of a kind's or a decision's row whose label
-    stores it apart (`LabelSet.stored_apart`): the copy keeps its source's type and tags,
-    so it would be such a row in the destination's derived shadow, beside no typed record.
-    Judged by the source row the caller is served and the label its copy computes, whose
-    namespaces the refusal names, so it says nothing of a row the caller is not served."""
-    if label is not None and label.stored_apart and is_kind_row(src.memory_type, src.tags):
+def _copied_kind_row(src: Any, label: LabelSet) -> LabelSet:
+    """`label`, the label of a copy of `src` (`label_for_copy`), unless `src` is a kind's or
+    a decision's row and `label` stores the copy apart (`LabelSet.stored_apart`): refused
+    422 `label_too_wide`, cause `record`. The copy keeps its source's type and tags, so it
+    would be such a row in the destination's derived shadow, beside no typed record. Judged
+    by the source row the caller is served and the label its copy computes, whose
+    namespaces the refusal names, before the destination is read, so it says nothing of a
+    row the caller is not served."""
+    if label.stored_apart and is_kind_row(src.memory_type, src.tags):
         raise not_carried(KIND_COPY_APART_TEXT, label.names, cause="record")
+    return label
 
 
 def not_carried(text: str, names: Sequence[str], *, cause: str) -> LabelTooWideError:
@@ -2511,10 +2514,12 @@ async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext |
     the source's default label and everything `src` carries (`evidence_of`). Raises 422
     `label_too_wide` or `derived_from_mirror` for a label that cannot be stored,
     `derived_from_mirror` too for a row whose label carries items, which a copy does not
-    carry; 503 `derivation_pending` when the label state cannot be read, and 503
-    `rollout_incomplete` until every build stores what the label needs. The writer rule and
-    kind go on the call's ledger row, as `label_for_write` puts them. With auth off the one
-    user reads every namespace, so no copy is labelled, as no write is."""
+    carry; 422 `label_too_wide` with cause `record` for a copy of a kind's or a decision's
+    row whose label stores it apart (`_copied_kind_row`); 503 `derivation_pending` when the
+    label state cannot be read, and 503 `rollout_incomplete` until every build stores what
+    the label needs. The writer rule and kind go on the call's ledger row, as
+    `label_for_write` puts them. With auth off the one user reads every namespace, so no
+    copy is labelled, as no write is."""
     if not settings.auth_actually_required():
         return LabelSet((), (), "person", "person")
     p: Principal | None = None
@@ -2534,7 +2539,7 @@ async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext |
         )
         person = writer
     if p is None:
-        return await derive_label(org, target, (src,))
+        return _copied_kind_row(src, await derive_label(org, target, (src,)))
     by_person = p.rule == "person"
     source = naming.target_of(str(src.namespace))
     if (await revised_row(org, src)).items:
@@ -2559,7 +2564,7 @@ async def label_for_copy(org: str, src: Any, target: str, writer: WriteContext |
         max_namespaces=limit,
         family=p.family,
     )
-    return await _stored(out, limit)
+    return _copied_kind_row(src, await _stored(out, limit))
 
 
 async def derive_label(org: str, target: str, sources: Sequence[SourceRef]) -> LabelSet:

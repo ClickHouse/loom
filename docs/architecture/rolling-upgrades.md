@@ -28550,9 +28550,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the same write lands on N-1 and is refused on N, by the replica that answers; a
       client that reads the refusal saves the text under a type of no kind, or from a call
       that reads none of the label. A row N-1 stored in the shadow stays: N serves,
-      deletes and redacts it and refuses to revise or restore it, and `memory.move` and
-      the server's rewrites (a correction plan's `revise`, a curator's rewrite) still
-      store one there on both builds. N's `memory.redact` reads a kind's records under the
+      deletes and redacts it and refuses to revise or restore it, and `memory.move`, a
+      disclosure's copy of a kept row and `namespace.restore` still store one there on
+      both builds. N's `memory.redact` reads a kind's records under the
       target, whichever name holds the redacted version, and pairs them with the target's
       versions alone. A record N-1 wrote beside a shadow row states a text no target
       version holds, so N pairs it with no version and purges it only when that shadow
@@ -28568,22 +28568,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_redact_kind_records.py` check N's side, and the mixed-version
       gate does not check this rule.
 
-1112. **A copy of a decision's or another kind's row refuses a label stored apart** (no
-      migration; no wire field removed). A copy keeps its source's type and tags. N
-      refuses `memory.copy_to` and `memory.cross_promote` of a decision's, requirement's,
+1112. **A copy of a decision's or another kind's row refuses a label stored apart, and a
+      run hands a refused write's place to a deferred candidate** (no migration; no wire
+      field removed). A copy keeps its source's type and tags. N refuses
+      `memory.copy_to` and `memory.cross_promote` of a decision's, requirement's,
       hypothesis's or experiment's row, or of a row tagged a decision, whose copy's label
       names a namespace or a person: 422 `label_too_wide`, `detail.cause` `record`,
       `detail.namespaces` the label's namespaces, before anything is written. N's copy
-      rule run reports such a row `refused` with `label_too_wide` and writes the run's
-      other copies. N-1 stores such a copy in the destination's derived shadow, beside no
-      typed record. So during the upgrade the same copy lands on N-1 and is refused on N,
+      rule run reports such a row `refused` with the new row reason `kind_row_apart`, and
+      hands the place of every refused write, up to 25 a run, to the next candidate the
+      bound deferred, so it can write more of a rule's deferred candidates than N-1 in one
+      run, never more proposals than the bound. N-1 stores such a copy in the
+      destination's derived shadow, beside no typed record, and leaves a refused write's
+      place empty. So during the upgrade the same copy lands on N-1 and is refused on N,
       by the replica that answers, and a run on N-1 proposes the row a run on N refuses; a
       client that reads the refusal saves the text in the destination with `memory.set`
-      under a type of no kind. A copy N-1 stored in the shadow stays: N serves, deletes
-      and redacts it and refuses to revise or restore it. After a rollback N-1 stores
-      such copies again; a rollback needs no step. `tests/unit/test_copy_labels.py` and
-      `tests/unit/test_copy_rule_run.py` check N's side, and the mixed-version gate does
-      not check this rule.
+      under a type of no kind. A row reason is a plain string on the wire: the N-1
+      dashboard words `kind_row_apart` as a reason it does not know, and an earlier CLI
+      prints the code. A copy N-1
+      stored in the shadow stays: N serves, deletes and redacts it and refuses to revise
+      or restore it. After a rollback N-1 stores such copies again; a rollback needs no
+      step. `tests/unit/test_copy_labels.py` and `tests/unit/test_copy_rule_run.py` check
+      N's side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

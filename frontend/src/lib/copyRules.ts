@@ -204,6 +204,7 @@ export const OUTCOME_WORDS: Record<string, Record<string, string>> = {
     blacklisted: "Blocked by a guardrail of this namespace",
     label_too_wide: "Its copy's label would name too many namespaces",
     derived_from_mirror: "Its copy's label would name an access mirror",
+    kind_row_apart: "A decision's or another kind's row cannot be stored apart here. Leave such rows out of the rule.",
     held: "The key here is locked",
   },
 };

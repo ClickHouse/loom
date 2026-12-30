@@ -230,7 +230,7 @@ A preview judges exclusions and outcomes from what the statements read, and prob
 
 One aggregate statement reads the copies the rule's runs wrote: the live rows of the destination, under its name and its derived shadow's, at the copy identity whose `source_trace` starts with `copy_rule:<rule_id>@` and whose `cross_promoted_from_namespace` is the rule's source. It answers two counts and one bounded list:
 
-- `pending`: the copies still `proposed`. A rule holds at most 25 of them. An evaluation that finds `n` undecided reports the first `25 - n` new matches, in candidate order, as `would_apply` and every later one as `noop` with `deferred`. The bound is a constant, since a setting would let one namespace queue more than its reviewers read.
+- `pending`: the copies still `proposed`. A rule holds at most 25 of them. An evaluation that finds `n` undecided reports the first `25 - n` new matches, in candidate order, as `would_apply` and every later one as `noop` with `deferred`; a run hands the place of a write it refuses to the next deferred one ([refusals and failures](#refusals-and-failures)). The bound is a constant, since a setting would let one namespace queue more than its reviewers read.
 - The accepted copies whose source memory is not among the candidates: the source was deleted, edited out of the conditions, or moved out of the caller's read scope. Each is counted in `noop` and in `reasons` as `stopped_matching`, and the first 100 are listed after the candidates. Such a row names the copy in `target_memory_id` and the source memory by id alone, with a blank agent, session and hash, since the source was not read. The copy is kept: a rule proposes copies and never deletes one. A truncated evaluation leaves these out, because a source past the first 1,000 is not known to have stopped matching.
 
 ### Answer
@@ -274,7 +274,7 @@ The evaluation is the preview's. A rule that selects more than 1,000 memories is
 Each `would_apply` candidate is written by itself, in candidate order, through the function `memory.copy_to` builds its row with. Before the write:
 
 1. The source memory is read again in the read scope of the run: the caller's for the owner's run, the whole namespace for a run with nobody present. A source that is gone, or another row than the one evaluated (another id, or the same id in the source's shadow), is `refused` with `changed`, and so is one that holds another text, is now excluded or no longer meets the conditions.
-2. The copy's label is computed from the source row ([the copy's label](#the-copys-label)). A label that cannot be stored refuses the write.
+2. The copy's label is computed from the source row ([the copy's label](#the-copys-label)). A label that cannot be stored refuses the write, and so does one that would store a decision's or another kind's row in the destination's derived shadow (`kind_row_apart`).
 3. The heads at the copy's identity under both names are read with sequential consistency and judged again by the outcome table. An outcome that writes nothing is the row's outcome.
 4. The destination's blacklist is applied to the value.
 5. A lock on a live row the copy would replace, under either name, refuses the write.
@@ -292,7 +292,7 @@ A run's copy carries no label column of its source's as stored: it computes its 
 - A copy whose label names no namespace is stored in the destination with the removals it computed. A copy of an unlabelled row of a namespace with no default label, into a destination that does not label people's writes, is such a copy: it is served to the destination's readers and reviewers as any proposal there.
 - A copy whose label names a namespace is stored in the destination's derived shadow with its label columns, after its label set and removal entries are written. A reader of the destination who cannot read every namespace of the label is not served the copy, in the proposals listing or by key.
 - A label that names an access mirror, or more namespaces than `write_label_max_namespaces`, cannot be stored: the row is `refused` with `derived_from_mirror` or `label_too_wide`. A source row whose label carries restricted items is refused with `derived_from_mirror` too: a copy does not carry items ([outcomes](./labels.md#outcomes)).
-- A copy keeps its source's type and tags. A decision's, requirement's, hypothesis's or experiment's row, or one tagged a decision, is stored in its namespace beside its typed record, which a redaction pairs with the namespace's versions, so a copy of one whose label names a namespace or a person is not written: the row is `refused` with `label_too_wide` ([typed records](./labels.md#typed-records)). It is judged by the source row and the copy's label before the destination is read, so the reason says nothing of what the destination holds. A copy of such a row whose label names neither is written in the destination.
+- A copy keeps its source's type and tags. A decision's, requirement's, hypothesis's or experiment's row, or one tagged a decision, is stored in its namespace beside its typed record, which a redaction pairs with the namespace's versions, so a copy of one whose label names a namespace or a person is not written: the row is `refused` with `kind_row_apart` ([typed records](./labels.md#typed-records)). No change to the label lets it through: the rule's conditions leave such rows out. It is judged by the source row and the copy's label before the destination is read, so the reason says nothing of what the destination holds. A copy of such a row whose label names neither is written in the destination.
 
 `memory.copy_to` and `memory.cross_promote` compute their copy's label the same way, as the caller's write into the destination: under its writer rules and the destination's facts as its `memory.set` reads them. A person's copy leaves the source namespace itself out where the destination does not label people's writes; every other copy, a bot's among them, names it. What a reader of the row needs beside it always travels. They refuse a copy of a decision's or another kind's row whose label names a namespace or a person with 422 `label_too_wide`, `detail.cause` `record`, naming the label's namespaces, before anything is written.
 
@@ -303,7 +303,7 @@ Each written copy leaves a `memory.copy_to` audit row with the source and copy i
 A run's write is a copy, not a `memory.set`. It runs these checks of the write path:
 
 - The destination's blacklist.
-- The copy's label: one that cannot be stored is not written (`refused`, `label_too_wide` or `derived_from_mirror`), nor is a decision's or another kind's row whose label would store it in the destination's derived shadow (`refused`, `label_too_wide`).
+- The copy's label: one that cannot be stored is not written (`refused`, `label_too_wide` or `derived_from_mirror`), nor is a decision's or another kind's row whose label would store it in the destination's derived shadow (`refused`, `kind_row_apart`).
 - The refusal of a deleted value: a text deleted from the destination is not written again (`refused`, `removed`).
 - The hold of an unfinished erasure of the destination, and the review fence of the insert.
 - The lock on a row the write would replace (`refused`, `held`).
@@ -314,16 +314,19 @@ It does not run conflict surfacing, duplicate detection or the pinned-peer check
 
 One row's refusal never fails the run. The row's `status` and `reason` say what happened:
 
-| Error of the row's write                          | `status`  | `reason`                    |
-| ------------------------------------------------- | --------- | --------------------------- |
-| 403, 409, 422 or 423                              | `refused` | The error code, lower case. |
-| 422 with `reason: forgotten`                      | `refused` | `removed`                   |
-| 422 with `reason: label_too_wide`                 | `refused` | `label_too_wide`            |
-| 422 with `reason: derived_from_mirror`            | `refused` | `derived_from_mirror`       |
-| 423                                               | `refused` | `held`                      |
-| Anything else, such as a 503 on a head that moved | `failed`  | The error code, lower case. |
+| Error of the row's write                           | `status`  | `reason`                    |
+| -------------------------------------------------- | --------- | --------------------------- |
+| 403, 409, 422 or 423                               | `refused` | The error code, lower case. |
+| 422 with `reason: forgotten`                       | `refused` | `removed`                   |
+| 422 with `reason: label_too_wide`                  | `refused` | `label_too_wide`            |
+| 422 with `reason: label_too_wide`, `cause: record` | `refused` | `kind_row_apart`            |
+| 422 with `reason: derived_from_mirror`             | `refused` | `derived_from_mirror`       |
+| 423                                                | `refused` | `held`                      |
+| Anything else, such as a 503 on a head that moved  | `failed`  | The error code, lower case. |
 
 A `failed` row wrote nothing, and the next run tries it again. The server log names the key, the code and the request id.
+
+A `refused` row stores no proposal, so a run hands its place to the next row the bound deferred, in candidate order, and writes that row, at most 25 times a run. Rows every run refuses, such as a kind's rows whose label stores them apart, then take no place a later candidate needs, and a run writes at most 50 rows inside its claim. A `failed` row keeps its place, for the next run to try again. A preview writes nothing and reports the deferred rows as the bound left them.
 
 A rule that holds `served_to` cannot be evaluated without its receipts, and nothing then reads as "no match":
 

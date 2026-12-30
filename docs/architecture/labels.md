@@ -1859,13 +1859,13 @@ it, so the write stores only what such a record can carry:
   the shadow, naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored. A copy
   keeps its source's type and tags, so a copy of such a row (`memory.copy_to`,
   `memory.cross_promote`, a copy rule's run) whose own label names a namespace or a
-  person is refused too, naming them (`labels.refuse_kind_copy_apart`). It is judged by
-  the source row the caller is served and the label the copy computes, before the
-  destination is read, so the refusal says nothing of what the destination holds; a copy
-  rule's run reports the row `refused` with `label_too_wide`
-  ([copy rules](./copy-rules.md#refusals-and-failures)). `memory.move` and the server's
-  rewrites (a correction plan's `revise`, a curator's rewrite) set no flag and still store
-  one there, under the row's type and the served version's label. Such a row pairs with
+  person is refused too, naming them (`labels.label_for_copy`). It is judged by the
+  source row the caller is served and the label the copy computes, before the destination
+  is read, so the refusal says nothing of what the destination holds; a copy rule's run
+  reports the row `refused` with `kind_row_apart`
+  ([copy rules](./copy-rules.md#refusals-and-failures)). `memory.move`, a disclosure's
+  copy of a kept row and `namespace.restore` judge no kind's row and still store one
+  there when its label is stored apart. Such a row pairs with
   no record, and the key's records stay paired with its versions under the target, so a
   redaction of the target version a record was written with purges the record even while
   the row in the shadow states its text.

@@ -3314,13 +3314,12 @@ filtered by its row's label alone either: a record read judges it by its writer'
 row at the key (`record_query.hidden_records`), so the reason is the pairing, which reads
 the namespace's versions. A copy (`memory.copy_to`, `memory.cross_promote`, a copy rule's
 run) keeps its source's type and tags, and a copy of a kind's row whose own label is stored
-apart is refused the same way, naming the label's namespaces
-(`labels.refuse_kind_copy_apart`), judged by the source row the caller is served and the
-copy's label before the destination is read; a copy rule's run reports the row `refused`
-with `label_too_wide`. `memory.move` and the server's rewrites (a correction plan's
-`revise`, a curator's rewrite) set no flag and still store a kind's row in the shadow when
-their label is stored apart, and an in-process copy of a stored row (a touch, a tombstone)
-keeps it where it is. Such a row pairs with no record: a move's source records stay at the
+apart is refused the same way, naming the label's namespaces (`labels.label_for_copy`),
+judged by the source row the caller is served and the copy's label before the destination
+is read; a copy rule's run reports the row `refused` with `kind_row_apart`. `memory.move`,
+a disclosure's copy of a kept row and `namespace.restore` judge no kind's row and still
+store one in the shadow when its label is stored apart, and an in-process copy of a stored
+row (a touch, a tombstone) keeps it where it is. Such a row pairs with no record: a move's source records stay at the
 old key, retired when the move deletes the source, and paired with that key's versions
 under the target; and the destination key's records stay paired with its target versions,
 so a redaction of the target version a record was written with purges the record even
