@@ -1065,25 +1065,24 @@ The other labelled tables follow the same placement:
   condition admits: the summary row carries no label, so a hidden turn and a turn the
   shadow holds stay live and verbatim.
 - A record query takes the condition on each record after `FINAL`, and reads its field
-  rows by the names alone. A query at a past record bound applies it to the version at
-  the bound, so a hidden one is absent, and a record history to each version after
-  `FINAL`, which keeps the last row inserted of a version. About a
-  world time it applies to the record that applied, once it is chosen, so a hidden record
-  hides its key instead of bringing back the record it superseded. A requirement,
-  hypothesis or experiment record is its writer's own, and a write supersedes only its
-  writer's records of the key, so the record that applied is chosen in each writer's line
-  and judged there: a hidden one drops that writer's line, and the key's record is then
-  chosen across the lines left. Another writer's hidden record never hides the key. Where
-  the record history starts, which a query at a past time reports, is the oldest version
-  the condition admits after `FINAL`. The decision reads
-  serve a record's writer's row beside it (`kind_records.writer_heads`) only when the
-  condition admits the row, so a record whose writer's row is hidden reads as headless,
-  as one whose row is gone. A record write reads that row whatever its label
-  (`held_writer_heads`). A finding's record read takes the condition over the namespaces'
-  own rows alone, never their shadows': a finding links only from the version its
-  namespace holds. The record write's own read of that version takes the plain filter
-  (`scoped_record_rows` with `for_write`), so a version hidden from its writer still moves
-  the finding's link and retracts the stale confirmations.
+  rows by the names alone. A query at a past record bound applies it to the version at the
+  bound, so a hidden one is absent, and a record history to each version after `FINAL`,
+  which keeps the last row inserted of a version. About a world time it applies to the
+  record that applied, once it is chosen, so a hidden record hides its key instead of
+  bringing back the record it superseded. A requirement, hypothesis or experiment record
+  is its writer's own, and a write supersedes only its writer's records of the key, so the
+  record that applied is chosen in each writer's line and judged there, and each line's is
+  served: a hidden one drops that writer's line alone, and a record judged hidden by its
+  writer's row after the read drops its own. Where the record history starts, which a
+  query at a past time reports, is the oldest version the condition admits, after `FINAL`
+  when it reads a label column. The decision reads serve a record's writer's row beside it
+  (`kind_records.writer_heads`) only when the condition admits the row, so a record whose
+  writer's row is hidden reads as headless, as one whose row is gone. A record write reads
+  that row whatever its label (`held_writer_heads`). A finding's record read takes the
+  condition over the namespaces' own rows alone, never their shadows': a finding links
+  only from the version its namespace holds. The record write's own read of that version
+  takes the plain filter (`scoped_record_rows` with `for_write`), so a version hidden from
+  its writer still moves the finding's link and retracts the stale confirmations.
 - A Postgres record head is judged by its writer's memory row at the key, whose typed copy
   its record is, never by the label it stores, which its close publishes
   ([columns](#every-rewrite-carries-them)). So the head reads that serve

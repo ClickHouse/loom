@@ -3,9 +3,10 @@
 The records are read from their version history (`loom.memory_record_versions`) by one
 statement (`server.memory.store.record_query._build_record_query_at`): at a record time,
 the records the query with no time field returned then; about a world time, the record
-that applied then, one a logical key. Each item is the version row chosen, never the
-record's current row; a decision version whose maker is the extractor serves an empty
-maker, as every decision read does.
+that applied then, one a logical key, or one a key and writer for a requirement,
+hypothesis or experiment, whose records are each writer's own. Each item is the version
+row chosen, never the record's current row; a decision version whose maker is the
+extractor serves an empty maker, as every decision read does.
 
 Two checks keep a removed record from coming back. An erasure deletes a record's version
 history, so a finished one leaves nothing to read; one still running, or finished since

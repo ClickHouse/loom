@@ -314,12 +314,11 @@ _DECIDERS = f"""
 
 # A requirement, hypothesis or experiment record is its writer's own: a write supersedes
 # only its writer's records of the key (`records._own`), so each writer's records of a key
-# are a line of their own. The record that applied at `as_of` is chosen in each line as
-# `_DECIDERS` chooses it, and the label condition applies to it, so a hidden one drops its
-# writer's line and never gives its place to the record it superseded; of the lines left,
-# the record first written last decides the key. So a record of another writer that the
-# request may not read never hides the key, and a reader of every line is served the
-# record `_DECIDERS` would choose.
+# are a line of their own, and the query with no time field serves each line's live record
+# (`_matching_records`). The record that applied at `as_of` is chosen in each line as
+# `_DECIDERS` chooses it for a key, and the label condition applies to it, so a hidden one
+# drops its writer's line and never gives its place to the record it superseded. Another
+# writer's record, hidden, deleted or later, never takes a line's place.
 _WRITER_DECIDERS = f"""
     SELECT * FROM (
         SELECT * FROM ({_ROWS_AT_K}) AS a
@@ -329,10 +328,7 @@ _WRITER_DECIDERS = f"""
                    if(a.memory_key = '', a.record_id,
                       toUUID('00000000-0000-0000-0000-000000000000'))
     )
-    WHERE /*label*/
-    ORDER BY first_version DESC, record_id DESC
-    LIMIT 1 BY namespace, memory_key, if(memory_key = '', record_id,
-                                         toUUID('00000000-0000-0000-0000-000000000000'))"""
+    WHERE /*label*/"""
 
 # A decision's versions tile by said time (`decision_current`), and one said before the
 # current version is written after it: the record that applied at `as_of` is the one whose
@@ -382,9 +378,9 @@ def _build_record_query_at(
     """(sql, params) for memory.record.query at the record bound `record_ns`, read from
     the records' version history. With no `world` a record is served when its state at
     the bound is what the query with no time field serves; with one, the record that
-    applied at that world time, one a logical key: a decision's by its interval
-    (`_DECIDERS_BY_INTERVAL`), a requirement's, hypothesis's or experiment's in each
-    writer's line first (`_WRITER_DECIDERS`), any other's by `_DECIDERS`. Each row carries the
+    applied at that world time: a decision's one a key by its interval
+    (`_DECIDERS_BY_INTERVAL`), a requirement's, hypothesis's or experiment's one a key and
+    writer (`_WRITER_DECIDERS`), any other's one a key (`_DECIDERS`). Each row carries the
     version row chosen, whether a later version exists (`since`, `next_version`), and
     under `world` where its start came from (`valid_basis`). Pure, with every value
     bound, as `_build_record_query` is. `label` is the request's label scope of the
@@ -440,20 +436,23 @@ async def record_history_start(
     ch: _CHClient | None = None,
 ) -> int:
     """The oldest version stamp of the namespace's record history that `label`, the
-    request's label scope of the namespace, admits; 0 when it admits none. The condition
-    applies to each version after `FINAL`, as the history reads take it, so a version the
-    request may not read never says where the history it is served starts. It reads the
-    namespace's whole range of the history, so a caller reads it only when its answer is
-    needed. `fenced_users` are the users an erasure's fence holds, lowercased: their
-    records are left out, as the read drops them."""
+    request's label scope of the namespace, admits; 0 when it admits none. A condition
+    that reads a label column applies to each version after `FINAL`, as the history reads
+    take it, so a version the request may not read never says where the history it is
+    served starts; the plain filter names the namespace alone, which every copy of a
+    version shares, and merges nothing. It reads the namespace's whole range of the
+    history, so a caller reads it only when its answer is needed. `fenced_users` are the
+    users an erasure's fence holds, lowercased: their records are left out, as the read
+    drops them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     fenced = ""
     if fenced_users:
         fenced = " AND lower(user_id) NOT IN {users:Array(String)}"
         params["users"] = list(fenced_users)
+    final = " FINAL" if label.reads_labels else ""
     sql = (
-        "SELECT min(version) AS oldest FROM loom.memory_record_versions FINAL "
+        f"SELECT min(version) AS oldest FROM loom.memory_record_versions{final} "
         f"WHERE org = {{org:String}} AND /*label*/{fenced}"
     )
     row = await ch.query_one(label_scope.fill(sql, label, params), params)
