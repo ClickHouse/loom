@@ -276,10 +276,12 @@ def _literal_arguments(root: Node) -> Iterator[tuple[Node, Node]]:
                     yield owner, child
 
 
-def _placeholder_lines(root: Node | None, lines: list[str], names: set[str]) -> tuple[int, ...]:
+def _placeholder_group(
+    root: Node | None, lines: list[str], names: set[str]
+) -> tuple[Node | None, tuple[int, ...]]:
     """Find the first complete set of literal arguments within three lines of one routine."""
     if not names or root is None or root.descendant_count > _MAX_NODES:
-        return ()
+        return None, ()
     uses: dict[tuple[Node, int], set[str]] = defaultdict(set)
     for owner, node in _literal_arguments(root):
         row = node.start_point.row
@@ -305,8 +307,8 @@ def _placeholder_lines(root: Node | None, lines: list[str], names: set[str]) -> 
                 numbers.append(i)
                 seen.update(here)
                 if seen == names:
-                    return tuple(reversed(numbers))
-    return ()
+                    return owner, tuple(reversed(numbers))
+    return None, ()
 
 
 def _nested(fn: Node) -> bool:

@@ -13,7 +13,7 @@ from loom.file_options import _items, _nodes, _text
 from loom.file_passage_terms import (
     _ROUTINES,
     _invocation,
-    _placeholder_lines,
+    _placeholder_group,
     _placeholders,
     _query_words,
     _root,
@@ -172,6 +172,7 @@ def _windows(
     question: str,
 ) -> Iterator[_Window]:
     names = _placeholders(question)
+    _, group = _placeholder_group(root, lines, names)
     # A short file still has to contain the group when the question has no other terms.
     if whole and _query_words(question, names):
         terms = {term for part in matches for term in part}
@@ -179,10 +180,10 @@ def _windows(
             path,
             tuple(range(len(lines))),
             dict.fromkeys(terms, 1.0),
-            max(range(len(lines)), key=lambda n: len(matches[n])),
+            group[0] if group else max(range(len(lines)), key=lambda n: len(matches[n])),
+            required=group,
         )
         return
-    group = _placeholder_lines(root, lines, names)
     # The substitutions are one piece of evidence even across a window boundary.
     for i in group:
         matches[i].update("@" + name for name in names)
@@ -210,6 +211,9 @@ def _windows(
                 peak = required[0] if required else max(ns, key=lambda n: len(matches[n]))
                 if declaration is not None and declaration not in ns:
                     ns = [declaration, *ns]
+                    if not required and declaration in group:
+                        required = group
+                        ns = sorted(set(ns).union(required))
                 yield _Window(path, tuple(ns), hits, peak, declaration, routine, required)
             if last:
                 break
@@ -359,11 +363,11 @@ def _size(path: str, extra: set[int], sizes: list[int]) -> int:
 def _fit(window: _Window, sizes: list[int], chosen: set[int], space: int, count: int) -> set[int]:
     # Charge a separator for every span. Two overlapping reads share their lines.
     extra = set(window.lines) - chosen
-    if not count or not extra:
+    if count <= 0 or space <= 0 or not extra:
         return set()
     if len(extra) * 2 < len(window.lines) and extra.isdisjoint(window.required):
         return set()
-    if window.anchor in extra and sizes[window.anchor] + 4 > space:
+    if not window.required and window.anchor in extra and sizes[window.anchor] + 4 > space:
         return set()
     while extra:
         if len(extra) <= count and _size(window.path, extra, sizes) <= space:
@@ -396,6 +400,20 @@ def _routine_lines(
     return {i for i in body if i not in omit}
 
 
+def _reservations(
+    windows: list[_Window], sizes: dict[str, list[int]]
+) -> dict[str, tuple[int, int]]:
+    """Reserve the cheapest complete group or ordinary anchor for each file."""
+    if not any(w.required for w in windows):
+        return {}
+    costs: dict[str, tuple[int, int]] = {}
+    for w in windows:
+        rows = w.required or (w.anchor,)
+        cost = _size(w.path, set(rows), sizes[w.path]), len(rows)
+        costs[w.path] = min(costs.get(w.path, cost), cost)
+    return costs
+
+
 def _plan(
     roots: dict[str, Node | None],
     lines: dict[str, list[str]],
@@ -424,15 +442,21 @@ def _plan(
         for w, n in freqs.items()
     }
     seen: dict[str, set[str]] = defaultdict(set)
-    # Finish short reads first so a complete group can use their remaining space.
+    floors = _reservations(windows, sizes)
     order = list(lines)
-    if any(w.required for w in windows):
-        order.sort(key=lambda p: (sum(sizes[p]), p))
+    if floors:
+        order.sort(key=lambda p: (floors.get(p, (0, 0)), p))
     # Reserve a turn for each file before spending the balance on new terms.
     for turn, path in enumerate([*order, None, None, None, None]):
         if path is None and (not count or space < 7):
             break
         remaining = max(1, len(lines) - turn)
+        share, quota = space // remaining, count // remaining
+        if path is not None and floors:
+            # Leave room for one read per file before including surrounding lines.
+            cost, height = floors.pop(path, (0, 0))
+            share = min(max(share, cost), space - sum(b for b, _ in floors.values()))
+            quota = min(max(quota, height), count - sum(n for _, n in floors.values()))
         options = [
             w
             for w in windows
@@ -444,7 +468,7 @@ def _plan(
             )
         ]
         for w in sorted(options, key=lambda w: _score(w, values, seen), reverse=True):
-            extra = _fit(w, sizes[w.path], chosen[w.path], space // remaining, count // remaining)
+            extra = _fit(w, sizes[w.path], chosen[w.path], share, quota)
             if extra:
                 chosen[w.path].update(extra)
                 for i in extra:

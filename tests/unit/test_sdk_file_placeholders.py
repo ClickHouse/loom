@@ -296,3 +296,81 @@ async def test_a_top_level_binding_must_match_the_indexed_name(
         assert hints and hints[0].names == (declared,) and hints[0].lines == (2,)
     else:
         assert not hints
+
+
+@pytest.mark.parametrize("context", [0, 1500])
+def test_larger_files_can_leave_room_for_the_only_matching_pair(context: int) -> None:
+    notice = _SUBSTITUTIONS.replace("first", '"' + "x" * 800 + '"').replace(
+        "second", '"' + "y" * 800 + '"'
+    )
+    pad = "NOTE = '" + "z" * 1800 + "'\n"
+    call = '    describe("' + "w" * context + '")\n' if context else ""
+    sources = {
+        "notice.py": notice,
+        "collect.py": pad + "def collect(amount):\n" + call + "    return amount\n",
+        "check.py": pad + "def check(value):\n" + call + "    return value\n",
+    }
+    for paths in permutations(sources):
+        found = _selected({p: sources[p] for p in paths}, _QUERY)
+        assert tuple(found) == paths
+        assert {2, 3} <= found["notice.py"]
+        assert 2 in found["collect.py"] and 2 in found["check.py"]
+
+
+@pytest.mark.parametrize("rows", [4, 5])
+def test_two_complete_groups_can_share_a_tight_read(
+    monkeypatch: pytest.MonkeyPatch, rows: int
+) -> None:
+    def notice(width: int) -> str:
+        return _SUBSTITUTIONS.replace("first", '"' + "x" * width + '"').replace(
+            "second", '"' + "y" * width + '"'
+        )
+
+    sources = {
+        "short.py": notice(800),
+        "long.py": notice(1260),
+        "check.py": "NOTE = '" + "z" * 3000 + "'\ndef check(value):\n    return value\n",
+    }
+    monkeypatch.setattr(file_reading, "_LINES", rows)
+    for paths in permutations(sources):
+        found = _selected({p: sources[p] for p in paths}, _QUERY)
+        if rows == 4:
+            assert not found
+        else:
+            assert tuple(found) == paths
+            assert found == {"short.py": {2, 3}, "long.py": {2, 3}, "check.py": {2}}
+
+
+def test_a_declaration_added_to_a_distant_hit_keeps_both_substitutions() -> None:
+    lines = ['function report() { log("$2");', '    log("$5");']
+    lines += ['    log("' + "x" * 196 + '");'] * 39 + ["}"]
+    lines[24] = "    value = parcel.amount + negative.checked + turned.expand;"
+    found = _selected({"report.ts": "\n".join(lines)}, _QUERY)
+    assert {1, 2, 25} <= found["report.ts"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("text", "name", "expected"),
+    [
+        ('const first=()=>0; [1].map(x => log("$2","$5"));', "first", False),
+        ('function first() {} [1].map(x => log("$2","$5"));', "first", False),
+        ('const first=()=>0; const next=()=>log("$2","$5");', "next", True),
+        ('function first() { [1].map(x => log("$2","$5")); }', "first", True),
+    ],
+)
+async def test_same_line_routines_must_enclose_the_substitutions(
+    text: str, name: str, expected: bool
+) -> None:
+    query = "A parcel amount turned negative. Where is $2 used? How is $5 used?"
+    files = {"src/notice.ts": text + "\n", "src/other.ts": "function other() { return 0; }\n"}
+    catalog = _named_catalog(files, (name, "other"), end=1).with_sources(
+        files, expected_commit=_HEAD
+    )
+    assert catalog
+    choice = await _choice(query, results=[_opening(src) | {"path": p} for p, src in files.items()])
+    hints = choice.preview_evidence(query, sources=catalog, texts=files, expected_commit=_HEAD)
+    if expected:
+        assert hints and hints[0].names == (name,) and hints[0].lines == (1,)
+    else:
+        assert not hints

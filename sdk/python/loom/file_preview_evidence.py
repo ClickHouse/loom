@@ -129,8 +129,16 @@ class _Function(NamedTuple):
     words: set[str]
 
 
+_Key = tuple[str, int, int]
+
+
+class _Group(NamedTuple):
+    owners: set[_Key]
+    lines: list[_Line]
+
+
 class _Syntax(NamedTuple):
-    functions: set[tuple[str, int, int]]
+    functions: set[_Key]
     docstrings: bytes = b""
     root: Node | None = None
 
@@ -185,21 +193,27 @@ def _syntax(path: str, text: str, lines: list[str]) -> _Syntax:
             return _Syntax(set())
     if not root or root.has_error:
         return _Syntax(set())
-    result: set[tuple[str, int, int]] = set()
+    return _Syntax(_functions(root), root=root)
+
+
+def _encloses(node: Node, owner: Node) -> bool:
+    return node.start_byte <= owner.start_byte and owner.end_byte <= node.end_byte
+
+
+def _functions(root: Node, owner: Node | None = None) -> set[_Key]:
+    result: set[_Key] = set()
     pending = [root]
     while pending:
         node = pending.pop()
+        if owner and not _encloses(node, owner):
+            continue
         if node.type in file_behaviors._METHODS or node.type == "function_item":
             name = node.child_by_field_name("name")
             if name and name.text and node.child_by_field_name("body"):
                 result.add((name.text.decode(), node.start_point.row + 1, node.end_point.row + 1))
         else:
             pending.extend(node.named_children)
-    return _Syntax(result, root=root)
-
-
-def _contains_group(start: int, end: int, group: list[_Line]) -> bool:
-    return bool(group and start <= group[0].number and group[-1].number <= end)
+    return result
 
 
 def _rank(
@@ -207,37 +221,36 @@ def _rank(
     lines: list[str],
     hits: list[_Line],
     question: _Question,
-    declarations: set[tuple[str, int, int]],
-    group: list[_Line],
+    declarations: set[_Key],
+    group: _Group | None,
 ) -> list[_Function]:
-    if group:
-        hits = sorted(hits + group, key=lambda h: h.number)
     numbers = [hit.number for hit in hits]
     functions = []
     # Deeply nested or overlapping declarations must not rescan a file per row.
     budget = 4 * len(lines)
     for row in sorted(rows, key=lambda r: (r.start, r.end, r.name)):
+        key = row.name, row.start, row.end
+        extra = group.lines if group and key in group.owners else []
         if (
             row.kind not in ("function", "method")
             or not (1 <= row.start <= row.end <= len(lines))
             or not _NAME.fullmatch(row.name)
-            or (len(row.name) == 1 and not _contains_group(row.start, row.end, group))
             or _TEST.match(row.name)
-            or (row.name, row.start, row.end) not in declarations
+            or (not extra and (len(row.name) == 1 or key not in declarations))
         ):
             continue
         start, end = row.start, row.end
         lo, hi = bisect_left(numbers, start), bisect_right(numbers, end)
-        if lo == hi:
+        if lo == hi and not extra:
             continue
-        budget -= hi - lo
+        budget -= hi - lo + len(extra)
         if budget < 0:
             return []
         if start > 1 and lines[start - 2][: terms._MAX_LINE].strip() == "#[test]":
             continue
         matched: set[str] = set()
         code: set[str] = set()
-        for hit in hits[lo:hi]:
+        for hit in hits[lo:hi] + extra:
             matched.update(hit.words)
             if not hit.comment:
                 code.update(hit.words)
@@ -287,7 +300,7 @@ def _lines(hits: list[_Line], question: _Question, lead: _Function | None) -> tu
     return tuple(sorted(numbers))
 
 
-def _bindings(root: Node) -> set[tuple[str, int, int]]:
+def _bindings(root: Node, owner: Node) -> set[_Key]:
     """Match the indexed span of a named top-level arrow or function expression."""
     result = set()
     for statement in root.named_children:
@@ -304,6 +317,7 @@ def _bindings(root: Node) -> set[tuple[str, int, int]]:
                 and name.text
                 and value
                 and value.type in ("arrow_function", "function_expression")
+                and _encloses(value, owner)
                 and value.child_by_field_name("body")
             ):
                 span = statement if len(items) == 1 else item
@@ -313,13 +327,22 @@ def _bindings(root: Node) -> set[tuple[str, int, int]]:
 
 def _substitutions(
     path: str, text: str, lines: list[str], syntax: _Syntax, names: set[str]
-) -> list[_Line]:
+) -> _Group | None:
     if not names or not (syntax.functions or syntax.root) or "$" not in text:
-        return []
+        return None
     root = syntax.root or terms._root(path, text.encode())
-    group = terms._placeholder_lines(root, lines, names)
+    owner, group = terms._placeholder_group(root, lines, names)
+    if not owner:
+        return None
     hits = [_Line(i + 1, len(lines[i].strip().encode()), names, False) for i in group]
-    return hits if sum(h.size for h in hits) <= _LINE_BYTES else []
+    if sum(h.size for h in hits) > _LINE_BYTES:
+        return None
+    if syntax.root:
+        # Separate functions can occupy the same line.
+        owners = _functions(syntax.root, owner) | _bindings(syntax.root, owner)
+    else:
+        owners = {k for k in syntax.functions if k[1] <= hits[0].number and hits[-1].number <= k[2]}
+    return _Group(owners, hits) if owners else None
 
 
 def _with_placeholders(
@@ -376,16 +399,15 @@ def suggest(
                 )
                 for h in hits
             ]
-        declarations = syntax.functions
-        if group and syntax.root:
-            declarations = declarations | _bindings(syntax.root)
-        functions = _rank(rows, lines, hits, question, declarations, group) if hits or group else []
+        functions = (
+            _rank(rows, lines, hits, question, syntax.functions, group) if hits or group else []
+        )
         if syntax.docstrings:
             hits = [h for h in hits if not h.comment and h.size <= _LINE_BYTES] or hits
         lead = max(functions, key=lambda f: f.weight, default=None)
         numbers = _lines(hits, question, lead)
-        if group and any(_contains_group(f.start, f.end, group) for f in functions):
+        if group and any((f.name, f.start, f.end) in group.owners for f in functions):
             needs_group = False
-            numbers = _with_placeholders(lines, group, numbers)
+            numbers = _with_placeholders(lines, group.lines, numbers)
         result.append(PreviewEvidence(path, _names(functions, question), numbers))
     return tuple(result) if not needs_group and any(r.names for r in result) else ()
