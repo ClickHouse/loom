@@ -1,16 +1,16 @@
 """Permission evidence from a resumable feed (docs/architecture/document-sources.md
 #permission-feeds): the evidence rule over a table of cases and a feed source's recheck age;
 the plan reads feed rows only under the Postgres authority and fails closed when it cannot;
-a drain's page asks each corpus for an even share of
-`knowledge_source_feed_changes_per_page` changes; the drain moves its row only past pages
-the writer acknowledged; Drive's change list as a feed, with inline permissions, a per-file
-list the store refuses failing closed for its file alone and noted, a per-file read with no
-answer leaving the page for the next turn at any age, and a 5xx leaving it while the feed is
-drained within half its bound, and past that asked once more after the pace and failing
-closed for its file alone on a second 5xx; every mirror turn takes a cursor before its list
-reads, a cycle's listing row carries the cursor of the turn that started it, a wrap and a
-held-back listing included, and the drain gets half of what is left; and the table's place
-in namespace erasure, org deletion and the Postgres census."""
+a drain's page hands each corpus an even share of `knowledge_source_feed_changes_per_page`
+as its bound; the drain moves its row only past pages the writer acknowledged; Drive's
+change list as a feed, with inline permissions, a per-file list the store refuses failing
+closed for its file alone and noted, a per-file read with no answer leaving the page for the
+next turn at any age, and a 5xx leaving it while the feed is drained within half its bound,
+and past that asked once more after the pace and failing closed for its file alone on a
+second 5xx; every mirror turn takes a cursor before its list reads, a cycle's listing row
+carries the cursor of the turn that started it, a wrap and a held-back listing included, and
+the drain gets half of what is left; and the table's place in namespace erasure, org
+deletion and the Postgres census."""
 
 from __future__ import annotations
 
@@ -814,13 +814,13 @@ async def test_the_files_the_store_gave_no_list_for_are_noted_on_the_turn(
 
 
 @pytest.mark.parametrize(("per_page", "each"), [(11, 5), (60, 30)])
-async def test_a_drains_page_asks_the_corpora_for_the_settings_changes_between_them(
+async def test_a_drains_page_hands_each_corpus_an_even_share_of_the_setting_as_its_bound(
     monkeypatch: pytest.MonkeyPatch, stored: _Store, per_page: int, each: int
 ) -> None:
-    """`knowledge_source_feed_changes_per_page` is the changes one page of a turn's drain
-    asks Drive for, an even share of them from each corpus the source reads. The odd size
-    fails a page that asks for one more than the setting, the even size one that asks for
-    one fewer."""
+    """A page of a turn's drain hands each corpus the source reads an even share of
+    `knowledge_source_feed_changes_per_page` as the bound of its read (`limit` of
+    `gdrive.changes`). The odd size fails a share rounded up, whose bounds add up to more
+    than the setting; the even size fails a share below the exact half."""
     asked: list[tuple[str, int]] = []
 
     async def changes(
