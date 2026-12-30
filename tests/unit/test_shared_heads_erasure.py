@@ -153,3 +153,25 @@ async def test_under_clickhouse_alone_the_steps_send_what_they_always_did(
     await steps_memory.delete_shared_versions_by_user("o", "alice", ch=_CH())
     assert [t for t, _, _ in deleted] == ["loom.shared", "loom.shared_versions"]
     assert all(p["sources"] == [SUMMARY] for _, _, p in deleted)
+
+
+async def test_the_copies_keys_are_those_of_the_copies_found_and_of_the_listed_heads(
+    deleted: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The keys `shared.tombstone` deletes the cached answers and precedents of its copies
+    by. Fails when they leave out the heads the saga's Postgres pages removed, or the
+    copies ClickHouse holds."""
+    _postgres(monkeypatch)
+    assert await steps_memory.user_copy_keys("o", "alice", ch=_CH()) == ["j", "k", "x"]
+
+    class _Found(_CH):
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+            assert sql.startswith("SELECT DISTINCT namespace, memory_key FROM loom.shared FINAL ")
+            return [{"namespace": "n", "memory_key": "shared-k1"}]
+
+    async def never(*a: Any) -> Any:
+        raise AssertionError("no Postgres ledger under ClickHouse alone")
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(pg_ledger, "shared_erased", never)
+    assert await steps_memory.user_copy_keys("o", "alice", ch=_Found()) == ["shared-k1"]

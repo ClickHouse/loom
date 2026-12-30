@@ -3057,7 +3057,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The copies' search rows again, then the copies: a checkpoint that names
     # `memory_embeddings.tombstone` from a build where it took only the user's own rows
     # leaves the copies' rows to this step.
-    ("shared.tombstone", memory_steps.delete_shared_by_user),
+    ("shared.tombstone", graph_steps.delete_shared_and_answers_by_user),
     # The history a read at a past record time serves a shared copy from.
     ("shared_versions.delete", memory_steps.delete_shared_versions_by_user),
     # The memory index's partitions of every namespace that holds a vector or a memory
@@ -3072,7 +3072,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("capture_inbox.delete", memory_steps.delete_capture_inbox_by_user),
     ("link_suggestions.delete", _step_delete_link_suggestions_by_user),
     ("change_requests.delete", _step_delete_change_requests_by_user),
-    ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_user),
+    ("memory_chunks.tombstone", graph_steps.delete_memory_chunks_and_answers_by_user),
     # The memory chunk index's partitions, after the step that removes the chunks they
     # are copies of, and before `memory.retire`, whose rows name the namespaces.
     ("memory_chunk_vectors.drop", _step_drop_memory_chunk_vectors_by_user),
@@ -3089,14 +3089,18 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("graph_links.delete", graph_steps.delete_graph_links_by_user),
     # The answer text that quoted the user's memories or a summary of them: the
     # exact-prompt cache, the precedents and code.ask's answer cache, by the keys each
-    # row was shown. After the summaries' tombstone, so no new answer can quote one.
+    # row was shown. After the summaries' tombstone, so no new answer can quote one. The
+    # cache and the precedents match the user's memory and summary keys and the
+    # current-state observation of each; a step that deletes a row an answer lists under
+    # the row's own key (a copy, a chunk, a digest, an entity summary, a record) deletes
+    # those answers itself.
     ("llm_response_cache.delete", graph_steps.delete_llm_response_cache_by_user),
     ("ask_precedents.delete", graph_steps.delete_ask_precedents_by_user),
     ("code_answers.delete", graph_steps.delete_code_answers_by_user),
     # After the cache steps, which read a summary's history.
     ("memory_versions.delete", memory_steps.delete_memory_versions_by_user),
-    ("summaries.tombstone", graph_steps.delete_summaries_by_user),
-    ("records.tombstone", graph_steps.delete_records_by_user),
+    ("summaries.tombstone", graph_steps.delete_summaries_and_answers_by_user),
+    ("records.tombstone", graph_steps.delete_records_and_answers_by_user),
     ("session_outcomes.delete", memory_steps.delete_session_outcomes_by_user),
     # The entity index's partitions of every namespace that holds a vector or a memory row
     # of the user, once its entity rows and summaries are gone, while the memory rows

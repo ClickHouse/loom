@@ -568,7 +568,8 @@ _CENSUS: tuple[Substrate, ...] = (
     # them linked (communities) — parent-key predicates, as for the graph links. Read at
     # census time from loom.memory's tombstoned rows and the edge links; once
     # `memory.retire` has deleted the memory rows the predicates read 0, as
-    # `USER_CHUNKS` does.
+    # `USER_CHUNKS` does. The answers that list a row of another step under the row's own
+    # key are deleted by that step, whose own census entry reopens it.
     Substrate(
         "loom.entity_communities",
         USER_COMMUNITY_ROWS,
