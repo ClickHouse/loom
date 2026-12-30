@@ -25,8 +25,12 @@ _GET_CLIENT = ("server.tasks.app.run",)
 def _ch(*first: tuple[str, Any]) -> RecordingCH:
     """Routes for every inventory read; `first` routes are tried before them."""
     # The verified aliases at the addresses granted on the lineage, which the member count
-    # folds: none.
-    ch = RecordingCH().on("FROM loom.person_aliases FINAL", [])
+    # folds, and the person each granted spelling folds onto, read apart: none.
+    ch = (
+        RecordingCH()
+        .on("FROM loom.person_aliases FINAL", [])
+        .on("SELECT spelling, person, stranded, shared", [])
+    )
     for needle, answer in first:
         ch.on(needle, answer)
     return (
@@ -134,12 +138,12 @@ def test_a_plain_namespace_counts_its_own_grants(monkeypatch: pytest.MonkeyPatch
     assert counted.params["lineage"] == ["n"]
 
 
-def test_the_lineage_statement_binds_both_grant_reads() -> None:
+def test_the_lineage_statement_and_its_fold_read_the_whole_lineage() -> None:
     from server.identity.store import grants as grants_repo
 
-    lineage_sql = grants_repo._LINEAGE_PEOPLE
-    assert lineage_sql.count("namespace IN {lineage:Array(String)}") == 2
-    assert "{ns:String}" not in lineage_sql
+    for lineage_sql in (grants_repo._LINEAGE_PEOPLE, grants_repo._LINEAGE_FOLDS):
+        assert lineage_sql.count("namespace IN {lineage:Array(String)}") == 1
+        assert "{ns:String}" not in lineage_sql
 
 
 def test_a_personal_collection_is_not_a_complete_member_count(

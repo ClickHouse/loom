@@ -1,0 +1,477 @@
+"""The reads that take in every account or alias of an org run as private work inside a
+request. Under ClickHouse-only `loom.namespaces` is sorted by `(org, namespace)`,
+`loom.person_aliases` by `(org, person, address)` and `loom.sso_links` by `(email, org,
+namespace)`, so a read of the accounts that hold an address, of the aliases at an
+address, or of an org's links takes in every such row of the org, and a read of one
+person's aliases the rest of their granules. Those reads are the grant folds of
+`grants.list`, `grants.resolve` and a namespace's member count (the person each granted
+spelling folds onto), a reader's contact rows (`reader_identity.resolve_reader(s)`), the
+mail guard's person stores (`mail_guard.facts_for`) and the alias claim check's reads
+(`server.auth.alias_rows`). The request counts the same statements, rows and bytes, the
+same `ch` and `pg` parts of `Server-Timing` and the same figures on its ledger row whether
+the org holds other principals' accounts, aliases and links or not, and answers the same.
+Each statement runs on clickhouse-local over the production tables, and its rows read are
+clickhouse-local's own progress; the Postgres authority's reads are checked with reads
+that note what a store's client notes."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import nullcontext
+from datetime import datetime
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import pytest
+
+from server.auth import alias_rows, aliases, pg_alias_rows, pg_sso_links, reader_identity, scim
+from server.core import ch, grant_cache, pg, request_work
+from server.erasure.app import speaker_entries
+from server.identity.api.models_grants import GrantsListInput, GrantsResolveInput
+from server.identity.app import grants, namespace_inventory
+from server.identity.store import grants as grants_repo
+from server.knowledge.app import mail_guard, org_identity
+from server.knowledge.store import person_addresses
+from server.observability.event_args import request_work_columns
+from server.transport.http import server_timing_header
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, rows_read, run
+
+pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+ORG = "o"
+# The query tag of the request, and the op its first word names.
+TAG, OP = "grants.list req-1", "grants.list"
+_TABLES = ("namespace_grants", "namespaces", "sso_links", "person_aliases")
+# The namespace's grants, the same in every world: one person under two spellings.
+_GRANTS = """INSERT INTO loom.namespace_grants
+(org, namespace, subject, role, granted_at, granted_by, revoked_at, version, status) VALUES
+('o', 'mine', 'eve', 'writer', '2026-01-01 00:00:01', 'op', NULL, 1, 'active'),
+('o', 'mine', 'pat@example.com', 'viewer', '2026-01-01 00:00:02', 'op', NULL, 1, 'active'),
+('o', 'mine', 'pat', 'writer', '2026-01-01 00:00:03', 'op', NULL, 1, 'active'),
+('o', 'mine', 'lee', 'viewer', '2026-01-01 00:00:04', 'op', NULL, 1, 'active')"""
+# The namespace's people's accounts, a released spelling of one, one's link and alias.
+_PEOPLE = (
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, released_aliases)"
+    " VALUES ('o', 'home-eve', 'eve', 'eve@example.com', []),"
+    " ('o', 'home-pat', 'pat', 'pat@example.com', ['pat@old.example.com'])",
+    "INSERT INTO loom.sso_links (email, org, namespace, linked, linked_by, linked_at, version)"
+    " VALUES ('eve@example.com', 'o', 'home-eve', 1, 'admin', now64(3), 1)",
+    "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by, version)"
+    " VALUES ('o', 'eve', 'eve@mail.example.com', 'user', 'verified', 'eve', 1)",
+)
+# Other principals' accounts, each with a verified email and a released spelling, their
+# links and their verified aliases.
+_OTHERS = (
+    "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, released_aliases)"
+    " SELECT 'o', concat('home-member', toString(number)), concat('member', toString(number)),"
+    " concat('member', toString(number), '@example.com'),"
+    " [concat('member', toString(number), '@old.example.com')] FROM numbers(300)",
+    "INSERT INTO loom.sso_links (email, org, namespace, linked, linked_by, linked_at, version)"
+    " SELECT concat('member', toString(number), '@example.com'), 'o',"
+    " concat('home-member', toString(number)), 1, 'admin', now64(3), 1 FROM numbers(300)",
+    "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by, version)"
+    " SELECT 'o', concat('member', toString(number)),"
+    " concat('member', toString(number), '@mail.example.com'), 'user', 'verified',"
+    " concat('member', toString(number)), 1 FROM numbers(300)",
+    # Merged, as a store's parts come to be: a person's rows share granules with others'.
+    *(f"OPTIMIZE TABLE loom.{t} FINAL" for t in ("namespaces", "sso_links", "person_aliases")),
+)
+
+
+@pytest.fixture(scope="module")
+def worlds(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
+    """Two orgs' stores that differ only in other principals' accounts, links and aliases."""
+    made = {"alone": (_GRANTS, *_PEOPLE), "registered": (_GRANTS, *_PEOPLE, *_OTHERS)}
+    out = {}
+    for name, rows in made.items():
+        path = tmp_path_factory.mktemp(name)
+        run([*(ddl(t) for t in _TABLES), *rows], "SELECT 1", path=path)
+        out[name] = path
+    return out
+
+
+class _Measured:
+    """A client over a world: each statement's rows read noted on the bound work, as the
+    client notes a statement's summary (64 bytes a row), and the `log_comment` it would
+    send. Rows come back typed as the driver types a grant's time."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.comments: list[str] = []
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        rows, read = rows_read(sql, params, path=self.path)
+        request_work.note_ch_summary(
+            {"read_rows": read, "read_bytes": 64 * read, "elapsed_ns": 1_000_000}
+        )
+        self.comments.append(str(ch.query_settings().get("log_comment", "")))
+        for r in rows:
+            if isinstance(r.get("granted_at"), str):
+                r["granted_at"] = datetime.fromisoformat(r["granted_at"])
+        return rows
+
+    async def query_one(self, sql: str, params: Any = None, **kw: Any) -> dict[str, Any] | None:
+        rows = await self.query_all(sql, params, **kw)
+        return rows[0] if rows else None
+
+
+class _Counted(NamedTuple):
+    """What one cold read answered and left on the request it ran in."""
+
+    answer: Any
+    # The counted statements, rows read and bytes read.
+    work: tuple[int, int, int]
+    timing: str  # the `Server-Timing` the request would send
+    ledger: dict[str, str]  # the request's figures on its ledger row
+    comments: list[str]  # each statement's `log_comment`
+
+
+@pytest.fixture(autouse=True)
+def _cold() -> Iterator[None]:
+    """No grant map, tied spelling or person check of the org is cached."""
+    grant_cache.clear()
+    aliases.invalidate_org(ORG)
+    yield
+    aliases.invalidate_org(ORG)
+
+
+async def _counted(
+    monkeypatch: pytest.MonkeyPatch,
+    path: Path,
+    read: Callable[[], Awaitable[Any]],
+    *,
+    request: bool = True,
+) -> _Counted:
+    """One cold `read` in its own HTTP request under `TAG`, or with `request` False in a
+    worker pass's own work."""
+    grant_cache.clear()
+    aliases.invalidate_org(ORG)
+    client = _Measured(path)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    monkeypatch.setattr(alias_rows, "get_client", lambda: client)
+    bag = request_work.RequestWork()
+    with (
+        request_work.http_owner({}) if request else nullcontext(),
+        request_work.bind(bag),
+        ch.query_tag(TAG),
+    ):
+        answer = await read()
+        timing = server_timing_header(5, narrowed=False)
+    work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+    return _Counted(answer, work, timing, request_work_columns(bag), client.comments)
+
+
+async def _apart(
+    monkeypatch: pytest.MonkeyPatch, worlds: dict[str, Path], read: Callable[[], Awaitable[Any]]
+) -> tuple[_Counted, _Counted]:
+    """`read` in both worlds; fails when the request's figures or the answer differ."""
+    alone = await _counted(monkeypatch, worlds["alone"], read)
+    crowded = await _counted(monkeypatch, worlds["registered"], read)
+    assert crowded.answer == alone.answer
+    assert (crowded.work, crowded.timing, crowded.ledger) == (
+        alone.work,
+        alone.timing,
+        alone.ledger,
+    )
+    return alone, crowded
+
+
+# -- the grant folds ---------------------------------------------------------------------------
+
+
+async def _grants_list() -> Any:
+    out = await grants.handle_grants_list(GrantsListInput(org=ORG, namespace="mine"))
+    return [(r.subject, tuple(r.also), r.role) for r in out.rows]
+
+
+async def _grants_resolve() -> Any:
+    asked = ["pat@example.com", "eve", "nobody@example.com"]
+    out = await grants.handle_grants_resolve(
+        GrantsResolveInput(org=ORG, namespace="mine", subjects=asked)
+    )
+    return [(r.asked, r.subject, r.role) for r in out.rows]
+
+
+async def _member_count() -> Any:
+    return await namespace_inventory._member_count(ORG, ["mine"])
+
+
+@pytest.mark.parametrize(
+    ("read", "answer"),
+    [
+        (
+            _grants_list,
+            [("lee", (), "viewer"), ("pat", ("pat@example.com",), "writer"), ("eve", (), "writer")],
+        ),
+        (
+            _grants_resolve,
+            [
+                ("pat@example.com", "pat", "writer"),
+                ("eve", "eve", "writer"),
+                ("nobody@example.com", None, None),
+            ],
+        ),
+        (_member_count, (3, 0)),
+    ],
+    ids=["grants.list", "grants.resolve", "member count"],
+)
+async def test_a_grant_fold_counts_no_account_of_the_org_on_the_request(
+    worlds: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    read: Callable[[], Awaitable[Any]],
+    answer: Any,
+) -> None:
+    """Fails when the person each granted spelling folds onto is read in the counted
+    statement: under ClickHouse-only that read takes in every account of the org, so a
+    namespace viewer's `grants.list` would tell through its rows and bytes how many
+    accounts the org holds. The namespace's own grants stay counted."""
+    alone, crowded = await _apart(monkeypatch, worlds, read)
+    assert crowded.answer == answer
+    # The fold is read, apart, and the page or the count is the request's own statement.
+    assert crowded.comments.count(TAG) == 1
+    assert set(crowded.comments) == {OP, TAG}
+
+
+# -- a reader's contact rows -------------------------------------------------------------------
+
+
+def _shown(identity: reader_identity.ReaderIdentity | None) -> Any:
+    return identity and (identity.subject, sorted(identity.emails), sorted(identity.domains))
+
+
+async def _one_reader() -> Any:
+    return _shown(await reader_identity.resolve_reader(ORG, "eve"))
+
+
+async def _readers() -> Any:
+    found = await reader_identity.resolve_readers(ORG, ["eve", "pat@example.com"])
+    return {s: _shown(i) for s, i in found.items()}
+
+
+async def _person_check() -> Any:
+    return await reader_identity.refused_persons(ORG, ["pat@example.com", "box@example.com"])
+
+
+@pytest.mark.parametrize(
+    ("read", "answer"),
+    [
+        (_one_reader, ("eve", ["eve@example.com", "eve@mail.example.com"], [])),
+        (
+            _readers,
+            {
+                "eve": ("eve", ["eve@example.com", "eve@mail.example.com"], []),
+                "pat@example.com": ("pat", ["pat@example.com"], []),
+            },
+        ),
+        (_person_check, frozenset({"pat@example.com"})),
+    ],
+    ids=["one reader", "many readers", "person check"],
+)
+async def test_a_readers_contact_rows_count_no_work_on_the_request(
+    worlds: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    read: Callable[[], Awaitable[Any]],
+    answer: Any,
+) -> None:
+    """Fails when the contact rows of a reader count on the request: under ClickHouse-only
+    the statement reads every account of the org, by handle or address, and every linked
+    `loom.sso_links` row of it, and a connected account, a consent, a source registration,
+    an access explanation, an item check and a mirrored read each resolve a reader."""
+    alone, crowded = await _apart(monkeypatch, worlds, read)
+    assert crowded.answer == answer
+    assert crowded.comments and set(crowded.comments) == {OP}
+
+
+# -- the mail guard's person stores and the alias claim check --------------------------------
+
+
+async def _held_by_accounts() -> Any:
+    return await alias_rows.held_by_accounts(ORG, ["pat@example.com", "box@example.com"])
+
+
+async def _released_by_accounts() -> Any:
+    return await alias_rows.released_by_accounts(ORG, ["pat@old.example.com", "box@example.com"])
+
+
+async def _addresses_named() -> Any:
+    return await alias_rows.addresses_named(ORG, ["eve@mail.example.com", "box@example.com"])
+
+
+async def _claim_check() -> Any:
+    claim = alias_rows.AliasClaim("eve", "box@example.com", alias_rows.ADMIN, alias_rows.PENDING)
+    return await alias_rows.check(ORG, [claim])
+
+
+async def _own_aliases() -> Any:
+    return [(r.person, r.address) for r in await alias_rows.own(ORG, ["eve"])]
+
+
+async def _removal_handles() -> Any:
+    return sorted(await alias_rows._handles(ORG, "eve@example.com"))
+
+
+async def _directory_persons() -> Any:
+    return await alias_rows.persons_of(ORG, ["pat@example.com", "box@example.com"])
+
+
+async def _erasure_holders() -> Any:
+    return await alias_rows.holders_of(ORG, ["pat@example.com"], ch.get_client())
+
+
+async def _erasure_addresses() -> Any:
+    return await alias_rows.stored_addresses(ORG, ["eve"], ["box@example.com"], ch.get_client())
+
+
+@pytest.mark.parametrize(
+    ("read", "answer"),
+    [
+        (_held_by_accounts, {"pat@example.com"}),
+        (_released_by_accounts, {"pat@old.example.com"}),
+        (_addresses_named, {"eve@mail.example.com"}),
+        (_claim_check, ([alias_rows.AliasClaim("eve", "box@example.com", "admin", "pending")], 0)),
+        (_own_aliases, [("eve", "eve@mail.example.com")]),
+        (_removal_handles, ["eve", "eve@example.com"]),
+        (_directory_persons, {"pat@example.com": "pat"}),
+        (_erasure_holders, {"pat@example.com": {"pat"}}),
+        (_erasure_addresses, {"eve@mail.example.com"}),
+    ],
+    ids=[
+        "held by accounts",
+        "released by accounts",
+        "addresses named",
+        "claim check",
+        "own aliases",
+        "removal handles",
+        "directory persons",
+        "erasure holders",
+        "erasure addresses",
+    ],
+)
+async def test_an_alias_row_read_counts_no_work_on_the_request(
+    worlds: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    read: Callable[[], Awaitable[Any]],
+    answer: Any,
+) -> None:
+    """Fails when a read of `server.auth.alias_rows` counts on the request: under
+    ClickHouse-only the accounts that hold an address, and the aliases at one, are every
+    account and every alias of the org, and one person's aliases the rest of their
+    granules."""
+    alone, crowded = await _apart(monkeypatch, worlds, read)
+    assert crowded.answer == answer
+    assert crowded.comments and set(crowded.comments) == {OP}
+
+
+@pytest.fixture
+def other_person_stores(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """The mail guard's stores beside the account registry and the aliases, each a read
+    noted as a store's client notes one, of as many rows as `rows["read"]` says: the
+    provisioning store's users, the directory's people, the address history and the
+    keep-out entries."""
+    rows = {"read": 0}
+
+    async def noted(*_: Any) -> set[Any]:
+        request_work.note_ch_summary(
+            {"read_rows": rows["read"], "read_bytes": 64 * rows["read"], "elapsed_ns": 1}
+        )
+        return set()
+
+    monkeypatch.setattr(scim, "addresses_held", noted)
+    monkeypatch.setattr(org_identity, "known_address", noted)
+    monkeypatch.setattr(person_addresses, "held", noted)
+    monkeypatch.setattr(speaker_entries, "emails_held", noted)
+    return rows
+
+
+async def test_the_mail_guards_facts_count_no_work_on_the_request(
+    worlds: dict[str, Path], monkeypatch: pytest.MonkeyPatch, other_person_stores: dict[str, int]
+) -> None:
+    """Fails when a read of the mail guard's person stores counts on a namespace admin's
+    `knowledge.source.update` with mail fields: each store holds other people's
+    addresses, and the accounts and aliases are every one of the org's."""
+
+    async def facts() -> Any:
+        found = await mail_guard.facts_for(ORG, ["pat@example.com", "box@example.com"])
+        return found.readable, sorted(found.person_forms)
+
+    other_person_stores["read"] = 2
+    alone = await _counted(monkeypatch, worlds["alone"], facts)
+    other_person_stores["read"] = 500
+    crowded = await _counted(monkeypatch, worlds["registered"], facts)
+    assert alone.answer == crowded.answer == (True, ["pat@example.com"])
+    assert (crowded.work, crowded.timing, crowded.ledger) == (
+        alone.work,
+        alone.timing,
+        alone.ledger,
+    )
+
+
+async def test_a_worker_pass_counts_the_fold(
+    worlds: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Outside a request the reads are for no caller, so a pass counts them where it counts
+    its work, the org's every account included, under its own tag."""
+    alone = await _counted(monkeypatch, worlds["alone"], _member_count, request=False)
+    crowded = await _counted(monkeypatch, worlds["registered"], _member_count, request=False)
+    assert alone.answer == crowded.answer
+    assert alone.work[0] == crowded.work[0] > 1
+    assert crowded.work[1] - alone.work[1] >= 300
+    assert set(crowded.comments) == {TAG}
+
+
+# -- the Postgres authority ------------------------------------------------------------------
+
+
+async def _noted_pg(*_: Any, **__: Any) -> list[Any]:
+    """A pooled Postgres statement, as the store's client notes one."""
+    request_work.note_pg_statement(1.0)
+    return []
+
+
+async def _pg_fold() -> Any:
+    return await grants_repo._person_of(ORG, ["pat@example.com"], {})
+
+
+@pytest.mark.parametrize(
+    ("patched", "read"),
+    [
+        ((pg, "fetch_rows"), _pg_fold),
+        ((pg_sso_links, "reader_rows"), _one_reader),
+        ((pg_sso_links, "reader_rows_many"), _readers),
+        ((pg_alias_rows, "accounts"), _held_by_accounts),
+        ((pg_alias_rows, "released"), _released_by_accounts),
+        ((pg_alias_rows, "held"), _addresses_named),
+        ((pg_alias_rows, "own"), _own_aliases),
+        ((pg_alias_rows, "accounts"), _removal_handles),
+        ((pg_alias_rows, "accounts"), _directory_persons),
+    ],
+    ids=[
+        "grant fold",
+        "one reader",
+        "many readers",
+        "held by accounts",
+        "released by accounts",
+        "addresses named",
+        "own aliases",
+        "removal handles",
+        "directory persons",
+    ],
+)
+async def test_a_postgres_registry_read_counts_no_work_on_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+    patched: tuple[Any, str],
+    read: Callable[[], Awaitable[Any]],
+) -> None:
+    """Under the Postgres authority the same reads are private work too: the request's
+    `pg` part and its ledger figures count none of them."""
+
+    async def canonical(org: str, subject: str, **_: Any) -> str:
+        return subject
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(aliases, "canonical_subject", canonical)
+    monkeypatch.setattr(*patched, _noted_pg)
+    bag = request_work.RequestWork()
+    with request_work.http_owner({}), request_work.bind(bag), ch.query_tag(TAG):
+        await read()
+    assert (bag.pg_statements, request_work_columns(bag)) == (0, {})
