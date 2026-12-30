@@ -81,6 +81,7 @@ from server.memory.app.search.context import SearchContext
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.store import embeddings
+from server.memory.store.reads import hold_figures_under
 from server.observability import degradations
 from server.settings import settings
 
@@ -260,7 +261,11 @@ def _ranked(found: list[tuple[str, list[Any]]], floor: float) -> set[tuple[str, 
 
 async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, ...]) -> _Reads:
     """Whether any of `namespaces` holds a row of one user the search would serve, and the
-    main vector search of each of `cut` under `nested`'s plan, at once (`_gathered`)."""
+    main vector search of each of `cut` under `nested`'s plan, at once (`_gathered`). The
+    first reads every one of `namespaces` by its name with no label condition, those the
+    search's legs never reached too, so the rows and bytes it reads grow with a row the
+    caller is not served: each namespace's scope, the one `_withheld_scopes` takes, decides
+    first whether the request's store figures are held back (`reads.hold_figures_under`)."""
     input = nested.input
     statuses = served_statuses(
         include_duplicates=input.include_duplicates,
@@ -268,6 +273,9 @@ async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, .
         include_proposed=input.include_proposed,
     )
     with query_step_tag("audience_count"), stops_when_cut():
+        scopes = await gather_or_cancel(*(label_scope.scope(input.org, [ns]) for ns in namespaces))
+        for scope in scopes:
+            await hold_figures_under(input.org, scope)
         user_rows, *found = await _gathered(
             embeddings.holds_user_rows(input.org, namespaces, statuses),
             *(_read(nested, ns) for ns in cut),

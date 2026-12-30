@@ -1105,15 +1105,17 @@ decide where they load it: the anchor pool, the key match, the digest descent, t
 spelling, the session and entity summaries and the summaries' entity list, the
 current-state observation, a date difference's operand, the derived aggregate, the recent
 graph seeds, the tiers that list the namespace first, a search at a past time with its
-shared vector leg, and the read of the spellings a search's names add
-(`entities.held_entity_spellings`), under the scope of every namespace of the search. The
-entity-vector boost, the graph stages and the identity maps skip a namespace whose rows the
-scope leaves out (`graph_support.withheld`). Two reads before the legs take every namespace
-of a search by its name with no label condition: the overlay's gap read under the Postgres
-memory authority and, under `entity_type`, the read of each namespace's entity names of the
-type (`type_check.settle`). The legs decide for each namespace they reach, so a search
-across namespaces that ends before it reaches one of them, under the Postgres authority or
-an entity type, holds the figures back where labels may be
+shared vector leg. Two reads take every namespace of the search, those its legs never reach
+too, and decide under the scope of each: the read of the spellings a search's names add
+(`entities.held_entity_spellings`), and, under an audience, the read of whether a namespace
+holds a row of one user (`audience_count._reads`). The entity-vector boost, the graph stages
+and the identity maps skip a namespace whose rows the scope leaves out
+(`graph_support.withheld`). Two reads before the legs take every namespace of a search by
+its name with no label condition and load no scope: the overlay's gap read under the
+Postgres memory authority and, under `entity_type`, the read of each namespace's entity
+names of the type (`type_check.settle`). The legs decide for each namespace they reach, so
+a search across namespaces that ends before it reaches one of them, under the Postgres
+authority or an entity type, holds the figures back where labels may be
 (`request_work.withhold_store_parts_in`). A scan under the plain filter reads its target's
 rows alone, every one of which each reader of the namespace reads, and keeps its figures.
 

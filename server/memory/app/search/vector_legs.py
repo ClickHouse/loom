@@ -241,9 +241,11 @@ async def _run_vector_legs(
         # both under its own scope (`retrieval.label.labelled`); for one they never reached
         # the org decides, so the figures are held back wherever it may hold a row its
         # caller is not served. The entity-vector boost, the graph stages and the identity
-        # maps skip a namespace whose rows the scope leaves out (`graph_support.withheld`),
-        # and the read of the names' spellings decides under the scope of every namespace
-        # (`entities.held_entity_spellings`).
+        # maps skip a namespace whose rows the scope leaves out (`graph_support.withheld`).
+        # The other reads that take every namespace by its name decide under each one's
+        # scope themselves: the read of the names' spellings
+        # (`entities.held_entity_spellings`) and an audience's read of user rows
+        # (`audience_count._reads`).
         await request_work.withhold_store_parts_in(input.org)
 
     # Join the entity-store ANN task launched before the vector legs.

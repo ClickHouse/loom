@@ -42,7 +42,7 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import query, recent_seeds, retrieval
 from server.memory.app.past_time import SharedCopy, SharedSet
 from server.memory.app.retrieval import derived, summaries
-from server.memory.app.search import past_time, query_spelling, vector_legs
+from server.memory.app.search import audience_count, past_time, query_spelling, vector_legs
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.digest_descent import _run_digest_descent
 from server.memory.app.search.key_match import _key_match_rows
@@ -288,7 +288,16 @@ READERS: dict[str, Read] = {
         ch, org=ORG, namespaces=[NS], spellings=["employer"]
     ),
     "past-time shared vector leg": _past_shared_legs,
+    "audience user rows, a namespace the legs never reached": lambda ch: _audience_user_rows(
+        _ctx(input=_search_input(reviewed_only=True)), [NS]
+    ),
 }
+
+
+async def _audience_user_rows(ctx: Any, namespaces: list[str]) -> Any:
+    """An audience's read of whether `namespaces` hold a row of one user, with no namespace
+    the audience cut: it takes each by its name, reached by the legs or not."""
+    return await audience_count._reads(ctx, namespaces, ())
 
 
 async def _readable_shadow_version(ch: Any) -> int:
@@ -425,7 +434,8 @@ async def test_a_fan_out_that_leaves_a_namespace_unreached_holds_its_figures_whe
     and with no label condition. A leg decides for a namespace it reaches; for one the
     waterfall never reached, the org decides. Under ClickHouse with no type, no read takes
     an unreached namespace without its scope: the entity-vector boost, the graph stages
-    and the identity maps skip one whose rows the scope leaves out."""
+    and the identity maps skip one whose rows the scope leaves out, and the spelling read
+    and an audience's read of user rows decide under each namespace's scope themselves."""
     scope_of(PLAIN)
 
     async def labels_possible(org: str) -> bool:
@@ -450,6 +460,62 @@ async def test_a_fan_out_that_leaves_a_namespace_unreached_holds_its_figures_whe
         await vector_legs._run_vector_legs(ctx, None)
     assert ctx.looked.unreached == (() if reached else ("other",))
     assert work.store_parts_withheld is held
+
+
+async def test_an_audience_search_that_leaves_a_namespace_unreached_keeps_no_figure_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under ClickHouse with no type, a fan-out that stops before `other`, whose rows the
+    caller's scope leaves out by a removal, holds nothing itself. Under `reviewed_only` the
+    session summaries and their entity list are off, and a query with no loose spelling
+    reads no spelling, so an audience's read of user rows is the one read that takes
+    `other`: the ledger figures read the same with its hidden row and without it."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        unheld = {t: ("x",) for t in targets or () if t == "other"}
+        return LabelScope(targets=targets, unheld=unheld, org=ORG)
+
+    async def labels_possible(org: str) -> bool:
+        return True
+
+    async def search_one(ctx: Any, ns: str) -> tuple[str, list[Any]]:
+        return ns, []
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(label_scope, "_labels_possible", labels_possible)
+    monkeypatch.setattr(vector_legs, "_search_one", search_one)
+    monkeypatch.setattr(vector_legs, "best_similarity", lambda _tier: 1.0)
+
+    async def search(ch: Any) -> None:
+        ctx = _ctx(
+            input=_search_input(namespace_scope="all_mine", reviewed_only=True),
+            namespaces=[NS, "other"],
+            namespace_order="token",
+            entity_boost_by_key={},
+        )
+        await vector_legs._run_vector_legs(ctx, None)
+        assert ctx.looked.unreached == ("other",)
+        await _audience_user_rows(ctx, ctx.namespaces)
+
+    alone = await _figures(search, SERVED, monkeypatch)
+    beside = await _figures(search, [*SERVED, ("other", 0, ("x",))], monkeypatch)
+    assert alone[1] == beside[1]
+
+
+async def test_the_shadow_version_a_list_count_is_kept_under_holds_its_figures_back(
+    scope_of: Callable[[LabelScope], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The newest version of the namespace's whole shadow, which a list's counts are kept
+    under (`query._shadow_version`), reads the versions of every set there."""
+    scope_of(READS_A_SET)
+
+    async def version(ch: Any) -> int:
+        label = await label_scope.scope(ORG, [NS])
+        return await query._shadow_version(_list_input(), label)
+
+    alone = await _figures(version, SERVED, monkeypatch)
+    assert alone == await _figures(version, [*SERVED, HIDDEN["reads a set"]], monkeypatch)
 
 
 def _insert(namespace: str, label_set: int, key: str, version: int) -> str:

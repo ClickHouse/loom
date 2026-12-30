@@ -29283,11 +29283,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `live_tally`, `identity_tally`, `live_row_count`, `live_row_counts_by_writer` or
       `set_row_counts`, list watermark, counts or list by score, read of the ended scoped
       lines (`scope_ended.scoped_lines`), search vector leg (`retrieval.label.labelled`),
-      spelling read of a search's names (`entities.held_entity_spellings`) or search leg
-      that loads its own scope (the anchor pool, the key match, the digest descent, the
-      spelling lookup, the summaries, the derived legs, the recent graph seeds and the
-      past-time legs) reads under a scope whose condition reads a label column, or, in an
-      org that may hold a labelled row, under a derived shadow's own name; and, in such an
+      spelling read of a search's names (`entities.held_entity_spellings`), audience read
+      of user rows (`audience_count._reads`) or search leg that loads its own scope (the
+      anchor pool, the key match, the digest descent, the spelling lookup, the summaries,
+      the derived legs, the recent graph seeds and the past-time legs) reads under a scope
+      whose condition reads a label column, or, in an org that may hold a labelled row,
+      under a derived shadow's own name; and, in such an
       org, of a search across namespaces under the Postgres memory authority or an entity
       type that leaves one of them unreached: `memory.list`, `memory.search`,
       `memory.search_trace`, `namespace.inventory`, `context.pack` and `memory.ask` among
