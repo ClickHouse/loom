@@ -1,7 +1,7 @@
 {
   "name": "clickhouse-loom",
   "version": "1.4.1",
-  "description": "Shared long-term memory, document search and a code index for Gemini CLI from a self-hosted ClickHouse Loom server, over MCP. The code hook, which answers whole-file reads from the index, installs with `loom install --client gemini`.",
+  "description": "ClickHouse Loom is the context plane for coding agents: memory, code and docs linked on one self-hosted ClickHouse server. Shared long-term memory, document search and a code index for Gemini CLI from a self-hosted ClickHouse Loom server, over MCP. The code hook, which answers whole-file reads from the index, installs with `loom install --client gemini`.",
   "mcpServers": {
     "loom": {
       "httpUrl": "${LOOM_MCP_URL}",
@@ -22,5 +22,18 @@
       "envVar": "LOOM_API_KEY",
       "sensitive": true
     }
+  ],
+  "keywords": [
+    "context-plane",
+    "coding-agents",
+    "claude-code",
+    "codex",
+    "cursor",
+    "code-index",
+    "code-graph",
+    "stale-memory",
+    "decision-records",
+    "ontology",
+    "docs-search"
   ]
 }

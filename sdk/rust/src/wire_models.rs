@@ -18425,8 +18425,12 @@ pub struct AuditListOutput {
     pub rows: Vec<AuditListRow>,
     #[serde(default = "default_audit_list_output_next_cursor")]
     pub next_cursor: Option<String>,
+    #[serde(default = "default_audit_list_output_document_hmacs")]
+    pub document_hmacs: Option<Vec<String>>,
     #[serde(default = "default_audit_list_output_document_sha256s")]
     pub document_sha256s: Option<Vec<String>>,
+    #[serde(default = "default_audit_list_output_document_sha256_of")]
+    pub document_sha256_of: Option<std::collections::HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -18814,6 +18818,12 @@ pub struct AuditMirrorPurgesInput {
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub document: Option<Option<String>>,
 }
 impl Default for AuditMirrorPurgesInput {
     fn default() -> Self {
@@ -18834,6 +18844,7 @@ impl AuditMirrorPurgesInput {
             limit: None,
             cursor: None,
             fields: None,
+            document: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -18910,6 +18921,14 @@ impl AuditMirrorPurgesInput {
     }
     pub fn fields_null(mut self) -> Self {
         self.fields = Some(None);
+        self
+    }
+    pub fn document(mut self, document: impl Into<String>) -> Self {
+        self.document = Some(Some(document.into()));
+        self
+    }
+    pub fn document_null(mut self) -> Self {
+        self.document = Some(None);
         self
     }
     pub async fn send(

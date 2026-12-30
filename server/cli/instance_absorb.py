@@ -2462,7 +2462,9 @@ def _plan(
     say("  caches, leases, entity records (each comes back when its origin writes it again),")
     say("  and bots whose name another org holds here or that wield platform_admin; this")
     say("  deployment's audit verifier reports the windows the copied audit rows land in as")
-    say("  late inserts")
+    say("  late inserts; a copied row that names a document by a keyed hash (address_hmac)")
+    say("  keeps the value the source's root secret made, so no document check here matches it:")
+    say("  run the document checks the team needs on the source before the absorb")
     if request.live:
         say("  until the last run lands, use no token for these orgs here: each pass replaces")
         say("  their rows in the partitions it copies again, rows such a token wrote included")

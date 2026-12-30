@@ -135,7 +135,7 @@ def candidate_problems(
         return []
     english = strip_language_line((t.ROOT / source).read_text())
     english = "\n".join(t.english_requests(english))
-    body = strip_language_line(text[len(expected_header) :])
+    body = t.KEEP_BLOCK.sub("", strip_language_line(text[len(expected_header) :]))
     english = canonical_links(english, source)
     body = canonical_links(body, path)
     problems = t.page_differences(english, body, source_path=source)

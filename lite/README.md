@@ -9,9 +9,12 @@ Docker, no database to run, and no API key needed to start.
 
 ## Run it
 
-Both the Python and npm commands install the embedded engine (`chdb-core`)
-automatically. A final Loom release publishes both packages once the Pillow release
-Lite pins is on PyPI.
+`clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm yet.
+A final Loom release publishes both once the Pillow release Lite pins is on PyPI.
+Use the installer in the [repository README](../README.md#try-it).
+
+Once both packages are published, these commands install the embedded engine (`chdb-core`)
+automatically.
 
 With Node.js 22.15 or later in the 22 series, or 23.11 or later, run
 
