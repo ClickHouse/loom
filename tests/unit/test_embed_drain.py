@@ -1187,7 +1187,7 @@ async def test_an_orgs_spend_is_read_again_once_the_budget_read_seconds_passed(
 ) -> None:
     """A read of an org's spend answers its budget check for
     `content_embed_budget_read_seconds`, here below and above the default: tokens another
-    process sent since the read count from the read after it."""
+    process sent after that read are counted from the next read on."""
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(ttl_cache, "time", clock)
     monkeypatch.setattr(embed_drain, "datetime", _At)
