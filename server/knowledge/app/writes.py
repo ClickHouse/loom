@@ -348,7 +348,7 @@ def _settle_by(reads_after: int = 0) -> float | None:
 
 
 def _no_verdict(own: list[tuple[str, int]]) -> list[tuple[str, int]]:
-    """The rows of `own` kept, with no verdict on them in time (`RowSent.unlanded`)."""
+    """None of `own` gone: kept, with no verdict in time (logged; `RowSent.unlanded`)."""
     log.warning(
         "knowledge write: the rows of %d sources may have landed, and keep their chunks: "
         "no verdict can come before their claim's last send",

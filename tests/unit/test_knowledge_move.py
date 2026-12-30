@@ -835,6 +835,23 @@ async def test_an_erasure_listed_reaches_the_document_though_the_waits_cannot_be
     assert await move._erasing(_doc("src"), STARTED - 3600, "dst", STARTED) is True
 
 
+async def test_an_erasure_waiting_reaches_the_document_though_a_ledger_read_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed read of the ledger where the document is answers over an
+    erasure the read of the waiting erasures found: the copy would be taken back with no
+    reset of the index where it went. An erasure any read finds reaches the document."""
+    _waits(monkeypatch, {"src": {URI}})
+
+    async def unread(org: str, ns: str, *_: Any) -> list[dict[str, Any]]:
+        if ns == "src":
+            raise RuntimeError("the ledger was not read")
+        return []
+
+    monkeypatch.setattr(move.ledger_reads, "unfinished_reaching", unread)
+    assert await move._erasing(_doc("src"), STARTED - 3600, "dst", STARTED) is True
+
+
 @pytest.mark.parametrize("where", ["src", "dst"])
 async def test_a_waiting_erasure_leaves_the_document_where_it_was(
     store: dict[str, Any], monkeypatch: pytest.MonkeyPatch, where: str

@@ -1109,8 +1109,10 @@ async def _erasing(doc: DocumentRow, arrived: int, dst: str, started: int) -> bo
     address (`legal_holds.erasure_owed`, one read for both). A legal hold's release leg
     runs a waiting erasure at the address alone: a copy carried away keeps what the leg
     rewrites, and a document brought there is deleted with what the leg deletes.
-    HoldsUnreadableError when the waiting erasures cannot be read. The three reads run at
-    once, so the answer takes one statement's bound (`_settle_copy` leaves room for it)."""
+    The three reads run at once, so the answer takes one statement's bound (`_settle_copy`
+    leaves room for it): an erasure any of them finds answers True, and only when none
+    does is the first failed read's error raised, in read order (HoldsUnreadableError for
+    the waiting erasures)."""
 
     async def listed(ns: str, since: int) -> bool:
         rows = await ledger_reads.unfinished_reaching(
@@ -1131,9 +1133,9 @@ async def _erasing(doc: DocumentRow, arrived: int, dst: str, started: int) -> bo
     reads = await asyncio.gather(
         listed(doc.namespace, arrived), listed(dst, started), waiting(), return_exceptions=True
     )
-    for read in reads:  # in this order: an erasure listed answers before a later read's error
+    if any(read is True for read in reads):
+        return True
+    for read in reads:
         if isinstance(read, BaseException):
             raise read
-        if read:
-            return True
     return False
