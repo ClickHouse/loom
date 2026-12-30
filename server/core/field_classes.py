@@ -296,9 +296,9 @@ class Terms:
         a word. A whole value (a title, a tag, a cell) has no cut side, so a short word
         that happens to start or end a value is left in it. Occurrences and fragments
         that share a character are replaced as one range (`_merged`). A text that holds a
-        spelling longer than SCANNED_SPELLING_CHARS_MAX, or more characters of scripts
-        written without spaces between words than can be set aside, is replaced whole
-        (`_occurrences`)."""
+        spelling longer than SCANNED_SPELLING_CHARS_MAX, or a spelling and more characters
+        of scripts written without spaces between words than can be set aside, is replaced
+        whole (`_occurrences`)."""
         if not text:
             return MaskedText(text)
         if self.whole:
@@ -334,14 +334,14 @@ class Terms:
         written without spaces between words that the text holds are set aside, in the
         text and in the spellings (`_set_aside`), so the pattern reads each as no word
         character. A text that holds a spelling longer than SCANNED_SPELLING_CHARS_MAX, or
-        more such characters than can be set aside, is answered as one range, the whole
-        text under the class of the longest spelling it holds, and no pattern is compiled.
-        The pattern holds no repeat, so a start costs at most the summed length of the
-        spellings scanned, each at most SCANNED_SPELLING_CHARS_MAX, and the scan at most
-        the text's length times that sum. The pattern is compiled through `re.compile`, so
-        it stays, spellings included, with each character set aside as the character it
-        was set aside to, in the interpreter's bounded pattern cache of the process until
-        newer patterns displace it."""
+        a spelling and more such characters than can be set aside, is answered as one
+        range, the whole text under the class of the longest spelling it holds, and no
+        pattern is compiled. The pattern holds no repeat, so a start costs at most the
+        summed length of the spellings scanned, each at most SCANNED_SPELLING_CHARS_MAX,
+        and the scan at most the text's length times that sum. The pattern is compiled
+        through `re.compile`, so it stays, spellings included, with each character set
+        aside as the character it was set aside to, in the interpreter's bounded pattern
+        cache of the process until newer patterns displace it."""
         present = sorted((s for s in self.spellings if s in lowered), key=lambda s: (-len(s), s))
         if not present:
             return []
