@@ -495,6 +495,7 @@ def test_a_person_audience_is_hashed_as_sent_with_the_person_it_resolved_to_and_
     assert own != attributed  # one person: the narrowing alone differs
     assert strict != attribution  # one person and spelling: the narrowing alone differs
     assert own != by_handle  # one person, not narrowed: the spelling alone differs
+    assert attributed != attribution  # one person, both narrow: the spelling alone differs
     assert strict == by_handle  # the three agree, whatever the mode
     assert no_person != by_handle  # one person, spelling and mode: the narrowing alone differs
     assert no_person == attribution  # the three agree, whatever the mode
@@ -531,6 +532,9 @@ def test_a_group_everyone_and_public_resolve_to_themselves_and_narrow_in_every_m
         # `user:u1` under a token whose subject is the address, tied to `u1`, then to
         # `u2`.
         ("the person the subject of the token names", (False, True)),
+        # The address under a token whose subject is that address, tied to `u1`, then to
+        # `u2`: the reach narrows at neither send.
+        ("the person alone, not narrowed", (False, False)),
     ],
 )
 def test_a_keyed_call_sent_again_for_a_person_audience_that_resolves_or_narrows_otherwise_is_a_conflict(
@@ -564,6 +568,10 @@ def test_a_keyed_call_sent_again_for_a_person_audience_that_resolves_or_narrows_
         "the person the subject of the token names": (
             (by_address, "user:u1", "u1"),
             (by_address, "user:u1", "u2"),
+        ),
+        "the person alone, not narrowed": (
+            (by_address, _ADDRESS, "u1"),
+            (by_address, _ADDRESS, "u2"),
         ),
     }[way]
     tied_to = {"handle": ""}

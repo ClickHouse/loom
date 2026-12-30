@@ -1515,8 +1515,7 @@ class Replay:
     """The idempotency decision for one admitted call. `scope` and `body_hash` ride to
     the row stored after the handler (None: no key, or the op is read-only or keeps no
     replay of this call, or its stored answer is not served to this caller);
-    `conflict` means the key was used with other arguments, or with the same ones for
-    a person audience that resolves to another person or narrows the read otherwise,
+    `conflict` means the key was used with other arguments or for another audience,
     and `hit` is the stored answer to replay."""
 
     scope: Scope | None = None
@@ -1616,8 +1615,7 @@ async def idempotency_check(
     It keeps no argument until the store answers (`key_sent`) in an org that may hold a
     labelled row, so neither does a call whose store did not answer or whose answer's
     commit was erased, nor one refused because a request with the key still runs or the
-    key holds other arguments, or the same ones for a person audience that resolves to
-    another person or narrows the read otherwise (`request_work.note_repeat_unknown`):
+    key holds other arguments or another audience (`request_work.note_repeat_unknown`):
     each repeats a call that may have touched one. Once the stored answer recorded a
     labelled row (`request_work.note_labelled_repeat`), a replay, a resend the admission
     or the record refuses, and one that goes on with no key keep none in any org."""

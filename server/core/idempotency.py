@@ -93,8 +93,7 @@ TTL = timedelta(hours=24)
 # The label of the key a body that holds a credential is hashed under (`request_hash`).
 _CREDENTIAL_LABEL = b"loom-idempotency-credential-body"
 # The message of IDEMPOTENT_CONFLICT, whichever transport or step answers it: the key was
-# sent before with another body or other tool arguments, or with the same ones for a
-# person audience that resolves to another person or narrows the read otherwise.
+# sent before with another body or other tool arguments, or for another audience.
 CONFLICT_MESSAGE = "Idempotency key reused with different arguments"
 
 
@@ -710,7 +709,8 @@ async def check_owned(owner: Scope, operation: str, body_hash: str) -> CacheResu
     committed before its answer was lost, replayed as such (`_committed_hit`).
     `running` or `committed` under a live lease: IDEMPOTENT_IN_PROGRESS. `running`
     past its lease: taken over under the next token, so the request it replaces
-    can no longer commit under the key. Another body hash under the key: a conflict."""
+    can no longer commit under the key. Another body hash under the key: a
+    conflict."""
     from server.core import request_tail
 
     in_request = request_tail.active()
