@@ -96,7 +96,10 @@ ORDER BY Timestamp;
 ```
 
 The `log_comment` tags are listed in
-[query attribution](../operations/monitoring.md#logs-traces-and-query-attribution).
+[query attribution](../operations/monitoring.md#logs-traces-and-query-attribution). The
+`LIKE` above misses the request's private work, which carries no request id
+([ClickHouse query attribution](../architecture/clickhouse.md#query-attribution)): what
+runs under `ch.op_named` sends `log_comment = '<op>'`, found near the request's time.
 Spans go to `default.otel_traces` (in `LOOM_CLICKSTACK_DATABASE` when it is set) when
 `LOOM_OTEL_EXPORTER` resolves to `ch`, or to the OTLP endpoint. With Langfuse configured they also go to
 [Langfuse](../features/integrations/langfuse.md).
@@ -266,6 +269,9 @@ operation, org and namespace.
 
 - `accepted_ms` ends when its first durable write returns, so a `memory.set` that then
   supersedes the peers it refines is accepted when its own row landed.
+- `ch_statements` leaves out the request's private work, as `loom.agent_events` and
+  `Server-Timing` do, such as its reads of a derived shadow's document heads by address
+  ([ClickHouse query attribution](../architecture/clickhouse.md#query-attribution)).
 - Spans nest and run concurrently, so the walls in `span_ms` overlap. The trace waterfall
   does not show the fence spans.
 - A span a write did not run has no key in `span_ms`, and a missing key reads as 0: filter

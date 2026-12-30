@@ -208,6 +208,43 @@ async def test_another_writer_recording_the_same_result_assesses_nothing_anew(
     assert await ns.state() == ("refuted", EXP)
 
 
+async def test_another_subjects_changed_outcome_leaves_this_subjects_row(
+    ns: _Caller, mint_test_token: Any
+) -> None:
+    # Two token subjects record one experiment key, each as a writer of its own, so each
+    # holds its own row of the refutes link. Ana's changed outcome removes ana's row alone:
+    # ben's row, and ben's outcome, stay.
+    for subject in ("ana-writer", "ben-writer"):
+        ns.tokens[subject] = mint_test_token(
+            org=ns.org, namespaces=[ns.namespace], roles=["writer"], subject=subject
+        )
+    await ns.hypothesis()
+    refutes = [{"key": HYP, "outcome": "refutes"}]
+    out = await ns.experiment(who="ana-writer", agent="a", tests=refutes, result="p99 80 ms")
+    assert out["edges_written"] == 1
+    out = await ns.experiment(who="ben-writer", agent="b", tests=refutes, result="p99 95 ms")
+    assert out["edges_written"] == 1
+    assert await ns.state() == ("refuted", EXP)
+    supports = [{"key": HYP, "outcome": "supports"}]
+    out = await ns.experiment(who="ana-writer", agent="a", tests=supports, result="p99 40 ms")
+    assert out["edges_written"] == 1
+    assert await ns.state() == ("supported", EXP)
+    # Ben's unchanged resend reads its own row: nothing new to write.
+    out = await ns.experiment(who="ben-writer", agent="b", tests=refutes, result="p99 95 ms")
+    assert out["edges_written"] == 0 and out["status_set"] == []
+    # Ana's refutes row is gone and ben's still holds the link.
+    removed = await ns.call(
+        "memory.link",
+        who="ana-writer",
+        from_key=EXP,
+        to_key=HYP,
+        relation="refutes",
+        tombstone=True,
+    )
+    assert removed["other_authors"] == 1
+    assert await ns.state() == ("supported", EXP)
+
+
 async def test_a_moved_experiment_recorded_with_the_same_result_assesses_nothing_anew(
     ns: _Caller,
 ) -> None:

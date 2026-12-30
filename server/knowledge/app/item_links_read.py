@@ -1707,9 +1707,11 @@ class LinkWalk:
         """Note the rows an answer of the first `n` links serves on the run's record of its
         reads (`note_served`): the items read, the rows each of those links draws on
         (`served_rows`), those each node listed counts in its state, degree and cut
-        (`_Served.rows`, `counted_rows`) and those each derived link's path draws on. A
-        write drawn from the answer then carries the label of each labelled item it
-        serves or counts."""
+        (`_Served.rows`, `counted_rows`), and the derived links' (`DerivedGraph.rows`),
+        which every graph serves whole: those their paths draw on, those their rules'
+        reads counted, and, once a rule ran, those of every link served, past the first
+        `n` too, whose nodes the rules' budget counted. A write drawn from the answer then
+        carries the label of each labelled item it serves or counts."""
         held = [*self.rows, *(r for s in self.served[:n] for r in s.rows)]
         if self.derived is not None:
             held += self.derived.rows

@@ -712,7 +712,8 @@ def edge_row(
     """The `loom.operator_edges` row a call's own fields make, declared now. A write of a
     live `depends_on`, `derived_from` or evidence edge keeps the stored `declared_at`
     instead (`upstream_settle.plan_link`, `kind_edges.link_structural`,
-    `handle_memory_link`), except a rerun's restated outcome (`experiment.record`)."""
+    `handle_memory_link`, and `experiment.record` for an assessment that stands on other
+    authors' rows), except a rerun's restated outcome (`experiment.record`)."""
     now = naive_utc_now()
     return {
         "org": input.org,

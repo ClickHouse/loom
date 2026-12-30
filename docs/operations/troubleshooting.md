@@ -791,9 +791,9 @@ lists the checks that prove a call reached the intended provider.
 
   The statements list the names this build reads, so both causes print the same: a key
   that names the user and no name that does. The reason and the log line read the same
-  too. Take the row as a newer build's when a build newer than this one has served the
-  database and the row holds that key's name, in any letter case, in a column the
-  statements do not list (`SELECT *` with the same `WHERE` prints every column).
+  too. Take the row as a newer build's when the deploy history does not rule out a build
+  newer than this one and the row holds that key's name, in any letter case, in a column
+  the statements do not list (`SELECT *` with the same `WHERE` prints every column).
   Otherwise the row is corrupt. A row taken as a newer build's can be corrupt too: this
   build stores `actor` and a correction's `opened_by`, each as `<kind>:<subject>`, and
   keys neither, so the name there does not show that a newer build keyed it. Whichever
@@ -801,33 +801,34 @@ lists the checks that prove a call reached the intended provider.
   way on the newest build that has served the database.
 
   That a newer build has served the database shows in the deploy history and in what that
-  build left. This build's boot log says `schema is newer than this build` or
-  `Postgres schema has migrations this build does not carry`, each with the migration
-  files this build lacks, when the newer build carried one; a new column of either table
-  comes with a Postgres file. `loom.instances`, in the same psql session, holds a row for
-  each running process with its `build_commit` and its `schema_version`, the number of
-  its build's last ClickHouse migration, and keeps the newest row of each schema version
-  after its process is gone: a row with a `schema_version` above this build's is a newer
-  build's. `loom.audit_log` rows in ClickHouse hold the `build_commit` of the build that
-  wrote them. A build run from source writes an empty `build_commit`.
+  build left. A server process of this build logs `schema is newer than this build` or
+  `Postgres schema has migrations this build does not carry` at boot, each with the
+  migration files this build lacks, when the newer build carried one and the process
+  booted after it was applied; a new column of either table comes with a Postgres file.
+  `loom.instances`, in the same psql session, holds a row for each running process with
+  its `build_commit` and its `schema_version`, the number of its build's last ClickHouse
+  migration, and keeps the newest row of each schema version after its process is gone: a
+  row with a `schema_version` above this build's is a newer build's. `loom.audit_log`
+  rows in ClickHouse hold the `build_commit` of the build that wrote them. A build run
+  from source writes an empty `build_commit`.
 
   Neither a boot log without those lines nor a table without such a row shows that no
   newer build has served the database. A newer build with no migration this build lacks
-  leaves no line. One with no ClickHouse migration this build lacks writes this build's
-  `schema_version`, whatever Postgres files it carries: the table has no column for
-  those, and the boot log line is what names them. Such a build's row names it by
-  `build_commit` alone, and the workers leader deletes the row an hour after its last
-  heartbeat. Where the deploy history does not rule a newer build out, take a report or a
-  correction that holds the key's name in a column the statements do not list as a newer
-  build's.
+  leaves no line, and one with such a migration can leave none in the log of a process
+  that booted before the file was applied. One with no ClickHouse migration this build
+  lacks writes this build's `schema_version`, whatever Postgres files it carries: the
+  table has no column for those, and the boot log line is what names them. Such a build's
+  row names it by `build_commit` alone, and the workers leader deletes the row an hour
+  after its last heartbeat.
 
 - **Fix:** for a newer build's row, change nothing on this build and run the erasure on a
   build that reads the name. Keys set from the names this build reads would leave that
   name out, so the erasure would complete here while the row names the user. For a
   corrupt row, set `person_keys` to the keys of its names as the newest build that has
-  served the database reads them; a later write of the row through its own op on that
-  build sets them too. `lower()` over the name columns as declared lowers ASCII letters
-  alone, so take the key of a name beyond ASCII from the server's function
+  served the database reads them, which the statements in that build's copy of this entry
+  list; a later write of the row through its own op on that build sets the keys too.
+  `lower()` over the name columns as declared lowers ASCII letters alone, so take the key
+  of a name beyond ASCII from the server's function
   ([person keys](../architecture/knowledge-reports.md#person-keys)). The erasure then
   completes at the recovery worker's next run, or, once recovery has stopped retrying it,
   with `loom erasure-re-verify --id <erasure id> --resume`.
