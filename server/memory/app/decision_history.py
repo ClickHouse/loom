@@ -563,11 +563,12 @@ async def _walk(
     where an end finds no room or a node holds a decision link past those its read kept
     (`item_links_read.holds_more`, one read for every such node), never for a read that
     held every one. Each link kept notes the row of each item asserting it that is no
-    decision (`_asserting_items`) on the run's record of the reader's reads, so a write
+    decision, or a per-item one (`_asserting_items`), and of its end when that is a
+    per-item one (`_item_rows`), on the run's record of the reader's reads, so a write
     drawn from the chain carries a labelled row's label set. A cut side tells that links
     exist past those it serves: it notes those rows of every link it read and of each
     link found past a node's read, and the row of each such link's end that is no
-    decision (`_counted_rows`)."""
+    decision, or a per-item one (`_counted_rows`, `_item_rows`)."""
     direction = _LINK_DIRECTION[side]
     pairs = [(relation, direction) for relation in CHAIN_RELATIONS]
     terms = item_links_read.authority_terms(scope, "strong")

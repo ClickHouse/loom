@@ -1695,24 +1695,27 @@ check, since resolving them is that check, and so are those at the ends of rows 
 the read already checked asserts. Those at the other ends are resolved once the check has
 kept a row toward them (`_held_ends`): a second round of the same reads, which a page
 takes only when the check keeps such a row. So no record or decision is read at the end
-of a row the check drops. A read that fails, or a check of a per-item decision whose plan
-cannot read the access lists it asks, names `knowledge: finding_records_unread`,
-`knowledge: decisions_unread` or `knowledge: mirror_unread` in `degraded` and logs its
-failure only for an owner, whose row the read cannot then tell from one the reader may
-read, and for the end of a row it may serve. A row whose owner could not be checked is
-dropped, and the end it names is not read.
+of a row the check drops. A row whose owner could not be checked is dropped, and the end
+it names is not read.
 
-These reads leave nothing on the request (`_unnoted`): the check drops some of the rows
-whose owners they resolve, and an answer need not serve every row it keeps. They note no
-row or item served, no shadow their label scopes let in, no per-item row those scopes
-leave out, no platform grant that admitted a check and no check a repeat of the call must
-pass. Each namespace a record or a decision resolves in is one of the links read's scope,
-whose plan and label scope noted those when the scope was taken, before any row was read,
-and the mirror a per-item decision is stored in has no shadow a label scope reads. So the
-run's record of the reads, the stored answer of an idempotent call, the
-`include_per_item` count, the `namespace.platform_access` audit rows, `degraded` and the
-log are the same whether or not a row the reader may not read names a record or a
-decision.
+What these reads note for an answer stays off the request (`_unnoted`): the check drops
+some of the rows whose owners they resolve, and an answer need not serve every row it
+keeps. They note no row or item served, no shadow their label scopes let in, no per-item
+row those scopes leave out, no platform grant that admitted a check and no check a repeat
+of the call must pass. Each namespace a record or a decision resolves in is one of the
+links read's scope, whose plan and label scope noted those when the scope was taken,
+before any row was read, and the mirror a per-item decision is stored in has no shadow a
+label scope reads. What still reaches the request, as from a step an audit page decides
+its rows in (`audit_pages.decided`): a check they could not verify marks the answer the
+server's, a count that failed marks the per-item entry, and a read that failed, or a
+check of a per-item decision whose plan cannot read the access lists it asks, names its
+`degraded` entry (`knowledge: finding_records_unread`, `knowledge: decisions_unread`,
+`knowledge: mirror_unread`) and logs a line. Those follow only an owner, whose row a
+failure cannot tell from one the reader may read, and the end of a row the check keeps.
+So the run's record of the reads, the stored answer of an idempotent call, the
+`include_per_item` count and the `namespace.platform_access` audit rows are the same
+whether or not a row the reader may not read names a record or a decision, and so are
+`degraded`, the log and those marks unless the read or check of such a row's owner fails.
 
 A finding's address, `record:<namespace>/<schema>/<key>`, resolves to its record rather
 than a document head, as an owner and as an other end (`findings.resolve_records`): one
