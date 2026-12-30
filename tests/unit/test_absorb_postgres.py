@@ -44,6 +44,7 @@ def _pg_org_tables() -> dict[str, str]:
 def test_every_org_table_of_postgres_has_one_absorb_class() -> None:
     classes = [set(cp.CARRIED), set(cp.DRAINED), set(cp.LEFT_BEHIND), set(cp.REBUILT)]
     erased = {t.table for t in org_scope.PG_ORG_BATCHES} | set(org_scope.PG_ORG_KEPT)
+    erased |= set(org_scope.CONTENT_KEY_TABLES) | set(org_scope.PG_ORG_CONTENT)
     erased |= {org_scope.PG_ORG_PUBLISHED}
     assert set().union(*classes) == {t.removeprefix("loom.") for t in erased}
     assert set().union(*classes) == set(_pg_org_tables())

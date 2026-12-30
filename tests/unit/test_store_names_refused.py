@@ -701,6 +701,8 @@ _MIRROR_ONLY = {
     # a document is labelled by the namespace that stores it; a code store holds code
     # chunks and no document, so no label is asked for one
     "server/auth/audience_label.py",
+    # A mirrored turn needs the live document mirror for its source at the destination.
+    "server/cli/instance_mirrored.py",
     "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
     # the mirror registry has no index by mirror name, so a creation check looks a name up
     # there only when it has a mirror's form; every name is looked up in the namespace

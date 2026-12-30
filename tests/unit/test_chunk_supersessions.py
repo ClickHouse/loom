@@ -39,9 +39,11 @@ def test_liveness_is_decided_in_one_place() -> None:
     the namespaces the copy is to hold with their rows (`COPY_NAMESPACES`), is a constant
     of the vector index's domain, from which the copy's store reads it. An upgrade runs the
     fill, and counts the chunks of other widths it leaves out, before migration 441
-    (`server/core/schema/prechecks.py`)."""
+    (`server/core/schema/prechecks.py`). The cutover to content shards copies and counts
+    retired revisions too, leaving out every chunk an erasure stamped."""
     allowed = {
         "server/knowledge/domain/live_chunks.py",
+        "server/knowledge/store/content_cutover.py",
         "server/knowledge/store/vector_index.py",
         "server/knowledge/store/vector_copy.py",
         "server/core/vectors/index/copy_fill.py",

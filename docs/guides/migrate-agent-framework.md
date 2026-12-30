@@ -532,11 +532,12 @@ async def publish_report(agent: Agent, source_uri: str, title: str, body: str) -
 A report written from what the run read through Loom sends no `labels`: it is written
 with the run that read, and carries that run's reads.
 
-Search for it and read it on a connection opened with
-`?toolset=context&reply_chars=6000`. The `loom_search` arguments:
+Search for the report with a token scoped to the namespace that holds it. Open the
+connection with `?toolset=context&reply_chars=6000`. Pass these arguments to
+`loom_search`:
 
 ```json
-{ "query": "<report title>", "namespace": "<namespace>", "top_k": 5 }
+{ "query": "<report title>", "sections": ["knowledge"], "top_k": 5 }
 ```
 
 The `loom_fetch` arguments:
