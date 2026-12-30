@@ -3072,10 +3072,11 @@ worklist, a finding on a lost value has no `evidence`, and no report holds a los
 or a lost version number. Its counts may include a row ClickHouse kept (a kind's
 `total`, the audit's summary, the inventory's sections). An audit finding lists a
 sample from the memory tables if the authority holds a live or deleted head for the
-key that the caller may read. The audit waits for publication in the target and its
-readable shadows. One statement checks the keys of all findings under the same label
-scope (`namespace_audit.drop_unheld_samples`). A key with no visible head leaves the
-sample list. The finding keeps its count and reports `samples_complete: false`.
+key that the caller may read. The audit and the validation wait for publication in the
+target and its readable shadows, the names their checks read. One statement checks the
+keys of all findings under the same label scope (`namespace_audit.drop_unheld_samples`).
+A key with no visible head leaves the sample list. The finding keeps its count and
+reports `samples_complete: false`.
 If Postgres cannot answer, the audit omits all such samples and lists `samples` in
 `skipped`. The hot keys of `exact_key_store` are keys callers read, taken
 from the call ledger, and are listed whatever the authority holds. `memory.get` answers

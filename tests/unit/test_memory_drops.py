@@ -224,13 +224,13 @@ async def test_pipeline_records_the_verifier_drops_by_reason(
     }
 
     async def _near(state, facts):
-        stored = SimpleNamespace(memory_id="m1", value="The list has an entry.")
+        stored = SimpleNamespace(memory_id="m1", namespace="n", value="The list has an entry.")
         return [[], [], [], [stored], []]
 
     reinforced: list[str] = []
 
-    async def _reinforce(state, memory_ids):
-        reinforced.extend(memory_ids)
+    async def _reinforce(state, rows):
+        reinforced.extend(mid for _ns, mid in rows)
 
     monkeypatch.setattr(mp, "_verify_clients", lambda state: [_Scripted(answer)])
     monkeypatch.setattr(mp, "_stored_neighbours", _near)
@@ -266,6 +266,56 @@ async def test_pipeline_records_the_verifier_drops_by_reason(
     # on for reinforcement.
     assert [f["key"] for f in state.extracted_facts] == ["k2"] and state.skipped_unverified == 4
     assert reinforced == ["m1"]
+
+
+@pytest.mark.asyncio
+async def test_a_restated_kept_version_is_reinforced_under_the_shadow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's kept version keeps the shared row's id in the derived shadow. One fact's
+    nearest stored row is the kept version and another's the shared row, as two reads
+    racing a write can serve them; the verifier names a stored row by its id, so each id
+    is shown as one row, the first read, and the fact it drops reinforces that row under
+    the name it is stored in. Fails when the name is looked up by id over every row read:
+    the shared row's name wins and the namespace's row takes the evidence of a fact that
+    restated the kept version."""
+    from server.memory.app import pipeline as mp
+    from server.memory.app.pipeline_state import WorkflowState
+    from tests.unit.test_durability_verifier import _Scripted
+
+    answer = {
+        "verdicts": [{"i": 0, "keep": True}, {"i": 1, "keep": True}],
+        "stored": [{"i": 0, "s": 0}],
+    }
+
+    async def _near(state, facts):
+        kept = SimpleNamespace(memory_id="m1", namespace="n~derived", value="The kept text.")
+        shared = SimpleNamespace(memory_id="m1", namespace="n", value="The shared text.")
+        return [[kept], [shared]]
+
+    reinforced: list[tuple[str, str]] = []
+
+    async def _reinforce(state, rows):
+        reinforced.extend(rows)
+
+    monkeypatch.setattr(mp, "_verify_clients", lambda state: [_Scripted(answer)])
+    monkeypatch.setattr(mp, "_stored_neighbours", _near)
+    monkeypatch.setattr(mp, "_reinforce_restated", _reinforce)
+    await mp._step_verify_durable(
+        WorkflowState(
+            org="o",
+            namespace="n",
+            agent="a",
+            messages=[],
+            extra_tags=["source:claude-code"],
+            extracted_facts=[
+                {"key": "k0", "value": "The kept text, again."},
+                {"key": "k1", "value": "Another claim."},
+            ],
+        ),
+        {},
+    )
+    assert reinforced == [("n~derived", "m1")]
 
 
 @pytest.mark.asyncio
