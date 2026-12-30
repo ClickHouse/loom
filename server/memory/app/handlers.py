@@ -1343,10 +1343,12 @@ _PIN_DISCLOSURE_TEXT: Final = (
 
 async def handle_memory_pin_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.pin over the wire: its label is computed as memory.set's is
-    (`write.handle_memory_set_op`). It shares memory.set's input but publishes nothing:
-    a disclosure field is refused, 422, before anything is read."""
+    (`write.handle_memory_set_op`), and a pin of a kind's row is refused a label stored
+    apart as its write is. It shares memory.set's input but publishes nothing: a
+    disclosure field is refused, 422, before anything is read."""
     if sent := disclosure_sent(input):
         raise ValidationError(_PIN_DISCLOSURE_TEXT, field=sent[0])
+    input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     return await handle_memory_pin(input, labelled=True)
 
 
