@@ -23,7 +23,7 @@ with what it is:
 - `gauge`: the gauges' client, outside the guard; `builder`: a statement another listed
   function runs, after a `;` the tables it reads beside when that function reads the mirror;
   `mention`: a table list, a view's text or the table's name as a value or in a message, no
-  statement of its own on the rows.
+  statement of its own that names the table.
 
 A new site or a new caller of a `BRANCHED_BY` function fails until it is listed, and `skip`
 is a closed list (`SKIP`)."""
@@ -872,16 +872,11 @@ def _sites(table: str = TABLE) -> dict[str, ast.FunctionDef | ast.AsyncFunctionD
     return out
 
 
-def _function(site: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
-    path, name = site.split("::")
-    found = [f for f in _functions(_modules()[path]) if f.name == name]
-    assert len(found) == 1, f"{site}: {len(found)} functions of that name"
-    return found[0]
-
-
 def _branches(site: str) -> bool:
     """Whether `site`'s function calls `pg.enabled()`; its docstring does not count."""
-    return bool(_calls(list(ast.walk(_function(site))), "pg", "enabled"))
+    path, name = site.split("::")
+    (fn,) = [f for f in _functions(_modules()[path]) if f.name == name]
+    return bool(_calls(list(ast.walk(fn)), "pg", "enabled"))
 
 
 @functools.cache
@@ -895,7 +890,9 @@ def _namings(
     """The nodes of `tree` that name the function `name` of `module`, by the function they
     are in, or by `tree` outside any: the bare name in the module itself (`own`) or where
     it is imported by name, under the alias it takes there, and an attribute of the module,
-    imported by name or written as its dotted path. A `getattr` is not read."""
+    imported by name or written as its dotted path. No other spelling is read: a `getattr`,
+    a relative or star import, a name another module exports again, the module reached
+    through its package or held in a local."""
     names = {name} if own else set()
     modules: set[str] = set()
     for node in ast.walk(tree):
@@ -1086,20 +1083,23 @@ def test_each_writer_runs_as_a_writer_of_the_mirror() -> None:
                 continue
             outside = _unscoped(tree, _module_name(path), name, own=p == path)
             assert not outside, (
-                f"{p}: {', '.join(outside)} names {name} outside a `with pg_mirrors.publishing():`"
+                f"{p}: {', '.join(outside)} names {name} outside a "
+                "`with pg_mirrors.publishing():` of its own"
             )
 
 
 _ORG_SCOPE = "server.erasure.store.org_scope"
 _BY_NAME = f"from {_ORG_SCOPE} import _drop_partitions\n"
 _IN_BLOCK = "    with pg_mirrors.publishing():\n        await {call}()\n"
+_OWN = "async def _drop_partitions():\n    pass\n"
 
 
 @pytest.mark.parametrize(
-    "source, outside",
+    "source, own, outside",
     [
         pytest.param(
             _BY_NAME + "async def f():\n" + _IN_BLOCK.format(call="_drop_partitions"),
+            False,
             [],
             id="in-the-block",
         ),
@@ -1107,34 +1107,47 @@ _IN_BLOCK = "    with pg_mirrors.publishing():\n        await {call}()\n"
             _BY_NAME
             + "async def f():\n    await _drop_partitions()\n"
             + _IN_BLOCK.format(call="_drop_partitions"),
+            False,
             ["f"],
             id="in-the-block-and-beside-it",
         ),
         pytest.param(
             f"from {_ORG_SCOPE} import _drop_partitions as drop\n"
             "async def f():\n" + _IN_BLOCK.format(call="drop"),
+            False,
             [],
             id="alias-in-the-block",
         ),
         pytest.param(
             f"from {_ORG_SCOPE} import _drop_partitions as drop\n"
             "async def f():\n    await drop()\n",
+            False,
             ["f"],
             id="alias-outside",
         ),
         pytest.param(
             "from server.erasure.store import org_scope\n"
             "async def f():\n" + _IN_BLOCK.format(call="org_scope._drop_partitions"),
+            False,
             [],
             id="module-attribute-in-the-block",
         ),
         pytest.param(
+            "from server.erasure.store import org_scope\n"
+            "async def f():\n    await org_scope._drop_partitions()\n",
+            False,
+            ["f"],
+            id="module-attribute-outside",
+        ),
+        pytest.param(
             f"import {_ORG_SCOPE}\nasync def f():\n    await {_ORG_SCOPE}._drop_partitions()\n",
+            False,
             ["f"],
             id="dotted-path-outside",
         ),
         pytest.param(
             "async def f(steps):\n    await steps._drop_partitions()\n",
+            False,
             [],
             id="another-objects-attribute",
         ),
@@ -1143,14 +1156,18 @@ _IN_BLOCK = "    with pg_mirrors.publishing():\n        await {call}()\n"
             + "async def f():\n    with pg_mirrors.publishing():\n"
             + "        async def g():\n            await _drop_partitions()\n"
             + "        await g()\n",
+            False,
             ["g"],
             id="function-defined-in-the-block",
         ),
-        pytest.param(_BY_NAME + "DROP = _drop_partitions\n", ["<module>"], id="in-no-function"),
+        pytest.param(
+            _BY_NAME + "DROP = _drop_partitions\n", False, ["<module>"], id="in-no-function"
+        ),
         pytest.param(
             _BY_NAME
             + "async def f():\n    async with pg_mirrors.publishing():\n"
             + "        await _drop_partitions()\n",
+            False,
             ["f"],
             id="async-with",
         ),
@@ -1158,16 +1175,39 @@ _IN_BLOCK = "    with pg_mirrors.publishing():\n        await {call}()\n"
             _BY_NAME
             + "async def f(lock):\n    with lock, pg_mirrors.publishing():\n"
             + "        await _drop_partitions()\n",
+            False,
             [],
             id="block-of-two-items",
         ),
+        pytest.param(
+            _OWN + "async def f():\n" + _IN_BLOCK.format(call="_drop_partitions"),
+            True,
+            [],
+            id="own-module-in-the-block",
+        ),
+        pytest.param(
+            _OWN
+            + "async def f():\n    await _drop_partitions()\n"
+            + _IN_BLOCK.format(call="_drop_partitions"),
+            True,
+            ["f"],
+            id="own-module-in-the-block-and-beside-it",
+        ),
+        pytest.param(
+            _OWN + "async def f():\n    await _drop_partitions()\n",
+            False,
+            [],
+            id="same-name-of-another-module",
+        ),
     ],
 )
-def test_the_writer_rule_reads_each_naming_of_a_writer(source: str, outside: list[str]) -> None:
+def test_the_writer_rule_reads_each_naming_of_a_writer(
+    source: str, own: bool, outside: list[str]
+) -> None:
     """The rule of the case above on parsed callers: it fails when a widened reading of the
     block, or a narrowed reading of how a caller names the writer, lets a call outside
     `pg_mirrors.publishing()` pass, or refuses a call inside it."""
-    assert _unscoped(ast.parse(source), _ORG_SCOPE, "_drop_partitions") == outside
+    assert _unscoped(ast.parse(source), _ORG_SCOPE, "_drop_partitions", own=own) == outside
 
 
 def test_the_skip_list_is_closed() -> None:
