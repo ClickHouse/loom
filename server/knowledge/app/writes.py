@@ -5445,10 +5445,15 @@ def _naming_refused(
     uris: Sequence[str],
     outcomes: Mapping[str, _KnowledgeBulkEntryOutcome],
 ) -> PublicationPending:
-    """`unpublished` naming the entries that stored nothing: each one refused, by its code,
-    and each `conflict`."""
+    """`unpublished` naming the entries that stored nothing: each one refused, by its reason
+    or code (`labels.refusal_word`), and each `conflict`."""
+
+    def why(o: _KnowledgeBulkEntryOutcome) -> str:
+        no = o.refused
+        return write_labels.refusal_word(no.code, no.reason) if no is not None else o.outcome
+
     return unpublished.naming(
-        (i, u, o.refused.code if o.refused is not None else o.outcome)
+        (i, u, why(o))
         for i, u in enumerate(uris)
         if (o := outcomes.get(u)) is not None and o.outcome in ("refused", "conflict")
     )

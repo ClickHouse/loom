@@ -119,7 +119,7 @@ async def handle_memory_bulk_set_op(input: MemoryBulkSetInput) -> MemoryBulkSetO
     wrote = await write_labelled(input, op=MEMORY_BULK_SET)
     if wrote.unpublished is not None:
         raise wrote.unpublished.naming(
-            (i, r.memory_key, r.conflict_verdict)
+            (i, r.memory_key, r._refusal_word or r.conflict_verdict)
             for i, r in enumerate(wrote.out.written)
             if is_refused(r)
         )
@@ -557,7 +557,7 @@ def _answer_refusal(
     verdict = _VERDICT_OF_CODE.get(code)
     message = str(detail.get("message", ""))
     if verdict is None:
-        result = _write_refused_result(memory_key, code, message)
+        result = _write_refused_result(memory_key, code, message, str(detail.get("reason", "")))
         return result.model_copy(update=labels.reply_fields(label, stored=False))
     blocker = str(detail.get("pinned_blocker_id", ""))
     if verdict == PINNED and detail.get("memory_key") != memory_key:
@@ -586,12 +586,16 @@ def _answer_refusal(
     )
 
 
-def _write_refused_result(memory_key: str, code: str, message: str) -> _BulkSetResult:
+def _write_refused_result(
+    memory_key: str, code: str, message: str, reason: str = ""
+) -> _BulkSetResult:
     """The result of an entry its write alone refused with a code the batch path does
     not answer per entry: `WRITE_REFUSED`, `next` naming the code and why."""
-    return _BulkSetResult(
+    result = _BulkSetResult(
         memory_key=memory_key,
         version=0,
         conflict_verdict=WRITE_REFUSED,
         next=f"{code}: {message}" if message else code,
     )
+    result._refusal_word = labels.refusal_word(code, reason)
+    return result

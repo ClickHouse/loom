@@ -680,6 +680,9 @@ class _BulkSetResult(LabelReply, PerItemRow):
     # of the row the entry stores (`set_chunks.planned`, `SetChunks.stored`), for an entry
     # written alone or of a call that asks for long values' chunks (`handle_memory_bulk_set`).
     _set_chunks: SetChunks = PrivateAttr(default=SetChunks())
+    # Not on the wire: with `write_refused`, why in one word (`labels.refusal_word`), which
+    # the refusal of a write not yet published names.
+    _refusal_word: str = PrivateAttr(default="")
 
 
 # The verdicts of an entry refused for its label (version 0): the reason a write of it

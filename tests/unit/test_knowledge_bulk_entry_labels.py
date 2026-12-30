@@ -343,7 +343,8 @@ async def test_a_write_not_yet_published_stops_no_other_entry(
     else:
         monkeypatch.setattr(writes, "handle_knowledge_bulk_add", unpublished)
     calls.raises["locked.md"] = HTTPException(
-        status_code=423, detail={"code": "LOCKED", "message": "locked by ana"}
+        status_code=423,
+        detail={"code": "LOCKED", "message": "locked by ana", "reason": "ana"},
     )
     with pytest.raises(PublicationPending) as told:
         await writes.handle_knowledge_bulk_add_op(
@@ -362,7 +363,7 @@ async def test_a_write_not_yet_published_stops_no_other_entry(
         None
         if "not known" in pending
         else [
-            {"index": 1, "key": "wide.md", "reason": "VALIDATION_FAILED"},
+            {"index": 1, "key": "wide.md", "reason": "label_too_wide"},
             {"index": 3, "key": "locked.md", "reason": "LOCKED"},
         ]
     )

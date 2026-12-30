@@ -341,36 +341,85 @@ async def test_an_import_links_its_categories_then_answers_the_refusal(
     ]
 
 
-@pytest.mark.parametrize(("held", "waits"), [(["m1"], True), (["m1", "m2"], False)])
-async def test_a_failed_link_is_tried_again_until_every_row_is_published(
-    monkeypatch: pytest.MonkeyPatch, held: list[str], waits: bool
+@pytest.mark.parametrize("projection", ["memory_belief_sources", "memory_belief_sources_apart"])
+@pytest.mark.parametrize(
+    ("published", "live", "resolved", "links"),
+    [
+        (["m1"], ["m1", "m2"], False, ["m1"]),  # m2 is committed, not yet published
+        (["m1", "m2"], ["m1", "m2"], True, ["m1", "m2"]),
+        (["m1"], ["m1"], True, ["m1"]),  # m2 was deleted since: it never comes
+        ([], [], True, []),
+        ([], ["m2"], False, []),
+    ],
+)
+async def test_a_failed_link_is_tried_again_until_every_live_row_is_published(
+    monkeypatch: pytest.MonkeyPatch,
+    projection: str,
+    published: list[str],
+    live: list[str],
+    resolved: bool,
+    links: list[str],
 ) -> None:
-    """ClickHouse may hold one row of the call and not yet the other: the retry links the
-    first, and fails so that the next links the second."""
+    """Fails when the repair ends while a live row is still to come, which then has no
+    link, or never ends for one that was deleted; a row stored apart is waited for too."""
     linked: list[tuple[str, str]] = []
 
     async def link(*, memory_links: Any, **_: Any) -> None:
         linked.extend(memory_links)
 
+    async def heads(_org: str, namespace: str, ids: list[str], **_: Any) -> dict[str, Any]:
+        assert namespace == "n"
+        return {i: SimpleNamespace(agent="a", memory_key=f"k-{i}") for i in ids if i in live}
+
     monkeypatch.setattr("server.memory.app.evidence.link_belief_sources", link)
-    rows = [{"memory_key": f"k-{m}", "memory_id": m} for m in held]
-    failure = SimpleNamespace(
+    monkeypatch.setattr("server.memory.store.heads_by_ids_for_write", heads)
+    monkeypatch.setattr(
+        "server.memory.store.conflict_resolver.under_erasure", AsyncMock(return_value=False)
+    )
+    failure = projection_failures.ProjectionFailureRow(
+        failure_id="f1",
         org="o",
         namespace="n",
         agent="a",
-        projection="memory_belief_sources",
+        projection=projection,
+        source_operation="memory.set_from_messages",
+        source_resource_id="r",
         memory_keys=["k-m1", "k-m2"],
-        payload={"evidence_ids": ["ev-1"], "memory_ids": ["m2"]},
+        error_type="RuntimeError",
+        error_message="insert failed",
+        payload={"evidence_ids": ["ev-1"], "memory_ids": ["m1", "m2"]},
     )
-    retry = projection_failures._retry_belief_sources(
-        cast(Any, failure), ch=SimpleNamespace(query_all=AsyncMock(return_value=rows))
-    )
-    if waits:
+    rows = [{"memory_key": f"k-{m}", "memory_id": m} for m in published]
+    ch = SimpleNamespace(query_all=AsyncMock(return_value=rows))
+    ended = await projection_failures._retry(failure, ch=ch)
+    assert (ended.resolved, ended.abandoned) == (resolved, False)
+    assert linked == [(f"k-{m}", m) for m in links]
+
+
+@pytest.mark.parametrize("owed", [True, False])
+async def test_a_search_mirror_is_replayed_until_the_vector_is_published(
+    monkeypatch: pytest.MonkeyPatch, owed: bool
+) -> None:
+    """Fails when the repair of a row whose vector no lane has sent yet ends: the vector then
+    comes with the confidence or expiry the row had before."""
+    from server.core import pg
+    from server.memory.store import pg_memory
+
+    key = ("o", "n", "a", "-", "-", "k")
+    replayed = AsyncMock()
+    keys_owed = AsyncMock(return_value={key} if owed else set())
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "keys_owed_document", keys_owed)
+    monkeypatch.setattr("server.memory.app.expiry.replay_mirror", replayed)
+    failure = SimpleNamespace(payload={"items": [[list(key), 7, "demote"]]})
+    retry = projection_failures._retry_expiry_mirror(cast(Any, failure), ch=None)
+    if owed:
         with pytest.raises(ValueError, match="not in ClickHouse yet"):
             await retry
     else:
-        await retry
-    assert linked == [(f"k-{m}", m) for m in held]
+        assert await retry == ""
+    keys_owed.assert_awaited_once_with([key])
+    replayed.assert_awaited_once()
 
 
 async def test_a_pending_batch_carries_its_answer_and_sends_none_of_it(
@@ -497,3 +546,32 @@ async def test_a_replay_past_a_pending_batch_is_done_when_its_result_is_known(
     assert [r.memory_id for r in out.written] == ["m1", ""]
     assert (out.evidence_ids, out.belief_source_links) == (["ev-1"], 1)
     assert sorted(steps.ran) == ["chunks", "links", "summary"]
+
+
+@pytest.mark.parametrize(
+    ("detail", "reason"),
+    [
+        ({"code": "QUOTA_EXCEEDED", "unit": "memories"}, "QUOTA_EXCEEDED"),
+        ({"code": "VALIDATION_FAILED", "reason": "forgotten"}, "forgotten"),
+        # A reason a person wrote stays out, one that reads as a word among them.
+        ({"code": "SOURCE_HELD", "reason": "acquisition"}, "SOURCE_HELD"),
+        ({"code": "VALIDATION_FAILED", "reason": "ask Ana first"}, "VALIDATION_FAILED"),
+    ],
+)
+async def test_an_entry_its_write_refused_is_named_with_the_specific_reason(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: Any,  # noqa: F811
+    detail: dict[str, Any],
+    reason: str,
+) -> None:
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(
+        bulk_set, "handle_memory_bulk_set", AsyncMock(side_effect=_pending(_rows("plain")))
+    )
+    calls.raises["labelled"] = HTTPException(status_code=409, detail={**detail, "message": "no"})
+    with pytest.raises(PublicationPending) as told:
+        await bulk_labels.handle_memory_bulk_set_op(_input(PLAIN, LABELLED))
+    assert told.value.to_detail()["refused_entries"] == [
+        {"index": 1, "key": "labelled", "reason": reason}
+    ]

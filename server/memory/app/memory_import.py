@@ -83,13 +83,15 @@ _STORED_AS: dict[str, Reason] = {
 class _Answer(NamedTuple):
     """An entry's outcome, its reason, for an identity_duplicate the key holding it, for a
     refused entry why, as its bulk result's `next` says it, and for a written one what its
-    row's chunk step did with its text (on a dry run, would do)."""
+    row's chunk step did with its text (on a dry run, would do). `word`: a refused entry's
+    reason where `reason` is the general `write_refused`."""
 
     outcome: Outcome
     reason: Reason
     held_by: str = ""
     message: str = ""
     chunks: SetChunks = SetChunks()
+    word: str = ""
 
 
 async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
@@ -137,7 +139,7 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
         labelled, unpublished = {}, e
     results: list[_MemoryImportResult] = []
     for i, key in enumerate(keys):
-        outcome, reason, held_by, message, _ = answers[key]
+        outcome, reason, held_by, message, *_ = answers[key]
         label = labelled.get(key) if first[key] == i else None
         stored = outcome == "written" and not input.dry_run
         if first[key] != i:
@@ -159,7 +161,9 @@ async def handle_memory_import(input: MemoryImportInput) -> MemoryImportOutput:
     if unpublished is not None:  # a refusal that forbids a retry: the links are in
         if unpublished.answer is not None:
             unpublished.naming(
-                (r.index, r.key, r.reason) for r in results if r.outcome == "refused"
+                (r.index, r.key, answers[r.key].word or r.reason)
+                for r in results
+                if r.outcome == "refused"
             )
         raise unpublished
     # Only the first entry of a key is labelled; a repeat is answered as it was.
@@ -280,7 +284,8 @@ def _entry_outcome(
         reason: Reason = "proposed" if proposed else _STORED_AS.get(verdict, "")
         return _Answer("written", reason, chunks=result._set_chunks)
     if verdict in REFUSED:
-        return _Answer("refused", _CHECK_OF[verdict], message=result.next)
+        word = result._refusal_word
+        return _Answer("refused", _CHECK_OF[verdict], message=result.next, word=word)
     if verdict in LABEL_REFUSALS:
         return _Answer("refused", cast("Reason", verdict), message=result.next)
     if verdict == "merge":

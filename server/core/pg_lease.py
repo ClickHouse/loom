@@ -64,7 +64,7 @@ class PublicationPending(LoomServerError):
 
     def naming(self, refused: Iterable[tuple[int, str, str]]) -> PublicationPending:
         """This refusal with the entries of the call that were refused, each as its place in
-        the request, its key or address as the caller sent it, and the verdict or code: a
+        the request, its key or address as the caller sent it, and one word for why: a
         caller told not to repeat the call sends those again alone. Never a refusal's
         message, which may name what another writer stored."""
         self.extra["refused_entries"] = [

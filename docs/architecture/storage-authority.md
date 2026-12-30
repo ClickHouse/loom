@@ -1348,19 +1348,36 @@ A caller told not to repeat a write must not lose what follows it, so an op that
   written one at a time for their labels. `memory.import` links its categories: when the
   refusal does not say what the write stored, it reads its keys again and links those that
   hold their item. `knowledge.bulk_add` writes the batch's audit row and applies the links of
-  the entries it left `unchanged`; a stored document's own effects are left as after a single
-  write.
+  the entries it left `unchanged`.
+
+Two things are still left out for a document that is not yet published, whether
+`knowledge.bulk_add` or a single write stored it: its own `derived_from` and `replaces` links,
+with the other effects of its write, and, when it is written alone for its label, its audit
+row and the retirement of the document it replaces under the other name.
 
 An entry that fails with a 5xx answers its own error instead, since a retry with the same
 entries restates the committed ones.
 
 The refusal of these three ops lists in `refused_entries` the entries the call did not store
 and the delivery will not bring, empty for none: each entry's `index` in the request, its
-`key` as sent (`memory_key`, `source_uri`, or the import's derived key) and the `reason`, the
-verdict or code it has in a 200 answer (`conflict` for a document whose `expected_revision`
-is not live). The caller sends those again on their own once it has dealt with the reason.
-The list holds no message, which can name what another writer stored; and it is absent when
-the call does not know what it stored.
+`key` as sent (`memory_key`, `source_uri`, or the import's derived key) and the `reason`, one
+word: the verdict it has in a 200 answer (`conflict` for a document whose `expected_revision`
+is not live), or for a write refused with another error that error's `reason` where the server
+chose it, else its code (`labels.refusal_word`). The caller sends those again on their own
+once it has dealt with the reason. The list holds no message, which can name what another
+writer stored, and no reason a person wrote (a lock's); it is absent when the call does not
+know what it stored.
+
+The answer can take long. Each write not yet published waits up to
+`LOOM_PG_PUBLISH_LEASE_SECONDS` (5) from its commit, and up to 200 entries are written alone,
+four keys at once: about 255 seconds with the batch when every write waits it out, or about
+1005 when all 200 are of one key, which are written one after another.
+
+A repeat under the same idempotency key does not answer the refusal again. `memory.bulk_set`
+answers 200 `idempotent_replay: committed` with the rows it committed and no
+`refused_entries`. `memory.import` and `knowledge.bulk_add` run again: each refused entry is
+answered in the result, an import leaves the stored ones `unchanged`, and a bulk add without
+`replace` stores its documents again as new revisions.
 
 A replay of a deferred `memory.set_from_messages`, or of a session's observations, has no
 caller to answer: rows committed with a known result are written, so it is done
