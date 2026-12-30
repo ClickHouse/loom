@@ -27994,6 +27994,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
       does not check this rule.
 
+1097. **A labelled document write that cannot remove the hidden document at its address
+      stores nothing** (no migration, no setting, no wire field; no stored row changes
+      shape; `writes._head_after_removing_unserved`). A `knowledge.upsert` or
+      `knowledge.bulk_add` entry stored under a label over a live document at its address
+      that the caller is not served removes that document under the address's claim before
+      it stores its row. When the removal is refused, N stores nothing and answers the
+      refusal: a legal hold on the hidden document 422 `row_key_held`, naming no hold;
+      holds that cannot be read 503 `HOLDS_UNREADABLE`; a head moved since the claim's
+      read, or one ClickHouse does not hold, 409, or a `conflict` for a write that sends
+      `expected_revision`. N-1 logs the refusal and stores the row above the hidden
+      document, whose open marks and live edges stay at the address under that row. While
+      both serve, the same write can be stored by N-1 and refused by N. A row N-1 stored
+      that way stays, and no pass closes the marks or edges it left. A write over a hidden
+      document an erasure took meanwhile lands on both builds. A rollback needs no step,
+      and no operator step is needed. `tests/unit/test_label_one_document.py` checks N's
+      side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
