@@ -176,6 +176,11 @@ def test_a_module_imported_under_a_patch_is_imported_again_with_the_real_names(
 # up the autouse fixtures of one scope in the order of their names, so in this process only
 # the fixture's own request for the import puts the import first, and the wiring it calls
 # fails the run when the registry is not held yet.
+#
+# That check shows the request only where pytest lists the wiring before the import, and it
+# runs only where the fixture reads `wire` from `server.wiring` at its call. The inner test
+# asserts both: the place of the two in its request's fixture names, and the mark the
+# wrapper leaves when it runs.
 _REGISTRY_CONFTEST = """
 import sys
 
@@ -188,9 +193,11 @@ _wire = server.wiring.wire
 
 def _wire_after_the_registry():
     assert "server.operations.registry" in sys.modules, "wired before the op registry"
+    _wire_after_the_registry.ran = True
     _wire()
 
 
+_wire_after_the_registry.ran = False
 server.wiring.wire = _wire_after_the_registry
 """
 _REGISTRY_TESTS = """
@@ -198,14 +205,19 @@ import sys
 
 import pytest
 
+import server.wiring
+
 
 @pytest.fixture(scope="module")
 def registry_held():
     return "server.operations.registry" in sys.modules
 
 
-def test_the_registry_is_held_before_the_first_function_scoped_fixture(registry_held):
+def test_the_registry_is_held_before_the_first_function_scoped_fixture(request, registry_held):
     assert registry_held
+    names = request.fixturenames
+    assert names.index("_a_seams_wired") < names.index("_op_registry_imported")
+    assert server.wiring.wire.ran, "the wiring fixture did not call the wrapped `wire`"
 """
 
 

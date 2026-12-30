@@ -187,6 +187,7 @@ ENDS_SEARCH = frozenset(
         "file_field_writes",
         "file_go_settings",
         "file_headers",
+        "file_raised_types",
         "file_reported_owner",
         "file_spelling_pairs",
         "file_writer_flags",
