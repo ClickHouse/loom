@@ -1141,6 +1141,74 @@ with 409 `PRECONDITION_FAILED`, `reason: "last_org_admin"`, checked with the org
 locked on Postgres and under the org's lease in ClickHouse, so two org admins removing each
 other cannot leave none, and so does a platform admin's `remove_org_admin`.
 
+#### Removing a person
+
+`person.remove` (`server/identity/app/person_remove.py`) is the org admin's one call that
+takes a person out of its org: their org admin rows, then their tokens and sessions under
+each spelling, with their connected accounts and the tokens and service accounts they made
+(`subject_revocation.revoke_spellings`), then every grant a spelling holds in any letter
+case, then their own namespaces erased in one `namespace_list` erasure (and, with
+`erase_rows`, a `user_id` erasure), then those namespaces released. The caller is an org
+admin of the org on a token its principal uses itself (`authz.org_reach`), as for the
+org-wide view; a platform admin, another org's admin and a scoped or delegated token answer
+403, and MCP does not serve the op. The person is the login handle of the person an email
+names, as the holder of a verified alias or the account it is verified for, or a name that
+holds an active row or a live grant in the org; an email verified for two accounts answers
+409, since either may be the person. A service account, an end user, a group, an operator,
+`everyone` and `public` are refused in any letter case, since none is a person whose place
+the steps end, and so are a subject the directory resolves to a service account or a
+principal, and a trusted caller, whose token acts in every org (`person_remove.member`,
+which the org admin's `revoke_subject` shares). The org's last org admin is refused before
+any step, as `org.admin.remove` refuses it, so a removal never leaves an org without one. A
+person's own namespace that an org-wide read hides from the caller, a restricted one without
+its grant, is refused before any step too: the erasure would cover a namespace the org admin
+may not read, and its receipt would answer the org admin as for an unknown id. The org admin
+grants itself access in the open, then removes the person, and each release of a restricted
+own namespace writes a `namespace.restricted_access` row, as `/v1/admin/claim_release` does.
+The account named after the person is released last: its release clears the contact email
+that ties their other spellings, which a retry reads to find their other namespaces. The
+tokens and sessions are revoked up to the current time, never outright, and again after the
+release, since the person's password and single sign-on link signed them in until then. The
+second revocation runs after a release that fails too: one that rewrote the account leaves
+the person holding nothing, and a retry answers 404 before it revokes anything. Nor does a
+retry finish that release, which ends the tokens of the bots registered on the namespace,
+so its 503 names the namespace: unless the retry's answer lists it in `released`, the org
+admin releases it with `/v1/admin/claim_release`. The 503 of the second revocation, when it
+fails as well, names the namespace too, and the op is not idempotent, so no SDK resends a
+503 and hides it behind the retry's answer.
+
+The spellings are those a verified email or a verified alias ties to the person
+(`aliases.verified_tie`), never one only an unverified email ties. A revocation by an
+operator reaches those too, where reaching further fails closed, but a removal also erases
+and releases, and any member may type any address as a self-signup email: through such a tie
+a removal of that member would erase and release the namespace Loom provisioned for the
+address's owner, and revoke their tokens and grants. The `user_id` erasure of `erase_rows`
+selects by the spellings the person's account alone holds, as `erasure.request` does, and an
+email an account stores unverified is not one of them; `memories_written_left` is read under
+the verified spellings. An erasure that did not complete (`failed`, or `in_progress` when it
+handed what was left to recovery near its deadline) answers 503 before the release: the
+release clears the owner and the address its resumed steps read.
+
+**Why.** Ending a member's place took five to eight calls split across the org admin, the
+platform admin and the identity provider, and only the erasure had a receipt. One call with
+steps that each repeat harmlessly needs no new authority: each step is one an org admin of
+the org already takes alone (`org.admin.remove`, a revocation in its org as above,
+`grants.revoke`, `erasure.request`, the release of an account). The revocation has a cutoff,
+as an org admin's always does: no request lifts a revocation, so an outright one would bar
+the person's handle and verified addresses from the org for good, an operator's decision
+alone. Whether the person may sign in to the org again stays with its identity provider and
+its sign-in settings, which the removal leaves unchanged. The erasures run before the
+release because the release clears the owner that finds the person's own namespaces and the
+address that ties their spellings: a retry after a failure in between finds both. The
+`user_id` erasure of `erase_rows` is `erasure.request`'s, whose steps read the spellings
+again at each step and on resume. What the person wrote into shared namespaces stays, as
+the namespace's content, and so does a shared namespace they own, with their name as its
+owner until an org admin gives it another; the answer names both (`memories_written_left`,
+`shared_owned`). A SCIM `DELETE` ends the person's access the same way, grants included
+(`account_lifecycle.revoke_grants`, bound to `person_remove.revoke_grants`), but erases and
+releases nothing and leaves the org admin row: the provider re-creating the user brings the
+account back, which an erasure would not.
+
 ### The gate
 
 `check_authorized(auth, role, org, namespace)` (`server/auth/authz.py`) runs on every
@@ -3250,15 +3318,31 @@ for an `sa:` subject, so only such a caller writes them: any other answers 403
 (422 otherwise), in a body whose org is active here and admits the caller, with
 nothing written, and 503 while the orgs or a decision cannot be read. An end user's
 key, `<org>/user:<id>`, names its org, so it is decided in that org alone and revoked
-alone, with no spelling of the directory. An `sso.adopt` that applies
-without `keep_tokens` writes a cutoff that holds in every org for each owner it links, so
-only such a caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for
-every body whose org is active here and admits the caller,
-before the plan is read, and the plan and an `apply` with `keep_tokens` answer as below.
-A `revoke_subject` or an `sso.adopt` whose body names a suspended org that admits the
-person answers 403 `ORG_SUSPENDED`, before the orgs are asked and with nothing written;
-on a cell, the cell's other refusals of an org that admits the person (409 `WRONG_CELL`,
-404 `ORG_NOT_FOUND`, 503) answer at that point too
+alone, with no spelling of the directory. An org admin of the org writes a revocation there
+too, on a token its principal uses itself (`authz.org_reach`), whatever platform role the
+token also wields, for a person of its org alone: the account or live grant in the org the
+subject names, or the person an email names as their verified alias or verified email
+(`person_remove.member`), under the spellings a verified email or alias ties to them, never
+one only an unverified email ties. A trusted caller (`LOOM_TRUSTED_CALLERS`), whose
+revocation would refuse a token that acts in every org, answers 403, as does any other org
+admin. A subject that is an `sa:` name in any letter case, or that the directory resolves to
+one, answers 422, since a service account's revocation holds in every org: the check runs on
+the input and again on every spelling resolved, as the directory reads match a name in any
+case. A name nobody in the org holds answers 404 and an email verified for two accounts 409,
+with nothing written in any of these cases. The org admin's revocation always has a cutoff,
+`issued_before` or the current time, so the member's next sign-in works: no request lifts a
+revocation, and an outright one is an operator's alone. The revocation's author is the
+actor the org admin writes as in its org (`human:<subject>` on a sign-in). A token of no one
+org whose holder it names is refused too: a trusted caller's is out of its reach as above,
+and any other is one minted before `--org '*'` took only platform-admin service accounts,
+which an operator mints again as an `sa:` token. An `sso.adopt` that applies without
+`keep_tokens` writes a cutoff that holds in every org for each owner it links, so only such
+a caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every body
+whose org is active here and admits the caller, before the plan is read, and the plan and an
+`apply` with `keep_tokens` answer as below. A `revoke_subject` or an `sso.adopt` whose body
+names a suspended org that admits the person answers 403 `ORG_SUSPENDED`, before the orgs
+are asked and with nothing written; on a cell, the cell's other refusals of an org that
+admits the person (409 `WRONG_CELL`, 404 `ORG_NOT_FOUND`, 503) answer at that point too
 ([the tenancy check](cells.md#the-tenancy-check-and-placement)).
 Every token of a bot registered with `platform_admin` holds the role in every org, so
 `bots.create` with the flag registers it only for such a caller: any other answers 403
@@ -3759,9 +3843,11 @@ change or a delete never reaches another org's user or the cell's, and the group
 answer the token an empty list, as they answer the cell's. A deactivation or a delete
 revokes the subjects the email reaches in that org alone, outright, under the kind
 `org_scim` keyed `<org>/<subject>`, where the first `/` ends the org, as a DNS label holds
-none. It stops their connected accounts in that org and revokes the tokens they made there.
-Every reader of a subject's revocations for that org takes the row as it takes the subject's
-own (`revocation.scim_org`): the token check, which compares it with the token's org
+none. It stops their connected accounts in that org and revokes the tokens they made there,
+and a delete revokes the grants each such subject holds in that org under each spelling a
+verified email or alias ties to it, in any letter case. Every reader of a subject's
+revocations for that org takes the row as it takes the subject's own
+(`revocation.scim_org`): the token check, which compares it with the token's org
 (`jwt._check_org_scim`) as it compares an org admin removal, and the sign-in, invite,
 acted-for, steward, copy rule and source checks. The same subject name in another org is
 another account and is untouched. A reactivation narrows the revocations to the tokens

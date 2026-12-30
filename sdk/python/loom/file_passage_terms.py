@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
@@ -15,6 +16,8 @@ from loom import file_passage_links as connections
 from loom import file_passages as passages
 from loom.file_behaviors import _parser
 from loom.file_intent import coordinated_actions
+from loom.file_options import _nodes as _descendants
+from loom.file_options import _text
 from loom.file_selection import _ordered_anchors
 
 if TYPE_CHECKING:
@@ -176,20 +179,22 @@ def _invocation(node: Node) -> Node | None:
     return parent if parent.child_by_field_name(field) == node else None
 
 
-def _nodes(path: str, source: bytes, candidates: re.Pattern[bytes]) -> Iterator[Node]:
-    # Parsing is unnecessary when no name has the requested suffix.
-    if not candidates.search(source):
-        return
+def _root(path: str, source: bytes) -> Node | None:
     extension = path[path.rfind(".") :]
     if extension in (*_TYPESCRIPT, ".js", ".mjs", ".cjs"):
         extension = ".ts"
     if not (parser := _parser(extension)):
-        return
+        return None
     try:
         root = parser.parse(source).root_node
     except (ValueError, OverflowError):
-        return
-    if root.has_error or root.descendant_count > 30_000:
+        return None
+    return None if root.has_error or root.descendant_count > 30_000 else root
+
+
+def _nodes(path: str, source: bytes, candidates: re.Pattern[bytes]) -> Iterator[Node]:
+    # Parsing is unnecessary when no name has the requested suffix.
+    if not candidates.search(source) or not (root := _root(path, source)):
         return
     for match in candidates.finditer(source):
         node = root.descendant_for_byte_range(*match.span())
@@ -197,15 +202,54 @@ def _nodes(path: str, source: bytes, candidates: re.Pattern[bytes]) -> Iterator[
             yield node
 
 
-def _routine(node: Node) -> int | None:
+def _routine(node: Node) -> Node | None:
     """Find the nearest routine body without crossing a class or a signature."""
     while parent := node.parent:
         if parent.type in _ROUTINES:
-            return parent.start_byte if parent.child_by_field_name("body") == node else None
+            return parent if parent.child_by_field_name("body") == node else None
         if parent.type in ("class_definition", "class_body"):
             break
         node = parent
     return None
+
+
+def _nested(fn: Node) -> bool:
+    # Even a method on a local class can capture an enclosing parameter.
+    parent = fn.parent
+    while parent:
+        if parent.type in _ROUTINES:
+            return True
+        parent = parent.parent
+    return False
+
+
+def _binding_key(text: str) -> str:
+    # Script identifiers can contain escapes. Bound normalization work on
+    # long combining sequences before checking for Python aliases.
+    if "\\" in text:
+        return ""
+    if text.isascii():
+        return text
+    return unicodedata.normalize("NFKC", text) if len(text) < 512 else ""
+
+
+def _sole_use(scope: Node, name: str) -> Node | None:
+    """An equivalent spelling can hide a binding. Only an exact use can prove a call."""
+    if not name or _binding_key(name) != name:
+        return None
+    found = None
+    for node in _descendants(
+        scope, "identifier", "type_identifier", "shorthand_property_identifier_pattern"
+    ):
+        text = _text(node)
+        key = _binding_key(text)
+        if not key:
+            return None
+        if key == name:
+            if found is not None or text != name:
+                return None
+            found = node
+    return found
 
 
 def _local_write(node: Node) -> bool:
@@ -237,9 +281,10 @@ def _role_evidence(path: str, source: bytes, digest: _Digest) -> tuple[Routine, 
         call = _invocation(node)
         if not call and not _local_write(node):
             continue
-        owner = _routine(node)
-        if owner is None:
+        routine = _routine(node)
+        if routine is None:
             continue
+        owner = routine.start_byte
         section = node.start_point.row // passages.SECTION_LINES
         name = source[node.start_byte : node.end_byte].decode()
         if call:

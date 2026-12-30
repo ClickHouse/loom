@@ -229,9 +229,9 @@ a source catalog that covers the repository at that extension, with no
 directory prefix. Both replies must match the organization, namespace
 and catalog commit. Identifier, path, definition, test and documentation
 requests keep the first search. The SDK checks for a single operation
-or an observation followed by two related questions. A question that
-joins several tasks keeps the first search. Checking the scope does not
-read deferred sources.
+or an observation followed by two behavior questions. When it detects
+several tasks, it keeps the first search. Checking the scope does not read
+deferred sources.
 
 `choice.previews` holds the search replies in request order, including
 their trace IDs. `choice.preview` is the reply used for suggestions. If
@@ -344,6 +344,20 @@ If neither has enough evidence, it returns `(None, ())`. It reuses
 the passage scores during this call and discards them when it returns.
 A preview containing only tests can suggest lines but cannot establish a call.
 
+With the optional parsers in the Python SDK's `scip` extra, two questions
+about one observed problem can identify a caller and a helper whose name
+matches the report. A passage near the call and one near the helper's
+declaration must each score more than half their file's score. Each
+function body must match a distinct action from the questions.
+
+With the same parsers, two indexed calls can identify a helper even when
+the report omits its name. For example, two nearby functions might both
+test the helper's return value. The SDK checks both conditions in the
+supplied source. For a question about what happens before or after an
+operation, the functions can instead pass opposite values for a boolean
+parameter. The SDK checks the arguments and the condition that tests the
+parameter. Inspect the suggested files to confirm which branches run.
+
 For a Go report that contrasts two outcomes, `inspect_preview` can
 connect a struct to the default check for a callback field. The preview
 must have one implementation hit that shows the struct declaration or
@@ -436,7 +450,8 @@ among the first two matches in code and ahead of both visible hits.
 
 The test name and code near a branch or return must share words from both
 questions. A conditional question such as “If a surcharge and a discount
-apply, which one takes priority?” needs a match for each alternative.
+apply, which one takes priority?” needs a distinct matching word on
+each side of “and” or “or” in the condition. A verb can supply a match.
 The words must fit on the displayed lines of indexed functions or methods.
 Ordinary type annotations count as code. The excerpts suggest where to
 look. Check the implementation before deciding what executes. The
@@ -449,8 +464,9 @@ enclosing routine. Python checks module functions and direct methods of
 classes. JavaScript and TypeScript need the optional parser grammars in
 the `scip` extra. This comparison supports `.js`, `.mjs`, `.cjs`, `.ts`,
 `.mts` and `.cts` implementations. The passage index excludes `.jsx` and
-`.tsx` files. JavaScript expressions inside JSX and template strings can
-supply evidence. The comparison excludes comments, regular expressions
+`.tsx` files. JavaScript expressions inside JSX can supply evidence.
+The index can skip expressions in template strings.
+The comparison excludes comments, regular expressions
 and literal text. For Go and scripts, the first line must contain the
 complete signature and open the body. Only lines between the opening and
 closing braces can supply evidence. Without a Go grammar, the comparison
