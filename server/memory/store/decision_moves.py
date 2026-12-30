@@ -35,6 +35,9 @@ from server.memory.domain.set_chunk_session import set_chunk_session_id
 SOURCE_KEYS_MAX: Final = 100_000
 # not a setting: the versions one decision key holds; a key past it is a defect
 KEY_VERSIONS_MAX: Final = 10_000
+# not a setting: the keys of one store that hold a decision's ids; a move writes at one or
+# two, so a store past it is a defect
+ID_KEYS_MAX: Final = 1_000
 
 _FROM: Final = "org = {org:String} AND namespace = {ns:String}"
 # The extractor's rows of the key in the source namespace.
@@ -81,6 +84,24 @@ WHERE org = {{org:String}} AND namespace = {{to:String}} AND {EXTRACTOR_ROWS_SQL
     FROM loom.decision_sources FINAL
     WHERE {_FROM} AND {EXTRACTOR_ROWS_SQL} AND memory_key IN {{keys:Array(String)}})
 GROUP BY source_key
+LIMIT {{lim:UInt32}}"""
+# The extractor's keys of a store that hold one of a decision's memory ids in any version,
+# one of its record ids, or a live or kept edge under one of those memory ids: every key a
+# move of the decision whole wrote at, as a move keeps them and every other write draws its
+# own.
+_KEYS_HOLDING: Final = f"""
+SELECT DISTINCT memory_key FROM (
+  SELECT memory_key FROM loom.memory_versions
+  WHERE {_FROM} AND {EXTRACTOR_ROWS_SQL} AND memory_id IN {{ids:Array(UUID)}}
+  UNION ALL
+  SELECT memory_key FROM loom.memory_record_versions
+  WHERE {_FROM} AND schema_name = 'decision' AND identity_agent = '{EXTRACTOR_AGENT}'
+    AND user_id = '-' AND session_id = '-' AND record_id IN {{records:Array(UUID)}}
+  UNION ALL
+  SELECT memory_key FROM loom.decision_sources FINAL
+  WHERE {_FROM} AND {EXTRACTOR_ROWS_SQL} AND memory_id IN {{ids:Array(UUID)}}
+    AND state IN {{states:Array(String)}})
+ORDER BY memory_key
 LIMIT {{lim:UInt32}}"""
 _EMBEDDINGS: Final = f"SELECT * FROM loom.memory_embeddings FINAL WHERE {_OWN_KEY}"
 # A long value's chunks carry the session of their memory.set and its key as their parent.
@@ -288,6 +309,34 @@ async def copied_keys(
         },
     )
     return {str(r["source_key"]): {str(i) for i in r["ids"]} for r in rows}
+
+
+async def keys_holding(
+    org: str,
+    namespace: str,
+    memory_ids: Collection[str],
+    record_ids: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """The extractor's keys of `namespace` that hold one of `memory_ids` in any version,
+    one of `record_ids`, or a live or kept edge under one of `memory_ids`
+    (`_KEYS_HOLDING`): every key a move of the decision whose ids they are wrote at, at
+    most ID_KEYS_MAX."""
+    if not memory_ids and not record_ids:
+        return set()
+    rows = await (ch or _default_client()).query_all(
+        _KEYS_HOLDING,
+        {
+            "org": org,
+            "ns": namespace,
+            "ids": sorted(memory_ids),
+            "records": sorted(record_ids),
+            "states": list(SUPPORTING_STATES),
+            "lim": ID_KEYS_MAX,
+        },
+    )
+    return {str(r["memory_key"]) for r in rows}
 
 
 async def embedding_rows(

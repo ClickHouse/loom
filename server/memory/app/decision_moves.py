@@ -1405,9 +1405,11 @@ async def _finish_gone(
     (`_at`) under a memory id the source's edges of the key name, and its head under one
     of those ids) had its purge sent and not confirmed, and only that purge is finished;
     any other is `gone`, a head there under another id included, which is no copy of the
-    move's and keeps its key. A copy writes its head before its edges, so edges with no
-    head at the target are what a removal of a copy left unconfirmed: that removal is
-    finished, and the key is `purging` until it is confirmed."""
+    move's and keeps its key: the decision's edges there alone are written `deleted`
+    (`_edges_deleted`), as a removal finds them where another write took the key, and the
+    key is `purging` until they are. A copy writes its head before its edges, so edges
+    with no head at the target are what a removal of a copy left unconfirmed: that removal
+    is finished, and the key is `purging` until it is confirmed."""
     if not memory_keys:
         return {}
     at = {k: _at(renamed, k) for k in memory_keys}
@@ -1420,6 +1422,22 @@ async def _finish_gone(
         if at[k] in heads and str(heads[at[k]].memory_id) in ids
     }
     out = dict.fromkeys(memory_keys, "gone")
+    if taken := {k: ids for k, ids in edged.items() if at[k] in heads and k not in landed}:
+        with decision_reads(), own_write_reads():
+            there = await decision_sources.edges_of_decisions(
+                org, [extractor_key(to_store, at[k]) for k in taken]
+            )
+        edges = {
+            k: [
+                e
+                for e in there.get(extractor_key(to_store, at[k]), [])
+                if e.state in SUPPORTING_STATES and str(e.memory_id) in ids
+            ]
+            for k, ids in taken.items()
+        }
+        out |= dict.fromkeys(
+            await _edges_deleted({k: es for k, es in edges.items() if es}), "purging"
+        )
     if strays := {at[k]: k for k in edged if at[k] not in heads}:
         removed, _ = await _purge(org, to_store, sorted(strays), until=until, moved_to=None)
         out |= dict.fromkeys((k for t, k in strays.items() if t not in removed), "purging")

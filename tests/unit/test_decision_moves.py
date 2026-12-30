@@ -108,7 +108,8 @@ class _World:
     head moved on a later one (`moved_later`), the keys whose link set is not sent
     (`unsent`) and the scope links each decision's set holds, by its store and key
     (`links`), whether the target's blacklist refuses the decision, and, under Postgres,
-    the versions only the journal holds."""
+    the versions only the journal holds; whether a write of edges `deleted` finds one
+    rewritten since its read (`edges_rewritten`)."""
 
     log: list[tuple[Any, ...]] = field(default_factory=list)
     target_edges: bool = False
@@ -133,6 +134,7 @@ class _World:
     )
     blacklisted: bool = False
     pg: bool = False
+    edges_rewritten: bool = False
     journal_only: list[int] = field(default_factory=list)
     records_there: bool = False
     # What each write of the target names as its key.
@@ -323,6 +325,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def no_sleep(_: float) -> None:
         return None
 
+    async def set_edge_state(edges: list[LineageEdge], **kw: Any) -> int:
+        w.log.append(("edges", kw["state"], sorted({str(e.memory_id) for e in edges})))
+        return len(edges) - int(w.edges_rewritten)
+
     monkeypatch.setattr(m, "review_lease", lease)
     monkeypatch.setattr(m, "extractor_heads", heads)
     monkeypatch.setattr(m.store, "copied_keys", copied_keys)
@@ -350,6 +356,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(m.purge_store, "incarnations", ids_of)
     monkeypatch.setattr(m.purge_store, "record_ids", record_ids)
     monkeypatch.setattr(m.decision_sources, "edges_of_decisions", edges_of)
+    monkeypatch.setattr(m.decision_sources, "set_edge_state", set_edge_state)
     monkeypatch.setattr(m.asyncio, "sleep", no_sleep)
     return w
 
@@ -684,17 +691,26 @@ def test_a_move_under_another_key_whose_source_is_gone_finishes_at_that_key(
     assert world.log == [("undo", [NEW_KEY])]
 
 
-def test_a_head_under_another_id_at_the_target_is_no_landed_copy(world: _World) -> None:
+@pytest.mark.parametrize("rewritten", [False, True], ids=["written", "one rewritten since"])
+def test_a_head_under_another_id_at_the_target_is_no_landed_copy(
+    world: _World, rewritten: bool
+) -> None:
     """A move whose source rows went finds the decision's edges at the target key, but the
     head there is under another memory id: a write over the copy since, not the copy.
     Fails when that head is taken for the landed copy, which finishes the source's purge
     as a move to it and names the other decision in each link to the moved one, or when
     the key is purged at the target as edges a removal left, which takes that decision's
-    rows. Nothing is purged and the move reads `gone`."""
+    rows. Nothing is purged: the decision's edges there alone are written `deleted`, and
+    the move reads `gone`, or `purging` while one rewritten since its read is left. Fails
+    too when those edges stay, read as the other decision's at each document they cite."""
     world.head, world.target_edges = None, True
+    world.edges_rewritten = rewritten
     world.there = _row(namespace=COLLECTION, memory_id=OTHER_ID)
-    assert _move(NEW_KEY) == decision_moves.Moved(KEY, "gone")
-    assert [e for e in world.log if e[0] in ("purge", "undo", "audit")] == []
+    want = "purging" if rewritten else "gone"
+    assert _move(NEW_KEY) == decision_moves.Moved(KEY, want)
+    assert [e for e in world.log if e[0] in ("purge", "undo", "audit", "edges")] == [
+        ("edges", "deleted", [ID])
+    ]
 
 
 @dataclass

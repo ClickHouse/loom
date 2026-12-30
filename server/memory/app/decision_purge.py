@@ -757,15 +757,18 @@ async def _own_ids(
     """Each key's ids (`_held_ids`) with those `with_ids` names for it, less every id held
     at a key outside `group`: one a row of the namespace there holds
     (`store.ids_at_other_keys`) unless a head of the group's keys holds it (`here`, as the
-    memory authority read them), and under Postgres one whose live head the authority
-    holds there. So an id whose head stands at a purged key is purged with it, its head in
-    the authority too, whatever history another key keeps of it."""
+    memory authority read them), and under Postgres one the authority holds a head of
+    there, at any of the keys it holds the id's heads at (`head_keys_by_ids`), since its
+    delete by (namespace, id) takes them all. So an id whose head stands at a purged key
+    alone is purged with it, its head in the authority too, whatever history another key
+    keeps of it; one whose head stands at another key too is kept, and the purged key
+    waits, its head left, until that head goes."""
     every = {k: set(ids.get(k, ())) | set(with_ids.get(k, ())) for k in group}
     flat = {i for held in every.values() for i in held}
     elsewhere = await store.ids_at_other_keys(org, namespace, group, flat) - set(here)
     if pg.enabled() and flat:
-        heads = await pg_memory.heads_by_ids(org, namespace, sorted(flat))
-        elsewhere |= {i for i, row in heads.items() if str(row.get("memory_key")) not in group}
+        keys = await pg_memory.head_keys_by_ids(org, namespace, sorted(flat))
+        elsewhere |= {i for i, at in keys.items() if at - set(group)}
     return {k: held - elsewhere for k, held in every.items() if held - elsewhere}
 
 

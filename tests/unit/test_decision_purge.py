@@ -89,11 +89,13 @@ class _World:
         self.prunes: list[dict[str, Any]] = []
         self.prune_fails = False
         # The ids a row of the namespace at another key holds, in ClickHouse and as the
-        # authority's live heads (id -> key); the ids each lightweight row delete took; the
-        # ids with rows left in the tables a delete by id takes; and each residue read's
-        # `by_id`.
+        # authority's heads (id -> every key it holds one at, and the key of its newest,
+        # which a read of one head per id picks); the ids each lightweight row delete
+        # took; the ids with rows left in the tables a delete by id takes; and each
+        # residue read's `by_id`.
         self.elsewhere: set[str] = set()
-        self.pg_heads_at: dict[str, str] = {}
+        self.pg_heads_at: dict[str, set[str]] = {}
+        self.pg_newest: dict[str, str] = {}
         self.row_ids: list[dict[str, Any]] = []
         self.after_graph_ids: list[dict[str, Any]] = []
         self.by_id_left: set[str] = set()
@@ -312,8 +314,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def heads_by_ids(org: str, ns: str, ids: list[str]) -> dict[str, Any]:
         note("heads_by_ids")
-        at = {i: {"memory_key": k} for i, k in w.pg_heads_at.items() if i in ids}
-        return {**{i: {} for i in ids if i in w.live_heads}, **at}
+        newest = {i: {"memory_key": k} for i, k in w.pg_newest.items() if i in ids}
+        return {**{i: {} for i in ids if i in w.live_heads}, **newest}
+
+    async def head_keys_by_ids(org: str, ns: str, ids: list[str]) -> dict[str, set[str]]:
+        note("head_keys_by_ids")
+        return {i: set(keys) for i, keys in w.pg_heads_at.items() if i in ids}
 
     async def prune_names(org: str, candidates: set, *, others: str, params: dict) -> int:
         note("prune")
@@ -356,6 +362,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(app.pg_memory, "delete_pg_memory_keys", delete_pg)
     monkeypatch.setattr(app.pg_memory, "heads_by_keys", pg_heads)
     monkeypatch.setattr(app.pg_memory, "heads_by_ids", heads_by_ids)
+    monkeypatch.setattr(app.pg_memory, "head_keys_by_ids", head_keys_by_ids)
     monkeypatch.setattr(app.pg_records, "record_ids_of", pg_record_ids)
     monkeypatch.setattr(app.pg_records, "purge_writer_heads", purge_record_heads)
     monkeypatch.setattr(app.pg_records, "writer_head_keys", pg_record_heads)
@@ -422,7 +429,7 @@ async def test_an_id_a_decision_at_another_key_holds_keeps_its_rows_by_id(
     if held_by == "clickhouse":
         world.elsewhere = {"m-twin"}
     else:
-        world.pg_heads_at = {"m-twin": "decision:b", "m-left": "decision:a"}
+        world.pg_heads_at = {"m-twin": {"decision:b"}, "m-left": {"decision:a"}}
     done = await app.purge_keys(
         ORG,
         [_key("team", "decision:a")],
@@ -469,7 +476,7 @@ async def test_an_id_whose_head_stands_at_the_purged_key_is_purged_with_it(
     world.heads = {(ORG, *_key("team", "decision:a")): _head("m-copy")}
     world.incarnations = {"decision:a": {"m-copy"}}
     world.elsewhere = {"m-copy"}
-    world.pg_heads_at = {"m-copy": "decision:a"}
+    world.pg_heads_at = {"m-copy": {"decision:a"}}
     done = await app.purge_keys(
         ORG,
         [_key("team", "decision:a")],
@@ -485,6 +492,48 @@ async def test_an_id_whose_head_stands_at_the_purged_key_is_purged_with_it(
     assert [sorted(pairs) for pairs in world.pg_pairs] == [[("team", "m-copy"), ("team", "m-left")]]
     assert world.review_ids == [["m-copy", "m-left"]]
     assert world.heads == {}
+
+
+@pytest.mark.parametrize("newer", ["decision:a", "decision:b"])
+async def test_an_id_whose_head_stands_at_another_key_too_keeps_that_head(
+    world: _World, newer: str
+) -> None:
+    """Two copies of one decision, two earlier moves of it, stand at two keys of the
+    namespace under the one memory id `m-copy`, at different versions: the purged key's
+    and another's, whichever is newer. Under Postgres the delete by (namespace, id) takes
+    every head of the id, at either key. Fails when the purge reads one head of the id
+    (the newest) and judges by it: with the purged key's newer it sends `m-copy` and
+    takes the other key's head too; with the other's newer it keeps the id here as well,
+    so both reads must agree. The id is kept while a head of it stands at another key:
+    that head stays, and the purged key waits, its head left, until it goes; then the
+    purge takes the id and is confirmed."""
+    world.instant = True
+    world.heads = {(ORG, *_key("team", "decision:a")): _head("m-copy")}
+    world.incarnations = {"decision:a": {"m-copy"}}
+    world.elsewhere = {"m-copy"}
+    world.pg_heads_at = {"m-copy": {"decision:a", "decision:b"}}
+    world.pg_newest = {"m-copy": newer}
+
+    async def purge() -> list[Any]:
+        return await app.purge_keys(
+            ORG,
+            [_key("team", "decision:a")],
+            identity=store.EXTRACTOR,
+            lineage=False,
+            cause="moved",
+            pass_id="p",
+            vectors="now",
+            held_at={"decision:a": 7},
+            with_ids={"decision:a": {"m-copy", "m-left"}},
+        )
+
+    assert await purge() == []
+    assert world.pg_pairs == [[("team", "m-left")]]
+    assert world.review_ids == [["m-left"]]
+    world.pg_heads_at, world.pg_newest = {"m-copy": {"decision:a"}}, {"m-copy": "decision:a"}
+    world.pg_pairs, world.review_ids = [], []
+    assert await purge() == [_key("team", "decision:a")]
+    assert [sorted(pairs) for pairs in world.pg_pairs] == [[("team", "m-copy"), ("team", "m-left")]]
 
 
 async def test_mutations_behind_reads_each_table(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2132,7 +2132,11 @@ what an earlier one left.
   made: under the review lease of every memory id the key's versions and edges carry, so a
   removal of theirs that runs keeps the key; the rows those ids name in every table a
   delete by id takes go too, all but those of an id a row of the namespace at another key
-  holds, whose decision keeps them, and the purge is confirmed only once none is left;
+  holds, whose decision keeps them, unless the id's head stands at the purged key alone
+  (the copy the decision's own move made), which goes with the key whatever history
+  another key keeps of it; under Postgres an id the authority holds a head of at another
+  key too is kept, since its delete by (namespace, id) would take that head, and the key
+  waits until that head goes; the purge is confirmed only once none is left;
   each link another decision holds to the key is dropped, and the key stays `busy` while
   one still names it or its holders cannot be read, since the decision moved there next
   would be named by it. Such leftovers are no live decision's: a removal not confirmed
@@ -2156,7 +2160,9 @@ what an earlier one left.
   widening finds the copy, and is named `purging`. A key with no row in the mirror whose
   namespace edges have no head beside them is such a removal, finished there, never a
   landed move; one whose head there is under another memory id than those edges' is a
-  write made there since, which keeps the key, and the move is `gone`.
+  write made there since, which keeps the key: the decision's edges there alone are
+  written `deleted`, and the move is `gone` (`purging` while one rewritten since its read
+  is left).
 - **Budget.** A widening starts retires and moves for 20 seconds (`SWITCH_BUDGET_S`) and
   names the rest `later` in its `left`, so an assignment's call does not wait for every
   decision of a large source; the next assignment moves them.
@@ -2257,10 +2263,17 @@ reader still reads, so it is split by version rather than moved whole.
   1101), one that holds records: a row there with none is a mining of the item's copy
   whose record has not landed, no copy of the part. The mining of the item's copy derives
   the same key when the copy's list names no origin, so a split run after the copies
-  retired (an owed one, below) can find there the decision the mirror mined from that
-  copy, with its edge and no copy of the part, served or retired by the cascade, which
-  keeps its records and turns its edges `retired`: the part's decision is then at that key
-  disambiguated by the part's scope
+  retired (an owed one, below) can find there, in either form, the decision the mirror
+  mined from that copy, served or retired by the cascade, which keeps its records and
+  turns its edges `retired`. It is never taken for a copy of the part, whatever its texts
+  and times (`decision_narrowing._mined`): it names a document of the mirror, by an edge
+  there that is not deleted or by its row's citation (`source_resource_id`), which a
+  mining writes with its first row, before its record and its edge, and holds no edge at a
+  document of the part; a copy cites what the collection decision's head cites and writes
+  only the part's edges, at the part's documents, last. Only for a decision a widening
+  moved into the collection, whose part or head names the mirror itself, do the texts and
+  times judge. Nothing is copied onto a mined decision (`refused` at a key the key lookup
+  chose): the part's decision is then at that key disambiguated by the part's scope
   (`decision_scope.disambiguated`), beside the mined one, which only the item's list reads
   too. While the key under the part's list origin holds no copy of the part, the
   disambiguated key is the part's once it holds anything, so every later run finds the
@@ -2268,9 +2281,12 @@ reader still reads, so it is split by version rather than moved whole.
   edge. Before a run copies a part, it removes what a move of the decision whole (below)
   that an earlier run began left in the mirror, when the move stopped and its copy's
   removal was not confirmed, at each key such a move writes that no move of this run goes
-  on at: the decision's own key, where every move begun before the mark writes, and the
-  key under each part's list origin with that key disambiguated
-  (`decision_narrowing._moves_left`), whatever the run does next, a decision left
+  on at: the decision's own key, where every move begun before the mark writes, the key
+  under each part's list origin with that key disambiguated, and every other key of the
+  mirror that holds one of the decision's memory ids or record ids, or a live or kept edge
+  under such a memory id (`decision_moves` store `keys_holding`), as one under the list
+  origin of a part that has left the plan since, its item gone or no longer supporting the
+  decision (`decision_narrowing._moves_left`), whatever the run does next, a decision left
   `edited` included. What the mirror holds at a key is the decision's own when a memory id
   or a record id there is one the collection's key holds, or a live or kept edge there is
   under such a memory id, as a removal whose rows went leaves until its edges are written
