@@ -35,17 +35,22 @@ async def evidence_for(
     """Current content_sha256 of every live (namespace, memory_key) in
     `idents` the request may read. A pair with no such row is absent from the result,
     which the validity check reads as a changed window. A pair in a derived shadow is read
-    under its target's scope, which admits only the shadow's label sets the request holds.
-    With `hold_unattested`, a pair one of whose live rows memory.ask's probation holds out
-    (`probationary_sql`, read in the same statement) is absent too, whatever the pair's
-    other rows hold: the pair names a key, not one identity's row at it, so a window that
-    held one such row cannot be told from one that read another identity's row there."""
+    under its target's scope on `loom.memory`, as the search legs read it: the shadow's
+    label sets the request holds, and the request's own rows of a set it reads on its own
+    rows alone (`LabelScope.own_only`, per-item `own`), but no version an open publication
+    request lets in, which no search serves. With `hold_unattested`, a pair one of whose
+    live rows memory.ask's probation holds out (`probationary_sql`, read in the same
+    statement) is absent too, whatever the pair's other rows hold: the pair names a key,
+    not one identity's row at it, so a window that held one such row cannot be told from
+    one that read another identity's row there."""
     if not idents:
         return Evidence({})
     ch = ch or _default_client()
     namespaces = sorted({target_of(ns) for ns, _k in idents})
     params: dict[str, Any] = {"org": org, "keys": sorted({k for _ns, k in idents})}
-    names = await label_scope.where(params, org=org, targets=namespaces)
+    names = await label_scope.where(
+        params, org=org, targets=namespaces, table="loom.memory", requested=False
+    )
     rows = await ch.query_all(
         f"""
         SELECT namespace, memory_key, content_sha256, {probationary_sql()} AS held
