@@ -91,7 +91,9 @@ LIMIT {_TEXTS_MAX}
 async def tagged(org: str, namespace: str, tag: str) -> bool:
     """Whether `namespace` ever held a memory with `tag`, as ClickHouse has it."""
     params = {"org": org, "tag": tag}
-    sql = label_scope.fill(_TAGGED_SQL, label_scope.every_row(namespace), params)
+    sql = label_scope.fill(
+        _TAGGED_SQL, label_scope.every_row(namespace), params, table="loom.memory"
+    )
     with query_step_tag("private_tagged"):
         return bool(await get_client().query_all(sql, params=params))
 
@@ -123,7 +125,9 @@ async def heads(
     the deleted and expired ones."""
     if not pg.enabled():
         params = {"org": org, "keys": list(keys), "none": SENTINEL, "dead": dead}
-        sql = label_scope.fill(_HEADS_SQL, label_scope.every_row(namespace), params)
+        sql = label_scope.fill(
+            _HEADS_SQL, label_scope.every_row(namespace), params, table="loom.memory"
+        )
         with query_step_tag("private_heads"), sequential_reads():
             rows: list[dict[str, Any]] = await get_client().query_all(sql, params=params)
         return rows
@@ -152,7 +156,7 @@ async def keys_held(org: str, namespace: str, keys: Sequence[str]) -> set[str]:
         )
         return {str(r["memory_key"]) for r in found}
     params = {"org": org, "keys": list(keys)}
-    sql = label_scope.fill(_KEYS_SQL, label_scope.every_row(namespace), params)
+    sql = label_scope.fill(_KEYS_SQL, label_scope.every_row(namespace), params, table="loom.memory")
     with query_step_tag("private_keys"), sequential_reads():
         rows = await query_all_sliced(get_client(), sql, params, "keys")
     return {str(r["memory_key"]) for r in rows}
