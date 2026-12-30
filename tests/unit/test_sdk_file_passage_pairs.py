@@ -255,6 +255,54 @@ def test_without_a_link_each_file_needs_support_from_the_observation() -> None:
         assert not select(whole, left, right, observation, _TERMS, {})
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_generic_link_needs_code_evidence_for_each_action(reverse: bool) -> None:
+    whole = _rank(10, 6, 1)
+    left = _action_rank(_SAVE, (10, 9, 1))
+    right = _action_rank(_SEND, (10, 9, 1))
+    shared = frozenset({_SHARED})
+    left[:2] = [replace(m, local=1, code_terms=shared) for m in left[:2]]
+    evidence = Evidence((), _TERMS[0] | _TERMS[1])
+
+    def choose(symbol: bytes) -> tuple[str, ...]:
+        links = _links(_call(_A, _B, symbol))
+        if reverse:
+            return select(whole, right, left, whole, _TERMS[::-1], links, evidence=evidence)
+        return select(whole, left, right, whole, _TERMS, links, evidence=evidence)
+
+    generic = sha256(b"process").digest()
+    assert not choose(generic)
+    assert choose(_SAVE) == (_A, _B)
+    left[1] = replace(left[1], code_terms=frozenset({_SAVE}))
+    assert choose(generic) == (_A, _B)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_report_word_alone_cannot_explain_an_action_in_an_unlinked_pair(reverse: bool) -> None:
+    whole = _rank(10, 8, 1)
+    left = _action_rank(_SAVE, (10, 7, 0))
+    right = _action_rank(_SEND, (2, 10, 0))
+    receipt = sha256(b"receipt").digest()
+    terms = _TERMS[0], _TERMS[1] | {receipt}
+    evidence = Evidence((), terms[0] | terms[1], {receipt})
+    left[1] = replace(left[1], local=1, code_terms=frozenset({_SHARED}))
+    right[1] = replace(right[1], local=1, code_terms=frozenset({_SHARED}))
+
+    def choose(word: bytes) -> tuple[str, ...]:
+        right[0] = replace(right[0], code_terms=frozenset({word}))
+        if reverse:
+            return select(whole, right, left, whole, terms[::-1], {}, evidence=evidence)
+        return select(whole, left, right, whole, terms, {}, evidence=evidence)
+
+    assert not choose(receipt)
+    assert choose(_SEND) == (_A, _B)
+
+    # Both files can corroborate an action named in the report.
+    left[1] = replace(left[1], code_terms=frozenset({_SAVE}))
+    right[1] = replace(right[1], code_terms=frozenset({receipt}))
+    assert choose(receipt) == (_A, _B)
+
+
 @pytest.mark.parametrize("caller", [_A, _B])
 def test_a_link_to_one_action_cannot_explain_a_distant_match_on_the_other(caller: str) -> None:
     whole = _rank(10, 9, 8)

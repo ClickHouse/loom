@@ -707,10 +707,12 @@ separately against the same checkout. For example, “An expired coupon
 still earns a credit. Where does checkout validate the coupon expiration,
 and where does the wallet apply the credit to the balance?” A nearby call
 or a write and read of the same field can support a second location.
-If one file supports both actions and the linked file scores no higher
-on either question, the catalog checks the linked file for code terms
-specific to either action. If it only repeats the observation or the
-shared subject, this comparison abstains.
+If the linked file scores no higher on either question, a generic call
+needs a distinct code term for each action in the matching passages.
+When one file already supports both actions, the linked file must
+contribute more than the observation or the shared subject. Without a
+link, an action needs a code term beyond the observation unless both
+files support it in code.
 For a single file, each question needs a distinct code term beyond the
 observation. The best passage for the report must support both actions,
 or it must support one and a second passage must support both.
