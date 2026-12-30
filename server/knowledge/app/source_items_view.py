@@ -259,10 +259,11 @@ def audience_channels(
     channels: Sequence[KnowledgeSourceChannel], view: ItemsView
 ) -> list[KnowledgeSourceChannel]:
     """The `channels` an update's probe names and its mining hint counts: on a request
-    narrowed to an audience those `view` shows, each as given, and every one otherwise."""
+    narrowed to an audience those `view` shows in full, each as given, and every one
+    otherwise."""
     if not reach.narrowed():
         return list(channels)
-    return [c for c in channels if view.visibility.get(c.id, "hidden") != "hidden"]
+    return [c for c in channels if view.visibility.get(c.id, "hidden") == "full"]
 
 
 def apply_teams(teams: Sequence[KnowledgeSourceTeam], view: ItemsView) -> list[KnowledgeSourceTeam]:
