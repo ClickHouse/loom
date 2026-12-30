@@ -107,8 +107,8 @@ from server.memory.app.decision_trust import (
     RowTrust,
     apply_row_trust,
     keep_item_words,
-    masked_revision,
     row_trust,
+    without_words,
 )
 from server.memory.app.expiry import FailedMirrors
 from server.memory.app.extract.line_isolation import in_line_rows
@@ -3408,6 +3408,9 @@ async def handle_memory_get_by_id(
             review_item=item if input.include_review_text and not omit_value else None,
         ),
     )
+    if omit_value and trust.fields is not None:
+        # The decision's people, check flags, quote and proposed revision hold its words.
+        trust = trust._replace(fields=without_words(trust.fields))
     out = _by_id_output(
         row,
         sha=sha,
@@ -3433,9 +3436,6 @@ async def handle_memory_get_by_id(
         out.entity_types, out._entity_types_read = {}, True
     elif input.with_entity_types:
         await _read_entity_types(out, input.org, row, op="memory.get_by_id")
-    if omit_value:
-        # A proposed revision's changes and quotes hold the decision's words.
-        out.proposed_revision = masked_revision(out.proposed_revision)
     if collection:
         _as_per_item(out, collection)
         _item_words(out, trust, namespace, item)
