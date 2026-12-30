@@ -833,11 +833,11 @@ def _monotonic(
 
 def _may_hold(ws: Sequence[Write], version: int) -> list[Write]:
     """The writes of one key, in `order`, that a search document of it at `version` may
-    hold: the one of that version, else the newest known below it (a copy with new entities
-    has a version above its write's) and each later one of unknown outcome or version that
-    was sent by then."""
+    hold: the one of that version or of the one below, since a copy takes the version one
+    above its document's and a write draws the clock. Else the newest known below it and
+    each other sent by then, of unknown outcome or version, that may have landed after it."""
     known = [w for w in ws if w.version and w.version <= version]
-    if known and known[-1].version == version:
+    if known and version - known[-1].version <= 1:
         return known[-1:]
     sent = [w for w in ws if (w.sent - 1.0) * 1e9 <= version]
     if not known:

@@ -704,12 +704,14 @@ def test_a_search_document_a_write_of_unknown_version_may_hold_is_judged_by_it(
     assert len(found) == left
 
 
+@pytest.mark.parametrize("copied", [0, 1])
 @pytest.mark.parametrize("first_known", [True, False])
 def test_an_erased_writes_own_search_document_fails_beside_a_write_of_unknown_version(
-    first_known: bool,
+    first_known: bool, copied: int
 ) -> None:
-    """Its version names its write though another was open then, and a key all of whose
-    writes the erasure covers has none that may stay, whatever their versions."""
+    """Its version, or a copy's, which is one above, names its write though another was open
+    then, and a key all of whose writes the erasure covers has none that may stay, whatever
+    their versions."""
     world = _world()
     first = replace(world.writes[0], version=int(10.05e9))
     other = _set(30, "k-1", at=10.2, version=0, status=0, code="CONNECTION", memory_id="")
@@ -722,7 +724,8 @@ def test_an_erased_writes_own_search_document_fails_beside_a_write_of_unknown_ve
     world.snapshot.census["user_id"].append("loom.memory_embeddings")
     names = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
     row = dict(zip(names, first.ident(), strict=True))
-    world.snapshot.vectors.append(VectorRow("ch1", "loom.memory_embeddings", row, "", int(10.05e9)))
+    version = int(10.05e9) + copied
+    world.snapshot.vectors.append(VectorRow("ch1", "loom.memory_embeddings", row, "", version))
     found = [v.ref for v in world.judge().violations if "vector row" in v.detail]
     assert len(found) == 1 and "request 1 " in found[0]
 
