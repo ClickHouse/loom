@@ -109,6 +109,7 @@ def _fact(org: str, ns: str, n: int) -> dict[str, Any]:
         "agent": "quota-it",
         "memory_key": f"fact/{n}",
         "value": f"fact number {n}",
+        "labels": [],  # from outside Loom: the bot read nothing
     }
 
 
@@ -145,7 +146,8 @@ def test_a_bot_past_its_daily_requests_is_refused_on_http_and_mcp(
     assert _quota(base, name)["own"] is True
     token = _bot_token(org, ns, name)
 
-    assert [_write(base, token, org, ns, n).status_code for n in range(3)] == [200, 200, 200]
+    wrote = [_write(base, token, org, ns, n) for n in range(3)]
+    assert [r.status_code for r in wrote] == [200, 200, 200], [r.text[:300] for r in wrote]
     refused = _write(base, token, org, ns, 3)
     mcp = _mcp_write(base, token, org, ns, 4)
 

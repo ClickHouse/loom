@@ -1657,9 +1657,10 @@ class Factory:
         )
         self.check("procedure_added", added.get("memory_key") == PROCEDURE_KEY)
         personal = self.fixture["curation.json"]["personal_request"]
-        # The reporter, a service account, has read nothing yet: its request is content from
-        # outside Loom (`labels: []`), which a bot's write that read nothing declares.
-        mine = {"namespace": self.own, "memory_key": PERSONAL_KEY, "labels": []}
+        # The one read of the reporter, a service account, so far is preflight's
+        # `namespace.list_mine`, which lists the team namespace: a bot's write declares
+        # what it read, so the request names it.
+        mine = {"namespace": self.own, "memory_key": PERSONAL_KEY, "labels": [self.team]}
         wrote = await self.call(REPORTER, "memory.set", value=personal, **mine)
         self.check("personal_request_written", wrote.get("status") == "active")
         read = "memory.get before the first promotion"
@@ -1714,9 +1715,12 @@ class Factory:
             observation = self.fixture["curation.json"][OBSERVATION]
             closing["reflection"] = {"what_failed": [observation], "evidence": [DEFINITION_KEY]}
             self.held.reflected = self.held.reflected or number == 1
+        # Under the run, the reflection's readers follow from what the run read. Without the
+        # label they follow from all the token read, the reporter's own namespace included.
         ended = await self.send(
             REPORTER,
             "run.complete",
+            label_run=label,
             session_id=session,
             run_id=run_id,
             status="completed",

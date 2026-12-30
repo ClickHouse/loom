@@ -44,7 +44,7 @@ from tests.integration.test_service_worker_turn import (
     _until_idle,
 )
 from tests.integration.test_source_worker_turn_ch import HOST, _post
-from tests.integration.test_table_contract import LAG_S, _assign, _entry, _service
+from tests.integration.test_table_contract import LAG_S, _administrator, _assign, _entry, _service
 
 BUCKET = "acme-media"
 # The store's name, and the public address it resolves to: the scripted bucket answers
@@ -179,7 +179,7 @@ async def test_a_manifests_files_are_read_once_checked_and_kept_by_their_rows(
         manifest.row(3, _deck(3), minute=3, key="elsewhere/3.pdf")
         profile = manifest.object_profile()
         backend = _backend(profile, bucket)
-        administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+        administrator = _administrator(mint_test_token, org)
         _assign(base, administrator, org, profile)
         loom = _service(base, mint_test_token, org, tmp_path)
         reader = mint_test_token(org=org, namespaces=[DOCS], roles=["viewer"], subject="vera")

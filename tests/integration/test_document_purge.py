@@ -673,7 +673,9 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     through the rebuilt index finds that document and not the purged one."""
     from server.core import request_work
     from server.core.vectors.index import domain as vi
+    from server.core.vectors.index import state as index_state
     from server.knowledge.app.knowledge_search import handle_knowledge_search
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
     from tests.integration import _vector_index
 
     org, ns = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}"
@@ -735,6 +737,7 @@ async def test_an_indexed_documents_vector_copies_leave_at_the_windows_rebuild(
     rebuilt = await _vector_index.build_until_ready(org, ns, model=model)
     assert rebuilt.build == vi.READY
     assert copies(uri) == 0 and copies(kept) > 0
+    index_state.forget(DOCUMENT_INDEX, org)  # this process may hold the state read before
     kept_hits = await through_the_index(kept_text)
     purged_hits = await through_the_index(purged_text)
     assert kept_hits[:1] == [kept]
