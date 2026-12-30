@@ -2123,6 +2123,30 @@ def test_a_large_set_of_branch_results_cannot_prove_an_exit_is_open(
 
 @pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
 @pytest.mark.parametrize(
+    "initial,value,second,guard,expected",
+    [
+        ("False", "not order.active", "not order.active", "not flag", ()),
+        ("False", "not order.active", "order.active", "not flag", _PAIR),
+        ("True", "not order.active", "order.active", "flag", ()),
+        ("True", "not order.active", "not order.active", "flag", _PAIR),
+        ("False", "order.active", "order.active", "not flag", ()),
+        ("False", "order.active", "not order.active", "not flag", _PAIR),
+        ("True", "order.active", "not order.active", "flag", ()),
+        ("True", "order.active", "order.active", "flag", _PAIR),
+    ],
+)
+def test_a_second_assignment_can_remove_the_only_way_to_set_a_flag(
+    point: str, initial: str, value: str, second: str, guard: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"flag = {initial}\n    if order.other: flag = {value}\n    "
+        f"if {second}: flag = {initial}\n    if {guard}: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
     "update,guard,expected",
     [
         ("if enabled is None: enabled = order.other or True", "enabled is not None", ()),

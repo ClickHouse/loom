@@ -551,6 +551,19 @@ def _same_value(left: object, right: object) -> bool:
     )
 
 
+def _field_alternative(left: object, right: object, entry: object) -> _Runtime | None:
+    """Keep a field paired with a literal or a field test paired with a boolean."""
+    if isinstance(right, _Runtime):
+        left, right = right, left
+    if not isinstance(left, _Runtime) or isinstance(right, (_Runtime, ast.expr)):
+        return None
+    if not left.choices:
+        return left if _same_value(right, entry) else None
+    if isinstance(right, bool) and all(isinstance(item, bool) for item in left.choices):
+        return left
+    return None
+
+
 def _branch_value(
     left: object,
     right: object,
@@ -567,20 +580,21 @@ def _branch_value(
     if selector and isinstance(selector.source, _UnresolvedComparison):
         return test
     pair = _pair(selector, left, right)
+    operand = entry if field else _field_alternative(left, right, entry)
     if (
-        field
-        and selector
+        selector
         and not pair
-        and isinstance(entry, _Runtime)
-        and isinstance(entry.source, _Field)
-        and selector.source != entry.source
+        and (field or isinstance(selector.source, _Field))
+        and isinstance(operand, _Runtime)
+        and isinstance(operand.source, _Field)
+        and selector.source != operand.source
     ):
-        # A conditional write still depends on the old field when the write is skipped.
+        # A later assignment can test the field that supplied the selected value.
         pair = _InputPair(
             selector.source,
-            entry.source,
+            operand.source,
             len(selector.choices),
-            len(entry.choices or _IDENTITY_INPUTS),
+            len(operand.choices or _IDENTITY_INPUTS),
         )
     if selector and pair:
         aligned = pair.align(selector, test)
