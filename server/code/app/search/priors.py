@@ -346,8 +346,11 @@ _CI_REPORT = re.compile(
     r"[^.!?\r\n]*\b(?:in|on) ci(?=[.!][ \t]+(?:how|what|when|where|which|why)\b))",
     re.IGNORECASE | re.ASCII,
 )
-_CI_TOPICS = frozenset(
-    "ci job jobs build builds stage stages step steps action actions check checks log logs".split()
+_CI_TOPIC = re.compile(
+    r"^_*(?:(?:re|unit|doc|py|g)?test|"
+    r"(?:ci|jobs?|builds?|stages?|steps?|actions?|checks?|logs?|runners?|pipelines?|"
+    r"suites?|harness(?:es)?|workflows?|specs?|assertions?|mocks?|coverage|"
+    r"jest|vitest|mocha|junit|rspec|cypress|playwright|e2e)_*$)"
 )
 
 
@@ -362,7 +365,8 @@ def _intent_lexemes(query: str, tokens: list[str]) -> frozenset[str]:
         # Only the matched occurrence names the setting. A second CI reference,
         # even inside an identifier, can still ask for the job itself.
         end = report.end()
-        if _CI_TOPICS.isdisjoint(code_tokens(query[: end - 2] + query[end:])):
+        rest = code_tokens(query[: end - 2] + query[end:])
+        if not any(_CI_TOPIC.match(word) for word in rest):
             return frozenset(tokens) - {"ci"}
     return frozenset(tokens)
 

@@ -822,9 +822,8 @@ function lexemes(query) {
 
 const CI_REPORT =
   /^(?:\[ci(?= (?:crash|error|failure)\][ \t]+\S)|(?=[^.!?\r\n]*\blocally,? (?:but|yet) )[^.!?\r\n]*\b(?:in|on) ci(?=[.!][ \t]+(?:how|what|when|where|which|why)\b))/i;
-const CI_TOPICS = new Set(
-  "ci job jobs build builds stage stages step steps action actions check checks log logs".split(" "),
-);
+const CI_TOPIC =
+  /^_*(?:(?:re|unit|doc|py|g)?test|(?:ci|jobs?|builds?|stages?|steps?|actions?|checks?|logs?|runners?|pipelines?|suites?|harness(?:es)?|workflows?|specs?|assertions?|mocks?|coverage|jest|vitest|mocha|junit|rspec|cypress|playwright|e2e)_*$)/;
 
 /** The lexemes of `query` that can say what it asks for. */
 function intentLexemes(query) {
@@ -834,7 +833,7 @@ function intentLexemes(query) {
   if (report) {
     const end = report[0].length;
     const rest = lexemes(query.slice(0, end - 2) + query.slice(end));
-    if (!rest.some((word) => CI_TOPICS.has(word))) return all.filter((word) => word !== "ci");
+    if (!rest.some((word) => CI_TOPIC.test(word))) return all.filter((word) => word !== "ci");
   }
   return all;
 }
