@@ -14,12 +14,18 @@ import pytest
 from loom.erasure import speaker_request_from_preview
 from pydantic import ValidationError as PydanticValidationError
 
-from server.auth import authz, sharing
+from server.auth import authz, reach, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.code.app import person_rows
-from server.core import instances, keyed_hash, request_work
-from server.core.errors import AuthInsufficientError, HoldsUnreadableError, ValidationError
+from server.core import grant_cache, instances, keyed_hash, request_work
+from server.core.errors import (
+    AuthInsufficientError,
+    HoldsUnreadableError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.core.field_classes import Declaration
 from server.core.label_scope import ItemRef
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
@@ -28,7 +34,7 @@ from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import derived_rows, outside_rows, speaker_items
-from server.knowledge.app import legal_holds, person_directory, source_retirements
+from server.knowledge.app import field_masking, legal_holds, person_directory, source_retirements
 from server.knowledge.app import mirrors as app_mirrors
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain.discussion import Kind, Participant, Turn, TurnMap
@@ -43,6 +49,8 @@ from server.memory.domain.decision_verdicts import Judged
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit._field_class_world import parties_world, requests_with_another_party
+from tests.unit.principals import acting_as, principal
 
 ORG = "acme"
 NOW = datetime(2026, 12, 1, tzinfo=UTC)
@@ -626,6 +634,95 @@ async def test_a_caller_without_admin_is_refused(world: World) -> None:
     world.admin_of = set()
     with pytest.raises(AuthInsufficientError, match="Previewing an erasure needs admin on 'eng'."):
         await _preview(world, caller=_auth(Role.VIEWER))
+
+
+async def test_a_preview_through_another_party_is_refused_where_a_class_is_hidden(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a preview, on its first call or a later one, reads a document, writes
+    its record or names a title for a request a field class of a namespace it searches is
+    hidden from, here the second of two, which the refusal names: an admin under an
+    audience, an agent of a bot, a person whose call runs through a bot, or a person or a
+    bot on a call a trusted caller carries; when it refuses the admin alone, or the same
+    requests once each grant that lacked the class lists it; when the refusal names a
+    value or a party of the request; or when a caller who administers neither namespace
+    is told of the class. The world stands in for the gate's answer on who administers a
+    namespace, and the case for the org-wide view a preview of two needs. The request
+    under an audience is built past the gate, which answers a narrowed audience for this
+    op (403 `audience_unsupported`) before the handler runs."""
+    world.admin_of, world.discussion = {"a", "b"}, ["a", "b"]
+    world.docs = [
+        _ana(ns="a", uri="doc://made-up/one"),
+        _ana(ns="b", uri="doc://made-up/two", title="Call with ACME-7"),
+    ]
+    parties_world(
+        monkeypatch, [Declaration("b", "customer", "customer_id", "facet:plans/customer")]
+    )
+
+    async def no_record(org: str, preview_id: str, **_: Any) -> None:
+        return None
+
+    def titles(answer: Any) -> list[tuple[str, list[str]]]:
+        return [(b.namespace, [d.title for d in b.documents]) for b in answer.namespaces]
+
+    monkeypatch.setattr(sp.speaker_added, "person_record", no_record)
+    # A preview of two namespaces needs the org-wide view: whoever administers both holds it.
+    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: world.admin_of == {"a", "b"})
+    both = ["a", "b"]
+    listed = [("a", ["Weekly planning"]), ("b", ["Call with ACME-7"])]
+    alone = principal("admin", org=ORG, namespaces=("a", "b"), subject="ci", service_account=False)
+    with acting_as(alone):
+        served = await _preview(world, caller=alone, namespaces=both)
+        with pytest.raises(PreconditionFailedError):
+            await _preview(world, caller=alone, namespaces=both, preview_id=served.preview_id)
+    assert titles(served) == listed
+    assert world.reads and world.record
+
+    world.reads.clear()
+    world.record.clear()
+    requests = await requests_with_another_party(
+        monkeypatch, "erasure.speaker_preview", org=ORG, namespace="b"
+    )
+    assert len(requests) == 5
+    for auth, bound in requests:
+        for later in ({}, {"preview_id": served.preview_id}):
+            with acting_as(auth), reach.bound(bound, metered=False):
+                with pytest.raises(AuthInsufficientError) as refused:
+                    await _preview(world, caller=auth, namespaces=both, **later)
+            assert refused.value.status_code == 403
+            assert refused.value.extra == {"reason": "field_class_not_granted"}
+            message = refused.value.message
+            assert "erasure.speaker_preview" in message and "'customer_id'" in message
+            assert "namespace 'b'" in message and "namespace 'a'" not in message
+            assert sp.speaker_added._SENT_ALONE in message and field_masking._GRANT_STEP in message
+            named = ("ACME-7", "helper", "group:g", "u1", "gateway")
+            assert not any(word in message for word in named)
+    assert world.reads == [] and world.record == {}
+
+    # The class check runs after the admin check: a caller who administers neither
+    # namespace gets that refusal, which names no class.
+    world.admin_of = set()
+    auth, bound = requests[0]
+    with acting_as(auth), reach.bound(bound, metered=False):
+        with pytest.raises(AuthInsufficientError) as no_admin:
+            await _preview(world, caller=auth, namespaces=both)
+    assert no_admin.value.extra.get("reason") != "field_class_not_granted"
+    assert "customer_id" not in no_admin.value.message
+    world.admin_of = {"a", "b"}
+
+    async def listing_the_class(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={"b": 1}, classes={"b": frozenset({"customer_id"})})
+
+    async def classes_listed(org: str, subjects: Any, namespace: str) -> frozenset[str]:
+        return frozenset({"customer_id"})
+
+    monkeypatch.setattr(grant_cache, "grant_map", listing_the_class)
+    monkeypatch.setattr(sharing, "granted_classes", classes_listed)
+    for auth, bound in requests:
+        with acting_as(auth), reach.bound(bound, metered=False):
+            again = await _preview(world, caller=auth, namespaces=both)
+        assert titles(again) == listed
+        assert again.preview_sha256 == served.preview_sha256
 
 
 async def test_several_namespaces_need_an_org_admin(world: World) -> None:

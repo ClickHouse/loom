@@ -840,14 +840,15 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText("Can these claims coexist?")).toBeNull();
   });
 
-  it("stops when a server repeats a cursor and explains the incomplete search", async () => {
+  it("stops after ten pages of one batch and explains the incomplete search", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: pairOf("a", "b", 10), next_before_version: null });
-    vi.mocked(listAuditLog).mockResolvedValue({ rows: [], next_cursor: "same" });
+    let page = 0;
+    vi.mocked(listAuditLog).mockImplementation(async () => ({ rows: [], next_cursor: `sealed-${++page}` }));
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }));
     expect(await screen.findByText(/could not check the full resolver history/i)).toBeVisible();
-    expect(listAuditLog).toHaveBeenCalledTimes(2);
+    expect(listAuditLog).toHaveBeenCalledTimes(10);
     expect(screen.queryByRole("button", { name: "Load older suggestions" })).toBeNull();
   });
 
@@ -9284,6 +9285,24 @@ describe("ReviewQueue", () => {
         ),
       WAIT,
     );
+  });
+
+  // The cursor is bound to the window it was read with: a window start computed again for the
+  // older page is refused.
+  it("sends the first page's window start with Load more's cursor", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAutoResolved).mockImplementation(async (_id, opts) =>
+      opts?.cursor === "c1" ? page([retired("older", { ts: "2026-09-01T10:00:00Z" })]) : page([retired("newer")], "c1"),
+    );
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await openBrowse(/Auto-resolved/);
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }, WAIT));
+    expect(await screen.findByText("older", {}, WAIT)).toBeTruthy();
+    const [first, more] = vi.mocked(listAutoResolved).mock.calls.map(([, o]) => o);
+    expect(first?.cursor).toBeUndefined();
+    expect(first?.since).toEqual(expect.any(String));
+    expect(more).toEqual(expect.objectContaining({ cursor: "c1", since: first?.since }));
   });
 
   it("loads one older page however often Load more is pressed, and keeps what it knows meanwhile", async () => {
