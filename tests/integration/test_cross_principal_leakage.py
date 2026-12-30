@@ -14801,6 +14801,7 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     )
     refused = _post(control_plane_url, operator, status, at)
     assert refused.status_code == 403, refused.text[:300]
+    assert "classes" not in refused.text
     assert table not in refused.text and "part_budget" not in refused.text
     # Deployment details require the platform role and a grant on this namespace.
     admitted = mint_test_token(

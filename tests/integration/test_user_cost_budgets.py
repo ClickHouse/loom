@@ -132,15 +132,17 @@ async def test_budget_policy_status_warning_stream_and_user_erasure(
         alice = await post("cost.budget_status", namespace=namespace, user_id="alice")
         assert alice["cap_source"] == "namespace_user" and alice["spent_24h_usd"] == 1.7
         assert alice["pct_of_cap"] == 0.85
-        viewer = mint_test_token(org=org, namespaces=[namespace], roles=["viewer"])
-        hidden = await client.post(
-            "/v1/cost.budget_status",
-            headers={"Authorization": f"Bearer {viewer}"},
-            json={"org": org, "namespace": namespace, "user_id": "alice"},
-        )
-        assert hidden.status_code == 200, hidden.text
-        assert hidden.json()["spent_24h_usd"] is None and hidden.json()["pct_of_cap"] is None
         assert not alice["over_cap"] and not alice["namespace_over_cap"]
+        for role in ("viewer", "admin"):
+            scoped = mint_test_token(org=org, namespaces=[namespace], roles=[role])
+            hidden = await client.post(
+                "/v1/cost.budget_status",
+                headers={"Authorization": f"Bearer {scoped}"},
+                json={"org": org, "namespace": namespace, "user_id": "alice"},
+            )
+            assert hidden.status_code == 200, hidden.text
+            status = hidden.json()
+            assert (status["spent_24h_usd"], status["pct_of_cap"]) == (None, None), role
         await wait_warnings({"alice"})
         for _ in range(3):
             await post("cost.budget_status", namespace=namespace, user_id="alice")
