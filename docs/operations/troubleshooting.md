@@ -801,7 +801,7 @@ lists the checks that prove a call reached the intended provider.
   way on the newest build that has served the database.
 
   That a newer build has served the database shows in the deploy history and in what that
-  build left. A process of this build logs `schema is newer than this build` or
+  build left. A server process of this build logs `schema is newer than this build` or
   `Postgres schema has migrations this build does not carry` at boot, each with the
   migration files this build lacks, when the newer build carried one and the process
   booted after it was applied; a new column of either table comes with a Postgres file.
@@ -814,12 +814,12 @@ lists the checks that prove a call reached the intended provider.
 
   Neither a boot log without those lines nor a table without such a row shows that no
   newer build has served the database. A newer build with no migration this build lacks
-  leaves no line, and one with such a migration leaves none in the log of a process that
-  booted before the file was applied. One with no ClickHouse migration this build lacks
-  writes this build's `schema_version`, whatever Postgres files it carries: the table has
-  no column for those, and the boot log line is what names them. Such a build's row names
-  it by `build_commit` alone, and the workers leader deletes the row an hour after its
-  last heartbeat.
+  leaves no line, and one with such a migration can leave none in the log of a process
+  that booted before the file was applied. One with no ClickHouse migration this build
+  lacks writes this build's `schema_version`, whatever Postgres files it carries: the
+  table has no column for those, and the boot log line is what names them. Such a build's
+  row names it by `build_commit` alone, and the workers leader deletes the row an hour
+  after its last heartbeat.
 
 - **Fix:** for a newer build's row, change nothing on this build and run the erasure on a
   build that reads the name. Keys set from the names this build reads would leave that
