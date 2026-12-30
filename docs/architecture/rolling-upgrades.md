@@ -7276,23 +7276,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 352. **A collection of an op input stops at its first invalid item on N only** (no
      migration, no stored form): N stops a list or object of an op input at the first
      item it refuses where the collection states no maximum length, where it is an
-     object whose values are checked, and where it is the widest of several lists whose
-     stated maxima multiply past 20,000. A 422 `VALIDATION_FAILED`, and the MCP tool
-     error of the same call, then lists that item's errors. N answers one error of type
-     `too_many_keys` for a nested object that takes no unknown key and holds more than
-     20 keys over its fields. Its `msg` reads `at most 1 key` for an object of one
-     field; a build that reads `at most 1 keys` there answers the same `type`, `loc`
-     and `ctx`. N-1 validates every item and names every unknown key,
-     lists the first 20 errors and counts the rest in `errors_more`. The declared body
-     of a route that is not an op follows the same rule on N, the body itself included
-     when it takes no unknown key, and its 422 lists the errors as `detail`, with no
-     count; a cell administration action whose context parses answers its
-     `invalid_arguments` refusal envelope instead, on both builds. A call one build
-     accepts the other accepts, and a call one refuses the other refuses. A client reads
-     `type`, `loc` and `msg` of the errors listed, which both builds serve, and treats
-     an unknown `type` as it treats any other. No fleet gate, and a rollback leaves
-     nothing behind. `tests/unit/test_op_input_error_bound.py` checks N's answers. The
-     mixed-version gate does not check this rule.
+     object whose values are checked, and where it is a list whose stated maximum lets
+     its input build more than 20,000 errors. A 422 `VALIDATION_FAILED`, and the MCP
+     tool error of the same call, then lists that item's errors. N answers one error of
+     type `too_many_keys` for a nested object that takes no unknown key and holds more
+     than 20 keys over its fields. Its `msg` reads `at most 1 key` for an object of one
+     field; a build that reads `at most 1 keys` there answers the same `type`, `loc` and
+     `ctx`. N-1 validates every item and names every unknown key, lists the first 20
+     errors and counts the rest in `errors_more`. The declared body of a route that is
+     not an op follows the same rule on N, the body itself included when it takes no
+     unknown key, and its 422 lists the errors as `detail`, with no count; a cell
+     administration action whose context parses answers its `invalid_arguments` refusal
+     envelope instead, on both builds. A call one build accepts the other accepts, and a
+     call one refuses the other refuses. A client reads `type`, `loc` and `msg` of the
+     errors listed, which both builds serve, and treats an unknown `type` as it treats
+     any other. No fleet gate, and a rollback leaves nothing behind.
+     `tests/unit/test_op_input_error_bound.py` checks N's answers. The mixed-version
+     gate does not check this rule.
 
 353. **Edges record when they were first declared** (`operator_edges.declared_at`, rule
      346's column; no migration): N writes the column on every edge write of

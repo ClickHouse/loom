@@ -636,6 +636,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "inner",
         "knowledge.app.document_reads._ordinary_get_row",
         "knowledge.app.document_reads.handle_knowledge_outline",
+        "knowledge.app.past_time._head",
     ),
     # a recheck reads the rows of the copies past their source's age, each in its mirror,
     # to ask their source about them
@@ -643,6 +644,11 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # a write's label reads the documents it replaces, by their label columns alone; the
     # one reader, a decision's evidence, applies the bound to the addresses before it asks
     "knowledge.app.source_claims.served_documents": "writer",
+    "knowledge.app.source_claims.served_heads": (
+        "inner",
+        "knowledge.app.past_time._kept",
+        "knowledge.app.past_time.passages_as_served",
+    ),
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",

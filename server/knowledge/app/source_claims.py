@@ -245,17 +245,23 @@ async def document_pair(org: str, namespace: str, source_uri: str) -> Pair[Docum
 
 
 async def served_document(
-    org: str, namespace: str, source_uri: str, *, include_superseded: bool = False
+    org: str,
+    namespace: str,
+    source_uri: str,
+    *,
+    include_superseded: bool = False,
+    own_write: bool = True,
 ) -> DocumentRow | None:
     """The document at `source_uri` the request is served under `namespace`'s target and
-    the target's derived shadow: of the head under each name, read as an own write is,
-    side by side, the newest the request's label scope of the target admits
-    (`label_scope.admits`), as `document_pair` serves it. The shadow is read only when the
-    scope may read a row there (`label_scope.reads_shadows`, a capped shadow included), as
-    a search or a listing reads it, since no other shadow row could be served.
-    `include_superseded` keeps a deleted head, as `documents.get_one` does, served only
-    when neither name holds a live document the scope admits: a delete's tombstone
-    outranks the live document under the other name by version."""
+    the target's derived shadow: of the head under each name, read side by side, the
+    newest the request's label scope of the target admits (`label_scope.admits`), as
+    `document_pair` serves it. The shadow is read only when the scope may read a row there
+    (`label_scope.reads_shadows`, a capped shadow included), as a search or a listing
+    reads it, since no other shadow row could be served. `include_superseded` keeps a
+    deleted head, as `documents.get_one` does, served only when neither name holds a live
+    document the scope admits: a delete's tombstone outranks the live document under the
+    other name by version. Each head is read as an own write is unless `own_write` is
+    False, for a read that holds its own consistency (`documents.get_one`)."""
     # served: hidden_text.served — knowledge.get serves the text of the row returned, which
     # the scope admits, through it (`document_reads._get_output`)
     target = naming.target_of(namespace)
@@ -263,7 +269,7 @@ async def served_document(
     found = await asyncio.gather(
         *(
             documents_repo.get_one(
-                org, name, source_uri, include_superseded=include_superseded, own_write=True
+                org, name, source_uri, include_superseded=include_superseded, own_write=own_write
             )
             for name in (target, *label_scope.reads_shadows(scope, [target]))
         )
@@ -279,14 +285,15 @@ async def served_document(
 async def served_documents(
     org: str, namespace: str, source_uris: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
-    """The live document at each of `source_uris` the request is served, by address, as
-    `labels.key_pair` serves a key's version (a person's kept version to that person
-    alone), with its version, revision and label columns alone
-    (`documents_repo.head_reach`): one read of each name for every address, the names read
-    at once. A capped shadow's sets the scope did not load take one more read, for every
-    address at once (`labels.with_capped_kept`). An address with no served document is
-    absent. Each one served is noted for the request's audit rows that name its address
-    (`audit_label.note`)."""
+    """The live document at each of `source_uris` the request is served, by address, with
+    its version, revision and label columns alone (`documents_repo.head_reach`, as an own
+    write): one read of each name for every address, the names read at once. The heads
+    are split as a write's pair is (`write_labels.served_by`), not by `label_scope.admits`
+    as `served_document` chooses: a kept version is served to its person alone, none under
+    the per-item mode `none`, and a capped shadow's sets the loader did not read are read
+    by id, which a failure refuses. A read that judges heads by `label_scope.admits` uses
+    `served_heads`. An address with no served document is absent. Each one served is
+    noted for the request's audit rows that name its address (`audit_label.note`)."""
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
     uris = list(dict.fromkeys(source_uris))
@@ -300,7 +307,56 @@ async def served_documents(
         for uri, row in found.items():
             held.setdefault(uri, []).append(row)
     out: dict[str, dict[str, Any]] = {}
+    # Every address at once: a capped shadow's unknown sets take one read.
     for uri, served in (await write_labels.served_by(org, held, scope)).items():
+        if served is not None:
+            out[uri] = served
+            audit_label.note({**served, "org": org, "source_uri": uri})
+    return out
+
+
+async def served_heads(
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    *,
+    deleted: bool = True,
+    own_write: bool = True,
+    sized: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """The head at each of `source_uris` the request is served, a deleted one included
+    unless `deleted` is False, by address, as `served_document` chooses one: of the newest
+    row under `namespace`'s target and under each derived shadow the scope may read, the
+    newest the request's label scope admits (`label_scope.admits`), a live one before any
+    deleted one. Each with its version, deletion, revision and label columns alone, and
+    with `sized` the UTF-8 bytes of its text (`documents_repo.head_reach`, as an own write
+    unless `own_write` is False): one read of each name for every address, the names read
+    at once. The rows are judged in process and no label set is read, so under the
+    ClickHouse authority the statements sent are the same whatever an address holds. An
+    address with no head the scope admits is absent, as one that holds nothing. Each one
+    served is noted for the request's audit rows that name its address
+    (`audit_label.note`)."""
+    target = naming.target_of(namespace)
+    scope = await label_scope.scope(org, [target])
+    uris = list(dict.fromkeys(source_uris))
+    found = await asyncio.gather(
+        *(
+            documents_repo.head_reach(
+                org, name, uris, deleted=deleted, own_write=own_write, sized=sized
+            )
+            for name in (target, *label_scope.reads_shadows(scope, [target]))
+        )
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for uri in uris:
+        admitted = (
+            rows[uri] for rows in found if uri in rows and label_scope.admits(rows[uri], scope)
+        )
+        served = max(
+            admitted,
+            key=lambda r: (r.get("superseded_at") is None, int(r["version"])),
+            default=None,
+        )
         if served is not None:
             out[uri] = served
             audit_label.note({**served, "org": org, "source_uri": uri})
@@ -310,34 +366,10 @@ async def served_documents(
 async def served_document_heads(
     org: str, namespace: str, source_uris: Sequence[str]
 ) -> dict[str, dict[str, Any]]:
-    """The live document at each of `source_uris` that `served_document` serves, by
-    address, read without its text: of the head under the target and, when the scope may
-    read a row there, under its derived shadow, the newest the request's label scope of
-    the target admits (`label_scope.admits`), with its version, revision, label columns
-    and the UTF-8 bytes of its text (`CONTENT_BYTES`), all from one statement
-    (`documents_repo.head_reach`). One read of each name for every address the read of
-    `namespace` does not withhold (`copy_freshness.served`), the names read at once; each
-    head is judged on the columns it carries, as `served_document` judges it, so no label
-    set is read by its id. An address with no served document is absent. Each one served
-    is noted for the request's audit rows that name its address (`audit_label.note`); the
-    caller notes it on the run's record beside the reply's own rows
-    (`citations.served_revision_heads`, `proposal_sources._documents`)."""
-    target = naming.target_of(namespace)
-    scope = await label_scope.scope(org, [target])
+    """The live head at each of `source_uris` that `knowledge.get` serves, by address, read
+    without its text, as `served_heads` serves it, with the UTF-8 bytes of its text
+    (`CONTENT_BYTES`), for each address the read of `namespace` does not withhold
+    (`copy_freshness.served`). The caller notes each head on the run's record beside the
+    reply's own rows (`citations.served_revision_heads`, `proposal_sources._documents`)."""
     uris = await copy_freshness.served(org, namespace, list(dict.fromkeys(source_uris)))
-    found = await asyncio.gather(
-        *(
-            documents_repo.head_reach(org, name, uris, sized=True)
-            for name in (target, *label_scope.reads_shadows(scope, [target]))
-        )
-    )
-    out: dict[str, dict[str, Any]] = {}
-    for heads in found:
-        for uri, row in heads.items():
-            if label_scope.admits(row, scope) and (
-                uri not in out or int(row["version"]) > int(out[uri]["version"])
-            ):
-                out[uri] = row
-    for uri, row in out.items():
-        audit_label.note({**row, "org": org, "source_uri": uri})
-    return out
+    return await served_heads(org, namespace, uris, deleted=False, sized=True)

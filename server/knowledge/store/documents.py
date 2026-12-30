@@ -781,22 +781,25 @@ async def head_reach(
     source_uris: list[str],
     *,
     sized: bool = False,
+    deleted: bool = False,
+    own_write: bool = True,
     ch: _CHClient | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Each live source's newest row as `get_many_by_uris` finds it with `own_write`,
-    `_HEAD_REACH` only, no text (`head_columns`). Its answer decides what a request is
-    served: a write's label reads the documents it cites, and with `sized` a citation
-    check and a proposal's sources read the heads `knowledge.get` serves
-    (`source_claims.served_document_heads`), so each statement is a decision statement,
-    tagged by which of the two it serves. With `sized`, also the UTF-8 bytes of each
-    head's text (`CONTENT_BYTES`), read in the statement that reads the row they measure:
-    under the Postgres authority a head newer than ClickHouse's row answers with the
-    measure it keeps, which for text Postgres keeps in base64 (`pg.keep_text`) is of that
-    form, larger than the text."""
+    """Each source's newest row as `get_many_by_uris` finds it, a deleted one only with
+    `deleted`, `_HEAD_REACH` only, no text (`head_columns`), read as an own write unless
+    `own_write` is False, for a read that holds its own consistency. Its answer decides
+    what a request is served: a write's label reads the documents it cites, and with
+    `sized` a citation check and a proposal's sources read the heads `knowledge.get`
+    serves (`source_claims.served_document_heads`), so each statement is a decision
+    statement, tagged by which of the two it serves. With `sized`, also the UTF-8 bytes of
+    each head's text (`CONTENT_BYTES`), read in the statement that reads the row they
+    measure: under the Postgres authority a head newer than ClickHouse's row answers with
+    the measure it keeps, which for text Postgres keeps in base64 (`pg.keep_text`) is of
+    that form, larger than the text."""
     columns = (*_HEAD_REACH, CONTENT_BYTES) if sized else _HEAD_REACH
     with query_step_tag("served_heads" if sized else "label_heads"), decision_reads():
         return await head_columns(
-            org, namespace, source_uris, columns, deleted=False, own_write=True, ch=ch
+            org, namespace, source_uris, columns, deleted=deleted, own_write=own_write, ch=ch
         )
 
 
