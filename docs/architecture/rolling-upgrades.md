@@ -28445,11 +28445,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reports as `retained_from`, over the versions the caller's label condition admits,
       after `FINAL` when it reads a label column, less the versions of each active record
       whose writer's memory row carries a removal the caller does not hold, which the read
-      drops after it; N-1 reads it over every version of the namespace itself. So while
-      both builds serve, one request can get records, a gap or a start time from N that
-      N-1 does not give. The change stores nothing, so a rollback needs no step.
-      `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
-      does not check this rule.
+      drops after it; N-1 reads it over every version of the namespace itself. Under the
+      Postgres memory authority, for a caller whose label condition leaves out a removal,
+      N first waits at the namespace's delivery barrier for memory rows, and answers 503
+      `PROJECTION_BEHIND` when the wait runs out or a memory delivery of the namespace is
+      parked, where N-1 answers. So while both builds serve, one request can get records,
+      a gap, a start time or that 503 from N that N-1 does not give. The change stores
+      nothing, so a rollback needs no step. `tests/unit/test_record_query_per_writer.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 1108. **An answer files each item's read receipt by the name the item is stored under**
       (no migration, no setting, no wire field; no stored row changes shape;
@@ -28774,6 +28777,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback restores N-1's replay, which ignores `adopted` and leaves a failure N gave
       up abandoned, and needs no step. `tests/unit/test_belief_source_adopted_retry.py`
       checks N's side; the mixed-version gate does not check this rule.
+
+1118. **A read of memory at a past time dates the namespace's history from the oldest
+      version the caller may read, and widens past an identity that holds none** (no
+      migration, no setting, no wire field; `past_time.oldest_version`,
+      `before_retained_history`, `_holds`). A read of memory at a past time,
+      `memory.changes` and `namespace.history_coverage` report `before_retained_history`,
+      and `retained_from` where they report it. N reads both over the versions of the
+      namespace and its readable derived shadow that the caller's label condition admits,
+      runs those statements as private work, and treats a read that found only versions
+      the condition leaves out at the time asked as one that found none. N-1 reads them
+      over every version under those names and counts them in `Server-Timing`. A
+      `memory.get` at a past time whose own identity's newest version at the record time
+      under each of the namespace's names is one the caller may not read widens on N to
+      another identity of the same user, as a read with no time field does; N-1 stays on
+      that identity and answers from its versions there, where a hidden version that
+      decides answers as a key never written. So while both builds serve, a caller who may
+      not read an older version gets a gap or a later start from N that N-1 does not give,
+      and may get another agent's version from N where N-1 answers from the caller's own
+      identity; a reader of every version gets the same answer from both.
+      `namespace.rollback` bounds `as_of` by the same version on both builds. The change
+      stores nothing, so a rollback needs no step.
+      `tests/unit/test_memory_history_start_readable.py` checks N's side; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 
