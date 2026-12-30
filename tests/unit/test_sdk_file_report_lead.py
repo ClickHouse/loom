@@ -73,6 +73,40 @@ def test_a_return_must_carry_the_requested_result(replacement: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("credit", "first"),
+    [
+        ("yield_rate", "Where is the account yield rate limit applied?"),
+        ("return_rate", "Where is the account return rate limit applied?"),
+        ("yield_limit", "Where is the yield limit used?"),
+    ],
+)
+def test_a_subject_can_name_a_return_or_a_yield(credit: str, first: str) -> None:
+    text = reports._LOCAL[reports._OWNER].replace("account.credit", "account." + credit)
+    index = reports._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
+    query = _BALANCE_QUERY.replace("Where is the account credit limit applied?", first)
+    assert index.shortlist(query, expected_commit=reports._HEAD) == (reports._OWNER,)
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        "Where is the invoice yield balance returned?",
+        "Where do we return the invoice yield balance?",
+    ],
+)
+def test_verify_the_actual_result_when_the_name_contains_yield(second: str) -> None:
+    query = _BALANCE_QUERY.replace("Where is the invoice balance returned?", second)
+    for returned, expected in (("balance", (reports._OWNER,)), ("account.credit", ())):
+        text = (
+            reports._LOCAL[reports._OWNER]
+            .replace("invoice.balance", "invoice.yield_balance")
+            .replace("return balance", "return " + returned)
+        )
+        index = reports._catalog(text=reports._LOCAL | {reports._OWNER: text}, linked=False)
+        assert index.shortlist(query, expected_commit=reports._HEAD) == expected
+
+
+@pytest.mark.parametrize(
     "second",
     [
         "Where do we return the invoice balance?",

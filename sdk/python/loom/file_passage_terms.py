@@ -634,18 +634,30 @@ def in_body(doc: Document, hit: passages.Match, words: set[bytes], *, active: bo
     return False
 
 
+def _result_verb(part: str) -> re.Match[str] | None:
+    # In "where is the yield limit used", yield names the limit.
+    copula = re.match(r"where\s+(?:is|are|was|were)\b", part, re.I)
+    for word in re.finditer(r"\b(?:returns?|returning|yields?|yielding)\b", part, re.I):
+        if not word[0].lower().endswith("ing") and (
+            copula or re.search(r"\b(?:the|a|an|my|our|their)\s+$", part[: word.start()], re.I)
+        ):
+            continue
+        return word
+    return None
+
+
 def _location_evidence(doc: Document, part: str, hit: passages.Match, digest: _Digest) -> bool:
     # Generic use can be implicit. A result also needs a return or yield
     # alongside the code that handles the requested value.
     passive = re.search(r"\s(applied|returned|yielded)$", part, re.I)
-    active = re.search(r"\b(?:returns?|returning|yields?|yielding)\b", part, re.I)
+    active = _result_verb(part)
     if active and passive:
         return False
     subject = part[: passive.start()] if passive else part
     required = terms(subject, digest)
     if active:
         subject = part[active.end() :]
-        required -= terms(active[0], digest)
+        required = terms(part[: active.start()], digest) | terms(subject, digest)
     if not required or not required <= hit.code_terms:
         return False
     if (passive or active) and len(terms(subject, digest)) < 2:
