@@ -14,12 +14,12 @@ keeps every identifier, hash chain, key, token and timestamp, so nothing has to 
 re-keyed or re-signed, and the copy can be checked row for row. The alternatives each lose
 something:
 
-| Alternative                                                                                    | Cost                                                                                                                                                         |
-| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `loom instance merge`, `export` and `import` ([consolidation](../operations/consolidation.md)) | built to merge orgs into a deployment that serves others: it maps subjects to the target's accounts and leaves history, runs, tasks and conversations behind |
-| the portable dump (`dev/backup_loom.py`, `dev/restore_loom.py`)                                | ClickHouse over HTTP only (no chDB, no Postgres), files on the operator's disk                                                                               |
-| `pg_dump` and `clickhouse-backup`                                                              | client tools of the databases' versions on the operator's host, and no check that what landed is what was read                                               |
-| ClickHouse's `remote()` table function                                                         | the target must reach the source (Cloud rarely reaches a laptop's Lite), and an `INSERT … SELECT` fires the target's views                                   |
+| Alternative                                                                                    | Cost                                                                                                                                                             |
+| ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom instance merge`, `export` and `import` ([consolidation](../operations/consolidation.md)) | map subjects to the target's accounts and optionally carry memory revisions into fresh namespaces on ClickHouse alone. Runs, tasks and conversations stay behind |
+| the portable dump (`dev/backup_loom.py`, `dev/restore_loom.py`)                                | ClickHouse over HTTP only (no chDB, no Postgres), files on the operator's disk                                                                                   |
+| `pg_dump` and `clickhouse-backup`                                                              | client tools of the databases' versions on the operator's host, and no check that what landed is what was read                                                   |
+| ClickHouse's `remote()` table function                                                         | the target must reach the source (Cloud rarely reaches a laptop's Lite), and an `INSERT … SELECT` fires the target's views                                       |
 
 The move streams each store's rows through the process that runs it, so the source and
 the target never connect to each other, and a Lite directory, a server behind a firewall
@@ -65,6 +65,20 @@ namespaces and subjects and write through the target's own write paths. It fetch
 bundle from a Lite directory, a settings file or a running deployment's servers, and keeps
 it between the reviewed dry run and the apply: a second export would be a later bundle,
 with another plan digest.
+
+With `--with-memory-history`, each memory in the ClickHouse bundle carries a
+list of its earlier revisions. Bundle version 5 requires the list. A reader
+of version 4 refuses this bundle so it cannot silently discard the revisions.
+The exporter takes the contiguous part of the current life that the source's
+history checks allow, stopping at the first withheld or labelled revision.
+The importer maps every revision through the restore row builder with imported
+provenance. The key, memory id and creation instant must match. The head goes
+first in one insert into a single partition under the write fences of the key
+and its derived shadow. Both names must still be free. The history view takes
+every version, and only the head schedules embedding and lifecycle work.
+An insert can span several blocks. The apply checks every version against
+the history view, including when a retry finds a matching key held already.
+A partial copy cannot complete the namespace's import.
 
 ## Versions
 
@@ -312,13 +326,14 @@ instead of replacing:
 - **Which tables.** Every table with an `org` column the live schema has, read from
   `system.columns`, as an org's erasure reads them, except `NOT_CARRIED`: the moves' and
   absorbs' own records, leases and claims of the source's processes, caches, request
-  replays, sign-in sessions, the governance outbox and the grants to SQL users. A grant
-  names a ClickHouse user, which this deployment's ClickHouse may hold under the same name
-  for someone else, so the operator grants each again here. The outbox's records of
+  replays, sign-in sessions, the governance outbox, the grants to SQL users and the term
+  statistics of the source's content shards. A grant names a ClickHouse user, which this
+  deployment's ClickHouse may hold under the same name for someone else, so the operator grants each again here. The outbox's records of
   removals serve restores of the source's own backups and are read in its commit order: a
   back-dated row would land behind this deployment's reads, and a restore here holds none
-  of the orgs' rows from before the absorb. A KeeperMap table holds only leases and is
-  skipped.
+  of the orgs' rows from before the absorb. The term statistics are keyed by the numeric
+  org ids of the source's content directory, which stays behind, and the same id can be
+  another org's here. A KeeperMap table holds only leases and is skipped.
 - **Appending.** The orgs are new here: a first pass refuses one this deployment holds an
   account, namespace or memory of (`held_orgs`), or rows of in any table the absorb
   copies, the SLI roll-up's included (`held_rows`, such as a ledger row of a token minted
@@ -449,10 +464,16 @@ instead of replacing:
   admins' decisions they hold. An open suggestion is written again once its records are; a
   decided pair keeps its person keys under the source's key, which no erasure step reads:
   a user erasure finds the pairs its user wrote or revoked by name.
-  Values derived from the org's name (person tags, personal collection names, suppression
-  hashes, `audit_log.row_hash`) stay valid because the org keeps its name; renaming an org
-  on the way in would have to recompute each of them, so a rename goes through
-  `loom instance merge`.
+  A ClickHouse CLI absorb with `--org A --as-org B` reads and fences A but claims,
+  checks, copies and announces B. The record key ends in `*=A=B` so a pass cannot
+  change that mapping. Both names must be DNS labels. Staging takes the whole org
+  per table because a partition key can depend on the org. The copy rewrites
+  object paths, revocation keys and queued extraction requests, rebuilds address
+  keys, and verifies each audit hash under A before computing the hash under B.
+  Each pass refuses records whose protections depend on the original name, including
+  person tags, personal collection names and suppression hashes. The
+  [operator guide](../operations/consolidation.md#keep-both-histories-when-org-names-match)
+  describes the checks.
 - **Passes and the cutover.** Each attached partition is recorded in `move_partitions`
   under the absorb's id with the source's part set and a digest of the run's orgs. The id
   is `*` for a run that brings every org the source holds, whether it names them or not,

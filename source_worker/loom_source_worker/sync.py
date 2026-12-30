@@ -186,10 +186,14 @@ copy. Those the reader could not read and those the server did not keep count
 `links_invalid` and `facets_invalid`, and what the copy's derive did not store, as each
 answer counts it, `links_invalid`, `links_refused` by reason, `links_capped` and
 `facets_dropped`, which the source's sync block shows. A reader that reads under a table contract
-(`sync_types.ReportsContract`) has every last commit of the turn carry it as
-`table_contract`, with what the turn's contract checks found, also when they ended the
-turn, unless the turn binds a revision of the spec. An older server ignores all three and
-names them ignored.
+(`sync_types.ReportsContract`) has every commit of the turn once it is bound carry it as
+`table_contract`, with what the profile does with the table's access columns and what the
+turn's contract checks found, also when they ended the turn, unless the turn binds a
+revision of the spec: the server stores the last commit's. A turn whose profile ignores
+the access columns sends a commit before its first upload, from which the server
+withholds a source no person acknowledged, so no copy of the turn reaches every reader
+first. An older server ignores all three and names them ignored; one that stores the
+contract but reads no access columns stores the last commit's without them.
 
 A reader that converts a document's HTML counts the elements the conversion left out,
 by kind (`SyncDocument.dropped`). Each commit once the turn has counted one carries the
@@ -306,6 +310,7 @@ from .sync_types import (
     ReaderCode,
     ReaderError,
     ReadsMailboxes,
+    ReadsMailboxMembers,
     ReadsThreads,
     RemovalNeedsProof,
     ReportsContract,
@@ -435,6 +440,14 @@ _COUNTS = (
     # Email threads not sent, or not stored, as the source's guard does not admit their
     # mailbox.
     "mailbox_refused",
+    # Email threads of a mirrored source not stored: their list hashes otherwise than
+    # their mailbox's latest member report (a member change the next pass sends again),
+    # that report is missing or was of an incomplete listing, or the list is past the
+    # server's entry cap. A thread whose mailbox this turn listed incompletely is not
+    # sent, and counts `mailbox_members_unknown`.
+    "access_mismatch",
+    "mailbox_members_unknown",
+    "acl_too_large",
     # The links and facet values of the turn's puts that were not kept with their copy:
     # the reader could not read them, or the server found them malformed; and the links
     # the copies' derives held back or found invalid.
@@ -476,6 +489,9 @@ _PUT_COUNTED = frozenset(
         "over_budget",
         "access_missing",
         email_thread.MAILBOX_REFUSED,
+        email_thread.ACCESS_MISMATCH,
+        email_thread.MEMBERS_UNKNOWN,
+        "acl_too_large",
     }
 )
 # What a put of a file may answer besides `stored`, `upload_required` and
@@ -1324,6 +1340,12 @@ class _Turn(_Paced):
         # reader reports of each.
         self._mail = MAIL_SOURCES in features and isinstance(self._mailboxes_named, list)
         self._mailbox_evidence: list[dict[str, Any]] | None = None
+        # Whether the server checks a thread's list against its mailbox's member report and
+        # reads `outside_bodies`; then each mapped mailbox's members as the evidence calls
+        # read them (None for a listing that was not complete), and when.
+        self._mail_terms = email_thread.MAIL_TERMS in features
+        self._members: dict[str, tuple[str, ...] | None] | None = None
+        self._members_read_at = ""
         self._mirrored = self._binding.access == "mirrored"
         # The access probe the turn's qualification names, put only where the server
         # reads copies by their lists, and whether the put was stored.
@@ -1496,6 +1518,11 @@ class _Turn(_Paced):
             self._deadline += self._last_batch_s
             self._length_s += self._last_batch_s
             self._last_batch_s = 0.0
+        if self._ignores_access_columns():
+            # Before any upload, the access probe's included: from this commit the server
+            # withholds a source no person acknowledged, so no copy of the turn is served
+            # to every reader of the namespace first.
+            await self._commit()
         if self._qualify:
             try:
                 await self._qualify_spec()
@@ -1512,7 +1539,18 @@ class _Turn(_Paced):
             return "partial"
         if self._mail:
             self._mailbox_evidence = await self._mailboxes(reader)
+            if self._mail_terms and isinstance(reader, ReadsMailboxMembers):
+                self._members = reader.mailbox_members()
+                self._members_read_at = _utc_now().isoformat()
         return await self._sync(reader)
+
+    def _ignores_access_columns(self) -> bool:
+        """Whether the bound reader reads under a table contract whose profile reads none
+        of the table's access columns (`acl_columns` other than `use`), in a turn of the
+        source's own spec: such a turn reports it in a commit before its first upload."""
+        if self._table_contract is None or self._revision_turn:
+            return False
+        return self._table_contract.contract_summary().get("acl_columns") not in (None, "", "use")
 
     def _gate_absence(self, reader: SourceReader) -> None:
         """Whether the turn retires a copy `reader`'s listing does not name
@@ -1651,18 +1689,19 @@ class _Turn(_Paced):
         rows the listing named up to its checkpoint and, with `ends_page`, the page that
         checkpoint ends; the turn keeps them only when it landed too, as it keeps the
         cursor. The last commit carries the reader's options and counts, from a reader
-        that reports them, its table contract and what the contract checks found, from a
-        reader that reads under one, `absence_cut` when the deadline cut the absence
-        check, `absence_checked` when that check ran to its end, `absence_retires` false
+        that reports them, `absence_cut` when the deadline cut the absence check,
+        `absence_checked` when that check ran to its end, `absence_retires` false
         when the turn retires no copy by absence (`_absence_retires`), `held` when the
         turn kept its cursor on a page with a document that may read at the next pass,
         and the evidence of a mail source's mailboxes (`mailbox_evidence`). Each commit
         once the reader is bound names the digest of its field profile, '' for none
         (`fields_digest`), each once a document failed says why the turn's failed so far
         (`failed_reasons`), each once a conversion left an element out carries the
-        turn's `dropped_elements` so far, and each once the reader estimated the
-        listing's documents the estimate (`total_estimate`). A server that does not read
-        these names them ignored and records the rest. `disabled_action`, sent only when
+        turn's `dropped_elements` so far, each once the reader estimated the listing's
+        documents the estimate (`total_estimate`), and each from a reader that reads under
+        a table contract that contract and what its checks found (`table_contract`). A
+        server that does not read these names them ignored and records the rest.
+        `disabled_action`, sent only when
         set, says what an upstream admin does to turn the API on again after
         `upstream_disabled`; `observed_api_version`, sent unless None, the version the
         upstream reported with `api_version_changed`."""
@@ -1687,7 +1726,7 @@ class _Turn(_Paced):
         if done and self._reports is not None and not self._revision_turn:
             arguments["reader_options"] = self._reports.options()
             arguments["reader_stats"] = self._reports.counters()
-        if done and self._table_contract is not None and not self._revision_turn:
+        if self._table_contract is not None and not self._revision_turn:
             arguments["table_contract"] = self._table_contract.contract_summary()
         if done and self._absence_cut:
             arguments["absence_cut"] = True
@@ -1703,7 +1742,9 @@ class _Turn(_Paced):
             arguments["canary_put"] = self._canary_put
         if done and self._contract is not None:
             # A revision's contract is the source's only once an admin approves it.
-            arguments["revision_contract" if self._revision_turn else "contract"] = self._contract
+            arguments["revision_contract" if self._revision_turn else "contract"] = (
+                self._declared_contract()
+            )
         if done and self._links:
             arguments["link_pattern"] = self._backend.link_pattern(self._binding)
         if done and self._cursor_held:
@@ -1712,6 +1753,11 @@ class _Turn(_Paced):
             arguments["failed_reasons"] = dict(self._failed_reasons)
         if done and self._mailbox_evidence is not None:
             arguments["mailbox_evidence"] = self._mailbox_evidence
+        if done and self._members is not None:
+            arguments["mailbox_members"] = [
+                email_thread.member_report(address, members)
+                for address, members in self._members.items()
+            ]
         if disabled_action:
             arguments["disabled_action"] = disabled_action
         if observed_api_version is not None:
@@ -2361,6 +2407,15 @@ class _Turn(_Paced):
         ):
             counts[email_thread.MAILBOX_REFUSED] += 1
             return
+        if document.mime_type == email_thread.MEDIA_TYPE and self._mail_terms and self._mirrored:
+            # Every thread of a mailbox is read by its delegates or members, as this turn
+            # listed them. A mailbox whose listing was not complete sends none of its
+            # threads: its report says so, and the server stores none of them.
+            access = self._mailbox_access(document.mailbox)
+            if access is None:
+                counts[email_thread.MEMBERS_UNKNOWN] += 1
+                return
+            document = dataclasses.replace(document, access=access)
         if unsent := self._count_unsent(held):
             self._moved(retires, unsent)
             return
@@ -2560,6 +2615,26 @@ class _Turn(_Paced):
             self._observed.append((retires, "gone"))
         elif status == "over_cap":
             self._counts["over_cap_moved"] += 1
+
+    def _declared_contract(self) -> dict[str, Any]:
+        """The contract the last commit declares: the spec's, without `terms.outside_bodies`
+        unless the server lists `mail_terms`, since a server of the release before refuses
+        the whole commit for a key its terms do not know. Left out, the server reads the
+        terms as not saying, and stores no outside sender's body."""
+        contract = dict(self._contract or {})
+        terms = contract.get("terms")
+        if not self._mail_terms and isinstance(terms, dict) and "outside_bodies" in terms:
+            contract["terms"] = {k: v for k, v in terms.items() if k != "outside_bodies"}
+        return contract
+
+    def _mailbox_access(self, mailbox: str) -> SyncAccess | None:
+        """The list a mirrored source's thread of `mailbox` is put with: the mailbox's
+        delegates or members as this turn's complete listing found them; None when the
+        listing was not complete, and the thread is not sent."""
+        members = (self._members or {}).get(mailbox)
+        if members is None:
+            return None
+        return SyncAccess(emails=members, checked_at=self._members_read_at)
 
     def _count_put(self, status: object, counted: frozenset[str]) -> None:
         """Count a put's answer `status`: `stored`, or one of `counted`, each a count of

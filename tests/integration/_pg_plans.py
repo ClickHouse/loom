@@ -1,11 +1,13 @@
 """How Postgres plans a statement the server sent, for tests that pin how a read reaches
 its rows: the statement is recorded as sent, then prepared again from its arguments and
 run under EXPLAIN ANALYZE, with the custom plan or the generic one a cached statement may
-move to."""
+move to. A test that runs a write under EXPLAIN ANALYZE itself reads the nodes of the
+answer and rolls the write back."""
 
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import AsyncIterator, Sequence
 from datetime import datetime
 from typing import Any
@@ -75,12 +77,31 @@ async def plan_nodes(conn: Any, statement: Statement, plan: str) -> list[dict[st
     )
     await conn.execute("DEALLOCATE q")
     assert tuple(counts) == ((1, 0) if plan == "force_generic_plan" else (0, 1)), plan
-    nodes, stack = [], [plan_json["Plan"]]
+    return explained_nodes([plan_json])
+
+
+def explained_nodes(explained: str | list[Any]) -> list[dict[str, Any]]:
+    """Every node of `explained`, the answer of an `EXPLAIN (FORMAT JSON)` as text or
+    decoded, the root first."""
+    answer = json.loads(explained) if isinstance(explained, str) else explained
+    nodes, stack = [], [answer[0]["Plan"]]
     while stack:
         node = stack.pop()
         nodes.append(node)
         stack.extend(node.get("Plans", []))
     return nodes
+
+
+@contextlib.asynccontextmanager
+async def rolled_back(conn: Any) -> AsyncIterator[Any]:
+    """A transaction on `conn` that the end of the block rolls back, for a statement run
+    under EXPLAIN ANALYZE whose writes the test must not keep."""
+    tr = conn.transaction()
+    await tr.start()
+    try:
+        yield conn
+    finally:
+        await tr.rollback()
 
 
 class _Planning:

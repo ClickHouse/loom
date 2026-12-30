@@ -48,10 +48,12 @@ from server.memory.domain.decision_removal import (
     decide_versions,
     marks_restore,
 )
+from server.memory.domain.decision_schema import windowed
 from server.memory.domain.decision_versions import VersionRead, tagged
 from server.memory.domain.delete_marks import (
     cascade_privacy_trace,
     cascade_trace,
+    is_cascade,
     is_cascade_privacy,
 )
 from server.memory.domain.lineage import (
@@ -59,6 +61,7 @@ from server.memory.domain.lineage import (
     EXTRACTOR_AGENT,
     EXTRACTOR_WRITER,
     MARKABLE_STATES,
+    ORPHANED_CAUSE,
     RESTORED,
     EdgeView,
     HeadView,
@@ -68,6 +71,7 @@ from server.memory.domain.lineage import (
     decide,
     earlier_edges,
     is_pr_address,
+    orphan_marked,
     own_edges,
     privacy_marked,
 )
@@ -98,6 +102,9 @@ log = logging.getLogger(__name__)
 # of one writer, so at most this many times `GROUP_KEYS` rows; the rows past it keep their
 # decisions for the next pass
 DERIVED_GROUPS_PER_PASS: Final = 50
+# The audit reason of R4w's retire: another hand deleted a row resting on a rolling copy,
+# and its edges are kept for the copy's window.
+WINDOW_DELETE: Final = "deleted_in_window"
 
 
 @dataclass(slots=True)
@@ -178,7 +185,8 @@ def verdict_of(
     """The key's verdict, and why a person or a process stands behind its served head
     (`frozen_by` over the row, its own kept edge and the author of its content; '' for
     none). The verdict is None for a served head whose author was not read: the frozen
-    rule is never guessed."""
+    rule is never guessed. A key the orphaned purge marked reads no author: no one can
+    read it, so nobody stands behind it, and `decide` deletes it whole."""
     head = batch.heads.get(memory_key)
     edges = batch.edges[memory_key]
     views = [
@@ -205,8 +213,9 @@ def verdict_of(
             version=int(head.version),
             memory_id=str(head.memory_id),
             other_writer=memory_key in others,
+            windowed=windowed(head.tags or ()),
         )
-        if view.served:
+        if view.served and not orphan_marked(edges):
             author = authors.get(memory_key)
             if author is None:
                 return None, ""
@@ -250,22 +259,27 @@ async def _tombstone(head: MemoryRow, trace: str, *, keep_runs: bool = False) ->
 
 
 async def _retire(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
+    """R5, R10: the row's own edges written `retired`, after its tombstone unless that is
+    in already. R4w: another hand's tombstone is in, and the edges wait for the rolling
+    leg's stamp, whether or not a source of the row is gone, so its audit names the delete
+    (`WINDOW_DELETE`), not a source removal."""
     head = batch.heads[memory_key]
     own = batch.own(memory_key)
     if verdict.memory_write:
         judged = await _tombstone(head, cascade_trace(verdict.cause))
     else:
-        judged = int(head.version)  # R5: the tombstone is in; only the edges are left
+        judged = int(head.version)  # R5, R4w: the tombstone is in; only the edges are left
     written = await store.set_edge_state(
         own, state="retired", cause=verdict.cause, pass_id=batch.pass_id, judged_version=judged
     )
     if written < len(own):
         return False
     batch.counts["retired"] += 1
+    r4w = not verdict.memory_write and not is_cascade(head.source_trace)
     batch.audit(
         memory_key,
         "retired",
-        f"source_removed:{verdict.cause}",
+        WINDOW_DELETE if r4w else f"source_removed:{verdict.cause}",
         verdict.cause,
         batch.first_gone(memory_key),
     )
@@ -878,12 +892,17 @@ async def note_gone_whole(batch: Batch, deleted: Sequence[tuple[str, Verdict]]) 
 
 
 async def _mark(batch: Batch, memory_key: str, cause: str) -> int | None:
-    """Stamp the key's markable edges that carry no privacy cause with `cause`. Answers
-    the edges stamped, 0 when every one already carried one; None when a write landed
-    on fewer edges than it was given."""
+    """Stamp the key's markable edges that carry neither a privacy cause, `cause` nor the
+    orphaned purge's mark with `cause`: that mark already selects the key on every pass
+    and deletes it whole. Answers the edges stamped, 0 when every one already carried one;
+    None when a write landed on fewer edges than it was given."""
     groups: dict[tuple[str, str], list[LineageEdge]] = defaultdict(list)
     for e in batch.edges[memory_key]:
-        if e.state in MARKABLE_STATES and e.cause not in PRIVACY_CAUSES:
+        if (
+            e.state in MARKABLE_STATES
+            and e.cause not in PRIVACY_CAUSES
+            and e.cause not in (cause, ORPHANED_CAUSE)
+        ):
             groups[(e.state, e.kept_by)].append(e)
     stamped = 0
     for (state, kept_by), edges in sorted(groups.items()):

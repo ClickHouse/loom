@@ -45,6 +45,7 @@ from server.code.app.symbol.coverage import (
     _CTOR_NOTE,
     EXPANDED_UNREAD,
     MARKS_UNREAD,
+    _compiler_evidence,
     _ctor_edges_absent,
     _declined_outgoing_safe,
     _declined_safe,
@@ -53,8 +54,6 @@ from server.code.app.symbol.coverage import (
     _has_ctor_seed,
     _marked_stale,
     _replaced,
-    _scip_coverage,
-    _scip_stale,
     repair_gap,
 )
 from server.code.app.symbol.dispatch import (
@@ -569,31 +568,25 @@ async def _floor_reads(
     marked stale: it may hold the seed's first caller, which no edge or seed path names.
     A callees answer counts the stale files of the symbols it `expanded` past the seeds
     instead: one may hold a call of theirs, which no edge names."""
-    coverage = _scip_coverage(repo, org, ns, seed_paths, seeds)
-    stale = _scip_stale(repo, org, ns, edges_out, seed_paths)
+    compiler = _compiler_evidence(repo, org, ns, seed_paths, seeds, edges_out)
     dispatch_missing = False
     marked: set[str] = set()
     expanded_stale: set[str] = set()
     if direction == "callers":
-        declined, scip_paths, dispatch_missing, stale_paths, marked, gap = await asyncio.gather(
+        declined, (scip_paths, stale_paths), dispatch_missing, marked, gap = await asyncio.gather(
             _declined_safe(repo, org, ns, seeds, overlay),
-            coverage,
+            compiler,
             _dispatch_missing(repo, org, ns, seeds, dispatch_rows, attempted=dispatch_attempted),
-            stale,
             _marked_stale(repo, org, ns),
             repair_gap(repo, org, ns),
         )
     else:
-        declined, scip_paths, stale_paths, expanded_stale, gap = await asyncio.gather(
+        declined, (scip_paths, stale_paths), expanded_stale, gap = await asyncio.gather(
             _declined_outgoing_safe(repo, org, ns, seeds, overlay),
-            coverage,
-            stale,
+            compiler,
             _expanded_stale(repo, org, ns, expanded),
             repair_gap(repo, org, ns),
         )
-    # a seed path the compiler tier does not cover is `treesitter_only_files` already
-    served = {e.path for e in edges_out if e.tier == "scip"}
-    stale_paths = {p for p in stale_paths if p in served or p in scip_paths}
     return declined, scip_paths, dispatch_missing, stale_paths | marked | expanded_stale, gap
 
 

@@ -1363,6 +1363,15 @@ class DecisionOps:
             await self._agent.call("decision.precedents", body, **options),
         )
 
+    async def purge_orphaned(
+        self, body: _ops.DecisionPurgeOrphanedBody | None = None, /, **options: Any
+    ) -> _ops.DecisionPurgeOrphanedOutput:
+        """`decision.purge_orphaned`."""
+        return cast(
+            "_ops.DecisionPurgeOrphanedOutput",
+            await self._agent.call("decision.purge_orphaned", body, **options),
+        )
+
     async def record(
         self, body: _ops.DecisionRecordBody | None = None, /, **options: Any
     ) -> _ops.DecisionRecordOutput:
@@ -2608,6 +2617,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceCheckOutput",
             await self._agent.call("knowledge.source.check", body, **options),
+        )
+
+    async def source_consolidate(
+        self, body: _ops.KnowledgeSourceConsolidateBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceConsolidateOutput:
+        """`knowledge.source.consolidate`."""
+        return cast(
+            "_ops.KnowledgeSourceConsolidateOutput",
+            await self._agent.call("knowledge.source.consolidate", body, **options),
         )
 
     async def source_exclude(
@@ -4811,6 +4829,22 @@ class OrgOps:
             "_ops.OrgModelCallsOutput", await self._agent.call("org.model_calls", body, **options)
         )
 
+    async def owner_get(
+        self, body: _ops.OrgOwnerGetBody | None = None, /, **options: Any
+    ) -> _ops.OrgOwnerGetOutput:
+        """`org.owner.get`."""
+        return cast(
+            "_ops.OrgOwnerGetOutput", await self._agent.call("org.owner.get", body, **options)
+        )
+
+    async def owner_set(
+        self, body: _ops.OrgOwnerSetBody | None = None, /, **options: Any
+    ) -> _ops.OrgOwnerSetOutput:
+        """`org.owner.set`."""
+        return cast(
+            "_ops.OrgOwnerSetOutput", await self._agent.call("org.owner.set", body, **options)
+        )
+
     async def plan_ontology(
         self, body: _ops.OrgPlanOntologyBody | None = None, /, **options: Any
     ) -> _ops.OrgPlanOntologyOutput:
@@ -4818,6 +4852,24 @@ class OrgOps:
         return cast(
             "_ops.OrgPlanOntologyOutput",
             await self._agent.call("org.plan_ontology", body, **options),
+        )
+
+    async def platform_grants(
+        self, body: _ops.OrgPlatformGrantsBody | None = None, /, **options: Any
+    ) -> _ops.OrgPlatformGrantsOutput:
+        """`org.platform_grants`."""
+        return cast(
+            "_ops.OrgPlatformGrantsOutput",
+            await self._agent.call("org.platform_grants", body, **options),
+        )
+
+    async def public_grants(
+        self, body: _ops.OrgPublicGrantsBody | None = None, /, **options: Any
+    ) -> _ops.OrgPublicGrantsOutput:
+        """`org.public_grants`."""
+        return cast(
+            "_ops.OrgPublicGrantsOutput",
+            await self._agent.call("org.public_grants", body, **options),
         )
 
     async def register_ontology(
@@ -4878,6 +4930,15 @@ class OrgOps:
         return cast(
             "_ops.OrgModelCallsOutput",
             await self._agent.call("org.set_model_calls", body, **options),
+        )
+
+    async def set_public_grants(
+        self, body: _ops.OrgSetPublicGrantsBody | None = None, /, **options: Any
+    ) -> _ops.OrgPublicGrantsOutput:
+        """`org.set_public_grants`."""
+        return cast(
+            "_ops.OrgPublicGrantsOutput",
+            await self._agent.call("org.set_public_grants", body, **options),
         )
 
     async def set_retention(

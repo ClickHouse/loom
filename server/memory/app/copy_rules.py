@@ -56,6 +56,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import request_id_var
+from server.core.principals import subject_in
 from server.identity.app.namespace import refuse_unwritable_name
 from server.identity.app.request_scope import request_scope
 from server.identity.app.restricted_access import named_namespaces, note_restricted_access
@@ -92,6 +93,7 @@ from server.memory.domain.copy_rules import (
     counted_run,
     matches,
     next_due,
+    rules_claim,
     schedule_live,
     scoped_run_subject,
     served_since,
@@ -115,10 +117,6 @@ COPY_RULES_MIGRATION = 134  # tests/unit/test_copy_rule_ops.py ties it to the fi
 # The migration that made loom.memory_copy_rule_runs: a build below it has no erasure
 # step for a run row, so a writer of the table checks `fleet_at` with it first.
 COPY_RULE_RUNS_MIGRATION = 161  # tests/unit/test_copy_rule_ops.py ties it to the file
-
-
-def _claim(org: str, namespace: str) -> str:
-    return "copy-rules:" + json.dumps([org, namespace])
 
 
 _BUSY = "another change to this namespace's copy rules is being saved; retry shortly"
@@ -213,7 +211,7 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
     refuse_unwritable_name(input.namespace)
     if input.from_namespace != "*":  # rows stored under `*` may be copied out
         refuse_unwritable_name(input.from_namespace)
-    owner = _rule_person()
+    owner = _rule_person(input.org)
     if not owner:
         raise AuthInsufficientError("a person saves a copy rule")
     if not await fleet_at(get_client(), COPY_RULES_MIGRATION):
@@ -234,7 +232,9 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
     # A save is three reads and one insert, four reads for a new rule, which also counts
     # the namespace's live rules; a consent adds the reads of the owner's standing. The
     # TTL is margin for a slow insert.
-    async with leases.holding(_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0) as held:
+    async with leases.holding(
+        rules_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0
+    ) as held:
         if not held:
             raise OverloadedError(_BUSY)
         stored = await repo.find(input.org, input.namespace, input.rule_id)
@@ -411,7 +411,7 @@ async def handle_copy_rule_list(input: MemoryCopyRuleListInput) -> MemoryCopyRul
         source = str(row["from_namespace"])
         # A reason can say that the source is restricted or what the owner can no
         # longer reach: it is the owner's and the source's readers' to read.
-        own = caller is not None and row["owner"] == caller.subject
+        own = caller is not None and row["owner"] == subject_in(caller, input.org)
         rule = _listed(row, run, reason_served=own or source in named)
         if source not in named:
             rule.from_namespace = ""
@@ -422,7 +422,9 @@ async def handle_copy_rule_list(input: MemoryCopyRuleListInput) -> MemoryCopyRul
 async def handle_copy_rule_delete(input: MemoryCopyRuleDeleteInput) -> MemoryCopyRuleDeleteOutput:
     """Tombstone the rule: its owner may, and so may an administrator of the namespace,
     a service account included, since stopping a feed needs no person."""
-    async with leases.holding(_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0) as held:
+    async with leases.holding(
+        rules_claim(input.org, input.namespace), ttl_s=30, wait_s=5.0
+    ) as held:
         if not held:
             raise OverloadedError(_BUSY)
         stored = await repo.find(input.org, input.namespace, input.rule_id)
@@ -431,7 +433,7 @@ async def handle_copy_rule_delete(input: MemoryCopyRuleDeleteInput) -> MemoryCop
         if stored["tombstoned_at"] is not None:
             return MemoryCopyRuleDeleteOutput(rule_id=input.rule_id, deleted=False)
         caller = current_auth()
-        owns = caller is not None and caller.subject == stored["owner"]
+        owns = caller is not None and subject_in(caller, input.org) == stored["owner"]
         if not owns and not await row_in_scope(input.org, input.namespace, Role.ADMIN):
             raise await scope_refusal(
                 "a copy rule is deleted by its owner or an administrator of the namespace",
@@ -456,7 +458,7 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
         raise NotFoundError(f"no copy rule {input.rule_id!r} in this namespace")
     caller = current_auth()
     if not input.dry_run and caller is not None and caller.subject and caller.is_service_account:
-        return await _run_on_request(stored, input, caller.subject)
+        return await _run_on_request(stored, input, subject_in(caller, input.org))
     text = str(stored["conditions"])
     body, readable = stored_conditions(text)
     if not readable:
@@ -502,7 +504,7 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
             dry_run=input.dry_run,
             scope=request_scope(),
             actor=acting_actor(),
-            audit_actor=acting_subject(),
+            audit_actor=acting_subject(input.org),
             trigger="manual",
             now=now,
             ch=get_client(),
@@ -685,17 +687,18 @@ def conditions_sha256(stored: Mapping[str, Any]) -> str:
     return hashlib.sha256(str(stored["conditions"]).encode()).hexdigest()
 
 
-def _rule_person() -> str:
-    """The person who saves or runs a rule: a person's token's subject, else the single
-    user of a single-user server only this machine reaches; '' for neither."""
+def _rule_person(org: str) -> str:
+    """The person who saves or runs a rule in `org`: who a person's token is there
+    (`subject_in`), else the single user of a single-user server only this machine
+    reaches; '' for neither."""
     owner = person()
-    return owner.subject if owner is not None else single_user_subject()
+    return subject_in(owner, org) if owner is not None else single_user_subject()
 
 
 def _admit_run(stored: dict[str, Any], input: MemoryCopyRuleRunInput) -> None:
     """Refuse a run that writes, before a memory is read: the caller is the person who
     owns the rule, names the revision the rule is at, and the rule is enabled."""
-    caller = _rule_person()
+    caller = _rule_person(input.org)
     if not caller:
         raise AuthInsufficientError("a person runs a copy rule")
     if caller != stored["owner"]:

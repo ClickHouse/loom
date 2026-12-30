@@ -10,9 +10,11 @@ granted itself, and a collection moved under P stays closed to it; a read for an
 counts the matches it withheld. A collection detached from P withholds the rows its
 parent's `everyone` lent their removals. An admin of a collection who is not an org admin
 is refused, an org admin with no grant on P is answered as for a missing collection, and a
-dry run reads alike whatever a place its caller cannot read holds. The command line's pair
-answers as the HTTP calls do. What a move or the confirm journals is in
-`test_governance_routes.py`, which reads the journal in its own process.
+dry run reads alike whatever a place its caller cannot read holds. Each org turns its
+public grants on first: while they are off a grant to `public` is refused and a stored one
+serves nothing. The command line's pair answers as the HTTP calls do. What a move or the
+confirm journals is in `test_governance_routes.py`, which reads the journal in its own
+process.
 
 The delegated child token's case skips on a server with delegation off, and the strict
 one where the server does not trust `gateway`; the cases that seed a ClickHouse table
@@ -91,6 +93,10 @@ class Org:
             acl_change_adopted()
         return dict(r.json())
 
+    def public_grants(self, token: str, enabled: bool) -> dict[str, Any]:
+        """Turn the org's public grants on or off, as its org admin `token`."""
+        return self.ok(token, "org.set_public_grants", {"enabled": enabled, "reason": "test"})
+
 
 @dataclass
 class Case:
@@ -107,7 +113,10 @@ def org(control_plane_url: str, mint_test_token: Any) -> Org:
 
 @pytest.fixture(scope="module")
 def ana(org: Org) -> str:
-    return org.token("ana", "org_admin", "admin", "writer")
+    """The org admin `ana`, in an org whose public grants she turned on."""
+    token = org.token("ana", "org_admin", "admin", "writer")
+    org.public_grants(token, True)
+    return token
 
 
 def _case(org: Org, ana: str) -> Case:
@@ -340,6 +349,7 @@ def test_each_audience_is_served_what_it_reads_of_a_public_collection(
     # An org of its own: the matches an audience withholds are then this case's alone.
     org = Org(base=control_plane_url, org=unique_org("public-audience"), mint=mint_test_token)
     ana = org.token("ana", "org_admin", "admin", "writer")
+    org.public_grants(ana, True)
     case = _case(org, ana)
     tag = uuid.uuid4().hex[:6]
     w, word = f"col-w-{tag}", f"zqpub{uuid.uuid4().hex[:10]}"
@@ -484,6 +494,50 @@ def test_an_org_admin_with_no_grant_is_answered_as_for_a_missing_collection(
     assert shown == unknown
 
 
+def test_a_grant_to_public_serves_only_while_the_org_turns_public_grants_on(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """In an org that never turned its public grants on, an org admin's grant to `public`
+    is refused 403 `public_grants_off`, and an admin of a collection who is not an org
+    admin is still refused `public_grant_admin`. Once on, P is granted and served to the
+    audience `public`; turned off, the grant stays stored and counted by
+    `org.public_grants` but serves nothing to that audience on any process after its next
+    watermark poll: a read of P for that audience answers as a read of C, never granted,
+    does; turned on again, it serves P again. Fails when any answer differs."""
+    world = Org(base=control_plane_url, org=unique_org("public-switch"), mint=mint_test_token)
+    owner = world.token("ana", "org_admin", "admin", "writer")
+    case = _case(world, owner)
+    off = world.post(owner, "grants.create", _public(case.p, dry_run=True))
+    _refused(off, 403, "public_grants_off")
+    bob = world.token("bob", "writer")
+    own = f"col-bob-{uuid.uuid4().hex[:6]}"
+    world.ok(bob, "collection.create", {"namespace": own})
+    _refused(
+        world.post(bob, "grants.create", _public(own, dry_run=True)), 403, "public_grant_admin"
+    )
+    read = world.ok(owner, "org.public_grants", {})
+    assert (read["enabled"], read["collections"]) == (False, 0), read
+    world.public_grants(owner, True)
+    _granted(world, owner, case.p)
+    assert _served_to(world, owner, case) == {case.p}
+    world.public_grants(owner, False)
+    assert "public" in _subjects(world, owner, case)
+
+    def for_public(namespace: str) -> httpx.Response:
+        return world.post(owner, "knowledge.search", {**_searched(namespace), "audience": "public"})
+
+    withheld, never = for_public(case.p), for_public(case.c)
+    assert withheld.status_code == never.status_code != 200, withheld.text[:400]
+    assert withheld.status_code < 500, withheld.text[:400]
+    as_never = json.loads(json.dumps(without_request_id(never)).replace(case.c, case.p))
+    assert without_request_id(withheld) == as_never
+    assert case.words[case.p] not in withheld.text, withheld.text[:400]
+    read = world.ok(owner, "org.public_grants", {})
+    assert (read["enabled"], read["collections"]) == (False, 1), read
+    world.public_grants(owner, True)
+    assert _served_to(world, owner, case) == {case.p}
+
+
 def test_a_dry_run_reads_alike_whatever_a_place_its_caller_cannot_read_holds(
     org: Org, ch_client: Any
 ) -> None:
@@ -506,6 +560,7 @@ def test_a_dry_run_reads_alike_whatever_a_place_its_caller_cannot_read_holds(
     )
     owner = world.token("ana", "org_admin", "admin", "writer")
     cy = world.token("cy", "org_admin", "admin", "writer")
+    world.public_grants(owner, True)
     for namespace in (p, source):
         world.ok(owner, "collection.create", {"namespace": namespace})
     world.ok(owner, "grants.create", {"namespace": source, "subject": "everyone", "role": "viewer"})
@@ -722,3 +777,40 @@ def test_the_cli_pair_grants_as_the_http_calls_do(
     assert json.loads(out)["granted"] is True
     acl_change_adopted()
     assert "public" in _subjects(org, ana, case)
+
+
+def test_everyone_can_find_documents_before_taking_up_the_collection(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A member searches from home before opening a collection granted to everyone.
+    The grant covers its children, leaves a sibling private and does not opt the member
+    into session context. An explicit search of home alone stays there."""
+    org = Org(base=control_plane_url, org=unique_org("shared-docs"), mint=mint_test_token)
+    owner = org.token("owner", "org_admin", "admin", "writer")
+    member = org.token("reader", "writer", namespaces=("home",))
+    company = _case(org, owner)
+    private = _case(org, owner)
+    org.ok(
+        owner, "grants.create", {"namespace": company.p, "subject": "everyone", "role": "viewer"}
+    )
+    request = {"namespace": "home", "query": PHRASE, "top_k": 10}
+
+    def matches(**fields: str) -> set[str]:
+        out = org.ok(member, "search.query", {**request, **fields})
+        section = out["knowledge"]
+        assert "error" not in section, section
+        return {row["namespace"] for row in section["results"]}
+
+    assert matches() == {company.p, company.c}
+    assert matches(namespace_scope="this") == set()
+    entries = org.ok(member, "collection.list", {"include_document_counts": True})["collections"]
+    listed = {row["namespace"]: row for row in entries}
+    assert not {private.p, private.c}.intersection(listed)
+    for name in (company.p, company.c):
+        row = listed[name]
+        assert (row["role"], row["in_sessions"], row["document_count"]) == ("viewer", False, 1)
+        [document] = org.ok(member, "knowledge.list", {"namespace": name})["rows"]
+        read = org.ok(
+            member, "knowledge.get", {"namespace": name, "source_uri": document["source_uri"]}
+        )
+        assert company.words[name] in read["content"]

@@ -795,7 +795,9 @@ def _a_join_files_a_request(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def _claimed(*_a: Any, **_k: Any) -> AsyncIterator[None]:
         yield
 
-    async def _join(inp: Any, _subject: str, _others: Any) -> tuple[NamespaceJoinOutput, None]:
+    async def _join(
+        inp: Any, _subject: str, _others: Any
+    ) -> tuple[NamespaceJoinOutput, None, None]:
         joined.append(inp.namespace)
         filed = NamespaceJoinOutput(
             joined=False,
@@ -806,7 +808,7 @@ def _a_join_files_a_request(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             pending_admins=["ann"],
             joined_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
-        return filed, None
+        return filed, None, None
 
     monkeypatch.setattr(namespace_membership, "_caller_rows", _no_rows)
     monkeypatch.setattr(namespace_membership, "grant_change", _claimed)
@@ -1645,15 +1647,15 @@ def test_a_key_in_use_is_answered_before_the_recorded_checks(
 @_TRANSPORTS
 @pytest.mark.parametrize(
     ("token_org", "role"),
-    [("o", Role.VIEWER), ("*", Role.VIEWER), ("another", Role.PLATFORM_ADMIN)],
+    [("o", Role.VIEWER), ("*", Role.PLATFORM_ADMIN), ("another", Role.PLATFORM_ADMIN)],
 )
 def test_a_stored_answer_is_filed_under_the_org_the_call_acted_in(
     served: _Served, monkeypatch: pytest.MonkeyPatch, token_org: str, role: Role, transport: str
 ) -> None:
-    """Fails when the stored answer of a call made in org `o` by a token of `o`, a token
-    of every org or a platform admin of another org is filed under another org than `o`,
-    when its key is hashed over another org than the token's, or when the repeat, whose
-    key is hashed the same way, is not served it."""
+    """Fails when the stored answer of a call made in org `o` by a token of `o`, or by a
+    platform admin's token of every org or of another org, is filed under another org than
+    `o`, when its key is hashed over another org than the token's, or when the repeat,
+    whose key is hashed the same way, is not served it."""
     filed: list[str] = []
     hashed: list[str] = []
     store, scoped_key = idempotency.store, idempotency.scoped_key
@@ -1692,6 +1694,10 @@ _NOTES_NOTHING = {
         "cuts off)"
     ),
     "audience_withholds": "judges the request's narrowed audience, not the caller",
+    "audience_cuts": (
+        "judges the request's narrowed audience and the bot's working namespaces, not the "
+        "caller's role"
+    ),
     "platform_reach": "reads the token's own flat role, which a stored answer does not record",
     "org_reach": "reads the token's own flat role, which a stored answer does not record",
     "holds_org_admin": "reads the token's own flat role, which a stored answer does not record",
@@ -1924,6 +1930,10 @@ _UNNOTED_CALLERS = {
     ("server/identity/app/org_admin.py", "own_authority"): (
         "admits by the token's own flat role, which a stored answer does not record"
     ),
+    ("server/identity/app/org_owner.py", "_setter"): (
+        "admits by the token's own flat role (`holds_org_admin`), which a stored answer does "
+        "not record"
+    ),
     ("server/memory/app/blacklist.py", "_require_scope_authority"): (
         "admits by the token's own flat role, which a stored answer does not record"
     ),
@@ -1953,8 +1963,15 @@ _UNNOTED_CALLERS = {
     ("server/memory/app/copy_rule_standing.py", "_decided"): (
         "judges the kept claims of a rule's owner, not the caller"
     ),
+    ("server/identity/app/grants.py", "_check_platform"): (
+        "its verdict is noted (`authz.note_admitted` at org_admin)"
+    ),
     ("server/identity/app/grants.py", "_claim_names"): (
         "scopes a listing's statement by the token's own claim"
+    ),
+    ("server/identity/app/platform_grants.py", "handle_org_platform_grants"): (
+        "an org-wide listing: its stored answer goes back only to the subject of the org it "
+        "was read for, past the org_admin role gate"
     ),
     ("server/tracker/app/sources.py", "_holds_admin"): "its verdict is noted by `_admits`",
     ("server/tracker/app/sources.py", "_administers_restricted"): (
@@ -2116,13 +2133,18 @@ _UNNOTED_CALLERS = {
     ("server/auth/namespace_labels.py", "_shared_read"): (
         "runs the read of `_caller_reads` in a task of its own"
     ),
-    ("server/auth/namespace_labels.py", "_grant_primitives"): (
+    ("server/auth/namespace_labels.py", "_read_primitives"): (
         "reads the grants of everyone and the public principal for a removal rule's facts; it "
         "judges no caller"
     ),
     ("server/auth/namespace_labels.py", "_gate_check"): (
         "decides which shadow rows a read shows (`_admission`), not a namespace the call acts "
         "on, and keeps none of its checks (`handler_checks_unnoted`); it admits nobody"
+    ),
+    ("server/insights/app/audit_pages.py", "decided"): (
+        "decides which of the rows an audit page reads it serves, not a namespace the call "
+        "acts on, and keeps none of its checks (`handler_checks_unnoted`); the page's answer "
+        "checks the rows it serves again"
     ),
     ("server/auth/namespace_labels.py", "_readable_lapsing"): (
         "decides which places a lapse preview lists, not a namespace the call acts on, and "

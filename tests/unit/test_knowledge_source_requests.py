@@ -56,15 +56,17 @@ class _Turns:
         # Documents each turn writes, and whether the pass bound cuts it short.
         self.changed = 0
         self.cut = False
-        # Whether each turn leaves an archive import leg's work for the next one, and the
-        # leg time each turn's pass gave.
+        # Whether each turn leaves an archive import leg's work for the next one, the leg
+        # time each turn's pass gave, and whether that pass was the request worker's.
         self.continues = False
         self.leg_s: list[float] = []
+        self.prompt: list[bool] = []
 
     async def __call__(self, src: KnowledgeSource, state: Any, run: Any) -> Any:
         self.ran.append(src.name)
         self.left.append(run.left)
         self.leg_s.append(run.leg_time.left)
+        self.prompt.append(run.prompt)
         run.left -= min(run.left, self.spend)
         if self.during is not None:
             await self.during(src)
@@ -736,6 +738,16 @@ def test_each_pass_gives_its_turns_its_archive_leg_time(setup: _Setup) -> None:
         source_sync.ARCHIVE_PROMPT_LEG_MAX_S,
     ]
     assert source_sync.ARCHIVE_PROMPT_LEG_MAX_S < 60 < source_sync.ARCHIVE_LEG_MAX_S
+
+
+def test_only_the_request_worker_pass_is_a_prompt_pass(setup: _Setup) -> None:
+    # A github turn of a prompt pass lists only the boards a sync interval old
+    # (`github_boards.step`), so a hint at every request gap does not list every board.
+    asyncio.run(source_sync.run_sync())
+    setup.ask()
+    setup.clock.advance(float(settings.knowledge_source_sync_request_gap_seconds))
+    _pass()
+    assert setup.turns.prompt == [False, True]
 
 
 def test_sync_now_is_not_held(setup: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:

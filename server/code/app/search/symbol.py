@@ -21,6 +21,7 @@ from server.code.app.symbol.resolve import (
     parse_file,
     symbol_body,
 )
+from server.code.domain.python_names import root_qualified_name
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import (
     CodeUnit,
@@ -162,7 +163,8 @@ def _answers_question(probe: SymbolProbe, rows: list[dict[str, Any]]) -> bool:
         return False
     row = rows[0]
     name = probe.name if "::" in probe.name else probe.name.replace(".", "::")
-    if not ("::" + row["qualified_name"]).endswith("::" + name):
+    qualified = row["qualified_name"]
+    if not ("::" + qualified).endswith("::" + name) and qualified != root_qualified_name(name):
         return False
     # A method signature alone can come from a contract. Local functions
     # are indexed only from a named declaration with a body.

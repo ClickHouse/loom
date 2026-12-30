@@ -67,10 +67,13 @@ records it: [row-scoped operations](security.md#row-scoped-operations) lists bot
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
-(`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
-answers from the documents its caller may read then and keeps none (`replays=False`).
-Whatever an op declares, a call that kept the proof of a mirrored copy for the check
-before its answer is sent stores no answer, so its repeat runs the handler.
+(`keeps_answer`), while the op's other calls keep theirs. `knowledge.synthesize` answers
+from the documents its caller may read then and keeps none (`replays=False`). A
+disclosure's preview or confirm, a skill review, a decision on a change request and a dry
+run of `skill.decide` keep none either, since the handler alone decides each
+([rolling upgrades](rolling-upgrades.md), rule 1045). Whatever an op declares, a call
+that kept the proof of a mirrored copy for the check before its answer is sent stores no
+answer, so its repeat runs the handler.
 
 ### The write deadline
 
@@ -177,7 +180,8 @@ No request waits unboundedly on a shared resource unless a setting turns its bou
   first waits for the pool's share up to its class deadline (no ceiling at 0).
 - **Document bucket:** 8 transfers and 4 streams per process, each a bounded wait
   (`LOOM_CH_POOL_WAIT_MS`), then `OVERLOADED`; listings and deletes (erasure, the sweep)
-  wait for one of 4 slots of their own.
+  wait for one of 4 slots of their own. Each of the three keeps the [tenant
+  reserve](#tenant-reserve).
 - **Rate limits:** 429 `RATE_LIMITED` with `Retry-After`. Over MCP the transport waits once
   for a short hint (`LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`) and re-checks.
 - **Search embeddings:** `LOOM_MEMORY_SEARCH_EMBED_BOUND_S` (2.5 s) per attempt on every
@@ -214,9 +218,10 @@ nothing applied or more than 25 pending files, the guard goes idle with one warn
 
 `server/workers/supervisor.py` runs each enabled worker as its own asyncio task:
 
-- **Stagger.** The first pass waits `crc32(name) % interval`, except that a worker whose
-  output table is empty runs at once, and a worker whose last pass is older than its
-  interval starts within 300 s of boot.
+- **First pass.** A worker whose last pass is recorded runs its first pass at the due time
+  that pass sets, one with none recorded waits `crc32(name) % interval`, and one whose
+  output table is empty runs at once ([how workers run](../reference/workers.md#how-workers-run)
+  gives the whole rule).
 - **Deadline.** A pass past `min(4 × interval, 900 s)`, floored at 60 s (unless the worker
   declares its own), is cancelled and counted as a failure.
 - **Backoff.** A failed pass waits `min(60 s, 2^(n-1) s)`. A pass cut at its deadline, or a
@@ -234,7 +239,8 @@ nothing applied or more than 25 pending files, the guard goes idle with one warn
   deployment, or at the process start when none is, and a process that stops running the
   worker stops exporting it. A worker held for an LLM under `LOOM_LLM_PROVIDER=none`
   exports none until its first look once an LLM is in force, where its age starts.
-- **Shutdown.** `stop_all` cancels the tasks, waits up to 10 s, then flushes status rows.
+- **Shutdown.** `stop_all` cancels the tasks, waits for each to exit, logging a warning past
+  a sixth of the lease TTL (at most 10 s), then flushes status rows.
 
 A worker's exceptions stay in its task. Workers write absolute values or new versions, so
 a pass that runs twice converges.
@@ -912,7 +918,7 @@ published configuration, the provider participant sweep). With T =
 | Renew  | every T/6; a failed renewal is retried every T/12                            | Several failures fit before the holder gives up                                                                      |
 | Lose   | T/2 after the last renewal that landed was sent                              | Measured from the send, so the server's stamp is never earlier                                                       |
 | Stop   | at that deadline, even while a renewal call is still blocked                 | A hung call cannot keep the workers running; each call is sent once, cut at max(1, T/24) s (a Postgres call at T/12) |
-| Drain  | up to T/6, so the workers are stopped by 2T/3                                | A workers child still running then is killed                                                                         |
+| Drain  | up to T/6, so a workers child is stopped by 2T/3                             | A workers child still running then is killed; in-process workers are cancelled again and awaited                     |
 | Expiry | T after the server stamped the last renewal; then another process takes over | T/3 of margin after the drain                                                                                        |
 
 A holder that missed its renewals starts no new pass until it renews (a paused process
@@ -1147,7 +1153,7 @@ cannot take a process's pools. A call over its org's share gets 429 `RATE_LIMITE
 Shares and caps bound each org, but orgs within their shares can still fill a process's
 pools together, and every pool hands a freed unit to whoever asks first. With
 `LOOM_TENANT_POOL_RESERVE` above 0 (0 by default; a quarter in the [cell
-values](../operations/clickhouse-cloud.md#a-multi-org-deployment)) every per-process pool
+values](../operations/clickhouse-cloud.md#a-multi-org-deployment)) each pool of this table
 keeps that share of itself for orgs that hold little of it (`server/core/tenant_pool.py`):
 
 | Pool                        | Size S                                                            | Reserve R   |
@@ -1158,12 +1164,22 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 | Uploads                     | `LOOM_MAX_IN_FLIGHT_UPLOADS`                                      | S x reserve |
 | ClickHouse slots            | `LOOM_CH_POOL_MAXSIZE`, and half of it for a `bulk_share()` block | S x reserve |
 | ClickHouse stream slots     | 4 (`STREAM_SLOTS`)                                                | S x reserve |
+| Document bucket transfers   | 8 (uploads, and downloads up to 4 MB)                             | S x reserve |
+| Document bucket streams     | 4 (downloads over 4 MB)                                           | S x reserve |
+| Document bucket listings    | 4 (listings and deletes)                                          | S x reserve |
+| Code index status slots     | 8 (the status slots of a process)                                 | S x reserve |
+| `curator.status` turns      | 2 (`CALLS_AT_ONCE`)                                               | S x reserve |
+| Auth check slots            | `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8)                              | S x reserve |
 | Postgres pooled connections | `LOOM_PG_POOL_MAX_SIZE` + 2                                       | the 2 added |
 
 A unit counts against the org of the request that takes it: for the process pools the
-verified token's org, else the org of its tenant slot; for ClickHouse and Postgres the org
-of its tenant slot, and `-` for a request that holds none and outside a request, where the
-evidence pack and the read of one org's namespace classifications count against their org.
+verified token's org, else the org of its tenant slot; for ClickHouse, Postgres, the
+document bucket and the auth check slots the org of its tenant slot, and `-` for a request
+that holds none and outside a request, where the evidence pack and the read of one org's
+namespace classifications count against their org. A code index status counts against the
+org of its namespace, whichever call started it; a `curator.status` call against the org of
+its tenant slot; and the auth check of a token exchange against the org of its trust, once
+its bot or workload is proved.
 
 - **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
   that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
@@ -1171,9 +1187,10 @@ evidence pack and the read of one org's namespace classifications count against 
   therefore hold at most S - R together, and an org holding nothing is refused only when
   about 8 other light orgs fill the reserve, however many heavy orgs there are. A pool that
   refuses (the admission pools) answers as it always does, 429 `SERVER_BUSY`, counted as
-  `tenant_reserve` when the pool had room; a pool that waits (ClickHouse, Postgres) hands a
-  freed unit to the waiting org that holds the fewest, the oldest waiter among equals, and
-  answers 503 `OVERLOADED` past its wait.
+  `tenant_reserve` when the pool had room; a pool that waits (ClickHouse, Postgres, the
+  document bucket, the code index status slots) hands a freed unit to the waiting org that
+  holds the fewest, the oldest waiter among equals, and answers 503 `OVERLOADED` past its
+  wait; the bucket's listings and deletes wait until a slot is free.
 - **Before the org is known.** A request takes its slot on arrival, and `POST /mcp` reads
   its body, before a token is verified: those units count in the pool's total alone, and the
   request claims them for its org once the token is verified or its tenant slot is held,
@@ -1196,11 +1213,48 @@ evidence pack and the read of one org's namespace classifications count against 
   it. A search opens one stream a mirror leg, so an org alone reads three (two) legs at once
   on a process; its next stream, or an earlier one while other orgs hold streams, waits up
   to `LOOM_CH_POOL_WAIT_MS` for a slot and is then refused.
+- **The document bucket has three pools.** Eight transfers (uploads, and downloads up to
+  4 MB), four streams (larger downloads) and four listings and deletes. A quarter keeps two
+  transfers, one stream and one listing, so an org runs six, three and three at once, and
+  each slot past that goes to an org that holds none of that pool; a half keeps four, two
+  and two. A transfer or a stream waits up to `LOOM_CH_POOL_WAIT_MS` for a slot and is then
+  refused; a listing or a delete waits until one is free, after the waiting orgs that hold
+  fewer.
+- **Status computations.** A process has eight code index status slots. A quarter keeps two
+  of them, so an org holds six at once and each slot past that goes to an org that holds
+  none; a status waits for its slot until it would be `LOOM_CODE_STATUS_TTL_S` old and is
+  then refused. Of the two `curator.status` calls a process computes at once, any reserve
+  keeps one: an org computes one call at a time and the other turn is another org's, and a
+  call waits until a turn its org may take is free.
+- **Auth checks.** A process runs `LOOM_AUTH_ATTEMPTS_CONCURRENCY` attempt-limit checks at
+  once, eight by default: those of the sign-up and sign-in routes, which run before a token
+  is verified and so count against `-`, of a token exchange and of the mail limits of an op.
+  A quarter keeps two of the eight, so the checks of one key run six at once and each slot
+  past that goes to a key that holds none. A check waits up to a second for a slot its key
+  may take, after the waiting keys that hold fewer, and is then refused: a sign-up or a
+  sign-in answers 429, a token exchange 503, and an op whose mail limit is refused sends no
+  email.
 - **Upload bytes keep no reserve.** One full-size upload's peak is the whole pool, so the
   first upload past it is refused whatever its org holds.
-- **Where it is kept.** Only a process that serves requests keeps the reserve; the workers
-  child and a command run no request. At 0 every pool admits as before, room only and first
-  come first served, and nothing in the reserve sends a statement or waits on a store.
+- **What keeps none.** A gate one request, job, pass or command builds for itself; a pool of
+  one slot; a pool of which a cap of its own lets an org hold a part (the `knowledge.grep`
+  slots, the group reads of `cost.summary`, the blacklist matcher threads), and an org's own
+  turns on those threads; the router's lookups, taken before an org is verified; the
+  process's own heartbeat and proof slots; a turn held for one step by work that runs in
+  arrival order (a walk of the code ingest, a step of a live source's cards); the set counts
+  of the catalogue, which nothing waits on; and the statement gate of the embedded engine,
+  which stands behind its client's slots while the pool gate is on (`LOOM_CH_POOL_MAXSIZE`
+  and `LOOM_CH_POOL_WAIT_MS` above 0).
+  `tests/unit/test_tenant_pool.py` names each semaphore under `server/` that is not a
+  function's own local, with its reason, and fails on one it does not name; it does not read
+  a semaphore built as a function's local and kept afterwards, one built through a name not
+  called on its line, nor a bound that is not a semaphore.
+- **Where it is kept.** Only a server process that serves traffic keeps the reserve. The
+  workers child and a command run no request. A process with `LOOM_SERVES_TRAFFIC` false (a
+  workers pod) keeps none either: each of its pools admits on room alone, a request sent to
+  its own port included, within its org's shares and caps. At 0 every pool admits as before,
+  room only and first come first served, and nothing in the reserve sends a statement or
+  waits on a store.
 
 ### Batch sizes and queues
 
@@ -1334,9 +1388,12 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   retry's replica count) included. A load other requests join (a fill of a process-wide
   cache or snapshot, a namespace's map of user corrections, the mentor's profile read)
   starts without the account, through `shared_context()`, `shared_work()`, `detached_task`
-  or, for the mentor's read, a context with `scan_slots.ACCOUNT` cleared, and counts on
-  none, so one request's refusal is never every caller's answer. Two such loads count on the
-  claim of the search that starts them: a single-flight load started with no context of its
+  or `background.shared_load_context`, and counts on none, so one request's refusal is never
+  every caller's answer. Through `shared_load_context` (the mentor's read, a centroid load)
+  a load also waits for Postgres as background work does, outside the request's cut. A
+  memory filter count is sent once at a time for each account: it counts on the search that
+  sends it, and no other search waits for it. Two other kinds of load count on the claim of
+  the search that starts them: any other single-flight load started with no context of its
   own (`SingleFlight.run`, `start`), which copies its starter's, and the recall-credit
   closer read below, which puts the account back. A streamed read is not counted: a mirror
   leg's candidates and the access-list groups of a search's facet counts stay open while the
@@ -1790,16 +1847,16 @@ erasure of a scope still written goes to another server). Erasures also run duri
 failover, the insert outage, the duplicate delivery and the replica loss. ClickHouse-only
 runs the faults its mode has: the insert outage against the write fence and its KeeperMap
 keys, process loss, the takeover of the KeeperMap workers lease, the loss of replica 2 and
-then of both, each heal waiting until both replicas caught up, and the erasures with the
-org deletion, whose worker runs with no router ([deleting an
-org](cells.md#deleting-an-org)). Lite kills its one process during a bulk write once the
-erasures sent with it have their saga rows, then starts it again on its directory. In the
-profiles that delete an org, setup holds every enabled worker's pass deadline at 900 s,
-lowering its max-pass setting or turning it off, so the org stop wait ends within the run.
-The `content` profile runs setup, the preload, each registered content case (below), a
-quiesce and the oracle, then the leakage file, with the shards the cases left, and the
-oracle again. The gate's own faults run in the `postgres` profile, and none reaches a
-shard.
+then of both, each heal waiting until both replicas hold every entry, merges apart, that
+their replication logs had when the wait began, and the erasures with the org deletion,
+whose worker runs with no router ([deleting an org](cells.md#deleting-an-org)). Lite kills
+its one process during a bulk write once the erasures sent with it have their saga rows,
+then starts it again on its directory. In the profiles that delete an org, setup holds
+every enabled worker's pass deadline at 900 s, lowering its max-pass setting or turning it
+off, so the org stop wait ends within the run. The `content` profile runs setup, the
+preload, each registered content case (below), a quiesce and the oracle, then the leakage
+file, with the shards the cases left, and the oracle again. The gate's own faults run in
+the `postgres` profile, and none reaches a shard.
 
 The gate passes on zero violations of these checks:
 
@@ -1920,6 +1977,15 @@ counts a delta twice is marked, and a recount pass killed after it inserts its c
 and before it clears the mark leaves the namespace marked; the next pass inserts nothing,
 clears the mark, and leaves `term_df` equal to the recount from live postings ([the daily
 recount](content-shards.md#the-daily-recount)).
+
+The permission feed's cases run the same way
+(`scripts/gates/testsupport/fault_gate/feed_cases.py`), each draining a feed into a mirrored
+source's copies: a Drive cursor with no token of a shared drive the source now reads, and a
+cursor a stub upstream no longer honours, are gaps, after which the source's mirrored reads
+admit nobody until a permissions listing that started after the gap completes, and the feed
+resumes from the cursor that listing took; a revocation whose head row the writer did not
+acknowledge leaves the feed's cursor and drained time, and the next drain applies it
+([permission feeds](document-sources.md#permission-feeds)).
 
 The full timelines run each night and on dispatch. Each phase has a budget
 (`schedule.py`), which adds up to an hour on Lite and two and a half to just over four

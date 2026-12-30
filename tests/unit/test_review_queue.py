@@ -40,6 +40,7 @@ from server.memory.app import decision_trust
 from server.memory.app import review_queue as rq
 from server.memory.app.decision_trust import CallerIds
 from server.memory.domain.lineage import EXTRACTOR_AGENT, CheckFlag, LineageEdge, MemoryKey, Quote
+from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.review_state import DEFAULT_KINDS, MINED_ORIGINS, ReviewRecord
 from server.memory.store import MemoryRow
 from server.memory.store import decision_reviews as records_store
@@ -197,6 +198,10 @@ class _Queue:
         self.round: set[str] = set()  # reads that each wait for the others to start
         self.queue_calls: list[tuple[store.QueueFilters, Any, int]] = []
         self.proposals: dict[str, list[Any]] = {}  # memory_key -> its pending proposals
+        # key -> the records stated again, each with the memory versions that held its words
+        self.returned: dict[MemoryKey, dict[str, tuple[int, ...]]] = {}
+        # (agent, user_id, session_id, memory_key) -> the key's memory versions
+        self.versions: dict[tuple[str, str, str, str], list[Version]] = {}
         q = self
 
         def raising(name: str) -> None:
@@ -324,6 +329,13 @@ class _Queue:
         async def pending_of(org: str, ns: str, keys: Sequence[str], **kw: Any):
             return {k: list(q.proposals[k]) for k in keys if k in q.proposals}
 
+        async def returned_of(org: str, keys: Sequence[MemoryKey], **kw: Any):
+            return {k: dict(q.returned[k]) for k in keys if k in q.returned}
+
+        async def writer_versions(org: str, ns: str, writers: Any, **kw: Any):
+            raising("versions")
+            return {w: list(q.versions[w]) for w in writers if w in q.versions}
+
         monkeypatch.setattr(rq, "review_fleet_ready", fleet)
         monkeypatch.setattr(rq.store, "queue_keys", queue_keys)
         monkeypatch.setattr(rq.store, "marked_keys", marked_keys)
@@ -339,6 +351,8 @@ class _Queue:
         monkeypatch.setattr(discussion_reads, "turn_texts", turn_texts)
         monkeypatch.setattr(rq, "caller_ids", caller_ids)
         monkeypatch.setattr(rq.decision_proposals, "pending_of", pending_of)
+        monkeypatch.setattr(rq.decision_rederivations, "returned_of", returned_of)
+        monkeypatch.setattr(rq, "writer_versions", writer_versions)
         monkeypatch.setattr(rq, "utc_now", lambda: NOW)
 
         # The use-guidance reads of a page's rows: no code link, no tracked source, no
@@ -970,6 +984,108 @@ async def test_a_waiting_row_never_speaks_by_the_edge_of_a_proposal(queue: _Queu
     assert served.origin == "meeting"
     assert served.quote is not None and served.quote.turn_id == 1
     assert queue.calls.count("proposals") == 1
+
+
+@pytest.mark.parametrize(
+    ("restated", "kinds"), [("rec-1", ["returned", "unconfirmed"]), ("rec-0", ["unconfirmed"])]
+)
+async def test_a_version_a_narrowing_stated_again_is_named_returned_under_any_kind(
+    queue: _Queue, restated: str, kinds: list[str]
+) -> None:
+    """A decision the page lists under `unconfirmed` whose active version a narrowing
+    stated again from the collection's other sources is served `returned` too, with who
+    had confirmed it, as memory.get names it; one whose earlier version was stated again
+    is not."""
+    row = queue.add(1, record_ids=("rec-1",), stance="states")
+    queue.decisions.append(
+        DecisionRecord(
+            memory_key=row.memory_key,
+            record_json=json.dumps({"outcome": "ship Friday"}),
+            created_at=NOW,
+            proposed=False,
+            record_id="rec-1",
+            identity=(row.agent, row.user_id, row.session_id),
+        )
+    )
+    queue.returned[_key(row)] = {restated: ()}
+    (served,) = (await _list(kind="unconfirmed")).rows
+    assert served.kinds == kinds
+    assert (served.returned is not None) is ("returned" in kinds)
+
+
+@pytest.mark.parametrize(
+    ("caller", "confirmed_by", "by_you"),
+    [(ANA, f"human:{ANA}", True), (CY, f"human:{ANA}", False)],
+)
+async def test_a_returned_row_names_who_confirmed_the_version_stated_again(
+    queue: _Queue, caller: str, confirmed_by: str, by_you: bool
+) -> None:
+    """Ana confirmed the first version, which a narrowing stated again; Cy confirmed a
+    later one, which moved. Fails when the row names the newest standing confirmation of
+    the decision, whatever version it was made on, rather than the confirmation of the
+    version stated again, read from the memory versions that held its words; or names
+    anyone when no standing confirmation was made on that version."""
+    set_current_auth(_token(caller))
+    row = queue.add(1, record_ids=("rec-1",), stance="states")
+    mid = str(row.memory_id)
+    queue.decisions.append(
+        DecisionRecord(
+            memory_key=row.memory_key,
+            record_json=json.dumps({"outcome": "ship Friday"}),
+            created_at=NOW,
+            proposed=False,
+            record_id="rec-1",
+            identity=(row.agent, row.user_id, row.session_id),
+        )
+    )
+    first, later = "a" * 64, "b" * 64
+    queue.records = [
+        _record(mid, "confirm", f"human:{ANA}", 1, first),
+        _record(mid, "confirm", f"human:{CY}", 2, later),
+    ]
+    writer = (row.agent, row.user_id, row.session_id, row.memory_key)
+    queue.versions[writer] = [Version(10, first), Version(20, later), Version(30, "c" * 64)]
+    queue.returned[_key(row)] = {"rec-1": (10,)}
+    (served,) = (await _list(kind="unconfirmed")).rows
+    assert served.returned is not None
+    assert (served.returned.confirmed_by, served.returned.by_you) == (confirmed_by, by_you)
+    queue.returned[_key(row)] = {"rec-1": (30,)}
+    (served,) = (await _list(kind="unconfirmed")).rows
+    assert served.returned is not None
+    assert (served.returned.confirmed_by, served.returned.by_you) == ("", False)
+
+
+async def test_a_failed_versions_read_serves_a_returned_row_without_its_confirmer(
+    queue: _Queue,
+) -> None:
+    """The memory versions that name who confirmed a version a narrowing stated again
+    cannot be read. Fails when the page fails, or serves the row without `returned` or
+    naming anyone, or `degraded` does not say so."""
+    set_current_auth(_token(ANA))
+    row = queue.add(1, record_ids=("rec-1",), stance="states")
+    queue.decisions.append(
+        DecisionRecord(
+            memory_key=row.memory_key,
+            record_json=json.dumps({"outcome": "ship Friday"}),
+            created_at=NOW,
+            proposed=False,
+            record_id="rec-1",
+            identity=(row.agent, row.user_id, row.session_id),
+        )
+    )
+    first = "a" * 64
+    queue.records = [_record(str(row.memory_id), "confirm", f"human:{ANA}", 1, first)]
+    writer = (row.agent, row.user_id, row.session_id, row.memory_key)
+    queue.versions[writer] = [Version(10, first)]
+    queue.returned[_key(row)] = {"rec-1": (10,)}
+    queue.fail["versions"] = RuntimeError("versions unread")
+    with degradations.scoped():
+        out = await _list(kind="unconfirmed")
+    (served,) = out.rows
+    assert served.kinds == ["returned", "unconfirmed"]
+    assert served.returned is not None
+    assert (served.returned.confirmed_by, served.returned.by_you) == ("", False)
+    assert "decision_trust: confirmer_unread" in "\n".join(out.degraded)
 
 
 @pytest.mark.parametrize("read", ["records", "heads"])

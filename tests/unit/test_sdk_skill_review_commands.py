@@ -12,6 +12,7 @@ as an inspection.
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -27,9 +28,11 @@ from server.identity.api.models_skills import (
     SkillDecideInput,
     SkillGetInput,
     SkillListInput,
+    SkillReviewInput,
     SkillSaveInput,
 )
-from server.identity.app.skill_decide import handle_skill_decide
+from server.identity.app import skill_decide
+from server.identity.app.skill_decide import handle_skill_decide, handle_skill_review
 from server.identity.app.skill_save import handle_skill_save
 from server.identity.app.skills import handle_skill_check, handle_skill_get, handle_skill_list
 from server.observability.consumer import CLI_INSPECT_CONSUMER
@@ -45,6 +48,7 @@ HANDLERS = {
     "skill.get": (SkillGetInput, handle_skill_get),
     "skill.save": (SkillSaveInput, handle_skill_save),
     "skill.decide": (SkillDecideInput, handle_skill_decide),
+    "skill.review": (SkillReviewInput, handle_skill_review),
 }
 SCOPE = {"org": "dev", "namespaces": ("team",), "service_account": False}
 ALICE = principal("admin", subject="alice@example.com", **SCOPE)
@@ -107,6 +111,23 @@ class _Server:
 @pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Server:
     wire = _Server(skill_store.install(monkeypatch))
+    rows: list[dict[str, Any]] = []
+
+    async def approvals(
+        org: str, namespace: str, name: str, revision: int, sha: str
+    ) -> list[dict[str, Any]]:
+        return [
+            row
+            for row in rows
+            if (row["org"], row["namespace"], row["name"], row["revision"], row["content_sha256"])
+            == (org, namespace, name, revision, sha)
+        ]
+
+    async def approve(row: dict[str, Any]) -> None:
+        rows.append(row)
+
+    monkeypatch.setattr(skill_decide.repo, "approvals", approvals)
+    monkeypatch.setattr(skill_decide.repo, "insert_approval", approve)
     for name in ("LOOM_PROFILE", "LOOM_MENTOR_BRIEF", "LOOM_AUTO_RUN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOOM_BASE_URL", "http://example.invalid")
@@ -157,9 +178,10 @@ def test_save_says_who_the_draft_waits_for(
     _saved(server, folder, "First.", 0)
     assert capsys.readouterr().out.endswith(
         "as a draft (content_sha256 " + server.store.rows[0]["content_sha256"] + ")\n"
-        "The draft is not served until it is published. second-admin@example.com can "
-        "publish it from the dashboard, the CLI or an SDK; an agent's tool connection "
-        "does not publish.\n"
+        "Only writers can read this draft. second-admin@example.com can publish it from the "
+        "dashboard, the CLI or an SDK. Other writers may review it. Approval by an "
+        "administrator who did not contribute lets a contributor publish this revision. Agents "
+        "cannot approve or publish via MCP.\n"
     )
 
 
@@ -394,7 +416,9 @@ def test_diff_compares_the_published_revision_with_the_open_draft(
     assert "reference.md" not in out  # the file that did not change
     assert out.endswith(
         f"revision 2 (draft)  content_sha256 {second}\n"
-        "To publish the revision this diff showed:\n"
+        "To record your approval now and leave the draft unpublished:\n"
+        f"  loom call skill.review name=deploy-notes revision:=2 approved_sha256={second} action=approve --namespace team\n"
+        "To publish directly as an administrator without waiting for approval:\n"
         f"  loom skill publish {SKILL} --revision 2 --sha256 {second} --apply\n"
     )
     assert [(op, sent["revision"], sent["include_files"]) for op, sent in server.calls] == [
@@ -411,6 +435,77 @@ def test_diff_compares_the_published_revision_with_the_open_draft(
     assert "+Roll back with the last tag." in report["diff"]
 
 
+def test_diff_follows_the_review_of_the_files_it_showed(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A peer can review. Only an administrator's vote lets the writer publish."""
+    author = principal("writer", subject=ALICE.subject, **SCOPE)
+    peer = principal("writer", subject="peer@example.com", **SCOPE)
+    sha = _saved(server, folder, "Roll back with the last tag.", 0)
+    capsys.readouterr()
+
+    def choices(caller: AuthInfo) -> list[str]:
+        server.caller = caller
+        server.calls.clear()
+        assert (
+            cli.main(["skill", "diff", SKILL, "--org", "dev", "--server", "https://loom.example"])
+            == 0
+        )
+        out = capsys.readouterr().out
+        assert server.ops() == ["skill.get", "skill.get"]
+        assert not server.calls[0][1].get("include_reviews")
+        assert server.calls[1][1]["include_reviews"]
+        return out.split(f"content_sha256 {sha}\n")[1].splitlines()
+
+    def send(lines: list[str], action: str) -> None:
+        expected = (
+            f"  loom call skill.review name=deploy-notes revision:=1 approved_sha256={sha}"
+            f" action={action} --namespace team --org dev --server https://loom.example"
+        )
+        assert lines[1] == expected
+        assert cli.main(shlex.split(lines[1])[1:]) == 0
+        assert server.ops()[-1] == "skill.review"
+        capsys.readouterr()
+
+    service = principal(
+        "writer", subject="importer", org="dev", namespaces=("team",), service_account=True
+    )
+    automated = choices(service)
+    assert "personal account" in automated[0]
+    assert not any(" --apply" in line or "loom call" in line for line in automated)
+    pending = choices(author)
+    assert "after an administrator approves" in pending[0]
+    assert not any(" --apply" in line or "loom call" in line for line in pending)
+    vote = choices(peer)
+    assert "record your approval" in vote[0]
+    assert not any(" --apply" in line for line in vote)
+    send(vote, "approve")
+    assert choices(author) == pending
+    assert not any("action=approve" in line for line in choices(peer))
+    admin = choices(BOB)
+    assert admin[-1].startswith(f"  loom skill publish {SKILL} --revision 1 --sha256 {sha} --apply")
+    send(admin, "approve")
+    ready = choices(author)
+    assert len(ready) == 2 and "administrator approved" in ready[0]
+    send(ready, "publish")
+    assert _acts(server) == [("save", 1), ("publish", 1)]
+    assert cli.main(["skill", "diff", SKILL, "--to", "1"]) == 0
+    assert capsys.readouterr().out.endswith(f"revision 1 (published)  content_sha256 {sha}\n")
+
+
+def test_diff_omits_direct_publish_for_a_contributor_under_independent_review(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.store.review_rule = "independent"
+    _saved(server, folder, "Only this draft.", 0)
+    capsys.readouterr()
+    server.caller = ALICE
+    assert cli.main(["skill", "diff", SKILL]) == 0
+    out = capsys.readouterr().out
+    assert "after an administrator approves" in out
+    assert "--apply" not in out and "loom call" not in out
+
+
 def test_diff_compares_a_folder_with_the_revision_under_review(
     server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -421,7 +516,9 @@ def test_diff_compares_a_folder_with_the_revision_under_review(
     assert capsys.readouterr().out == (
         "no file differs\n\n"
         f"revision 1 (draft)  content_sha256 {sha}\n"
-        "To publish the revision this diff showed:\n"
+        "To record your approval now and leave the draft unpublished:\n"
+        f"  loom call skill.review name=deploy-notes revision:=1 approved_sha256={sha} action=approve --namespace team\n"
+        "To publish directly as an administrator without waiting for approval:\n"
         f"  loom skill publish {SKILL} --revision 1 --sha256 {sha} --apply\n"
     )
     # A folder that moved on, and one with a file the revision lacks.
@@ -454,7 +551,9 @@ def test_diff_names_a_file_whose_text_differs_with_no_line_to_show(
         f"--- {folder}/reference.md\n+++ {SKILL}@1/reference.md\n{endings}"
         "\n"
         f"revision 1 (draft)  content_sha256 {sha}\n"
-        "To publish the revision this diff showed:\n"
+        "To record your approval now and leave the draft unpublished:\n"
+        f"  loom call skill.review name=deploy-notes revision:=1 approved_sha256={sha} action=approve --namespace team\n"
+        "To publish directly as an administrator without waiting for approval:\n"
         f"  loom skill publish {SKILL} --revision 1 --sha256 {sha} --apply\n"
     )
 

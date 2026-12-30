@@ -8,8 +8,9 @@ A defect these fail on: a set id that is not the one set id of `set_ids`; a set 
 holds an access key rather than its hash; a copy row outside a mirror or a shadow, or a
 mirror's before every live process runs the sets' migration, with a set, or a shadow's
 row in another set than its label set; a shadow's ranges without set 0, or read by
-ranges past the cap, or several shadows' ranges bound past a request's field limit;
-ranges read past the cut or past the set cap, or without set 0; a mirror no turn has
+ranges past the cap, or several shadows' ranges bound past a request's field limit; a
+memory read of a shadow's copy bound by other ranges than a documents read; ranges read
+past the cut or past the set cap, or without set 0; a mirror no turn has
 counted read by ranges; a reader's read of every set row of a mirror rather than set 0's
 and those the bloom filter keeps; a fresh set row written again; a count that writes
 when nothing changed, deletes an orphan by a subquery or by the server's clock at the
@@ -131,6 +132,14 @@ def test_a_set_row_holds_each_key_as_the_set_id_of_that_key_alone() -> None:
     assert sets.key_hashes([]) == []
 
 
+def test_an_observed_copy_is_in_set_0_which_every_readers_ranges_hold() -> None:
+    """Fails when a list that names only a presenter set takes a set of its own: it has no
+    access key a reader's keys could match, so no ranged search would find the copy."""
+    stored = access_list.to_json(access_list.AccessList(presenters="a" * 32))
+    assert app.set_of(stored) == (0, [])
+    assert sets.set_ranges([], 1, 1, cut=1.0).set_ids == (0,)
+
+
 def test_a_copy_row_with_no_access_set_carries_its_label_set_in_a_shadow_alone() -> None:
     """A mirror's row takes the access set its write gives it, else set 0 until an audit
     stamps it; a shadow's row its label set; any other row set 0."""
@@ -194,6 +203,49 @@ async def test_many_shadows_near_the_cap_bind_their_ranges_within_the_field_limi
     ranges = {k: v for k, v in reads.params.items() if k.startswith("set_ranges")}
     assert len(ranges) > 1 and all(ch_params.fits(v) for v in ranges.values())
     assert all(f"(namespace, set_id) IN {{{name}:" in reads.sql for name in ranges)
+
+
+async def test_both_classes_read_a_shadow_s_copy_within_one_ranges_term() -> None:
+    """The documents and the memory read of shadows' coded copies keep it to the same
+    key ranges and routed clusters, bound alike, through the one term of the key ranges
+    (`access_sets.shadow_ranges_sql`); only the documents read adds the shadows it reads
+    whole, since a memory copy row carries no label column."""
+    from server.memory.store import vector_copy as memory_copy
+
+    class _Reads:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            self.sql, self.params = sql, params
+            return []
+
+    pairs, clusters = [(SHADOW, 0), (SHADOW, 3)], [(SHADOW, 5, 12)]
+    params: dict[str, Any] = {}
+    term = sets.shadow_ranges_sql(pairs, clusters, params)
+    assert term == (
+        "((namespace, set_id) IN {shadow_ranges:Array(Tuple(String, UInt64))} "
+        "OR (namespace, set_id, cid) IN {shadow_clusters:Array(Tuple(String, UInt64, UInt32))})"
+    )
+    assert params == {"shadow_ranges": pairs, "shadow_clusters": clusters}
+    assert sets.shadow_ranges_sql([], [], {}) == ""
+
+    reads = _Reads()
+    await memory_copy.shadow_candidates(
+        ORG,
+        model="m",
+        scope="shared",
+        vector=[0.0, 1.0],
+        pairs=pairs,
+        clusters=clusters,
+        count=10,
+        multiplier=None,
+        seconds=1,
+        ch=reads,  # type: ignore[arg-type]
+    )
+    assert term in reads.sql and "whole_shadows" not in reads.params
+
+    documents: dict[str, Any] = {}
+    whole = copy_repo.shadow_ranges_sql(pairs, [CAPPED], documents, clusters=clusters)
+    assert whole == f"{term[:-1]} OR namespace IN {{whole_shadows:Array(String)}})"
+    assert documents == {**params, "whole_shadows": [CAPPED]}
 
 
 @pytest.mark.parametrize(
@@ -971,6 +1023,7 @@ _NAMED_BY: dict[str, str] = {
     "server/erasure/app/saga_steps.py": "the erasure step's name",
     "server/core/governance_journal.py": "the removal path's tables",
     "server/core/label_scope.py": "the unlabelled tables",
+    "server/cli/cell_move_inventory.py": "a move's class of the table: its rows copied unread",
 }
 
 

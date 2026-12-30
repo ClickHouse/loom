@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 from uuid import UUID
 
 from server.core import label_scope, naming
@@ -18,6 +18,9 @@ if TYPE_CHECKING:
     from server.memory.store import MemoryRow
 
 log = logging.getLogger(__name__)
+
+# The request's memo of the live holders `namespace_for_id` read for an id (`read_holders`).
+_HOLDERS: Final = "id_namespace.holders"
 
 
 async def namespace_for_id(
@@ -42,15 +45,42 @@ async def namespace_for_id(
     (`namespace_labels.requested_rows`), never a soft-deleted target: `namespace.delete`
     leaves the requests on its shadow open. Only a caller whose next read renders the label
     scope passes it, since that scope serves the requested version alone, and it then
-    drops a row no grant of its reaches unless it is that version (`requested_only`)."""
-    import server.memory.store as memory_repo
+    drops a row no grant of its reaches unless it is that version (`requested_only`).
 
-    stored = await memory_repo.namespaces_of_id(org, memory_id, strong=strong, own_actor=own_actor)
-    holders = await without_soft_deleted(org, sorted({naming.target_of(n) for n in stored}))
+    The lookup serves no row, and its checks may mark the call `mirrored`: the marks are
+    kept as they are before it reads (`request_work.note_lookup_by_id`), and a call that
+    then answers as for a missing row returns to them (`request_work.drop_row_namespace`)."""
+    from server.core import request_work
+
+    request_work.note_lookup_by_id()
+    holders = await _holders(org, memory_id, strong=strong, own_actor=own_actor)
+    request_work.memo(_HOLDERS)[(org, memory_id)] = holders
     reached = await _one_reached(org, holders, role)
     if reached is not None or not via_request or role is not Role.VIEWER:
         return reached
     return await _requested_holder(org, memory_id, holders)
+
+
+async def read_holders(org: str, memory_id: str) -> list[str]:
+    """The live namespaces holding a head of `memory_id`, as the request's last
+    `namespace_for_id` of it read them (a shadow's head counted as its target's,
+    soft-deleted ones left out), so a read by id that looks past the holder it reached
+    (`decision_mirror.collection_of_id`) reads none again; read now when the request read
+    none."""
+    from server.core import request_work
+
+    held = request_work.memo(_HOLDERS).get((org, memory_id))
+    return list(held) if held is not None else await _holders(org, memory_id, strong=False)
+
+
+async def _holders(org: str, memory_id: str, *, strong: bool, own_actor: str = "") -> list[str]:
+    """The live namespaces holding a head of `memory_id`, sorted: a shadow's head counted
+    as its target's, soft-deleted ones left out. `strong` and `own_actor` as
+    `namespace_for_id` takes them."""
+    import server.memory.store as memory_repo
+
+    stored = await memory_repo.namespaces_of_id(org, memory_id, strong=strong, own_actor=own_actor)
+    return await without_soft_deleted(org, sorted({naming.target_of(n) for n in stored}))
 
 
 async def _requested_holder(org: str, memory_id: str, holders: Sequence[str]) -> str | None:
@@ -110,7 +140,8 @@ async def namespace_named(org: str, namespace: str, role: Role = Role.VIEWER) ->
     """`namespace`, which an in-process caller of an op by id read the row in, when the
     caller reaches it with `role`; None when it does not or its grant could not be read,
     as `one_reached_holder` answers for one holder. The call names the namespace, so a
-    soft-deleted one is reached."""
+    soft-deleted one is reached, and no lookup by the id runs: the call's `mirrored` marks
+    stay as its caller's reads set them (`request_work.note_lookup_by_id`)."""
     return await _one_reached(org, [namespace], role)
 
 

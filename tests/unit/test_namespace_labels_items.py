@@ -107,7 +107,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         check=check, items=dict(ITEMS), loads=[], counted=[], capped=[], unverified=0
     )
     # The principal the request is bound to, which its item memo belongs to.
-    principal = SimpleNamespace()
+    principal = SimpleNamespace(subject="")
 
     def note_answered_unverified() -> None:
         w.unverified += 1

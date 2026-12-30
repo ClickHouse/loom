@@ -59,7 +59,7 @@ from server.core.errors import (
     WrongCellError,
     register_exception_handler,
 )
-from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_scope
+from server.core.listed_names import LISTED_BYTES, NAME_NOT_SHOWN, quoted_name, quoted_scope
 from server.erasure.app import speaker_preview, speaker_saga
 from server.identity.api.models_collections import CollectionCreateInput, CollectionMoveInput
 from server.identity.api.models_org import OrgUpdateInput
@@ -490,7 +490,7 @@ def test_the_fan_out_refusal_lists_namespaces_up_to_the_bound() -> None:
     bound on listed names: two plain names of 1,020 letters are 2,046 bytes as listed."""
     refused = ["x" * 1_020, "y" * 1_020]
     listed = ", ".join(f"'{name}'" for name in refused)
-    assert len(listed) == 2_046
+    assert len(listed) == LISTED_BYTES
     message = _raised(search_fanout.authorize(ORG, ["n", *refused]))
     assert message == f"code.search: not authorized to read namespace(s) [{listed}] in org 'o'"
 

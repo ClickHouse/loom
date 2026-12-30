@@ -80,7 +80,7 @@ def record_miss(
         if settings.effective_identity_provider() == "single-user":
             # One identity for every caller: a gap, which needs several askers, never forms.
             return
-        asker, end_user = token_person()
+        asker, end_user = token_person(org)
         if not asker or not _capturing():
             return
         normalized = normalize_query(query)

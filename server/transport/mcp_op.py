@@ -495,13 +495,15 @@ _INSTEAD: dict[str, str] = {
         "`loom worklist` prints",
         "the CLI's `loom call` with this operation",
     ),
+    "decision.purge_orphaned": person_decision(
+        "the Review queue's Decisions tab", "loom review purge-orphaned"
+    ),
     "governance.labelled_list": operator_read(
         "on the dashboard's Review queue → Labelled outputs",
         "the CLI's `loom call` with this operation",
     ),
     "knowledge.source.held": person_decision(
-        "on the dashboard's Document sources page, where a source's Held link lists each "
-        "held value masked",
+        "in Documents → Sources, where a source's Held link lists each held value masked",
         "`loom sources held` with the source's namespace and name (the SDK CLI)",
     ),
     "knowledge.source.import_archive": person_decision(
@@ -523,6 +525,12 @@ _INSTEAD: dict[str, str] = {
     "knowledge.source.presenter_set": person_decision(
         "in the dashboard's Settings → Connected accounts, Present to, after reading the notice",
         "the CLI's `loom call` with this operation from the person's own `loom login`",
+    ),
+    # An org admin consolidates registrations of one upstream from the dry run's list of
+    # who loses reach.
+    "knowledge.source.consolidate": person_decision(
+        "in the dashboard's Health → Sources → Duplicates, Consolidate…",
+        "the CLI's `loom call` with this operation, dry_run=true then the confirm",
     ),
     # The org's identity source is trusted by every source declaring org group evidence.
     "org.set_identity_source": person_decision(
@@ -706,6 +714,19 @@ _INSTEAD: dict[str, str] = {
     "org.domain.list": _ORG_TRUST_READ,
     "org.domain.remove": _org_admin_change("releases the org's mail domain"),
     "org.set_retention": _org_admin_change("sets the org's default retention"),
+    "org.platform_grants": operator_read(
+        "on the dashboard's Users page, under Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.owner.get": operator_read(
+        "on the dashboard's Users page, under Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.owner.set": person_decision(
+        "on the dashboard's Users page, where an org admin changes the owner address under "
+        "Operator access",
+        "the CLI's `loom call` with this operation",
+    ),
     "person.alias_add": _ALIAS_CHANGE,
     "person.alias_remove": _ALIAS_CHANGE,
     "extraction_policy.set": _EXTRACTION_RULES,
@@ -713,6 +734,11 @@ _INSTEAD: dict[str, str] = {
     "org.set_model_calls": person_decision(
         "on the dashboard's Guardrails page, where an org admin switches the org's model "
         "calls off or on",
+        "the CLI's `loom call` with this operation",
+    ),
+    "org.set_public_grants": person_decision(
+        "on the dashboard's Guardrails page, where an org admin turns the org's public "
+        "grants on or off",
         "the CLI's `loom call` with this operation",
     ),
     "content.screen_terms.set": person_decision(
@@ -917,8 +943,8 @@ _PERSON_FIELD_INSTEAD = {
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     **dict.fromkeys(LABEL_FIELDS, _LABEL_SETTINGS),
     "confirm_channels": (
-        "A person confirms a channel's notice: in the dashboard (Document sources → the "
-        "source → Channels waiting for their notice) or with `loom knowledge source update "
+        "A person confirms a channel's notice in Documents → Sources → the "
+        "source → Channels waiting for their notice or with `loom knowledge source update "
         "--namespace <ns> --name <source> --confirm-channel <id>`, which prints the notice to "
         f"post and the command that confirms it, pinned to that notice. {_NO_WORKAROUND}"
     ),
@@ -988,6 +1014,14 @@ _PERSON_FIELD_INSTEAD = {
         "call with `preview_sha256=<hash>` in place of `dry_run:=true` (the SDK CLI). Tell the "
         f"user which evidence to set. {_NO_WORKAROUND}"
     ),
+    "audience_admission": (
+        "A namespace admin enrols a bot on a source and binds it to group audiences on their "
+        "own sign-in, in the dashboard (the source's Access → Answer in team channels) or "
+        "with `loom knowledge source update --namespace <ns> --name <source> "
+        "--audience-admission <bot>=group:<id>@<conversation> --dry-run`, then the same "
+        "command with `--preview-sha256 <hash>` in place of `--dry-run`. Tell the user "
+        f"which bot, group and conversation to bind. {_NO_WORKAROUND}"
+    ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "
         "dashboard, the source's Retire under Sources on the Documents page with \"Remove "
@@ -1011,8 +1045,9 @@ _PERSON_FIELD_INSTEAD = {
 }
 # The texts of a field whose refusal says something else on one op, by (op, field): an
 # export's `scope_type` is refused only for a person's words and items, a grant's
-# `subject` only for `public`, and an assignment's `profile_digest` only for a digest
-# the source is not bound to.
+# `subject` only for `public`, an assignment's `profile_digest` only for a digest the
+# source is not bound to, and its `upstream_rights` only for a `none` the source does
+# not hold.
 _OP_FIELD_INSTEAD = {
     ("grants.create", "subject"): _PUBLIC_GRANT,
     ("knowledge.source.worker_assign", "profile_digest"): (
@@ -1022,6 +1057,13 @@ _OP_FIELD_INSTEAD = {
         "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
         "change another field of an assignment, send the digest it is already bound to. "
         f"{_NO_WORKAROUND}"
+    ),
+    ("knowledge.source.worker_assign", "upstream_rights"): (
+        "A person declares that a worker source's upstream restricts no items per reader, "
+        "which lets every reader of its namespace read it with no acknowledgement: in the "
+        "dashboard (the source's Edit assignment), or over HTTP with `loom call "
+        "knowledge.source.worker_assign` and upstream_rights=none. Declaring per_item stays "
+        f"callable here. {_NO_WORKAROUND}"
     ),
     ("erasure.export", "scope_type"): (
         "Only the speaker scope is refused here: a person previews a person's words and "

@@ -302,7 +302,7 @@ async def test_a_new_namespace_may_not_take_an_sso_account_name(monkeypatch) -> 
 
     monkeypatch.setattr(settings, "oidc_jit_provision", True)
     monkeypatch.setattr(h, "get_client", lambda: object())
-    monkeypatch.setattr(h, "resolve_subject", lambda: "mallory")
+    monkeypatch.setattr(h, "resolve_subject", lambda _org: "mallory")
     monkeypatch.setattr(h.namespaces_repo, "fetch_row", no_row)
     with pytest.raises(ValidationError, match="reserved"):
         await h.handle_namespace_register(
@@ -349,7 +349,7 @@ def test_an_account_with_a_login_does_not_change_owner(
     monkeypatch.setattr(h.namespaces_repo, "fetch_row", _fetch)
     monkeypatch.setattr(h, "require_admin_of_existing", _admin)
     monkeypatch.setattr(h, "get_client", lambda: _CH())
-    monkeypatch.setattr(h, "resolve_subject", lambda: "bob")
+    monkeypatch.setattr(h, "resolve_subject", lambda _org: "bob")
     inp = NamespaceRegisterInput(org="o", namespace="n", owner_email=owner)
     with pytest.raises(PreconditionFailedError, match="owned by 'bob': send that owner_email"):
         asyncio.run(h.handle_namespace_register(inp))

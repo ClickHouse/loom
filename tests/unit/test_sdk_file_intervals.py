@@ -335,9 +335,11 @@ def test_validator_evidence_reuses_the_tree_and_skips_oversized_candidate_sets(m
     crowded = "".join(_BAND.replace("Band", f"Band{i}") for i in range(33))
     large, many = _bound_catalog(_BAND, crowded)
     tree = ast.parse(_BAND)
-    monkeypatch.setattr(ast, "parse", lambda *_: pytest.fail("unexpected parse"))
+    parse = Mock(wraps=ast.parse)
+    monkeypatch.setattr(ast, "parse", parse)
     assert set(interval_sites(catalog, sources, {_BOUNDS: tree}).values()) == {_BOUNDS}
     assert not interval_sites(large, many, {})
+    parse.assert_not_called()
 
 
 _PROPERTY = "property(lambda self: True, lambda self, flag: None)"

@@ -110,7 +110,7 @@ def lines(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(labels, "line_holders", lambda: state.held)
     monkeypatch.setattr(per_item, "identities", identities)
     monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
-    monkeypatch.setattr(questions, "_caller_subject", lambda: ASKER)
+    monkeypatch.setattr(questions, "_caller_subject", lambda _org: ASKER)
     return state
 
 

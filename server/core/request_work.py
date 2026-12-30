@@ -14,7 +14,8 @@ client, the Postgres pool, code spans, the ask service, the provider clients, th
 broker and the schema guard write into it. `event_args` flattens it onto the ledger row.
 It also carries one authorization outcome the row's `status_class` reads:
 `answered_unverified`, set by `server.auth.fail_closed` when the request hid a row because
-a read the check needed failed.
+a read the check needed failed. Beside the bag, `note_unreadable` notes such a failed read
+for the check running, which `fail_closed` turns into that outcome when the check refuses.
 The bag also holds the wall of each traced span (`timed`, fed by `otel.traced` and the
 fences' admission and release) and when the request's first durable write returned
 (`note_accepted`), which `loom.write_trace` records. A step the request runs after its
@@ -153,6 +154,10 @@ class RequestWork:
     # The (org, namespace) the rows the call leaves are filed in, whatever namespace it
     # names (`file_in`); None for every call that names no private note.
     filed_in: tuple[str, str] | None = None
+    # Each (org, namespace) a platform grant admitted the caller on during the call
+    # (`note_platform_access`), until the transport writes their audit rows
+    # (`take_platform_access`).
+    platform_access: set[tuple[str, str]] = field(default_factory=set)
     # The checks that admitted the calling principal on a namespace while the call's
     # handler ran (`note_handler_check`): (org, namespace) to the name and rank of the
     # highest role admitted. None until a handler starts; `noting_handler_checks` only
@@ -225,6 +230,15 @@ class RequestWork:
     # nothing. Diagnostic suppression must not hide this authorization state.
     mirror_marked: bool = False
     mirror_event_registered: bool = False
+    # How many times a leg marked this bag, or for an HTTP request's owner bag any call
+    # of the request (`mark_mirrored`).
+    mirror_marks: int = 0
+    # The answer leaves out what its statements cost (`withhold_store_parts`).
+    store_parts_withheld: bool = False
+    # The marks as they were when the call's first lookup by a row's org-wide id began
+    # (`note_lookup_by_id`): this bag's mark and count, then its HTTP request's.
+    # `drop_row_namespace` returns to them; None when the call ran no such lookup.
+    marks_at_lookup: tuple[bool, int, bool, int] | None = None
     # The transport answered the call with an error in place of its result
     # (`withhold_answer`): a step run once the response ended reads its call's answer as
     # not delivered (`request_tail.after_response`).
@@ -412,6 +426,14 @@ def begin() -> RequestWork:
     return bag
 
 
+def ensure() -> RequestWork:
+    """The bag bound to this context, else a fresh one bound now: a route outside the op
+    registry that asks the gate binds one first, so what the gate keeps for the call
+    (`note_platform_access`) has a place."""
+    bag = _current.get()
+    return bag if bag is not None else begin()
+
+
 @contextmanager
 def bind(bag: RequestWork | None) -> Iterator[None]:
     """Restore a logical owner's bag when a stream closes in another context; None binds no
@@ -425,6 +447,20 @@ def bind(bag: RequestWork | None) -> Iterator[None]:
 
 def current() -> RequestWork | None:
     return None if codes_only() else _current.get()
+
+
+# Whether a read the running access check needs failed, so it carried on as if the read
+# found nothing. Per task, unlike the bag: `server.auth.fail_closed` reads and resets it
+# around each check. Kept here so a read below the auth layer notes one too.
+unreadable_read: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "authz_unreadable", default=False
+)
+
+
+def note_unreadable() -> None:
+    """A read the running access check needs failed, and it carries on as if the read found
+    nothing: a refusal the check makes is the server's (`server.auth.fail_closed`)."""
+    unreadable_read.set(True)
 
 
 def share_key() -> object | None:
@@ -530,6 +566,23 @@ def note_row_namespace(org: str, namespace: str) -> None:
     bag = _current.get()
     if bag is not None:
         bag.row_namespace = (org, namespace)
+
+
+def note_lookup_by_id() -> None:
+    """Keep the `mirrored` marks as they are now (`RequestWork.marks_at_lookup`): called
+    before a lookup of the namespace that holds a row's org-wide id reads anything
+    (`id_namespace.namespace_for_id`), so `drop_row_namespace` returns to them. The call's
+    first lookup keeps them; a later lookup of the call changes nothing."""
+    bag = _current.get()
+    if bag is None or bag.marks_at_lookup is not None:
+        return
+    owner = _http_owner.get()
+    bag.marks_at_lookup = (
+        bag.mirror_marked,
+        bag.mirror_marks,
+        owner is not None and owner.mirror_marked,
+        owner.mirror_marks if owner is not None else 0,
+    )
 
 
 @dataclass
@@ -690,11 +743,49 @@ def served_items() -> list[ItemRef]:
 
 def drop_row_namespace() -> None:
     """Drop the pair `note_row_namespace` kept. Called where a call addressed by a row's
-    id answers that the row is not there after a check noted the namespace that holds
-    the id: its ledger row is filed as the row of an id no namespace holds."""
+    id answers that the row is not there, whether or not a check noted a namespace that
+    holds the id: its ledger row is filed as the row of an id no namespace holds. An
+    answer that serves no row carries no `mirrored` mark, so the call's mark returns to
+    what it was before its lookup by the id (`note_lookup_by_id`), and its HTTP request's
+    too unless another call of the request marked it since. A call that ran no lookup by
+    id (an in-process caller that names the namespace, a check after the fetch) keeps its
+    marks. What the lookup cost would tell an id some namespace holds from one none does,
+    so the answer leaves it out (`withhold_store_parts`)."""
     bag = _current.get()
-    if bag is not None:
-        bag.row_namespace = None
+    if bag is None:
+        return
+    withhold_store_parts()
+    bag.row_namespace = None
+    found, bag.marks_at_lookup = bag.marks_at_lookup, None
+    if found is None:
+        return
+    marked, marks, owner_marked, owner_marks = found
+    own = bag.mirror_marks - marks
+    bag.mirror_marked = marked
+    owner = _http_owner.get()
+    if owner is not None and owner.mirror_marks - owner_marks == own:
+        owner.mirror_marked = owner_marked
+
+
+# Set inside `mirror_marks_unnoted`, for the task and those it starts: a mark made there
+# marks neither the call nor its HTTP request.
+_marks_unnoted: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "mirror_marks_unnoted", default=False
+)
+
+
+@contextmanager
+def mirror_marks_unnoted() -> Iterator[None]:
+    """Inside the block, in this task and the tasks it starts, a mark of a read of a mirror
+    (`mark_mirrored`) marks neither the call nor its HTTP request, and a mark another task
+    of the call makes meanwhile stands. For a step that decides which of the rows it reads
+    an answer serves, whose checks may read a mirror for a row the answer leaves out: the
+    answer marks what the rows it serves need (`audit_label.answered`)."""
+    token = _marks_unnoted.set(True)
+    try:
+        yield
+    finally:
+        _marks_unnoted.reset(token)
 
 
 def row_namespace() -> tuple[str, str] | None:
@@ -702,6 +793,53 @@ def row_namespace() -> tuple[str, str] | None:
     noted one, when `drop_row_namespace` dropped it, or outside a request."""
     bag = _current.get()
     return bag.row_namespace if bag is not None else None
+
+
+# Inside `platform_access_held`: the set the platform grants' admissions made there go to,
+# for the task and those it starts, in place of the call's.
+_platform_held: contextvars.ContextVar[set[tuple[str, str]] | None] = contextvars.ContextVar(
+    "platform_access_held", default=None
+)
+
+
+@contextmanager
+def platform_access_held() -> Iterator[set[tuple[str, str]]]:
+    """Keep the platform grants' admissions made inside (`note_platform_access`) in the set
+    it yields rather than for the call, in this task and the tasks it starts: for a check
+    whose admissions are noted where its answer is used, as a label scope notes those of
+    its build each time a read takes it (`namespace_labels._note_taken`)."""
+    held: set[tuple[str, str]] = set()
+    token = _platform_held.set(held)
+    try:
+        yield held
+    finally:
+        _platform_held.reset(token)
+
+
+def note_platform_access(org: str, namespace: str) -> None:
+    """Keep that a platform grant admitted the caller on (org, namespace)
+    (`authz._platform_grant_admits`): the call leaves one `namespace.platform_access` audit
+    row per pair, however many checks admitted it. Kept also while diagnostics hide the
+    bag; inside `platform_access_held`, kept in that block's set instead; nothing outside a
+    request."""
+    held = _platform_held.get()
+    if held is not None:
+        held.add((org, namespace))
+        return
+    bag = _current.get()
+    if bag is not None:
+        bag.platform_access.add((org, namespace))
+
+
+def take_platform_access() -> list[tuple[str, str]]:
+    """The pairs `note_platform_access` kept since the last take, sorted, and forget them:
+    each audit row is written once."""
+    bag = _current.get()
+    if bag is None:
+        return []
+    taken = sorted(bag.platform_access)
+    bag.platform_access.clear()
+    return taken
 
 
 def file_in(org: str, namespace: str) -> None:
@@ -1088,15 +1226,38 @@ def bound() -> bool:
 
 
 def mark_mirrored() -> bool:
-    """Mark a leg; False means no outer request bag exists and it must serve no mirror."""
+    """Mark a leg; False means no outer request bag exists and it must serve no mirror.
+    Inside `mirror_marks_unnoted` the leg may serve, and nothing is marked."""
     bag = _current.get()
     if bag is None:
         return False
+    if _marks_unnoted.get():
+        return True
     bag.mirror_marked = True
+    bag.mirror_marks += 1
     owner = _http_owner.get()
     if owner is not None:
         owner.mirror_marked = True
+        owner.mirror_marks += 1
     return True
+
+
+def withhold_store_parts() -> None:
+    """Leave the statements counted and the bytes read out of the answer's
+    `Server-Timing`: the request asked for rows that may be a per-item copy or decision
+    its caller is not admitted to. The bytes read tell a row a skip index finds and the
+    check then refuses from no row, however the check itself is counted, so every answer
+    of such a request leaves them out, whether or not anything was refused."""
+    for bag in (_current.get(), _http_owner.get()):
+        if bag is not None:
+            bag.store_parts_withheld = True
+
+
+def store_parts_withheld() -> bool:
+    """Whether the bound bag or its HTTP request's holds its store parts back."""
+    return any(
+        b is not None and b.store_parts_withheld for b in (_current.get(), _http_owner.get())
+    )
 
 
 def mirror_marked() -> bool:
@@ -1430,6 +1591,7 @@ __all__ = [
     "current",
     "drop_policy_call",
     "drop_row_namespace",
+    "ensure",
     "exposed_agent",
     "file_in",
     "filed_in",
@@ -1447,6 +1609,7 @@ __all__ = [
     "note_lowered_hit",
     "note_pg_statement",
     "note_pg_wait",
+    "note_platform_access",
     "note_row_namespace",
     "note_schema_skipped",
     "note_screen",
@@ -1457,4 +1620,5 @@ __all__ = [
     "policy_call",
     "row_namespace",
     "summary_int",
+    "take_platform_access",
 ]

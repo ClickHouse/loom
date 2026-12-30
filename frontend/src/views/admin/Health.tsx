@@ -57,6 +57,7 @@ import { DecisionRederiveSpendPanel } from "./DecisionRederiveSpend";
 import { RepairsPanel } from "./Repairs";
 import { AssistantHealthRow } from "./AssistantHealthRow";
 import { GovernanceJournalRow } from "./GovernanceJournalRow";
+import { CapacityClassIncident } from "./CapacityClassIncident";
 
 // Its own chunk, so the Health chunk stays within its budget.
 const HealthIndexMethods = lazy(() => import("./HealthIndexMethods"));
@@ -184,12 +185,22 @@ function RetirementCounts({ w }: { w: WorkerRow }) {
   const last = w.counts;
   const reading = w.counts_28d;
   if (!last && !reading) return <span className="block mt-0.5">No counts recorded</span>;
+  // What a narrowed source's split left, shown only when there is some: most deployments
+  // never narrow a source.
+  const kept = last?.narrowed_for_a_person ?? 0;
+  const unasked = last?.narrowed_unasked ?? 0;
   return (
     <>
       {last && (
         <span className="block mt-0.5">
           Last pass: {last.expired_silent ?? 0} expired (worker stopped), {last.expired_waiting ?? 0} expired (waiting
           for a person), {last.silent_over_day ?? 0} not verified for over a day
+        </span>
+      )}
+      {(kept > 0 || unasked > 0) && (
+        <span className="block mt-0.5">
+          Last pass, narrowed sources: {kept} kept {kept === 1 ? "decision" : "decisions"} left for a person, {unasked}{" "}
+          {unasked === 1 ? "document" : "documents"} left unasked to be mined again
         </span>
       )}
       {reading && (
@@ -320,6 +331,7 @@ export function Health() {
           description="Whether Loom is working right now, and whether what it stores is any good."
         />
       </div>
+      <CapacityClassIncident />
       <AssistantHealthRow />
       <Tabs value={open} onValueChange={(v) => selectTab(oneOf(TAB_IDS, v) ?? home)}>
         <Tabs.TriggersList className="mb-5" aria-label="Health">

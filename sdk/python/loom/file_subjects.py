@@ -5,7 +5,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from functools import cache
 from hashlib import sha256
 from typing import TYPE_CHECKING, NamedTuple
@@ -274,7 +274,7 @@ class _Scope(NamedTuple):
     redirected: frozenset[str]
 
 
-def _scope(tree: ast.Module) -> _Scope:
+def _scope(tree: ast.Module | ast.ClassDef) -> _Scope:
     guards = {"TYPE_CHECKING"}
     redirected: set[str] = set()
     # Imports and global declarations are statements. Visit nested
@@ -282,6 +282,11 @@ def _scope(tree: ast.Module) -> _Scope:
     pending: list[ast.stmt | ast.ExceptHandler | ast.match_case] = list(tree.body)
     while pending:
         node = pending.pop()
+        if isinstance(tree, ast.ClassDef) and isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        ):
+            # A nested global declaration cannot redirect a class member.
+            continue
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
                 if alias.name == "TYPE_CHECKING" and alias.asname:
@@ -545,9 +550,18 @@ def _method(
 
 
 def _direct_import(tree: ast.Module, link: Link, sources: Mapping[str, str]) -> bool:
-    name = link.target.name
-    module = link.target.path[:-3].replace("/", ".")
-    package = link.caller.path[:-3].replace("/", ".").rpartition(".")[0]
+    return named_import(tree, link.caller.path, link.target.path, link.target.name, sources.keys())
+
+
+def named_import(
+    tree: ast.Module, caller: str, target: str, name: str, sources: Collection[str]
+) -> bool:
+    """Check a direct, unaliased import against possible source roots."""
+    # A package at the same path wins over its sibling .py file.
+    if target[:-3] + "/__init__.py" in sources:
+        return False
+    module = target[:-3].replace("/", ".")
+    package = caller[:-3].replace("/", ".").rpartition(".")[0]
     for node in tree.body:
         if not isinstance(node, ast.ImportFrom) or not node.module:
             continue

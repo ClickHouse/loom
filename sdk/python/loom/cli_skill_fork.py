@@ -71,10 +71,10 @@ namespace's skill you saw, or 0 when the flag is absent (the namespace holds no 
 skill). The server reads the original's files: the command sends none, and fills no
 number from a read. The server refuses the fork when the skill has moved past N.
 
-The fork's text replaces the namespace's. The fork is a draft: no session is served it
-until an administrator of the namespace, signed in as a person, publishes it: one other
-than its author where the namespace requires independent review. The answer's next
-sentence says who may.
+The copy replaces the destination text with a draft. The destination's rules apply.
+An administrator can publish it directly unless they contributed and independent
+review is required. A contributor can publish it after a different person with
+the admin role approves that revision. Reviews of the original do not carry over.
 
 What the server did not apply or could not read is printed on standard error, also
 after a plan printed with --json, which holds neither; with --apply --json it is in the

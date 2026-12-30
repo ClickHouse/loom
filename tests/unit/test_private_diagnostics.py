@@ -264,6 +264,33 @@ def test_configured_console_handler_drops_private_descendant_records(
     assert "ordinary record" in captured
 
 
+def test_private_work_that_logs_after_logs_its_own_records_once_it_ends(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a record logged inside `private_work(logs_after=True)` is dropped, logged
+    before the block ends or twice, or when one logged in private work nested in it, or
+    around it, reaches the console."""
+    from server.core import logging_config
+
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setattr(logging_config, "_configured", False)
+    logging_config.configure_logging()
+    logger = logging.getLogger("diagnostic-test.child")
+    with diagnostics.private_work(logs_after=True):
+        logger.warning("audit item check failed")
+        with diagnostics.private_work():
+            logger.warning("private file content")
+        assert "audit item check failed" not in capsys.readouterr().out
+    with diagnostics.private_work(), diagnostics.private_work(logs_after=True):
+        logger.warning("private around it")
+    captured = capsys.readouterr().out
+    assert captured.count("audit item check failed") == 1
+    assert "private file content" not in captured
+    assert "private around it" not in captured
+
+
 async def test_private_http_calls_emit_no_client_spans_or_http_metrics(spans: Any) -> None:
     import httpx
     from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor

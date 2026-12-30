@@ -108,9 +108,13 @@ async def test_residue_census_counts_the_whole_list() -> None:
     # `handler_checks`), and `loom.instance_transfer_orgs` has no namespace column.
     org_wide = ("FROM loom.idempotency", "FROM loom.instance_transfer_orgs")
     scoped = [q for q, _ in ch.queries if not any(t in q for t in org_wide)]
-    # A label's items belong to the namespace of their mirror.
-    by_mirror = [q for q in scoped if "FROM loom.label_item_sets" in q]
-    assert by_mirror and all("mirror IN {ns:Array(String)}" in q for q in by_mirror)
+    # A label's items and an observed item's presenters belong to the namespace of their
+    # mirror.
+    mirrored = ("FROM loom.label_item_sets", "FROM loom.knowledge_presenter_sets")
+    by_mirror = [q for q in scoped if any(t in q for t in mirrored)]
+    assert len(by_mirror) == len(mirrored) and all(
+        "mirror IN {ns:Array(String)}" in q for q in by_mirror
+    )
     assert all("namespace IN {ns:Array(String)}" in q for q in scoped if q not in by_mirror)
     assert all(p["ns"] == ["a", "b"] for _, p in ch.queries)
 
@@ -413,6 +417,10 @@ def test_external_false_is_only_allowed_for_a_namespace_list() -> None:
     assert parse_external_flag('["a"]', default=True) is True
 
 
+async def _no_mark(*a: Any) -> None:
+    """Stands in for the write mark a namespace saga moves around its steps."""
+
+
 async def test_a_loom_only_saga_never_calls_the_external_backends(monkeypatch) -> None:
     import server.erasure.app.saga as h
 
@@ -429,6 +437,7 @@ async def test_a_loom_only_saga_never_calls_the_external_backends(monkeypatch) -
         return SimpleNamespace(step=step_name, rows_affected=0, status="completed")
 
     monkeypatch.setattr(h, "_do_step", fake_do_step)
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", _no_mark)
     import server.erasure.app.backends as eb
 
     monkeypatch.setattr(eb, "all_backends", lambda: [_Backend()])
@@ -520,6 +529,7 @@ async def test_the_namespace_saga_runs_the_entity_graph_step(monkeypatch) -> Non
         return SimpleNamespace(step=step_name, rows_affected=0, status="completed")
 
     monkeypatch.setattr(h, "_do_step", fake_do_step)
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", _no_mark)
     await h._saga_namespace("o", ["lme-1"], completed=set(), row={}, external=False)
     assert calls.index("entity_graph.delete") == calls.index("graph_links.delete") + 1
 

@@ -158,9 +158,10 @@ bench by label.
 - **`bot`** is the bot behind a call, by its name, from the ledger row's `bot` column;
   a call with no bot behind it reads `''`.
 - **`source`** is the registered knowledge source a row books to, the
-  `args['source_id']` of its ledger row, and each row also carries `source_name`. A
-  source's sync turn writes one `worker.knowledge_source_sync.turn` row (or
-  `worker.knowledge_source_requests.turn` for a requested turn) in the source's
+  `args['source_id']` of its ledger row: the ledger's own entry, the source a request
+  proved or a worker pass ran for, never an argument of the call. Each row also carries
+  `source_name`. A source's sync turn writes one `worker.knowledge_source_sync.turn` row
+  (or `worker.knowledge_source_requests.turn` for a requested turn) in the source's
   namespace, with what the turn spent, whether or not it spent anything. A turn that
   failed, was blocked or was rate limited counts in `errors`, with its sync status as
   the row's `error_code`; one that raised, with the exception's name. Mining books
@@ -262,7 +263,8 @@ What the measures leave out:
   (`worker.decision_mining st_<id>`) and `loom rechunk --source` run
   (`cli.rechunk st_<id>`) once a document of it spent. Decision mining or a rechunk run
   that spent nothing, a removed source's retirement, other worker passes, private work (whose
-  statements carry an empty `log_comment`) and statements already rotated out of
+  statements carry no request id, in `log_comment` or `query_id`: an empty `log_comment`,
+  or the op's name alone for an audit page's reads) and statements already rotated out of
   `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and
   reused for calls of the same operation in the org counts the statements of all of them
   in each of their rows.

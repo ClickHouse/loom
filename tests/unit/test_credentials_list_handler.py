@@ -16,7 +16,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import fail_closed
 from server.auth.consent import Consent
-from server.core import admission, ch_params, pg
+from server.core import admission, ch_params, pg, request_work
 from server.core.admission import PayloadTooLargeError
 from server.core.cell import ORG_MAX_BYTES
 from server.core.errors import AuthInsufficientError, ValidationError
@@ -227,7 +227,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(handler.source_credentials, "references", references)
     monkeypatch.setattr(handler.machines, "listed", bots)
     monkeypatch.setattr(handler.tracker_sources, "credential_facts", facts)
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(
         fail_closed,
         "note_answered_unverified",

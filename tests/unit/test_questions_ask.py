@@ -39,7 +39,7 @@ from server.core.errors import (
 from server.memory.api.models_decision import DecisionPrecedentsInput, DecisionRow
 from server.memory.app import blacklist_guard
 from server.memory.app.blacklist_guard import BlacklistPattern
-from server.memory.app.decisions import decision_key
+from server.memory.domain.decision_scope import decision_key
 from server.observability import degradations
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tasks.api.models_question import QuestionAskInput, QuestionOption

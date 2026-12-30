@@ -147,7 +147,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             return None
         return next(a for a in w.accounts if a.lower() == subject.lower())
 
-    async def store_grant(input: GrantsCreateInput, *_a: Any, issuer: str | None = None) -> Granted:
+    async def store_grant(
+        input: GrantsCreateInput, *_a: Any, issuer: str | None = None, checked: bool = False
+    ) -> Granted:
         # Written under the handle a verified email ties to, as the real one writes it.
         input = input.model_copy(update={"subject": canonical_of(input.subject)})
         if w.cancel is not None:
@@ -162,6 +164,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         if not w.grant_lands:
             w.grants.append((input, issuer))
         return Granted(datetime.now(UTC), input.subject, [], input.expires_at)
+
+    async def unchecked(*_a: Any, **_k: Any) -> None:
+        return None
 
     async def account_grant_role(org: str, namespace: str, account: str) -> Role | None:
         return w.maker_roles.get(account)
@@ -213,6 +218,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr("server.auth.aliases.canonical_subject", canonical)
     monkeypatch.setattr("server.auth.aliases.verified_owner", verified_owner)
     monkeypatch.setattr(mod, "store_grant", store_grant)
+    # The grant's checks that hold no claim, which the immediate grant runs before
+    # `store_grant`, belong to the faked write too.
+    monkeypatch.setattr(mod, "check_grant", unchecked)
     monkeypatch.setattr(mod, "account_grant_role", account_grant_role)
     monkeypatch.setattr(mod, "creator_account_active", account_active)
     monkeypatch.setattr(mod, "is_revoked", lambda subject, **_: subject in w.revoked)

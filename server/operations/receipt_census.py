@@ -107,7 +107,8 @@ _CONFIG_OPS: Final = (
     "knowledge.legal_hold.release", "knowledge.legal_hold.update", "knowledge.source.add",
     "knowledge.source.check", "knowledge.source.inspect", "knowledge.source.list",
     "knowledge.source.rotate", "knowledge.source.set_rules", "knowledge.source.update",
-    "knowledge.source.worker_assign", "knowledge.suites.get", "live.source.add",
+    "knowledge.source.worker_assign", "knowledge.source.worker_assign_preview",
+    "knowledge.suites.get", "live.source.add",
     "live.source.approve", "live.source.check", "live.source.list", "live.source.rotate",
     "memory.definitions.list", "memory_schema.list", "namespace.confirm_ontology",
     "namespace.export_ontology", "namespace.guide_get", "namespace.guide_history",
@@ -115,7 +116,7 @@ _CONFIG_OPS: Final = (
     "namespace.plan_ontology", "namespace.apply_ontology",
     "org.model_calls", "org.register_ontology", "org.list_ontology",
     "org.set_inherited_ontology", "org.export_ontology", "org.plan_ontology",
-    "org.apply_ontology",
+    "org.apply_ontology", "org.public_grants", "org.set_public_grants",
     "org.set_model_calls", "policy.list", "policy.set", "stewardship.assign", "stewardship.get",
     "stewardship.list",
 )  # fmt: skip

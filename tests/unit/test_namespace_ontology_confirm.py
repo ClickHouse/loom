@@ -69,7 +69,11 @@ def erased(monkeypatch: pytest.MonkeyPatch) -> set[str]:
 @pytest.fixture(autouse=True)
 def caller(monkeypatch: pytest.MonkeyPatch) -> None:
     """An admin who reads RID (acme/billing) and not HIDDEN (acme/secret)."""
-    monkeypatch.setattr(auth_ctx, "current_auth", lambda: SimpleNamespace(subject="a@x"))
+    monkeypatch.setattr(
+        auth_ctx,
+        "current_auth",
+        lambda: SimpleNamespace(subject="a@x", wields_platform_admin=False),
+    )
     monkeypatch.setattr(
         onto,
         "repositories_by_id",

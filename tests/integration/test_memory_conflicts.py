@@ -656,7 +656,11 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
     """Under `newest_wins`, a session writes `deploy.window` as an `external` source over
     another session's asserted row of it. The inline check skips its own key (`clear`),
     and the older row's higher standing refuses its retirement: both rows are flagged.
-    Fails when the write answers `active` for the row it stored as `conflicted`."""
+    `conflicts.list` then names the class of the copied row and none for the row written
+    in Loom, whole and under `fields`, where each row keeps its `memory_id`.
+    Fails when the write answers `active` for the row it stored as `conflicted`, or when
+    the listing names a class for the row written in Loom, none for the copied row, or
+    leaves `memory_id` out under `fields`."""
     from loom import Agent
 
     ns = f"conf-{uuid.uuid4().hex[:6]}"
@@ -687,6 +691,15 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
         )
         stored = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s2"})
         kept = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s1"})
+        listing = {"org": ORG, "namespace": ns, "fresh": True}
+
+        # The queue follows publication.
+        async def both_listed():
+            found = await a.transport.post("/v1/conflicts.list", listing)
+            return found if len(found["rows"]) == 2 else None
+
+        whole = await eventually(both_listed, description="both conflict rows in the queue")
+        lean = await a.transport.post("/v1/conflicts.list", {**listing, "fields": ["value"]})
     (suggestion,) = advice["suggestions"]
     assert suggestion["decision"] == "revise"
     assert "At least one other memory shares this key" in suggestion["rationale"]
@@ -694,6 +707,10 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
     assert written["conflict_verdict"] == "clear", written
     assert (written["status"], stored["status"]) == ("conflicted", "conflicted"), written
     assert (kept["memory_id"], kept["status"]) == (held["memory_id"], "conflicted")
+    for page in (whole, lean):
+        named = {r["memory_id"]: r.get("source_class") for r in page["rows"]}
+        assert named == {written["memory_id"]: "external", held["memory_id"]: None}
+    assert all("value" in r and "version" not in r for r in lean["rows"])
 
 
 @pytest.mark.asyncio
@@ -845,6 +862,94 @@ async def test_pinned_short_circuits_conflicting_write(
         # And the pinned row's memory_id is what the caller saw
         assert got["pinned"] is True
         del pinned  # variable referenced for debugging if the assertion fails
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["allow", "revise", "contract", "bulk"])
+async def test_a_decision_on_one_pair_keeps_the_remaining_comparisons(
+    control_plane_url, mint_test_token, decision: str
+) -> None:
+    """Three mutually disputed claims. Settle just the first two, then
+    decide each remaining pair using the IDs the queue still offers."""
+    from loom import Agent, LoomError
+
+    ns = f"peers-{uuid.uuid4().hex[:8]}"
+    token = mint_test_token(org=ORG, namespaces=[ns], roles=["admin", "writer"])
+    scope = {"org": ORG, "namespace": ns}
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=token
+    ) as a:
+        await a.namespaces.register(
+            owner_email="test-suite",
+            conflict_threshold=0.60,
+            default_conflict_policy="manual_review",
+        )
+        ids = []
+        for month, limit in enumerate([12, 40, 65], 1):
+            key = f"sync/rule-{month}"
+            result = await a.memory.set(
+                key,
+                f"The maximum retry count for the sync service is {limit} attempts per batch.",
+                valid_at=datetime(2025, month, 2, tzinfo=UTC),
+                memory_type="semantic",
+                labels=[],
+                wait_for_verdict=True,
+            )
+            ids.append(result["memory_id"])
+            await _wait_for_embedding(a, "maximum retry count", key)
+        old, current, other = ids
+
+        async def pairs(want: set[frozenset[str]]) -> dict[str, Any] | None:
+            page = await a.transport.post("/v1/conflicts.list", {**scope, "fresh": True})
+            rows = {v["memory_id"]: v for v in page["rows"]}
+            actual = {
+                frozenset([mid, p])
+                for mid, row in rows.items()
+                for p in row["conflict_with"]
+                if p in rows and mid in rows[p]["conflict_with"]
+            }
+            if actual != want or set(rows) != {mid for pair in want for mid in pair}:
+                return None
+            return page
+
+        original = {frozenset([old, current]), frozenset([old, other]), frozenset([current, other])}
+        visible = await eventually(lambda: pairs(original), description="three open pairs")
+        before = {r["memory_id"]: r for r in visible["rows"]}
+        pair = {"memory_id": current, "peer_id": old}
+        if decision == "bulk":
+            item = {
+                **pair,
+                "memory_sha256": before[current]["content_sha256"],
+                "peer_sha256": before[old]["content_sha256"],
+            }
+            out = await a.transport.post("/v1/conflicts.bulk_accept", {**scope, "items": [item]})
+        else:
+            out = await a.transport.post(
+                "/v1/conflicts.resolve", {**scope, **pair, "decision": decision}
+            )
+        assert out["resolved"], out
+        remaining = (
+            [old, current] if decision == "allow" else [old if decision == "contract" else current]
+        )
+        if decision == "allow":
+            # Neither of the two remaining comparisons can be changed by
+            # submitting the same decision on an unmarked pair.
+            with pytest.raises(LoomError) as refusal:
+                await a.transport.post(
+                    "/v1/conflicts.resolve", {**scope, **pair, "decision": "allow"}
+                )
+            assert refusal.value.status == 422
+        while remaining:
+            want = {frozenset([kept, other]) for kept in remaining}
+            await eventually(
+                lambda want=want: pairs(want), description="other comparisons still open"
+            )
+            chosen = await a.transport.post(
+                "/v1/conflicts.resolve",
+                {**scope, "memory_id": remaining.pop(), "peer_id": other, "decision": "allow"},
+            )
+            assert chosen["resolved"]
+        await eventually(lambda: pairs(set()), description="all comparisons settled")
 
 
 @pytest.mark.asyncio

@@ -295,9 +295,7 @@ async def test_a_cached_answer_is_keyed_by_each_claim_its_prompt_prints(
     """Fails when the provider call over a window that prints another definition's text
     is cached under the window's rows alone: `memory.redact` and a user erasure delete
     cached text by the keys the cache row lists."""
-    import contextvars
-
-    from server.llm.cache import current_window_keys
+    from server.llm.cache import current_window_keys, set_window_keys
 
     seen: list[tuple[str, ...]] = []
 
@@ -309,16 +307,16 @@ async def test_a_cached_answer_is_keyed_by_each_claim_its_prompt_prints(
     _put(namespace, (A, THIRTY), (B, NINETY))
     [hit] = await _attach(_definition(A, THIRTY))
     llm = _Keyed()
-    await synthesis._synthesize(llm, QUESTION, [_plain("m1", "sign-in is per account"), hit])
+    window = [_plain("m1", "sign-in is per account"), hit]
+    # The synthesis, the judge and the premise check store the keys the ask publishes
+    # for its pool.
+    synthesis._publish_window_keys(window, [])
+    try:
+        await synthesis._synthesize(llm, QUESTION, window)
+    finally:
+        set_window_keys([])
     assert NINETY["body"] in llm.calls[-1][1]
     assert seen == [("m1", A, B)]
-
-    # The judge and the selector run under the keys the ask publishes for its pool.
-    def published() -> tuple[str, ...]:
-        synthesis._publish_window_keys([hit])
-        return current_window_keys()
-
-    assert contextvars.copy_context().run(published) == (A, B)
 
 
 async def test_a_claim_that_is_also_a_window_row_is_printed_once_with_the_mark(
@@ -768,11 +766,13 @@ async def test_twenty_concurrent_asks_on_a_disputed_name_store_no_precedent_and_
 
 
 async def test_an_unread_mark_adds_the_note_and_no_latest_word_note(
-    namespace: dict[str, Any], ask_env: SimpleNamespace
+    namespace: dict[str, Any], ask_env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The mark is held past its deadline. Fails when the ask then tells its reader that
     the later-dated memory is current, does not name the unread mark, or stores the
     answer."""
+    for module in (guidance, dispute_mark):
+        monkeypatch.setattr(module, "MARK_TIMEOUT_S", 0.2)
     _put(namespace, (A, THIRTY), (B, NINETY))
     namespace["hold"] = asyncio.Event()  # never set: the locate does not answer
     ask_env.llm.text = "An active user signed in during the last 30 days [definition/a]."

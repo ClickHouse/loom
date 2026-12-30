@@ -79,10 +79,11 @@ jobs:
   # and one reading a replica behind (tests/integration/test_governance_journal_load.py),
   # and removals with a replica stopped or killed
   # (tests/integration/test_governance_journal_replicas.py, whose three-replica case skips:
-  # the job starts two). Both run in one pytest session, which boots each stack's server
-  # once.
+  # the job starts two). Then sequentially consistent reads after a delete empties the last
+  # quorum part (tests/integration/test_quorum_parts_replicas.py). All run in one pytest
+  # session, which boots each stack's server once.
   governance-journal-load:
-    name: Governance journal on two replicas
+    name: Governance journal and quorum reads on two replicas
     needs: clickhouse
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -105,8 +106,9 @@ jobs:
       LOOM_LLM_PROVIDER: fake
       # The server whose databases the Postgres stack creates (dev/ci_start_postgres.sh).
       LOOM_PG_DSN: postgres://loom:loomdev@localhost:5432/loom
-      LOOM_PG_STANDBY: "0"
       LOOM_GOVERNANCE_JOURNAL_LOAD_S: "600"
+      # A process outside the compose deployment must say who launched it.
+      LOOM_INSTANCE_LABEL: "ci:cell-nightly"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,11 +144,12 @@ jobs:
           echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
       - name: Start two ClickHouse replicas
         run: docker compose -f dev/docker-compose.ch-replicas-2.yml up -d --wait
-      - name: Load each store for 10 minutes, then journal removals with a replica stopped or killed
+      - name: Load each store for 10 minutes, journal removals without a replica, read past an emptied part
         run: >-
           .venv/bin/python -m pytest -q -p no:cacheprovider -m replicated_ch
           tests/integration/test_governance_journal_load.py
           tests/integration/test_governance_journal_replicas.py
+          tests/integration/test_quorum_parts_replicas.py
       - name: Stop the replicas
         if: always()
         run: docker compose -f dev/docker-compose.ch-replicas-2.yml down -v

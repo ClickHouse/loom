@@ -16,6 +16,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/fault-gate.yml
+      - deploy/clickhouse-config/system_logs.xml
       - dev/ci_start_postgres.sh
       - dev/clickhouse-shard/**
       - dev/docker-compose.ch-replicas-2.yml
@@ -73,7 +74,7 @@ jobs:
             timeout: 280
           - profile: clickhouse # 221 minutes
             timeout: 255
-          - profile: content # 153 minutes
+          - profile: content # 159 minutes
             timeout: 175
     timeout-minutes: ${{ matrix.timeout }}
     env:

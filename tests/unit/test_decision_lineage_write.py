@@ -23,10 +23,9 @@ from server.knowledge.domain.discussion import Participant, Turn, TurnMap
 from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decision_lineage
 from server.memory.app import decision_lineage_write as placing
-from server.memory.app import decisions as svc
 from server.memory.domain import decision_extract as dx
 from server.memory.domain.decision_lineage_links import ScopeLink
-from server.memory.domain.decision_scope import scope_of
+from server.memory.domain.decision_scope import decision_key, scope_of
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.store import WriterRecord
@@ -445,7 +444,10 @@ async def _placed(
     """The candidate placed with its own search, as the extractor places one."""
     hits = placing.CandidateHits(ctx.org, ctx.scope.store, inp, top_k=20, rolling=False)
     reads = reads or _reads(ctx)
-    return await placing.place_candidate(ctx, inp, quotes, people, hits, reads, names=names)
+    key = ctx.scope.key(inp.category, inp.scenario)
+    return await placing.place_candidate(
+        ctx, inp, quotes, people, hits, reads, key=key, names=names
+    )
 
 
 def _verdict(key: str, verdict: str, quotes: list[str] | None = None) -> str:
@@ -460,7 +462,7 @@ def planes(monkeypatch: pytest.MonkeyPatch) -> _Planes:
 
 
 def _key() -> str:
-    return svc.decision_key("design:joins", "Hash join memory")
+    return decision_key("design:joins", "Hash join memory")
 
 
 async def test_a_restatement_adds_an_edge_on_the_current_version(planes: _Planes) -> None:
@@ -575,7 +577,9 @@ async def test_an_extractors_decision_other_writers_crowd_out_is_found_by_its_ow
     planes.add("decision:other")
     hits = placing.CandidateHits("o", "ns", _inp(), top_k=1, rolling=False)
     ctx = planes.ctx()
-    placed = await placing.place_candidate(ctx, _inp(), _quotes(), None, hits, _reads(ctx))
+    inp = _inp()
+    key = ctx.scope.key(inp.category, inp.scenario)
+    placed = await placing.place_candidate(ctx, inp, _quotes(), None, hits, _reads(ctx), key=key)
     assert placed == placing.Placed("restated", "decision:other")
     assert planes.search_agents == ["*", EXTRACTOR_AGENT]
 

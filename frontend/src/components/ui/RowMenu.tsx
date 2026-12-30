@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useRef } from "react";
 import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { GatedItem, menuReasons } from "./GatedItem";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
@@ -10,6 +10,8 @@ export interface RowMenuItem {
   label: string;
   icon?: IconName;
   onSelect: () => void;
+  /** An action that reveals an inline control can focus it when the menu releases focus. */
+  focusOnClose?: () => HTMLElement | null | undefined;
   /** A destructive action: Click UI's danger item. */
   danger?: boolean;
   disabled?: boolean;
@@ -47,6 +49,14 @@ export function RowMenu({ name, items, tabIndex, onOpen, busy }: RowMenuProps) {
   const label = `Actions for ${name}`;
   const prefix = useId();
   const { onTriggerFocus, onCloseAutoFocus } = useMenuFocusReturn();
+  const destination = useRef<RowMenuItem["focusOnClose"]>(undefined);
+  const restoreFocus = (event: Event) => {
+    const target = destination.current?.();
+    destination.current = undefined;
+    if (!target) return onCloseAutoFocus();
+    event.preventDefault();
+    target.focus();
+  };
   const { idOf, lines } = menuReasons(
     items.map((i) => i.reason),
     prefix,
@@ -66,7 +76,7 @@ export function RowMenu({ name, items, tabIndex, onOpen, busy }: RowMenuProps) {
         />
       </MenuTrigger>
       {/* Radix names the menu after its trigger; the label names it instead. */}
-      <Dropdown.Content align="end" aria-label={label} aria-labelledby={undefined} onCloseAutoFocus={onCloseAutoFocus}>
+      <Dropdown.Content align="end" aria-label={label} aria-labelledby={undefined} onCloseAutoFocus={restoreFocus}>
         {items.map((item) => (
           <GatedItem
             key={item.label}
@@ -74,7 +84,10 @@ export function RowMenu({ name, items, tabIndex, onOpen, busy }: RowMenuProps) {
             disabled={item.disabled}
             reason={item.reason}
             describedBy={item.reason ? idOf(item.reason) : undefined}
-            onSelect={item.onSelect}
+            onSelect={() => {
+              destination.current = item.focusOnClose;
+              item.onSelect();
+            }}
           >
             {/* Not Dropdown.Item's `icon`: Click UI names that svg after the icon, so the
                 item's spoken name would carry it. */}

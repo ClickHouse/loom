@@ -86,6 +86,9 @@ class CodeIngestResult:
     # Every (org, namespace) a cut or a held model call stopped this pass before it was
     # served in full: its parser tier is not known healthy from this pass.
     unserved: set[tuple[str, str]] = field(default_factory=set)
+    # Every (org, namespace) whose commits did not wait this pass: it landed one, or its
+    # watermark was at the fetched head.
+    unblocked: set[tuple[str, str]] = field(default_factory=set)
     budget_s: float = 0.0
     elapsed_s: float = 0.0
     # Per-file resolution reads the rounds answered from memory / sent on.

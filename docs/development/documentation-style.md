@@ -79,7 +79,7 @@ Use these spellings everywhere; the [glossary](../glossary.md) defines them.
 - Source references are `path/to/file.py` plus the symbol: `server/workers/registry.py` (`_WORKERS`). No line numbers.
 - Diagrams are Mermaid, only where a flow is clearer drawn than written, under ~20 nodes.
 - Tables for options and comparisons; prose for reasoning.
-- Relative links between docs. `tests/unit/test_doc_links.py` checks every relative link and anchor under `docs/` and the root Markdown files.
+- Relative links between docs. `tests/unit/test_doc_links.py` checks every relative link and anchor under `docs/` and `deploy/` and in the root Markdown files.
 
 ## Generated pages
 

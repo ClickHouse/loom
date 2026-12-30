@@ -71,7 +71,7 @@ EXEMPT: dict[str, str] = {
     "loom.instance_transfers": "a platform admin's transfer ledger, keyed by id; its namespaces name what an export copies",
     "loom.document_rules": "the name's document rules (a repository id and a switch); no content, and the namespace erasure deletes them",
     "loom.content_batch_logs": (
-        "a content writer's batches, kept 8 days to replay onto a restored shard: keyed by "
+        "a content writer's batches, kept 9 days to replay onto a restored shard: keyed by "
         "the directory's ids and no name. No read serves them: a writer that takes a bucket's "
         "lease reads the newest one to close the batch it left open. The erasure step that "
         "will delete a namespace's rows and give the name a fresh `ns_id` (`content.drop`) is "
@@ -169,6 +169,8 @@ EXEMPT: dict[str, str] = {
         "no content, and it is built only from the name's own rows of the class's tables",
     ),
     "loom.chunk_term_freq": _DERIVED,
+    "loom.content_term_stats": _DERIVED,
+    "loom.content_org_lists": _DERIVED,
     "loom.memory_term_freq": _DERIVED,
     "loom.memory_doc_stats": _DERIVED,
     "loom.session_term_freq": _DERIVED,
@@ -202,6 +204,11 @@ EXEMPT: dict[str, str] = {
     "loom.address_aliases": (
         "the rows of loom.address_alias_owners ordered by alias; its view fills that table, "
         "which the check reads"
+    ),
+    "loom.knowledge_presenter_listing": (
+        "what each presenter's account listed: addresses and edit times, no content, beside "
+        "the presenter's loom.knowledge_source_presenters row, which the check reads; the "
+        "source's removal and the namespace erasure delete both"
     ),
     "loom.decision_proposals": (
         "a proposal belongs to a decision with the matching key, whose rows the lookup "
@@ -352,6 +359,14 @@ PG_EXEMPT: dict[str, str] = {
     "loom.content_source_keys": (
         "the keys a content namespace's shard rows are sealed under, wrapped, and the count "
         "of each source's keys; no content"
+    ),
+    "loom.content_hold_keys": (
+        "a legal hold's key on a content namespace, wrapped, no content; a namespace with an "
+        "active hold is never removed, and the release leg deletes the key"
+    ),
+    "loom.content_hold_source_keys": (
+        "the source keys a legal hold keeps, wrapped under the hold's key, no content; the "
+        "release leg deletes them with the hold's key"
     ),
     "loom.content_key_retirements": (
         "an org's retirement state; its cursor names the namespace a key pass reached, no content"

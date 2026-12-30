@@ -54,6 +54,7 @@ from server.core.errors import (
 from server.core.label_scope import QUESTION_READERS_MIGRATION
 from server.core.naming import SENTINEL, WILDCARD_REFUSED
 from server.core.pg_lease import PublicationPending
+from server.core.principals import HUMAN_PREFIX
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_decision import (
     DecisionPrecedentsInput,
@@ -68,11 +69,11 @@ from server.memory.app.decision import (
     handle_decision_record,
 )
 from server.memory.app.decision_trust import apply_trust
-from server.memory.app.decisions import decision_key, fields_without_key_text
+from server.memory.app.decisions import fields_without_key_text
 from server.memory.app.labels import Line
 from server.memory.app.provenance import label_actor
 from server.memory.domain.decision_provenance import DecisionProvenance
-from server.memory.domain.trust import HUMAN_PREFIX
+from server.memory.domain.decision_scope import decision_key
 from server.memory.domain.worklist import Caller, Entry
 from server.observability import degradations, invocation
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
@@ -269,7 +270,7 @@ async def handle_question_ask(input: QuestionAskInput) -> QuestionAskOutput:
     _validate(input, texts)
     run, addressed_to = await _asking_run(input)
     inbox_name = _inbox_name(input.to, run.namespace)
-    subject = _caller_subject()
+    subject = _caller_subject(input.org)
     key = input.idempotency_key or derived_key(
         run.namespace, run.run_id, texts.question, [o.id for o in input.options]
     )

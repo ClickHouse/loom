@@ -3,12 +3,14 @@ and ClickHouse shard databases of the test's own (LOOM_PG_DSN, LOOM_CH_*)
 (docs/architecture/content-shards.md#vectors-of-record,
 docs/architecture/content-shards.md#a-change-of-model): a placement names the content model;
 a writer's reuse reads one version's vectors through the key prefix and writes them back
-under the new version's digest; a switch queues the live chunks the new model lacks, flips
-once the new space holds every chunk the serving one does, a chunk written meanwhile and
-queued under both included, and deletes the old model's vectors (by a patch part, with no
+under the new version's digest; a switch queues the live chunks the new model lacks that
+the serving one has or waits for, never one outside its org's embedding cap, flips once the
+new space holds every chunk the serving one does, a chunk written meanwhile and queued under
+both included, and deletes the old model's vectors (by a patch part, with no
 mutation), codes, centres and queued chunks of that namespace alone, under its journal path;
-and a boot that changes the model again retires a switch's space, which a step deletes
-before the next switch starts."""
+a chunk the new model refused, its row parked, neither holds the flip back nor is queued
+again, and the flip deletes its row; and a boot that changes the model again retires a
+switch's space, which a step deletes before the next switch starts."""
 
 from __future__ import annotations
 
@@ -21,13 +23,15 @@ from typing import Any
 import numpy as np
 import pytest
 
-from server.core import content_directory, content_placement, governance_journal, pg
+from server.core import ch, content_directory, content_placement, governance_journal, pg
 from server.erasure.store import census
 from server.knowledge.app import model_switch
 from server.knowledge.app.content_vectors import NewChunk, Version, reuse
 from server.knowledge.domain import content_vectors as cv
 from server.knowledge.domain.content_seal import DocumentKey, input_digest
+from server.knowledge.store import content_metering
 from server.knowledge.store import content_vectors as store
+from server.knowledge.store import embed_queue as queue_store
 from server.settings import settings
 from tests.integration._content_shards import Shards, own_shards
 from tests.integration._resources import unique_org
@@ -41,6 +45,8 @@ NEW = f"prefix:1024:{MODEL}"
 RNG = np.random.default_rng(11)
 # A content version is the writer's clock in nanoseconds.
 VERSION = 1_700_000_000_000_000_000
+# When the writer queued a chunk: one time for each model's row of it.
+WRITTEN_AT = datetime(2026, 1, 2, 3, 4, 5, 678000)
 
 
 @pytest.fixture
@@ -54,7 +60,13 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
     monkeypatch.setattr(governance_journal, "STRICT", True)
     monkeypatch.setattr(governance_journal, "_census", census.content_tables())
     async with own_shards(monkeypatch) as found:
-        yield found
+        # A retired model's space drops the org's lists under it, on the cell.
+        cell = ch.get_client()
+        await cell.connect()
+        try:
+            yield found
+        finally:
+            await cell.disconnect()
 
 
 async def _place(org: str, namespace: str, shard: int) -> content_directory.Entry:
@@ -301,6 +313,10 @@ async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_a
     await _version(client, team, 2, VERSION + 1, 2, (OLD,))
     await _version(client, team, 2, VERSION + 2, 1, (OLD,))
     await _version(client, wiki, 1, VERSION, 2, (OLD,))
+    # team: document 4's live chunk, outside its org's embedding cap: no vector and never
+    # queued, so the backfill queues it under neither model and the flip does not wait.
+    await _head(client, team, 4, VERSION, "live", 1)
+    await _version(client, team, 4, VERSION, 1, ())
 
     monkeypatch.setattr(settings, "content_embedding_model", "")
     started = await model_switch.start_at_boot()
@@ -335,7 +351,9 @@ async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_a
     ] == [
         (d, v, c, org, "team", "writer", "-", "-", v // 1_000_000 * 1_000_000) for d, v, c in live
     ]
-    assert await store.unembedded(client, team.org_id, team.ns_id, NEW) == len(live)
+    # Both counts hold document 4's chunk, which neither space has.
+    assert await store.unembedded(client, team.org_id, team.ns_id, NEW) == len(live) + 1
+    assert await store.unembedded(client, team.org_id, team.ns_id, OLD) == 1
     # Queued under NEW alone, so a second step reads the queue and queues nothing again.
     assert await store.queued_alone(client, team.org_id, team.ns_id, OLD, NEW)
     assert await model_switch.advance(team) == team
@@ -364,19 +382,15 @@ async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_a
             hidden_passage=0,
         )
         await client.insert("vectors", [row])
-    hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0, tzinfo=None)
-    drained = {
-        "org_id": team.org_id,
-        "ns_id": team.ns_id,
-        "hour": hour,
-        "metric": store.unembedded_metric(NEW),
-        "value": -len(live),
-        "org": org,
-        "namespace": "team",
-    }
-    await client.insert("metering", [drained])
-    # A document written meanwhile: its chunk is queued and counted under both models, with
-    # no vector yet, so neither space has it and the flip does not wait for it.
+
+    def count(model: str, delta: int) -> dict[str, Any]:
+        metric = store.unembedded_metric(model)
+        return content_metering.count_row(team.org_id, team.ns_id, org, "team", metric, delta)
+
+    await client.insert("metering", [count(NEW, -len(live))])
+    # A document written meanwhile: its chunk is queued and counted under both models, at
+    # one time as the writer queues it, with no vector yet, so neither space has it and the
+    # flip does not wait for it.
     await _head(client, team, 3, VERSION + 3, "live", 1)
     await _version(client, team, 3, VERSION + 3, 1, ())
     for model in (OLD, NEW):
@@ -390,10 +404,10 @@ async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_a
             "org": org,
             "namespace": "team",
             "agent": "writer",
+            "ins_time": WRITTEN_AT,
         }
         await client.insert("embed_queue", [written])
-        counted = {**drained, "metric": store.unembedded_metric(model), "value": 1}
-        await client.insert("metering", [counted])
+        await client.insert("metering", [count(model, 1)])
     assert not await store.queued_alone(client, team.org_id, team.ns_id, OLD, NEW)
     # The queue read groups in key order, so it stops at the first chunk queued under NEW
     # alone.
@@ -420,8 +434,8 @@ async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_a
     for table in ("vectors", "vector_codes", "vector_centres", "embed_queue"):
         assert await _count(client, table, team, OLD) == 0, table
     assert await _count(client, "vectors", team, NEW) == len(live)
-    # Document 3's chunk still counts under NEW; OLD's count went with its space.
-    assert await store.unembedded(client, team.org_id, team.ns_id, NEW) == 1
+    # Documents 3's and 4's chunks still count under NEW; OLD's count went with its space.
+    assert await store.unembedded(client, team.org_id, team.ns_id, NEW) == 2
     assert await store.unembedded(client, team.org_id, team.ns_id, OLD) == 0
     assert await _count(client, "vectors", wiki, OLD) == 2
     assert await _count(client, "vector_codes", wiki, OLD) == 2
@@ -439,6 +453,108 @@ async def test_a_switch_flips_once_the_new_space_holds_the_serving_ones_chunks_a
         parameters={"db": database},
     ).result_rows[0][0]
     assert mutations == 0
+
+
+async def test_a_chunk_queued_under_the_serving_model_is_queued_beside_it_under_the_new_one(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A backfill queues a chunk whose serving vector has not landed at its queue row's
+    time, so the drain reads its rows under both models together; a chunk with a serving
+    vector at its version's own time."""
+    org = unique_org("cv-beside")
+    shard = shards.pooled[0]
+    team = await _place(org, "team", shard)
+    client = await content_directory.writer_client(shard)
+    await _head(client, team, 1, VERSION, "live", 1)
+    await _version(client, team, 1, VERSION, 1, (OLD,))
+    await _head(client, team, 2, VERSION + 1, "live", 1)
+    await _version(client, team, 2, VERSION + 1, 1, ())
+    serving = {
+        "org_id": team.org_id,
+        "ns_id": team.ns_id,
+        "doc_key": _doc(2),
+        "content_version": VERSION + 1,
+        "chunk": 0,
+        "model": OLD,
+        "org": org,
+        "namespace": "team",
+        "agent": "writer",
+        "ins_time": WRITTEN_AT,
+    }
+    await client.insert("embed_queue", [serving])
+    monkeypatch.setattr(settings, "content_embedding_model", "")
+    [team] = [e for e in await model_switch.start_at_boot() if e.org == org]
+    assert await model_switch.advance(team) == team
+    rows = await client.query_all(
+        "SELECT doc_key, model, toUnixTimestamp64Milli(ins_time) AS at FROM embed_queue "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+        "ORDER BY doc_key, model",
+        {"org_id": team.org_id, "ns_id": team.ns_id},
+    )
+    written = int(WRITTEN_AT.replace(tzinfo=UTC).timestamp() * 1000)
+    assert [(int.from_bytes(r["doc_key"], "big"), r["model"], r["at"]) for r in rows] == [
+        (1, NEW, VERSION // 1_000_000),
+        (2, NEW, written),
+        (2, OLD, written),
+    ]
+
+
+async def test_a_chunk_the_new_model_refused_lets_the_switch_flip_and_its_parked_row_go(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The drain parked chunk 1's row under the new model, which refused it as too long
+    (`embed_queue.park`): the switch neither queues it again nor waits for it, flips once
+    chunk 0's new vector landed, counts chunk 1 without a new vector, and its delete of the
+    old space takes the parked row."""
+    org = unique_org("cv-refused")
+    shard = shards.pooled[0]
+    team = await _place(org, "team", shard)
+    client = await content_directory.writer_client(shard)
+    await _head(client, team, 1, VERSION, "live", 1)
+    await _version(client, team, 1, VERSION, 2, (OLD,))
+    monkeypatch.setattr(settings, "content_embedding_model", "")
+    [team] = [e for e in await model_switch.start_at_boot() if e.org == org]
+    assert await model_switch.advance(team) == team
+    rows = await client.query_all(
+        "SELECT chunk, toUnixTimestamp64Milli(ins_time) AS at FROM embed_queue "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model:String}",
+        {"org_id": team.org_id, "ns_id": team.ns_id, "model": NEW},
+    )
+    at = {int(r["chunk"]): int(r["at"]) for r in rows}
+    assert sorted(at) == [0, 1]
+    # The drain lands chunk 0's new vector, and parks chunk 1's row.
+    await queue_store.settle(client, team.org_id, team.ns_id, [(at[0], _doc(1), VERSION, 0, NEW)])
+    vector = _vector(1024)
+    row = store.vector_row(
+        team.org_id,
+        team.ns_id,
+        _doc(1),
+        VERSION,
+        0,
+        NEW,
+        vector.values.tolist(),
+        vector.scale,
+        bytes(32),
+        hidden=False,
+        hidden_passage=0,
+    )
+    await client.insert("vectors", [row])
+    await queue_store.park(client, team.org_id, team.ns_id, [(at[1], _doc(1), VERSION, 1, NEW)])
+    parked = await client.query_all(
+        "SELECT chunk, model, org, namespace, agent, toUnixTimestamp64Milli(ins_time) AS at "
+        "FROM embed_queue WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
+        {"org_id": team.org_id, "ns_id": team.ns_id},
+    )
+    assert [tuple(r.values()) for r in parked] == [(1, NEW, org, "team", "writer", 0)]
+
+    assert not await store.queued_alone(client, team.org_id, team.ns_id, OLD, NEW)
+    found = await store.backfill(client, team.org_id, team.ns_id, OLD, NEW)
+    assert (found.behind, found.unqueued, found.unembedded) == (0, 0, 1)
+    assert await store.requeue(client, team.org_id, team.ns_id, OLD, NEW, beside=True) == 0
+    await model_switch.advance(team)
+    assert await _switch(shards, org, "team") == ([NEW], [])
+    assert await _count(client, "embed_queue", team, NEW) == 0
+    assert await store.unembedded(client, team.org_id, team.ns_id, NEW) == 1
 
 
 async def test_a_boot_retires_a_switchs_space_and_the_step_that_deletes_it_starts_the_next(

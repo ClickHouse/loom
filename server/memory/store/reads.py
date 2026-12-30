@@ -5,6 +5,7 @@ entity-overlap neighbours. Outputs are `MemoryRow`s or plain row dicts.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from itertools import groupby, islice
@@ -1937,6 +1938,7 @@ async def pending_heads_by_keys(
     *,
     cap: int,
     status: str = "proposed",
+    unambiguous_only: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Every live row in `status` (pending proposals by default; `rejected` for a reopen)
@@ -1944,7 +1946,8 @@ async def pending_heads_by_keys(
     `content_sha256`, the writer's `actor` and the row's `source_class`, with no value. At
     most `cap + 1` rows, so the caller can tell that the keys hold more than `cap`.
     Sequentially consistent, since a decision is written from the answer; under Postgres,
-    the authority's heads, which are whole rows."""
+    the authority's heads, which are whole rows. Publication excludes ambiguous
+    keys before applying the cap so their identities cannot displace other keys."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []
@@ -1952,8 +1955,12 @@ async def pending_heads_by_keys(
         rows = await pg_memory.live_key_heads(
             org, namespace, keys, scope=WHOLE_NAMESPACE, status=status
         )
+        if unambiguous_only:
+            counts = Counter(r["memory_key"] for r in rows)
+            rows = [r for r in rows if counts[r["memory_key"]] == 1][: cap + 1]
     else:
         ch = ch or _default_client()
+        unique = "QUALIFY count() OVER (PARTITION BY memory_key) = 1" if unambiguous_only else ""
         rows = await ch.query_all(
             f"""
             SELECT {_LOCATE_COLUMNS}, content_sha256, actor, source_class
@@ -1963,6 +1970,7 @@ async def pending_heads_by_keys(
               AND memory_key IN {{keys:Array(String)}}
               AND tombstoned_at IS NULL
               AND status = {{status:String}}
+            {unique}
             LIMIT {{cap:UInt32}}
             {_SEQUENTIAL if read_your_writes_enabled() else ""}
             """,
@@ -3501,6 +3509,34 @@ async def namespace_version(org: str, namespace: str, *, ch: _CHClient | None = 
         params={"org": org, "ns": namespace},
     )
     return int((rows[0] if rows else {}).get("v") or 0)
+
+
+async def readable_shadow_version(
+    org: str, label: LabelScope, *, kept_sets: Sequence[int] = (), ch: _CHClient | None = None
+) -> int:
+    """The newest memory version among the rows of a namespace's derived shadow that a
+    request under `label`, that namespace's label scope, may read; of the label sets
+    `kept_sets` alone when given, a person's kept rows. It is the part of a list's change
+    watermark that a write stored in the shadow alone moves, for the readers of that write
+    and for no one else. No FINAL, as `namespace_version`: the statement serves no row, and
+    each version is judged by its own label columns, so a version the request may not read
+    never raises the answer. One statement on the sort key's prefix, the shadow's rows. 0
+    when the request reads no row of the shadow."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    where = [
+        "org = {org:String}",
+        label_scope.namespaces_sql(label, params, table="loom.memory", shadows_only=True),
+    ]
+    if kept_sets:
+        params["kept_sets"] = list(kept_sets)
+        where.append("label_set_id IN {kept_sets:Array(UInt64)}")
+    with query_step_tag("readable_shadow_version"):
+        row = await ch.query_one(
+            f"SELECT max(version) AS v FROM loom.memory WHERE {' AND '.join(where)}",
+            params=params,
+        )
+    return int((row or {}).get("v") or 0)
 
 
 async def count_by_namespace(

@@ -27,6 +27,7 @@ from server.erasure.store.predicates import (
     NS_IN,
     PARENT_KEYS_IN,
     PRECEDENT_KEYS_IN,
+    PRECEDENT_NS_EQ,
     RECORD_IDS_IN,
     SUMMARY_IDS_IN,
     SUMMARY_VECTORS_IN,
@@ -35,6 +36,7 @@ from server.erasure.store.predicates import (
     USER_GRAPH_KEYS,
     USER_RECORDS_SUBQ,
     WINDOW_KEYS_IN,
+    chunk_source_user,
 )
 from server.erasure.store.scope_reads import (
     consolidated_slices,
@@ -102,12 +104,13 @@ async def delete_source_links_by_user(
     keys = await user_key_pairs(org, user_id, ch=ch)
     total = 0
     for t in _SOURCE_LINK_TABLES:
-        for part in chunks(keys):
+        chunk_links = t == "loom.memory_chunk_sources"
+        for part in slices_or_one_empty(keys) if chunk_links else chunks(keys):
             total += await delete_scoped(
                 t,
                 org=org,
-                scope_where=PARENT_KEYS_IN,
-                params={"keys": part},
+                scope_where=chunk_source_user(PARENT_KEYS_IN) if chunk_links else PARENT_KEYS_IN,
+                params={"keys": part, "uid": user_id},
                 tombstoned_by=tombstoned_by,
                 ch=ch,
             )
@@ -629,12 +632,13 @@ async def delete_records_by_user(
 async def delete_ask_precedents_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Precedent answers quote the namespace's memories; no user axis, no
-    soft-delete column → ALTER DELETE."""
+    """The precedents asked in the namespace and those whose window names a memory row
+    of it: both quote the namespace's memories. No user axis, no soft-delete column →
+    ALTER DELETE."""
     return await delete_scoped(
         "loom.memory_ask_precedents",
         org=org,
-        scope_where="namespace = {ns:String}",
+        scope_where=PRECEDENT_NS_EQ,
         params={"ns": namespace},
         ch=ch,
     )

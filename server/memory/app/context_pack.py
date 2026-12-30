@@ -911,7 +911,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         cited = label_part(f"{layer}/{entry.memory_key}")
         # A pinned or recent row is decided, and neither is refuted nor set aside (the stack
         # leaves both out): only an event, an upstream change, its scope or an unconfirmed
-        # meeting or chat decision labels it.
+        # discussion decision labels it.
         event = getattr(entry, "event", None)
         label = served_label.line_label(
             "",
@@ -1674,7 +1674,7 @@ def _put_private_notes(
     person they are for, served beside the section's budget."""
     if not packed.rendered:
         return
-    head = f"{private_notes.head_line()}\n"
+    head = f"{private_notes.head_line(st.input.org)}\n"
     st.put(
         _PRIVATE_NOTES,
         head + packed.rendered,
@@ -2765,7 +2765,7 @@ async def _pack_procedures(st: _PackState) -> None:
     match_input._serve_line = await current_serve_line(input.org, input.namespace)
     match_input._repo_tags = current_request_repos()
     out = await handle_procedure_match(match_input)
-    matches = own_procedures(list(out.matches))
+    matches = own_procedures(list(out.matches), input.org)
     explore_meta: dict[str, Any] = {}
     if matches and _explore_this_pack(input, situation):
         # Exploration: withhold the top match so the ledger learns how the run goes without

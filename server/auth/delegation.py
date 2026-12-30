@@ -112,7 +112,11 @@ class Delegated:
         session_protection: bool = False,
         answer_mirrors: bool = False,
         traffic_class: str | None = None,
+        impersonated_by: str = "",
     ) -> str:
+        """The child token for `subject`. `impersonated_by` is an assistant answer's alone:
+        the bot whose call for `subject` the answer serves (`jwt._impersonated_by_claim`),
+        which no other child carries."""
         return jwt_mod.mint_token(
             subject=subject,
             org=self.org,
@@ -145,6 +149,7 @@ class Delegated:
             delegation_group=self.delegation_group,
             aud_principal=self.aud_principal,
             credential_kind=self.credential_kind,
+            impersonated_by=impersonated_by,
         )
 
     def as_auth(self, subject: str) -> AuthInfo:
@@ -357,8 +362,9 @@ def _flat_role(
 
 
 def _child_org(parent: AuthInfo, org: str) -> str:
-    """A child lives in its parent's org; an org-wide (`*`) parent names one."""
-    if parent.org not in ("*", org):
+    """A child lives in its parent's own org: a `*` parent claims no org's namespaces
+    (`claims_org`), so it mints no child."""
+    if not parent.claims_org(org):
         raise _refuse(
             f"cannot mint a token for org {quoted_name(org)} from org {quoted_name(parent.org)}"
         )
@@ -385,7 +391,7 @@ def _child_ttl(parent: AuthInfo, ttl_seconds: int | None) -> int | None:
     if never:
         raise _refuse(
             "a token that expires cannot make one that never does; only a `loom login` "
-            "or dashboard SSO session can"
+            "or dashboard sign-in session can"
         )
     return min(ttl, left)
 

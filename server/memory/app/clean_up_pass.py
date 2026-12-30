@@ -175,7 +175,6 @@ async def _entered(org: str, namespace: str) -> tuple[set[str], int]:
             namespace,
             EVENT_TYPE,
             since=now - timedelta(days=_ENTRY_DAYS),
-            cursor=None,
             limit=_ENTRY_ROWS,
             reasons=tuple(_REASONS.values()),
         )

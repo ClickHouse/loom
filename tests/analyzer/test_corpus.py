@@ -413,6 +413,48 @@ async def test_an_erasure_step_called_with_a_moved_signature_fails_its_case(
     assert any("loom.label_sets" in sql for sql in deletes)
 
 
+async def test_every_combination_starts_from_an_empty_grant_cache() -> None:
+    """The grant cache keeps an org's value for seconds, so a read an earlier combination
+    filled would send its statement only in a render slow enough for the value to lapse,
+    and the shape set would follow the render's speed. Fails when a value one combination
+    read answers the next, which then sends no statement for it."""
+    from server.core import grant_cache
+
+    # Two kinds: each combination sends a statement for both.
+    kinds = (grant_cache.COLLECTIONS, grant_cache.PUBLICATION_REQUESTS)
+
+    def statement(kind: str) -> str:
+        return f"SELECT '{kind}'"
+
+    async def drive(ch: corpus.RecordingCH, combo: dict[str, Any]) -> None:
+        async def read(kind: str) -> None:
+            async def load(org: str) -> list[dict[str, Any]]:
+                return await ch.query_all(statement(kind), {"org": org})
+
+            await grant_cache.org_value(kind, "o", load)
+
+        # Each kind is read twice: the cache answers the second read of a combination.
+        for kind in kinds * 2:
+            await read(kind)
+
+    case = corpus.Case(
+        "grant cache",
+        "auth",
+        drive,
+        # An hour's TTL, so a value of the first combination would answer the second
+        # however slowly the host renders.
+        axes={"grant_cache_ttl_seconds": [3600.0], "combination": ["first", "second"]},
+    )
+    try:
+        run = await corpus.run_case(case)
+    finally:
+        grant_cache.clear()
+    assert not run.errors, run.errors
+    assert [(r.combo["combination"], r.sql) for r in run.rendered] == [
+        (combination, statement(kind)) for combination in ("first", "second") for kind in kinds
+    ]
+
+
 def test_shapes_file_is_in_written_form() -> None:
     """Sorted, one line per shape, the header `--write` puts there: a hand
     edit or a merge that duplicated or reordered lines shows here."""

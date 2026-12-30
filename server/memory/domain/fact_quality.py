@@ -37,6 +37,7 @@ with `source="anchor"` (the anchor and key-match pools) is never capped.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from functools import lru_cache
 from typing import Any, NamedTuple
 
@@ -350,7 +351,7 @@ def can_suppress(hit: Any, *, settled_only: bool) -> bool:
 
 
 def drop_junk_and_restatements(
-    hits: list[Any], *, settled_only: bool = False
+    hits: list[Any], *, settled_only: bool = False, prior: Sequence[Any] = ()
 ) -> tuple[list[Any], dict[str, int]]:
     """The fused pool without junk-class fact rows and without
     a fact whose claim is contained in a higher-ranked fact's (the same
@@ -362,7 +363,16 @@ def drop_junk_and_restatements(
     With `settled_only` the caller drops the undecided facts later, so one that may be
     undecided takes no other row with it. Order is kept; returns (kept, counts by reason)."""
     kept: list[Any] = []
-    seen: list[frozenset[str]] = []
+    # Earlier facts can suppress a restatement. Their ranks are settled, and a
+    # successor's borrowed similarity must never lift it above an earlier chunk.
+    seen = [
+        fact_words(h)
+        for h in prior
+        if h.source == "fact"
+        and not is_hint_key(h.memory_key)
+        and not is_replaced(h)
+        and can_suppress(h, settled_only=settled_only)
+    ]
     dropped: dict[str, int] = {}
     for h in hits:
         src = str(getattr(h, "source", "fact") or "fact")

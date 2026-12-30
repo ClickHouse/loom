@@ -16,10 +16,11 @@ monotonic deadline and the caller's reach:
 
 1. **Classify.** Every leg is checked before any starts, all checks at once: the caller
    reads the registration's namespace, and the operation's audience when it names one
-   (`not_found` otherwise); the reach could be read (`unavailable: reach_unverified`
-   otherwise); a leg that reads a person's account runs only for whom its credential
-   mode allows (`skipped: owner` or `skipped: identity` otherwise,
-   [below](#whom-a-leg-runs-as)); the registration's environment tier matches the
+   (`not_found` otherwise, but `skipped: audience` for a namespace the caller reads and
+   the request's audience does not, [below](#reach)); the reach could be read
+   (`unavailable: reach_unverified` otherwise); a leg that reads a person's account runs
+   only for whom its credential mode allows (`skipped: owner` or `skipped: identity`
+   otherwise, [below](#whom-a-leg-runs-as)); the registration's environment tier matches the
    deployment's or an override covers the pair (`unavailable: tier_mismatch` otherwise,
    [environment tiers](security.md#environment-tiers)), asked before its check's age,
    which a held registration's checks stop renewing; the registration serves
@@ -199,16 +200,21 @@ granted with `cut.reason: cap` and the next offset, and one it grants no page of
 `live.query` fits its calls to the reply budget once every call has answered
 (`server/live/app/query.py`). The builder measures each row as it decodes it, so a
 call's need is a prefix sum over its rows in its format. The reply with no rows is
-measured once, with each call that can store its rows answered as a cut whose handle and
-`next` are at least as long as any it is given, so the cuts never take the budget past
-its end; a call that answers whole leaves that room unused. `fairshare.allocate` shares
-what the measure leaves by water-filling: from the smallest need up, each call takes the
-lower of its need and an equal part of what is left. A call over its share keeps the
-whole rows its share covers, found by bisection on the prefix sums. The filled reply is
-then measured with `units.reply_chars`, which equals MCP's measure and bounds HTTP's,
-with the clamp entry and `degraded` notes the transport adds; what it is over is taken
-from the largest previews, a whole row at a time, at most three times before every
-preview is emptied. A routed call arrives fitted to its own share and is never cut.
+measured first, with each call that can store its rows answered as a cut whose handle
+and `next` are at least as long as any it is given, so the cuts never take the budget
+past its end; a call that answers whole leaves that room unused. It is measured with
+every time it names at its widest (`widest_times`), so the measure is the same for the
+call sent again, and with each of two coverage blocks, its own and the one a reply that
+holds a row writes, keeping the larger measure: the sentence on an empty answer counts
+toward the block's bound, and can cut the legs of the first alone to their names.
+`fairshare.allocate` shares what the measure leaves by water-filling: from the smallest
+need up, each call takes the lower of its need and an equal part of what is left. A call
+over its share keeps the whole rows its share covers, found by bisection on the prefix
+sums. The filled reply is then measured the same way, by `units.reply_chars` with its
+times at their widest, which bounds MCP's measure and HTTP's, with the clamp entry and
+`degraded` notes the transport adds; what it is over is taken from the largest previews,
+a whole row at a time, at most three times before every preview is emptied. A routed
+call arrives fitted to its own share and is never cut.
 
 A cut call's rows go to `loom.live_handles` (`server/live/app/handles.py`), all of them,
 the preview's too, so a handle pages the whole result in order. The rows are split into
@@ -312,13 +318,14 @@ answer `cut_off` first; they are live legs of their own, with their breakers, in
 shares and receipts. A live part names no composite, so a composite never runs another.
 Each part runs under an equal share of the call's reply budget, at least 2,000
 characters, so its op fits its own answer; the router then measures the entry as
-`live.query` measures its reply and leaves out the last part's result first, measuring
-each result once and the entry again only when what it left out should cover what the
-entry is over. An entry still over its share with every result left out is refused
-`reply_budget_too_small`, with the `reply_chars` that serves it sent alone: the reply
-around the entry under the id its answer carries and with the request's `applied`, and
-the entry with every time it names at its widest. A part's handler writes the read
-receipts of its own answer, and only a part whose result the entry keeps passes them on
+`live.query` measures its reply, with every time it names at its widest, so an entry
+leaves out the same results whatever time its parts took, and leaves out the last part's
+result first, measuring each result once and the entry again only when what it left out
+should cover what the entry is over. An entry still over its share with every result left
+out is refused `reply_budget_too_small`, with the `reply_chars` that serves it sent alone:
+the reply around the entry under the id its answer carries and with the request's
+`applied`, and the entry as it was measured. A part's handler writes the read receipts of
+its own answer, and only a part whose result the entry keeps passes them on
 ([read receipts](read-receipts.md#what-gets-a-receipt)). Besides those receipts and the
 audit rows, the call writes nothing, and it stores no handle: a live part runs without
 handles (`query.without_handles`), its rows past its share answered with no `next`, since
@@ -469,7 +476,19 @@ An operation's `audience` admits every reader when empty, else a caller holding
 `role:writer` or `role:admin` on the namespace, or the caller named by `subject:<s>`.
 Under an audience that narrows the request, only an operation whose `audience` is empty
 admits (`audience_admits`): the request's audience reads as a viewer and is no subject,
-whatever the caller holds.
+whatever the caller holds. `admits` refuses a namespace the audience does not read, and
+`cut_for_audience` tells one the caller reads from one it does not: it asks the whole gate
+(`authz.row_reach`) for the caller alone (`reach.caller_only`), a bot's working namespace
+and the namespace's default label included, and notes one the caller reads withheld for
+the audience (`reach.note_withheld`). The narrowed gate notes a namespace before its label
+step, so its note does not show that the caller reads it. In a namespace the caller reads,
+a leg reads `skipped: audience` and a `live.query` call answers `skipped: audience`, naming
+no source, so its coverage leg tells the asker that the audience withheld live evidence; in
+one the caller cannot read, one whose default label names a namespace the caller does not
+read included, both read `not_found`, as an operation that does not exist does. The caller
+reads the namespace, so the skip tells it nothing it could not read. A caller-alone read
+that fails answers as a namespace the caller cannot read, `not_found`: the audience gate
+refused the namespace, so the call reads nothing there either way.
 A reach that cannot be read refuses: a missing or unreadable token, or a role check that
 raises, makes every leg read `unavailable: reach_unverified`, and no upstream is called.
 
@@ -766,8 +785,8 @@ plane imports the readers inside its functions.
   leg starts, `fresh._refusal` answers `not_permitted` to a read other than in the owner's
   own sign-in session or under their personal agent token with `live_accounts`
   (`connected_accounts.reading_subject`): anyone else's, one with no person, and the
-  owner's through any other token with no live session of its own (a minted, service,
-  password sign-in or acting-for token, or an expired one). An owner whose
+  owner's through any other token with no live session of its own (a minted, service or
+  acting-for token, or an expired one). An owner whose
   standing the directory, account, SCIM or revocation evidence no longer holds reads
   `not_permitted` there too. Around the call, `connected_accounts.resolve` and the
   checkout it hands the reader check the session, the owner's standing and the caller's
@@ -1262,10 +1281,12 @@ target's comments or an approved spec. A text write that leaves the card exactly
 and sends no `derived_from`, `replaces` or `change_note` passes (`writes._plan`):
 `loom rechunk` sends a card's own fields again to cut it under new window settings or a
 new embedder, and its rows keep the cards writer as their author. A change note is
-refused, since its revision would store and serve it as the cards writer's. No document
-replaces a card (`link_targets.usable_target`): another document's `replaces` naming one
-answers 422 `replaces_unknown`, and its frontmatter entry is a link warning, so no
-writer's text takes the card's place in what a read serves.
+refused, since its revision would store and serve it as the cards writer's, and so is a
+write that declares the card's text `imported` or `external`, which would store that
+class on the cards writer's rows. No document replaces a card
+(`link_targets.usable_target`): another document's `replaces` naming one answers 422
+`replaces_unknown`, and its frontmatter entry is a link warning, so no writer's text
+takes the card's place in what a read serves.
 `loom instance import` leaves a card out, since its bundle carries no live source. The
 document metadata `source_revision` holds the SHA-256 of the card's text, so a card that
 did not change is told apart without reading it: a step compares the stored writer,
@@ -1353,17 +1374,17 @@ their number (the registrations, then their specs' operations and headers togeth
 narrows the read, only the operations whose `audience` is empty, and none of a `connected`
 or `obo` source, whose legs that audience skips, or in a namespace `LiveReach.admits`
 refuses or cannot verify, such as a bot's working namespace the audience does not read,
-where the gate admits the bot but every leg is `not_found`, or one whose reach cannot be
-read, where every leg is `unavailable: reach_unverified`), and an index line of each
-registration and operation once every replica runs migration 341. Each operation's example
-call names the audience the request named (`reach.sent_argument`), so a call made from the
-card reads for that audience too. An operation's line names it, its title, the first
-sentence of its description, its parameters and its tags, and holds no probe state, so a
-probe never embeds a line again; its search hit takes the probe state from the card, its
-`next` is the card's example call, and its `audience_label` is `item_access`, or under an
-audience that narrows the read its namespace's. `knowledge.catalog` narrows these cards by
-`sources` and `kinds` (`live_clickhouse`) as it does a source's, and `fields` without
-`mode` leaves out their mode. A registration's card is read at
+where every leg is `skipped: audience`, or one whose reach cannot be read, where every leg
+is `unavailable: reach_unverified`), and an index line of each registration and operation
+once every replica runs migration 341. Each operation's example call names the audience
+the request named (`reach.sent_argument`), so a call made from the card reads for that
+audience too. An operation's line names it, its title, the first sentence of its
+description, its parameters and its tags, and holds no probe state, so a probe never
+embeds a line again; its search hit takes the probe state from the card, its `next` is the
+card's example call, and its `audience_label` is `item_access`, or under an audience that
+narrows the read its namespace's. `knowledge.catalog` narrows these cards by `sources` and
+`kinds` (`live_clickhouse`) as it does a source's, and `fields` without `mode` leaves out
+their mode. A registration's card is read at
 `catalog://<namespace>/registration/<source>`, so a document source and a live source of
 one name each keep an address of their own.
 

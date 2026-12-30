@@ -70,6 +70,7 @@ import { BusyButton } from "../components/ui/BusyButton";
 import { stageFlips, stageLabel } from "../lib/codeStage";
 import { confirmAction } from "../components/ConfirmDialog";
 import { ConnectAgentButton } from "../components/ConnectAgentButton";
+import { refusedFor, renewReaders } from "../flows/renewReaders";
 import { CopyButton } from "../components/CopyButton";
 import {
   codeRepos,
@@ -615,7 +616,7 @@ function RepositoriesHome({
   const operator = useStore((s) => isAuthDisabled() || hasPlatformAdminClaim(s.whoami));
   const [query, setQuery] = useState("");
   // The repository whose Documents panel a refused removal asked to open, and when.
-  const [documentsOf, setDocumentsOf] = useState<{ repo: string; at: number } | null>(null);
+  const [documentsOf, setDocumentsOf] = useState<{ org: string; repo: string; at: number } | null>(null);
   // Most orgs hold a handful of repositories: the pager draws once there are more than fit
   // the smallest page.
   const [page, setPage] = useState(0);
@@ -627,8 +628,8 @@ function RepositoriesHome({
   const delegated = useStore((s) => !!s.whoami?.delegated);
   const claim = useStore((s) => s.whoami?.namespaces);
   const cards = useMemo(
-    () => buildCards(repos ?? [], tracker.sources, delegated, claim),
-    [repos, tracker.sources, delegated, claim],
+    () => buildCards(org, repos ?? [], tracker.sources, delegated, claim),
+    [org, repos, tracker.sources, delegated, claim],
   );
   // The cards filter by the text a render behind the box, so a keystroke paints the box
   // first; the memoised cards render again only when what they show changes.
@@ -639,6 +640,7 @@ function RepositoriesHome({
     return cards.filter(
       (c) =>
         c.repo.toLowerCase().includes(q) ||
+        c.sharedOrg?.toLowerCase().includes(q) ||
         (c.code?.branches ?? []).some(
           (b) => b.branch.toLowerCase().includes(q) || b.namespace.toLowerCase().includes(q),
         ) ||
@@ -716,18 +718,18 @@ function RepositoriesHome({
         );
         onChanged();
       } catch (e) {
-        if (documentsPlaced(e)) placedSteps(b.repo);
+        if (documentsPlaced(e)) placedSteps(b);
         else toastError(`Couldn't retire ${b.namespace}`, e);
       }
     });
   };
   // A removal the server refused because the documents are in a collection: the two steps,
   // and the action that opens the repository's Documents panel.
-  const placedSteps = (repo: string) =>
+  const placedSteps = ({ org, repo }: CodeRepoSummary) =>
     toast(DOCUMENTS_PLACED_STEPS, "error", {
-      key: `documents-placed:${repo}`,
+      key: `documents-placed:${org}/${repo}`,
       stays: true,
-      action: { label: "Open Documents", run: () => setDocumentsOf({ repo, at: Date.now() }) },
+      action: { label: "Open Documents", run: () => setDocumentsOf({ org, repo, at: Date.now() }) },
     });
   const removeRepository = async (g: CodeFacet) => {
     const mine = retireAllTargets(g.branches, selfService);
@@ -749,10 +751,10 @@ function RepositoriesHome({
           mine.map((b) => b.namespace),
         );
         toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
-        if (out.refused.some(documentsPlaced)) placedSteps(anchor.repo);
+        if (out.refused.some(documentsPlaced)) placedSteps(anchor);
         onChanged();
       } catch (e) {
-        if (documentsPlaced(e)) placedSteps(anchor.repo);
+        if (documentsPlaced(e)) placedSteps(anchor);
         else toastError(`Couldn't remove ${anchor.repo}`, e);
       }
     });
@@ -1020,14 +1022,18 @@ function RepositoriesHome({
         <div ref={repoList} id="repositories-list" tabIndex={-1} className="space-y-2">
           {pageCards.map((c) => (
             <RepositoryCard
-              key={c.repo}
+              key={JSON.stringify([c.code?.head.org, c.repo])}
               card={c}
               busy={busy}
               code={cardCode}
               record={cardRecord}
               adminOpsPresent={tracker.selfService}
-              trackerNote={trackerNote}
-              openDocuments={documentsOf?.repo === c.repo ? documentsOf.at : 0}
+              trackerNote={c.code && c.code.head.org !== org ? "Switch organizations to manage trackers." : trackerNote}
+              openDocuments={
+                documentsOf?.org === c.code?.head.org && documentsOf?.repo.toLowerCase() === c.repo.toLowerCase()
+                  ? documentsOf.at
+                  : 0
+              }
             />
           ))}
         </div>
@@ -4094,7 +4100,13 @@ export function AccessTab({
   const decide = async (g: GrantEntry, decision: "approve" | "reject", as?: RepoRole) => {
     setBusy(g.subject);
     try {
-      await approveGrant(id, g.subject, decision, as);
+      // An approval that adds a reader past a source's acknowledgement renews it in its
+      // confirm; a reject adds none.
+      const out =
+        decision === "approve"
+          ? await renewReaders((renew) => approveGrant(id, g.subject, decision, as, renew), "Renew and approve")
+          : await approveGrant(id, g.subject, decision, as);
+      if (out === null) return;
       const granted = as ?? askedFor(g);
       toast(
         decision === "approve"
@@ -4119,7 +4131,17 @@ export function AccessTab({
       try {
         await approveGrant(id, g.subject, "approve");
         ok++;
-      } catch {
+      } catch (err) {
+        // One confirm cannot acknowledge several grants: the person approves this one alone.
+        if (refusedFor(err, "acknowledgement_stale")) {
+          toast(
+            `Approved ${ok} of ${waiting.length}. ${g.subject}'s approval needs a renewed acknowledgement: approve them on their own`,
+            "error",
+          );
+          setBusy(null);
+          load();
+          return;
+        }
         /* keep going */
       }
     }
@@ -4139,7 +4161,9 @@ export function AccessTab({
       let granted = s;
       let told = "";
       if (isPersonSpelling(s)) {
-        const out = await invite(id, s, role);
+        // A grant that adds a reader past a source's acknowledgement renews it in its confirm.
+        const out = await renewReaders((renew) => invite(id, s, role, renew), "Renew and add");
+        if (out === null) return;
         if (out.outcome === "invited") {
           setSent((x) => [{ email: s, result: out }, ...x]);
           setInvited((n) => n + 1);
@@ -4148,7 +4172,7 @@ export function AccessTab({
         }
         granted = out.subject; // the handle the server granted, which may differ from what was typed
         if (out.emailed) told = ", and was emailed";
-      } else await createGrant(id, s, role);
+      } else if ((await renewReaders((renew) => createGrant(id, s, role, renew), "Renew and grant")) === null) return;
       toast(`${granted} is now a ${repoRoleWord(role)}${told}`, "ok");
       setSubject("");
       load();
@@ -4222,8 +4246,12 @@ export function AccessTab({
     let ok = 0;
     for (const t of targets) {
       try {
-        await approveGrant(t, g.subject, "approve");
-        ok++;
+        // A branch answered 409 is renewed in its own confirm, then the rest go on.
+        const out = await renewReaders(
+          (renew) => approveGrant(t, g.subject, "approve", undefined, renew),
+          "Renew and approve",
+        );
+        if (out !== null) ok++;
       } catch {
         /* keep going */
       }

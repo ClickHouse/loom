@@ -447,9 +447,10 @@ export interface WorklistItem {
 }
 
 /** One waiting thing that is not a memory row. It carries no value or text of the thing it
- *  names but the names it quotes (under `decision_owner_inactive` the owner's, in `label`),
- *  and no count but an entity kind's open suggestions or a person's open decisions, in
- *  `open_count`. */
+ *  names but the names it quotes in `label` (under `decision_owner_inactive` the owner's,
+ *  under `definition_dispute` the names its definitions hold, under the channel kinds the
+ *  channel's, under `stale_section` the section's headings), and no count but an entity
+ *  kind's open suggestions or a person's open decisions, in `open_count`. */
 export interface WorklistEntry {
   kind: string;
   /** What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
@@ -475,7 +476,10 @@ export interface WorklistEntry {
    *  entries with one `ref`. Absent under every other kind. */
   upstream?: { key: string; relation: string };
   /** Under `entity_suggestion`, the entity kind's open suggestions; under
-   *  `decision_owner_inactive`, the person's open decisions, and under
+   *  `decision_owner_inactive`, the person's open decisions; under `decision_orphaned`, the
+   *  collection's decisions no one can read, at least this many when `state` is `capped`;
+   *  under `decision_owner_unadmitted`, the private decisions you review whose owner can no
+   *  longer read them, at least this many when `state` is `capped`; and under
    *  `kept_person_inactive`, on the person's first entry, the memories kept for the person
    *  (the person is `label`). Absent under every other kind, on the person's other entries
    *  and from a server a release behind. */

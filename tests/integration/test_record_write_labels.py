@@ -23,7 +23,6 @@ import pytest
 
 from server.memory.app import run_reads
 from tests.integration.label_world import assert_derivation_required
-from tests.integration.label_world import labelled_reads as labelled_reads
 from tests.integration.test_write_label_rules import (  # noqa: F401 — fixture reuse
     NS,
     World,

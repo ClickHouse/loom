@@ -213,6 +213,28 @@ def test_bitmap_entries_of_each_kind_of_group() -> None:
     ]
 
 
+def test_a_bitmap_row_counts_the_code_rows_its_batch_inserts_under_its_indexes() -> None:
+    ana = groups.principal_id("e:ana@example.com")
+    team = groups.list_group(NS_ID, SRC, _list(emails=("ana@example.com",)))
+    solo = groups.list_group(NS_ID, SRC, _list(emails=("ana@example.com", "bob@other.org")))
+    wide = groups.namespace_group(NS_ID, SRC)
+    interned = groups.intern([team, solo, wide], bucket=0, stored={}, largest=None)
+    t, s, w = (interned.indexes[g.id] for g in (team, solo, wide))
+    # Three code rows under `team`, none under `solo`, which the batch inserts again only to
+    # keep it, and two under the namespace-wide group.
+    rows = {
+        (r.principal, r.source): r for r in groups.bitmap_rows(interned.entries(), {t: 3, w: 2})
+    }
+    assert rows[(ana, NIL_SOURCE)] == groups.BitmapRow(ana, NIL_SOURCE, (t, s), 3)
+    bob = groups.principal_id("e:bob@other.org")
+    assert rows[(bob, NIL_SOURCE)] == groups.BitmapRow(bob, NIL_SOURCE, (s,), 0)
+    assert rows[(PRINCIPAL_NAMESPACE, SRC)] == groups.BitmapRow(PRINCIPAL_NAMESPACE, SRC, (w,), 2)
+    assert rows[(PRINCIPAL_ALL, SRC)] == groups.BitmapRow(PRINCIPAL_ALL, SRC, (t, s, w), 5)
+    assert len(rows) == 4
+    # Nothing coded: every row is still written, counting none.
+    assert {r.row_count for r in groups.bitmap_rows(interned.entries(), {})} == {0}
+
+
 # -- members and principals ------------------------------------------------------------
 
 
@@ -851,9 +873,12 @@ class LocalShard:
         self.run(f"INSERT INTO {table} ({', '.join(columns)}) VALUES {values}")
 
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = None
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        settings: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        return clickhouse_local.run(["USE loom"], sql, params, path=self.path)
+        return clickhouse_local.run(["USE loom"], sql, params, path=self.path, settings=settings)
 
     def intern(
         self,
@@ -969,6 +994,66 @@ async def test_a_batch_of_more_groups_than_one_field_holds_reads_every_one(
     client: Any = shard
     assert await store.stored_indexes(client, ORG_ID, MIRROR_ID, 0, ids) == dict(interned.indexes)
     assert set(await store.lists(client, ORG_ID, MIRROR_ID, ids)) == set(ids)
+
+
+@needs_ch
+async def test_a_stored_group_is_read_whole_by_key_with_the_keyed_settings(
+    shard: LocalShard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    team = groups.list_group(MIRROR_ID, SRC, _list(emails=("ana@example.com", "bob@other.org")))
+    other = groups.list_group(MIRROR_ID, SRC, _list(emails=("cy@example.com",)))
+    shard.intern(groups.intern([team, other], bucket=0, stored={}, largest=None), 0)
+    # Another bucket's row of the same group adds no member.
+    shard.intern(groups.intern([team], bucket=1, stored={}, largest=None), 1)
+    sent: list[dict[str, Any] | None] = []
+    real = shard.query_all
+
+    async def recorded(sql: str, params: Any = None, settings: Any = None) -> Any:
+        sent.append(settings)
+        return await real(sql, params, settings)
+
+    monkeypatch.setattr(shard, "query_all", recorded)
+    client: Any = shard
+    missing = b"\x09" * 16
+    assert await store.stored_groups(client, ORG_ID, MIRROR_ID, [team.id, missing]) == {
+        team.id: team
+    }
+    assert sent == [ch.SHARD_KEYED_READ] * 2
+    assert await store.stored_groups(client, ORG_ID, MIRROR_ID, [missing]) == {}
+
+
+@needs_ch
+async def test_the_groups_a_bitmap_rebuild_reads_are_a_sources_and_a_principals(
+    shard: LocalShard,
+) -> None:
+    ana, bob = groups.principal_id("e:ana@example.com"), groups.principal_id("e:bob@other.org")
+    team = groups.list_group(MIRROR_ID, SRC, _list(emails=("ana@example.com", "bob@other.org")))
+    solo = groups.list_group(MIRROR_ID, OTHER_SRC, _list(emails=("bob@other.org",)))
+    apart = groups.list_group(MIRROR_ID, OTHER_SRC, _list(emails=("cy@example.com",)))
+    first = groups.intern([team, solo, apart], bucket=0, stored={}, largest=None)
+    second = groups.intern([team], bucket=1, stored={}, largest=None)
+    shard.intern(first, 0)
+    shard.intern(second, 1)
+    client: Any = shard
+
+    async def found(sources: Any, principals: Any) -> set[tuple[bytes, int, tuple[bytes, ...]]]:
+        held = await store.groups_holding(
+            client, ORG_ID, MIRROR_ID, sources=sources, principals=principals
+        )
+        return {(g.id, index, tuple(m.principal for m in g.members)) for g, index in held}
+
+    # Every group of a source, at each bucket's index, with no member but those asked for.
+    assert await found({SRC}, set()) == {
+        (team.id, first.indexes[team.id], ()),
+        (team.id, second.indexes[team.id], ()),
+    }
+    # Every group naming a principal, with that principal alone among its members.
+    assert await found(set(), {ana}) == {
+        (team.id, first.indexes[team.id], (ana,)),
+        (team.id, second.indexes[team.id], (ana,)),
+    }
+    assert {g for g, _, _ in await found({OTHER_SRC}, {bob})} == {team.id, solo.id, apart.id}
+    assert await found(set(), set()) == set()
 
 
 @needs_ch

@@ -1,6 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetShared } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { EMPTY_NAMESPACE_HEALTH } from "../../test/namespaceHealth";
@@ -388,10 +389,50 @@ describe("WorkersPanel", () => {
       /Last 28 days: at most 6 not verified for over a day in one pass; 9 and 3 expired; 2,688 passes since /,
     );
     expect(row).not.toHaveTextContent("No counts recorded");
+    expect(row).not.toHaveTextContent("narrowed sources");
     // The two lines stay in the row: its panel repeats no count of theirs.
     fireEvent.click(within(row).getByRole("button", { name: "Details" }));
     expect(within(row).getByLabelText("Last pass")).toHaveTextContent(/^Items3$/);
     expect(row).not.toHaveTextContent("expired_silent");
+  });
+
+  it("the retirement worker's row says what a narrowed source's split left only when there is some", async () => {
+    const worker = {
+      effective: true,
+      interval_seconds: 900,
+      last_run_at: recent,
+      last_pass_status: "ok",
+      state: "healthy",
+    };
+    const counts = { expired_silent: 0, expired_waiting: 0, silent_over_day: 0 };
+    const narrowed = "Last pass, narrowed sources:";
+    for (const [left, shown] of [
+      [{ narrowed_for_a_person: 0, narrowed_unasked: 0 }, null],
+      [
+        { narrowed_for_a_person: 3, narrowed_unasked: 0 },
+        "3 kept decisions left for a person, 0 documents left unasked to be mined again",
+      ],
+      [
+        { narrowed_for_a_person: 0, narrowed_unasked: 5 },
+        "0 kept decisions left for a person, 5 documents left unasked to be mined again",
+      ],
+      [
+        { narrowed_for_a_person: 1, narrowed_unasked: 1 },
+        "1 kept decision left for a person, 1 document left unasked to be mined again",
+      ],
+    ] as const) {
+      const entry = { ...worker, source: "store", items_done: 1, counts: { ...counts, ...left } };
+      respond({ workers: { knowledge_source_retire: entry } });
+      await renderListed();
+      const row = (await screen.findByText("knowledge_source_retire")).closest("tr")!;
+      expect(row).toHaveTextContent("Last pass: 0 expired (worker stopped)");
+      if (shown) expect(row).toHaveTextContent(`${narrowed} ${shown}`);
+      else expect(row).not.toHaveTextContent(narrowed);
+      // The panel repeats neither count.
+      fireEvent.click(within(row).getByRole("button", { name: "Details" }));
+      expect(row).not.toHaveTextContent("narrowed_");
+      cleanup();
+    }
   });
 
   it("a row without counts says none were recorded", async () => {
@@ -1013,6 +1054,21 @@ describe("Health tabs", () => {
     expect(heading("How agents use memory")).toBeInTheDocument();
     await settle();
     expect(paths().some((u) => u.includes("workers.status"))).toBe(false);
+  });
+
+  it("shows the capacity class row while its readiness check fails, from the health read it shares", async () => {
+    as(["ORG_ADMIN"]);
+    forgetShared("health");
+    const reason =
+      "capacity class 10m: past 80% of its vectors bound; the next class needs the 100m class run on the reference shape (docs/benchmarks/running.md), then set capacity_class to 100m";
+    respond({
+      ...EMPTY,
+      readiness: { ready: true, checks: { capacity_class: { ok: false, reason, required: false } } },
+    });
+    render(<Health />);
+    expect(await screen.findByText(/^Capacity class 10m: past 80% of its vectors bound/)).toBeInTheDocument();
+    expect(paths().some((u) => u.includes("ops.health"))).toBe(false);
+    forgetShared("health");
   });
 
   it("the operation mix says the dashboard's own calls are not counted", () => {

@@ -8,7 +8,7 @@ rewrite of their name on other writers' document heads
 (`memory_names.named_memories`), and the count and the rewrite of their name as the
 principal of an act on another writer's memory (`steps_pg.pg_residue`,
 `steps_pg.scrub_pg_principals`) find `JOSÉ@x.io` for the spelling `josé@x.io`, as
-`predicates.names_user` does (`tests/unit/test_erasure_pg_person_fold.py`), and leave
+`trust.names_user` does (`tests/unit/test_erasure_pg_person_fold.py`), and leave
 another person's `JOSÈ@x.io` (`server/erasure/store/pg_spellings.py`). So do the count and
 the rewrite of the name in a conflict's `resolve:` marker, as ClickHouse-only's RE2 reads
 `predicates.resolver_pattern`, and the count and the delete of the label sets holding a

@@ -78,18 +78,20 @@ ACL_OPS = frozenset(
         "grants.create",
         "grants.revoke",
         "grants.approve",
+        "org.set_public_grants",
     }
 )
 
 
 def _acl_bound_s() -> float:
-    """A grant, group, collection-tree or label-set change binds the server
-    process that made it at once and every other one at its next watermark poll."""
+    """A grant, group, collection-tree, label-set or public-grants switch change binds the
+    server process that made it at once and every other one at its next watermark poll."""
     return float(os.environ.get("LOOM_ACL_WATERMARK_POLL_SECONDS", "1")) + 0.5
 
 
 def acl_change_adopted() -> None:
-    """Wait out the bound on a grant, group, tree or label-set change (`_acl_bound_s`)."""
+    """Wait out the bound on a grant, group, tree, label-set or switch change
+    (`_acl_bound_s`)."""
     time.sleep(_acl_bound_s())
 
 

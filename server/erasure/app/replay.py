@@ -58,6 +58,11 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   the second the erasure completed in. That write waits for a sender in its step, so with
   every process stopped it fails that erasure's run (PUBLICATION_PENDING, the head
   committed), and the next run, whose first mirror rebuild lands the row, finds nothing.
+  A user erasure's `knowledge_sources.forget_accountable` runs whenever the erasure does
+  for the same reason: under the Postgres authority the source registry rows it rewrites
+  are heads, and it marks nothing. It writes `<erased>` in place of each accountable person
+  of an audience binding whom the user's spellings name, taking the name alone: the
+  binding stays, and admits nothing.
   A namespace erasure's `label_reached.erase` runs after a restore of either store too,
   and marks nothing in the ledger row, since its Postgres and ClickHouse deletes are one
   step: it erases the rows of other namespaces the request's reach plan admits, read from
@@ -809,7 +814,8 @@ async def _run_steps(
         scope: str | list[str] = input.scope_value
         if input.scope_type == "namespace_list":
             scope = parse_namespace_list(input.scope_value)
-        if input.scope_type == "user_id":
+        # As the user and the namespace saga move it, around the steps; a session's none.
+        if input.scope_type != "session":
             await marks.bump(input.org, marks.ORG_WIDE, "erasure")
         with (
             erasure_mutations.saga_scope(erasure_id),
@@ -836,6 +842,8 @@ async def _run_steps(
                                 await step(input.org, expanded)
                     except Exception as e:
                         raise ErasureStepError(name, e) from e
+        if input.scope_type != "session":
+            await marks.bump(input.org, marks.ORG_WIDE, "erasure")
 
 
 async def requeue(entry: Mapping[str, Any], restored: Restored, point: datetime) -> None:

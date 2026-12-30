@@ -60,9 +60,13 @@ class _Plan:
         default_factory=lambda: {(MIRROR, "s1"): "eng", (MIRROR, "s2"): "eng", ("m-9", "s3"): "x"}
     )
     mappings: dict[str, Any] = field(default_factory=dict)
+    admission: Any = None  # no group audience
 
     def discovery_keys(self) -> list[str]:
         return ReadPlan.discovery_keys(self)  # type: ignore[arg-type]
+
+    def discovery_tags(self) -> list[str]:
+        return []
 
     async def admits(self, sets: list[tuple[str, str, str]]) -> frozenset[tuple[str, str, str]]:
         self.asked.append(list(sets))

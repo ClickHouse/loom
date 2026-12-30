@@ -4,7 +4,7 @@
 
 import { version } from "../package.json";
 import { noteCallEnd, noteCallStart } from "./lib/vitalsCounter";
-import { claimsFromToken } from "./lib/boot";
+import { claimsFromToken, tokenPayload } from "./lib/boot";
 import { ApiError, apiErrorFromResponse } from "./lib/errors";
 import { DECLARATION, observe } from "./lib/sessionProtection";
 import { wait } from "./lib/wait";
@@ -19,7 +19,13 @@ import type { UpstreamChange } from "./api/upstream";
 
 const PROXY_MODE: boolean = !!window.__LOOM_PROXY_AUTH;
 const KEY_TOKEN = "loom_token_v1";
+// A password sign-in's session keeps its refresh token beside its access token, with the id of
+// the session it refreshes (`refreshFor`): it replaces the access token before that ends
+// (`refreshSession`), and a sign-out ends the session with it.
+const KEY_REFRESH = "loom_refresh_v1";
 const KEY_NAMESPACE = "loom_namespace_v1";
+// The OAuth client the dashboard's session refreshes and signs out as.
+const DASHBOARD_CLIENT = "loom-dashboard";
 
 export function getSavedNamespace(): string | null {
   return localStorage.getItem(KEY_NAMESPACE);
@@ -111,7 +117,35 @@ export function setToken(jwt: string): void {
   // internal newlines/spaces that make the Authorization header invalid.
   const cleaned = jwt.replace(/\s+/g, "");
   localStorage.removeItem(KEY_SIGNED_OUT);
+  // A token stored on its own (a sign-in link's, a pasted one) refreshes with no other
+  // session's refresh token.
+  localStorage.removeItem(KEY_REFRESH);
   localStorage.setItem(KEY_TOKEN, cleaned);
+}
+
+/** Store a password sign-in's session: its access token, and the refresh token that
+ *  replaces it (an older server answers none while an upgrade rolls). */
+export function setSession(access: string, refresh: string | null | undefined): void {
+  setToken(access);
+  const stored = token();
+  if (refresh && stored) holdRefresh(stored, refresh);
+}
+
+/** Keep `refresh` as the refresh token of `access`'s session. A token naming no session
+ *  keeps none, and one kept for another session refreshes nothing (`refreshFor`). */
+function holdRefresh(access: string, refresh: string): void {
+  const sid = claimsFromToken(access)?.session;
+  // Neither a session id nor a refresh token holds a space.
+  if (sid) localStorage.setItem(KEY_REFRESH, `${sid} ${refresh}`);
+}
+
+/** The refresh token held for `t`'s session, or null. It is kept with the id of its session,
+ *  so one another sign-in left in this browser (an older dashboard's, which stores none of its
+ *  own and leaves this one in place) never refreshes `t` into that other session. */
+function refreshFor(t: string | null): string | null {
+  const sid = claimsFromToken(t)?.session;
+  const [heldFor, refresh] = (localStorage.getItem(KEY_REFRESH) ?? "").split(" ");
+  return sid && heldFor === sid && refresh ? refresh : null;
 }
 
 // Set by a sign-out in this browser and cleared by the next sign-in: until then, a tab that
@@ -125,7 +159,80 @@ export function signedOut(): boolean {
 }
 
 export function clearToken(): void {
+  localStorage.removeItem(KEY_REFRESH);
   localStorage.removeItem(KEY_TOKEN);
+}
+
+// The server's clock less this browser's, in ms, as the last refreshed token's `iat` showed
+// it, so a token's end is judged on the server's time.
+let clockSkewMs = 0;
+// The refresh this tab has in flight: every call that needs one waits for it.
+let refreshing: Promise<Refreshed> | null = null;
+
+/** What a refresh of the stored session came to: `fresh`, a fresh token is stored, by this
+ *  tab or another; `ended`, the server refused its refresh token, or none is held;
+ *  `unanswered`, no answer said either (the server or the network away), and the refresh
+ *  token stays for the next try. */
+export type Refreshed = "fresh" | "ended" | "unanswered";
+
+/** Whether `t` has less than a quarter of its lifetime left, or none. */
+function nearItsEnd(t: string): boolean {
+  const { iat, exp } = tokenPayload(t) ?? {};
+  return (
+    typeof iat === "number" && typeof exp === "number" && exp - (Date.now() + clockSkewMs) / 1000 < (exp - iat) / 4
+  );
+}
+
+/** The stored access token when a refresh token is held beside it and the token nears its
+ *  end; null when it needs no refresh. */
+function dueForRefresh(): string | null {
+  const t = token();
+  return t && refreshFor(t) && nearItsEnd(t) ? t : null;
+}
+
+/** Replace `stale`, the stored access token of a password sign-in's session, with the next
+ *  one its refresh token gets: one refresh at a time in this tab, and one tab at a time in
+ *  this browser (`lib/sessionRefresh`), since a refresh token spent twice ends its session.
+ *  A refusal drops the refresh token. */
+export function refreshSession(stale: string): Promise<Refreshed> {
+  refreshing ??= import("./lib/sessionRefresh")
+    .then((m) => m.oneTabAtATime(KEY_REFRESH, () => refreshOnce(stale, m.exchange)))
+    .catch((): Refreshed => "unanswered")
+    .finally(() => {
+      refreshing = null;
+    });
+  return refreshing;
+}
+
+async function refreshOnce(
+  stale: string,
+  exchange: typeof import("./lib/sessionRefresh").exchange,
+): Promise<Refreshed> {
+  // Another tab refreshed while this one waited its turn: its token is the session's.
+  if (token() !== stale) return token() ? "fresh" : "ended";
+  const held = localStorage.getItem(KEY_REFRESH);
+  const refresh = refreshFor(stale);
+  if (!refresh) return "ended";
+  const got = await exchange(refresh, DASHBOARD_CLIENT, boundedSignal());
+  if (got === "unanswered") return got;
+  if (got === "refused") {
+    if (localStorage.getItem(KEY_REFRESH) === held) localStorage.removeItem(KEY_REFRESH);
+    return "ended";
+  }
+  // A sign-out or another sign-in here while the refresh ran: that change stands.
+  if (token() !== stale) return "ended";
+  const iat = tokenPayload(got.access)?.iat;
+  if (typeof iat === "number") clockSkewMs = iat * 1000 - Date.now();
+  localStorage.setItem(KEY_TOKEN, got.access);
+  if (got.refresh) holdRefresh(got.access, got.refresh);
+  else localStorage.removeItem(KEY_REFRESH);
+  return "fresh";
+}
+
+/** The error of a call whose refused token's refresh no one answered: the session may well
+ *  live, so it reads as the server being away, which a retry asks again. */
+function refreshUnanswered(): ApiError {
+  return new ApiError({ status: 503, code: "AUTH_UNAVAILABLE" });
 }
 
 /** Call `fn` with each token another tab of this origin stores (a sign-in there), or null
@@ -174,7 +281,9 @@ export function forgetToken(): void {
 }
 
 /** Sign out: forget the stored token here at once, and end its session on the server
- *  when it belongs to one (the dashboard's SSO token, or a `loom login` token pasted in).
+ *  when it belongs to one (the dashboard's sign-in, or a `loom login` token pasted in): a
+ *  password sign-in's through its refresh token, which still ends the session after the
+ *  access token ran out, any other through its access token.
  *  The revocation is sent without waiting for it: `keepalive` lets it finish across the
  *  page reload that follows, and it gives up after a few seconds. A token with no
  *  sign-in session (a minted one, maybe a CI job's too) is only forgotten here. Returns
@@ -183,12 +292,14 @@ export function forgetToken(): void {
 export function signOut(): boolean {
   const t = token();
   if (!ownsToken(t)) return false;
+  const refresh = refreshFor(t);
   forgetToken();
-  if (!t || !claimsFromToken(t)?.session) return true;
+  const ending = refresh ?? (t && claimsFromToken(t)?.session ? t : null);
+  if (!ending) return true;
   fetch("/oauth/revoke", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ token: t, client_id: "loom-dashboard" }),
+    body: new URLSearchParams({ token: ending, client_id: DASHBOARD_CLIENT }),
     keepalive: true,
     signal: AbortSignal.timeout(5000),
   }).catch(() => {
@@ -257,7 +368,7 @@ export interface WhoAmI {
 }
 
 /** Only an omitted token asks about the stored account. A link's token is checked before storage. */
-export async function whoami(asToken?: string | null): Promise<WhoAmI> {
+export async function whoami(asToken?: string | null, refreshed = false): Promise<WhoAmI> {
   const headers = { ...DECLARATION, ...authHeader(asToken) };
   const r = await fetch("/v1/whoami", { headers, signal: boundedSignal() });
   // A refused token answers 200 with authenticated=false. Anything else not ok (a replica
@@ -265,7 +376,15 @@ export async function whoami(asToken?: string | null): Promise<WhoAmI> {
   // Behind a proxy a refusal is the proxy's own 401 or 403: signed out, as before.
   if (PROXY_MODE && (r.status === 401 || r.status === 403)) return { authenticated: false };
   if (!r.ok) throw await apiErrorFromResponse(r);
-  return readJson(r);
+  const w = await readJson<WhoAmI>(r);
+  // The stored token of a password session, refused (it ran out while the browser was away):
+  // whoami asks again about the token its refresh gets, and a refresh no one answered says
+  // nothing of the session, which whoami's callers keep.
+  const asked = asToken === undefined ? token() : asToken;
+  if (w.authenticated || refreshed || !asked || asked !== token() || !refreshFor(asked)) return w;
+  const got = await refreshSession(asked);
+  if (got === "unanswered") throw refreshUnanswered();
+  return got === "fresh" ? whoami(token(), true) : w;
 }
 
 /** `undecided`: an idea put forward in a session and never decided, which session start,
@@ -425,8 +544,9 @@ export interface MemoryListResponse {
   total: number;
   // Of `total`, how many were created since UTC midnight today.
   today: number;
-  // The namespace's newest memory version; send it back as `known_version` and an
-  // unchanged namespace answers `unchanged: true` with no rows, total or today. A decimal
+  // The later of the namespace's newest memory version and the newest among the rows of
+  // its derived shadow the caller may read; send it back as `known_version` and, while it
+  // stands, the answer is `unchanged: true` with no rows, total or today. A decimal
   // string: the value is above 2^53, which a JS number would round.
   namespace_version?: string;
   unchanged?: boolean;
@@ -725,6 +845,10 @@ async function send(
   headers: Record<string, string>,
   keepalive = false,
 ): Promise<Response> {
+  // Awaited only when due: any other call reaches fetch with no await before it. A call sent
+  // as the page goes away waits for nothing: the refresh's answer would be lost with it.
+  const due = keepalive ? null : dueForRefresh();
+  if (due) await refreshSession(due);
   const sent = token();
   // Another tab may have stored another person's token a moment ago, before this one heard
   // of it (and reloads): this page's call never carries it.
@@ -759,8 +883,16 @@ async function send(
         },
   );
   if (r.status === 401 && sent) {
-    // The first refusal of the stored token ends the session, before any await, so
-    // concurrent ones end it once.
+    // A password session's token refused (it ran out while the browser was away, or this
+    // browser's clock is behind the server's): its refresh token is asked once, and the call
+    // goes with the next token. A refresh no one answered ends nothing.
+    if (!retried && !keepalive && refreshFor(sent)) {
+      const got = await refreshSession(sent);
+      if (got === "fresh") return send(method, path, body, signal, true, headers, keepalive);
+      if (got === "unanswered") throw refreshUnanswered();
+    }
+    // The first refusal of the stored token ends the session, with no await between the
+    // check and the end, so concurrent ones end it once.
     const ending = sent === token();
     if (ending) signInRejected?.();
     // A single-user install has no sign-in: the stale token is gone (this refusal or a
@@ -984,8 +1116,8 @@ export interface DecisionTrustFields extends DecisionPeople {
   /** The action of the caller's standing review: "confirm", "correct" or "" for none. */
   caller_review?: string;
   /** On a read of one decision: what it waits for in the Review queue (`proposed_revision`,
-   *  `unconfirmed`, `people_lead`, `owner_inactive`), the first the one its row names; []
-   *  when nothing. Absent from a server a release behind. */
+   *  `unconfirmed`, `people_lead`, `owner_inactive`, `owner_unadmitted`), the first the one
+   *  its row names; [] when nothing. Absent from a server a release behind. */
   review_kinds?: string[];
   /** On a read of one decision: its pending proposed revision, which accept takes beside
    *  the read's `content_sha256`; absent when it holds none. */
@@ -993,6 +1125,9 @@ export interface DecisionTrustFields extends DecisionPeople {
   /** How many of a mined decision's sources were folded past the lineage limit; absent at
    *  0. */
   lineage_folded?: number;
+  /** `per_item` for a decision read on its collection that only the people the list of the
+   *  item it came from admit read; absent for one every reader of the namespace reads. */
+  access?: string;
 }
 
 /** Wire shape returned by /v1/memory.get. `found=false` means the row
@@ -1076,6 +1211,8 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
    *  hash-collapsed duplicate, or the destination of a `memory.move` redirect). Absent
    *  otherwise. */
   canonical_key?: string;
+  /** ID of the original memory when status is duplicate. */
+  duplicate_of?: string;
   /** Only on a `follow: true` read — the key that was asked for when the canonical was
    *  served instead. */
   resolved_from?: string;
@@ -1219,7 +1356,21 @@ export interface EventRef {
 /** One memory by its org-wide id (`memory.get_by_id`), the shape a conflict's
  *  `conflict_with` names its peer by. `found` is false when no live row carries the id
  *  or the caller cannot read its namespace. */
-export interface MemoryById extends DecisionTrustFields {
+export interface MemoryById
+  extends DecisionTrustFields,
+    Pick<
+      MemoryDetail,
+      | "verdict"
+      | "coverage"
+      | "since"
+      | "recorded_at"
+      | "valid_from"
+      | "valid_to"
+      | "valid_basis"
+      | "actor"
+      | "redaction_reason"
+      | "withheld"
+    > {
   found: boolean;
   content_sha256?: string;
   memory_id: string;

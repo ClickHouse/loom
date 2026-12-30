@@ -56,7 +56,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC
@@ -88,6 +88,7 @@ EMBED_DIM = 3072
 BASE_TS = 1_790_000_000
 MONTH_S = 30 * 86400
 _MEMORY_TABLES = ("memory", "memory_embeddings", "memory_versions")
+ERROR_SHARE = 0.01  # a stream whose errors (`is_error`) pass this share of its calls fails
 
 
 def harness_env(path: str) -> dict[str, str]:
@@ -565,6 +566,41 @@ def call_outcome(r: httpx.Response) -> str:
     return f"{r.status_code}:{_error_code(r)}"
 
 
+def is_error(outcome: str) -> bool:
+    """Whether a `call_outcome` counts as an error: anything but `ok` and a 429, which is a
+    bucket's refusal, not a failure."""
+    return outcome != "ok" and not outcome.startswith("429:")
+
+
+def answer_of(held: Any) -> dict[str, Any]:
+    """The JSON object an answer holds, or {}: `held` is the object already read, a
+    response, or None when no answer came."""
+    if isinstance(held, dict):
+        return held
+    try:
+        body = held.json() if held is not None else None
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def unbuilt(op: str, outcome: str, answer: Mapping[str, Any], needs: Iterable[str]) -> str:
+    """Why the build that gave `outcome` (`call_outcome`) and `answer` to a call of `op`
+    has not built what the call needs, else '': it has no such op, its 422 refuses a field
+    of `needs` as unknown, or it names one in `ignored_args`."""
+    if outcome.endswith(":UNKNOWN_OP"):
+        return f"the build has no {op}"
+    wanted = set(needs)
+    detail = answer.get("detail")
+    errors = detail.get("errors") if isinstance(detail, dict) else None
+    named = {str(part) for e in errors or [] if isinstance(e, dict) for part in e.get("loc") or []}
+    if outcome.startswith("422:") and (refused := sorted(named & wanted)):
+        return f"the build refuses {', '.join(refused)}"
+    if ignored := sorted(set(answer.get("ignored_args") or []) & wanted):
+        return f"the build ignores {', '.join(ignored)}"
+    return ""
+
+
 def _outcomes(path: str, body: dict[str, Any]) -> list[str]:
     """What a write did, as tags: `memory.set` gets one (a new row, a no-op or a
     duplicate); a `memory.bulk_set` entry that wrote a row is `written`, and may also be
@@ -668,6 +704,17 @@ def flush_logs(ch: Any, attempts: int = 10, log: str = "", cluster: str = "") ->
             time.sleep(5)
 
 
+# A system log's rows from the epoch second `{s:UInt32}` on, and up to `{u:UInt32}`. They
+# bound the log's sort key `(event_date, event_time)`, so a read skips the parts and
+# granules outside them; a read that needs the exact time adds `event_time_microseconds`.
+LOGGED_SINCE = (
+    "event_date >= toDate(toDateTime({s:UInt32})) AND event_time >= toDateTime({s:UInt32})"
+)
+LOGGED_UNTIL = (
+    "event_date <= toDate(toDateTime({u:UInt32})) AND event_time <= toDateTime({u:UInt32})"
+)
+
+
 def op_reads(
     ch: Any, op: str, since: float, until: float, calls: int, *, flushes: bool = False
 ) -> dict[str, Any]:
@@ -681,11 +728,14 @@ def op_reads(
         "FROM system.query_log WHERE type != 'QueryStart' "
         "AND (startsWith(log_comment, {op:String}) "
         "OR ({flushes:Bool} AND startsWith(log_comment, 'pg_lanes'))) "
+        f"AND {LOGGED_SINCE} AND {LOGGED_UNTIL} "
         "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
         "AND fromUnixTimestamp64Micro({b:Int64})",
         parameters={
             "op": op + " ",
             "flushes": flushes,
+            "s": int(since),
+            "u": math.ceil(until),
             "a": int(since * 1e6),
             "b": int(until * 1e6),
         },

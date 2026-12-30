@@ -24,7 +24,9 @@ _DATA_TABLES = frozenset(
         "loom.answer_feedback",
         "loom.audit_log",
         "loom.blacklist",
+        "loom.content_org_lists",
         "loom.content_screen_terms",
+        "loom.content_term_stats",
         "loom.delegation_consents",
         "loom.document_facet_items",
         "loom.document_facets",
@@ -172,6 +174,8 @@ _DATA_TABLES = frozenset(
         "loom.knowledge_source_kept_items",
         "loom.knowledge_source_listings",
         "loom.knowledge_source_passes",
+        "loom.knowledge_presenter_listing",
+        "loom.knowledge_presenter_sets",
         "loom.knowledge_source_presenters",
         "loom.knowledge_source_push",
         "loom.knowledge_source_rules",
@@ -280,6 +284,7 @@ _DATA_TABLES = frozenset(
         "loom.org_identity_groups",
         "loom.org_identity_people",
         "loom.org_model_calls",
+        "loom.org_public_grants",
         "loom.org_retention",
         # An org's rows come from a provisioning write its own token made, or from its user
         # erasure; org '' holds the cell's own users' addresses, which no scan places.

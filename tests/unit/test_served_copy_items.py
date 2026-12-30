@@ -2,8 +2,9 @@
 the address that store it, so a write after the read is attributed to that copy
 (`request_work.note_served_item`). A search hit and a stack entry name the copy by its
 original's namespace and address, under which their receipt is still noted; a get reads
-the mirror row itself. A served original records no item, and a get that only checks a
-copy notes nothing, so a write that cites a copy leaves its run free for the next one."""
+the mirror row itself. A served original records no item, a get that only checks a copy
+notes nothing, and a write that cites a copy reads the copy's head without noting its
+mirror, so its run stays free for the next one."""
 
 from __future__ import annotations
 
@@ -162,8 +163,7 @@ async def test_a_get_records_the_copy_it_serves_and_its_mirror() -> None:
 
 @pytest.mark.usefixtures("mirror")
 async def test_a_get_that_only_checks_a_copy_notes_nothing() -> None:
-    """A write's label and a report's target read a copy's label columns, revision and
-    hash, and serve none of its text."""
+    """A report's target reads a copy's revision and hash, and serves none of its text."""
     with request_work.collect_served() as served:
         checked = await source_documents.get(_plan(), NS, PUBLIC, serves=False)
     assert checked is not None and checked.row.namespace == MIRROR

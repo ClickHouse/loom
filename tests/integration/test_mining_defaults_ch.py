@@ -9,14 +9,17 @@ naming the default in `applied` with the setting, and `list` and `inspect` sayin
 the switch holds; a switch sent with the add other than its origin's default is stored
 as sent, set by an admin (`loom knowledge source add --mining` sends
 `mine_decisions: true`, on for an origin not listed), and an update of a default reads
-as set by an admin. A source stored before the reason was kept reads its switch with no
-reason. The assignment that makes a worker source takes the default for its origin, and
+as set by an admin. A rolling Drive source added while its origin is listed stores
+mining off, its answer naming the rolling default with no setting and `inspect` its
+rolling reason and flag, until an admin's update turns it on. A source stored before the
+reason was kept reads its switch with no reason. The assignment that makes a worker source takes the default for its origin, and
 a later assignment that sends no switch keeps the stored one. An update of the budget
 alone (the body `--mining-budget 50` sends) keeps the stored selection and exclusions.
-A source kept in the mirror, never mined, is served why and no other mining field.
+A source kept in the mirror reads its switch from its controls alone: off until an admin
+turns it on, whatever its registration row holds.
 
-A defect these fail on: a default read from the wrong origin, a reason dropped by the
-controls write, a later assignment that writes the default again over an admin's switch,
+A defect these fail on: a default read from the wrong origin, a listed origin that
+turns a rolling source on, a reason dropped by the controls write, a later assignment that writes the default again over an admin's switch,
 a stored source whose switch the setting changes, a budget update that replaces the
 selection, or a mirrored source shown a switch.
 
@@ -48,7 +51,7 @@ ATTESTED = {"terms_attestation": {"at": "2026-01-01T00:00:00+00:00", "sha256": "
 def _default(out: dict[str, Any]) -> list[tuple[Any, ...]]:
     """The answer's `applied` entries for the switch, as (served, setting, reason)."""
     return [
-        (a["served"], a["setting"], a["reason"])
+        (a["served"], a.get("setting"), a["reason"])
         for a in out.get("applied") or ()
         if a["field"] == "mine_decisions"
     ]
@@ -88,6 +91,8 @@ async def test_two_adds_take_their_origin_s_default_and_list_and_inspect_say_why
             "kind": "notion",
             "items": [{"type": "page", "id": uuid.uuid4().hex}],
             "credential": "read-only-source-credential",
+            # Its path: a service token's acknowledgement stores it due.
+            "collection_wide_ack": "0" * 64,
             **extra,
         }
         r = await post(served, admin, "knowledge.source.add", body)
@@ -137,6 +142,39 @@ async def test_two_adds_take_their_origin_s_default_and_list_and_inspect_say_why
     )
     still = await post(served, admin, "knowledge.source.inspect", {**at, "name": "notes-on"})
     assert still.json()["mining"]["mine_decisions"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_rolling_add_defaults_off_despite_a_listed_origin_and_an_admin_turns_it_on(
+    served: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import source_probes
+    from server.settings import settings
+
+    monkeypatch.setattr(
+        source_probes, "probe", AsyncMock(return_value=source_probes.Probe(documents=0, items=[]))
+    )
+    monkeypatch.setattr(settings, SETTING, "document")
+    org, ns, admin = await _place(served, mint_test_token)
+    at = {"org": org, "namespace": ns}
+    add = {**at, "name": "decks", "kind": "gdrive", "config": CONFIG, "credential": "{}"}
+    r = await post(served, admin, "knowledge.source.add", add)
+    assert r.status_code == 200, r.text[:300]
+    assert _default(r.json()) == [(False, None, "rolling")]
+    assert r.json()["mining_origin"] == "document"
+
+    async def view() -> tuple[Any, ...]:
+        r = await post(served, admin, "knowledge.source.inspect", {**at, "name": "decks"})
+        assert r.status_code == 200, r.text[:300]
+        shown = r.json()["mining"]
+        return shown["mine_decisions"], shown["default_reason"], shown.get("rolling", False)
+
+    assert await view() == (False, "rolling", True)
+    r = await post(
+        served, admin, "knowledge.source.update", {**at, "name": "decks", "mine_decisions": True}
+    )
+    assert r.status_code == 200, r.text[:300]
+    assert await view() == (True, "set_by_admin", True)
 
 
 @pytest.mark.asyncio
@@ -287,14 +325,13 @@ async def test_an_update_of_the_budget_alone_keeps_the_stored_selection_and_excl
 
 
 @pytest.mark.asyncio
-async def test_a_source_kept_in_the_mirror_is_served_why_it_is_not_mined(
+async def test_a_source_kept_in_the_mirror_reads_off_whatever_its_row_holds(
     served: Any, mint_test_token: Any
 ) -> None:
-    """A tracker source whose private teams are kept for their members, mirrored and so
-    never mined, as the add stores one with no switch sent (a connected account's add:
-    `test_connected_source_operations.py`, whose details only its owner is shown): its
-    view says why, and no switch, origin or reason."""
-    from server.knowledge.domain import mining
+    """A tracker source whose private teams are kept for their members, mirrored, whose
+    registration row holds the switch on as every one added before it could mine does:
+    it may mine, so its view names no reason it is not, and its switch, read from its
+    controls alone, is off."""
     from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
     from server.knowledge.store import sources
 
@@ -308,7 +345,7 @@ async def test_a_source_kept_in_the_mirror_is_served_why_it_is_not_mined(
             source_id=str(uuid.uuid4()),
             items=[{"type": "team", "id": str(uuid.uuid4())}],
             kind_options={"private_teams": {"access": "members"}},
-            mine_decisions=False,
+            mine_decisions=True,
             access=MIRRORED_ACCESS,
             created_by="alice",
         )
@@ -323,5 +360,5 @@ async def test_a_source_kept_in_the_mirror_is_served_why_it_is_not_mined(
     )
     assert inspected.status_code == 200, inspected.text[:300]
     for view in (entry["mining"], inspected.json()["mining"]):
-        assert view["not_mined"] == mining.NOT_SHOWN_TO_ALL
-        assert (view["mine_decisions"], view["origin"], view["default_reason"]) == (False, "", "")
+        assert "not_mined" not in view
+        assert (view["mine_decisions"], view["default_reason"]) == (False, "")

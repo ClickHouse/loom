@@ -189,10 +189,17 @@ describe("WhyPanel", () => {
       "Open req:audit",
     ]);
     await userEvent.click(opens[0]);
-    expect(onOpen).toHaveBeenCalledWith({ key: "exp:latency-run", agent: "bench", user_id: "alice", session_id: "s1" });
+    expect(onOpen).toHaveBeenCalledWith({
+      key: "exp:latency-run",
+      memory_id: "id-bench",
+      agent: "bench",
+      user_id: "alice",
+      session_id: "s1",
+    });
     await userEvent.click(opens[2]);
     expect(onOpen).toHaveBeenLastCalledWith({
       key: "req:audit",
+      memory_id: "id-writer-of-req:audit",
       agent: "writer-of-req:audit",
       user_id: "-",
       session_id: "-",

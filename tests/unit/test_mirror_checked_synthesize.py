@@ -16,6 +16,8 @@ from server.knowledge.app.source_access import Admitted
 from server.memory.domain import corpus_synthesis as cs
 
 URI = "gdrive:private#native"
+# The address as a prompt prints it, which the model cites: its `#` is written `_`.
+PRINTED = "gdrive:private_native"
 
 
 @pytest.fixture
@@ -63,7 +65,7 @@ def world(monkeypatch):
         async def complete(self, system, user, **kwargs):
             self.calls.append((system, user))
             events.append("provider")
-            return SimpleNamespace(text=f"Private prose [{URI}#0]")
+            return SimpleNamespace(text=f"Private prose [{PRINTED}#0]")
 
     model = Model()
     loader = AsyncMock(return_value=corpus)

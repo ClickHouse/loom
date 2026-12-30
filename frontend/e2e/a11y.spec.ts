@@ -184,6 +184,100 @@ test("the Decisions tab's edit, accept and decline dialogs", async ({ page }) =>
   expect(await violations(page)).toEqual([]);
 });
 
+// Edit and confirm… once its dry run answers that the text may draw on restricted documents:
+// the notice before the save, with the documents it names.
+for (const width of [1400, 375]) {
+  test(`the Decisions tab's editor with its drawn-from notice at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/decision.review_queue", (r) =>
+      r.fulfill({ json: queuePage([queueRow("decision-rollout", { review_actions: ["confirm", "correct"] })]) }),
+    );
+    await page.route("**/v1/memory.chain", (r) =>
+      r.fulfill({
+        json: {
+          seed_decision: {
+            memory_key: "decision-rollout",
+            scenario: "payments",
+            outcome: "Roll out payments in Rusk at 18%",
+            reasoning: "The market is ready",
+            alternatives: [],
+            made_at: "2026-12-10T14:20:00Z",
+          },
+          nodes: [],
+          edges: [],
+        },
+      }),
+    );
+    const sent: Record<string, unknown>[] = [];
+    await page.route("**/v1/decision.review", (r) => {
+      sent.push(r.request().postDataJSON());
+      return r.fulfill({
+        status: 422,
+        json: {
+          detail: {
+            code: "VALIDATION_FAILED",
+            message: "This text draws on restricted documents.",
+            reason: "derived_from_mirror",
+            namespaces: [],
+            items: ["knowledge:acl-0123456789abcdef01234567/https://docs.example.com/pricing-plan"],
+          },
+        },
+      });
+    });
+    await page.goto("/admin/review_queue?tab=meetings_chat");
+    const item = page.getByRole("listitem").filter({ hasText: "Roll out payments in Rusk at 18%" });
+    await item.getByRole("button", { name: "Edit and confirm…" }).click();
+    const edit = page.getByRole("dialog", { name: "Edit and confirm" });
+    await edit.getByLabel("Outcome").fill("Roll out payments in Rusk at 20%");
+    await expect(edit.getByRole("status")).toContainText("Saving will be refused");
+    await expect(edit.getByText(/^Drawn from: knowledge:acl-/)).toBeVisible();
+    expect(sent).toEqual([expect.objectContaining({ action: "correct", dry_run: true })]);
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}
+
+// The Decisions tab's Delete dialog for a collection's orphaned decisions, after its count.
+test("the Decisions tab's Delete dialog for orphaned decisions", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await installApi(page);
+  await page.route("**/v1/decision.review_queue", (r) => r.fulfill({ json: queuePage([]) }));
+  const kinds = [{ kind: "decision_orphaned", total: 1, settle_role: "admin" }];
+  await page.route("**/v1/namespace.worklist", (r) =>
+    r.fulfill({
+      json: r.request().postDataJSON().count_only
+        ? { kinds }
+        : {
+            kinds,
+            entries: [
+              {
+                kind: "decision_orphaned",
+                target_kind: "memory",
+                target_key: "",
+                agent: "-",
+                ref: "",
+                revision: null,
+                state: "open",
+                label: "Orphaned decisions",
+                waiting_since: "2026-12-01 00:00:00",
+                open_count: 3,
+              },
+            ],
+          },
+    }),
+  );
+  await page.route("**/v1/decision.purge_orphaned", (r) =>
+    r.fulfill({ json: { count: 3, capped: false, preview_sha256: "a".repeat(64), queued: 0 } }),
+  );
+  await page.goto("/admin/review_queue?tab=meetings_chat");
+  await page.getByRole("button", { name: "Delete…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete orphaned decisions" });
+  await expect(dialog.getByText("Delete 3 decisions that no one can read? This cannot be undone.")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+});
+
 // Publish to <namespace>… on a row whose label view offers it: the preview the server filled,
 // and the Disclosures list of Labelled outputs.
 for (const width of [1400, 375]) {
@@ -498,6 +592,7 @@ for (const width of [1400, 375]) {
             memory_id,
             namespace: NAMESPACE,
             memory_key: canonical ? "profile/home_city" : "profile/user_city",
+            agent: canonical ? "claude-code" : "cursor",
             value: canonical ? "Lives in Berlin" : "The user lives in Berlin, Germany, near the Spree",
             version: 1,
             pinned: false,
@@ -1706,6 +1801,39 @@ for (const width of [1400, 375]) {
       expect(await violations(page)).toEqual([]);
     });
 
+    test("a rolling source's question before its decision mining turns on", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources });
+      const mining = {
+        mine_decisions: false,
+        origin: "document",
+        default_reason: "rolling",
+        select: [],
+        exclude: [],
+        daily_budget_usd: 25,
+        daily_budget_default: true,
+        spent_today_usd: 0,
+        queued: 0,
+        pending: 0,
+        discovering: false,
+        quiet_period_s: 0,
+        quiet_period_default: true,
+        rolling: true,
+      };
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [], mining } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      const details = page.getByRole("dialog", { name: "design-docs" });
+      await details.getByRole("switch", { name: "Mine decisions from these documents" }).click();
+      const question = page.getByRole("dialog", { name: "Turn on decision mining?" });
+      await settled(question);
+      await expect(question.getByRole("button", { name: "Cancel" })).toBeFocused();
+      expect(await violations(page)).toEqual([]);
+      await question.getByRole("button", { name: "Cancel" }).click();
+      await expect(question).toBeHidden();
+    });
+
     test("a source's Edit card dialog", async ({ page }) => {
       await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
       await page.route("**/v1/knowledge.source.inspect", (route) =>
@@ -1716,6 +1844,85 @@ for (const width of [1400, 375]) {
       await page.getByRole("dialog", { name: "design-docs" }).getByRole("button", { name: "Edit card…" }).click();
       const card = page.getByRole("dialog", { name: "Edit card: design-docs" });
       await expect(card.getByLabel("Description", { exact: true })).toHaveValue("Design notes.");
+      expect(await violations(page)).toEqual([]);
+    });
+
+    // An assigned source moved to the per-item lists: the review lists the kept decisions
+    // whose versions move or are stated again.
+    test("an assigned source's narrowing review with the kept decisions it changes", async ({ page }) => {
+      const assigned = {
+        ...sources[0],
+        name: "notes",
+        kind: "mcp",
+        credential_mode: "worker",
+        config: {},
+        items: [{ id: "page-1" }],
+        worker_subject: "sa:docs-sync",
+        reader: "wiki_pages",
+        created_by: "e2e@example.com",
+        managed_by: "e2e@example.com",
+        max_documents: 500,
+        paused: false,
+      };
+      const assignment = {
+        ref: "conn-7",
+        generation: 3,
+        profile_digest: "ab".repeat(32),
+        selection: "selected",
+        changed_since: false,
+      };
+      const affected = [
+        {
+          memory_key: "decision:pricing",
+          scenario: "Pricing for the acme plan",
+          moving: ["r2", "r3"],
+          staying: ["r1"],
+          rederive: ["r1"],
+        },
+        { memory_key: "decision:launch", scenario: "", moving: ["r9"], staying: [], rederive: [] },
+      ];
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: [assigned] });
+      await page.route("**/v1/ops.capabilities", (route) => route.fulfill({ json: { access_lists: "enforced" } }));
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...assigned, assignment, documents: [] } }),
+      );
+      await page.route("**/v1/knowledge.source.worker_assign_preview", (route) =>
+        route.fulfill({
+          json: {
+            name: "notes",
+            source_id: "0b9d7c1e-5a55-4a0e-9a53-6f0f4d1f3c11",
+            created: false,
+            changed: true,
+            access_rule: {
+              reader_policy: "source_permission_checked",
+              reason: "",
+              stores_copy: true,
+              later_matches: false,
+            },
+            stores_copy: true,
+            includes_later_matches: false,
+            item_count: 1,
+            switch: "narrow",
+            copies: 2,
+            decisions: { move: 0, retire: 0, affected, affected_total: 3 },
+          },
+        }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "Actions for notes", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Edit assignment", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Edit the assignment of notes" });
+      const lists = dialog.getByRole("radio", { name: "Only the people each document's list names", exact: true });
+      await expect(lists).not.toHaveAttribute("aria-disabled", "true");
+      await lists.click();
+      await dialog.getByRole("button", { name: "Review", exact: true }).click();
+      await expect(
+        dialog.getByText("Pricing for the acme plan: 2 versions move, 1 stays (1 stated again)."),
+      ).toBeVisible();
+      await expect(
+        dialog.getByText("…and 1 more kept decision whose versions move or are stated again."),
+      ).toBeVisible();
+      await settled(dialog);
       expect(await violations(page)).toEqual([]);
     });
 

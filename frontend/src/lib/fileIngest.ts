@@ -45,11 +45,14 @@ function extensionOf(name: string): string {
   return name.includes(".") ? (name.split(".").pop() ?? "").toLowerCase() : "";
 }
 
+// The extensions whose files the server titles itself: a JSON transcript by its own
+// `title`, else by its name, and each thread of a mail file by its subject.
+const SERVER_TITLED = new Set([TRANSCRIPT_JSON, "eml", "mbox"]);
+
 /** A document's title from its file's name: the name without its extension; "" for a
- *  `.transcript.json` file, which the server titles by the file's own `title`, else by its
- *  name. */
+ *  file the server titles itself (a `.transcript.json`, a `.eml` or a `.mbox`). */
 export function titleFromName(name: string): string {
-  return extensionOf(name) === TRANSCRIPT_JSON ? "" : name.replace(/\.[^.]+$/, "");
+  return SERVER_TITLED.has(extensionOf(name)) ? "" : name.replace(/\.[^.]+$/, "");
 }
 
 // The formats a person's documents come in, as the Library names them, in the order it
@@ -158,6 +161,11 @@ function mb(bytes: number): string {
 export function heldBySuite(status: Pick<KnowledgeIngestStatus, "state" | "error_code">): boolean {
   return status.state === "failed" && status.error_code === "checks_required";
 }
+
+/** The fields that say who a mail file's threads are for: a mailbox, or the uploader's
+ *  own. A server a release behind names them in `ignored_args` and queues the file as one
+ *  text document every reader of the namespace reads, so a form cancels that job. */
+export const MAIL_FIELDS = ["mailbox", "mail_source", "own_mail"] as const;
 
 /** Whether a Stop (`knowledge.ingest_cancel`) found the job published: ended ready or
  *  partial, or pending and not cancelled, which the server answers only for a published

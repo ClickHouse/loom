@@ -2185,6 +2185,8 @@ def test_session_words_repeat_only_the_options_given() -> None:
     own."""
     assert cli_output.session_words(_run()) == []
     assert cli_output.session_words(argparse.Namespace()) == []
+    assert cli_output.session_words(_run(audience="")) == ["--audience", ""]
+    assert cli_output.session_words(_run(audience="public"), audience="") == []
     assert cli_output.session_tail([]) == ""
     assert cli_output.session_words(_run(org="acme")) == ["--org", "acme"]
     assert cli_output.session_words(_run(server="https://l.example")) == [

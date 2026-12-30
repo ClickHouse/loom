@@ -5,13 +5,17 @@
 import { post } from "../api";
 import type { Identity } from "../api";
 import { allows, isMinRole } from "../lib/canCall";
+import { ApiError } from "../lib/errors";
 import type { HeldRole } from "../lib/namespaceRole";
 
 /** Every kind the Review queue counts, in the worklist's order: the badge sums the kinds the
  *  caller's role settles, and each To decide tab sums its own, so each thing that waits is
- *  counted once. A decision waiting for a person counts under `discussion_decision`, and a
- *  departed owner of open decisions under `decision_owner_inactive`, once per person. A
- *  server a release behind names the kinds it does not know in `unknown_kinds`. */
+ *  counted once. A decision waiting for a person counts under `discussion_decision`, a
+ *  departed owner of open decisions under `decision_owner_inactive`, once per person, a
+ *  collection's decisions no one can read under `decision_orphaned`, once per collection, and
+ *  the private decisions whose owner can no longer read them under
+ *  `decision_owner_unadmitted`, once per collection. A server a release behind names the
+ *  kinds it does not know in `unknown_kinds`. */
 export const REVIEW_KINDS = [
   "conflict",
   "definition_dispute",
@@ -27,6 +31,8 @@ export const REVIEW_KINDS = [
   "review",
   "discussion_decision",
   "decision_owner_inactive",
+  "decision_orphaned",
+  "decision_owner_unadmitted",
   "proposal",
   "change_request",
   "duplicate",
@@ -84,6 +90,21 @@ interface Answer {
   unknown_kinds?: string[];
 }
 
+/** A split read can return counts and restrictions from one part. Reject it
+ * so the next reader tries again instead of reusing a partial response. */
+export class PartialWorklist extends Error {
+  constructor(
+    readonly partial: ReviewWork,
+    cause: unknown,
+  ) {
+    super("Some queue counts are unavailable.", { cause });
+  }
+}
+
+export function accessRefused(error: unknown) {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
+
 /** The counts of `kinds`, every Review queue kind unless given, read in parallel calls of
  *  at most `KINDS_PER_READ` kinds; one failed call fails the read. `fresh` reads them with
  *  sequential consistency, so a count asked right after a decision holds it whichever
@@ -104,7 +125,25 @@ export async function readReviewWork(
         fresh: opts.fresh || undefined,
       }),
     );
-  const answers = await Promise.all(reads);
+  const answers = await Promise.all(reads).catch(async (error: unknown) => {
+    // A network failure in one call must not mask a refusal in another.
+    if (accessRefused(error)) throw error;
+    const visible: Answer[] = [];
+    for (const [index, part] of (await Promise.allSettled(reads)).entries()) {
+      if (part.status === "fulfilled") visible.push(part.value);
+      else {
+        if (accessRefused(part.reason)) throw part.reason;
+        visible.push({ unknown_kinds: kinds.slice(index * KINDS_PER_READ, (index + 1) * KINDS_PER_READ) });
+      }
+    }
+    const partial = worklistCounts(visible);
+    if (partial.hidden.length || Object.keys(partial.counts).length) throw new PartialWorklist(partial, error);
+    throw error;
+  });
+  return worklistCounts(answers);
+}
+
+function worklistCounts(answers: Answer[]): ReviewWork {
   const counts: Record<string, KindCount> = {};
   const hidden: string[] = [];
   const unknown: string[] = [];

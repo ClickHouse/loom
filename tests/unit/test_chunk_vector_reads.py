@@ -231,8 +231,8 @@ def _server_readers() -> frozenset[tuple[str, str]]:
 def test_every_read_of_a_chunks_vector_is_listed_with_its_reason() -> None:
     """Fails on a statement that reads `embedding` from `loom.chunks` and is not listed:
     every read of a namespace's vectors takes them from its copy, but for the reads of a
-    derived shadow, which has none, an access mirror's per-item read, and the upgrade's
-    fill, which copies them into the copy before migration 441."""
+    derived shadow, whose copy may lack rows until its fill, an access mirror's per-item
+    read, and the upgrade's fill, which copies them into the copy before migration 441."""
     unlisted = sorted(_server_readers() - ALLOWED.keys())
     assert unlisted == [], "read the vector from the copy, or list the statement with why"
     assert all(ALLOWED.values())

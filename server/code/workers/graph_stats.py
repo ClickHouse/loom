@@ -20,7 +20,7 @@ pass left with callers re-emitted at zero when they lost them all.
 First pass: the supervisor asks `first_pass_due` when it
 starts this worker; a configured namespace with live files whose ranks,
 test map or symbol stats are missing — or whose stats are older than the
-interval — makes the pass run at once instead of after the boot stagger.
+interval — makes the pass run at once instead of after the boot wait.
 The interval is kept afterwards. A test map the leg built and found
 empty (`test_map_summary` with no rows, at the current `git_head`, within
 the interval) is the namespace's answer, not a missing table.

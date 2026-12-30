@@ -148,6 +148,7 @@ def test_inspect_prints_each_section_of_an_assigned_source(
         "discover_org_wide: no",
         "disclosure: declassify_role",
         "access_rule:",
+        "  who_reads: Collection-wide",
         "  reader_policy: collection_wide",
         "  stores_copy: yes",
         "  later_matches: yes",
@@ -486,8 +487,24 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         *defaults,
         disclosure,
         "access_rule:",
+        "  who_reads: Nobody for now",
         "  reader_policy: unavailable",
         "  stores_copy: no",
+        "  capped: no",
+    ]
+    rule = KnowledgeSourceAccessRule(
+        reader_policy="presenters_listed",
+        stores_copy=True,
+        limits=["enumeration_incomplete", "single_presenter_items_held"],
+    )
+    assert _shown(monkeypatch, capsys, _plain(access_rule=rule)) == [
+        *defaults,
+        disclosure,
+        "access_rule:",
+        "  who_reads: Observed",
+        "  reader_policy: presenters_listed",
+        "  stores_copy: yes",
+        "  limits: enumeration_incomplete, single_presenter_items_held",
         "  capped: no",
     ]
 
@@ -1424,3 +1441,18 @@ def test_a_mail_sources_mailboxes_print_with_their_lines() -> None:
         "  help@example.com\tReading: attested (support queue)\tCredential scope unverified",
         "  news@example.com\tWaiting for the worker's evidence",
     ]
+
+
+def test_inspect_prints_a_mail_sources_terms_line_unchanged(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `inspect` words a mail source's terms itself, or leaves out the line the
+    entry answered or the sender exclusions it stores, which an update replaces whole."""
+    line = (
+        "Copies kept 7 days under the provider's terms; mined decisions purge with them. "
+        "Outside senders' bodies are not stored under the provider's terms"
+    )
+    answer = _assigned(mail_terms_line=line, sender_exclusions=["@example.org", "ben@example.com"])
+    shown = _shown(monkeypatch, capsys, answer)
+    assert f"mail_terms_line: {line}" in shown
+    assert "sender_exclusions: @example.org, ben@example.com" in shown

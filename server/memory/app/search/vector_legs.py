@@ -331,9 +331,11 @@ def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
     """What a service-layer hit read of its stored row, kept on the wire hit privately:
     a fact-table leg's `tags` (chunk / summary / record hits read none and stay unstamped;
     the belt does not judge them), a fact row's identity and the namespace it is in, a
-    chunk's identity, a record's parent, the label columns of a row with no head of its
-    own, whether the hit is a chunk made into its row's hit, and, for a hit whose text
-    repeats other rows, whether one of them is an `external` row nobody attested."""
+    chunk's identity, a record's parent, the memory keys the leg read the hit as quoting (a
+    digest's compressed memories, the memory an observation repeats), which the wire's
+    `derived_from` is not filled from, the label columns of a row with no head of its own,
+    whether the hit is a chunk made into its row's hit, and, for a hit whose text repeats
+    other rows, whether one of them is an `external` row nobody attested."""
     if _tagged_row_hit(wire_hit):
         _stamp_row_tags(wire_hit, getattr(leg_hit, "tags", None))
     if (identity := getattr(leg_hit, "identity", None)) is not None:
@@ -350,6 +352,8 @@ def _stamp_row_fields[HitT](leg_hit: Any, wire_hit: HitT) -> HitT:
         wire_hit._row_chunk = chunk  # type: ignore[attr-defined]
     if (parent := getattr(leg_hit, "record_parent", None)) is not None:
         wire_hit._record_parent = parent  # type: ignore[attr-defined]
+    if derived := getattr(leg_hit, "derived_from", None):
+        wire_hit._row_derived_from = tuple(derived)  # type: ignore[attr-defined]
     if "folded_from_chunk" in (getattr(leg_hit, "score_components", None) or {}):
         wire_hit._chunk_typed = True  # type: ignore[attr-defined]
         if kind := getattr(leg_hit, "chunk_parent_type", ""):

@@ -15,12 +15,16 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from loom._not_applied import DOWNLOAD_ROUTE
+from loom._not_applied import DOWNLOAD_ROUTE, not_applied, not_applied_error
 from loom.errors import LoomError
 from loom.ops import (
     CodeLink,
+    CollectionListBody,
+    CollectionListOutput,
     DecisionChangeOut,
     DerivedFromOut,
+    KnowledgeSourceListOutput,
+    LinkAlert,
     PartOut,
     TextOwner,
     UseGuidance,
@@ -109,6 +113,9 @@ class SearchHit:
     # How the writer came by the text: `asserted`, `derived`, `external` or `imported`,
     # which a document that stores no class also names.
     source_class: str = ""
+    ref: str = ""
+    link_score: float | None = None
+    link_alerts: list[LinkAlert] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -180,6 +187,9 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         audience_label=str(payload.get("audience_label") or "unknown"),
         machine_authored=bool(payload.get("machine_authored")),
         source_class=str(payload.get("source_class") or ""),
+        ref=str(payload.get("ref") or ""),
+        link_score=payload.get("link_score"),
+        link_alerts=list(payload.get("link_alerts") or []),
     )
 
 
@@ -212,14 +222,15 @@ MEDIA_WAIT_FALLBACK_S = 7_200.0
 
 
 # The name of a transcript upload in Loom's JSON form, whose file carries its own title.
-_TRANSCRIPT_JSON = ".transcript.json"
+# The ends of the names of the files the server titles itself: a JSON transcript by its
+# own `title`, else by its name, and each thread of a mail file by its subject.
+_SERVER_TITLED = (".transcript.json", ".eml", ".mbox")
 
 
 def _default_title(name: str) -> str:
     """The title `ingest_file` gives a file when its caller gives none: its name less the
-    extension; '' for a `.transcript.json` file, which the server titles by the file's
-    own `title`, else by its name."""
-    return "" if name.casefold().endswith(_TRANSCRIPT_JSON) else Path(name).stem
+    extension; '' for a file the server titles itself (`_SERVER_TITLED`)."""
+    return "" if name.casefold().endswith(_SERVER_TITLED) else Path(name).stem
 
 
 def _source_fields(source_link: str | None, source_modified_at: str | None) -> dict[str, str]:
@@ -466,8 +477,11 @@ class KnowledgeClient:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
-    def _scope(self) -> dict[str, Any]:
-        return {"org": self._agent.org, "namespace": self._agent.namespace}
+    def _scope(self, namespace: str | None = None) -> dict[str, Any]:
+        return {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace if namespace is None else namespace,
+        }
 
     def _file_scope(self) -> dict[str, Any]:
         """The scope of an upload or a download, which run outside the op routes
@@ -711,6 +725,7 @@ class KnowledgeClient:
         self,
         source_uri: str,
         *,
+        namespace: str | None = None,
         include_superseded: bool = False,
         lines: tuple[int, int] | None = None,
         chars: CharSpan | None = None,
@@ -728,7 +743,10 @@ class KnowledgeClient:
         links: Mapping[str, Any] | None = None,
         explain: Literal["facets"] | None = None,
     ) -> dict[str, Any] | None:
-        """Fetch a single document by source_uri. Returns None when missing, unless a
+        """Fetch a single document by source_uri. Pass the namespace from list() when
+        reading a collection outside the agent's default namespace.
+
+        Returns None when missing, unless a
         live document replaces the address (a rename) or you hold an open draft there (a
         new document held for review): then the answer, with `found: False` and
         `replaced_by` naming that document as you may know of it, or `your_draft`.
@@ -831,7 +849,7 @@ class KnowledgeClient:
         its rule, input, and, for a value read from the revision served, its span and an
         excerpt of the text there. A read with `known_as_of` or `revision`, or a server
         that does not know `explain`, raises `NotAppliedError`."""
-        payload = self._scope()
+        payload = self._scope(namespace)
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
         payload.update(_span(chars, lines, reply_chars))
@@ -873,6 +891,7 @@ class KnowledgeClient:
         self,
         source_uri: str,
         *,
+        namespace: str | None = None,
         chars: CharSpan | None = None,
         lines: tuple[int, int] | None = None,
         reply_chars: int | None = None,
@@ -900,7 +919,7 @@ class KnowledgeClient:
         its first page again. `fields` projects every page as `get` does, and each
         `cut.next` carries it on. `fresh=True` reads the document from its source with the
         first page, as `get` does; a later page does not read it again."""
-        payload = self._scope()
+        payload = self._scope(namespace)
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
         payload.update(_span(chars, lines, reply_chars))
@@ -1093,6 +1112,9 @@ class KnowledgeClient:
         source_modified_at: str | None = None,
         source_class: str | None = None,
         transcription: dict[str, Any] | None = None,
+        mailbox: str = "",
+        mail_source: str = "",
+        own_mail: bool = False,
     ) -> dict[str, Any]:
         """Extract an uploaded file and publish it as the next revision of
         `source_uri`, as a job: returns `{"ingestion_id", "state", "source_uri",
@@ -1105,7 +1127,15 @@ class KnowledgeClient:
         an audio or video upload (`language`, `diarize`, `vocabulary`, `participants`,
         `recording_link`, `started_at`). Sent with any other file, or to a server that
         does not transcribe, it is not applied: the job is queued without it and then
-        `NotAppliedError` is raised (`stored` True), so a retry queues a second job."""
+        `NotAppliedError` is raised (`stored` True), so a retry queues a second job.
+        A `.eml` or `.mbox` file takes one of two targets (422 for both or neither):
+        `mailbox` and `mail_source`, sent together by a namespace admin (403 for anyone
+        else), write its threads as the copies of the mail source that names the
+        mailbox; `own_mail` writes each thread one of your verified addresses took part
+        in as your own, which only you read. A server that does not thread mail stores
+        the file as one text document every reader of the namespace reads and
+        `NotAppliedError` is raised (`stored` True): cancel that job with
+        `ingest_cancel`. Each thread's address starts with `source_uri`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -1125,6 +1155,12 @@ class KnowledgeClient:
             payload["source_class"] = source_class
         if transcription is not None:
             payload["transcription"] = transcription
+        if mailbox:
+            payload["mailbox"] = mailbox
+        if mail_source:
+            payload["mail_source"] = mail_source
+        if own_mail:
+            payload["own_mail"] = True
         return await self._agent.transport.post("/v1/knowledge.ingest", payload)
 
     async def ingest_status(self, ingestion_id: str) -> dict[str, Any]:
@@ -1187,9 +1223,11 @@ class KnowledgeClient:
         """Upload a local file and ingest it, named as the ingest CLI names it:
         `source_uri` defaults to its `file://` path and `title` to its name less
         the extension, or for a `.transcript.json` file to the file's own `title`,
-        else its name. With `wait`, returns the job's final `ingest_status`;
+        else its name; a `.eml` or `.mbox` file is sent with none, since each of its
+        threads takes its subject. With `wait`, returns the job's final `ingest_status`;
         without, the `ingest` answer. `ingest_args` are `ingest`'s keywords,
-        `source_link`, `source_modified_at` and `source_class` among them.
+        `source_link`, `source_modified_at` and `source_class` among them, and for a
+        mail file `mailbox` with `mail_source`, or `own_mail`.
 
         `language`, `diarize`, `vocabulary` and `participants` set how an audio or
         video file is transcribed (`ingest`'s `transcription`, merged over one given
@@ -1245,9 +1283,37 @@ class KnowledgeClient:
         )
         return resp.content
 
+    async def collections(
+        self, *, cursor: str | None = None, include_document_counts: bool = True
+    ) -> CollectionListOutput:
+        """Find readable document collections in this org, including My files.
+
+        Use a row's namespace for list, get or sources. Titles can repeat.
+        Counts exclude child collections and mirrored copies. Even when the
+        count is zero, list(namespace=...) can return documents this caller
+        can read. Pass next_cursor for the next page.
+        """
+        body: CollectionListBody = {"include_document_counts": include_document_counts}
+        if cursor is not None:
+            body["cursor"] = cursor
+        page = await self._agent.client.collection.list(body)
+        if fields := not_applied(page, body):
+            raise not_applied_error("collection.list", fields, False, answer=page)
+        return page
+
+    async def sources(self, *, namespace: str | None = None) -> KnowledgeSourceListOutput:
+        """List document connections and sync status in one namespace or collection.
+
+        Defaults to the agent's namespace. Use list to browse the documents themselves.
+        """
+        return await self._agent.client.knowledge.source_list(
+            {} if namespace is None else {"namespace": namespace}
+        )
+
     async def list(
         self,
         *,
+        namespace: str | None = None,
         tags: list[str] | None = None,
         tags_every: bool = False,
         include_superseded: bool = False,
@@ -1275,7 +1341,10 @@ class KnowledgeClient:
         protected: bool = False,
         deleted_only: bool = False,
     ) -> dict[str, Any]:
-        """Paginated listing of this namespace's documents, or several namespaces' as one.
+        """List documents in one namespace or collection, or several as one.
+
+        Set `namespace` to a row's namespace from collections() to browse just that
+        collection. It defaults to the agent's namespace.
 
         Returns {"rows": [...], "next_cursor": str | None, "checked": [...],
         "mine_note": str}; each row names its namespace. Walk pages by threading
@@ -1344,7 +1413,7 @@ class KnowledgeClient:
         `stale`, `repo`, `cause`, `rests_on`, `mine`, `holds_hidden_text`,
         `hidden_not_checked`, `exclude_replaced`, `has_open_draft`, `my_drafts`,
         `protected` or `deleted_only`."""
-        payload = self._scope()
+        payload = self._scope(namespace)
         payload.update(
             {
                 "tags": tags or [],
@@ -1554,6 +1623,9 @@ class KnowledgeClient:
         longer read is left out, and one whose recheck got no answer is served as last
         synced; `search_page(...).coverage["recheck_unavailable"]` names those by `ref`.
         It raises `NotAppliedError` when the server that answered does not know it.
+
+        With `link_graph=True`, a linked passage carries its `link_score`. An entry
+        in a hit's `link_alerts` points to another result by its `ref`.
 
         Returns the stored hits only: `search_page(..., order="relevance")` with
         the same arguments returns the rest of the answer, its `coverage` among it

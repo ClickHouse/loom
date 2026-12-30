@@ -682,6 +682,29 @@
       }
     },
     {
+      "name": "public_grants_off",
+      "kind": "http",
+      "status": 403,
+      "body": {
+        "detail": {
+          "code": "AUTH_INSUFFICIENT",
+          "message": "refused: public_grants_off",
+          "reason": "public_grants_off",
+          "category": "auth",
+          "retryable": false,
+          "next_step": "An org admin turns the org's public grants on (`org.set_public_grants`)."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "public_grants_off",
+        "code": "AUTH_INSUFFICIENT",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
       "name": "alias_taken",
       "kind": "http",
       "status": 409,
@@ -888,6 +911,36 @@
         "class": "",
         "reason": "bound_above_cap",
         "code": "BAD_CONFIG",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "permission_path_missing",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "VALIDATION_FAILED",
+          "message": "refused: permission_path_missing",
+          "reason": "permission_path_missing",
+          "paths": [
+            {
+              "access": "namespace",
+              "needs_ack": true,
+              "word": ""
+            }
+          ],
+          "category": "input",
+          "retryable": false,
+          "next_step": "Send `collection_wide_ack` with the dry run's `ack_hash`, or another `access` the dry run's `paths` offer."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "permission_path_missing",
+        "code": "VALIDATION_FAILED",
         "consent_link": "",
         "namespaces": [],
         "terminal": false
