@@ -3720,7 +3720,7 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.served_days(
         ORG, NS, window_days=7, min_days=3, statuses=("active",), limit=20, ch=ch
     )
-    await store.served_days_of(ORG, NS, [pin], window_days=7, ch=ch)
+    await store.served_days_of(ORG, [(NS, pin)], window_days=7, ch=ch)
     await store.unpinned_ids(ORG, NS, [pin], statuses=("active",), ch=ch)
     await store.usage_labelled(ORG, NS, ch=ch)
     await store.used_since(ORG, [(NS, pin)], days=30, ch=ch)

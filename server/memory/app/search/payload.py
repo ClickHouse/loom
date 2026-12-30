@@ -190,9 +190,9 @@ def _credit_owners(
 
 async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | None = None) -> int:
     """Under `include_usage`, every served hit carries its reliance counters —
-    `reinforcement_count` (`greatest(folded, write-time base)`, the folded count of a copy
-    the read serves as the fact leg takes it, `reinforcement.takes_fold`: none for a row of
-    the derived shadow), `used_count` (an agent's label),
+    `reinforcement_count` (`greatest(folded, write-time base)`, the key's: the largest
+    folded count written for a copy of the key the read serves, `reinforcement.takes_fold`,
+    and none for a row of the derived shadow), `used_count` (an agent's label),
     `used_cited_count` (memory.ask's own credit), `harm_count`, `evidence_count`,
     `acted_count` and `pinned`. Three keyed statements over the served fact keys only; chunk /
     digest / derived hits read 0 / false. A hit's row is the one in the namespace it is stored
@@ -265,8 +265,8 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
                 namespace=ns,
                 memory_keys=[k for n, k in rows_by_key if n == ns],
             )
-            # The served copies are the scope's own user's and session's already, so a
-            # fold row counts only when it was written for one of them.
+            # The served copies are the scope's own user's and session's already. A fold
+            # row counts when it was written for any of them, and the key takes the largest.
             for (_agent, _uid, key), hit in folded.items():
                 served = rows_by_key.get((ns, key)) or {}
                 if not takes_fold(ns, hit, {str(m) for m in served.get("mids") or ()}):

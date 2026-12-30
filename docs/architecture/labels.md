@@ -952,13 +952,18 @@ section (`usage_counters.folded_join`), the instructions plan's order of a names
 (`instructions_plan._read_helped`), nor a hit's `reinforcement_count` under `include_usage`.
 It ranks and is served by its write-time base, the same whether or not a copy its reader is
 not served was folded since. A kept version, which keeps the shared row's id, takes none of
-the shared row's either. A row of the namespace takes the folded row written for the memory
-it holds, which the holds read names beside its hold (for `include_usage`, the copies of the
-key the read serves), so a copy in another session lends it no count. A later fold of that
-copy replaces the row's own, and the row then ranks by its write-time base. A folded row
-that names no memory, as a build before the fold stamped the id wrote it, may hold any
-copy's use, a hidden one's too, so it counts for no row in any of these reads ([rolling
-upgrades](rolling-upgrades.md), rule 142). A procedure's key vector comes from the newest
+the shared row's either. In the fact leg a row of the namespace takes the folded row written
+for the memory it holds, which the holds read names beside its hold, so a copy in another
+session lends it no count. A hit's `reinforcement_count` under `include_usage` is its key's:
+the largest folded count written for any copy of the key the read serves, so two hits of one
+key in two sessions show the same count. A folded row that names no memory, as a build
+before the fold stamped the id wrote it, may hold any copy's use, a hidden one's too, so it
+counts for no row in any of these reads ([rolling upgrades](rolling-upgrades.md), rule
+1099). A known gap: the table is keyed by identity and not by memory, so a fold of another
+copy of a served row's identity, a hidden copy included, replaces the row's own, and the row
+then ranks by its write-time base. A served row's rank thus depends on whether a hidden copy
+of its identity was folded after it, and no read of the table can tell; closing that takes a
+change of the table's key. A procedure's key vector comes from the newest
 row of its key that holds one and that the whole condition admits within the request's read
 scope, named by the target (`procedure._load_key_embeddings`). Under the Postgres authority
 the chunk leg reads a chunk's parent head in the namespace the chunk is stored in
@@ -988,11 +993,13 @@ version's under its target's name too, where a build that recorded every label u
 namespace's name put them. The curator's harm, use and served-day reads (`curator.harmed`,
 `curator.usage_labelled`, `curator.served_days`) count a credit or a served day for the live
 row the request reads under the name it was recorded under (`curator._read_rows`), and
-`curator.used_since` reads a pin's labels under the name `curator.pinned_rows` returned for
-it, each with no version an open publication request lets in: a kept version's credit, or a
-hidden row's credit or served day, neither lists an id, counts toward the read's bound nor
-decides whether the namespace labels usage. A retraction reads the namespace's labels under
-both names and cancels each under the name it was recorded under. A `bodies="source"`
+`curator.used_since` and `curator.served_days_of` read a pin's labels and a candidate's days
+under the name `curator.pinned_rows` or `curator.unpinned_ids` returned for it, each with no
+version an open publication request lets in and with the request's own rows of a set it
+reads on those alone: a kept version's credit or served day, or a hidden row's, neither
+lists an id, counts toward the read's bound nor decides whether the namespace labels usage.
+A retraction reads the namespace's labels under both names and cancels each under the name
+it was recorded under. A `bodies="source"`
 passage, named by the row's shadow, is read under the label scope of the shadow's target
 (`payload._source_passages`), which admits only the label sets the request holds there. A
 parked page is served to whoever sends its handle, so its next read tests each row against

@@ -149,7 +149,7 @@ USED = (_credit(X, "used", 1), _credit(X, "used", 4, SHADOW))
 SERVED = ("active", "conflicted")
 
 
-async def _pins_used(ch: LocalCH) -> dict[str, int]:
+async def _pins_used(ch: LocalCH) -> dict[tuple[str, str], int]:
     """The `used` labels of the pins the request reads, as the `unpin` section reads them:
     the pinned rows, then the labels under each pin's stored name."""
     pins = await curator.pinned_rows(ORG, NS, statuses=SERVED, limit=10, ch=ch)
@@ -162,12 +162,14 @@ async def test_a_pins_used_labels_are_its_own_copys(reader: None) -> None:
     they share an id with: the read summed both names' labels by id (`{X: 5}`)."""
     served = LocalCH(*TABLES, SHARED, KEPT_COPY, *USED)
     missing = LocalCH(*TABLES, SHARED, USED[0])
-    assert await _pins_used(served) == await _pins_used(missing) == {X: 1}
+    assert await _pins_used(served) == await _pins_used(missing) == {(NS, X): 1}
 
 
-async def test_the_persons_pin_counts_the_labels_of_both_copies(person: None) -> None:
+async def test_the_persons_pins_count_the_labels_of_their_own_copies(person: None) -> None:
+    """The person reads both pins of the id, and each counts the labels recorded under
+    the name it is stored in."""
     stored = LocalCH(*TABLES, SHARED, KEPT_COPY, *USED)
-    assert await _pins_used(stored) == {X: 5}
+    assert await _pins_used(stored) == {(NS, X): 1, (SHADOW, X): 4}
 
 
 # A removal the reader does not hold, on a row of the namespace itself.
@@ -219,11 +221,12 @@ async def test_a_version_only_a_request_admits_counts_for_nothing(holder: None) 
     assert await _pins_used(stored) == {}
 
 
-def _served_on(memory_id: str, days_ago: int) -> str:
-    """One agent label's reads of `memory_id` under the namespace on one day."""
+def _served_on(memory_id: str, days_ago: int, namespace: str = NS) -> str:
+    """One agent label's reads of `memory_id` under `namespace` on one day."""
     return (
         "INSERT INTO loom.memory_served_daily (org, namespace, memory_id, agent, day, served, "
-        f"last_at) VALUES ('{ORG}', '{NS}', '{memory_id}', 'bot', today() - {days_ago}, 1, now())"
+        f"last_at) VALUES ('{ORG}', '{namespace}', '{memory_id}', 'bot', today() - {days_ago}, "
+        "1, now())"
     )
 
 
@@ -242,3 +245,93 @@ async def test_a_hidden_rows_served_days_are_not_counted(unremoved: None) -> Non
             ORG, NS, window_days=7, min_days=3, statuses=SERVED, limit=1, ch=ch
         )
         assert [(r["id"], int(r["days"])) for r in rows] == listed
+
+
+@pytest.fixture
+def kept_only(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The kept version's person, who does not hold the removal on the shared row: they
+    read the kept version of the id and not the shared row."""
+    _scoped(
+        monkeypatch,
+        LabelScope(
+            targets=(NS,),
+            org=ORG,
+            shadows={SHADOW: (KEPT_SET,)},
+            kept={SHADOW: frozenset({KEPT_SET})},
+            unheld={NS: (REMOVAL,)},
+        ),
+    )
+    yield
+
+
+async def test_a_breadth_candidates_days_are_its_own_copys(kept_only: None) -> None:
+    """A fact listed for its readers is read under the name it is stored in, where its
+    served days are recorded. Fails when the days of the shared row the reader does not
+    read, which keeps the same id under the namespace, are counted for the kept version
+    (`{X: 4}`)."""
+    shared = _memory_row(NS, "-", X, 0, "a" * 64, "shared", removed=(REMOVAL,))
+    kept = _memory_row(SHADOW, "-", X, KEPT_SET, "b" * 64, "kept", entries=KEPT)
+    served = [_served_on(X, day) for day in range(4)] + [_served_on(X, 0, SHADOW)]
+    ch = LocalCH(*TABLES, ddl("memory_served_daily"), shared, kept, *served)
+    # The key's one row the reader reads is the kept version.
+    rows = await curator.rows_by_key(ORG, NS, ["k"], statuses=SERVED, limit=10, ch=ch)
+    assert [r["id"] for r in rows] == [X]
+    candidates = await curator.unpinned_ids(ORG, NS, [X], statuses=SERVED, ch=ch)
+    assert candidates == {(SHADOW, X)}
+    assert await curator.served_days_of(ORG, sorted(candidates), window_days=7, ch=ch) == {X: 1}
+
+
+# A set the reader reads on the rows it wrote alone, and that writer.
+OWN_SET = 21
+WRITER = "human:pat"
+MINE = "00000000-0000-0000-0000-0000000000a7"
+THEIRS = "00000000-0000-0000-0000-0000000000b8"
+
+
+def _written(memory_id: str, actor: str, key: str, *, pinned: int) -> str:
+    """A live row of the shadow under `OWN_SET` that `actor` wrote."""
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_type, value, version, memory_id, label_set_id, pinned, actor, status) VALUES "
+        f"('{ORG}', '{SHADOW}', 'bot', '-', '-', '{key}', 'semantic', 'v', 1, '{memory_id}', "
+        f"{OWN_SET}, {pinned}, '{actor}', 'active')"
+    )
+
+
+@pytest.fixture
+def own_rows(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A reader of the namespace who reads the shadow's `OWN_SET` on the rows it wrote."""
+    _scoped(
+        monkeypatch,
+        LabelScope(
+            targets=(NS,), org=ORG, own_only={SHADOW: frozenset({OWN_SET})}, own_actor=WRITER
+        ),
+    )
+    yield
+
+
+@pytest.mark.parametrize("pinned", [1, 0])
+async def test_the_readers_own_row_is_a_pin_and_a_candidate(own_rows: None, pinned: int) -> None:
+    """A row of a set the reader reads on its own rows alone is read as the harm and
+    served-day reads read it: the reader's own row is a pin, with its text measured, or a
+    candidate under its key, and another writer's row of the set is neither. Fails when
+    the condition is rendered for no table, which reads none of the set's rows."""
+    ch = LocalCH(
+        *TABLES,
+        _written(MINE, WRITER, "k5", pinned=pinned),
+        _written(THEIRS, "human:sam", "k6", pinned=pinned),
+    )
+    pins = await curator.pinned_rows(ORG, NS, statuses=SERVED, limit=10, ch=ch)
+    by_key = await curator.rows_by_key(ORG, NS, ["k5", "k6"], statuses=SERVED, limit=10, ch=ch)
+    unpinned = await curator.unpinned_ids(ORG, NS, [MINE, THEIRS], statuses=SERVED, ch=ch)
+    chars = await curator.shown_chars(ORG, NS, pins, ch=ch)
+    read = (
+        [(r["id"], r["namespace"]) for r in pins],
+        chars,
+        [r["id"] for r in by_key],
+        unpinned,
+    )
+    if pinned:
+        assert read == ([(MINE, SHADOW)], {MINE: 1}, [MINE], set())
+    else:
+        assert read == ([], {}, [MINE], {(SHADOW, MINE)})

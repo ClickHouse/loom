@@ -738,14 +738,12 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     by_row = counted or {}
     wide = {i for i, (readers, _) in by_row.items() if readers >= codes.PIN_MIN_READERS}
     # The served-days read returns candidates alone: live, not pinned, with a served status.
-    candidates = set(days) | await store.unpinned_ids(
-        org, ns, sorted(wide - set(days)), statuses=SERVED_STATUSES
-    )
+    # The others are read by the name each is stored in, where its served days are too.
+    others = await store.unpinned_ids(org, ns, sorted(wide - set(days)), statuses=SERVED_STATUSES)
+    candidates = set(days) | {i for _name, i in others}
     # A fact that qualifies by its readers alone was served on fewer days than the day
     # rule reads, or on none the log holds.
-    days |= await store.served_days_of(
-        org, ns, sorted(candidates - set(days)), window_days=codes.PIN_WINDOW_DAYS
-    )
+    days |= await store.served_days_of(org, sorted(others), window_days=codes.PIN_WINDOW_DAYS)
     listed = []
     for i in candidates:
         readers, sessions = by_row.get(i, (None, None))
@@ -824,11 +822,8 @@ async def _pins(org: str, ns: str, rows: list[dict[str, Any]]) -> list[_Pin]:
     the order given. A pin revised after it was listed can have no row left at the
     version listed; it is left out, since its text was not measured."""
     chars = await store.shown_chars(org, ns, rows)
-    return [
-        _Pin(str(r["id"]), tokens_of(chars[str(r["id"])]), str(r["namespace"]))
-        for r in rows
-        if str(r["id"]) in chars
-    ]
+    pins = [(str(r["id"]), str(r["namespace"])) for r in rows]
+    return [_Pin(i, tokens_of(chars[i]), name) for i, name in pins if i in chars]
 
 
 def _guide_shown(guide: NamespaceGuideGetOutput) -> str:
@@ -873,10 +868,14 @@ async def _unpin(org: str, ns: str, pins: list[_Pin] | None, limit: int) -> _Sec
     )
     if not used and not await store.usage_labelled(org, ns):
         return _Section(unavailable=codes.NO_USAGE_LABELS)
-    listed = [_Listed(p.memory_id, codes.UNUSED_PIN) for p in pins if p.memory_id not in used]
-    kept = [(p.memory_id, p.tokens, used[p.memory_id]) for p in pins if p.memory_id in used]
+    # Each pin counts the labels recorded under its own name: a person can hold two pins
+    # of one id, the shared row's and their kept version.
+    uses = [(p, used.get((p.namespace, p.memory_id), 0)) for p in pins]
+    listed = [_Listed(p.memory_id, codes.UNUSED_PIN) for p, n in uses if not n]
+    kept = [(p.memory_id, p.tokens, n) for p, n in uses if n]
+    count = {memory_id: n for memory_id, _tokens, n in kept}
     listed += [
-        _Listed(memory_id, codes.OVER_BUDGET_PIN, count=used[memory_id])
+        _Listed(memory_id, codes.OVER_BUDGET_PIN, count=count[memory_id])
         for memory_id in codes.over_budget(kept)
     ]
     return _Section(tuple(listed[:limit]))
