@@ -650,6 +650,14 @@ was derived from them: their version history, their verbatim chunks and entity v
 the graph rows extracted from them and the namespace-wide copies promoted from them. It
 deletes the cached `memory.ask` answers and precedents that quoted them too.
 
+A `user_id` erasure deletes the cached `memory.ask` answers and precedents that list one
+of the user's memory keys, the key of a summary built from them, or a current-state
+observation of either (`observation:<key>`). Each step that deletes a row an answer lists
+under the row's own key deletes those answers with it: a verbatim chunk
+(`chunk:<session>:<index>`), a session digest (`summary:<session>`), an entity summary
+(`entity_summary:<entity>`), a typed record (its memory's key, or `record:<schema>:<id>`)
+and a namespace-wide copy (its key). The match is by key within the org.
+
 A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
 whose window names a memory row of it or of its derived namespace, and the cached
 `memory.ask` answers asked in it. A `user_id` and a `namespace` erasure each move the
@@ -1295,7 +1303,9 @@ written by a build that keeps no census. The receipt's fields:
     show it.
   - `residue`: rows or objects left, or null when the store is not counted.
   - `rows` and `step`: the step that owns the store and, when it owns this store alone,
-    the rows it removed in this run; for `mirrors`, the mirrors reached.
+    the rows it removed in this run; the count of a step that deletes a row an answer
+    lists includes the cached `memory.ask` answers and precedents it deleted; for
+    `mirrors`, the mirrors reached.
   - `gone_by`: for a copy that expires by itself, when it is gone at the latest (UTC).
   - `note`: why the store is counted as it is: `noncurrent_days:<n>` (a lifecycle rule of
     n days expires the earlier versions), `no_noncurrent_expiry`, `not_versioned`,
