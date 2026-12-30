@@ -37,6 +37,9 @@ _QUERY = (
     "Our Linux worker pauses before retrying a shipment. How long is the default interval? "
     "If I set it to zero, why do I enter a delivery slot?"
 )
+_INTERVAL = _SETTING.replace(
+    "sets how long shipment retries wait", "sets the interval between shipment retries"
+)
 
 _COUNT = """package dispatch
 
@@ -74,6 +77,8 @@ def _local(
     ("setting", "reader", "query"),
     [
         (_SETTING, _READER, _QUERY),
+        (_INTERVAL, _READER, _QUERY),
+        (_INTERVAL, _READER, _QUERY.replace("default interval", "default delay")),
         (_COUNT, _APPLY, _NUMERIC),
         (_COUNT.replace("\n", "\r\n"), _APPLY.replace("\n", "\r\n"), _NUMERIC),
         (
@@ -116,6 +121,8 @@ def test_both_questions_require_the_default_and_the_guarded_read(
         _QUERY.replace("How long is the default interval", "Which default color is chosen"),
         _QUERY.replace("default interval", "default warranty"),
         _QUERY.replace("default interval", "default shutdown timeout"),
+        _QUERY.replace("default interval", "default"),
+        _QUERY.replace("default interval", "default shipment"),
         _QUERY.replace("default", "second"),
         _QUERY.replace("zero", "ten"),
         _QUERY.replace("enter", "change"),
@@ -129,6 +136,18 @@ def test_both_questions_require_the_default_and_the_guarded_read(
 )
 def test_unrelated_platform_actions_or_scope_do_not_pick_a_pair(query: str) -> None:
     assert not _local().shortlist(query, expected_commit=_REV)
+
+
+def test_a_duration_synonym_cannot_supply_an_unrelated_operation() -> None:
+    query = _QUERY.replace("default interval", "default shutdown delay")
+    assert not _local(_INTERVAL).shortlist(query, expected_commit=_REV)
+
+
+def test_a_duration_synonym_needs_a_time_word_in_the_declaration() -> None:
+    setting = _INTERVAL.replace("RetryInterval", "RetryWindow").replace("interval", "gap")
+    reader = _READER.replace("RetryInterval", "RetryWindow")
+    query = _QUERY.replace("default interval", "default delay")
+    assert not _local(setting, reader).shortlist(query, expected_commit=_REV)
 
 
 @pytest.mark.parametrize(

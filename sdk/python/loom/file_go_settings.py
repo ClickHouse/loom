@@ -327,23 +327,25 @@ def paths(
     ):
         return ()
     observe = terms.terms(context, digest)
-    left = terms.terms(first, digest) - {digest("default")}
+    duration = re.match(r"how\s+long\s+", first, re.I)
+    subject = first[duration.end() :] if duration else first
+    left = terms.terms(subject, digest) - {digest("default")}
     right = terms.terms(second[zero.end() :], digest)
-    duration = bool(re.match("how long ", first, re.I))
+    if not left - observe - right:
+        return ()
     timing = terms.terms("delay duration interval pause period sleep time timeout wait", digest)
     matches = []
     for setting in settings:
         if setting.platform and platforms != {setting.platform}:
             continue
-        if (
-            not (observe - left - right) & setting.words
-            or not (left - observe - right) & setting.words
-        ):
+        if not (observe - left - right) & setting.words:
             continue
-        if (duration and not setting.duration) or (not duration and not left & setting.name):
+        if duration and not setting.duration:
             continue
-        # Duration synonyms cannot account for an unrelated operation.
-        if left - setting.words - (timing if duration else set()):
+        # A documented duration can admit timing synonyms. The declaration
+        # must still account for every word that identifies the operation.
+        aliases = timing if duration and timing & setting.words else set()
+        if not left & (setting.name | aliases) or left - setting.words - aliases:
             continue
         if (right - left - observe) & setting.effect & setting.words:
             matches.append(setting.paths)
