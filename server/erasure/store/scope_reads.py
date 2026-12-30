@@ -11,12 +11,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, NamedTuple
 
+from server.core.ch import decision_reads
 from server.core.ch_params import FIELD_BYTES, chunks
 from server.core.repo_base import _CHClient
 from server.erasure.store.predicates import (
     SUMMARY_ROWS_FROM,
     USER_DOCS_SUBQ,
+    USER_HIT_KEYS,
     USER_KEYS_SUBQ,
+    USER_LISTED_KEY_LIST,
     USER_QUOTED_KEY_LIST,
 )
 
@@ -90,6 +93,33 @@ async def user_quoted_keys(org: str, user_id: str, *, ch: _CHClient) -> list[str
         f"SELECT {USER_QUOTED_KEY_LIST} AS keys", params={"org": org, "uid": user_id}
     )
     return sorted({str(k) for k in (row or {}).get("keys") or []})
+
+
+async def user_listed_keys(org: str, user_id: str, *, ch: _CHClient) -> list[str]:
+    """The keys a cached `memory.ask` answer or a precedent that quoted the user's
+    memories lists: those of `user_quoted_keys` and the current-state observation of each
+    (`observation:<key>`)."""
+    row = await ch.query_one(
+        f"SELECT {USER_LISTED_KEY_LIST} AS keys", params={"org": org, "uid": user_id}
+    )
+    return sorted({str(k) for k in (row or {}).get("keys") or []})
+
+
+async def user_hit_keys(step: str, org: str, user_id: str, *, ch: _CHClient) -> list[str]:
+    """The key a window lists each row under that `step` deletes for the user
+    (`USER_HIT_KEYS`). Every version, a tombstoned one too, as the step's delete counts.
+    Read as a decision: these keys alone select the answers the step deletes, and no
+    census counts an answer by them."""
+    found: set[str] = set()
+    with decision_reads():
+        for table, key, predicate in USER_HIT_KEYS[step]:
+            row = await ch.query_one(
+                f"SELECT groupUniqArray({key}) AS keys FROM {table} "
+                f"WHERE org = {{org:String}} AND {predicate}",
+                params={"org": org, "uid": user_id},
+            )
+            found.update(str(k) for k in (row or {}).get("keys") or [])
+    return sorted(found)
 
 
 def slices_or_one_empty[T](values: Sequence[T]) -> list[list[T]]:
