@@ -16549,10 +16549,10 @@ def _without_timing(answer: dict[str, Any]) -> dict[str, Any]:
     coverage = answer.get("coverage")
     if not coverage:
         return answer
-    legs = [
-        {k: v for k, v in leg.items() if k not in _LEG_TIMES} for leg in coverage.get("legs") or []
-    ]
-    return {**answer, "coverage": {**coverage, "legs": legs, "known_as_of": "", "summary": ""}}
+    told = {**coverage, "known_as_of": "", "summary": ""}
+    if legs := coverage.get("legs"):  # a missing, null or empty list stays as it was answered
+        told["legs"] = [{k: v for k, v in leg.items() if k not in _LEG_TIMES} for leg in legs]
+    return {**answer, "coverage": told}
 
 
 def _as_tenant_b(control_plane_url: str, seed: _Seed, tokens: dict[str, str]) -> Any:
