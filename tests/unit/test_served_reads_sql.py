@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse
 
 M1 = "00000000-0000-0000-0000-0000000000a1"
 M2 = "00000000-0000-0000-0000-0000000000a2"
+M3 = "00000000-0000-0000-0000-0000000000a3"
 OWN_U1 = ReadFilters(scope="own_user", user_id="u1", session_id=None)
 
 
@@ -281,23 +283,61 @@ def test_a_read_lands_on_a_copy_its_readers_labels_admit(
 
 def test_a_labelled_pick_over_two_namespaces_lands_in_each_name_asked(tmp_path: Path) -> None:
     """Fails when the pick under a reader's label condition, asked for a target of one
-    namespace and the shadow of another, misses either name or lands outside the copies
-    the condition admits: target `m`'s own row, and S2, the copy of the set it reads."""
+    namespace and the shadow of another, misses either name, lands outside the copies the
+    condition admits, or its statement reads a row of a pair it was not asked for: target
+    `m`'s own row of `k` and S2, the copy of the set it reads, are the rows it reads, and
+    not `n`'s own row nor `m`'s row of `j`, which the condition admits."""
     from server.memory.store import usage
 
     db = _two_copies(tmp_path)
+
+    def memory(namespace: str, key: str, mid: str) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            f" memory_id, value, version, updated_at) VALUES ('o', '{namespace}', 'a', '-',"
+            f" '-', '{key}', '{mid}', 'v', 1, '2026-01-01 00:00:00')"
+        )
+
+    db.create(memory("m", "k", M2), memory("n", "k", M1), memory("m", "j", M3))
+    label = LabelScope(targets=("m", "n"), shadows={shadow_of("n"): (HIDDEN_SET,)})
+    asked = {"m": ["k"], shadow_of("n"): ["k", "j"]}
+    expected = [("m", "k", M2), (shadow_of("n"), "k", S2)]
+    pairs = {(ns, k) for ns, keys in asked.items() for k in keys}
+    read = usage._newest_admitted_ids(db, "o", pairs, WHOLE_NAMESPACE, label)  # type: ignore[arg-type]
+    rows = asyncio.run(read)
+    assert sorted((r["namespace"], r["memory_key"], r["memory_id"]) for r in rows) == expected
+    rows = asyncio.run(usage.newest_key_ids("o", asked, label=label, ch=db))  # type: ignore[arg-type]
+    assert sorted((r["namespace"], r["memory_key"], r["memory_id"]) for r in rows) == expected
+
+
+def test_a_reader_shown_a_requested_version_is_credited_on_the_copy_health_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the reader's label condition (`recall_credit.reader_label`) keeps the
+    version an open publication request lets it see: the credit would land on S4, newer
+    than S1 but no row memory.health counts for its reader, and S1, the copy it holds,
+    would show no use. Fails too when the pick cannot read a condition that keeps it, whose
+    term on `memory_id` the output's `memory_id` must not shadow."""
+    from server.auth import context
+    from server.memory.app import recall_credit
+    from server.memory.store import usage
+
+    db = _two_copies(tmp_path)
+    shadow = shadow_of("n")
     db.create(
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-        f" memory_id, value, version, updated_at) VALUES ('o', 'm', 'a', '-', '-', 'k', '{M2}',"
-        " 'v', 1, '2026-01-01 00:00:00')"
+        " memory_id, value, version, updated_at, label_set_id, content_sha256) VALUES"
+        f" ('o', '{shadow}', 'd', '-', '-', 'k', '{S4}', 'v', 1, '2026-03-01 00:00:00',"
+        f" {ASKED_SET}, '{ASKED_SHA}')"
     )
-    label = LabelScope(targets=("m", "n"), shadows={shadow_of("n"): (HIDDEN_SET,)})
-    pick = usage.newest_key_ids("o", {"m": ["k"], shadow_of("n"): ["k"]}, label=label, ch=db)  # type: ignore[arg-type]
-    rows = asyncio.run(pick)
-    assert sorted((r["namespace"], r["memory_id"]) for r in rows) == [
-        ("m", M2),
-        (shadow_of("n"), S2),
-    ]
+    _reading(monkeypatch, READ_SET, own_and_asked=True)
+    monkeypatch.setattr(context, "current_auth", lambda: SimpleNamespace(subject="reader"))
+    label = asyncio.run(recall_credit.reader_label("o", [shadow]))
+    rows = asyncio.run(usage.newest_key_ids("o", {shadow: ["k"]}, label=label, ch=db))  # type: ignore[arg-type]
+    assert [(r["namespace"], r["memory_id"]) for r in rows] == [(shadow, S1)]
+    shown = asyncio.run(label_scope.scope("o", ["n"]))
+    rows = asyncio.run(usage.newest_key_ids("o", {shadow: ["k"]}, label=shown, ch=db))  # type: ignore[arg-type]
+    assert [(r["namespace"], r["memory_id"]) for r in rows] == [(shadow, S4)]
 
 
 # When the usage events of the next case are written.

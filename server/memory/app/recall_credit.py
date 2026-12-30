@@ -175,22 +175,24 @@ async def reader_label(org: str, names: Iterable[str]) -> LabelScope | None:
     """The request's label condition over the targets of `names`, the namespaces a read's
     answer returned rows of. The pick of the row a usage credit or a served row lands on
     takes it (`usage.newest_key_ids`), so the credit lands on a copy the reader's labels
-    admit, never on one only other readers' labels admit. None for a request with no caller
-    (auth off), which has no reader to hide a row from and picks among every live row. The
-    scope is loaded with nothing noted as served (`request_work.uncollected`): the pick runs
-    beside the reply, while it may still be built, and beside the run's record of what the
-    read served, and serves no row. A grant that cannot be read raises, and no credit or
-    served row is written. Removals or label sets that cannot be read narrow the condition
-    instead (`LabelScope.summary_unread`, `shadows_unread`): the pick runs under it, so a
-    credit still lands on a copy it admits, and none lands for a key whose copies it leaves
-    out."""
+    admit, never on one only other readers' labels admit. Neither lands on a version an
+    open publication request lets the reader see (`label_scope.without_requested`): the
+    request asks that it be shown, not counted, so both land on the copies memory.health
+    counts. None for a request with no caller (auth off), which has no reader to hide a row
+    from and picks among every live row. The scope is loaded with nothing noted as served
+    (`request_work.uncollected`): the pick runs beside the reply, while it may still be
+    built, and beside the run's record of what the read served, and serves no row. A grant
+    that cannot be read raises, and no credit or served row is written. Removals or label
+    sets that cannot be read narrow the condition instead (`LabelScope.summary_unread`,
+    `shadows_unread`): the pick runs under it, so a credit still lands on a copy it admits,
+    and none lands for a key whose copies it leaves out."""
     from server.auth.context import current_auth
 
     if current_auth() is None:
         return None
     targets = sorted({naming.target_of(ns) for ns in names})
     with request_work.uncollected():
-        return await label_scope.scope(org, targets)
+        return label_scope.without_requested(await label_scope.scope(org, targets))
 
 
 async def decide_recall_credit(

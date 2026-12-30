@@ -145,18 +145,24 @@ async def _ten_copies_of_each_key(conn: Any, monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.parametrize("plan", ["force_custom_plan", "force_generic_plan"])
+@pytest.mark.parametrize(
+    "label",
+    [None, LabelScope(targets=("n",), shadows={"n~derived": (7,)})],
+    ids=["unlabelled", "labelled"],
+)
 async def test_each_pair_reads_only_its_keys_copies(
-    conn: Any, plan: str, monkeypatch: pytest.MonkeyPatch
+    conn: Any, plan: str, label: LabelScope | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The read takes the copies of each asked key and no other head, under the custom plan
-    and under the generic one a cached statement may move to."""
+    and under the generic one a cached statement may move to, and so does the pick under a
+    reader's label condition (`pg_memory._newest_admitted_heads`)."""
     sent = await _ten_copies_of_each_key(conn, monkeypatch)
-    rows = await pg_memory.newest_live_ids("o", [("n", "k1"), ("n", "k2")], scope=WHOLE_NAMESPACE)
+    pairs = [("n", "k1"), ("n", "k2")]
+    rows = await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE, label=label)
     assert {r["memory_key"] for r in rows} == {"k1", "k2"}
     oldest = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
-    assert [
-        r["memory_key"] for r in await pg_memory.newest_live_ids("o", [("n", "k1")], scope=oldest)
-    ] == ["k1"]
+    rows = await pg_memory.newest_live_ids("o", [("n", "k1")], scope=oldest, label=label)
+    assert [r["memory_key"] for r in rows] == ["k1"]
     for statement, copies in zip(sent, (20, 10), strict=True):
         scans = await _scans(conn, statement, plan)
         # the ten copies of each asked key, read whether or not the scope keeps them

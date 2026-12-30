@@ -16,13 +16,11 @@ from server.settings import settings
 class _CH:
     def __init__(self) -> None:
         self.sql = ""
-        self.params: dict[str, Any] = {}
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
         self.sql = sql
-        self.params = dict(params or {})
         # One grouped row per key, as the GROUP BY returns.
         return [
             {"memory_id": "m1", "namespace": "n", "memory_key": "user_task_update"},
@@ -48,29 +46,6 @@ def test_record_usage_for_keys_groups_by_key(monkeypatch) -> None:
         "GROUP BY namespace, memory_key" in ch.sql
         and "argMax(toString(memory_id), updated_at)" in ch.sql
     )
-
-
-def test_a_labelled_pick_reads_only_the_names_it_was_asked() -> None:
-    """Fails when the pick under a reader's label condition reads a name it was not asked
-    for: a target's readable shadow for keys asked under the target alone, a target for
-    keys asked in its shadow alone, or either across namespaces when the names asked mix
-    a target of one with the shadow of another. Its scan would read rows the caller then
-    drops."""
-    from server.core.label_scope import LabelScope
-
-    label = LabelScope(targets=("a", "n"), shadows={"a~derived": (7,), "n~derived": (7,)})
-
-    def names_read(ns_keys: dict[str, list[str]]) -> set[str]:
-        ch = _CH()
-        asyncio.run(mru.newest_key_ids("o", ns_keys, label=label, ch=ch))  # type: ignore[arg-type]
-        bound = [v for k, v in ch.params.items() if k not in ("org", "keys")]
-        values = [x for v in bound for x in (v if isinstance(v, list) else [v])]
-        return {x for x in values if isinstance(x, str)}
-
-    assert names_read({"n": ["k"]}) == {"n"}
-    assert names_read({"n~derived": ["k"]}) == {"n~derived"}
-    assert names_read({"n": ["k"], "n~derived": ["j"]}) == {"n", "n~derived"}
-    assert names_read({"a": ["k"], "n~derived": ["j"]}) == {"a", "n~derived"}
 
 
 def test_under_postgres_the_newest_row_of_a_key_is_read_from_the_heads(monkeypatch) -> None:
