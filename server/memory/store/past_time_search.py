@@ -200,7 +200,7 @@ def as_of_set(
     consolidated = "has(tags, 'consolidated')"
     if among:
         consolidated += " AND (version <= {k:UInt64} OR /*label*/)"
-    selected = f",\n               {_admitted(world, params)} AS admitted" if among else ""
+    selected = f",\n               {_admitted(world, params, '')} AS admitted" if among else ""
     kept = " AND admitted" if among else ""
     sql = f"""
         SELECT {_KEY_COLS}, head_version, head_sha

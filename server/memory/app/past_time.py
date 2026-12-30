@@ -164,15 +164,22 @@ class Fence:
     # versions are dropped (the decisions it purges), every other version is served.
     extractor: bool = False
 
-    def drops(self, rows: Sequence[MemoryRow | HistoryVersion], key: KeyId) -> bool:
+    def drops(
+        self, rows: Sequence[MemoryRow | HistoryVersion], key: KeyId, *, consolidated: bool = False
+    ) -> bool:
+        """Whether the key of `rows` is dropped. `consolidated` says a version of the key
+        the caller does not hold in `rows` was written by a consolidation
+        (`store.Head.consolidated`)."""
         if self.whole:
             return True
         if self.extractor and key[:3] == (EXTRACTOR_AGENT, "-", "-"):
             return True
         if not self.users:
             return False
-        return key[1].lower() in self.users or any(
-            r.user_id.lower() in self.users or _CONSOLIDATED in r.tags for r in rows
+        return (
+            key[1].lower() in self.users
+            or consolidated
+            or any(r.user_id.lower() in self.users or _CONSOLIDATED in r.tags for r in rows)
         )
 
 
@@ -385,7 +392,7 @@ def judge(
 
     if bounds is None and head is None:
         return absent()
-    if fence.drops(rows, key):
+    if fence.drops(rows, key, consolidated=head is not None and head.consolidated):
         return absent()
     state = head_verdict(head, bounds, window, now)
     if state == "drop":
@@ -1552,8 +1559,11 @@ async def heads_behind(
     A list and a search name their keys from the history, so neither names such a key.
     Each counts these answers in its coverage, which then says that it may miss a key.
     The erasure fence is read after the heads, and a key it drops is left out, as a key
-    that never existed. `narrow` says how the caller asks for less when the statement
-    passes a ceiling of one request."""
+    that never existed: one the list adds is judged by whether a version of it at or
+    below the bound, hidden or not, was written by a consolidation, as a read by key
+    judges it, where the namespace without the hidden versions judges only the versions
+    it reads. `narrow` says how the caller asks for less when the statement passes a
+    ceiling of one request."""
     from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 
     # The statement judges the window at the instant the answers do.

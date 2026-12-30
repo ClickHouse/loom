@@ -195,8 +195,8 @@ A gap of a list carries `count`, the number of the page's keys it applies to. A 
 counts a key under `below_precision` when the two rows differ in status, delete stamp
 or content hash, of the rows the caller's labels let it read. A list with `known_as_of`
 and no `as_of` also counts a key whose two rows differ in what a filter of the request
-tests: `memory_type`, `tags`, `source_trace` or `pinned_only`. The key is then judged as a read of it is, never by
-either row alone.
+tests: `memory_type`, `tags`, `source_trace` or `pinned_only`. The key is then judged
+as a read of it is, never by either row alone.
 
 `retained_from` is the time of the oldest version of the namespace the caller may read.
 A version its labels leave out, a version of the derived shadow kept for another person
@@ -256,10 +256,13 @@ memory authority.
 A version the caller's labels leave out sets none of `since`, `superseded_at` and
 `status_dated`: they are read from the versions the caller may read. Nor does such a
 version above them make the history current for a row the caller reads today whose
-version has not reached the history: the key answers `pending`, as where the hidden
-version was never written. Of two rows of one version, the read judges one the caller
-may read. A hidden version that decides the time asked still answers as a key that
-never existed.
+version has not reached the history: the key answers `pending`, and `memory.history`
+lists none of its versions, as where the hidden version was never written. A hidden
+version first written before the time asked does not make a key with no version then
+answer `not_retained`, and a hidden bounded correction does not move the start of the
+version above it. Of two rows of one version, the read judges one the caller may read.
+A hidden version that decides the time asked still answers as a key that never
+existed.
 
 A row drawn from documents read through their own access lists ([which reads serve
 per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content))
@@ -343,19 +346,19 @@ its versions. A key whose versions are all hidden from the caller, with a readab
 newest version the history lacks, adds a `pending` gap, as it does where those versions
 were never written. So does a key the statement leaves out for a hidden version that
 decides then, which its readable versions alone would have named, when the caller reads
-its row today and that row's version is above every version of it the caller may read;
-a `retention_window` gap counts it instead when the retention window removes that row.
-A read of the key by its key answers the same, and so does a namespace without the
-hidden versions. The statement also leaves out the keys of a user whose erasure is
-unfinished. It matches the user id as the erasure spells it: a key of that user under
-another spelling of the id, and a key with a version a consolidation wrote, are named
-and then dropped after their versions are read. A key whose row an erasure removed or
-stamped deleted is known only by its head, which is read after the keys are named. When
-the keys named first leave a page short, the list names the keys that follow, 4,096 at a
-time, and reads their heads in runs of four times the last run. It reads the versions of
-the keys the page still needs, and of four times the keys the last read left unlisted,
-up to the keys the page may still judge. A request that cannot find its page in time
-fails as any request does.
+its row today and that row's version is above every version of it the caller may read,
+whenever that row was first written; a `retention_window` gap counts it instead when the
+retention window removes that row. A read of the key by its key answers the same, and so
+does a namespace without the hidden versions. The statement also leaves out the keys of
+a user whose erasure is unfinished. It matches the user id as the erasure spells it: a
+key of that user under another spelling of the id, and a key with a version a
+consolidation wrote, are named and then dropped after their versions are read. A key
+whose row an erasure removed or stamped deleted is known only by its head, which is read
+after the keys are named. When the keys named first leave a page short, the list names
+the keys that follow, 4,096 at a time, and reads their heads in runs of four times the
+last run. It reads the versions of the keys the page still needs, and of four times the
+keys the last read left unlisted, up to the keys the page may still judge. A request
+that cannot find its page in time fails as any request does.
 
 A key whose row is stored while the history holds no version of it, as a write cut off
 between the two leaves it, is named by no page: the keys are named from the history. One
@@ -366,13 +369,24 @@ The statement reads the rows and the version rows between the page's cursor and 
 key, and from the cursor to the end of the scope on the page that ends the list. Its
 rows and its version rows count together against the limit on a caller-shaped read, so
 the page that ends a list is refused with the same 422 when the two together pass the
-limit. For a caller whose labels read label columns, it also groups the version rows by
-key, as the statement that names the keys does, to find the keys left out for a hidden
-version: it reads the same rows, with more bytes and memory. On clickhouse-local with
-eight threads, over the whole scope of 500,000 keys with four versions each, one key in
-ten hidden, it read 270 MB, held 814 MB and took 0.30 s, where the statement without
-that grouping read 95 MB, held 37 MB and took 0.19 s; the statement that names the keys
-held 783 MB over the same scope. Its cost without labels is measured below.
+limit. For a caller whose labels read label columns, it also finds the keys left out for
+a hidden version: it groups by key only the keys that hold a version the caller may not
+read counted at the time asked, which it finds in the version rows written by the settle
+window after that time. It then reads the version rows up to three times, and those rows
+count against the same limit: over N keys of V versions each it reads up to N(1 + 3V)
+rows, where the statement without that search reads N(1 + V). With many versions a key
+the limit on rows (`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`) is the one that binds:
+under its default the page that ends a list is refused at about 500 million / (1 + 3V)
+keys, about 1.66 million keys of 100 versions each, where the statement without that
+search answers up to about 4.95 million keys. On clickhouse-local over 50,000 keys of
+100 versions each it read 15.1 million rows, and the statement without that search 5.1
+million. Over the whole scope of 3,000,000 keys with four versions each, first written
+over 100 days, one key in ten with a newest version the caller may not read above
+versions it may, at a time when a tenth of the keys were written, it read 30.7 million
+rows and held 466 MB in 1.8 s, where the statement without that search read 15.0 million
+rows and held 461 MB in 1.6 s. At a time after every key was written it read 39.0
+million rows and held 1.1 GB in 2.1 s, and the statement that names the keys held 2.0
+GB. Its cost without labels is measured below.
 
 Under the Postgres memory authority that statement reads ClickHouse's copy of the rows.
 A key whose first write is a parked delivery has no row there, so no page lists the key
@@ -707,9 +721,9 @@ columns, the set also reads those columns of every version, and about a world ti
 their start columns, to pick each key's newest version from the versions the caller
 may read and to test whether one of them decides. On clickhouse-local with eight
 threads, over 500,000 keys with four versions each, one key in ten hidden, it read
-303 MB, held 321 MB and took 172 ms about the record alone, where a caller with nothing
-to leave out read 281 MB, held 278 MB and took 143 ms; about a world time it read
-303 MB, held 355 MB and took 162 ms, against 262 MB, 293 MB and 119 ms. The statement
+303 MB, held 327 MB and took 170 ms about the record alone, where a caller with nothing
+to leave out read 281 MB, held 291 MB and took 149 ms; about a world time it read
+303 MB, held 347 MB and took 163 ms, against 262 MB, 266 MB and 121 ms. The statement
 that reads the rows the history holds no version of runs after the hits are judged and
 reads the rows and the version rows of the request's scope once: 1,650,896 rows, 48.7 MB
 and 40.1 MB of memory in 456 ms on a scope of 150,000 keys with ten versions each, and
