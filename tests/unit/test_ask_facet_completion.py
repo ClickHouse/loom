@@ -75,6 +75,8 @@ async def test_repo_lookup_uses_key_suffix_and_identity_eligibility() -> None:
         agent="a",
         user_id="u",
         ch=ch,
+        session_id=None,
+        session_ids=[],
     )
     assert rows and rows[0]["memory_key"] == "user_maya_age"
     sql, params = ch.calls[0]
@@ -95,7 +97,10 @@ async def test_empty_facets_skip_the_query() -> None:
             raise AssertionError("must not query")
 
     assert (
-        await memory_repo.find_by_key_facet(org="o", namespace="n", facets=["!!"], ch=_CH()) == []
+        await memory_repo.find_by_key_facet(
+            org="o", namespace="n", facets=["!!"], ch=_CH(), session_id=None, session_ids=[]
+        )
+        == []
     )
 
 
@@ -124,6 +129,8 @@ class _SearchInput:
     namespace = "n"
     agent = "*"
     user_id = None
+    session_id = None
+    session_ids = ()
     scope = "private"
     top_k = 3
     query = "How many individuals are 28 years old or older?"

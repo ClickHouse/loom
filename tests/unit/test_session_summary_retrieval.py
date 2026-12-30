@@ -64,6 +64,8 @@ async def test_returns_summary_source_hits_with_label() -> None:
         user_id="u1",
         query_vec=[0.1] * 8,
         embedding_model="text-embedding-3-small",
+        session_id=None,
+        session_ids=[],
     )
     assert len(hits) == 1
     h = hits[0]
@@ -93,6 +95,8 @@ async def test_exact_summary_match_outranks_spare_candidates(agent: str) -> None
         query_vec=[0.1],
         embedding_model="m",
         n=1,
+        session_id=None,
+        session_ids=[],
     )
     assert [hit.memory_key for hit in hits] == ["summary:exact"]
     assert hits[0].distance == 0.0
@@ -112,7 +116,15 @@ async def test_label_sentinel_reads_undated() -> None:
         ]
     )
     hits = await fetch_session_summaries(
-        ch, org="o", namespace="ns", agent="bot", user_id="u", query_vec=[0.1], embedding_model="m"
+        ch,
+        org="o",
+        namespace="ns",
+        agent="bot",
+        user_id="u",
+        query_vec=[0.1],
+        embedding_model="m",
+        session_id=None,
+        session_ids=[],
     )
     assert hits[0].valid_at == ""  # coalesce sentinel surfaces as undated
 
@@ -121,7 +133,15 @@ async def test_label_sentinel_reads_undated() -> None:
 async def test_fail_open_empty_on_ch_error() -> None:
     ch = StubCH(raise_on_query=True)
     hits = await fetch_session_summaries(
-        ch, org="o", namespace="ns", agent="bot", user_id="u", query_vec=[0.1], embedding_model="m"
+        ch,
+        org="o",
+        namespace="ns",
+        agent="bot",
+        user_id="u",
+        query_vec=[0.1],
+        embedding_model="m",
+        session_id=None,
+        session_ids=[],
     )
     assert hits == []
 
@@ -130,7 +150,15 @@ async def test_fail_open_empty_on_ch_error() -> None:
 async def test_agent_wildcard_drops_agent_predicate() -> None:
     ch = StubCH(returns=[])
     await fetch_session_summaries(
-        ch, org="o", namespace="ns", agent="*", user_id="u", query_vec=[0.1], embedding_model="m"
+        ch,
+        org="o",
+        namespace="ns",
+        agent="*",
+        user_id="u",
+        query_vec=[0.1],
+        embedding_model="m",
+        session_id=None,
+        session_ids=[],
     )
     sql, params = ch.calls[0]
     assert "agent = {agent:String}" not in sql
@@ -141,7 +169,15 @@ async def test_agent_wildcard_drops_agent_predicate() -> None:
 async def test_explicit_agent_filters_on_agent() -> None:
     ch = StubCH(returns=[])
     await fetch_session_summaries(
-        ch, org="o", namespace="ns", agent="bot", user_id="u", query_vec=[0.1], embedding_model="m"
+        ch,
+        org="o",
+        namespace="ns",
+        agent="bot",
+        user_id="u",
+        query_vec=[0.1],
+        embedding_model="m",
+        session_id=None,
+        session_ids=[],
     )
     sql, params = ch.calls[0]
     assert "agent = {agent:String}" in sql
@@ -156,7 +192,15 @@ async def test_default_n_overfetches_and_dedups_in_python() -> None:
     (distance, session_id) order happen in Python."""
     ch = StubCH(returns=[])
     await fetch_session_summaries(
-        ch, org="o", namespace="ns", agent="bot", user_id="u", query_vec=[0.1], embedding_model="m"
+        ch,
+        org="o",
+        namespace="ns",
+        agent="bot",
+        user_id="u",
+        query_vec=[0.1],
+        embedding_model="m",
+        session_id=None,
+        session_ids=[],
     )
     sql, params = ch.calls[0]
     # An explicit agent still needs spare candidates for source-state exclusions.
@@ -172,6 +216,8 @@ async def test_default_n_overfetches_and_dedups_in_python() -> None:
         user_id="u",
         query_vec=[0.1],
         embedding_model="m",
+        session_id=None,
+        session_ids=[],
     )
     assert ch_star.calls[0][1]["lim"] == _SESSION_SUMMARY_TOP_N * _SESSION_SUMMARY_OVERFETCH
     code = "\n".join(ln for ln in sql.splitlines() if not ln.strip().startswith("--"))
@@ -216,6 +262,8 @@ async def test_hits_are_deduped_per_session_and_capped_at_n() -> None:
         query_vec=[0.1],
         embedding_model="m",
         n=1,
+        session_id=None,
+        session_ids=[],
     )
     assert [h.memory_key for h in hits] == ["summary:a"]
     assert hits[0].content_excerpt == "x"
@@ -262,6 +310,8 @@ async def test_a_summary_read_filters_the_run_with_or_without_index_keys(
         query_vec=[0.1],
         embedding_model="m",
         run_id="this-run",
+        session_id=None,
+        session_ids=[],
     )
     assert len(ch.calls) == 2
     for sql, params in ch.calls:
@@ -273,7 +323,15 @@ async def test_a_summary_read_filters_the_run_with_or_without_index_keys(
 async def test_no_session_bound_reads_every_session() -> None:
     ch = StubCH(returns=[])
     await fetch_session_summaries(
-        ch, org="o", namespace="ns", agent="bot", user_id="u", query_vec=[0.1], embedding_model="m"
+        ch,
+        org="o",
+        namespace="ns",
+        agent="bot",
+        user_id="u",
+        query_vec=[0.1],
+        embedding_model="m",
+        session_id=None,
+        session_ids=[],
     )
     sql, params = ch.calls[0]
     assert "session_id =" not in sql and "session_ids" not in params

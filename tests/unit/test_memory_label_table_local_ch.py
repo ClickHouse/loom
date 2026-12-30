@@ -144,7 +144,12 @@ async def test_an_identifier_lookup_finds_the_readers_own_document(
     _install(monkeypatch, reader)
     with block:
         found = await lookups.find_by_identifier(
-            org=ORG, namespace=TARGET, identifiers=["109741"], ch=kept
+            org=ORG,
+            namespace=TARGET,
+            identifiers=["109741"],
+            session_id=None,
+            session_ids=[],
+            ch=kept,
         )
     assert [row["agent"] for row in found] == ["a"]
 

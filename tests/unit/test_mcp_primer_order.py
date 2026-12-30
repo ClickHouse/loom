@@ -434,6 +434,11 @@ def test_compact_coding_primer_preserves_scope_and_profile() -> None:
         assert len(pre_edit.encode()) <= 211
     assert "`loom_code_grep`" in rules
     assert "`loom_code_read` for line ranges or a directory bundle" in rules
+    assert "call `loom_code_context_pack`({}) once" in rules
+    assert "once and answer from it" in rules
+    assert "Reuse `structuredContent`" in rules
+    assert "only missing lines" in rules
+    assert "omit `token_budget` for ranges" in rules
     assert "unindexed paths" in rules
     assert "ToolSearch" in rules
     assert "code_state" in rules

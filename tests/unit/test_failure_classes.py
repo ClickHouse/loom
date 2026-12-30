@@ -207,6 +207,21 @@ def test_a_stored_reason_names_its_dependency_or_none(reason: str, dep: str | No
     assert failures.reason_class(reason) == ("dependency" if dep else "item")
 
 
+# Fails when a write an unfinished erasure held back is read as the item's own failure on
+# either path, or as a dependency that is down (which would hold the pass and probe it).
+def test_a_write_an_erasure_held_back_is_of_class_dependency_with_no_dependency_down() -> None:
+    held = errors.ErasureUnfinished("A document write waits", whole_namespace=True)
+    assert failures.failure_class(held) == "dependency"
+    for step in ("write_failed", "fetch_failed"):
+        assert failures.failed_reason(step, held) == failures.ERASURE_WAIT
+    assert failures.reason_class(failures.ERASURE_WAIT) == "dependency"
+    assert failures.dependency_of(held) is None
+    assert failures.dependency_of_reason(failures.ERASURE_WAIT) is None
+    spent = failures.GIVE_UP_PASSES
+    waits = {"a": ["r", spent, failures.ERASURE_WAIT], "b": ["r", spent, "too_large"]}
+    assert failures.failed_counts(waits) == {"item": 1, "dependency": 1, "queued": 0}
+
+
 def test_failed_counts_split_the_given_up_by_class_and_count_the_rest_queued() -> None:
     spent = failures.GIVE_UP_PASSES
     waits = {
