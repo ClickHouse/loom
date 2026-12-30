@@ -81,12 +81,14 @@ def later_copies(history: Sequence[Version], version: int, *, live: int | None) 
 
 class RecordStamp(NamedTuple):
     """A kind's record of a key and writer: its id, the first version stamp it was
-    written at, its stored fields and its schema, the kind's."""
+    written at, its stored fields, its schema, the kind's, and the removal entries a
+    reader must hold to be served it (those of every copy read)."""
 
     record_id: str
     first_version: int
     record_json: str
     schema: str
+    reach_removed: tuple[str, ...] = ()
 
 
 def records_of_versions(
@@ -112,8 +114,9 @@ def records_of_versions(
     head's run of copies (`live`, the head's version, None for none): the head and the
     versions right before it with its text, whose record stays when a redaction names an
     older version of the run. A version no redaction scrubbed keeps its record, whatever
-    text the record states. A record that could be either a redacted version's or that
-    of a later version with the same text goes with the later one. A version stored under
+    text the record states. A record that could be either of two versions' (one before
+    its stamp and a later one with the same text) goes only when both are scrubbed and
+    neither is of the head's run. A version stored under
     the key's other name is never paired with a record. One redacted now there names its
     text in `apart_texts`, and a record that states it and no text of `history` goes with
     it: no version of the record's own name was written with it. With `stated_only` a
@@ -145,8 +148,8 @@ def records_of_versions(
         if stated & apart and not stated & texts:
             goes = True
         else:
-            version = _written_with(marks, seen, r.first_version, stated)
-            goes = version in scrubbed and version not in run
+            written = _written_with(marks, seen, r.first_version, stated)
+            goes = bool(written) and all(v in scrubbed and v not in run for v in written)
         if goes and r.record_id not in out:
             out.append(r.record_id)
     return out
@@ -195,24 +198,26 @@ def versions_of_records(
 
 def _written_with(
     marks: Sequence[int], hashes: dict[int, str], stamp: int, stated: set[str]
-) -> int | None:
-    """The version a record first stamped at `stamp` and stating `stated` was written with,
-    of the live versions `marks` (ascending): the newest at or before the stamp holding a
-    stated text, or a text no content hash names, unless a live version of other text
-    lies between it and the stamp and a later version holds a stated text, which is then
-    the record's (a row stamped above its record on a faster clock, the doubt resolving
-    toward the later version); with none before it, the earliest after it holding one;
-    else the newest at or before the stamp. None when no live version precedes a record
-    whose text none holds."""
+) -> tuple[int, ...]:
+    """The versions a record first stamped at `stamp` and stating `stated` could have been
+    written with, of the live versions `marks` (ascending): the newest at or before the
+    stamp holding a stated text, or a text no content hash names, and, when a live
+    version of other text lies between it and the stamp and a later version holds a
+    stated text, that later version too: the record may have landed late, after another
+    call's row, or its row may have been stamped above it on a faster clock. With none
+    before it, the earliest after it holding one; else the newest at or before the
+    stamp. Empty when no live version precedes a record whose text none holds."""
     at = bisect_right(marks, stamp)
     if stated:
         later = next((v for v in marks[at:] if hashes[v] in stated), None)
         for i in range(at - 1, -1, -1):
             if hashes[marks[i]] in stated or not is_content_hash(hashes[marks[i]]):
-                return later if later is not None and i < at - 1 else marks[i]
+                if later is not None and i < at - 1:
+                    return (marks[i], later)
+                return (marks[i],)
         if later is not None:
-            return later
-    return marks[at - 1] if at else None
+            return (later,)
+    return (marks[at - 1],) if at else ()
 
 
 def _run_start(ordered: Sequence[int], hashes: dict[int, str], live: int) -> int:

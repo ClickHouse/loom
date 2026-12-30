@@ -10,7 +10,7 @@ import time
 from collections.abc import Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
@@ -119,6 +119,22 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 MEMORY_SET = "memory.set"
+# A kind's row refused a label stored apart (`_set_fetch_existing`): its typed record is
+# stored in the namespace, and a redaction pairs a record with the namespace's versions.
+_KIND_ROW_APART: Final = (
+    "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
+    "namespace, beside the typed record written with it, which a redaction pairs with the "
+    "namespace's versions of the key. This write's row would be stored under a label, its "
+    "own or that of the version of the key it replaces, that {what}. Nothing was written. "
+    "Write the key from a call that reads none of it and is served no labelled version of "
+    "the key, or save the content with memory.set under another type."
+)
+KIND_ROW_LABEL_TEXT: Final = _KIND_ROW_APART.replace(
+    "{what}", "names namespaces or a person not every reader there reads: {names}"
+)
+KIND_ROW_ITEMS_TEXT: Final = _KIND_ROW_APART.replace(
+    "{what}", "carries per-item content not every reader there reads"
+)
 
 
 # Leaf module (no internal imports) shared with memory.app.retrieval to
@@ -337,7 +353,9 @@ def _pinned_dry_run_output(
 async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.set over the wire: the write's label is computed first (`handle_memory_set`
     with `labelled`), and the earlier notes near it are listed (`older_notes`). A write
-    sent with `disclosure` is a disclosure (`_disclosed_set`)."""
+    sent with `disclosure` is a disclosure (`_disclosed_set`). A write of a kind's type, or
+    tagged a decision, is refused a label stored apart (`MemorySetInput._kind_row`)."""
+    input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input.disclosure is not None:
         return await _disclosed_set(input, input.disclosure)
     disclosure.refuse_hash_alone(input.preview_sha256)
@@ -672,6 +690,9 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     ctx = _write_context(input, input._audited_as) if input._label is not None else None
     stored = await _label_over(input, ctx, input._label, pair.served)
     heads, pair, asked, stored = await _kept_beside(input, ctx, heads, pair, stored)
+    if input._kind_row and stored is not None and stored.stored_apart:
+        text = KIND_ROW_LABEL_TEXT if stored.names else KIND_ROW_ITEMS_TEXT
+        raise labels.not_carried(text, stored.names, cause="record")
     stored_in = _stored_in(input, stored)
     head = next((h for h in heads if h.namespace == stored_in), None)
     labels.refuse_over_other_side(pair, head, stored)

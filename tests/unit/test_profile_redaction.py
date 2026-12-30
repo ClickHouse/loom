@@ -422,13 +422,18 @@ _LABELLED = "00000000-0000-0000-0000-00000000000c"
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
-async def test_redact_of_a_labelled_memory_counts_the_answers_of_its_target(monkeypatch) -> None:
+@pytest.mark.parametrize("reads_label", [True, False], ids=["reads_label", "label_hidden"])
+async def test_redact_of_a_labelled_memory_counts_the_answers_of_its_target(
+    monkeypatch, reads_label: bool
+) -> None:
     """A labelled memory is stored in the derived shadow of its namespace, and an ask
     names that namespace by its target, so the answers and the precedent that listed the
-    memory's key are stored under the target's name. The redact, by a caller who reads
-    the label (one who does not is answered as for a missing version), deletes and counts
-    them. Fails when the count reads the rows stored under the shadow's name: no ask stores
-    one there, so the reply says nothing was deleted while the answers went."""
+    memory's key are stored under the target's name. The redact deletes them whoever
+    calls it, and counts them for a caller who reads the label; one who does not is
+    answered as for a missing version, `redacted=false` with nothing counted. Fails when
+    the count reads the rows stored under the shadow's name: no ask stores one there, so
+    the reply says nothing was deleted while the answers went; or when the answer to a
+    caller who does not read the label tells it the version exists."""
     from server.core import label_scope
     from server.memory.api.models_crud import MemoryRedactInput
     from server.memory.app import curation
@@ -436,7 +441,7 @@ async def test_redact_of_a_labelled_memory_counts_the_answers_of_its_target(monk
     ch = _redact_setup(monkeypatch)
 
     async def reads_the_label(*_a: Any) -> bool:
-        return True
+        return reads_label
 
     monkeypatch.setattr(label_scope, "admits_row", reads_the_label)
     ch.setup += [
@@ -459,9 +464,16 @@ async def test_redact_of_a_labelled_memory_counts_the_answers_of_its_target(monk
         MemoryRedactInput(org="o", memory_id=_LABELLED, version=1, reason="pii")
     )
 
-    assert out.redacted and (out.cache_rows_deleted, out.precedent_rows_deleted) == (2, 1)
+    counted = (out.redacted, out.cache_rows_deleted, out.precedent_rows_deleted)
+    assert counted == ((True, 2, 1) if reads_label else (False, 0, 0))
     cached = await ch.query_all("SELECT key FROM loom.llm_response_cache ORDER BY key")
     assert [r["key"] for r in cached] == ["k1", "k2"]
+    (left,) = await ch.query_all(
+        "SELECT (SELECT count() FROM loom.memory_ask_precedents "
+        "WHERE has(window_keys, 'user_salary')) AS precedents, "
+        "(SELECT count() FROM loom.code_answers WHERE has(memory_keys, 'user_salary')) AS answers"
+    )
+    assert (int(left["precedents"]), int(left["answers"])) == (0, 0)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

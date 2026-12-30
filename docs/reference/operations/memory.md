@@ -2791,7 +2791,7 @@ Scrub the value of a historical memory row, preserving its audit entry.
 | `redacted_at` | `datetime \| None` | UTC time of the scrub; None when nothing was redacted. |
 | `cache_rows_deleted` | `int` | The cached answers of the memory's own namespace (the model response cache's and code.ask's) that listed the redacted key, a profile key the redact reached or a shared copy's key, deleted with it. |
 | `precedent_rows_deleted` | `int` | The stored `memory.ask` precedents of the memory's own namespace that listed the redacted key, a profile key the redact reached or a shared copy's key, deleted with it. |
-| `records_deleted` | `int` | The typed records of a decision, requirement, hypothesis or experiment deleted with the redacted versions they were written with: records, not rows. 0 for any other memory and on a repeat. |
+| `records_deleted` | `int` | The typed records of a decision, requirement, hypothesis or experiment deleted with the redacted versions they were written with, counting those the caller's labels admit: records, not rows. |
 
 ## `memory.reindex`
 

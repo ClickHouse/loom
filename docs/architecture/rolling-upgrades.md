@@ -28181,6 +28181,36 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_cache_key_axis.py` check N's side, and the mixed-version
       gate does not check this rule.
 
+1100. **A decision's or another kind's row is never stored apart from its namespace, and
+      `memory.redact` pairs a kind's records with the key's versions under the target**
+      (no migration; no wire field removed). N refuses 422 `label_too_wide`,
+      `detail.cause` `record`, before anything is stored, a write of a decision's,
+      requirement's, hypothesis's or experiment's row, or of a row tagged a decision,
+      whose label, joined with that of the version of the key it is served, names a
+      namespace, a person or items (`memory.set`, `memory.pin`, a labelled
+      `memory.bulk_set` entry, the kind and decision ops, `memory.user_corrections.accept`,
+      `memory.import_curated`), and a revision or a restore of such a row stored in the
+      derived shadow (`memory.update_by_id`, `memory.update`, `memory.apply_everywhere`,
+      `memory.restore`). N-1 stores such a write's row in the shadow and its typed record
+      in the namespace, and revises and restores such a row there. So during the upgrade the same write lands on N-1 and is refused on N, by the
+      replica that answers; a client that reads the refusal saves the text under a type
+      of no kind, or from a call that reads none of the label. A row N-1 stored in the
+      shadow stays: N serves, deletes and redacts it and refuses to revise or restore it,
+      and `memory.move`, which keeps its source's label on both builds, still stores one
+      there. N's `memory.redact` reads a kind's records under the target, whichever name
+      holds the redacted version, and pairs them with the target's versions alone, so a
+      record N-1 wrote beside a shadow row goes when the target version it was written
+      with is redacted, or the shadow version whose text it alone states; N-1 reads
+      records under the redacted version's own name and purges none for a shadow version.
+      N counts in `records_deleted` the purged records the caller's labels admit, and N-1
+      every purged record. A redaction on N also purges the records of the versions an
+      earlier redaction scrubbed on either build, once they are not of the live head's
+      run. After a rollback N-1 stores such rows again and leaves the records of the
+      redactions it serves; a rollback needs no step. `tests/unit/test_label_one_version.py`,
+      `tests/unit/test_restore_labelled_key.py` and
+      `tests/unit/test_redact_kind_records.py` check N's side, and the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

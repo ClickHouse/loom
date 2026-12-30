@@ -132,6 +132,7 @@ from server.memory.api.models_labels import (
 )
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
+from server.memory.domain.decision_schema import is_decision
 from server.memory.domain.labels import (
     Evidence,
     LabelSet,
@@ -148,6 +149,7 @@ from server.memory.domain.labels import (
     is_person_entry,
 )
 from server.memory.domain.memory_import import ALONE_OVER_LIMIT
+from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.run_reads import (
     READS_MAX,
     WRITER_KEY_PREFIX,
@@ -1961,6 +1963,35 @@ def _refused(out: Refusal, limit: int) -> ValidationError:
         limit=limit,
         cause=out.cause,
     )
+
+
+# A revision or a restore of a kind's or a decision's row stored in a derived shadow
+# (`refuse_kind_row_in_shadow`); a write that would store one there is refused in
+# `write._set_fetch_existing`.
+KIND_ROW_SHADOW_TEXT: Final = (
+    "A decision's, requirement's, hypothesis's or experiment's row is stored in its "
+    "namespace, beside the typed record written with it, which a redaction pairs with the "
+    "namespace's versions of the key. This row is stored apart from the namespace, under a "
+    "label, so {op} writes no version of it. Nothing was written. Save the content with "
+    "memory.set under another type, or delete the row."
+)
+
+
+def is_kind_row(memory_type: str, tags: Collection[str]) -> bool:
+    """A row whose typed record its kind's or decision's ops write beside it: of a kind's
+    type (`KIND_TYPES`), or tagged a decision."""
+    return memory_type in KIND_TYPES or is_decision(memory_type, tags)
+
+
+def refuse_kind_row_in_shadow(
+    op: str, namespace: str, memory_type: str, tags: Collection[str]
+) -> None:
+    """Refuse 422 `label_too_wide`, cause `record`, a revision or a restore of a kind's or
+    a decision's row stored in a derived shadow (`naming.is_shadow`): one a previous build
+    or memory.move stored there. The refusal names none of its label, which the caller
+    may not read."""
+    if naming.is_shadow(namespace) and is_kind_row(memory_type, tags):
+        raise not_carried(KIND_ROW_SHADOW_TEXT.replace("{op}", op), (), cause="record")
 
 
 def not_carried(text: str, names: Sequence[str], *, cause: str) -> LabelTooWideError:

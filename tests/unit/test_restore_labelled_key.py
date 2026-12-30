@@ -356,6 +356,43 @@ async def test_the_undo_of_a_labelled_supersession_serves_its_shadow_search_row_
     assert await _stored(ch, "loom.memory_embeddings", TARGET) == []
 
 
+@pytest.mark.parametrize("how", ["deleted", "superseded"])
+@pytest.mark.parametrize(
+    ("memory_type", "tags"),
+    [("decision", ["decision"]), ("requirement", []), ("semantic", ["decision"])],
+    ids=["decision", "requirement", "tagged"],
+)
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_a_kind_row_stored_in_the_shadow_is_not_restored(
+    restoring: tuple[KeptCH, list[tuple[str, Any]]], how: str, memory_type: str, tags: list[str]
+) -> None:
+    """A decision's or another kind's row stored in the shadow, which a previous build or
+    memory.move stored there, deleted or retired: its restore is refused 422
+    `label_too_wide`, cause `record`, naming no namespace, and nothing is written. Its
+    typed record is stored in the target, and no write stores such a row in the shadow
+    now. Fails when the restore brings the row back in the shadow."""
+    from server.core.errors import LabelTooWideError
+
+    ch, announced = restoring
+    gone: dict[str, Any] = (
+        {"tombstoned_at": _DELETED}
+        if how == "deleted"
+        else {"status": "superseded", "superseded_by": ORIGINAL_ID, "invalid_at": _DELETED}
+    )
+    shadow = _row(MEMORY_ID, KEY, SHADOW, memory_type=memory_type, tags=tags, **gone)
+    await ch.insert("loom.memory", [shadow])
+    before = await _stored(ch, "loom.memory", SHADOW)
+
+    with pytest.raises(LabelTooWideError) as refused:
+        await restore.handle_memory_restore(_restore_input())
+
+    extra = refused.value.extra
+    assert (extra["cause"], extra["limit"], extra["namespaces"]) == ("record", 0, [])
+    assert await _stored(ch, "loom.memory", SHADOW) == before
+    assert await _stored(ch, "loom.memory", TARGET) == []
+    assert announced == []
+
+
 LABELLED_ID = "44444444-4444-4444-4444-444444444444"
 # The columns the tombstone of a superseded version writes anew.
 _SUPERSEDED = {"version", "updated_at", "tombstoned_at", "source_trace"}

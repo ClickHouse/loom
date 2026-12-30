@@ -637,7 +637,9 @@ class LabelTooWideError(ValidationError):
     reads, the declared labels or the cited items (`limit` 1); `source_copy`, a source
     worker's copy, which is stored in its namespace, names one (`limit` 0); `record`, a
     typed record, which is stored in its namespace too, names a namespace or a person, or
-    removes a namespace its writer's memory row does not (`limit` 0). Not retryable."""
+    removes a namespace its writer's memory row does not, or a decision's or another kind's
+    row, stored beside its record, would be stored apart from its namespace (`limit` 0).
+    Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(

@@ -14,7 +14,7 @@ runs them.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,8 +22,9 @@ import pydantic
 import pytest
 
 import server.memory.store as memory_repo
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.hashing import sha256_value
+from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryRedactInput
 from server.memory.app import curation
@@ -385,13 +386,15 @@ async def _count_purged(
     namespace: str = "team",
     scrubbed: Collection[int] = (),
     journal: dict[str, list[tuple[int, str, bool]]] | None = None,
+    removed: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[int, list[str]]:
     """`_purge_kind_records` of the `redacted` versions stored under `namespace` (the
-    target `team`'s version 10 by default, the first named the target), the key's `versions` by name (version,
-    outcome, tombstoned), of which an earlier redaction marked those `scrubbed`, and its
-    decision `records` (id, stamp, outcome), with the live `heads` by name; returns the
-    count and the ids purged. With `journal`, under the Postgres authority, whose journal
-    holds those versions by name, read through `pg_memory.key_versions`."""
+    target `team`'s version 10 by default, the first named the target), the key's
+    `versions` by name (version, outcome, tombstoned), of which an earlier redaction
+    marked those `scrubbed`, and its decision `records` (id, stamp, outcome), each
+    carrying the removal entries `removed` names for it, with the live `heads` by name;
+    returns the count and the ids purged. With `journal`, under the Postgres authority,
+    whose journal holds those versions by name, read through `pg_memory.key_versions`."""
     by_name = {
         name: [
             {"version": v, "sha": _sha(text), "tomb": int(tomb), "red": int(v in scrubbed)}
@@ -409,6 +412,7 @@ async def _count_purged(
                 "first_version": at,
                 "last_version": at,
                 "fields": json.dumps(_fields(t)),
+                "removed": list((removed or {}).get(rid, ())),
             }
             for rid, at, t in sorted(records, key=lambda r: r[1])
         ],
@@ -721,14 +725,14 @@ async def test_a_moved_version_redacted_after_the_head_moves_on_takes_its_record
     assert purged == (1, [_OLD])
 
 
-async def test_a_record_stamped_below_its_row_goes_with_the_later_version_of_its_text(
+async def test_a_record_stamped_below_its_row_stays_with_the_later_version_of_its_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """C at 50 (record 51), A at 100 (record 101) and B at 1000 (record 1001) from a
     faster clock, and C again at 1002, the live head, whose record is stamped at 961 on
     the writer's own clock, below A's version. An admin redacts version 50. Record 961
     could be version 50's or the head's: a live version of other text lies between
-    version 50 and it, and the head holds its text, so it goes with the head and stays.
+    version 50 and it, and the head holds its text, so it stays with the head.
     Fails when a record goes with the newest version at or before its stamp holding its
     text: record 961, the head's only record, is purged (2)."""
     team = [(50, "c", False), (100, "a", False), (1000, "b", False), (1002, "c", False)]
@@ -736,6 +740,50 @@ async def test_a_record_stamped_below_its_row_goes_with_the_later_version_of_its
     records.append((_rid(961), 961, "c"))
     purged = await _count_purged(monkeypatch, {"team": team}, records, _live(1002), redacted=(50,))
     assert purged == (1, [_rid(51)])
+
+
+@pytest.mark.parametrize("holds", [True, False], ids=["holds_removal", "lacks_removal"])
+async def test_a_purged_record_the_callers_labels_hide_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch, holds: bool
+) -> None:
+    """X at 10 (record 11, carrying the removal `user:pat`) and X again at 12, the live head
+    when an earlier redaction scrubbed 10 and kept record 11 for it; Y at 20 (record 21)
+    and Z at 30, the live head now (record 31). An admin redacts version 20: records 11
+    and 21 go whatever the admin reads, and `records_deleted` counts record 11 only for
+    an admin who holds the removal. Fails when the count takes every purged record: 2
+    for an admin whose labels hide record 11."""
+    team = [(10, "x", False), (12, "x", False), (20, "y", False), (30, "z", False)]
+    records = [(_rid(11), 11, "x"), (_R21, 21, "y"), (_R31, 31, "z")]
+    if not holds:
+
+        async def scope(_org: str, targets: Any) -> LabelScope:
+            return LabelScope(targets=tuple(targets), unheld={"team": ("user:pat",)})
+
+        monkeypatch.setattr(label_scope, "scope", scope)
+    purged = await _count_purged(
+        monkeypatch,
+        {"team": team},
+        records,
+        _live(30),
+        redacted=(20,),
+        scrubbed=(10,),
+        removed={_rid(11): ["user:pat"]},
+    )
+    assert purged == (2 if holds else 1, [_rid(11), _R21])
+
+
+async def test_a_record_of_overlapping_calls_stays_with_its_unscrubbed_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """X at 10, Y at 20 from an overlapping call, a record of X that landed at 22, after
+    that call's row, X again at 30 (record 31) and Z at 40, the live head (record 41). An
+    admin redacts version 30. Record 22 could be version 10's, which no redaction
+    scrubbed, or version 30's, so it stays. Fails when a doubtful record goes with the
+    later version of its text: record 22 is purged (2)."""
+    team = [(10, "x", False), (20, "y", False), (30, "x", False), (40, "z", False)]
+    records = [(_R22, 22, "x"), (_R31, 31, "x"), (_rid(41), 41, "z")]
+    purged = await _count_purged(monkeypatch, {"team": team}, records, _live(40), redacted=(30,))
+    assert purged == (1, [_R31])
 
 
 @pytest.mark.parametrize("kept", [False, True], ids=["no_shadow", "kept_shadow"])

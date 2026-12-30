@@ -1714,6 +1714,16 @@ it, so the write stores only what such a record can carry:
   `cause: record` and `limit: 0`, naming them (`labels.not_carried`). Only a row of the
   derived shadow carries such a label; the message points at `memory.set`, which stores
   the content there for the readers its label admits.
+- A decision's or another kind's row, which its record op writes beside the record, is
+  stored in the namespace too, since a redaction pairs a record with the namespace's
+  versions of its key alone. A write of one whose label, joined with that of the version
+  of the key it is served, is stored apart (`memory.set`, `memory.pin`, a labelled
+  `memory.bulk_set` entry, the kind and decision ops, an accepted user correction, a
+  curated document's import, each setting `MemorySetInput._kind_row`) is refused 422
+  `label_too_wide` with `cause: record` and `limit: 0`, naming the label's namespaces
+  (`write._set_fetch_existing`), and so is a revision or a restore of one stored in the
+  shadow, naming none (`labels.refuse_kind_row_in_shadow`); nothing is stored. Only
+  `memory.move`, which keeps its source's label, still stores one there.
 - The removal entries of the namespaces every reader of the target reaches anyway (its
   default label, what the public or the whole org reaches) are stored in the target's
   summary first (`labels.record_write`) and carried by the record and its field rows.
@@ -3934,28 +3944,28 @@ tombstoned one included.
   `memory.redact` included, with no degradation note and no `memory.redacted` webhook, as
   a delete announces no version it does not serve; a failure is logged with the version's
   org, id and number for an operator to scrub it again. A kind's records are stored under
-  the target whichever name holds the row, with no label that names a namespace, so the
-  scrub purges them there and pairs each with the key's versions under the target alone,
-  by its stamp and its text. A record goes when the version it was written with is
+  the target with the rows they are written with, and carry no label that names a
+  namespace (a write that would store a kind's row apart is refused, as records are), so
+  the scrub purges them there and pairs each with the key's versions under the target
+  alone, by its stamp and its text. A record goes when the version it was written with is
   redacted, by this call or an earlier one, unless that version is of the run of copies of
   the target's live head. A version no redaction scrubbed keeps its record whatever text
-  the record states, and a record that could be either a redacted version's or that of a
-  later version with the same text goes with the later one, so it stays unless that
-  version is redacted too. A version stored in the shadow is paired with no record and
+  the record states, and a record that could be either of two versions with its text goes
+  only once both are redacted. A version stored in the shadow is paired with no record and
   keeps none, so no shadow version but the one redacted, served to the caller or not,
-  changes which records go or the count. A redaction of a shadow version names its text: a
-  record that states it and no text of a target version goes, and one whose text a target
-  version holds, a declassified copy's for one, is paired with that version. A request to
-  change the memory is filed under the name of the head it was refused on or under the
-  target a caller names, so the key's requests are purged under both names. A definition's
-  drafts and plans are filed under the target and scrubbed there, unless the key's live
-  head stored under the target still serves the text. A head in the shadow spares none,
-  since drafts kept for it would tell a caller it does not serve that a live version still
-  holds the text; a reader of the label who redacts an older copy of the shadow head's
-  text therefore loses that text's drafts and plan item, where a key with no shadow keeps
-  them. A head stored under the target spares them even when a removal the caller lacks
-  hides it, as for a key with no shadow, so the drafts kept then show that a version the
-  caller is not served holds the text.
+  changes which records go or the count, which takes the purged records the caller's
+  labels admit. A redaction of a shadow version names its text: a record that states it
+  and no text of a target version goes, and one whose text a target version holds, a
+  declassified copy's for one, is paired with that version. A request to change the memory
+  is filed under the name of the head it was refused on or under the target a caller
+  names, so the key's requests are purged under both names. A definition's drafts and
+  plans are filed under the target and scrubbed there, unless the key's live head stored
+  under the target still serves the text, or the head in the shadow serves it and the
+  caller's label scope admits that head. A head in the shadow the caller is not served
+  spares none, since drafts kept for it would tell the caller that a version it does not
+  read still holds the text. A head stored under the target spares them even when a
+  removal the caller lacks hides it, as for a key with no shadow, so the drafts kept then
+  show that a version the caller is not served holds the text.
 - **Names.** The key lock, the record lock and the document source claim hash the
   target's name, so a write to a target and one to its shadow serialize on one name, and
   a build that never writes a shadow takes the same name. A build that stores labelled

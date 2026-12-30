@@ -375,6 +375,7 @@ async def _write_restore(
         superseded_by="",
         invalid_at=None,
     )
+    _refuse_kind_row_in_shadow(restore_row)
     await pin_guard.refuse_beside_pin(restore_row, ch=ch)
     policy = await blacklist_guard.enforce_rows([restore_row])
     # The conflict resolver honours the Undo by this record, so it is written first,
@@ -409,6 +410,18 @@ async def _write_restore(
     )
     await _supersede_other_name(input, existing, new_version, status)
     return new_version, status
+
+
+def _refuse_kind_row_in_shadow(row: Mapping[str, Any]) -> None:
+    """A restore of a kind's or a decision's row stored in a derived shadow, which a
+    previous build or memory.move stored there, refused 422 `label_too_wide`, cause
+    `record`, before anything is written: no write stores such a row there now."""
+    from server.memory.app import labels
+
+    tags = [str(t) for t in row.get("tags") or ()]
+    labels.refuse_kind_row_in_shadow(
+        "memory.restore", str(row["namespace"]), str(row["memory_type"]), tags
+    )
 
 
 async def _supersede_other_name(
@@ -830,6 +843,7 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
                 else ""
             ),
         )
+        _refuse_kind_row_in_shadow(restore_row)
         await pin_guard.refuse_beside_pin(restore_row, ch=ch)
         # Its search document mirrors the delete's logic, for every memory type.
         mirror = functools.partial(

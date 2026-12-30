@@ -190,11 +190,11 @@ def test_a_rewrite_after_a_delete_gives_up_the_deleted_versions_record() -> None
     assert records_of_versions(history, [20], records, live=30) == ["r11", "r21"]
 
 
-def test_a_doubtful_record_goes_with_the_later_version_of_its_text() -> None:
+def test_a_doubtful_record_goes_only_when_both_versions_of_its_text_are_scrubbed() -> None:
     """C at 50, A at 100, B at 1000 from a faster clock and C again at 1002, the head,
     whose record is stamped at 961, below A's version: a live version of other text lies
-    between version 50 and the record, and the head holds its text, so the record is the
-    head's and a redaction of 50 keeps it. Fails when a record goes with the newest
+    between version 50 and the record, and the head holds its text, so the record could
+    be either's and a redaction of 50 keeps it. Fails when a record goes with the newest
     version at or before its stamp holding its text."""
     history = [
         Version(50, _sha("c")),
@@ -209,6 +209,23 @@ def test_a_doubtful_record_goes_with_the_later_version_of_its_text() -> None:
         _record("r961", 961, "c"),
     ]
     assert records_of_versions(history, [50], records, live=1002) == ["r51"]
+
+
+def test_a_record_of_overlapping_calls_stays_while_its_earlier_version_is_unscrubbed() -> None:
+    """X at 10, Y at 20 from an overlapping call, a record of X stamped at 22, after that
+    call's row, X again at 30 (record 31) and Z at 40, the head. A redaction of 30 purges
+    record 31 alone: record 22 could be version 10's, which no redaction scrubbed, or
+    version 30's. Once 10 is redacted too, record 22 goes. Fails when a doubtful record
+    goes with the later version alone: record 22 is purged with version 30 (2)."""
+    history = [
+        Version(10, _sha("x")),
+        Version(20, _sha("y")),
+        Version(30, _sha("x")),
+        Version(40, _sha("z")),
+    ]
+    records = [_record("r22", 22, "x"), _record("r31", 31, "x"), _record("r41", 41, "z")]
+    assert records_of_versions(history, [30], records, live=40) == ["r31"]
+    assert records_of_versions(history, [10, 30], records, live=40) == ["r22", "r31"]
 
 
 def test_a_text_redacted_under_the_other_name_takes_the_records_no_version_here_holds() -> None:

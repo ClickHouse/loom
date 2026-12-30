@@ -94,6 +94,7 @@ from server.memory.app import decision_history, decision_mirror, entity_communit
 from server.memory.app import identity as identity_app
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.filled_pages import filled
+from server.memory.app.labels import is_kind_row
 from server.memory.app.link_ends import unserved_ends
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
@@ -1415,7 +1416,7 @@ async def _scrub_version(
     shared_keys = await _scrub_shared_copies(org, target, head_now)
     from server.memory.app.definition_review import redact_candidates
 
-    await redact_candidates(org, target, _drafts_head(target, live), copies)
+    await redact_candidates(org, target, await _drafts_head(org, target, live), copies)
     await _scrub_profile_derivatives(org, target, profiles, through=through)
     # Drop the link and kind suggestions bound to the redacted version, which quote or
     # paraphrase its text, unless the live head still serves that text (a pin, a touch or
@@ -1499,16 +1500,19 @@ async def _purge_kind_records(
     requirement, hypothesis or experiment), the named version and its later copies, and
     of the key's versions an earlier redaction scrubbed (`redaction_lineage.
     records_of_versions`, with `stated_only` those stating their text alone); returns
-    how many records. The records are read and purged under the target of the version's
-    namespace, where every record is stored: a record op stores its row in the namespace
-    itself, and a record carries no label that names a namespace. So each is paired with
-    the key's versions under the target alone, and the live head stored there keeps the
-    records of its run of copies, served or not. A version stored in the shadow is paired
-    with no record, so it changes neither the purge nor the count; a redaction of one
-    purges the records that state its text and no text of the target's versions. A
-    version of any other memory reads no record table, and a key with no record of its
-    writer reads nothing more. A failed read or purge raises: the redaction is not
-    reported as made with a record left."""
+    how many of them the caller's label scope admits by the removal entries each carries
+    (`label_scope.kept_rows`), as memory.delete counts: every record goes, served or not.
+    The records are read and purged under the target of the version's namespace, where
+    every record is stored with the row it was written with: a record carries no label
+    that names a namespace (`memory.record.write` refuses one), and a write of a kind's
+    or a decision's row is refused a label stored apart (`write._set_fetch_existing`).
+    So each is paired with the key's versions under the target alone, and the live head
+    stored there keeps the records of its run of copies, served or not. A version stored
+    in the shadow is paired with no record, so it changes neither the purge nor the
+    count; a redaction of one purges the records that state its text and no text of the
+    target's versions. A version of any other memory reads no record table, and a key
+    with no record of its writer reads nothing more. A failed read or purge raises: the
+    redaction is not reported as made with a record left."""
     import server.memory.store as memory_repo
 
     schemas = _record_schemas(target)
@@ -1539,7 +1543,13 @@ async def _purge_kind_records(
     await memory_repo.purge_kind_records(org, home, target.memory_key, record_ids, schemas)
     # A delete moves no write mark: a record read answered before the purge is not reused.
     await namespace_write_marks.bump(org, home, "record")
-    return len(record_ids)
+    gone = set(record_ids)
+    purged = [
+        {"namespace": home, "reach_removed": r.reach_removed}
+        for r in records
+        if r.record_id in gone
+    ]
+    return len(await label_scope.kept_rows(org, home, purged))
 
 
 async def quotes_a_redacted_key(org: str, namespace: str, keys: list[str]) -> bool:
@@ -1681,19 +1691,31 @@ def _live_sha(head: MemoryRow | None) -> str:
     return head.content_sha256 if head is not None else ""
 
 
-def _drafts_head(target: HistoryTarget, heads: Mapping[str, MemoryRow]) -> MemoryRow | None:
+async def _drafts_head(
+    org: str, target: HistoryTarget, heads: Mapping[str, MemoryRow]
+) -> MemoryRow | None:
     """The live head `redact_candidates` judges the drafts of `target`'s text by: of the
     key's unredacted heads by the name each is stored under (`KeyHeads.by_name`), the one
-    stored under the target, whichever name holds the version; None when there is none.
-    Drafts and plans are filed under the target, where every reader of the target lists
-    them, so a head in the shadow, served only to its label's readers, spares none: kept
-    for it, they would tell a caller it does not serve that a live version still holds
-    the text. They are scrubbed as with no such head, for a reader of the label too, who
-    then loses the drafts of a text the shadow's head still serves. A head stored under
-    the target spares them even when a removal the caller lacks hides it from the caller,
-    as for a key that has no shadow: the drafts kept then show that a version the caller
-    is not served holds the text."""
-    return heads.get(naming.target_of(target.namespace))
+    stored under the target, whichever name holds the version, unless it holds other text
+    and the head in the shadow holds this text and is one the caller's label scope admits
+    (`label_scope.admits_row`); None when there is none. Drafts and plans are filed under
+    the target, so a head in the shadow the caller is not served spares none: kept for it,
+    they would tell the caller that a version it is not served still holds the text. A
+    head stored under the target spares them even when a removal the caller lacks hides
+    it from the caller, as for a key that has no shadow: the drafts kept then show that a
+    version the caller is not served holds the text."""
+    home = naming.target_of(target.namespace)
+    head = heads.get(home)
+    if head is not None and head.content_sha256 == target.content_sha256:
+        return head
+    shadow = heads.get(naming.shadow_of(home))
+    if (
+        shadow is not None
+        and shadow.content_sha256 == target.content_sha256
+        and await label_scope.admits_row(org, home, shadow)
+    ):
+        return shadow
+    return head
 
 
 async def _kept_set_chunks(
@@ -1806,6 +1828,7 @@ async def handle_memory_import_curated(
             source_trace=f"curated_doc://{source_uri}#{heading}",
             wait_for_verdict=True,  # a section is counted by whether it deduped
         )
+        set_input._kind_row = is_kind_row(set_input.memory_type, set_input.tags)
 
         try:
             _refuse_new_text(guarded.get(memory_key), body)

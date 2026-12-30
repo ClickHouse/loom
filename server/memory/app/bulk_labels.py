@@ -380,6 +380,8 @@ async def _write_alone(ctx: labels.WriteContext, body: MemorySetInput, label: La
         body._label = await labels.file_under_person(ctx, label, body)
     except ValidationError as e:  # a label for one person, sent for another user
         return _refused(body.memory_key, e)
+    # A kind's row is refused a label stored apart, as memory.set refuses it.
+    body._kind_row = labels.is_kind_row(body.memory_type, body.tags)
     try:
         with protection.unanswered():
             return await write.handle_memory_set(body, op=body._audited_as)
