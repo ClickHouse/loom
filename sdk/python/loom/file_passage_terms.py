@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from loom import file_passage_links as connections
 from loom import file_passages as passages
@@ -47,6 +47,7 @@ _ACTIVE = {".py": _PYTHON, ".go": _GO, ".rs": _RUST, ".java": _JAVA}
 _TYPESCRIPT = (".ts", ".mts", ".cts")
 _CALL = re.compile(rb"[\w$](?=[ \t]*\()")
 _ROLE_CALL = re.compile(rb"tor(?=[ \t]*\()", re.I)
+_CALL_OR_WRITE = re.compile(rb"[\w$](?=[ \t]*(?:\(|=(?!=)))")
 _CALLEE = {
     "call": "function",
     "call_expression": "function",
@@ -71,6 +72,7 @@ _MEMO_WORDS = 4096
 _Spelling = tuple[str, tuple[str, ...]]
 _MODIFIER = {":": 0.35, "@": 1.35, "#": 0.45}
 _Digest = Callable[[str], bytes]
+_ActionUse = tuple[bytes, int, Literal["call", "input", "write"]]
 
 
 def _base(word: str) -> str:
@@ -135,28 +137,25 @@ def role_terms(text: str, digest: _Digest) -> tuple[tuple[bytes, bytes], ...]:
     )
 
 
-def _callee(node: Node) -> bool:
+def _invocation(node: Node) -> Node | None:
     if node.type not in (
         "identifier",
         "property_identifier",
         "field_identifier",
         "type_identifier",
     ):
-        return False
+        return None
     parent = node.parent
     if parent and (member := _MEMBER.get(parent.type)):
         if parent.child_by_field_name(member) != node:
-            return False
+            return None
         node, parent = parent, parent.parent
     if not parent or not (field := _CALLEE.get(parent.type)):
-        return False
-    return parent.child_by_field_name(field) == node
+        return None
+    return parent if parent.child_by_field_name(field) == node else None
 
 
-def called_names(
-    path: str, source: bytes, candidates: re.Pattern[bytes] = _CALL
-) -> Iterator[tuple[str, int]]:
-    """Yield the terminal name and one-based line of each verified call."""
+def _nodes(path: str, source: bytes, candidates: re.Pattern[bytes]) -> Iterator[Node]:
     # Parsing is unnecessary when no name has the requested suffix.
     if not candidates.search(source):
         return
@@ -173,8 +172,64 @@ def called_names(
         return
     for match in candidates.finditer(source):
         node = root.descendant_for_byte_range(*match.span())
-        if node and node.end_byte == match.end() and _callee(node):
+        if node and node.end_byte == match.end():
+            yield node
+
+
+def called_names(
+    path: str, source: bytes, candidates: re.Pattern[bytes] = _CALL
+) -> Iterator[tuple[str, int]]:
+    """Yield the terminal name and one-based line of each verified call."""
+    for node in _nodes(path, source, candidates):
+        if _invocation(node):
             yield source[node.start_byte : node.end_byte].decode(), node.start_point.row + 1
+
+
+def _local_write(node: Node) -> bool:
+    assignment = node.parent
+    if (
+        node.type != "identifier"
+        or not assignment
+        or assignment.type not in ("assignment", "assignment_expression")
+        or assignment.child_by_field_name("left") != node
+    ):
+        return False
+    statement = assignment.parent
+    block = statement.parent if statement and statement.type == "expression_statement" else None
+    return bool(
+        block
+        and block.type in ("block", "statement_block")
+        and block.parent
+        and block.parent.type != "class_definition"
+    )
+
+
+def _role_evidence(
+    path: str, source: bytes, digest: _Digest
+) -> tuple[frozenset[tuple[bytes, int]], frozenset[_ActionUse]]:
+    """Keep only the other calls and local writes in reach of a role call."""
+    if not _ROLE_CALL.search(source):
+        return frozenset(), frozenset()
+    roles = set()
+    uses: set[_ActionUse] = set()
+    for node in _nodes(path, source, _CALL_OR_WRITE):
+        section = node.start_point.row // passages.SECTION_LINES
+        name = source[node.start_byte : node.end_byte].decode()
+        if call := _invocation(node):
+            if name.lower().endswith("tor") and (parts := _parts(name)):
+                roles.add((digest(parts[-1]), section))
+                continue
+            uses.update((digest(word), section, "call") for word in _parts(name))
+            if arguments := call.child_by_field_name("arguments"):
+                for arg in arguments.named_children:
+                    if arg.type == "identifier":
+                        block = arg.start_point.row // passages.SECTION_LINES
+                        text = source[arg.start_byte : arg.end_byte].decode()
+                        uses.update((digest(word), block, "input") for word in _parts(text))
+        elif _local_write(node):
+            uses.update((digest(word), section, "write") for word in _parts(name))
+    nearby = {i for _, s in roles for i in (s - 1, s, s + 1)}
+    return frozenset(roles), frozenset(use for use in uses if use[1] in nearby)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -186,6 +241,7 @@ class Document:
     active: bytes  # per section, 0 for none, 1 for control, 2 for return or yield
     type_only: bool = False
     role_calls: frozenset[tuple[bytes, int]] = frozenset()
+    action_uses: frozenset[_ActionUse] = frozenset()
 
 
 def build(
@@ -334,11 +390,7 @@ def _build(
                 sha256(source).digest(),
                 bytes(active),
                 type_only,
-                frozenset(
-                    (digest(parts[-1]), (line - 1) // passages.SECTION_LINES)
-                    for name, line in called_names(path, source, _ROLE_CALL)
-                    if (parts := _parts(name))
-                ),
+                *_role_evidence(path, source, digest),
             )
         )
     return tuple(docs)

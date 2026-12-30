@@ -575,10 +575,13 @@ def test_single_file_needs_distinct_code_for_each_action_in_one_passage() -> Non
 def test_a_file_that_only_repeats_the_setup_cannot_win_a_second_location(
     call: str, nearby: str, competitor: str, expected: tuple[str, ...]
 ) -> None:
+    assert _payment(call, nearby, competitor) == expected
+
+
+def _payment(call: str, nearby: str, competitor: str, extra: str = "") -> tuple[str, ...]:
     files = {
         "lib/queue.py": (
-            "def retry(stalled, transfer, batch, receipt):\n"
-            "    if stalled:\n"
+            "def retry(stalled, transfer, batch, receipt):\n" + extra + "    if stalled:\n"
             "        prepare(transfer, batch)\n"
             "    return retry_transfer(stalled, batch, receipt)\n"
         ),
@@ -598,11 +601,99 @@ def test_a_file_that_only_repeats_the_setup_cannot_win_a_second_location(
     sources = _catalog(files, links=()).with_sources(files, expected_commit=_REV)
     assert sources
     query = "I retry a stalled transfer. Why does the calculation fail? How does it publish the receipt?"
+    return sources.shortlist(query, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "nearby",
+    [
+        "from .calculation import Calculator\n",
+        "from .tax import calculation\n",
+        "class Calculation(Base): pass\n",
+        "def calculation(): pass\n",
+        "calculation = 0\n",
+    ],
+)
+def test_an_exact_action_name_cannot_replace_the_missing_call(nearby: str) -> None:
+    extra = "    retry_stalled_transfer(stalled)\n"
+    assert not _payment("Gateway(transfer)", nearby, "", extra)
+    assert _payment("Calculator(transfer)", nearby, "", extra) == ("lib/payment.py",)
+
+
+@pytest.mark.parametrize(
+    ("nearby", "operation", "expected"),
+    [
+        ("from .printer import print_label\n", "run()", ()),
+        ("class PrintLabel(Base): pass\n", "run(label)", ()),
+        ("", "print_label(label)", ("lib/labels.py",)),
+    ],
+)
+def test_a_role_call_also_needs_an_independent_second_action(
+    nearby: str, operation: str, expected: tuple[str, ...]
+) -> None:
+    files = {
+        "lib/jobs.py": (
+            "def retry(stalled, shipment, batch, label):\n"
+            "    if stalled:\n"
+            "        prepare(shipment, batch)\n"
+            "    return retry_shipment(stalled, batch, label)\n"
+        ),
+        "lib/labels.py": (
+            "def selection(invoice):\n"
+            "    if invoice:\n"
+            "        return invoice.selection()\n"
+            "    return 0\n" + "\n" * 24 + nearby + "def process(shipment, label):\n"
+            "    if label:\n"
+            f"        return Selector(shipment).{operation}\n"
+            "    return None\n"
+        ),
+        **{f"lib/other{n}.py": f"def routine{n}(): return {n}\n" for n in range(4)},
+    }
+    sources = _catalog(files, links=()).with_sources(files, expected_commit=_REV)
+    assert sources
+    query = "I retry a stalled shipment. Why does the selection fail? How does it print the label?"
+    assert sources.shortlist(query, expected_commit=_REV) == expected
+
+
+@pytest.mark.parametrize(
+    ("argument", "result", "expected"),
+    [
+        ("weight", "price", ("lib/shipping.py",)),
+        ("size", "price", ()),
+        ("weight", "tax", ()),
+    ],
+)
+def test_a_call_input_and_local_write_need_distinct_requested_terms(
+    argument: str, result: str, expected: tuple[str, ...]
+) -> None:
+    files = {
+        "lib/jobs.py": (
+            "def retry(stalled, shipment, batch, price):\n"
+            "    if stalled:\n"
+            "        prepare(shipment, batch)\n"
+            "    return retry_shipment(stalled, batch, price)\n"
+        ),
+        "lib/shipping.py": (
+            "def selection(invoice):\n"
+            "    if invoice:\n"
+            "        return invoice.selection()\n"
+            "    return 0\n" + "\n" * 24 + "def process(shipment, weight, size, price):\n"
+            "    method = Selector(shipment)\n"
+            f"    if over_limit({argument}):\n"
+            f"        {result} = method.fee\n"
+            "    return price\n"
+        ),
+        **{f"lib/other{n}.py": f"def routine{n}(): return {n}\n" for n in range(4)},
+    }
+    sources = _catalog(files, links=()).with_sources(files, expected_commit=_REV)
+    assert sources
+    query = "I retry a stalled shipment. Why does the selection fail? How does the weight affect the price?"
     assert sources.shortlist(query, expected_commit=_REV) == expected
 
 
 def test_an_unlinked_challenger_needs_a_unique_active_passage_for_both_actions() -> None:
     symptom = sha256(b"retry").digest()
+    role = sha256(b"writer").digest()
     whole = _rank(10, 9, 3)
     whole[1] = replace(whole[1], code_terms=frozenset({symptom, _SAVE, _SEND}))
     left, right = _action_rank(_SAVE, (0, 10, 1)), _action_rank(_SEND, (6, 10, 1))
@@ -613,6 +704,8 @@ def test_an_unlinked_challenger_needs_a_unique_active_passage_for_both_actions()
         {symptom: (0,), _SAVE: (1,), _SEND: (2,)},
         b"",
         b"\x01",
+        role_calls=frozenset({(role, 0)}),
+        action_uses=frozenset({(_SEND, 0, "call")}),
     )
 
     def choose(
@@ -621,10 +714,13 @@ def test_an_unlinked_challenger_needs_a_unique_active_passage_for_both_actions()
         links: Links | None = None,
         ranking: list[Match] = whole,
     ) -> tuple[str, ...]:
-        evidence = Evidence((lead, candidate), {symptom, _SAVE, _SEND}, {symptom})
+        evidence = Evidence((lead, candidate), {symptom, _SAVE, _SEND}, {symptom}, ((_SAVE, role),))
         return select(ranking, left, right, whole, _TERMS, links or {}, evidence=evidence)
 
     assert choose() == (_B,)
+    assert not choose(candidate=replace(target, role_calls=frozenset()))
+    assert not choose(candidate=replace(target, action_uses=frozenset()))
+    assert not choose(candidate=replace(target, action_uses=frozenset({(_SEND, 2, "call")})))
     assert not choose(candidate=replace(target, active=b"\x00"))
     # A call or another action in the leading file gives it independent support.
     assert choose(links=_links(_call(_A, _B, _SEND))) == (_A, _B)

@@ -319,6 +319,22 @@ def _in_code(doc: Document, term: bytes) -> bool:
     return any(doc.layout.code[i] == 1 for i in doc.positions.get(term, ()))
 
 
+def _other_action(doc: Document, start: int, words: Set[bytes]) -> bool:
+    # Passing the subject alone does not identify what happens to it.
+    inputs: set[bytes] = set()
+    writes: set[bytes] = set()
+    for word, section, kind in doc.action_uses:
+        if word not in words or not start <= section <= start + 1:
+            continue
+        if kind == "call":
+            return True
+        if kind == "input":
+            inputs.add(word)
+        else:
+            writes.add(word)
+    return bool(inputs and writes and len(inputs | writes) >= 2)
+
+
 @dataclass(frozen=True, slots=True)
 class Evidence:
     """Terms for the observation and actions, with postings to check a disputed call."""
@@ -331,19 +347,21 @@ class Evidence:
     def _together(self, doc: Document, whole: Match, first: Set[bytes], second: Set[bytes]) -> bool:
         """Require the observation and both actions in one active passage."""
         joint = whole.code_terms
-        if not joint & self.observation or not joint & (first | second):
+        if not joint & self.observation or not doc.role_calls:
             return False
-        sites = {i for i in whole.supported if any(doc.active[i : i + 2])}
-        if joint & first and joint & second:
-            return bool(sites)
-        # An import can name the role without ever calling it.
-        missing = second if joint & first else first
+        # Even an exact action name can come from an import or declaration.
         for word, role in self.roles:
-            if word not in missing or role in self.words:
+            if word not in first | second or role in self.words:
                 continue
             if any(_in_code(d, word) for d in self.docs if d is not doc):
                 continue
-            if any((role, section) in doc.role_calls for i in sites for section in (i, i + 1)):
+            other = joint & (second if word in first else first)
+            if any(
+                any(doc.active[i : i + 2])
+                and ((role, i) in doc.role_calls or (role, i + 1) in doc.role_calls)
+                and _other_action(doc, i, other)
+                for i in whole.supported
+            ):
                 return True
         return False
 
