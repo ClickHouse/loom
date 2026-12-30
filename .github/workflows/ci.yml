@@ -1171,8 +1171,9 @@ jobs:
     # arithmetic). The unlatched part's steps take about 40 minutes with its setup. The
     # isolation part runs its named files against its servers in turn, about 75 minutes
     # with its setup (its auth-on step about 60 of them), then the analyzer corpus and the
-    # steps after it, about 10. Its TypeScript, AutoGen and CrewAI recall steps add about 5
-    # to those, each under a limit of its own (16 minutes together).
+    # steps after it, about 10. Its TypeScript, AutoGen and CrewAI recall steps, the first
+    # of which also runs the TypeScript SDK's read for an audience, add about 5 to those,
+    # each under a limit of its own (8 and 10 minutes, 18 together).
     timeout-minutes: ${{ matrix.part == 'isolation' && 120 || 60 }}
     strategy:
       fail-fast: false
