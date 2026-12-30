@@ -297,6 +297,11 @@ def test_a_write_beyond_the_indexed_line_budget_prevents_selection() -> None:
     assert not _local(extra=extra).shortlist(_QUERY, expected_commit=_REV)
 
 
+def test_a_write_after_a_go_comment_ending_in_a_slash_prevents_selection() -> None:
+    extra = "package dispatch\n/* source path /*/\nfunc init() { RetryInterval = 0 }\n"
+    assert not _local(extra=extra).shortlist(_QUERY, expected_commit=_REV)
+
+
 def test_a_condition_inside_an_unused_callback_is_not_a_read_by_its_owner() -> None:
     reader = _READER.replace("func retry() {", "func retry() {\n    _ = func() {") + "}\n"
     assert not _local(reader=reader).shortlist(_QUERY, expected_commit=_REV)
