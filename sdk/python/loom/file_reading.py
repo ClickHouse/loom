@@ -10,7 +10,7 @@ from itertools import groupby
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_options import _items, _nodes, _text
-from loom.file_passage_terms import _ROUTINES, _invocation, _root, _tokens
+from loom.file_passage_terms import _PART, _ROUTINES, _invocation, _root, _tokens
 from loom.file_selection import repository_path
 from loom.file_sources import _FILE_BYTES
 
@@ -317,8 +317,49 @@ def _fit(window: _Window, sizes: list[int], chosen: set[int], space: int, count:
     return set()
 
 
+def _other_evidence(root: Node, matches: list[set[str]], selected: set[int], question: str) -> bool:
+    # A second occurrence can be an independent comparison or call, even
+    # when the same number or compound name appears in the chosen routine.
+    if any(
+        term.startswith(("#", "@"))
+        for i, words in enumerate(matches)
+        if i not in selected
+        for term in words
+    ):
+        return True
+    # Inspect statements across the whole tree. A section can miss a sibling
+    # declaration and some grammars leave the controlling expression unnamed.
+    inside: set[str] = set()
+    outside: set[str] = set()
+    spellings = {part.lower() for part in _PART.findall(question)}
+    stack = [(root, "")]
+    while stack:
+        node, context = stack.pop()
+        if node.type.endswith(("_statement", "_clause", "_declaration")) or node.type in _ROUTINES:
+            context = node.type
+        if node.type in ("identifier", "property_identifier", "field_identifier"):
+            i = node.start_point.row
+            if not matches[i]:
+                continue
+            # A stem alone can match a different operation in an initializer.
+            if context.endswith("_declaration") and _invocation(node):
+                if not any(part.lower() in spellings for part in _PART.findall(_text(node))):
+                    continue
+            # A returned field is identified by the field it selects.
+            if (
+                context == "return_statement"
+                and node.next_sibling
+                and node.next_sibling.type == "."
+            ):
+                continue
+            terms = inside if i in selected else outside
+            terms.update(matches[i] & _words(_text(node)))
+        stack.extend((child, context) for child in _items(node))
+    return bool(outside - inside)
+
+
 def _routine_lines(
-    windows: list[_Window], question: str, lines: list[str], matches: list[set[str]]
+    root: Node, windows: list[_Window], question: str, lines: list[str], matches: list[set[str]]
 ) -> set[int]:
     routine = _focus(windows, matches, question)
     if routine is None:
@@ -329,11 +370,7 @@ def _routine_lines(
     if len(body) - len(omit) > _LINES:
         return set()
     selected = set(body) - set(omit)
-    # A comparison can return a value directly without a condition node.
-    exact = {word for w in windows for word in w.weights if word.startswith(("#", "@"))}
-    for i in selected:
-        exact.difference_update(matches[i])
-    return set() if exact else selected
+    return set() if _other_evidence(root, matches, selected, question) else selected
 
 
 def _plan(
@@ -356,8 +393,8 @@ def _plan(
             lines
         )
         windows.extend(_windows(p, roots[p], src, matches[p], whole=whole))
-        if len(lines) == 1 and not whole and roots[p] is not None:
-            body = _routine_lines(windows, question, src, matches[p])
+        if len(lines) == 1 and not whole and (root := roots[p]) is not None:
+            body = _routine_lines(root, windows, question, src, matches[p])
             if body and _size(p, body, sizes[p]) <= space:
                 return tuple(_ranges(p, body))
     freqs = Counter(w for part in windows for w in part.weights)

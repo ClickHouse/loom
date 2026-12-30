@@ -323,6 +323,86 @@ def test_a_distinct_number_outside_a_statement_condition_keeps_its_range(body: s
     assert {1, 2, 3, 52, 53, 55, source.count("\n")} <= selected
 
 
+@pytest.mark.parametrize(
+    "mention",
+    [
+        "# 503 is handled elsewhere",
+        "prepare()  # 503 is handled elsewhere",
+        'note = """Elsewhere\n    503\n    """',
+        'def message():\n        """503 is handled elsewhere."""\n        pass',
+        "record(503)",
+    ],
+)
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    return other.status == 503\n",
+        "    match other.status:\n        case 503:\n            return reschedule()\n",
+    ],
+)
+def test_another_mention_cannot_replace_a_status_check(mention: str, body: str) -> None:
+    lines = _PROCESS_STATUS.splitlines(keepends=True)
+    lines[27] = f"    {mention}\n"
+    source = "".join(lines) + body
+    question = "How does process() deal with 401 and 429? What about 503?"
+    selected = _selected({"jobs.py": source}, question)["jobs.py"]
+    last = source.count("\n")
+    assert {1, 2, 3, last - body.count("\n"), last} <= selected
+
+
+def test_a_comment_cannot_replace_a_matching_identifier() -> None:
+    lines = _PROCESS_ITEMS.splitlines(keepends=True)
+    lines[27] = "    # deliver_batch is called separately\n"
+    source = "".join(lines) + "def notify(receipt):\n    return deliver_batch(receipt)\n"
+    question = "How does process() handle expired and pending items? Where is deliver_batch called?"
+    assert {55, 56} <= _selected({"jobs.py": source}, question)["jobs.py"]
+
+
+_EMPTY_RECEIPT = (
+    "How does process() handle expired and pending items? What happens with an empty receipt?"
+)
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        "const ping = () => 0, notify = receipt => {\n  if (receipt.empty) cancel();\n};\n",
+        "const notify = receipt => receipt.empty;\n",
+        "const helpers = { notify: receipt => receipt.empty };\n",
+        "export const notify = r => r.empty || cancel();\n",
+        "function notify(r) { const cancel = r.empty; return cancel; }\n",
+        "function notify(r) { const cancel = r.empty(); return cancel; }\n",
+        "function notify(r) { const cancel = empty(r); return cancel; }\n",
+    ],
+)
+def test_a_second_check_can_start_in_a_declaration(helper: str) -> None:
+    source = (
+        "function process(items) {\n  if (items.expired) discard(items);\n"
+        + "  prepare();\n" * 48
+        + "  if (items.pending) enqueue(items);\n}\n"
+        + helper
+    )
+    assert source.count("\n") in _selected({"jobs.ts": source}, _EMPTY_RECEIPT)["jobs.ts"]
+
+
+def test_a_loop_check_can_need_a_separate_routine() -> None:
+    source = (
+        "package jobs\nfunc process(items Items) {\n  if items.Expired { discard(items) }\n"
+        + "  prepare()\n" * 48
+        + "  if items.Pending { enqueue(items) }\n}\n"
+        "func notify(receipt Receipt) {\n  for receipt.Empty { cancel() }\n}\n"
+    )
+    assert {54, 55, 56} <= _selected({"jobs.go": source}, _EMPTY_RECEIPT)["jobs.go"]
+
+
+@pytest.mark.parametrize("test", ["receipt.empty", "receipt.ready", "empty()"])
+def test_prose_cannot_replace_an_assertion(test: str) -> None:
+    lines = _PROCESS_ITEMS.splitlines(keepends=True)
+    lines[27] = '    note = "empty"\n'
+    source = "".join(lines) + f"def notify(receipt):\n    assert {test}\n"
+    assert {55, 56} <= _selected({"jobs.py": source}, _EMPTY_RECEIPT)["jobs.py"]
+
+
 def test_a_shared_condition_word_only_names_a_helper_when_marked_as_code() -> None:
     source = (
         "def prepare(batch):\n    if batch.expired:\n        discard(batch)\n"
