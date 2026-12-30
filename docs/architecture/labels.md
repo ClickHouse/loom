@@ -783,13 +783,6 @@ id does, so a hidden row makes no key ambiguous. `memory.conflicts` and `memory.
 name no conflicting peer the caller may not read, not even by its id, under any read scope
 (`conflicts.ids_in_scope`), and `memory.conflicts` says that one was left out
 (`conflict_with_hidden`); `memory.dedup_list` names no canonical the caller may not read.
-A superseded hit names its successor's key while the condition admits the successor's
-live row, and its id while it admits the successor's deleted row
-(`dedup.superseded_successors`); otherwise it names none, as for a successor no row holds.
-Of a successor id held under two keys, the live row is read before a deleted one.
-`memory.get`, `memory.bulk_get` and `memory.statuses` name a superseded row's successor by
-id under the same rule (`served_superseded.shown_successors`, `dedup.read_ids_in_scope`),
-on every read, narrowed or not.
 `memory.dedup_resolve` settles a pair that list names, a pair stored in the shadow
 included. It finds both ids under the target and its shadow in one statement under the
 condition less the requested versions, reads in full only the heads that condition
@@ -804,6 +797,13 @@ though the other key's head is one it reads. With the label sets unread the scop
 no shadow row, so a pair stored there answers as missing. A kind's row tombstoned by id
 there, by this op or a blacklist sweep, retires its key's records under the target, as a
 delete does.
+A superseded hit names its successor's key while the condition admits the successor's
+live row, and its id while it admits the successor's deleted row
+(`dedup.superseded_successors`); otherwise it names none, as for a successor no row holds.
+Of a successor id held under two keys, the live row is read before a deleted one.
+`memory.get`, `memory.bulk_get` and `memory.statuses` name a superseded row's successor by
+id under the same rule (`served_superseded.shown_successors`, `dedup.read_ids_in_scope`),
+on every read, narrowed or not.
 
 A write that goes above a key's head, or whose refusals guard live data, reads the head
 with `get_by_key_for_write`, which leaves no row out. `memory.bulk_set` lands above a head

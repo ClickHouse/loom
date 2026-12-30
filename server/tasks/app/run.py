@@ -546,7 +546,7 @@ async def _served_recalled(org: str, namespace: str, keys: Collection[str]) -> s
     decision is in the namespace's mirror, served only to the people its item's list
     admits. A trace row lists every key its search served, whoever searched, a client's
     list what its session was served, and a label may have lapsed since. One judgment of
-    every key; no key, no read."""
+    every key; no key: the label scope and the wait for Postgres alone."""
     asked = {k.strip() for k in keys if k.strip()}
     items = [k for k in asked if is_item_key(k)]
     return await key_holders.keys_read(org, namespace, asked, live_only=items)

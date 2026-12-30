@@ -392,8 +392,9 @@ def _labels_hide(
 ) -> list[list[str]]:
     """The caller's labels read a row at every key but `hidden`, whose rows they read none
     of; with `traced`, the log is on and the trace log holds those keys under the run,
-    each page read counting one statement on the request, as the client counts each
-    statement's summary. Each label read's keys are kept."""
+    each page read noting one statement, as the client notes each statement's summary,
+    which counts on the request only when the read runs outside private work. Each label
+    read's keys are kept."""
     from server.core import request_work
     from server.memory import store as memory_repo
     from server.memory.store import HiddenKeys
@@ -487,6 +488,55 @@ def test_a_run_storing_only_hidden_recalled_keys_answers_as_one_storing_none(
         answers.append((out.run.model_dump(), out.recalled, out.recalled_keys))
     assert answers[0] == answers[1]
     assert answers[0][0]["metadata"] == {"k": 1}
+
+
+def _admitted(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The Postgres barrier (`pg_validation.admit`) answers that the reads need not go
+    sequentially; each call's namespaces are kept."""
+    from server.memory.app.search import pg_validation
+
+    calls: list[list[str]] = []
+
+    async def admit(org: str, namespaces: Any, *_: Any, **__: Any) -> bool:
+        calls.append(list(namespaces))
+        return False
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    return calls
+
+
+@pytest.mark.parametrize("stored", [[], ["stashed-secret"]], ids=["none-stored", "hidden-stored"])
+def test_run_get_with_the_log_off_waits_for_postgres_once(env, monkeypatch, stored) -> None:
+    """Fails when run.get with the trace log off skips the wait for Postgres for a run that
+    stored no recalled key: while ClickHouse lags it would answer that run and refuse one
+    whose stored keys are all hidden from the caller, which tells of them. Each waits once
+    for the namespace and its shadow."""
+    from server.settings import settings
+
+    fake, _, h = env
+    _labels_hide(monkeypatch, {"stashed-secret"})
+    monkeypatch.setattr(settings, "search_trace_log_enabled", False)
+    admitted = _admitted(monkeypatch)
+    metadata = {"recalled_keys": stored} if stored else {}
+    fake.one.append(_run_row(metadata=json.dumps(metadata)))
+    out = asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
+    assert (out.recalled, out.recalled_keys) == (-1, [])
+    assert admitted == [["n", "n~derived"]]
+
+
+def test_a_client_close_with_the_log_off_waits_for_no_postgres(env, monkeypatch) -> None:
+    """Fails when a client's run.complete with the trace log off waits for Postgres: it has
+    no key to judge, so the wait would add only a 503 while ClickHouse lags."""
+    from server.settings import settings
+
+    fake, _, h = env
+    monkeypatch.setattr(settings, "search_trace_log_enabled", False)
+    admitted = _admitted(monkeypatch)
+    fake.one.append(_run_row())
+    close = RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed")
+    out = asyncio.run(h.handle_run_complete(close))
+    assert out.recalled == -1
+    assert admitted == []
 
 
 @pytest.mark.parametrize("hidden", [1, 9_600], ids=["one-hidden", "a-page-of-hidden"])
@@ -635,8 +685,9 @@ def test_the_recalled_keys_judged_leave_no_statement_on_the_request(env, monkeyp
     """Fails when a read that judges the run's recalled keys counts on the request: whether
     the per-item decision check runs (`keys_held`) follows the keys a search listed, so a
     trace that lists such a key hidden from the caller would show more statements, rows
-    and bytes in `Server-Timing` and the ledger row than one that lists no key. Only the
-    trace log's page read counts."""
+    and bytes in `Server-Timing` and the ledger row than one that lists no key. The trace
+    pages and their judgment are private work; only a cold label scope's load would count,
+    the same for both."""
     fake, _, h = env
     counts = []
     for traced in ([MIRRORED], []):

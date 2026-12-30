@@ -487,6 +487,39 @@ async def test_an_admin_with_the_log_on_and_no_rows_reads_no_reason(monkeypatch)
     assert (out.rows, out.empty_reason) == ([], "")
 
 
+@pytest.mark.parametrize(
+    "rows",
+    [[], [{**_ROW, "returned_keys": [], "returned_scores": [], "result_count": 0}]],
+    ids=["no-row", "no-key"],
+)
+async def test_a_page_with_no_key_to_judge_waits_for_postgres(monkeypatch, rows) -> None:
+    """Fails when a page that holds no row, or no row that lists a key, skips the wait for
+    Postgres: while ClickHouse lags such a page would be answered and one that lists only
+    keys hidden from the reader refused, which tells of them. Each waits once for the
+    namespace and its shadow, and is refused with a 503 while ClickHouse is behind."""
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+
+    admitted: list[list[str]] = []
+    behind = False
+
+    async def admit(org: str, namespaces: Any, *_: Any, **__: Any) -> bool:
+        admitted.append(list(namespaces))
+        if behind:
+            raise ProjectionBehindError("ClickHouse is behind")
+        return False
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    out, _ = await _read(monkeypatch, log_on=True, admin=True, rows=rows)
+    assert len(out.rows) == len(rows)
+    assert admitted == [["n", "n~derived"]]
+    behind = True
+    with pytest.raises(ProjectionBehindError) as refused:
+        await _read(monkeypatch, log_on=True, admin=True, rows=rows)
+    assert refused.value.status_code == 503
+    assert admitted == [["n", "n~derived"]] * 2
+
+
 @pytest.mark.parametrize("admin", [True, False])
 @pytest.mark.parametrize("log_on", [True, False])
 async def test_rows_carry_no_reason(monkeypatch, log_on: bool, admin: bool):

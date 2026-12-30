@@ -45,8 +45,11 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 
 `recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and none of the `recalled_keys`
 the run's close sent is served to you.
-It counts the searches logged under the `run_id` from a minute before the run began; a search
-labelled with the id more than a minute before its `run.begin` is not counted.
+It counts the distinct keys returned by the searches logged under the `run_id` from a minute
+before the run began; a search labelled with the id more than a minute before its `run.begin`
+is not counted. Under the [Postgres memory authority](../architecture/storage-authority.md),
+`run.get`, and `run.complete` with the trace log on, first wait for ClickHouse to hold what the
+namespace committed and answer 503 when it lags past the wait, whatever keys the run recalled.
 
 Which revision of a memory row or document a read of the run carried is kept apart, in
 `loom.read_receipts` under the run's `run_id`, so it can still be told after the item
