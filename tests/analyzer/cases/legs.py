@@ -587,6 +587,14 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
     from server.memory.app.retrieval.lexical import _lexical_score_expr
     from server.memory.store import past_time, past_time_search
 
+    await past_time_search.stored_distances(
+        ORG,
+        MODEL,
+        VEC,
+        [((AGENT, "-", "s1", "k"), "a" * 64, ["trip"])],
+        label=label_for([NS]),
+        ch=ch,
+    )
     words = _q(query_text="binoculars trip", search_mode="lexical")
     tag_filters = (
         (
