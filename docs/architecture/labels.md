@@ -1863,10 +1863,10 @@ it, so the write stores only what such a record can carry:
   source row the caller is served and the label the copy computes, before the destination
   is read, so the refusal says nothing of what the destination holds; a copy rule's run
   reports the row `refused` with `kind_row_apart`
-  ([copy rules](./copy-rules.md#refusals-and-failures)). `memory.move`, a disclosure's
-  copy of a kept row and `namespace.restore` judge no kind's row and still store one
-  there when its label is stored apart. Such a row pairs with
-  no record, and the key's records stay paired with its versions under the target, so a
+  ([copy rules](./copy-rules.md#refusals-and-failures)). `memory.move`, a correction
+  plan's item, a disclosure's copy of a kept row and `namespace.restore` judge no kind's
+  row and still store one there when its label is stored apart. Such a row pairs with no
+  record, and the key's records stay paired with its versions under the target, so a
   redaction of the target version a record was written with purges the record even while
   the row in the shadow states its text.
 - The removal entries of the namespaces every reader of the target reaches anyway (its

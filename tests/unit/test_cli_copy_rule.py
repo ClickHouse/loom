@@ -227,7 +227,8 @@ def test_a_kind_row_refused_for_its_label_says_what_the_owner_can_do(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a decision's or another kind's row a run refused for a label stored apart
-    is printed as a label too wide, which no change to the label lets through."""
+    is printed as a label too wide, whose fix never lets the row through, or does not say
+    what the owner can do."""
     rows = [
         {"memory_key": "d", "status": "refused", "reason": "kind_row_apart"},
         {"memory_key": "w", "status": "refused", "reason": "label_too_wide"},
@@ -238,8 +239,8 @@ def test_a_kind_row_refused_for_its_label_says_what_the_owner_can_do(
     assert code == 0
     lines = out.split("\n")
     kind = (
-        "a decision's or another kind's row cannot be stored apart here, "
-        "leave such rows out of the rule"
+        "a decision's or another kind's row cannot be copied apart here; narrow the rule's "
+        "type, key prefix or tags, or have the destination's default label cover the source"
     )
     assert f"  d: skipped, {kind}" in lines
     assert "  w: skipped, its copy's label would name too many namespaces" in lines

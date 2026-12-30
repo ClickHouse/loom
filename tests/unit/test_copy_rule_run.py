@@ -70,11 +70,12 @@ _LABEL_FOR_COPY = labels.label_for_copy
 @pytest.fixture
 def writes(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """An enabled rule at revision 3 and a `copy_one` that records the key it is asked
-    to copy and answers `applied`, or raises what `stubbed.raises` holds for the key.
+    to copy and answers `applied`, or what `stubbed.returns` holds for the key, or raises
+    what `stubbed.raises` holds for it.
     The rule's claim is recorded in `stubbed.claims` and held while `stubbed.claimed`,
     and the run rows stored in `stubbed.run_rows`, on a fleet that runs their table."""
     stubbed.rules["runbooks"] = _rule(enabled=True)
-    stubbed.written, stubbed.named, stubbed.raises = [], [], {}
+    stubbed.written, stubbed.named, stubbed.raises, stubbed.returns = [], [], {}, {}
     stubbed.claims, stubbed.claimed, stubbed.run_rows = [], True, []
 
     async def copy_one(row: Any, **named: Any) -> Outcome:
@@ -82,7 +83,9 @@ def writes(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         stubbed.named.append({k: named[k] for k in ("scope", "actor", "audit_actor", "trigger")})
         if row.memory_key in stubbed.raises:
             raise stubbed.raises[row.memory_key]
-        return Outcome("applied", "", f"copy-of-{row.memory_key}")
+        return stubbed.returns.get(
+            row.memory_key, Outcome("applied", "", f"copy-of-{row.memory_key}")
+        )
 
     @asynccontextmanager
     async def holding(name: str, **named: Any) -> Any:
@@ -360,6 +363,53 @@ async def test_rows_a_run_refuses_hand_their_places_to_deferred_ones(
     out = await real()
     assert [key for key, _, _ in writes.written] == kinds
     assert (out.applied, out.failed, out.reasons["deferred"]) == (0, 3, 5)
+
+
+async def test_a_place_passes_on_down_a_chain_of_refusals(writes: Any) -> None:
+    """Fails when a deferred row that was handed a place and is refused in turn keeps the
+    place, rather than passing it to the next deferred row; or when a refusal `copy_one`
+    answers rather than raises, a source that changed or a key another row took since the
+    evaluation, keeps its place."""
+    keys = ["d0", "d1", "c0", "c1", "k0", "k1"]
+    writes.read = [_memory(key) for key in keys]
+    writes.copies = {"pending": MAX_PENDING - 1, "stopped": 0, "stopped_rows": []}
+    apart = LabelTooWideError("apart", namespaces=["k"], limit=0, cause="record")
+    writes.raises = dict.fromkeys(["d0", "d1"], apart)
+    writes.returns = {
+        "c0": Outcome("refused", "changed", ""),
+        "c1": Outcome("refused", "collision", "copy-of-c1"),
+    }
+    out = await real()
+    assert [key for key, _, _ in writes.written] == ["d0", "d1", "c0", "c1", "k0"]
+    assert {r.memory_key: (r.status, r.reason) for r in out.rows} == {
+        "d0": ("refused", "kind_row_apart"),
+        "d1": ("refused", "kind_row_apart"),
+        "c0": ("refused", "changed"),
+        "c1": ("refused", "collision"),
+        "k0": ("applied", ""),
+        "k1": ("noop", "deferred"),
+    }
+
+
+async def test_a_run_whose_places_all_went_to_refusals_is_recorded_ran(
+    writes: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a run that proposed nothing because every place went to a write it
+    refused is recorded `waiting`, `deferred`, which tells the owner to decide proposals
+    that do not exist; its row and `reasons` say why. A rule that holds its bound is still
+    `waiting`."""
+    monkeypatch.setattr(copy_rules, "HANDED_ON_MAX", 0)
+    writes.read = [_memory(key) for key in ("d0", "d1", "k0")]
+    writes.copies = {"pending": MAX_PENDING - 2, "stopped": 0, "stopped_rows": []}
+    apart = LabelTooWideError("apart", namespaces=["k"], limit=0, cause="record")
+    writes.raises = dict.fromkeys(["d0", "d1"], apart)
+    out = await real()
+    assert (out.applied, out.reasons) == (0, {"kind_row_apart": 2, "deferred": 1})
+    assert copy_rules.run_outcome(out) == ("ran", "")
+    assert [(r["outcome"], r["reason"], r["applied"]) for r in writes.run_rows] == [("ran", "", 0)]
+    writes.copies["pending"] = MAX_PENDING
+    full = await real()
+    assert copy_rules.run_outcome(full) == ("waiting", "deferred")
 
 
 async def test_a_second_run_of_a_rule_at_once_writes_nothing(writes: Any) -> None:

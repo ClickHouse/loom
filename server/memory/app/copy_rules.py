@@ -126,14 +126,15 @@ PROJECT_ROUTING_MIGRATION = 531
 _BUSY = "another change to this namespace's copy rules is being saved; retry shortly"
 
 # The reason of a copy of a decision's or another kind's row whose label would store it
-# apart (`label_too_wide` with cause `record`, `labels.label_for_copy`): no label the
-# owner can change lets it through, only conditions that leave such rows out.
+# apart (`label_too_wide` with cause `record`, `labels.label_for_copy`). The owner narrows
+# the rule's type, key prefix or tags, or has the destination's default label cover the
+# source.
 KIND_ROW_APART = "kind_row_apart"
 # The label rules' refusals of a copy, each reported as the row's reason.
 _LABEL_REFUSALS = frozenset({"label_too_wide", "derived_from_mirror", KIND_ROW_APART})
 
 # How many times a run hands the place of a refused write to the next deferred candidate
-# (`_proposals`), so it writes at most twice `MAX_PENDING` rows.
+# (`_proposals`), so it attempts at most twice `MAX_PENDING` writes.
 # not a setting: it follows from the bound of proposals one run writes
 HANDED_ON_MAX = MAX_PENDING
 
@@ -168,9 +169,13 @@ def _run_busy() -> OverloadedError:
 
 
 def run_outcome(output: MemoryCopyRuleRunOutput) -> tuple[str, str]:
-    """The outcome and reason of a run that evaluated its rule: `waiting` when the rule's
-    bound deferred every match and nothing was proposed, else `ran`."""
-    if not output.applied and (output.reasons or {}).get("deferred"):
+    """The outcome and reason of a run that evaluated its rule: `waiting` when the rule
+    held its bound of undecided proposals, so the bound deferred every match and nothing
+    was proposed, else `ran`. A run that proposed nothing because every place went to a
+    write it refused or that failed is `ran`: deciding proposals would not let the next
+    run propose more, and its rows and `reasons` say why."""
+    deferred = (output.reasons or {}).get("deferred")
+    if not output.applied and deferred and output.pending >= MAX_PENDING:
         return "waiting", "deferred"
     return "ran", ""
 
