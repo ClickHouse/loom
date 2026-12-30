@@ -395,7 +395,7 @@ async def test_an_edge_page_counts_alike_whether_or_not_it_read_a_hidden_link(
     async def list_live(_org: str, _ns: str, **_k: Any) -> list[dict[str, Any]]:
         return list(links)
 
-    async def every_end_hidden(_org: str, _ns: str, keys: Any) -> Ends:
+    async def every_end_hidden(_org: str, _ns: str, keys: Any, **_: Any) -> Ends:
         return Ends(set(keys), {})
 
     monkeypatch.setattr(operator_edges, "list_live", list_live)
