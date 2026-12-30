@@ -151,7 +151,7 @@ export function keepRoleLimits(
     } else if (
       direct &&
       (row.namespace !== now.reachRefused || confirmed === row.namespace) &&
-      blocked.delete(row.namespace)
+      (blocked.delete(row.namespace) || grantOnly.has(row.namespace))
     ) {
       // Only a standard memory confirmed for this sign-in can use the wider claim.
       if (standard?.has(row.namespace)) grantOnly.delete(row.namespace);

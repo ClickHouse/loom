@@ -52,6 +52,8 @@ describe("tokenChangedElsewhere", () => {
   it.each([
     "picker",
     "org list",
+    "default kind",
+    "default kind before retry",
     "restricted",
     "unknown",
     "standard before retry",
@@ -82,7 +84,7 @@ describe("tokenChangedElsewhere", () => {
         rows: [
           {
             namespace: "team",
-            kind: "memory",
+            kind: via.startsWith("default kind") ? "" : "memory",
             owner_email: "",
             description: "",
             tags: [],
@@ -110,7 +112,14 @@ describe("tokenChangedElsewhere", () => {
         expect(heldRole(whoami, useStore.getState().myNamespaces, "team")).toBe("none");
       }
       await recoverMemberships("dev");
-      if (listed && !first) await reachOrg("dev");
+      if (listed && !first) {
+        const shared = sharedMine("dev");
+        const listing = reachOrg("dev");
+        const retry = recoverMemberships("dev");
+        await Promise.all([listing, retry]);
+        expect(sharedMine("dev")).toBe(shared);
+        await recoverMemberships("dev");
+      }
       expect(heldRole(whoami, useStore.getState().myNamespaces, "team")).toBe(
         classification === "standard" && !viewer.token_role ? "admin" : "viewer",
       );

@@ -98,17 +98,17 @@ export async function reachOrg(org: string): Promise<void> {
   if (now.identity?.org === org && !now.sessionExpired && rows?.grantOnly?.size) {
     const grantOnly = new Set(rows.grantOnly);
     for (const n of listed.rows) {
-      if (n.kind === "memory" && n.classification === "standard" && n.namespace !== now.reachRefused)
-        grantOnly.delete(n.namespace);
+      if (n.classification === "standard" && n.namespace !== now.reachRefused) grantOnly.delete(n.namespace);
     }
+    // Only the role limit changed. A picker or retry can still be waiting for this membership list.
     if (grantOnly.size !== rows.grantOnly.size)
-      now.setMyNamespaces(Object.assign(sameAnswer(rows, [...rows]), { grantOnly }));
+      useStore.setState({ myNamespaces: Object.assign(sameAnswer(rows, [...rows]), { grantOnly }) });
   }
   now.setOrgNamespaces(
     listed.rows.map((n) => ({
       namespace: n.namespace,
       // A picker retry may read this sign-in's direct grants after the org list arrives.
-      restricted: n.kind === "memory" && n.classification === "standard" ? false : undefined,
+      restricted: n.classification === "standard" ? false : undefined,
       role: "jwt",
       kind: "memory",
       visibility: n.visibility,
