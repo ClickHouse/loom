@@ -21,7 +21,7 @@ vi.mock("../../api", async (importOriginal) => ({
   post: vi.fn(),
 }));
 
-const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+const READER: SourceCaller = { subject: "rae", admin: false, writer: false, orgAdmin: false, closed: false };
 const RUNNING: SourceDerivation = { profile_version: 3, state: "backfill", done: 1200, total: 5000, unprocessed: {} };
 const CANCELLED: SourceDerivation = { ...RUNNING, state: "cancelled" };
 const CANCEL_HELP = "Stops the backfill. Items the sync reads again still re-derive.";

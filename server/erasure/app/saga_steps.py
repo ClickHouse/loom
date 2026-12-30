@@ -1571,7 +1571,7 @@ def _left_unread(org: str, written: Sequence[str], one: str, many: str) -> Backe
     many they are and names none, as a Loom error, whose text the ledger keeps. `one` is
     what the text says of one such row, `many` what it says of several after their count.
     The ledger row and the `erasure.failed` audit row carry the text to every reader of a
-    user erasure, an admin of the org among them (`authz.org_wide_admin`), from whom an
+    user erasure, an admin of the org among them (`authz.org_reach`), from whom an
     org-wide read hides some namespaces (`context.org_wide_read_hidden`), and the step
     reads rows of every namespace. So the server log alone names them, in one warning
     written here: the erasure, the org and each row as `written` names it, the leading

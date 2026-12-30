@@ -39,6 +39,8 @@ class World:
         self.refused: set[tuple[str, str | None]] = set()
         self.registry: list[dict[str, Any]] = []
         self.bots: dict[str, dict[str, Any]] = {}  # each bot as the listing answers it
+        # The caller and the `platform` view of each registry read.
+        self.bot_reads: list[tuple[Any, bool]] = []
         self.active: dict[tuple[str, str], datetime] = {}  # (org, subject): last activity
         self.calls: list[tuple[str, str, str | None, dict[str, Any]]] = []
         self.activity_reads: list[str] = []  # the org of each activity read
@@ -68,7 +70,10 @@ class World:
         async def listed() -> list[dict[str, Any]]:
             return list(self.registry)
 
-        async def registry_bots(info: Any, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        async def registry_bots(
+            info: Any, rows: list[dict[str, Any]], *, platform: bool
+        ) -> list[dict[str, Any]]:
+            self.bot_reads.append((info, platform))
             return [self.bots[r["name"]] for r in rows]
 
         async def last_active_by_subject(org: str) -> dict[str, datetime]:

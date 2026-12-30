@@ -81,8 +81,8 @@ export function CatalogueComposites({
       try {
         const answer = await listComposites({ org, namespace }, admin, { signal });
         // The list serves pending versions to the callers the composite changes admit, and
-        // names `include_pending` in `applied` to any other who asks, such as a platform
-        // admin the catalogue counts as admin on a namespace where those changes refuse them.
+        // names `include_pending` in `applied` to any other who asks, whom the catalogue's
+        // own read may still have taken as admin.
         const notAdmin = answer.applied?.some((a) => a.field === "include_pending") ?? false;
         if (live()) setRead({ kind: "ready", composites: answer.composites, notAdmin });
       } catch (e) {
