@@ -173,15 +173,12 @@ def _run_busy() -> OverloadedError:
 
 
 def run_outcome(made: Evaluated) -> tuple[str, str]:
-    """The outcome and reason of a run that evaluated its rule: `waiting` when the rule
-    held its bound of undecided proposals, so the bound deferred every new match and
-    nothing was proposed (`Evaluated.full`), else `ran`. A run that proposed nothing
-    because every place went to a write it refused or that failed is `ran`: deciding
-    proposals would not let the next run propose more, and its rows and `reasons` say
-    why."""
-    if made.full and not made.whole.applied:
-        return "waiting", "deferred"
-    return "ran", ""
+    """The outcome and reason of a run that evaluated its rule: `waiting` when the bound of
+    undecided proposals left no room and deferred at least one new match, so nothing was
+    proposed (`Evaluated.full`), else `ran`. A run that proposed nothing because every
+    place went to a write it refused or that failed is `ran`: deciding proposals would not
+    let the next run propose more, and its rows and `reasons` say why."""
+    return ("waiting", "deferred") if made.full else ("ran", "")
 
 
 async def store_run(
@@ -770,7 +767,7 @@ async def evaluated(
             for outcome in outcomes
             if outcome.status == "applied" and outcome.target_memory_id in judged.shared_ids
         ),
-        # The bound left no room: it deferred every new match, and no write was made.
+        # The bound left no room and deferred at least one new match, so no write was made.
         full=any(o.reason == "deferred" for o in judged.outcomes)
         and not any(o.status == "would_apply" for o in judged.outcomes),
     )
@@ -799,8 +796,8 @@ class Evaluated(NamedTuple):
     stopped copy, which the audit row carries (`_labelled_subject`). `applied_shared` counts
     the proposals written that every reader of the destination reads, which the run record
     keeps, and `replaced` the proposals written over an undecided one `whole.pending`
-    counts. `full` holds when the rule held its bound of undecided proposals, every one
-    counted whoever reads it, so the evaluation deferred every new match (`run_outcome`)."""
+    counts. `full` holds when the bound, which counts every undecided proposal whoever
+    reads it, left no room and deferred at least one new match (`run_outcome`)."""
 
     whole: MemoryCopyRuleRunOutput
     served: MemoryCopyRuleRunOutput
@@ -1054,12 +1051,12 @@ def _bounded(outcomes: list[Outcome], room: int) -> list[Outcome]:
 
 
 async def _proposals(rows: list[Any], made: list[Proposed], **write: Any) -> list[Proposed]:
-    """Each candidate's outcome once a run wrote: every `would_apply` row proposed in
-    candidate order (`_propose`). A write refused stores no proposal, so its place goes to
-    the next row the bound deferred, at most `HANDED_ON_MAX` times a run: rows every run
-    refuses, such as a kind's rows whose label stores them apart, then take no place a
-    later candidate needs. A failed write keeps its place, for the next run to try
-    again."""
+    """Each candidate's outcome once a run wrote, and the copy that decided it: every
+    `would_apply` row proposed in candidate order (`_propose`). A write refused stores no
+    proposal, so its place goes to the next row the bound deferred, at most
+    `HANDED_ON_MAX` times a run: rows every run refuses, such as a kind's rows whose label
+    stores them apart, then take no place a later candidate needs. A failed write keeps
+    its place, for the next run to try again."""
     out = list(made)
     free = handed = 0
     for i, (row, m) in enumerate(zip(rows, made, strict=True)):

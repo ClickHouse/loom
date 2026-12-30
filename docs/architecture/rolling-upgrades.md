@@ -29289,12 +29289,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       that reads none of the label. A row N-1 stored in the shadow stays: N serves,
       deletes and redacts it and refuses to revise or restore it, and `memory.move`, a
       correction plan's item, a disclosure's copy of a kept row and `namespace.restore`
-      still store one there on both builds. N's `memory.redact` reads a kind's records under the
-      target, whichever name holds the redacted version, and pairs them with the target's
-      versions alone. A record N-1 wrote beside a shadow row states a text no target
-      version holds, so N pairs it with no version and purges it only when that shadow
-      version is redacted, which names its text; N-1 reads records under the redacted
-      version's own name and purges none for a shadow version. N counts in
+      still store one there on both builds. N's `memory.redact` reads a kind's records
+      under the target, whichever name holds the redacted version, and pairs them with the
+      target's versions alone. A record N-1 wrote beside a shadow row states a text no
+      target version holds, so N pairs it with no version and purges it only when that
+      shadow version is redacted, which names its text; N-1 reads records under the
+      redacted version's own name and purges none for a shadow version. N counts in
       `records_deleted` the purged records the caller's labels admit, judged by their own
       removal entries and, under ClickHouse, by their writer's newest memory row at the
       key, and N-1 every purged record. A redaction on N also purges the records of the

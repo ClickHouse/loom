@@ -369,6 +369,8 @@ async def test_rows_a_run_refuses_hand_their_places_to_deferred_ones(
     out = await real()
     assert [key for key, _, _ in writes.written] == kinds
     assert (out.applied, out.failed, out.reasons["deferred"]) == (0, 3, 5)
+    # A run whose places all went to failed writes is `ran`: the bound had room.
+    assert writes.run_rows[-1]["outcome"] == "ran"
 
 
 async def test_a_place_passes_on_down_a_chain_of_refusals(writes: Any) -> None:
