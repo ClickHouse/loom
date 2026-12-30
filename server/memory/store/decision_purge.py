@@ -1096,8 +1096,19 @@ async def rows_left(
 
 _DECISIONS: Final = _NS + " AND schema_name = 'decision'"
 # A record row (`record_json`) whose owner or decision maker holds one of the person's keys.
+# The JSON functions read no field of a text that is not valid JSON, while the rewrite,
+# which parses as Python does, reads the refs of one holding a `NaN` or `Infinity` token:
+# such a row is matched by a key in its text, where a ref holds it as written, and the
+# key is read before the text is parsed. No other row whose text is not valid JSON is.
+_UNREAD_HOLDS_PERSON: Final = (
+    "(arrayExists(k -> notEmpty(k) AND position(record_json, k) > 0,"
+    " {person_keys:Array(String)}) AND NOT isValidJSON(record_json))"
+)
 _HOLDS_PERSON: Final = " OR ".join(
-    ref_holds(f"JSONExtractString(record_json, '{f}')") for f in REF_FIELDS
+    [
+        *(ref_holds(f"JSONExtractString(record_json, '{f}')") for f in REF_FIELDS),
+        _UNREAD_HOLDS_PERSON,
+    ]
 )
 # A field row of an owner or decision maker ref holding one of them.
 _FIELD_HOLDS_PERSON: Final = ref_field_holds("value_string")
