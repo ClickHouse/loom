@@ -1374,6 +1374,8 @@ export interface MemoryById
   found: boolean;
   content_sha256?: string;
   memory_id: string;
+  memory_type?: string | null;
+  review_text?: { outcome: string; reasoning: string; alternatives: string[] };
   namespace: string;
   /** The identity that holds the row under its key; a read by key names all three. */
   agent?: string;
