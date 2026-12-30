@@ -1156,6 +1156,7 @@ describe("the token form", () => {
     const fresh = skip ? ROWS : [...ROWS, row("weekly-review")];
     vi.mocked(listMine).mockResolvedValue(fresh);
     await userEvent.click(screen.getByRole("button", { name: skip ? "Stop waiting" : "Retry loading namespaces" }));
+    expect(input).toHaveFocus();
     expect(await screen.findByRole("checkbox", { name: "Read ns-a" }, WAIT)).toBeChecked();
     if (!skip) expect(screen.getByLabelText("Role on weekly-review")).toHaveTextContent("Admin");
     expect(listMine).toHaveBeenCalledTimes(3);
@@ -1252,6 +1253,7 @@ describe("the token form", () => {
     let answer!: (rows: MyNamespaceEntry[]) => void;
     vi.mocked(listMine).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
     await userEvent.click(screen.getByRole("button", { name: "Retry loading namespaces" }));
+    expect(document.getElementById("new-token-title")).toHaveFocus();
     expect(create).toBeDisabled();
     expect(createToken).not.toHaveBeenCalled();
     await act(async () => answer(ROWS));

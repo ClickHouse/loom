@@ -706,6 +706,12 @@ function TokenForm({
   const touch = useMedia(COARSE_POINTER);
   const [loadFailure, setLoadFailure] = useState<{ message: string; missingGrant?: boolean } | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  const retryMemberships = () => {
+    // Both recovery buttons disappear when the read starts.
+    (newNsField.current ?? formRef.current?.querySelector<HTMLElement>("#new-token-title"))?.focus();
+    setLoadFailure(null);
+    setLoadAttempt((n) => n + 1);
+  };
   const membershipRead = useRef(0);
   const registered = useRef<{ org: string; owner: string; ns: string; created: boolean | undefined } | null>(null);
   const membershipError = (error: unknown) => {
@@ -1272,14 +1278,7 @@ function TokenForm({
       {loadFailure && (
         <div className="flex flex-wrap items-center gap-2">
           <Alert role="alert" state="danger" size="small" text={loadFailure.message} />
-          <Button
-            type="secondary"
-            htmlType="button"
-            onClick={() => {
-              setLoadFailure(null);
-              setLoadAttempt((n) => n + 1);
-            }}
-          >
+          <Button type="secondary" htmlType="button" onClick={retryMemberships}>
             Retry loading namespaces
           </Button>
           {loadFailure.missingGrant && (
@@ -1289,8 +1288,7 @@ function TokenForm({
               onClick={() => {
                 registered.current = null;
                 setAddingNs(false);
-                setLoadFailure(null);
-                setLoadAttempt((n) => n + 1);
+                retryMemberships();
               }}
             >
               Stop waiting
