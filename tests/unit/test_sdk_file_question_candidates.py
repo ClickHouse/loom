@@ -123,6 +123,8 @@ _REPORT = (
         _REPORT.replace("Why does the invoice skip transfer?", "Which invoice skips transfer?"),
         _REPORT.replace("Why does the invoice skip", "Why is the invoice skipping"),
         _REPORT.replace("applied?", "applied when the account is active?"),
+        _REPORT.replace("the account credit", "the Account credit"),
+        _REPORT.replace("applied?", "applied when the discount is Pending?"),
         _REPORT.replace("applied?", "applied when a balance is omitted from search results?"),
         _REPORT.replace("applied?", "reduced by half?"),
         _REPORT.replace("applied?", "grouped by account?"),
@@ -193,7 +195,13 @@ async def test_a_location_can_be_the_input_to_a_reported_operation(item: str) ->
     index = _catalog(text=_LOCAL, linked=False)
     question = query.replace("applied?", f"applied to the {item} contents?")
     assert index.shortlist(question, expected_commit=_HEAD) == (_OWNER,)
-    for named in (f"under the billing {item}", f"in the {item} named billing"):
+    for named in (
+        f"under the billing {item}",
+        f"in the {item} named billing",
+        f"in the {item} for billing",
+        f"in the {item} under billing",
+        f"in the {item} at billing",
+    ):
         assert not index.shortlist(
             query.replace("applied?", f"applied {named}?"), expected_commit=_HEAD
         )
@@ -278,6 +286,9 @@ async def test_a_search_exclusion_cannot_add_the_excluded_file(phrase: str) -> N
         "; keep ledger off the list",
         " — keep ledger off the list",
         " [pass over ledger]",
+        " and keep ledger off the list",
+        " and pass over ledger",
+        " and steer clear of ledger",
         " with ledger omitted from this search",
         " with ledger left out of the review",
         " with ledger set aside",
@@ -293,6 +304,9 @@ async def test_a_separate_instruction_cannot_add_a_file(aside: str) -> None:
     [
         "(remove control from the search)",
         "— keep control off the list",
+        "and keep control off the list",
+        "and pass over control",
+        "and steer clear of control",
         "with control omitted from this search",
         "with control left out of this review",
         "with control removed from consideration",
@@ -469,6 +483,8 @@ async def test_a_condition_marker_can_also_be_the_verb_of_the_action() -> None:
         "the class called Carrier",
         "the class Carrier",
         "a function named collect",
+        "the handler named Carrier",
+        "the service called Carrier",
         "the interface Shipper",
         "the method called 'apply'",
     ],
@@ -540,10 +556,13 @@ async def test_a_problem_in_search_is_not_a_search_directive(phrase: str) -> Non
         "The module was updated",
     ],
 )
-async def test_a_runtime_condition_keeps_the_existing_lookup(condition: str) -> None:
+@pytest.mark.parametrize(
+    "second", ["Which invoice skips transfer?", "Why does the invoice skip transfer?"]
+)
+async def test_a_runtime_condition_keeps_the_existing_lookup(condition: str, second: str) -> None:
     query = (
         f"{condition}, our overdue invoice stops an automatic transfer. "
-        "How is the account credit limit applied? Which invoice skips transfer?"
+        f"How is the account credit limit applied? {second}"
     )
     index = _catalog(text=_LOCAL, linked=False)
     local = index.catalog.defer_sources(lambda *_: _LOCAL, expected_commit=_HEAD)
@@ -669,3 +688,30 @@ async def test_an_observed_name_can_be_checked_in_the_winning_implementation() -
     assert not index.shortlist(
         query.replace("overdue_balance", "old_balance"), expected_commit=_HEAD
     )
+
+
+async def test_a_dotted_observation_needs_the_member_access_in_code() -> None:
+    query = _REPORT.replace("Our overdue invoice", "Our overdue invoice with invoice.balance set")
+    index = _catalog(text=_LOCAL, linked=False)
+    assert index.shortlist(query, expected_commit=_HEAD) == (_OWNER,)
+    for spelling in (
+        "account.balance",
+        "invoice.credit",
+        "balance.invoice",
+        "other.invoice.balance",
+    ):
+        missing = query.replace("invoice.balance", spelling)
+        assert not index.shortlist(missing, expected_commit=_HEAD)
+    no_access = _LOCAL[_OWNER].replace("invoice.balance", "get_balance(invoice) # invoice.balance")
+    other = _catalog(text=_LOCAL | {_OWNER: no_access}, linked=False)
+    assert not other.shortlist(query, expected_commit=_HEAD)
+
+
+async def test_field_checks_do_not_reweight_unrelated_questions() -> None:
+    access = _catalog(text=_LOCAL, linked=False)
+    expression = _LOCAL[_OWNER].replace("invoice.balance", "invoice + balance")
+    other = _catalog(text=_LOCAL | {_OWNER: expression}, linked=False)
+    original = next(d for d in access._passage_docs if d.path == _OWNER)
+    changed = next(d for d in other._passage_docs if d.path == _OWNER)
+    assert original.layout == changed.layout
+    assert original.positions == changed.positions

@@ -251,7 +251,14 @@ _QUALIFIED_SOURCE = re.compile(
     re.I,
 )
 _CIRCUMSTANCE = re.compile(
-    r"^(?:after|before|if|when|whenever|while|once|during|since|as|with)\b",
+    r"^(?:after|before|if|when|whenever|while|once|during|since|as|with|"
+    r"in (?:my|our|the (?:current|latest|new|previous))|"
+    r"(?:the|an?|my|our) [\w-]+ (?:was|is|were|are|[\w-]+ed))\b",
+    re.I,
+)
+_INPUT_CHANGED = re.compile(
+    r"^with (?:an?|the|my|our) (?:[\w-]+ ){0,2}"
+    r"(?:code|flag|input|field|value|option|parameter|argument) \w+ed$",
     re.I,
 )
 _CONTINUATION = re.compile(r"^(?:and|but|or|yet|then|so|though|while|whereas|however)\b", re.I)
@@ -287,7 +294,7 @@ def _qualifies_location(query: str, context: str) -> bool:
         return True
     if comma and (
         _REQUEST_PREFIX.match(prefix)
-        or _QUALIFIED_SOURCE.search(prefix)
+        or (_QUALIFIED_SOURCE.search(prefix) and not _INPUT_CHANGED.match(prefix))
         or not (_CIRCUMSTANCE.match(prefix) or _CONTINUATION.match(rest.lstrip()))
     ):
         return True
@@ -304,7 +311,11 @@ def _location_request(question: str, observation: str) -> bool:
         if (
             not question[: noun.start()].endswith("the ")
             or not re.search(rf"\ban? {noun[0]}\b", observation, re.I)
-            or not re.match(r" (?!named\b|called\b)[a-z]+\b", question[noun.end() :])
+            or not re.match(
+                r" (?!(?:named|called|for|of|under|within|in|at|on|by|near|from|inside|"
+                r"above|below|with|containing|where|that|which)\b)[a-z]+\b",
+                question[noun.end() :],
+            )
         ):
             return True
     return False
@@ -410,22 +421,27 @@ def action_text(part: str) -> str:
 
 
 _REPORT_ACTOR = re.compile(
-    rf"(?:{AUXILIARY}|\b(?:by|is|are|was|were))\s+"
+    rf"(?:{AUXILIARY}|\bby)\s+"
     r"(?:(?:an?|the|our|my|your|its|their|this|that)\s+)?[^\w\s]*(\w+)",
     re.I,
 )
 _DECLARATION_NAME = re.compile(
     r"(?i:\b(?:class|struct|type|interface|trait|enum|function|method|constructor|"
     r"field|property|variable|constant|parameter|attribute)\s+)"
-    r"(?:(?i:named|called)\s+\S|[^\w\s]*[A-Z]\w*)"
+    r"(?:(?i:named|called)\s+\S|[^\w\s]*[A-Z]\w*)|"
+    r"(?i:\b(?:named|called)\s+)[^\w\s]*[A-Z]\w*"
+)
+_EXTRA_CLAUSE = re.compile(
+    r"\b(?:and|but|also|then|or|plus|yet)\s+(?!(?:an?|the|our|my|their|its)\b)", re.I
 )
 
 
 def _named_actor(part: str) -> bool:
     # Active subjects and passive agents can both specify a required owner.
-    if any(name[0].isupper() and not name.isupper() for name in _REPORT_ACTOR.findall(part)):
+    action = action_text(part)
+    if any(name[0].isupper() and not name.isupper() for name in _REPORT_ACTOR.findall(action)):
         return True
-    role = class_subject(action_text(part))
+    role = class_subject(action)
     return bool(role and not role.name.isupper())
 
 
@@ -489,6 +505,7 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
             not _ask(part)
             or len(part.split()) < 3
             or (not preview_only and part.count(",") > int(part.lower().startswith("if ")))
+            or (not preview_only and _EXTRA_CLAUSE.search(part))
             or (
                 not preview_only
                 and (

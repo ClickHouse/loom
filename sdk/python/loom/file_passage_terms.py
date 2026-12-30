@@ -32,6 +32,7 @@ _STOP = frozenset(
     return import new def""".split()
 )
 _WORD = re.compile(r"[A-Za-z]\w{0,63}|\d{2,12}\b")
+_QUALIFIED_NAME = re.compile(r"(?<![\w.:])(?:[^\W\d]\w*(?:\.|::))+[^\W\d]\w*")
 _PART = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|[A-Z]+|\d+")
 _CONTROL = re.compile(
     r"\b(?:return|throw|raise|except|switch|case|if|else|for|while|match|yield|catch|try|"
@@ -272,6 +273,22 @@ class Document:
     type_only: bool = False
     routines: tuple[Routine, ...] = ()
     header: bytes = b""
+    accesses: frozenset[bytes] = frozenset()
+
+
+def _accesses(
+    text: str, mask: bytearray, header: bytearray | None, digest: _Digest
+) -> frozenset[bytes]:
+    # Index exact member accesses separately. Adding them to the word
+    # positions would lengthen the passage and change unrelated scores.
+    names = set()
+    for hit in _QUALIFIED_NAME.finditer(text):
+        if mask[hit.start()] != 1 or (header and header[hit.start()]):
+            continue
+        names.add(hit[0].lower().replace("::", "."))
+        if len(names) > _MAX_FEATURES:
+            return frozenset()
+    return frozenset(digest(name) for name in names)
 
 
 def build(
@@ -441,6 +458,7 @@ def _build(
                 type_only,
                 _role_evidence(path, source, digest),
                 bytes(header),
+                _accesses(text, mask, declarations, digest),
             )
         )
     return tuple(docs)
@@ -471,10 +489,14 @@ def body_mentions(doc: Document, words: set[bytes]) -> bool:
 
 def observed_names(docs: tuple[Document, ...], context: str, digest: _Digest) -> bool:
     """An identifier in a symptom must appear in the code the reader will inspect."""
-    return all(
-        any(body_mentions(doc, {digest("@" + name.lower())}) for doc in docs)
-        for name in _ordered_anchors(context)
-    )
+    for name in _ordered_anchors(context):
+        if "." in name:
+            key = digest(name.lower())
+            if not any(key in doc.accesses for doc in docs):
+                return False
+        elif not any(body_mentions(doc, {digest("@" + name.lower())}) for doc in docs):
+            return False
+    return True
 
 
 def in_body(doc: Document, hit: passages.Match, words: set[bytes], *, active: bool) -> bool:
