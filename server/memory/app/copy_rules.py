@@ -633,7 +633,7 @@ async def _run_on_request(
     if source not in await named_namespaces(
         input.org, [source], op="memory.copy_rule.run", transport="op"
     ):
-        return _withheld(whole)
+        return _withheld(whole, made.shared_copies)
     # The requester is answered the destination as its label scope reads it, with the
     # outcome and reason the run was recorded with.
     return made.served.model_copy(
@@ -651,15 +651,18 @@ def _listed_rows(rows: Sequence[CopyRuleRow], limit: int) -> list[CopyRuleRow]:
     return [row for n, row in enumerate(rows) if n < limit or row.status == "applied"]
 
 
-def _withheld(whole: MemoryCopyRuleRunOutput) -> MemoryCopyRuleRunOutput:
+def _withheld(whole: MemoryCopyRuleRunOutput, shared: frozenset[str]) -> MemoryCopyRuleRunOutput:
     """`whole` for a caller who does not read the rule's source: what the run did in
     the destination. The source's name is blank, the counts over the source and the
-    reason are null, and the rows are the proposals written, each of which the
-    destination holds, without the agent and session the source files the memory under."""
+    reason are null, and the rows are the proposals written whose copy ids are in
+    `shared`, each of which every reader of the destination reads, without the agent and
+    session the source files the memory under; `applied` counts them. A proposal stored
+    under a label is read only by readers of its label, which such a caller is not known
+    to be, so no answer names or counts it, as the run record counts none."""
     rows = [
         row.model_copy(update={"agent": "", "session_id": ""})
         for row in whole.rows
-        if row.status == "applied"
+        if row.status == "applied" and row.target_memory_id in shared
     ]
     hidden: dict[str, Any] = dict.fromkeys(RUN_SUBJECT_WITHHELD)
     return whole.model_copy(
@@ -668,6 +671,7 @@ def _withheld(whole: MemoryCopyRuleRunOutput) -> MemoryCopyRuleRunOutput:
             "from_namespace": "",
             "source_counts": "withheld",
             "rows": rows,
+            "applied": len(rows),
             "reason": None,
         }
     )
@@ -770,18 +774,22 @@ async def evaluated(
     # leaves it out does not read: the label of each one that carries a removal rides
     # the audit row.
     sources = judged.rows
+    shared = frozenset(
+        m.outcome.target_memory_id for m in made if m.outcome.status == "applied" and m.everyone
+    )
     return Evaluated(
         whole=_answer(stored, judged, outcomes, dry_run=dry_run, pending=judged.shared),
         served=served,
         told=served.model_copy(update={"pending": judged.shared}),
         labels=audit_label.subject_field(*sources, *counted, *judged.stopped_labels)[field],
         told_labels=audit_label.subject_field(*sources, *read, *judged.stopped_labels)[field],
-        applied_shared=sum(1 for m in made if m.outcome.status == "applied" and m.everyone),
+        applied_shared=len(shared),
         replaced=sum(
             1
             for outcome in outcomes
             if outcome.status == "applied" and outcome.target_memory_id in judged.shared_ids
         ),
+        shared_copies=shared,
     )
 
 
@@ -814,12 +822,14 @@ class Evaluated(NamedTuple):
     names no copy the caller does not read, so no such copy withholds it from the caller's
     own `audit.list`, and counts no labelled proposal it carries no label of.
 
-    `labels` and `told_labels` hold the label entry of each labelled copy whose state
-    `whole` and `told` count, a copy that decided an outcome other than a collision or a
-    stopped copy, which the audit row carries (`_labelled_subject`). `applied_shared` counts
-    the proposals written that every reader of the destination reads, which the run record
-    keeps, and `replaced` the proposals written over an undecided one `whole.pending`
-    counts."""
+    `labels` and `told_labels` hold the label entry of each candidate that carries a
+    removal, which every answer counts, and of each labelled copy whose state `whole` and
+    `told` count, a copy that decided an outcome other than a collision or a stopped copy,
+    which the audit row carries (`_labelled_subject`). `shared_copies` holds the copy ids
+    of the proposals written that every reader of the destination reads, which a requester
+    who does not read the source is named (`_withheld`); `applied_shared` counts them, which
+    the run record keeps, and `replaced` the proposals written over an undecided one
+    `whole.pending` counts."""
 
     whole: MemoryCopyRuleRunOutput
     served: MemoryCopyRuleRunOutput
@@ -828,6 +838,7 @@ class Evaluated(NamedTuple):
     told_labels: list[dict[str, Any]]
     applied_shared: int
     replaced: int
+    shared_copies: frozenset[str] = frozenset()
 
 
 def _as_served(outcome: Outcome, *, hidden: bool, by_copy: bool) -> Outcome:

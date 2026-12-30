@@ -27979,14 +27979,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the scope leaves out is no candidate. The owner's standing also asks viewer on each
       namespace the source's default label names, so such a rule's run is refused with
       `owner_lost_access` when the owner lacks one. The `memory.copy_rule.run` audit row
-      of every call carries the label of each candidate that carries a removal. While both
-      builds serve, the worker on an N-1 leader reads the source in the plain filter, a
-      requested run on an N-1 replica reads it in the requester's label scope alone, and
-      an audit row N-1 writes carries no candidate's label, so a run N-1 makes can propose
-      a row that N leaves out; its copy keeps each removal the row carries on both builds
-      (`labels.label_for_copy`), so the copy is served to no reader the removal leaves
-      out. Every run follows the rule once every process runs N. The change
-      stores nothing, no operator step is needed and a rollback needs none.
+      of every call carries the label of each candidate that carries a removal, and a
+      requester who does not read the source is answered only the proposals every reader
+      of the destination reads (`rows`, `applied`). While both builds serve, the worker on
+      an N-1 leader reads the source in the plain filter, a requested run on an N-1
+      replica reads it in the requester's label scope alone and names that requester
+      every proposal it wrote, and an audit row N-1 writes carries no candidate's label,
+      so a run N-1 makes can propose a row that N leaves out; its copy keeps each removal
+      the row carries on both builds (`labels.label_for_copy`), so the copy is served to
+      no reader the removal leaves out. Every run follows the rule once every process runs
+      N. The change stores nothing, no operator step is needed and a rollback needs none.
       `tests/unit/test_copy_rule_unattended.py`, `tests/unit/test_copy_rule_standing.py`
       and `tests/unit/test_copy_rule_preview.py` check N's side; the mixed-version gate
       does not check this rule.

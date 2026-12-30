@@ -89,8 +89,9 @@ def _scheduled(**over: Any) -> dict[str, Any]:
 def world(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """A scheduled rule that is due, an owner whose standing is `world.standing` and who
     reads every row of the source, a run store that keeps every inserted row in
-    `world.runs`, and a `copy_one` that records its call and answers `applied`. `world.order` holds the claim and the reads of the
-    two stores in the order they were made."""
+    `world.runs`, and a `copy_one` that records its call and answers `applied`.
+    `world.order` holds the claim and the reads of the two stores in the order they were
+    made."""
     stubbed.rules["runbooks"] = _scheduled()
     stubbed.runs, stubbed.standing, stubbed.asked_standing = [], "ok", []
     stubbed.written, stubbed.named, stubbed.claimed, stubbed.order = [], [], True, []
@@ -913,6 +914,33 @@ async def test_a_requester_who_does_not_read_the_source_gets_applied_rows_only(w
         assert hidden not in text
     # The source was not opened for this caller, so no restricted-access row is due.
     assert world.restricted == []
+
+
+async def test_a_requester_who_does_not_read_the_source_is_named_no_labelled_proposal(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run writes `a`'s copy under the destination's own name with no label and
+    `b`'s under a label set, in the destination's shadow. The account that asked does
+    not read the source, so it is not known to read `b`'s label: its answer names and
+    counts `a`'s proposal alone, as the run record does. Fails when the answer names a
+    labelled proposal."""
+
+    async def copy_one(row: Any, **_: Any) -> copy_ops.Proposed:
+        outcome = Outcome("applied", "", f"copy-of-{row.memory_key}")
+        return copy_ops.Proposed(outcome, everyone=row.memory_key != "b")
+
+    monkeypatch.setattr(copy_rules, "copy_one", copy_one)
+    world.read = [_memory("a"), _memory("b")]
+    out = await requested()
+    assert (out.source_counts, out.applied) == ("withheld", 1)
+    assert [(r.memory_key, r.target_memory_id) for r in out.rows] == [("a", "copy-of-a")]
+    assert "copy-of-b" not in out.model_dump_json() and mid("b") not in out.model_dump_json()
+    assert (world.runs[-1]["applied"], world.runs[-1]["pending"]) == (1, 1)
+    # A reader of the source is answered both proposals, as its label scope reads them.
+    world.runs.clear()
+    world.rules["runbooks"] = _scheduled(schedule_consented_at=NOW)
+    whole = await requested(READER)
+    assert (whole.applied, [r.memory_key for r in whole.rows]) == (2, ["a", "b"])
 
 
 async def test_a_requester_who_reads_the_source_gets_the_answer_whole(world: Any) -> None:

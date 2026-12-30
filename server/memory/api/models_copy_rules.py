@@ -239,7 +239,8 @@ class MemoryCopyRuleRunOutput(BaseModel):
     # `served`, or `withheld` for a service account's run when the account does not
     # read the rule's source: `matched`, `would_apply`, `noop`, `refused`,
     # `already_copied`, `truncated` and `reasons` are then null, `reason` is null, and
-    # `rows` holds the proposals written alone, `agent` and `session_id` blank.
+    # `rows` holds the proposals written that every reader of the destination reads
+    # alone, `agent` and `session_id` blank.
     source_counts: Literal["served", "withheld"] = "served"
     # Source memories the conditions select that the run reads, at most 1000.
     # `would_apply`, `applied`, `failed`, `noop`, `refused` and `already_copied` add up
@@ -266,7 +267,8 @@ class MemoryCopyRuleRunOutput(BaseModel):
     rows: list[CopyRuleRow] = Field(default_factory=list)
     # False when the call wrote proposals; true for a preview.
     dry_run: bool = True
-    # Proposals this call wrote.
+    # Proposals this call wrote; where `source_counts` is `withheld`, those every reader
+    # of the destination reads.
     applied: int = 0
     # Memories whose write failed; the next run tries them again.
     failed: int = 0
