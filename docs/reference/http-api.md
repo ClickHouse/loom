@@ -915,7 +915,15 @@ however often it is sent with its key:
   through the same parties, or through none when the first call ran through none.
   Under any other token or party of the subject the call runs and stores its own answer.
 - "The same body" is the op's validated input, so a key sent over HTTP replays
-  over MCP (as the `_idempotency_key` argument) and back.
+  over MCP (as the `_idempotency_key` argument) and back. For a call of an op that answers
+  content that names an audience, in the field, the `X-Loom-Audience` header or its
+  token's claim, it is also that audience: a group, `everyone` or `public` as sent, and a
+  person as sent, with the person the name resolves to and whether the audience narrows
+  the read
+  ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). A retry
+  that names another audience, or a person audience that resolves to another person or
+  narrows the read otherwise than at the first call, answers `409 IDEMPOTENT_CONFLICT` and
+  writes nothing; read what the first call wrote before sending a new key.
 - A stored answer records each namespace the call's handler was admitted on by the
   gate's check, with the role, beside the namespace the role gate checks: the pattern's
   namespace of `blacklist.sweep`, `from_namespace` of `skill.fork`, the name

@@ -890,6 +890,8 @@ server/memory/app/names_replaced.py::_refresh::1                                
 server/memory/app/names_replaced_worklist.py::list_names_replaced::1                   deadline  # the walk cut at its slice of the op's budget; `capped` says so
 server/memory/app/namespace_retrieval_defaults.py::parse::1                            settings
 server/memory/app/namespace_retrieval_defaults.py::resolve::1                          settings
+server/memory/app/namespace_rollback.py::_roll_back_apart::1                           write  # a page of the rollback, once the call answered, of the derived shadow's keys with a row the caller does not read: the answer and the audit row the caller is served are of what it sees change; a failed page leaves its keys as they were, is logged, and the next page goes on
+server/memory/app/namespace_rollback.py::_roll_back_apart::2                           write  # the same pass's read of the next page: a failure leaves the keys past it as they were and is logged, and the next rollback to the instant writes them
 server/memory/app/namespace_types.py::get_type_config::1                               settings
 server/memory/app/observe.py::_coerce_str::1                                           full_answer_fallback
 server/memory/app/observe.py::_write_durably::1                                        full_answer_fallback  # the capture is written before the answer instead
