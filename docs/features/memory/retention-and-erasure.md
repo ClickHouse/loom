@@ -825,10 +825,10 @@ flowchart TD
   session's lease while the erasure runs answers 503 `OVERLOADED` without the id: send it
   again, and it answers your erasure while it is unfinished, also once the session's turns
   are gone. A 404 says that you have no turns there and no unfinished delete of it, not that
-  every erasure of the session completed: one the recovery worker abandoned, or that another
-  person asked for, is in `erasure.list`. An `erasure.request` refused because every long
-  Postgres session of the process is in use (503 `OVERLOADED`) recorded nothing: send it
-  again.
+  every erasure of the session completed. `erasure.list` shows you the session erasures you
+  asked for, one the recovery worker abandoned included; another person's it shows to an
+  org admin alone. An `erasure.request` refused because every long Postgres session of the
+  process is in use (503 `OVERLOADED`) recorded nothing: send it again.
 - **Document sources stop before the documents go.** A namespace erasure retires the
   namespace's [document sources](../knowledge.md#document-sources) in
   `knowledge_sources.retire` (`pg_knowledge_sources.retire` under the Postgres authority),

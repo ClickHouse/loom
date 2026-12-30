@@ -428,8 +428,12 @@ async def _request_speaker(
         report=("", "") if report is None else (report["namespace"], report["report_id"]),
     )
     erasure_id = await _run_for_report(input, report, started_s, detail)
-    with ch.sequential_reads():
-        row = await erasure_ledger.fetch_request_status(erasure_id)
+    row = None
+    try:
+        with ch.sequential_reads():
+            row = await erasure_ledger.fetch_request_status(erasure_id)
+    except Exception as e:  # noqa: BLE001 — the caller must get the id of an erasure that runs
+        log.warning("erasure %s: its request time was not read: %s", erasure_id, e)
     return ErasureRequestOutput(
         erasure_id=erasure_id,
         status="in_progress",
