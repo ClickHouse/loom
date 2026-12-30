@@ -1288,6 +1288,18 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.memory.store.pg_memory:cited_label_rows",
+            "server.memory.store.reads:label_rows_by_keys",
+        ),
+        (
+            "the label columns of a write's cited keys' heads in a derived shadow, as private "
+            "work, which pick the sets whose items the write's label scope checks and the "
+            "heads it judges (`namespace_labels.citing`): the heads are then read under that "
+            "scope, and none is served"
+        ),
+    ),
+    **dict.fromkeys(
+        (
             "server.memory.store.reads:live_heads_of_key",
             "server.memory.store.records:active_records_of_key",
         ),

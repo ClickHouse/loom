@@ -2132,6 +2132,12 @@ _UNNOTED_CALLERS = {
         "decides which shadow rows a read shows (`_admission`), not a namespace the call acts "
         "on, and keeps none of its checks (`handler_checks_unnoted`); it admits nobody"
     ),
+    ("server/auth/namespace_labels.py", "_apart_from_request"): (
+        "builds the scope a write's citation reads a cited namespace's shadow under "
+        "(`citing`), which decides which cited rows the write's label takes, not a "
+        "namespace the call acts on, and keeps none of its checks (`handler_checks_unnoted`), "
+        "so none depends on a cited head the writer may not read; it admits nobody"
+    ),
     ("server/insights/app/audit_pages.py", "decided"): (
         "decides which of the rows an audit page reads it serves, not a namespace the call "
         "acts on, and keeps none of its checks (`handler_checks_unnoted`); the page's answer "

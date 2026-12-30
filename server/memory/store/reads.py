@@ -2317,6 +2317,74 @@ async def label_heads_by_keys(
         return await _located(ch or _default_client(), body, params, memory_keys, strong=True)
 
 
+# The key, version and label columns of each head of the cited keys in a derived shadow,
+# under every identity the request reads and under any label.
+_CITED_ROWS_SQL = """
+        SELECT DISTINCT namespace, memory_key, version, label_set_id, input_namespaces,
+               reach_removed
+        FROM loom.memory FINAL
+        WHERE org = {org:String}
+          AND namespace = {shadow:String}
+          AND memory_key IN {keys:Array(String)}
+          AND tombstoned_at IS NULL
+          AND label_set_id != 0
+          /*scope*/
+        LIMIT {lim:UInt32}
+    """
+# The cited heads' rows one write's label reads in one shadow. More raise: a row left out
+# could be a head whose label the write must carry.
+_CITED_ROWS_MAX = 20_000  # not a setting: a scale bound
+
+
+async def label_rows_by_keys(
+    org: str,
+    shadow: str,
+    memory_keys: list[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The distinct key, version and label columns (`namespace`, `memory_key`, `version`,
+    `label_set_id`, `input_namespaces`, `reach_removed`) of the heads of `memory_keys` in
+    the derived shadow `shadow`, under any identity `scope` reads and under any label: the
+    cited heads whose sets a write's label checks, and whose removals decide whether it
+    reads them (`namespace_labels.citing`), and by key and version whether a head was
+    stored since. Located with sequential consistency in a decision statement, as
+    `label_heads_by_keys` locates the heads; under the Postgres authority from the
+    authority's heads. Raises `RuntimeError` past `_CITED_ROWS_MAX` rows, which the write
+    refuses as unread."""
+    if not memory_keys:
+        return []
+    with query_step_tag("cited_label_rows"), decision_reads():
+        if pg.enabled():
+            return await pg_memory.cited_label_rows(
+                org, shadow, memory_keys, scope=scope, cap=_CITED_ROWS_MAX
+            )
+        params: dict[str, Any] = {
+            "org": org,
+            "shadow": shadow,
+            "keys": memory_keys,
+            "lim": _CITED_ROWS_MAX + 1,
+        }
+        sql = _CITED_ROWS_SQL.replace("/*scope*/", scope_and(scope, params))
+        if read_your_writes_enabled():
+            sql = _sequential(sql)
+        rows = await (ch or _default_client()).query_all(sql, params=params)
+    if len(rows) > _CITED_ROWS_MAX:
+        raise RuntimeError(f"the cited keys hold more than {_CITED_ROWS_MAX} heads in a shadow")
+    return [
+        {
+            "namespace": str(r["namespace"]),
+            "memory_key": str(r["memory_key"]),
+            "version": int(r["version"]),
+            "label_set_id": int(r["label_set_id"]),
+            "input_namespaces": [str(e) for e in r["input_namespaces"] or ()],
+            "reach_removed": [str(e) for e in r["reach_removed"] or ()],
+        }
+        for r in rows
+    ]
+
+
 def _keys_locate(
     identity: Identity,
     memory_keys: list[str],

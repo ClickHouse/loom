@@ -46,7 +46,8 @@ def register_instance_cli(sub: Any) -> None:
     e.add_argument(
         "--with-activity",
         action="store_true",
-        help="Include eligible conversation turns and unclaimed tasks on ClickHouse alone",
+        help="Include eligible turns, saves and pending tasks on ClickHouse alone. "
+        "Claimed work enters triage",
     )
     e.set_defaults(func=_cmd_export)
     i = isub.add_parser(
