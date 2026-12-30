@@ -1768,6 +1768,19 @@ def _minuted(reads: Any, records: Any, sensitivity: str) -> dict[str, Any]:
     return row
 
 
+def test_the_head_read_of_a_located_decision_selects_its_sensitivity() -> None:
+    """`apply_head_trust` reads a decision's sensitivity from its head (`guidance_heads`),
+    and a head handed over without the column reads as `high`. Fails when the head read
+    stops selecting `sensitivity`, or when a row Postgres stores without the field is
+    decoded without it: every related or timeline decision would lose its people and
+    check flags."""
+    from server.memory.store import pg_memory
+    from server.memory.store import reads as store_reads
+
+    assert "sensitivity" in store_reads._GUIDANCE_COLUMNS
+    assert pg_memory.decode_row({})["sensitivity"] == ""
+
+
 def test_a_decision_served_without_its_words_is_no_people_lead() -> None:
     """A read that serves none of a `high` decision's people decides its guidance with
     none. Fails when the trust fields such a read serves still say that no person
