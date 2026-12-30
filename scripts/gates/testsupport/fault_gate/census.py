@@ -330,7 +330,7 @@ MECHANISMS: tuple[Mechanism, ...] = (
         protects="an unconfirmed failover is reconciled before Loom starts again",
         code=("server/cli/restore.py",),
         tests=("tests/integration/test_restore_reconcile.py", *_DRILLS),
-        cases=_on(_PG, "F1b", "I1", "R"),
+        cases=_on(_PG, "F1b", "I1", "I2", "R"),
     ),
     # Content-shard workers no invariant rests on, which hold no lease of their own.
     Mechanism(

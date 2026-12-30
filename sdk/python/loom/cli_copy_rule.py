@@ -77,9 +77,12 @@ that says so, and `list` prints no due time.
 `runs` reads the namespace's audit log (`audit.list`): the previews and runs of the
 last 90 days, newest first, 50 records a page. It takes the op's other fields as
 `name=value` (`since=`, `cursor=`, `actor=`, `limit=`; `loom call audit.list --help`
-lists them). `--rule` prints one rule's records from the page that was read, and the
-count line says how many records the page held. A caller who does not read a rule's
-source is printed `source counts withheld` in place of the counts over that source.
+lists them). A page with more after it ends with the `since=` and `cursor=` that read
+the next one: a cursor is refused with any other `since`, and 90 days back from a later
+time is another one. `--rule` prints one rule's records from the page that was read,
+and the count line says how many records the page held. A caller who does not read a
+rule's source is printed `source counts withheld` in place of the counts over that
+source.
 
 With `--json`, every action but `schedule` prints the op's answer and nothing else on
 standard output. A dry run of `save` or `delete` with `--json` sends no request and
@@ -901,8 +904,12 @@ def _runs_text(
         count = f"{len(shown)} of {count} name rule {_line(args.rule)}"
     out.append(count)
     if answer.get("next_cursor"):
+        # The cursor is bound to the window its page was read with.
         cursor = _line(answer["next_cursor"])
-        out.append(f"More: repeat the command with cursor={cursor} for the next, older page.")
+        out.append(
+            f"More: repeat the command with since={_line(since)} cursor={cursor} "
+            "for the next, older page."
+        )
     return "\n".join(out)
 
 

@@ -733,7 +733,11 @@ title of each document `governance.labelled_list` names (a listed row, a cited i
 declared write) and a dry run of `governance.declassify` lists, the knowledge entries of a
 stack (`memory.stack`, and a context pack's), the passages a run's reliance record serves
 (`run.reliance`), the items a search links to its hits (`expand.links`: a node by its own
-item, an edge as a graph's), and the live broker mask.
+item, an edge as a graph's), the title and tags an assistant's citation takes from its
+document, the passage a curator draft's evidence shows (each excerpt cut on both sides),
+the label of each stale section a worklist lists (`namespace.worklist`; one that fills its
+120 characters is cut at its end) with the change note and the cleared sections of its
+document's open drafts, and the live broker mask.
 A stored live result is masked again on each page read, under the namespace each row is
 filed under, so a class revoked since the call that stored it is honoured. A synthesis
 masks each chunk, and the line a demoting mark leads a section with, before a model reads
@@ -762,8 +766,19 @@ where a class of the namespace is hidden from the request, as from an admin's re
 through a bot or a trusted caller, or narrowed to an audience, that does not read it:
 their answers name documents' titles, the held list the text around a value and a sample
 the text around a match, and none is masked. A release or purge sent with its confirm is
-not refused this way, nor are the audit's `status` and `label`, which answer no text. A
-403 `field_class_not_granted` names the class and the grants that may lack it (the
+not refused this way, nor are the audit's `status` and `label`, which answer no text.
+The preview of an erasure (`erasure.speaker_preview`, its first call and each page after
+it) and a person's export (`erasure.export` with the scope `speaker`) refuse the same way
+where a class is hidden from the request in a namespace that stores a document the
+preview lists or the export serves from the preview's record, as their answers name those
+documents' titles, the export their text too, and none is masked. That is each namespace
+the call searches or exports, checked before a document is read, and each other namespace
+that stores a document added from the identifier search, refused before its text is read,
+or a derived document the preview would list or the export would serve. The refusal says
+to send the call as an admin of the namespace alone, with no audience and through no bot
+or trusted caller. The erasure itself is not refused this way, and an erasure by speaker,
+which takes its preview's hash, is asked for once the preview was served.
+A 403 `field_class_not_granted` names the class and the grants that may lack it (the
 caller's, that of a bot or trusted caller the read runs through and that of the audience
 it is narrowed to), never which of them does. Two answers name a document whose values
 they do not read: a legal hold's (each document target and each row of its document
@@ -797,8 +812,15 @@ hit, its `links_expand` leg reads `unavailable` and `degraded` names
 `search: links_expand_dropped`; a decision's answers whose documents cannot be masked
 serve no title, topic or turn of them, and `degraded` names the read left out
 (`resting_documents_unread`, `decision_trust: item_facts_unread`,
-`decision_trust: quoted_facts_unread` or `decision_trust: turn_context_unread`). Each of
-these notes gives the reason `field_classes_unavailable`, as the 503 does. Off a
+`decision_trust: quoted_facts_unread` or `decision_trust: turn_context_unread`).
+An assistant's citation whose document cannot be masked takes no field from it, and
+`degraded` names `assistant: citation_rows_unread`; a curator's status whose draft
+passages cannot be masked serves its drafts as unread, and `degraded` names
+`curator.status: drafts_unread`; a worklist whose stale sections cannot be masked serves
+each label that spells headings, and each change note and cleared section of their open
+drafts, as `masked` whole, and `degraded` names
+`namespace.worklist: field_classes_unread`.
+Each of these notes gives the reason `field_classes_unavailable`, as the 503 does. Off a
 collection a role that cannot be read is no admin's: a caller whose check as an admin of
 the namespace cannot be verified, and a bot, a trusted caller or a person audience whose
 role by its grants cannot be read, read the classes the grant maps list and never every
