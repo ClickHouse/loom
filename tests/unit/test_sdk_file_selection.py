@@ -182,6 +182,11 @@ def _scope_reply(*paths: str, **changes: Any) -> dict[str, Any]:
         "How is the file path stored?",
         _QUERY.replace(", and how", " and how"),
         "A receipt shows two totals. When did checkout add the charge? Which rates qualify?",
+        "Missing input causes a warning. How does checkout add tax? Which rates qualify?",
+        "My handler runs on a read-only value. How does checkout add tax? Which rates qualify?",
+        "After submission I see two totals. How does checkout add tax? Which rates qualify?",
+        "Leaving the field blank prints a warning, yet entering zero works. "
+        "How does checkout add tax? Which rates qualify?",
         "A report appears on the console but not in the archive. "
         "When does the output writer switch destinations? Which channels qualify?",
     ],
@@ -338,7 +343,45 @@ async def test_preview_does_not_retry_an_invalid_or_inspectable_response(
         ("Where does the invoice service live?", {}),
         ("Where does the invoice service reside?", {}),
         ("Where does checkout apply the tariff and show me the file path?", {}),
+        *(
+            (f"{preface}. How does checkout add tax? Which rates qualify?", {})
+            for preface in (
+                "I need the source path",
+                "Review the invoice service",
+                "Fix the invoice service",
+                "The checkout tax calculation",
+                "I would like the service location",
+                "Please fix the invoice service",
+                "After submission fix the invoice service",
+                "I see two totals and need their source",
+                "A receipt shows two totals, fix the invoice service",
+                "A receipt shows two totals and correct the calculation",
+                "A receipt shows two totals could you fix the invoice",
+                "The directory contains two source files",
+                "The service has a bug that needs fixing",
+            )
+        ),
+        *(
+            (f"A receipt shows two totals. {questions}", {})
+            for questions in (
+                "Find the source path, how does checkout add tax? Which rates qualify?",
+                "Fix the invoice service, how does checkout add tax? Which rates qualify?",
+                "How does checkout add tax? Review the service, which rates qualify?",
+                "How does checkout add tax? Which rates qualify and who owns the source?",
+                "How does checkout add tax? What do I need to fix this?",
+                "Which rates qualify? How does checkout add tax plus update the service?",
+                "Which source owns it? How does checkout add tax?",
+                "How does checkout add tax? What is the exact line?",
+                "How does checkout add tax? Which handler should be updated?",
+                "How does checkout add tax? Which rates qualify with the relevant source included?",
+                "How does checkout add tax? What can i change to fix this?",
+            )
+        ),
         ("How does checkout apply tax and can you locate the source file?", {}),
+        ("How does checkout apply tax with the full file path?", {}),
+        ("How does checkout apply tax including the source line?", {}),
+        ("How does checkout apply tax before showing the source file?", {}),
+        ("How does checkout apply tax provide the file path?", {}),
         ("How does checkout apply tax and could you please locate the source file?", {}),
         ("How does checkout apply tax and can you find the source file?", {}),
         ("How does checkout apply tax plus would you name the enclosing directory?", {}),

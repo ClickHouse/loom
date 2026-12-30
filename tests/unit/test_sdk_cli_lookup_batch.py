@@ -182,6 +182,10 @@ def test_definition_and_path_requests_keep_the_repository_search(
         "How does checkout apply tax and can you locate the source file?",
         "How does checkout apply tax and could you please locate the source file?",
         "How does checkout apply tax and can you find the source file?",
+        "I need the source path. How does checkout add tax? Which rates qualify?",
+        "Review the invoice service. How does checkout add tax? Which rates qualify?",
+        "Fix the invoice service. How does checkout add tax? Which rates qualify?",
+        "A receipt shows two totals. Find the source path, how does checkout add tax? Which rates qualify?",
     )
     status, out, err = _run(
         capsys, "batch", "--extension", ".py", "--search-misses", "--json", *questions

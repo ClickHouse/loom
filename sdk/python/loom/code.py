@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from loom import file_passages
 from loom.file_catalog import FileCatalog, catalog_request, from_files
-from loom.file_intent import _COMMAND, sentences
+from loom.file_intent import _COMMAND, _REPORT_REQUEST, _REPORT_START, sentences
 from loom.file_preview_lines import _display_files
 from loom.file_selection import (
     _OTHER_INTENT,
@@ -135,11 +135,16 @@ _BEHAVIOR = re.compile(
     r"handle|implement|load|merge|normalize|open|parse|pass|process|raise|read|reject|"
     r"remove|request|resolve|return|round|save|select|send|set|skip|sort|store|switch|"
     r"transform|trigger|update|use|validate|write) "
-    r"(?:[a-z][a-z'-]* )*[a-z0-9][a-z0-9'-]*"
+    r"(?P<object>(?:[a-z][a-z'-]* )*[a-z0-9][a-z0-9'-]*)"
     r"|(?i:(?:how|why|when|where) (?:is|are|was|were)) (?:[a-z][a-z'-]* )+"
     r"(?:added|calculated|checked|computed|converted|decoded|encoded|filtered|formatted|"
     r"generated|handled|normalized|parsed|processed|read|removed|rounded|saved|sent|set|"
     r"sorted|stored|updated|validated|written)"
+)
+_OUTCOME = re.compile(
+    r"(?i:which|what) (?:[a-z][a-z'-]* )+"
+    r"(?:apply|appear|change|fail|match|pass|qualify|remain|succeed)"
+    r"|(?i:why) (?:is|are|was|were) (?:[a-z][a-z'-]* )+[a-z]+(?:ed|en)"
 )
 _LOCATION_NOUN = re.compile(
     r"\b(?:files?|filenames?|path(?:name)?s?|director(?:y|ies)|folders?|locations?|"
@@ -158,6 +163,45 @@ _FOLLOW_UP = re.compile(
     re.I,
 )
 _PRESENT = {"did": "does", "was": "is", "were": "are"}
+_OBSERVED = re.compile(
+    r"\b(?:appears|causes|contains|creates|displays|emits|fails|generates|has|leaves|"
+    r"occurs|prints|produces|raises|reports|returns|runs|satisfies|shows|throws|"
+    r"triggers|works|writes)\b"
+)
+_SPEAKER = re.compile(
+    r"(?:(?:after|before|during|since|when) [a-z0-9' ]+ )?"
+    r"(?:i|we) (?:see|saw|notice|noticed|observe|observed|encounter|encountered) "
+)
+
+
+def _observation(text: str) -> bool:
+    # Keep compound adjectives such as "read-only" distinct from commands.
+    text = re.sub(r"(?<=[a-z])-(?=[a-z])", "", text.lower())
+    if (
+        not re.fullmatch(r"[a-z0-9 ',]+", text)
+        or _COMMAND.search(text)
+        or _REPORT_REQUEST.search(text)
+        or re.search(r"\b(?:needs|wants|requires?|must|should|could|would)\b", text)
+        or _LOCATION_NOUN.search(text)
+        or _DEFINITION.search(text)
+        or file_passages._DIRECTIVE.search(text)
+    ):
+        return False
+    # A report may join two effects or contrast a result with its absence.
+    # A separate instruction cannot be part of the observation.
+    for i, clause in enumerate(re.split(r",? (?:and|but|yet) |, ", text)):
+        if _FOLLOW_UP.search(clause):
+            return False
+        if i and re.match(r"(?:an?|the|not) ", clause):
+            continue
+        if _SPEAKER.match(clause):
+            continue
+        if not (
+            (_REPORT_START.match(clause) or re.match(r"[a-z]+ing ", clause))
+            and _OBSERVED.search(clause)
+        ):
+            return False
+    return True
 
 
 def _operation(question: str) -> bool:
@@ -167,6 +211,12 @@ def _operation(question: str) -> bool:
     # A path can be an input to a resolver, or modify a noun like "file parser".
     # A question about the path itself keeps the repository search.
     if (actor := match["actor"]) and _LOCATION_SUBJECT.search(actor):
+        return False
+    if (obj := match["object"]) and (
+        re.search(r"\b(?:with|including|before|after)\b", obj)
+        or _COMMAND.search(obj)
+        or (_LOCATION_NOUN.search(obj) and _REPORT_REQUEST.search(obj))
+    ):
         return False
     # "Where is the file stored?" asks for a location. "How is the file
     # stored?" asks about the operation.
@@ -199,8 +249,7 @@ def _asks_about_behavior(query: str) -> bool:
     if (
         report.asked
         or len(report.words) < 4
-        or _COMMAND.search(report.text)
-        or file_passages._DIRECTIVE.search(report.text)
+        or not _observation(report.text)
         or file_passages.restricted_report(query)
     ):
         return False
@@ -208,8 +257,11 @@ def _asks_about_behavior(query: str) -> bool:
     # parser's exclusions to the requests themselves.
     from loom.file_linked_preview import _questions
 
-    pair = _questions(query[len(report.text) + 1 :].strip())
-    if not pair:
+    requests = query[len(report.text) + 1 :].strip()
+    pair = _questions(requests)
+    # The pair parser also accepts context before the first question. The
+    # only context eligible for a retry is the observation checked above.
+    if not pair or not requests.startswith(pair[0]):
         return False
     questions = [q.strip() for q in pair]
     if any(_FOLLOW_UP.search(q) for q in questions):
@@ -220,10 +272,11 @@ def _asks_about_behavior(query: str) -> bool:
     return bool(operations) and all(
         q in operations
         or (
-            not _LOCATION_NOUN.search(q)
+            _OUTCOME.fullmatch(q)
+            and not _LOCATION_NOUN.search(q)
             and not _LOCATION_PREDICATE.search(q)
             and not _DEFINITION.search(q)
-            and re.fullmatch(r"(?i:which|what|why) (?:[a-z][a-z'-]* )+[a-z][a-z'-]*", q)
+            and not _REPORT_REQUEST.search(q.partition(" ")[2])
         )
         for q in questions
     )
