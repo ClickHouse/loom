@@ -1229,12 +1229,16 @@ An operand counts in a search's count or sum while its key holds a live memory, 
 version stated it, so a redaction deletes the operands of the version it names and of the
 later versions that copy its text, matched by the `memory_id` and the version each operand
 carries. None is rebuilt, and the operands of every other version stay, those stated under
-another `memory_id` of the key included. An operand stored with neither, as a server one
-release behind writes it, is deleted with any redaction of its key, one the live head
-stated included, since nothing says which version it came from: state it again with
-`memory.bulk_set`. A version that an earlier build redacted keeps its operands
-([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)) until the redaction
-is made again: a repeat of `memory.redact` on the same `(memory_id, version)` deletes them.
+another `memory_id` of the key included. While the live head still holds the redacted text
+(a pin or a touch copied it there), the redaction deletes no operand: they are the head's.
+An operand stored with neither, as a server one release behind writes it, is deleted with
+any redaction of its key, one the live head stated included, since no column names the
+version it came from. It is stored again only by a `memory.bulk_set` entry that writes a
+version of the key, with a changed value or after a delete: an entry that repeats the
+stored value writes no operand. A version that an earlier build redacted keeps its
+operands ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)) until the
+redaction is made again: a repeat of `memory.redact` on the same `(memory_id, version)`
+deletes them.
 
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
 loses its `rejection_reason` and stays `rejected`. That holds for the version the call

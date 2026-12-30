@@ -1392,11 +1392,16 @@ async def _scrub_version(
         cache_rows += await memory_repo.delete_code_answers_by_key(org, key, namespace=ns)
         precedent_rows += await memory_repo.delete_ask_precedents_by_key(org, key, namespace=ns)
     # The operands the scrubbed versions stated, by the memory id and the version each
-    # fact was written from, and the key's facts that name no row. A profile key holds
+    # fact was written from, and the key's facts that name no row, unless the live head
+    # still serves that text: a pin, a touch or a kind adoption copied it there and wrote
+    # no fact, so the head's operands carry the scrubbed version. A profile key holds
     # none: the profile worker writes its versions, and only `memory.bulk_set` writes
-    # facts. The last purge: it reads every fact of the namespace, and when it fails no
-    # copy of the text is left behind it.
-    await memory_repo.purge_derived_facts(at_key, memory_id, version, max(copies, default=version))
+    # facts. The scrub's last delete in ClickHouse: it reads every fact of the namespace,
+    # and a repeat of the redaction reaches the same facts.
+    if target.content_sha256 != _live_sha(head_now):
+        await memory_repo.purge_derived_facts(
+            at_key, memory_id, version, max(copies, default=version)
+        )
     # Receivers hear of each version scrubbed, the later copies on the key included,
     # and of the newest one of each profile key built from the memory.
     await webhooks.announce(

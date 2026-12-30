@@ -137,8 +137,8 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
             from server.knowledge.app import corrections
 
             await corrections.redact_item(org, target.namespace, *published, target.content_sha256)
-        # The operands the head and its copies stated. A redaction a build one release
-        # behind made left them in ClickHouse, and `memory.redact` refuses this head.
+        # The operands the head and its copies stated: `memory.redact` refuses a live
+        # head, so this path deletes them.
         await memory_repo.purge_derived_facts(key, memory_id, version, max(copies, default=version))
     return "redacted"
 

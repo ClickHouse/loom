@@ -368,7 +368,12 @@ def test_redact_by_key_statements_are_org_scoped_has_lookups() -> None:
 _MEMORY = "11111111-1111-1111-1111-111111111111"
 
 
-async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(monkeypatch) -> None:
+@pytest.mark.parametrize("head_sha", ["d" * 64, "c" * 64], ids=["other-text", "same-text"])
+async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(
+    monkeypatch, head_sha: str
+) -> None:
+    """The live head holds other text, or (after a pin or a touch) the text of the version
+    redacted. Fails when the operands go while the head still serves their text."""
     from server.memory.app import curation as cur
 
     target = {
@@ -400,7 +405,7 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
             locked_until=None,
             lock_mode="",
             redacted_at=None,
-            content_sha256="d" * 64,
+            content_sha256=head_sha,
         )
 
     async def _scope(org, ns, role, *, hides_answer=True, files_row=False):
@@ -520,18 +525,21 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     key = ("o", "n", "a", "u", "s", "user_employer")
     assert redacted == [(key, inp.memory_id, 7, (_MEMORY, 9))]
     # The operands stated beside the version and its copy go too: the memory and the run
-    # the scrub took. They go after the three deletes of what quotes the key, the last of
-    # the text's copies, so a purge of the operands that fails leaves no copy of the text
-    # behind it.
-    assert facts == [(key, inp.memory_id, 7, 12, 3)]
-    assert traced == [(key, inp.memory_id, 12, 12)]  # the copy's trace, for a plan item
+    # the scrub took. They go after the three deletes of what quotes the key, the last
+    # derived rows the scrub deletes in ClickHouse. A head that still holds the text
+    # keeps them: they are its operands.
+    same_text = head_sha == "c" * 64
+    assert facts == ([] if same_text else [(key, inp.memory_id, 7, 12, 3)])
+    # The copy's trace, for a plan item: not read while the head holds the text, whose
+    # drafts stay too.
+    assert traced == ([] if same_text else [(key, inp.memory_id, 12, 12)])
     assert announced == [("memory.redacted", 7), ("memory.redacted", 12)]
     # The stamp that bounds the search-row purge is taken before the head is read.
     assert events[:2] == ["stamp", "read"]
     # The key's derived rows are scrubbed too; the head is live, so its text stays.
     # The redacted version's hash goes too: its search rows go whatever their stamp.
     assert scrubbed == [
-        ("o", "n", "a", "u", "s", "user_employer", True, "head-inputs", "c" * 64, "d" * 64)
+        ("o", "n", "a", "u", "s", "user_employer", True, "head-inputs", "c" * 64, head_sha)
     ]
     assert deleted == [
         ("cache", "o", "user_employer"),

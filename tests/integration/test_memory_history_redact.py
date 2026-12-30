@@ -382,6 +382,43 @@ async def test_a_redact_deletes_the_operands_its_version_stated(
         assert head is not None and head["value"] == "The pump cost 25."
 
 
+@pytest.mark.asyncio
+async def test_a_redact_keeps_the_operands_of_text_the_live_head_still_holds(
+    control_plane_url, mint_test_token
+) -> None:
+    """A pin copies a version's text to a new head and writes no operand. A redact of the
+    version below it scrubs that version and keeps the operand, which is the head's.
+    Fails when the purge runs whatever the head holds: the aggregate loses the operand of
+    a text the key still serves."""
+    from loom import Agent
+
+    ns = f"redact-facts-{uuid.uuid4().hex[:6]}"
+    tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
+    text = "I spent 40 on a helmet."
+    operand = {"predicate": "spent", "object": "helmet", "category": "gear", "numeric_value": 40}
+
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        entry = {"memory_key": "purchase", "value": text, "derived": [operand]}
+        [first] = (await a.memory.bulk_set([entry]))["written"]
+        await a.memory.pin("purchase", text)
+
+        async def _copied() -> bool:
+            if len(await a.memory.history("purchase")) < 2:
+                return False
+            return await _spent(ns) == (1, 40.0, ["helmet"])
+
+        await eventually(_copied, description="the pinned copy stored and the operand counted")
+
+        result = await a.memory.redact(first["memory_id"], first["version"], reason="pii")
+        assert result["redacted"] is True and result["refused_head"] is False
+
+        assert await _spent(ns) == (1, 40.0, ["helmet"])
+        head = await a.memory.get("purchase")
+        assert head is not None and head["value"] == text
+
+
 async def _suggestions_left(org: str, ns: str, ids: list[str]) -> int:
     """The stored versions of the suggestions `ids` that still hold a reason or a quote,
     each version counted: no FINAL."""

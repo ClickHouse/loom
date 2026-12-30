@@ -693,8 +693,9 @@ versions it scrubs, matched at the key by the `memory_id` and the memory `versio
 fact carries, and rebuilds none (no column tells a stated operand from an extracted one,
 and extraction reads the messages, not the version). A fact that names no row (the zero
 `memory_id` and `version` 0, as a build one release behind writes it) is deleted with
-any redaction of its key, a fact written from the live head included; its writer states
-it again with `memory.bulk_set`. The delete (`derived_fact_scrub` in
+any redaction of its key, a fact written from the live head included; only an entry that
+writes a version of the key stores it again. No fact is deleted while the live head
+still holds the redacted text. The delete (`derived_fact_scrub` in
 `server/memory/store/redaction.py`) names no column of the table's sort key past the
 namespace, so it reads every row of the namespace in the columns it names. A redaction
 scrubs a memory version's text wherever a copy of it lives in Postgres: the version's

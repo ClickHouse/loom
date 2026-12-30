@@ -636,7 +636,8 @@ async def write_derived_facts(
         if not derived:
             continue
         _conf = float(getattr(entry, "confidence", 1.0) or 1.0)
-        # The row the entry wrote, or no row: never one half of the pair.
+        # The row the entry wrote, or no row: never one half of the pair. A fact with a
+        # version and no id would match neither arm of a redaction's purge.
         memory_id, version = ZERO_UUID, 0
         if result.memory_id and result.version > 0:
             memory_id, version = result.memory_id, result.version

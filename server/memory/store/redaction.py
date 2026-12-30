@@ -40,8 +40,9 @@ the text of a version, and what this module scrubs:
     written from. The facts of the key stamped with the redacted memory's id and a
     redacted version are deleted, and those stamped 0, whose writer named no row: such
     a fact goes with any redaction of its key, one written from the live head too, and
-    its writer states it again. Nothing is rebuilt, since no column tells a stated
-    operand from an extracted one (`derived_fact_scrub`).
+    only an entry that writes a version of the key stores it again. No fact goes while
+    the live head still holds the redacted text. Nothing is rebuilt, since no column
+    tells a stated operand from an extracted one (`derived_fact_scrub`).
   loom.shared and loom.shared_versions, a copy promoted from the key: every version
     whose `value` is the redacted text is scrubbed in both tables and the key's search
     rows (scope 'shared') below the next shared version after the copy, or all of them
@@ -922,10 +923,11 @@ async def purge_derived_facts(
 ) -> None:
     """Delete the derived facts of the versions `version` through `last` of `memory_id`
     on `key` and those of the key that name no row (`derived_fact_scrub`). The count that
-    decides whether the delete runs reads sequentially, so it sees a fact another replica
-    has stored. It sees no fact still in the insert buffer: `write_derived_facts` does
-    not wait for its rows to reach the table, so a fact of a version redacted before they
-    do lands after the purge and stays until the redaction is made again."""
+    decides whether the delete runs reads sequentially, as the module's other counts do.
+    It sees no fact still in the insert buffer or not yet on the replica it reads:
+    `write_derived_facts` does not wait for its rows to reach the table, so a fact of a
+    version redacted before they do lands after the purge and stays until the redaction
+    is made again."""
     with sequential_reads():
         await run_scrubs([derived_fact_scrub(key, memory_id, version, last)], apply=True, ch=ch)
 
