@@ -1412,20 +1412,18 @@ class _Inspect:
             return
         i = self.inp
         stored, uri = doc._stored_in, doc.source_uri
-        there = names.get(uri, {})
-        lending = [
-            n
-            for n in sorted(there)
-            if n != stored and not naming.is_shadow(n) and serving.in_history_of(stored, n, there)
-        ]
-        keys = [(stored, uri), *((n, uri) for n in lending)]
+        # An address holds the target and its shadow alone, and a shadow lends nothing:
+        # only the target can lend, to a document stored in the shadow.
+        target = naming.target_of(stored)
+        lends = target != stored and serving.in_history_of(stored, target, names.get(uri, {}))
+        keys = [(stored, uri), *([(target, uri)] if lends else [])]
         page = await marks_read.marks_for(
             i.org,
             keys,
             tracking=False,
             history=True,
             replaced_by=True,
-            open_only=[k for k in keys if naming.is_shadow(k[0])],
+            open_only=[keys[0]] if target != stored else [],
         )
         served = marks_read.served(page)
         row = None

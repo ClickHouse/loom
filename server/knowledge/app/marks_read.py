@@ -243,13 +243,13 @@ async def marks_for(
     the repositories the code marks name and `repos`. With `history`, each document's
     marks are its episodes, open and closed, newest first, at most HISTORY_MAX + 1
     (`with_history`), and its ended edges are read too, but a document of `open_only`
-    reads no episode: its history is its open marks alone. With `replaces`, the
-    documents each replaces are read too; with `replaced_by` (a get, a search page, a
-    history's `replaced` closes), the documents that replace them. Round two also reads
-    what the reader may know of the decisions the decision marks name; with `rests_on` (a
-    get of one document), round one reads the document's Rests on entries with its parse
-    record, its rests_on edges come with its other edges, and its decision read waits for
-    them."""
+    reads no episode and no ended edge: its history is its open marks alone. With
+    `replaces`, the documents each replaces are read too; with `replaced_by` (a get, a
+    search page, a history's `replaced` closes), the documents that replace them. Round
+    two also reads what the reader may know of the decisions the decision marks name;
+    with `rests_on` (a get of one document), round one reads the document's Rests on
+    entries with its parse record, its rests_on edges come with its other edges, and its
+    decision read waits for them."""
     keys = sorted(set(docs))
     known = configured_repositories(org)
     names = display_names(known)
@@ -257,14 +257,10 @@ async def marks_for(
     if not keys and not repos:
         return PageMarks(org, {}, {}, {}, names, owners)
     got = keys[0] if rests_on and keys else None
+    ended = [k for k in keys if k not in open_only] if history else []
     links = asyncio.create_task(
-        links_read.read_links(
-            org,
-            keys,
-            include_ended=history,
-            replaces=replaces,
-            replaced_by=replaced_by,
-            rests_on=got is not None,
+        _read_links(
+            org, keys, ended, replaces=replaces, replaced_by=replaced_by, rests_on=got is not None
         )
     )
     sources = asyncio.create_task(_serve_links(org, links))
@@ -286,6 +282,37 @@ async def marks_for(
         for task in (links, sources):
             task.cancel()
         await asyncio.gather(links, sources, return_exceptions=True)
+
+
+async def _read_links(
+    org: str,
+    keys: Sequence[Key],
+    ended: Sequence[Key],
+    *,
+    replaces: bool,
+    replaced_by: bool,
+    rests_on: bool,
+) -> PageLinks | None:
+    """The edges of `keys` (`links_read.read_links`), with their ended ones for those of
+    `ended`, whose history reads its episodes: a document whose history is its open marks
+    alone reads its live edges, as a page does, so no ended edge of another document at
+    its address is read or counted against the read's limit. Two statements only when a
+    history holds both."""
+    live = [k for k in keys if k not in ended]
+    flags = {"replaces": replaces, "replaced_by": replaced_by, "rests_on": rests_on}
+    if not live or not ended:
+        return await links_read.read_links(org, keys, include_ended=bool(ended), **flags)
+    old, now = await gather_or_cancel(
+        links_read.read_links(org, ended, include_ended=True, **flags),
+        links_read.read_links(org, live, **flags),
+    )
+    if old is None or now is None:
+        return None
+    return PageLinks(
+        {**old.declared, **now.declared},
+        (*old.naming, *now.naming),
+        {**old.rests_on, **now.rests_on},
+    )
 
 
 async def _serve_links(org: str, links: asyncio.Future[PageLinks | None]) -> ServedLinks:

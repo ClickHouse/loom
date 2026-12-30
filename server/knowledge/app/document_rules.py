@@ -35,7 +35,7 @@ from server.auth.single_user import single_user_person
 from server.code.app.repo_scope import repositories_by_id, shown_reference
 from server.code.domain.index.remote import written_ref
 from server.code.domain.index.repos import RegistryUnread, derived_once
-from server.core import ch_params, collection_tree, leases, naming
+from server.core import ch_params, collection_tree, leases
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms
 from server.core.errors import (
@@ -620,8 +620,7 @@ def text_owner_of(
     one too: a tombstone keeps its tags), else, for a create, the address's with the
     write's tags. Without `repo_names` a repository is named by its id: only a refusal
     names it, and resolves its display name then. A note's reader sends the names it
-    resolved, which also name a code document's redraft (`TextOwner.redraft`), under the
-    namespace a write names: the target of a document stored in its derived shadow."""
+    resolved, which also name a code document's redraft (`TextOwner.redraft`)."""
     if prior is None:
         return text_owner(
             source_uri=uri,
@@ -642,8 +641,7 @@ def text_owner_of(
         ingestion_id=prior.ingestion_id,
         source_link="",
         repo_names=repo_names or {},
-        # A document stored in the derived shadow is written by naming its target.
-        namespace=naming.target_of(prior.namespace),
+        namespace=prior.namespace,
         content_sha256=prior.content_sha256,
     )
 

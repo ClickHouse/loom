@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -46,10 +46,11 @@ from tests.unit.test_marks_read import _check, _mark, _read
 SHADOW, URI = naming.shadow_of("ns"), "docs/k.md"
 KEPT, SHARED = (SHADOW, URI), ("ns", URI)
 Key = tuple[str, str]
-# The keyed row read a history's notes are worded from, and the marks read, before a case
-# replaces them.
+# The keyed row read a history's notes are worded from, the marks read and the edges read,
+# before a case replaces them.
 GET_ONE = documents_repo.get_one
 MARKS_FOR = marks_read.marks_for
+PAGE_LINKS = marks_read.links_read.page_links
 
 
 @pytest.fixture
@@ -264,8 +265,10 @@ async def test_a_kept_documents_history_serves_nothing_of_a_hidden_document_at_i
 ) -> None:
     """Readable, hidden, readable at one shadow address: the caller's history serves its
     document's open mark alone, the same answer, `stale_history_more` and statements
-    whatever the hidden document left there. Fails when the shadow's episodes are read:
-    the hidden document's would be served and counted against `HISTORY_MAX`."""
+    whatever the hidden document left there, its episodes or its ended edges. Fails when
+    the shadow's episodes are read, which would be served and counted against
+    `HISTORY_MAX`, or its ended edges, which would be served to `links_read.serve` and run
+    its reads."""
     _shadow_sets(monkeypatch)
     reads = _Sections(stubs, monkeypatch)
     monkeypatch.setattr(ki.marks_read, "marks_for", MARKS_FOR)
@@ -278,11 +281,14 @@ async def test_a_kept_documents_history_serves_nothing_of_a_hidden_document_at_i
     async def open_reads(org: str, keys: Any) -> Any:
         return {k: [_read(OWN_NOW)] for k in keys}
 
-    _real_marks_reads(monkeypatch, history_reads, open_reads)
+    edges = _real_marks_reads(monkeypatch, history_reads, open_reads, ended={KEPT: hidden})
     reads.one = [_row(SHADOW, 6, label=7)]
     stubs.answers["stored_names"] = [_stored(SHADOW, URI, label=7)]
     (doc,) = (await ki.handle_knowledge_inspect(_inp(source_uri=URI))).listed
     assert asked == []
+    # The history's, the open marks' and the links section's: live edges alone, none found.
+    assert edges.reads == [([KEPT], False)] * 3
+    assert edges.served and all(served == {} for served in edges.served)
     assert [m.mark_id for m in doc.stale_history or []] == ["m-own-now"]
     assert doc.stale_history_more is False
 
@@ -417,9 +423,10 @@ async def test_a_listing_of_shadow_documents_alone_words_their_notes_by_the_targ
 async def test_marks_for_reads_no_episode_of_a_document_whose_history_is_its_open_marks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`marks_for` with a history reads every listed document's episodes but those of
-    `open_only`, which serve their open marks alone. Fails when such a document's episodes
-    are read, or when the episodes read go to another document than their own."""
+    """`marks_for` with a history reads every listed document's episodes and ended edges
+    but those of `open_only`, which serve their open marks alone and read their live
+    edges. Fails when such a document's episodes or ended edges are read, or when the
+    episodes read go to another document than their own."""
     held = _mark(mark_id="m-open")
     asked: list[Key] = []
 
@@ -430,22 +437,35 @@ async def test_marks_for_reads_no_episode_of_a_document_whose_history_is_its_ope
     async def open_reads(org: str, keys: Any) -> Any:
         return {k: [_read(held)] for k in keys}
 
-    _real_marks_reads(monkeypatch, history_reads, open_reads)
+    edges = _real_marks_reads(monkeypatch, history_reads, open_reads, ended={SHARED: 1, KEPT: 1})
     page = await marks_read.marks_for(
         "o", [SHARED, KEPT], tracking=False, history=True, open_only=[KEPT]
     )
     served = marks_read.served(page)
     assert asked == [SHARED]
+    assert sorted(edges.reads) == [([SHARED], True), ([KEPT], False)]
+    assert edges.served == [{SHARED: ["e-ns-0"]}]
     assert sorted(m.mark_id for m in served[KEPT].marks) == ["m-open"]
     assert sorted(m.mark_id for m in served[SHARED].marks) == ["m-old-ns", "m-open"]
 
 
 def test_a_kept_code_documents_redraft_names_the_namespace_a_write_names() -> None:
     """A code document drafted from code and stored in the derived shadow is redrafted by
-    naming its target, as every write names it: its redraft command is that of the same
-    document in the target. Fails when the command names the shadow, which no write takes."""
+    naming its target, as every write names it: its redraft command, in a history's notes
+    and in a listed document's, is that of the same document in the target. Fails when the
+    command names the shadow, which no write takes."""
     sha = "c" * 64
     meta = {"digest": "d" * 64, "commit": "4be1c2d0a9f3", "drafted_sha256": sha}
+
+    def listed(namespace: str) -> str:
+        row = {
+            "namespace": namespace,
+            "source_uri": "code-doc:github.com/acme/shop/src/pkg/storage",
+            "tags": ["source-kind:code_doc", "repo:r1"],
+            "code_doc_meta": json.dumps(meta | {"paths": ["src/pkg/storage"]}),
+            "content_sha256": sha,
+        }
+        return list_living._owner(cast(Any, row), {"r1": "shop"}).redraft
 
     def redraft(namespace: str) -> str:
         row = DocumentRow(
@@ -464,12 +484,64 @@ def test_a_kept_code_documents_redraft_names_the_namespace_a_write_names() -> No
         return owner.redraft
 
     elsewhere = "loom docs from-code src/pkg/storage --repo shop --namespace team-arch"
-    assert redraft(naming.shadow_of("team-arch")) == redraft("team-arch") == elsewhere
-    assert redraft(naming.shadow_of("shop")) == "loom docs from-code src/pkg/storage --repo shop"
+    trunk = "loom docs from-code src/pkg/storage --repo shop"
+    for words in (redraft, listed):
+        assert words(naming.shadow_of("team-arch")) == words("team-arch") == elsewhere
+        assert words(naming.shadow_of("shop")) == words("shop") == trunk
 
 
-def _real_marks_reads(monkeypatch: pytest.MonkeyPatch, history_reads: Any, open_reads: Any) -> None:
-    """The real `marks_for` over the mark store reads given and no other row."""
+class _Edges:
+    """The edges store under the real `links_read.page_links`: each read's documents and
+    whether it took ended edges, and the declared edges `serve` was given, by document.
+    `ended` counts each address's ended edges, which only a read with ended ones finds."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, ended: Mapping[Key, int]) -> None:
+        self.reads: list[tuple[list[Key], bool]] = []
+        self.served: list[dict[Key, list[str]]] = []
+
+        async def of_documents(
+            org: str, docs: Any, *, include_ended: bool = False, **_: Any
+        ) -> Any:
+            self.reads.append((sorted(docs), include_ended))
+            if not include_ended:
+                return []
+            return [_ended_edge(k, i) for k in docs for i in range(ended.get(k, 0))]
+
+        async def naming_edges(*_: Any, **__: Any) -> list[Any]:
+            return []
+
+        async def serve(org: str, links: Any) -> Any:
+            self.served.append(
+                {k: [str(e["edge_id"]) for e in edges] for k, edges in links.declared.items()}
+            )
+            return ki.links_read.NO_LINKS
+
+        monkeypatch.setattr(ki.links_read, "page_links", PAGE_LINKS)
+        monkeypatch.setattr(ki.links_read.document_links, "of_documents", of_documents)
+        monkeypatch.setattr(ki.links_read.document_links, "naming", naming_edges)
+        monkeypatch.setattr(ki.links_read, "serve", serve)
+
+
+def _ended_edge(key: Key, i: int) -> dict[str, Any]:
+    """An ended derived_from edge the document at `key` declared."""
+    return {
+        "namespace": key[0],
+        "source_uri": key[1],
+        "kind": "derived_from",
+        "edge_id": f"e-{key[0]}-{i}",
+        "tombstoned_at": T1,
+    }
+
+
+def _real_marks_reads(
+    monkeypatch: pytest.MonkeyPatch,
+    history_reads: Any,
+    open_reads: Any,
+    *,
+    ended: Mapping[Key, int] | None = None,
+) -> _Edges:
+    """The real `marks_for` over the mark store reads given, and the edges store `_Edges`
+    holds; no other row."""
 
     async def nothing(*_: Any, **__: Any) -> Any:
         return {}
@@ -478,19 +550,10 @@ def _real_marks_reads(monkeypatch: pytest.MonkeyPatch, history_reads: Any, open_
     monkeypatch.setattr(document_marks, "history_reads", history_reads)
     monkeypatch.setattr(document_marks, "open_reads", open_reads)
     monkeypatch.setattr(marks_read.document_parses, "section_index", nothing)
-    monkeypatch.setattr(marks_read.links_read, "page_links", _page_links)
-    monkeypatch.setattr(marks_read.links_read, "serve", _serve)
     monkeypatch.setattr(marks_read.document_anchors, "tracking_of", nothing)
     monkeypatch.setattr(marks_read.CodeReaders, "reads_many", _reads_widgets)
     monkeypatch.setattr(marks_read.check_state, "check_states", _checked)
-
-
-async def _page_links(*_: Any, **__: Any) -> Any:
-    return ki.links_read.PageLinks({})
-
-
-async def _serve(*_: Any, **__: Any) -> Any:
-    return ki.links_read.NO_LINKS
+    return _Edges(monkeypatch, ended or {})
 
 
 async def _reads_widgets(*_: Any, **__: Any) -> dict[str, bool]:
