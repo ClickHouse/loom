@@ -257,6 +257,8 @@ def _item_revisions(
     now: datetime,
 ) -> str | None:
     """Fill the item's revisions in `content`; the `since` of its newest served one."""
+    from server.memory.app.past_time import served_head
+
     out: list[RunRelianceRevision] = []
     newest_since: str | None = None
     for revision, match in zip(item.revisions, matches, strict=True):
@@ -275,8 +277,17 @@ def _item_revisions(
             out.append(_not_served(revision, answer, content))
             continue
         key_id, version = target[0], answer.row.version
-        bounds = read.bounds.get(key_id)
-        since = _since(answer, read.heads.get(key_id), bounds, now)
+        # The served version's own name dates its marker; today's head is the one a read
+        # by key serves, judged by its own name's newest version.
+        of_key = read.bounds.get(key_id, {})
+        bounds = of_key.get(answer.row.namespace)
+        today = served_head(read.heads.get(key_id, {}))
+        since = _since(
+            answer,
+            None if today is None else today[1],
+            None if today is None else of_key.get(today[0]),
+            now,
+        )
         newest_since = newest_since or since
         content.nearest = content.nearest or match.match == "nearest_version"
         served = _served_version(
@@ -294,8 +305,11 @@ def _item_now(
     holder: KeyId | None, read: VersionsRead, now: datetime
 ) -> tuple[RunRelianceNow, bool]:
     """What today's read serves under `holder`, and whether the key is labelled high."""
+    from server.memory.app.past_time import served_head
+
     answers = [a for (k, _), a in read.answers.items() if k == holder]
-    head = None if holder is None else read.heads.get(holder)
+    picked = None if holder is None else served_head(read.heads.get(holder, {}))
+    head = None if picked is None else picked[1]
     hidden = any(a.dropped or a.verdict == "not_retained" for a in answers)
     if head is None or hidden or not _live(head, now):
         return RunRelianceNow(), False

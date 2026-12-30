@@ -95,6 +95,7 @@ from server.memory.app.past_time import (
     _history_start,
     _window,
     head_verdict,
+    served_head,
 )
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import CHANGE_KINDS
@@ -222,9 +223,10 @@ async def _served(
     applies to each key it lists (`head_verdict`), reading their heads and bounds inside
     the request's read scope and label condition (`store.bounds_and_heads`): one
     statement on ClickHouse, and under the Postgres authority the bounds from
-    ClickHouse's history and the heads from the authority in a second. The statement
-    that named the page applied the same check to ClickHouse's heads, so this one leaves
-    a key out only when the two differ."""
+    ClickHouse's history and the heads from the authority in a second. Each key is
+    judged by the head a read by key serves (`served_head`) and its own name's bounds.
+    The statement that named the page applied the same check to the same head of
+    ClickHouse's, so this one leaves a key out only when the two differ."""
     if not page.keys:
         return []
     bounds, heads, _ = await store.bounds_and_heads(
@@ -234,11 +236,15 @@ async def _served(
         query.until_ns,
         scope=request_scope(),
     )
-    return [
-        k
-        for k in page.keys
-        if head_verdict(heads.get(k.key), bounds.get(k.key), window, now) == "serve"
-    ]
+
+    def serves(key: KeyId) -> bool:
+        picked = served_head(heads.get(key, {}))
+        if picked is None:
+            return False
+        name, head = picked
+        return head_verdict(head, bounds.get(key, {}).get(name), window, now) == "serve"
+
+    return [k for k in page.keys if serves(k.key)]
 
 
 async def _read(

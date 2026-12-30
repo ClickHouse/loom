@@ -131,9 +131,11 @@ class _Store:
         if not ids:
             return {}, {}, self.registration
         self.head_reads.append(list(ids))
-        bounds = {key: self.bounds.get(key[3], _PLAIN) for key in ids}
+        # Each key under the namespace alone (`store.ByName`).
+        bounds = {key: {"ns": self.bounds.get(key[3], _PLAIN)} for key in ids}
         heads = {key: self.heads.get(key[3], _NEWEST) for key in ids}
-        return bounds, {key: h for key, h in heads.items() if h is not None}, self.registration
+        named = {key: {"ns": h} for key, h in heads.items() if h is not None}
+        return bounds, named, self.registration
 
     async def _history(self, *_a: Any, **_k: Any) -> HistoryStart:
         self._fail("history_start")
@@ -721,12 +723,12 @@ def test_the_statement_binds_every_value() -> None:
         assert value in bound, value
     assert "k'y" in bound
     assert "FROM loom.memory_versions FINAL" in sql
-    # The aggregate, the heads, the narrow pass of each and the keys the fence drops from
-    # each of the four read the namespace by its names alone; the aggregate judges by
-    # their label columns the version each bound resolves to, the deletes and the
-    # versions in the window, and the heads leg judges each head by its own.
-    assert sql.count("namespace IN {lk_n:Array(String)}") == 8
-    assert sql.count("(namespace = {ls_t0:String})") == 5
+    # The aggregate and the keys the fence drops from each of the four reads read the
+    # namespace by its names alone; the aggregate judges by their label columns the
+    # version each bound resolves to, the deletes and the versions in the window, and the
+    # heads leg and the narrow pass of each test each row under the whole condition.
+    assert sql.count("namespace IN {lk_n:Array(String)}") == 5
+    assert sql.count("(namespace = {ls_t0:String})") == 7
     assert "HAVING versions_in_window > 0 AND after.4" in sql
     assert sql.count("has(tags, 'consolidated')") == 4
 

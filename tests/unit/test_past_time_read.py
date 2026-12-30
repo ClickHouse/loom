@@ -49,6 +49,12 @@ def _bounds(newest: int, **kw: Any) -> KeyBounds:
     return KeyBounds(**{**fields, **kw})
 
 
+def _named(by_key: dict[Any, Any]) -> dict[Any, Any]:
+    """`by_key` as `bounds_and_heads` answers it: each key under the namespace alone
+    (`store.ByName`)."""
+    return {key: {"ns": value} for key, value in by_key.items()}
+
+
 INSTANTS = Instants(clock="record", record_ns=_ns(NOW - timedelta(hours=2)))
 _BEFORE = "before_retained_history"
 # The store's own functions, for a test that counts the statements they send.
@@ -406,6 +412,7 @@ def test_a_namespace_with_no_directory_row_is_taken_as_older_than_the_window(
 def _listed(version: int, **cols: Any) -> HistoryVersion:
     """One version of KEY as `memory.history` reads it."""
     base: dict[str, Any] = {
+        "namespace": "ns",
         "memory_id": "00000000-0000-0000-0000-00000000000a",
         "version": version,
         "value": f"text of {version}",
@@ -465,7 +472,7 @@ def test_a_rejected_version_carries_its_reason_where_its_text_is_served() -> Non
     redacted = _listed(7, status="rejected", redacted_at=NOW.replace(tzinfo=None), **stored)
     assert history_row(redacted, served, readable=set()).rejection_reason is None
     refused = replace(served, refused_rows=frozenset({(rejected.memory_id, rejected.version)}))
-    anonymized = replace(served, anonymized={KEY: (rejected.version, None, "expired")})
+    anonymized = replace(served, anonymized={("ns", KEY): (rejected.version, None, "expired")})
     for guard in (refused, anonymized):
         row = history_row(rejected, guard, readable=set())
         assert (row.value, row.rejection_reason) == (None, None)
@@ -489,7 +496,11 @@ async def _guard(
     registration = Registration(retention_days, NOW - timedelta(days=400))
 
     async def _bounds_heads(*_a: Any, **_k: Any) -> Any:
-        return ({KEY: bounds} if bounds else {}, {KEY: head} if head else {}, registration)
+        return (
+            _named({KEY: bounds} if bounds else {}),
+            _named({KEY: head} if head else {}),
+            registration,
+        )
 
     async def _no_fence(*_a: Any, **_k: Any) -> past_time.Fence:
         return past_time.Fence()
@@ -575,11 +586,11 @@ async def test_the_history_lists_no_version_of_an_earlier_life_the_window_remove
     guard, probed = await _guard(monkeypatch, listed, bounds, head, retention_days=30)
     assert [guard.hides(r) for r in listed] == [False, True, True]
     assert probed == [f"text of {again}"]
-    assert guard.life_began == {KEY: alive}
+    assert guard.life_began == {("ns", KEY): alive}
     unbounded, probed = await _guard(monkeypatch, listed, bounds, head)
     assert [unbounded.hides(r) for r in listed] == [False, False, False]
     assert probed == [f"text of {again}", f"text of {first}"]
-    assert unbounded.life_began == {KEY: alive}
+    assert unbounded.life_began == {("ns", KEY): alive}
 
 
 # ------------------------------------------------------------------ the label of a key
@@ -981,7 +992,11 @@ def _stub(monkeypatch: pytest.MonkeyPatch, failing: str, *, served: bool = False
     if served:
         held = {
             "versions_at": {KEY: [_row(version)]},
-            "bounds_and_heads": ({KEY: _bounds(version)}, {KEY: _head(version)}, None),
+            "bounds_and_heads": (
+                _named({KEY: _bounds(version)}),
+                _named({KEY: _head(version)}),
+                None,
+            ),
         }
     stubs: dict[str, tuple[Any, str, Any]] = {
         "admit": (pg_validation, "admit", False),
@@ -1106,7 +1121,7 @@ async def test_a_widened_read_reads_bounds_and_heads_once_for_the_identity_it_se
 
     async def _bounds_heads(_o: str, _n: str, ids: list[Any], *_a: Any, **_k: Any) -> Any:
         sent.append(("bounds_and_heads", list(ids)))
-        return {wider: _bounds(version)}, {wider: _head(version)}, None
+        return _named({wider: _bounds(version)}), _named({wider: _head(version)}), None
 
     monkeypatch.setattr(past_time.store, "versions_at", _versions)
     monkeypatch.setattr(past_time.store, "holders_at", _holders)
@@ -1178,7 +1193,9 @@ async def test_bounds_and_heads_are_one_statement() -> None:
 
     created = NOW - timedelta(days=1)
     lagging = ("a", "-", "-", "lagging")
-    key_cols = dict(zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True))
+    key_cols = {"namespace": "ns"} | dict(
+        zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True)
+    )
     blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0,
              "anonymized_at": None}  # fmt: skip
     rows = [
@@ -1186,10 +1203,10 @@ async def test_bounds_and_heads_are_one_statement() -> None:
          "newest_state": ("abc", "active"), "head_tombstoned_at": None,
          "head_expires_at": None},
         {**key_cols, "head": 1, "newest": 9, **blank, "first_write": created,
-         "newest_state": ("", ""), "head_tombstoned_at": NOW, "head_expires_at": None},
+         "newest_state": ("", "active"), "head_tombstoned_at": NOW, "head_expires_at": None},
         {**key_cols, "memory_key": "lagging", "head": 1, "newest": 4, **blank,
-         "first_write": created, "newest_state": ("", ""), "head_tombstoned_at": None,
-         "head_expires_at": NOW},
+         "first_write": created, "newest_state": ("", "superseded"),
+         "head_tombstoned_at": None, "head_expires_at": NOW},
         {**dict.fromkeys(key_cols, ""), "head": 2, "newest": 45, **blank,
          "first_write": created, "newest_state": ("", ""), "head_tombstoned_at": None,
          "head_expires_at": None},
@@ -1214,10 +1231,10 @@ async def test_bounds_and_heads_are_one_statement() -> None:
     # A select alias shadows the column of its name: one named `tombstoned_at` would
     # make the history leg's `maxIf(version, tombstoned_at IS NOT NULL)` count nothing.
     assert "AS tombstoned_at" not in sent[0] and "AS expires_at" not in sent[0]
-    assert bounds == {KEY: _bounds(7, next_above=9, first_write=created)}
+    assert bounds == {KEY: {"ns": _bounds(7, next_above=9, first_write=created)}}
     assert heads == {
-        KEY: Head(9, NOW, None, created),
-        lagging: Head(4, None, NOW, created),
+        KEY: {"ns": Head(9, NOW, None, created)},
+        lagging: {"ns": Head(4, None, NOW, created, "superseded")},
     }
 
 
@@ -1256,12 +1273,14 @@ async def test_a_served_read_sends_three_statements_and_the_match_for_a_scope_th
 
     version = INSTANTS.record_ns - 1
     created = NOW - timedelta(days=1)
-    key_cols = dict(zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True))
+    key_cols = {"namespace": "ns"} | dict(
+        zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True)
+    )
     blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0, "anonymized_at": None,
              "first_write": created, "head_tombstoned_at": None, "head_expires_at": None}  # fmt: skip
     legs = [
         {**key_cols, "head": 0, "newest": version, **blank, "newest_state": ("abc", "active")},
-        {**key_cols, "head": 1, "newest": version, **blank, "newest_state": ("", "")},
+        {**key_cols, "head": 1, "newest": version, **blank, "newest_state": ("", "active")},
         {**dict.fromkeys(key_cols, ""), "head": 2, "newest": 0, **blank,
          "newest_state": ("", "")},
     ]  # fmt: skip
@@ -1346,7 +1365,11 @@ async def test_a_group_that_lost_a_key_to_the_fence_is_probed_whole(
 
     async def _bounds_heads(*_a: Any, **_k: Any) -> Any:
         keys = (KEY, other)
-        return dict.fromkeys(keys, _bounds(version)), dict.fromkeys(keys, _head(version)), None
+        return (
+            _named(dict.fromkeys(keys, _bounds(version))),
+            _named(dict.fromkeys(keys, _head(version))),
+            None,
+        )
 
     async def _ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
         assert [len(p.inspected) for p in probes] == [2]  # both texts, under no fence
@@ -1657,7 +1680,13 @@ async def test_a_page_under_twenty_users_reads_their_refusal_scopes_in_one_state
     monkeypatch.setattr(
         past_time.store,
         "bounds_and_heads",
-        _ok((dict.fromkeys(ids, _bounds(version)), dict.fromkeys(ids, _head(version)), None)),
+        _ok(
+            (
+                _named(dict.fromkeys(ids, _bounds(version))),
+                _named(dict.fromkeys(ids, _head(version))),
+                None,
+            )
+        ),
     )
     # The store's own ledger and probe statements run, against the recording client.
     monkeypatch.setattr(past_time.store, "ledger_and_sizes", _LEDGER_AND_SIZES)
@@ -1738,7 +1767,12 @@ async def test_a_past_read_by_id_of_a_per_item_decision_never_names_its_mirror(
         return {(KEY, version): row}
 
     async def bounds_and_heads(*_a: Any, **_k: Any) -> Any:
-        return {KEY: _bounds(version, high=high)}, {KEY: _head(version)}, None
+        # The key under the mirror, the name its version is stored under.
+        return (
+            {KEY: {_MIRROR: _bounds(version, high=high)}},
+            {KEY: {_MIRROR: _head(version)}},
+            None,
+        )
 
     async def held_by_none(*_a: Any, **_k: Any) -> None:
         return None
@@ -1858,24 +1892,21 @@ async def test_under_the_postgres_authority_the_heads_are_read_inside_the_caller
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The authority's heads are read for the exact keys asked, inside the caller's read
-    scope and under its label scope of the namespace, which names the shadows it reads
-    (`pg_memory.served_key_heads`, which `tests/integration/test_past_time_heads_pg.py`
-    runs on a Postgres); a deleted head answers as one. Fails when the read gets no read
-    scope, so a token narrowed to one user would get a head, and a history, of another's
-    key."""
+    scope and under its label scope of the namespace, which names the shadows it reads,
+    each key's head under each name (`pg_memory.key_heads_by_name`, which
+    `tests/integration/test_past_time_heads_pg.py` runs on a Postgres); a deleted head
+    answers as one. Fails when the read gets no read scope, so a token narrowed to one
+    user would get a head, and a history, of another's key."""
     from server.core.label_scope import LabelScope
     from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import past_time as store
 
     asked: list[Any] = []
 
-    async def _served(
-        org: str, ids: Any, *, label: Any, scope: Any, include_tombstoned: bool
-    ) -> dict[Any, Any]:
-        assert include_tombstoned
+    async def _served(org: str, ids: Any, *, label: Any, scope: Any) -> dict[Any, Any]:
         asked.append((org, list(ids), label, scope))
         return {
-            key: {
+            ("ns", key): {
                 "memory_id": "00000000-0000-0000-0000-00000000000a",
                 "org": org,
                 "namespace": "ns",
@@ -1898,14 +1929,14 @@ async def test_under_the_postgres_authority_the_heads_are_read_inside_the_caller
         return {}
 
     monkeypatch.setattr(store.pg, "enabled", lambda: True)
-    monkeypatch.setattr(store.pg_memory, "served_key_heads", _served)
+    monkeypatch.setattr(store.pg_memory, "key_heads_by_name", _served)
     monkeypatch.setattr(store, "_bounds", _no_bounds)
     scope = ReadFilters(scope="own_user", user_id="u-1", session_id=None)
     ids = [("a", "u-1", "s-1", "mine")]
     _, heads, registration = await store.bounds_and_heads("o", "ns", ids, 8, scope=scope)
     assert registration is None  # no memory window applies under the authority
     assert asked == [("o", ids, LabelScope(targets=("ns",)), scope)]
-    assert heads == {ids[0]: Head(7, NOW, None, NOW - timedelta(days=1))}
+    assert heads == {ids[0]: {"ns": Head(7, NOW, None, NOW - timedelta(days=1))}}
 
 
 async def test_under_the_postgres_authority_the_heads_read_no_requested_version(
@@ -1914,7 +1945,7 @@ async def test_under_the_postgres_authority_the_heads_read_no_requested_version(
     """The version an open publication request lets its holder read is no head of a read
     at another time: the ClickHouse heads leg renders the history's table, which reads none,
     so the Postgres authority's heads are read with none either. Fails when the request's
-    requested rows reach `pg_memory.served_key_heads`, where a holder's read by key, or
+    requested rows reach `pg_memory.key_heads_by_name`, where a holder's read by key, or
     `memory.history`, would answer `pending` for a key ClickHouse drops."""
     from server.core import label_scope, naming
     from server.core.label_scope import LabelScope, RequestedRow
@@ -1929,9 +1960,7 @@ async def test_under_the_postgres_authority_the_heads_read_no_requested_version(
 
     labels: list[LabelScope] = []
 
-    async def _served(
-        org: str, ids: Any, *, label: LabelScope, scope: Any, include_tombstoned: bool
-    ) -> dict[Any, Any]:
+    async def _served(org: str, ids: Any, *, label: LabelScope, scope: Any) -> dict[Any, Any]:
         labels.append(label)
         return {}
 
@@ -1940,7 +1969,7 @@ async def test_under_the_postgres_authority_the_heads_read_no_requested_version(
 
     monkeypatch.setattr(label_scope, "_loader", _load)
     monkeypatch.setattr(store.pg, "enabled", lambda: True)
-    monkeypatch.setattr(store.pg_memory, "served_key_heads", _served)
+    monkeypatch.setattr(store.pg_memory, "key_heads_by_name", _served)
     monkeypatch.setattr(store, "_bounds", _no_bounds)
     ids = [("a", "-", "-", "k")]
     await store.bounds_and_heads("o", "ns", ids, 8, scope=WHOLE_NAMESPACE)
@@ -2100,7 +2129,7 @@ async def test_a_page_counts_its_gaps_and_only_the_entries_it_lists(
     a page that listed it, or dropped the count, fails."""
     _stub_page(monkeypatch, "none")
     version = INSTANTS.record_ns - 1
-    behind = ({KEY: _bounds(version)}, {KEY: _head(version + 5)}, None)
+    behind = (_named({KEY: _bounds(version)}), _named({KEY: _head(version + 5)}), None)
 
     async def _bounds_and_heads(*_a: Any, **_k: Any) -> Any:
         return behind
@@ -2187,6 +2216,7 @@ async def test_the_heads_with_no_history_are_read_in_one_statement(
         "first_write": NOW,
         "head_tombstoned_at": None,
         "head_expires_at": None,
+        "newest_state": ("", "active"),
     }
     ch = RecordingCH().on("FROM loom.memory FINAL", [row])
     query = ScopeQuery("o", "ns", "a", "*", "*", prefix="c")
@@ -2208,7 +2238,11 @@ async def test_the_heads_with_no_history_are_read_in_one_statement(
     (sent,) = ch.calls
     sql = " ".join(sent.sql.split())
     assert "tombstoned_at IS NULL" in sql and "LIMIT {page:UInt32}" in sql
-    assert "NOT IN ( SELECT agent, user_id, session_id, memory_key FROM loom.memory_versions" in sql
+    # Judged under each name apart: another name's history of the key stands for no head.
+    assert (
+        "(namespace, agent, user_id, session_id, memory_key) NOT IN ( "
+        "SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory_versions"
+    ) in sql
     # The scope and the two positions bound the heads and the history alike.
     assert sql.count("startsWith(memory_key, {prefix:String})") == 2
     assert sql.count("memory_key > {c_key:String}") == 2
@@ -2530,7 +2564,7 @@ def _stub_scope(
         sent.judged.append(len(ids))
         above = {"live": 0, "differs": 0, "behind": 5}
         heads = {key: _head(version + above[held[key]]) for key in ids if held[key] != "dropped"}
-        return {key: _bounds(version) for key in ids}, heads, None
+        return _named({key: _bounds(version) for key in ids}), _named(heads), None
 
     monkeypatch.setattr(past_time.store, "keys_at", _keys)
     monkeypatch.setattr(past_time.store, "versions_at", _versions)

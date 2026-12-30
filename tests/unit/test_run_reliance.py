@@ -652,7 +652,7 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
         newest_sha256="",
         newest_status="active",
     )
-    heads = {holder: store.Head(V3, None, None, written)}
+    heads = {holder: {"n": store.Head(V3, None, None, written)}}
     fence = past_time.Fence(users=frozenset({"erased-user"})) if erasure else past_time.Fence()
     monkeypatch.setattr(past_time, "_admit", statement(None))
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
@@ -662,7 +662,9 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     )
     monkeypatch.setattr(store, "shared_ladder", statement(({}, {})))
     monkeypatch.setattr(store, "versions_naming", versions_naming)
-    monkeypatch.setattr(store, "bounds_and_heads", statement(({holder: bounds}, heads, None)))
+    monkeypatch.setattr(
+        store, "bounds_and_heads", statement(({holder: {"n": bounds}}, heads, None))
+    )
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement((fence, {})))
     monkeypatch.setattr(past_time, "_refused", statement(set()))
 
@@ -696,7 +698,7 @@ def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
 
     def today(*answers: KeyAnswer) -> tuple[bool, str]:
         asked = {(holder, V1 + n): answer for n, answer in enumerate(answers)}
-        shown, _ = _item_now(holder, VersionsRead(asked, {holder: head}, {}, None), at)
+        shown, _ = _item_now(holder, VersionsRead(asked, {holder: {"n": head}}, {}, None), at)
         return shown.found, shown.version
 
     held = KeyAnswer(Decision("no_recorded_assertion"))

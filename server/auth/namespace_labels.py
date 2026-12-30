@@ -1977,12 +1977,12 @@ async def _holding_own_rows(
     left counts while the table still holds the older version; a set that only versions a
     merge has since replaced held is not loaded, and the history's versions under it are
     not served to their writer. The ids go in parts that each fit a form field
-    (`ch_params.chunks`). Nothing (an empty map)
-    with no writer bound, whose own rows no read finds. Under the Postgres authority, whose
-    newest rows ClickHouse may not hold yet, and when a statement fails, every set of
-    `kept`: the check still decides. A set the request already asked of for the writer is
-    answered from its memo (`ItemMemo.own_sets`), read and filled under the memo's lock, so
-    its scopes of other targets that share a shadow, built at once or not, ask once."""
+    (`ch_params.chunks`). Nothing (an empty map) with no writer bound, whose own rows no
+    read finds. Under the Postgres authority, whose newest rows ClickHouse may not hold
+    yet, and when a statement fails, every set of `kept`: the check still decides. A set
+    the request already asked of for the writer is answered from its memo
+    (`ItemMemo.own_sets`), read and filled under the memo's lock, so its scopes of other
+    targets that share a shadow, built at once or not, ask once."""
     actor = per_item_scope.current().own_actor
     if not actor:
         return {}

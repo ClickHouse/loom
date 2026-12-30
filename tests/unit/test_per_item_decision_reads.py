@@ -1378,7 +1378,8 @@ def _histories(
         return decision_history.NO_HISTORY
 
     async def guard(org: str, namespace: str, memory_key: str, *_: Any) -> HistoryGuard:
-        withheld = {("a", "-", "-", memory_key)} if hidden and namespace == COLLECTION else set()
+        key = (namespace, ("a", "-", "-", memory_key))
+        withheld = {key} if hidden and namespace == COLLECTION else set()
         return HistoryGuard(memory_key, frozenset(withheld), {}, frozenset())
 
     async def audit(

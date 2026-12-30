@@ -191,8 +191,9 @@ async def test_a_hit_given_its_stored_vector_keeps_the_place_its_words_gave_it(
     monkeypatch.setattr(
         reads.store, "version_rows", _answer({(k, r.version): r for k, r in rows.items()})
     )
-    bounds = {KEY: _bounds(version), other: _bounds(version, newest_sha256="def")}
-    heads = {k: _head(version) for k in rows}
+    # Each key under the namespace alone (`store.ByName`).
+    bounds = {KEY: {"ns": _bounds(version)}, other: {"ns": _bounds(version, newest_sha256="def")}}
+    heads = {k: {"ns": _head(version)} for k in rows}
     monkeypatch.setattr(reads.store, "bounds_and_heads", _answer((bounds, heads, None)))
 
     async def _candidates(
@@ -859,7 +860,11 @@ def _sessions_held(
         return {key: [row] for key, row in rows.items()}
 
     async def _bounds_and_heads(*_a: Any, **_k: Any) -> Any:
-        return {key: _bounds(VERSION) for key in rows}, {key: _head(VERSION) for key in rows}, None
+        return (
+            {key: {rows[key].namespace: _bounds(VERSION)} for key in rows},
+            {key: {rows[key].namespace: _head(VERSION)} for key in rows},
+            None,
+        )
 
     async def _version_rows(
         _org: str, _ns: str, versions: Sequence[tuple[KeyId, int]], **_k: Any

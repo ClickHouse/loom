@@ -614,3 +614,152 @@ async def test_the_state_leg_runs_for_the_readers_own_row_and_not_another_writer
         without, with_theirs = await _with_and_without_theirs(tmp_path, [mine], theirs, holds)
     assert without is (kind == "requirement")
     assert with_theirs is without
+
+
+@pytest.mark.parametrize("own", OWN_MODES)
+async def test_a_change_page_sends_no_statement_for_another_writers_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    """A page of one entry of `memory.changes`, its spans as short as a page allows, lists
+    the reader's own key with the statements of a namespace that holds no other row: the
+    reads that end a span and name the touched keys test each version, so another writer's
+    key that sorts first neither ends a span nor sends a further one. Fails when they read
+    the shadow by its names alone."""
+    monkeypatch.setattr(past_time, "_SPAN_FLOOR", 1)
+    rows = [_row(MINE, actor=WRITER, agent="a", version=10)]
+    pages = []
+    for name, held in (("without", rows), ("with", [_theirs_older(), *rows])):
+        reader, block = own_reader(own)
+        _install(monkeypatch, reader)
+        kept = _Counted(tmp_path / name, ddl("memory"), ddl("memory_versions"))
+        await _insert(kept, *held)
+        await _versions(kept, *held)
+        query = past_time.ChangeQuery(
+            org=ORG,
+            namespace=TARGET,
+            agent=None,
+            user_id=None,
+            session_id=None,
+            since_ns=0,
+            until_ns=time.time_ns(),
+            now_s=int(time.time()),
+        )
+        kept.sent.clear()
+        with block:
+            page = await past_time.changed_keys(
+                query, scope=WHOLE_NAMESPACE, kinds=[], after=None, limit=1, ch=kept
+            )
+        assert page is not None
+        pages.append(([(c.key, c.kind) for c in page.keys], page.more, len(kept.sent)))
+    assert pages[0][:2] == ([(("a", "-", "-", "k"), "added")], False)
+    assert pages[1] == pages[0]
+
+
+# The reader's own row of the key in the target, and another writer's later row of the
+# same identity in the shadow, of the set the reader reads on its own rows alone, with
+# another text: what a read at another time answers for the key must not depend on it.
+_WRITTEN, _THEIRS_LATER = 10, 20
+
+
+def _mine_in_target() -> dict[str, str]:
+    return _row(MINE, actor=WRITER, agent="a", version=_WRITTEN, label_set=0, namespace=TARGET)
+
+
+def _theirs_later() -> dict[str, str]:
+    return _row(THEIRS, actor="other", agent="a", version=_THEIRS_LATER) | {
+        "value": "'w'",
+        "content_sha256": f"'{'d' * 64}'",
+    }
+
+
+def _at_another_time(monkeypatch: pytest.MonkeyPatch, kept: KeptCH) -> None:
+    """The reads at another time on `kept`, with no erasure and no deletion to match."""
+
+    async def no_fence(*_a: Any, **_k: Any) -> tuple[reads_at.Fence, dict[Any, Any]]:
+        return reads_at.Fence(), {}
+
+    async def no_refusal(*_a: Any, **_k: Any) -> set[Any]:
+        return set()
+
+    monkeypatch.setattr(past_time, "_default_client", lambda: kept)
+    monkeypatch.setattr(reads_at, "_fence_and_sizes", no_fence)
+    monkeypatch.setattr(reads_at, "_refused", no_refusal)
+    monkeypatch.setattr(reads_at, "request_scope", lambda: WHOLE_NAMESPACE)
+    monkeypatch.setattr(reads_at.settings, "retention_memory_days", 0)
+
+
+@pytest.mark.parametrize("own", OWN_MODES)
+async def test_a_read_at_another_time_answers_as_the_live_read_beside_another_writers_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    """The live read serves the reader's row in the target, the other writer's later row
+    being one it cannot read. A read at another time, after that row's write and between
+    the two writes, serves the same version, never superseded and current, as it does
+    where the shadow holds nothing. Fails when the key is judged over its versions under
+    both names: the other writer's version then decides after its write and hides the key,
+    and between the writes dates the reader's version as superseded and changed."""
+    answers = []
+    for name, held in (
+        ("without", [_mine_in_target()]),
+        ("with", [_mine_in_target(), _theirs_later()]),
+    ):
+        reader, block = own_reader(own)
+        _install(monkeypatch, reader)
+        kept = KeptCH(
+            tmp_path / name,
+            ddl("memory"),
+            ddl("memory_versions"),
+            ddl("namespaces"),
+            ddl("org_retention"),
+        )
+        await _insert(kept, *held)
+        await _versions(kept, *held)
+        _at_another_time(monkeypatch, kept)
+        with block:
+            live = await reads.get_by_key(
+                Identity(org=ORG, namespace=TARGET, agent="a"), "k", scope=WHOLE_NAMESPACE, ch=kept
+            )
+            found: list[Any] = [None if live is None else (live.namespace, live.version)]
+            for bound in (_THEIRS_LATER + 5, _WRITTEN + 5):
+                read = await reads_at.read_keys(
+                    ORG, TARGET, ("a", "-", "-"), ["k"], Instants(clock="record", record_ns=bound)
+                )
+                answer = read.answers["k"]
+                row = answer.row
+                found.append(
+                    None
+                    if row is None
+                    else (row.namespace, row.version, answer.superseded_at, answer.since)
+                )
+        answers.append(found)
+    assert answers[0] == [
+        (TARGET, _WRITTEN),
+        (TARGET, _WRITTEN, None, "current"),
+        (TARGET, _WRITTEN, None, "current"),
+    ]
+    assert answers[1] == answers[0]
+
+
+@pytest.mark.parametrize("own", OWN_MODES)
+async def test_the_upstream_ladder_lists_the_readers_row_beside_another_writers_later_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own: str
+) -> None:
+    """The upstream rule's ladder lists the reader's version in the target, uncut, as it
+    does where the shadow holds nothing: the other writer's later version of the identity
+    is under a name whose head the reader cannot read. Fails when the identity's list is
+    cut there, so the rule answers unknown for the key."""
+
+    async def ladder(kept: KeptCH) -> Any:
+        versions, cut = await upstream_reads.ladder_versions(
+            ORG, TARGET, ["k"], scope=WHOLE_NAMESPACE, ch=kept
+        )
+        return [(v.namespace, v.version) for v in versions["k"]], cut
+
+    reader, block = own_reader(own)
+    _install(monkeypatch, reader)
+    with block:
+        without, with_theirs = await _with_and_without_theirs(
+            tmp_path, [_mine_in_target()], _theirs_later(), ladder
+        )
+    assert without == ([(TARGET, _WRITTEN)], set())
+    assert with_theirs == without

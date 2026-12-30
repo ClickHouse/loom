@@ -27,13 +27,15 @@ names alone: the ladder judges each version it reads by its label columns
 (`ladder_versions`), and the states, the change reads and the reads that name identities or
 keys only name what the ladder then judges. The oldest version of each row that
 `memory.chain`'s ladder reads beside it (`ladder_versions_by_name`) and the check that
-decides whether a state leg runs (`holds_state_rows`) take the whole condition. The rule
-reads a key's versions as a run in time, so a version the request may not read is not
-dropped from the run, which would give its time to the version below it: the identity's
-list ends above it and reads as cut there, and the rule answers unknown where it would
-need the versions below. Under the Postgres authority the heads read beside
-the ladder are judged the same way, so an identity whose head is hidden reads as cut even
-before the history holds that head.
+decides whether a state leg runs (`holds_state_rows`) take the whole condition. Each name
+is judged apart, as the live read resolves a head under each: a name whose head the
+request may not read holds nothing for it, so another writer's row it cannot read changes
+no answer. The rule reads a key's versions as a run in time, so a version the request may
+not read below one it may read is not dropped from the run, which would give its time to
+the version below it: the identity's list ends above it and reads as cut there, and the
+rule answers unknown where it would need the versions below. Under the Postgres authority
+the heads read beside the ladder are judged the same way, so a name whose head is hidden
+holds nothing for the request even before the history holds that head.
 """
 
 from __future__ import annotations
@@ -223,11 +225,15 @@ async def ladder_versions(
 
     Each version is judged by its label columns under `label`, the request's label scope
     of the namespace unless a write passes the plain filter of the one it rewrites
-    (`label_scope.every_row`). An identity's list ends above the newest version `label`
-    leaves out, and the identity reads as cut there: a hidden head leaves it no version,
-    and a hidden version below a readable one never lets the version below it stand for
-    its time. An identity's versions under the target and its derived shadow are one list.
-    A scope with nothing to leave out selects and judges no label column."""
+    (`label_scope.every_row`), and each name, the target and its derived shadow, apart,
+    as the live read resolves a head under each name. A name whose head `label` leaves
+    out holds nothing for the request, as the live read leaves that head out: its
+    versions are not listed and cut no list, so a row the request cannot read, another
+    writer's own row in the shadow, changes no answer. Under a name whose head it may
+    read, the identity's list ends above the newest version `label` leaves out and reads
+    as cut there, so a hidden version never lets the version below it stand for its time.
+    An identity's versions under the two names are one list. A scope with nothing to
+    leave out selects and judges no label column."""
     read = await _ladder(
         org, namespace, keys, scope=scope, label=label, states=states, ch=ch, by_name=False
     )
@@ -291,7 +297,8 @@ async def _ladder(
 ) -> NamedLadder:
     """The ladder both reads share: each list is an identity's under one name with
     `by_name`, else under both, and each cut names the list's name ('' for both) and its
-    identity. Only `by_name` reads each row's oldest admitted version beside it."""
+    identity. A version is judged under its own name (`ladder_versions`) whatever the
+    list. Only `by_name` reads each row's oldest admitted version beside it."""
     out: dict[str, list[Version]] = {k: [] for k in keys}
     if not keys:
         return NamedLadder(out, set(), {})
@@ -323,17 +330,29 @@ async def _ladder(
     judged = label.reads_labels
     listed: dict[tuple[str, KeyId], int] = {}
     cut: set[tuple[str, KeyId]] = set()
+    # Each (name, identity) the statement answered a row of, and those whose head, their
+    # first row, the request may not read: such a name holds nothing for it.
+    begun: set[tuple[str, KeyId]] = set()
+    absent: set[tuple[str, KeyId]] = set()
     # A decision is set aside anew only on a version carrying `memory.set_aside`'s trace
     # mark (`delete_marks` names the writes that stamp it, a restore and a copy included):
     # a key with none read needs no state.
     stated: set[str] = set()
     for r in rows:
         key_id: KeyId = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), r["memory_key"])
-        held = (str(r["namespace"]) if by_name else "", key_id)
-        if held in cut:
+        name = (str(r["namespace"]), key_id)
+        held = name if by_name else ("", key_id)
+        head = name not in begun
+        begun.add(name)
+        if held in cut or name in absent:
             continue
-        hidden = judged and not label_scope.admits(r, label, table="loom.memory_versions")
-        if listed.get(held, 0) >= LADDER_VERSIONS or hidden:
+        if judged and not label_scope.admits(r, label, table="loom.memory_versions"):
+            if head:
+                absent.add(name)
+            else:
+                cut.add(held)
+            continue
+        if listed.get(held, 0) >= LADDER_VERSIONS:
             cut.add(held)
             continue
         listed[held] = listed.get(held, 0) + 1
@@ -402,15 +421,16 @@ async def pg_head_versions(
     *,
     scope: ReadFilters,
     label: LabelScope | None = None,
-) -> tuple[dict[KeyId, tuple[str, int]], set[KeyId]]:
+) -> tuple[dict[KeyId, tuple[str, int]], set[tuple[str, KeyId]]]:
     """Under the Postgres authority, the `(memory_id, version)` of each head at `keys`
     inside `scope` that `label` admits, by identity and key, and the identities whose head
-    it hides; both empty under ClickHouse. `label` defaults to the request's label scope of
-    the namespace; a write that decides on every row passes the plain filter of the names
-    it decides on (`label_scope.every_row`). A caller reads a hidden head's identity as cut
-    with no version, as `ladder_versions` reads one, whatever version of it the history
-    holds yet: one the history has not received would otherwise leave its older version
-    standing for the key."""
+    it hides, by (namespace, identity): each name is judged apart, as `ladder_versions`
+    judges it. Both are empty under ClickHouse. `label` defaults to the request's label
+    scope of the namespace; a write that decides on every row passes the plain filter of
+    the names it decides on (`label_scope.every_row`). A caller reads a name whose head is
+    hidden as holding no version of the identity, as `ladder_versions` reads one, whatever
+    version of it the history holds yet: one the history has not received would otherwise
+    leave its older version standing for the key."""
     if not pg.enabled():
         return {}, set()
     if label is None:
@@ -418,7 +438,7 @@ async def pg_head_versions(
     # The heads the history's versions are of: not a version a publication request lets in.
     label = label_scope.without_requested(label)
     heads: dict[KeyId, tuple[str, int]] = {}
-    hidden: set[KeyId] = set()
+    hidden: set[tuple[str, KeyId]] = set()
     for r in await pg_memory.head_versions_at_keys(org, namespace, keys, scope=scope, label=label):
         key_id: KeyId = (
             str(r["agent"]),
@@ -429,7 +449,7 @@ async def pg_head_versions(
         if label_scope.admits(r, label, table="loom.memory"):
             heads[key_id] = (str(r["memory_id"]), int(r["version"]))
         else:
-            hidden.add(key_id)
+            hidden.add((str(r["namespace"]), key_id))
     return heads, hidden
 
 

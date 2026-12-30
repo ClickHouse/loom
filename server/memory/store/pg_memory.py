@@ -3585,25 +3585,49 @@ async def served_key_heads(
     """The first head of each exact key in the readable namespaces and shadows
     inside `scope`, in `WILDCARD_KEY_ORDER`. History includes deleted heads.
     Filter deletion and expiry before choosing the head, as `head_by_key` does."""
+    rows = await _key_heads(org, ids, label, scope, include_tombstoned, include_expired, "")
+    return {key_in_namespace(r): _counted(r) for r in rows}
+
+
+async def key_heads_by_name(
+    org: str, ids: Sequence[KeyInNamespace], *, label: LabelScope, scope: ReadFilters
+) -> dict[tuple[str, KeyInNamespace], dict[str, Any]]:
+    """The head of each exact key under each readable namespace and shadow inside
+    `scope`, deleted and expired heads included, by (namespace, key): what a read of the
+    history decides under each name apart."""
+    rows = await _key_heads(org, ids, label, scope, True, True, "namespace, ")
+    return {(str(r["namespace"]), key_in_namespace(r)): _counted(r) for r in rows}
+
+
+async def _key_heads(
+    org: str,
+    ids: Sequence[KeyInNamespace],
+    label: LabelScope,
+    scope: ReadFilters,
+    include_tombstoned: bool,
+    include_expired: bool,
+    by: str,
+) -> list[Any]:
+    """The heads of `ids` the two reads above pick, one for each key after the columns of
+    `by` ('' or `namespace, `), in `WILDCARD_KEY_ORDER`."""
     ids = [i for i in ids if not pg.unstorable(i)]
     if not ids:
-        return {}
+        return []
     args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
     where = "c.org = $1 AND " + label_scope.pg_namespaces(
         label, label_scope.binder(args), table="loom.memory"
     )
     where += _live_sql(include_tombstoned, include_expired=include_expired)
     pick = (
-        "SELECT DISTINCT ON (agent, user_id, session_id, memory_key) c.* "
+        f"SELECT DISTINCT ON ({by}agent, user_id, session_id, memory_key) c.* "
         "FROM loom.memory_current c "
         "JOIN unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
         "AS k(agent, user_id, session_id, memory_key) "
         "USING (agent, user_id, session_id, memory_key) "
         f"WHERE {where}{pg_scope_and(scope, args)} "
-        f"ORDER BY agent, user_id, session_id, memory_key, {WILDCARD_KEY_ORDER}"
+        f"ORDER BY {by}agent, user_id, session_id, memory_key, {WILDCARD_KEY_ORDER}"
     )
-    rows = await pg.fetch(_counted_pick(pick), *args)
-    return {key_in_namespace(r): _counted(r) for r in rows}
+    return list(await pg.fetch(_counted_pick(pick), *args))
 
 
 async def label_heads_by_identity_keys(

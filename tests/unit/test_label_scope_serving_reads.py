@@ -398,7 +398,7 @@ async def test_the_postgres_heads_the_upstream_ladder_is_checked_against_judge_e
     monkeypatch.setattr(pg, "fetch", fetch)
     heads, hidden = await upstream_reads.pg_head_versions(ORG, NS, ["k"], scope=WHOLE_NAMESPACE)
     assert heads == {("shown", "-", "-", "k"): ("shown", 2)}
-    assert hidden == {("hidden", "-", "-", "k")}
+    assert hidden == {(NS, ("hidden", "-", "-", "k"))}
     ((sql, args),) = sent
     assert "namespace = ANY($3::text[])" in sql and args[2] == [NS]
     assert "reach_removed" in sql and "?|" not in sql and hiding == [(ORG, (NS,))]

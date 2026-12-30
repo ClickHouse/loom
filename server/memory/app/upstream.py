@@ -278,18 +278,19 @@ async def read_ladder(
 ) -> KeysRead:
     """The ladder of `keys` and the Postgres heads of `head_keys`, under `label` (the
     request's label scope of the namespace when None) and, with `states`, the versions'
-    kind states. An identity whose head the label scope hides reads as cut with no
-    version, as the ladder reads one whose hidden head the history holds: a version the
-    history holds below it would otherwise stand for the key."""
+    kind states. A name whose head the label scope hides holds no version of the identity,
+    as the ladder reads one whose hidden head the history holds: a version the history
+    holds below it would otherwise stand for the key. The identity's versions under the
+    other name stand as they read, so a row the request cannot read cuts no list."""
     (versions, cut), (heads, hidden) = await asyncio.gather(
         upstream_reads.ladder_versions(
             org, namespace, keys, scope=scope, label=label, states=states
         ),
         upstream_reads.pg_head_versions(org, namespace, head_keys, scope=scope, label=label),
     )
-    for key in {key_id[3] for key_id in hidden} & versions.keys():
-        versions[key] = [v for v in versions[key] if v.identity not in hidden]
-    return KeysRead(versions, cut | hidden, heads)
+    for key in {key_id[3] for _, key_id in hidden} & versions.keys():
+        versions[key] = [v for v in versions[key] if (v.namespace, v.identity) not in hidden]
+    return KeysRead(versions, cut, heads)
 
 
 async def _namespace_notes(

@@ -29,7 +29,7 @@ from server.core import label_scope, naming
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import chain
-from server.memory.app.past_time import Window, head_verdict
+from server.memory.app.past_time import Window, head_verdict, served_head
 from server.memory.store import past_time, upstream_reads
 from server.memory.store.past_time import ChangeQuery, Head
 from server.memory.store.upstream_reads import OldestVersion
@@ -261,8 +261,9 @@ def shadow_read(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _judged_once(ch: LocalCH) -> Head:
     """The change over the window from between `V1` and `V2` to past `V3`, as the change
-    statement lists and counts it, and the head `bounds_and_heads` returns: the key is
-    listed once as revised from `V1` with two versions in the window, and counted once."""
+    statement lists and counts it, and of the heads `bounds_and_heads` returns under each
+    name the one a read by key serves (`served_head`): the key is listed once as revised
+    from `V1` with two versions in the window, and counted once."""
     key = ("a", "-", "-", KEY)
     window = _query(_between(V1, V2), V3 + 1)
     page = await past_time.changed_keys(
@@ -276,8 +277,10 @@ async def _judged_once(ch: LocalCH) -> Head:
     bounds, heads, _ = await past_time.bounds_and_heads(
         ORG, NS, [key], V3 + 1, scope=WHOLE_NAMESPACE, ch=ch
     )
-    assert bounds[key].newest == V3
-    return heads[key]
+    assert max(b.newest for b in bounds[key].values()) == V3
+    picked = served_head(heads[key])
+    assert picked is not None
+    return picked[1]
 
 
 @pytest.mark.parametrize("newer_in", [NS, SHADOW])
@@ -286,9 +289,9 @@ async def test_a_key_held_in_the_namespace_and_a_shadow_it_reads_is_judged_once(
 ) -> None:
     """A key holds a head in the namespace and one in its shadow, both readable, and its
     history holds the versions of both. The change statement lists it once and counts it
-    once, and `bounds_and_heads` returns the head a read by key serves, the newer, in
-    whichever namespace it is. Fails when the heads leg keeps a row per namespace: the
-    join then names the key twice, and the dict keeps whichever head it read last."""
+    once, and the head a read by key serves of those `bounds_and_heads` returns is the
+    newer, in whichever namespace it is. Fails when the change statement's heads join
+    keeps a row per namespace: it then names the key twice."""
     older = SHADOW if newer_in == NS else NS
     rows = (_held(older, V1, "A"), _held(older, V2, "B"), _held(newer_in, V3, "C"))
     head = await _judged_once(_shadowed(rows, rows))
@@ -302,8 +305,8 @@ async def test_a_served_shadow_head_is_judged_before_a_newer_one_an_erasure_stam
     (its history holds that version live), and the shadow holds an older live head. A
     read by key serves the shadow's head, a served head before a newer one
     (`reads.WILDCARD_KEY_ORDER`): the change statement lists and counts the key, and
-    `bounds_and_heads` returns that head. Fails when the heads are ordered by version
-    alone: the stamped head then drops the key."""
+    `served_head` picks that head of those `bounds_and_heads` returns. Fails when the heads
+    are ordered by version alone: the stamped head then drops the key."""
     history = (_held(NS, V1, "A"), _held(SHADOW, V2, "B"), _held(NS, V3, "C"))
     heads = (*history[:2], _held(NS, V3, "C", deleted=True))
     head = await _judged_once(_shadowed(history, heads))
@@ -350,7 +353,9 @@ async def test_a_retention_window_judges_the_head_a_read_by_key_serves(
     bounds, held, _ = await past_time.bounds_and_heads(
         ORG, NS, [key], V3 + 1, scope=WHOLE_NAMESPACE, ch=ch
     )
-    head = held[key]
+    picked = served_head(held[key])
+    assert picked is not None
+    name, head = picked
     # clickhouse-local answers a time as its text.
     head = replace(
         head,
@@ -358,7 +363,7 @@ async def test_a_retention_window_judges_the_head_a_read_by_key_serves(
         created_at=_utc(head.created_at),
     )
     now = datetime.fromtimestamp(window.now_s, UTC)
-    verdict = head_verdict(head, bounds[key], Window(days=30, may_have_removed=False), now)
+    verdict = head_verdict(head, bounds[key][name], Window(days=30, may_have_removed=False), now)
     assert (head.version, verdict) == judged
     listed = verdict == "serve"
     page = await past_time.changed_keys(
@@ -374,10 +379,11 @@ async def test_the_upstream_ladder_of_a_target_reads_the_shadow_rows_it_admits(
     shadow_read: None,
 ) -> None:
     """A key holds a version in the namespace, one in its shadow of the label set the reader
-    reads, and one there of a set it does not. The upstream notes and the marks of a
-    replaced decision read a served shadow row under the shadow's target
-    (`upstream.RowRef.under_target`). Fails when the target's ladder leaves out the readable
-    shadow version, or lists the hidden one rather than reading its identity as cut."""
+    reads, and one there of a set it does not, another identity's only version. The
+    upstream notes and the marks of a replaced decision read a served shadow row under the
+    shadow's target (`upstream.RowRef.under_target`). Fails when the target's ladder leaves
+    out the readable shadow version, lists the hidden one, or reads its identity as cut: a
+    row the reader cannot read holds nothing for it, as the live read leaves it out."""
 
     def held(agent: str, namespace: str, label_set: int, version: int, value: str) -> str:
         return (
@@ -396,14 +402,15 @@ async def test_the_upstream_ladder_of_a_target_reads_the_shadow_rows_it_admits(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=_shadowed(rows, rows)
     )
     assert sorted((v.agent, v.version) for v in versions[KEY]) == [("a", V1), ("b", V2)]
-    assert cut == {("c", "-", "-", KEY)}
+    assert cut == set()
 
 
 async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> None:
     """Fails when the rule's ladder drops a hidden version and lists the one below it, which
     would then stand for its time: the identity's list ends above the hidden version and
     reads as cut, so the rule answers unknown where it needs the versions below. A hidden
-    head leaves the identity no version. A write's plain filter lists every version."""
+    head leaves the identity no version under its name and no cut, as the live read leaves
+    the row out. A write's plain filter lists every version."""
     ch = _middle_hidden()
     key = ("a", "-", "-", KEY)
     versions, cut = await upstream_reads.ladder_versions(
@@ -414,7 +421,7 @@ async def test_the_upstream_ladder_ends_above_a_hidden_version(hiding: None) -> 
     versions, cut = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, ch=head
     )
-    assert versions[KEY] == [] and cut == {key}
+    assert versions[KEY] == [] and cut == set()
     versions, cut = await upstream_reads.ladder_versions(
         ORG, NS, [KEY], scope=WHOLE_NAMESPACE, label=label_scope.every_row(NS), ch=ch
     )

@@ -1121,24 +1121,34 @@ The other labelled tables follow the same placement:
   that decides by its own label columns, so a hidden version reads as absent where it
   decides, one withheld for its unstated start too. A hidden delete below a readable head
   answers as the delete it is, with no value: neither brings back the version before it. A
-  hidden head drops its key: the past-time reads and the history read each key's head
-  under the whole condition, so a key whose head is hidden answers as one that never
-  existed at every bound, a bound where a readable older version decides included, and the
-  history serves none of its versions. A read at a bound reads a key's versions by the
+  hidden head drops its key under its name: the past-time reads and the history read each
+  key's head under each name under the whole condition and judge each name apart, over its
+  own versions and bounds (`app.past_time.judge_names`), so a key whose head is hidden
+  under a name answers there as one that never existed at every bound, a bound where a
+  readable older version decides included, and the history serves none of its versions
+  under that name. A read by key at a bound picks across the names as the live read picks
+  a head (`WILDCARD_KEY_ORDER`): a version served at the bound first, then the newest. So
+  a row the caller cannot read under one name, such as another writer's own row in the
+  shadow, neither hides the key at a bound, nor dates a version under the other name as
+  superseded, nor changes its `since`. A read at a bound reads a key's versions by the
   names alone, with their label columns, and judges the version at the bound
   (`app.past_time.judge`); a holder's version at the bound is judged where it is resolved,
   so another identity's version answers. The change feed judges the two versions a change
-  compares and counts only the versions the condition admits. The upstream ladder ends a
-  key's list above its first hidden version, which then reads as cut, and selects and
-  judges the label columns only while the condition reads them. An identity's list there
-  holds its versions under the target and the derived shadow together; `memory.chain`,
-  which shows one row, reads each name's list apart and selects the label columns whatever
-  the condition reads, since it notes each version (`ladder_versions_by_name`), so a
-  version hidden under one name leaves a row under the other as it reads without it. Under
-  the Postgres authority the heads the ladder is checked against are read by the names
-  alone and judged by their label fields (`upstream_reads.pg_head_versions`): an identity
-  whose head is hidden reads as cut with no version, never as lagging, even while the
-  history holds only an older, readable version. A statement that only names keys or
+  compares and counts only the versions the condition admits; the reads that end its spans
+  and name the keys it touched test each version under the whole condition, so a key that
+  holds only versions the caller cannot read sends no statement. The upstream ladder
+  judges each name apart too: a name whose head is hidden holds nothing for the caller and
+  cuts no list, and under a name whose head it may read the ladder ends the key's list
+  above its first hidden version, which then reads as cut. It selects and judges the label
+  columns only while the condition reads them. An identity's list there holds its versions
+  under the target and the derived shadow together; `memory.chain`, which shows one row,
+  reads each name's list apart and selects the label columns whatever the condition reads,
+  since it notes each version (`ladder_versions_by_name`), so a version hidden under one
+  name leaves a row under the other as it reads without it. Under the Postgres authority
+  the heads the ladder is checked against are read by the names alone and judged by their
+  label fields (`upstream_reads.pg_head_versions`): a name whose head is hidden holds no
+  version of the identity and never reads as lagging, even while the history holds only an
+  older, readable version there. A statement that only names keys or
   versions, or reads a fact of a key's whole history (its newest version, whether any
   version is `high`), reads the names alone, and the text of a version is read again under
   the whole condition.
@@ -2300,10 +2310,13 @@ its source row the same way, under the same label condition (the sets the caller
 its own rows alone and the versions a publication request lets in included), leaving out a
 row past its `expires_at` as `memory.get` does. `memory.lineage` of a memory never
 promoted names the same row of those its scope reads with no requested version, and leaves
-out a row past its `expires_at` too. A past-time read by key, `memory.history` and
-`memory.changes` judge the key by that row too (`past_time._HEAD_BY_KEY`, and
-`pg_memory.served_key_heads` under the Postgres authority), so `memory.changes` lists and
-counts the key once.
+out a row past its `expires_at` too. `memory.changes` judges the key by that row too
+(`past_time._HEAD_BY_KEY`), so it lists and counts the key once. A past-time read by key
+and `memory.history` judge the key under each name apart, by its head, versions and bounds
+there (`pg_memory.key_heads_by_name` reads the heads under the Postgres authority), and a
+read by key picks across the names in the same order at the bound
+(`app.past_time.judge_names`); where the name of the row a read by key serves now answers
+`pending` or `not_retained`, that answer stands.
 
 A read at stored addresses builds its scope for the targets of the names it binds
 (`label_scope.where_stored`): a search page's documents (`documents.page_documents`), a
@@ -2874,10 +2887,12 @@ replaced held is not loaded, and the history's versions under it are not served 
 writer. A statement that tests the names alone for a fact of the namespace's whole history
 (where it starts, whether a time is before it) leaves out a shadow the request reads only
 its own rows of (`label_scope.without_own_rows`), whose other writers' rows no term there
-tells apart; the reduction that names a list's keys at another time and the check that
-decides whether a state leg runs read each row under the whole condition instead, so
-neither names a key, nor runs a leg, for rows the request may not read alone.
-`tests/unit/test_memory_label_table.py` checks each condition
+tells apart; the reduction that names a list's keys at another time, the reads that end a
+`memory.changes` span and name the keys it touched, and the check that decides whether a
+state leg runs read each row under the whole condition instead, so none names a key, ends
+a span, or runs a leg, for rows the request may not read alone. A read at another time
+decides each key under each name apart, so another writer's own row in the shadow changes
+no answer under the target. `tests/unit/test_memory_label_table.py` checks each condition
 rendered in the function that holds the read's `FROM`, or in a helper of it that reads no
 labelled table itself. It lists as naming no table the reads of the promoted copies
 (`loom.shared`) and their vectors, which carry no label and no writer; the two reads that
@@ -2889,9 +2904,8 @@ caller's read with each read that calls it, so a new caller is checked, and a fu
 that renders a condition another function's statement runs, or judges rows another read
 fetched (`admits`), with the table it renders for. It does not see any other such
 function, nor a helper called as a method (`self._x()`), which its call graph does not
-resolve. An answer
-that could not be verified, a check that fails and a process with no check installed admit
-nothing, and an unverified answer marks the reply the server's. A request loads at most
+resolve. An answer that could not be verified, a check that fails and a process with no
+check installed admit nothing, and an unverified answer marks the reply the server's. A request loads at most
 `LABEL_ITEM_ROWS_LOADED_MAX` (20,000) item rows for the rows it serves, and checks only
 the items it loaded: in order, a set it has not loaded
 counts its `item_count` once its load succeeds and one it loaded counts nothing, and a set
