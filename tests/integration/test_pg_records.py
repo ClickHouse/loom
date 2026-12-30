@@ -8,8 +8,9 @@ a send in flight but not a job its writer ended; the record locks go in one orde
 whatever the order given; the residue census counts heads and field rows; a finding's
 record read judges each head by its writer's memory row at the key and serves no head past
 its end, a kind's excepted, to a links read or a confirmation, while its record write's
-read finds an ended one; and the probe of whether a namespace holds a decision counts its
-decision heads alone, of any writer."""
+read finds an ended one; the probe of whether a namespace holds a decision counts its
+decision heads alone, of any writer; and a decision's record stays while its writer's
+shared row is live under the namespace or its derived shadow, and is read by that row."""
 
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from uuid import UUID, uuid4
 import asyncpg
 import pytest
 
-from server.core import ch, jobs, label_scope, pg
+from server.core import ch, jobs, label_scope, naming, pg
 from server.core.label_scope import LabelScope
 from server.erasure.store import steps_pg
 from server.knowledge.app import findings
@@ -527,6 +528,85 @@ async def test_the_decision_probe_counts_only_the_namespace_s_decision_heads(
     assert not await pg_records.any_head(org, NS, "decision")
     await _head(org, "decision:a", schema_name="decision")
     assert await pg_records.any_head(org, NS, "decision")
+
+
+async def _writer_row(org: str, key: str, namespace: str, entries: list[str], **row: Any) -> None:
+    """agent-1's decision row of `key` for user u1 under `namespace`, its label holding
+    `entries`, live unless `row` says otherwise."""
+    await pg.execute(
+        "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_id, version, seq, content_sha256, row) "
+        "VALUES ($1, $2, 'agent-1', 'u1', '-', $3, $4, 1, 1, '', $5)",
+        org,
+        namespace,
+        key,
+        uuid4(),
+        {"memory_type": "decision", "input_namespaces": entries, **row},
+    )
+
+
+async def test_a_decision_record_stays_while_its_writers_shared_row_is_live_under_either_name(
+    stores: str,
+) -> None:
+    """A labelled write stores a decision's row in the namespace's derived shadow, while its
+    record head stays in the namespace. Fails when the writer's record is read
+    (`live_writer_head`), or kept by a retirement, by the namespace's rows alone, so a
+    decision whose row stands in the shadow loses its record; or when a person's kept
+    version there, its person's own, keeps a record whose writer's shared row is gone."""
+    org = unique_org("records")
+    shadow = naming.shadow_of(NS)
+    moved = await _head(org, "decision:moved", schema_name="decision")
+    await _head(org, "decision:kept", schema_name="decision")
+    await _head(org, "decision:gone", schema_name="decision")
+    await _writer_row(org, "decision:moved", shadow, ["r1#0"])
+    await _writer_row(org, "decision:kept", shadow, [label_scope.kept_entry("ana")])
+
+    live = await pg_records.live_writer_head(org, NS, "decision", "decision:moved")
+    assert live is not None and live["identity_agent"] == "agent-1"
+    assert await pg_records.live_writer_head(org, NS, "decision", "decision:kept") is None
+    keys = ["decision:gone", "decision:kept", "decision:moved"]
+    assert (
+        await pg_records.retire(org, NS, kind="decision", schema_name="decision", keys=keys)
+        is not None
+    )
+    heads = await pg.fetch("SELECT record_id::text AS rid FROM loom.records WHERE org = $1", org)
+    assert [h["rid"] for h in heads] == [moved]
+
+
+async def test_a_decision_record_is_read_by_its_writers_live_shared_row_in_the_shadow(
+    stores: str,
+) -> None:
+    """A labelled write moved a decision's row into the namespace's derived shadow, with a
+    removal its version in the namespace, now deleted, did not carry. Fails when the
+    record head is read by that deleted version, so a reader the removal leaves out is
+    served it, which ClickHouse, where the record carries the shadow row's removals, does
+    not serve; or when the head takes the shadow row's label set or entries, which only a
+    shadow's rows take. A person's kept version in the shadow is never the row read."""
+    org = unique_org("records")
+    lapsed = "ops#1:everyone"
+    shadow = naming.shadow_of(NS)
+    moved = await _head(org, "decision:moved", schema_name="decision")
+    kept = await _head(org, "decision:kept", schema_name="decision")
+    await _writer_row(org, "decision:moved", NS, [], tombstoned_at="2026-01-01T00:00:00")
+    await _writer_row(
+        org, "decision:moved", shadow, ["r1#0"], reach_removed=[lapsed], label_set_id=7
+    )
+    await _writer_row(org, "decision:kept", NS, [])
+    await _writer_row(
+        org, "decision:kept", shadow, [label_scope.kept_entry("ana")], reach_removed=[lapsed]
+    )
+    keys = [(NS, "decision", "decision:moved"), (NS, "decision", "decision:kept")]
+
+    scoped = await pg_records.scoped_heads(
+        org, keys, LabelScope(targets=(NS,), unheld={NS: (lapsed,)})
+    )
+    every = await pg_records.scoped_heads(org, keys, label_scope.every_row(NS))
+
+    assert [h["rid"] for h in scoped] == [kept]
+    labels = {
+        h["rid"]: (h["reach_removed"], h["input_namespaces"], h["label_set_id"]) for h in every
+    }
+    assert labels == {moved: ((lapsed,), (), 0), kept: ((), (), 0)}
 
 
 async def _granted_while_waiting(pid: int, taking: asyncio.Task[None]) -> int:

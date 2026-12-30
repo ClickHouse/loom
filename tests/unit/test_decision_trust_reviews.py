@@ -986,11 +986,8 @@ async def test_an_owner_who_left_is_named_to_a_writer_alone(reads, ana, monkeypa
 
 SHADOW = naming.shadow_of("team")
 # The actions a decision with a pending revision shows a writer, or refuses a reader below
-# writer, by where its row is stored: in the shadow, no correction and no accept.
-SHOWN = {
-    "team": ["confirm", "correct", "reject", "accept", "decline"],
-    SHADOW: ["confirm", "reject", "decline"],
-}
+# writer, wherever its row is stored.
+SHOWN = ["confirm", "correct", "reject", "accept", "decline"]
 
 
 def _shadow_reads(monkeypatch: pytest.MonkeyPatch, *, writes: bool) -> None:
@@ -1011,30 +1008,29 @@ def _shadow_reads(monkeypatch: pytest.MonkeyPatch, *, writes: bool) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("writes", [True, False], ids=["writer", "reader"])
 @pytest.mark.parametrize("stored", ["team", SHADOW], ids=["namespace", "shadow"])
-async def test_a_decision_stored_in_the_shadow_offers_no_rewrite(
+async def test_a_decision_stored_in_the_shadow_offers_what_one_in_the_namespace_does(
     reads, ana, monkeypatch, stored, writes
 ):
     """A decision with a pending revision kept under the namespace and an owner whose
     account left, read by a writer of the namespace or a reader below writer. Stored in
-    the namespace's derived shadow by a labelled write, it fails when the read offers
-    correct or accept, which decision.review refuses for want of a live record, or names
-    either among a reader's refusals; when it names owner_inactive, since decision.review
-    corrects no decision stored there; or when the caller's grants are read on the shadow,
-    which opens to no token, so the namespace's writer is refused every action."""
+    the namespace's derived shadow by a labelled write, it fails when the read offers a
+    writer, or refuses a reader, other actions than the same decision stored in the
+    namespace: decision.review corrects it and accepts its revision beside its record in
+    the namespace. It fails too when a writer is not told its owner left, which a
+    correction settles, or when the caller's grants are read on the shadow, which opens to
+    no token, so the namespace's writer is refused every action."""
     _shadow_reads(monkeypatch, writes=writes)
     row = _decision(tags=["decision:owner:k1"])
     reads.active = [_active(row, {"outcome": "Ship on Monday"})]
     reads.pending = {row["memory_key"]: [_proposal(row)]}
     t = await _one({**row, "namespace": stored}, with_actions=True)
-    shown = SHOWN[stored]
     if writes:
-        assert (t.review_actions, t.review_refusals) == (shown, {})
+        assert (t.review_actions, t.review_refusals) == (SHOWN, {})
     else:
         assert t.review_actions == []
-        assert t.review_refusals == dict.fromkeys(shown, "writer_required")
+        assert t.review_refusals == dict.fromkeys(SHOWN, "writer_required")
     assert list(t.review_refusal_text or {}) == list(t.review_refusals or {})
-    owner_left = writes and stored == "team"
-    assert t.review_kinds == ["proposed_revision", *(["owner_inactive"] if owner_left else [])]
+    assert t.review_kinds == ["proposed_revision", *(["owner_inactive"] if writes else [])]
 
 
 @pytest.mark.asyncio
@@ -1046,17 +1042,20 @@ async def test_a_persons_kept_version_of_a_decision_offers_and_refuses_no_action
     read offers or refuses her any review action on it: decision.review acts on the
     shared version and checks the hash she sends against the shared version's, so each
     hashed action would answer 409 on every try, and her review would never land on the
-    row the read served."""
+    row the read served. Fails too when it names its owner who left, whom a correction of
+    the shared version replaces."""
     _shadow_reads(monkeypatch, writes=True)
-    row = _decision()
+    row = _decision(tags=["decision:owner:k1"])
     reads.active = [_active(row, {"outcome": "Ship on Monday"})]
     reads.pending = {row["memory_key"]: [_proposal(row)]}
     shared = await _one({**row, "namespace": SHADOW}, with_actions=True)
-    assert shared.review_actions == SHOWN[SHADOW]
+    assert shared.review_actions == SHOWN
+    assert shared.review_kinds == ["proposed_revision", "owner_inactive"]
     kept = {**row, "namespace": SHADOW, "input_namespaces": [label_scope.kept_entry("ana")]}
     t = await _one(kept, with_actions=True)
     assert (t.review_actions, t.review_refusals, t.review_refusal_text) == ([], {}, {})
     assert (t.caller_participant, t.caller_review) == (False, "")
+    assert "owner_inactive" not in (t.review_kinds or [])
 
 
 @pytest.mark.asyncio

@@ -869,9 +869,11 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     if collection:  # every answer, an accept's, a decline's and a dry run's included
         out.namespace, out.review_rule = collection, rule
     if out.changed and input.action in ("correct", "accept"):
-        # A version written, sent once the lease is released: the set is sent under it.
+        # A version written, sent once the lease is released: the set is sent under it, for
+        # the namespace the decision's lineage is kept under, whichever name holds its row.
         identity = (row.agent, row.user_id, row.session_id)
-        await decision_lineage_links.after_rewrite(row.org, row.namespace, row.memory_key, identity)
+        target = target_of(row.namespace)
+        await decision_lineage_links.after_rewrite(row.org, target, row.memory_key, identity)
     return out
 
 
@@ -1525,11 +1527,11 @@ async def _dry_correct(
 async def _live_writer(head: MemoryRow) -> WriterRecord:
     """The live record of the decision `head`'s own writer, which a reviewer's version
     rewrites; refused as `_correction_refused` says when none is live or another writer's
-    is. It is read under the name `head` is stored under: a version is rewritten there
-    with no label (`rewrite_decision`), and a decision's records are kept only beside a row
-    of the namespace itself, so a decision stored in the derived shadow has none, and a
-    correction or an accepted revision of it refuses."""
-    writer = await live_writer_record(head.org, head.namespace, head.memory_key)
+    is. It is read under the namespace the decision is stored for (`target_of`), where its
+    records are kept whichever name holds `head`, and is live while its writer's shared row
+    is live under either name (`records.live_writer_record`): the version is written there
+    beside it, and lands where `head` is stored (`rewrite_decision`)."""
+    writer = await live_writer_record(head.org, target_of(head.namespace), head.memory_key)
     if writer is None or (writer.agent, writer.user_id, writer.session_id) != (
         head.agent,
         head.user_id,

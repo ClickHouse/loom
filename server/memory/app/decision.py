@@ -20,7 +20,7 @@ from fastapi import HTTPException
 from server.auth import machines
 from server.auth.context import current_auth
 from server.auth.sessions import is_primary_session
-from server.core import pg, pg_lease, scan_slots
+from server.core import label_scope, pg, pg_lease, scan_slots
 from server.core.background import gather_or_cancel, read_beside
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now as _now
@@ -32,7 +32,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.naming import SENTINEL, is_mirror_name, named
+from server.core.naming import SENTINEL, is_mirror_name, is_shadow, named, shadow_of, target_of
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.knowledge.app import source_access
@@ -502,27 +502,33 @@ async def _write_decision(
     entities: Sequence[str] = (),
     label: LabelSet | None = None,
 ) -> WrittenDecision:
-    """Memory row + record under one key; returns the record's id and the row as stored.
-    The row goes first: a delete keeps the record only while its writer's row is live, so
-    that row must exist before the record does. `entities` go on the row as memory.set
-    stores a writer's, but never on a 'high' row, as the entity extractor mines no 'high'
-    text; with none, memory.set keeps the head's when the text is the head's, and the
-    entity extractor reads the row otherwise. `if_match_sha256` makes the row write
-    conditional on the live row's hash (memory.set answers 409 PRECONDITION_FAILED
-    otherwise); `carried_pin` keeps a pinned row's pin and says who made it
-    (`provenance.carried_pin`; None: the row is not pinned). `revises` is the record an outcome
-    read: a re-record since then may leave the row's hash as it was, so the record is
-    checked again before the row and before the record are written. `label` is the label
-    a caller with no request derived for the row (`labels.derive_label`), which the row
-    write stores with its removal entries as it stores a computed one; it drops namespaces
-    and names none, since the record is kept only beside a row of the namespace itself,
-    never its derived shadow. The record carries the removals of its row as stored
-    (`write_record`), those the replaced version carried included, so a rewrite of a
-    decision keeps them on its record too. A row whose publication is pending
-    (`set_kind_row`) still gets its record, with the removals Postgres holds on it, and is
-    returned as Postgres holds it, with `WrittenDecision.pending`. Under Postgres a row
-    deleted before the record write, which retires the record, refuses with 409 once the
-    record is written, and so does a pending row deleted before its head is read.
+    """Memory row + record under one key of `namespace`, the namespace the decision is
+    stored for, never its derived shadow; returns the record's id and the row as stored. The
+    row goes first: a delete keeps the record only while its writer's row is live, so that
+    row must exist before the record does. memory.set lands the row beside the version it
+    replaces: in the namespace's derived shadow, with that version's label, for a decision a
+    labelled write stored there (`labels.stored_label`); the record is kept in the namespace
+    whichever name holds the row, and stays live while its writer's shared row is live under
+    either name (`records._LIVE_KIND_ROWS`). `entities` go on the row as memory.set stores a
+    writer's, but never on a 'high' row, as the entity extractor mines no 'high' text; with
+    none, memory.set keeps the head's when the text is the head's, and the entity extractor
+    reads the row otherwise. `if_match_sha256` makes the row write conditional on the live
+    row's hash (memory.set answers 409 PRECONDITION_FAILED otherwise); `carried_pin` keeps a
+    pinned row's pin and says who made it (`provenance.carried_pin`; None: the row is not
+    pinned). `revises` is the record an outcome read: a re-record since then may leave the
+    row's hash as it was, so the record is checked again before the row and before the
+    record are written. `label` is the label a caller with no request derived for the row
+    (`labels.derive_label`), which the row write stores with its removal entries as it
+    stores a computed one; it drops namespaces and names none: the record carries no label
+    entry and is read by every reader of the namespace, so a decision write stores its row
+    in the shadow only over a version stored there, whose label it keeps. The record
+    carries the removals of its row as stored (`write_record`), those the replaced version
+    carried included, so a rewrite of a decision keeps them on its record too. A row whose
+    publication is pending (`set_kind_row`) still gets its record, with the removals
+    Postgres holds on it, and is returned as Postgres holds it, with
+    `WrittenDecision.pending`. Under Postgres a row deleted before the record write, which
+    retires the record, refuses with 409 once the record is written, and so does a pending
+    row deleted before its head is read.
 
     The record holds every SCHEMA_FIELDS name, so the schema gains the fields it lacks
     first, for an outcome as for a record. The schema reads, there and in the record
@@ -543,6 +549,8 @@ async def _write_decision(
 
     if label is not None and label.stored_apart:
         raise ValueError("a decision cannot carry a label that names a namespace")
+    if is_shadow(namespace):
+        raise ValueError("a decision is written under the namespace it is stored for")
     with own_write_reads():
         await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
     if is_mirror_name(namespace):
@@ -585,11 +593,9 @@ async def _write_decision(
     if stored is not None:
         held: dict[str, Any] | None = stored._row
     else:
-        # Pending: the row as Postgres holds it, ClickHouse not yet; None once deleted, and
-        # the record write then retires its record.
-        ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
-        head = (await memory_rows_by_identity_keys([ident])).get(ident)
-        held = None if head is None else head.model_dump()
+        # Pending: the row as Postgres holds it, ClickHouse not yet, under whichever name
+        # it landed; None once deleted, and the record write then retires its record.
+        held = await _pending_row(org, namespace, (agent, user_id, session_id), key)
     await check_revised()
     with own_write_reads():
         rec_out = await write_record(
@@ -629,6 +635,25 @@ async def _write_decision(
         except Exception as e:  # noqa: BLE001 — the decision is written
             log.warning("decision: closing record check failed for %s: %s", key, e)
     return WrittenDecision(record_id, stored._row, payload)
+
+
+async def _pending_row(
+    org: str, namespace: str, writer: tuple[str, str, str], key: str
+) -> dict[str, Any] | None:
+    """The row a decision write whose publication is pending stored, as Postgres holds it:
+    the newest shared head of `writer` (agent, user_id, session_id) at `key`, under
+    `namespace` or its derived shadow, where memory.set lands the row beside a version a
+    labelled write stored there; None with none live. A person's kept version there is
+    never it."""
+    agent, user_id, session_id = writer
+    idents = [
+        (org, name, agent, user_id or "-", session_id or "-", key)
+        for name in (namespace, shadow_of(namespace))
+    ]
+    heads = await memory_rows_by_identity_keys(idents)
+    shared = [h for h in heads.values() if not label_scope.holds_kept(h.input_namespaces)]
+    newest = max(shared, key=lambda h: int(h.version), default=None)
+    return None if newest is None else newest.model_dump()
 
 
 async def set_decision_row(
@@ -771,7 +796,8 @@ async def write_version(
     refuses), and the key's revision kept, read inside the write's own consistency. Either
     version keeps the category and scenario of `writer`'s record (`version_payload`), so
     it is stored with the strictest of its source's class, the row's and that record's
-    (`kept_class`), its row and its record alike."""
+    (`kept_class`), its row and its record alike. Either is written under the namespace the
+    decision is stored for, as `rewrite_decision` writes one."""
     from server.memory.app.write import served_sha256
 
     target = svc.parse_record_json(writer.record_json)
@@ -785,7 +811,7 @@ async def write_version(
     stage_tags = [PROPOSED_TAG] if inp.stage == "proposed" else []
     written = await _write_decision(
         org=row.org,
-        namespace=row.namespace,
+        namespace=target_of(row.namespace),
         agent=writer.agent,
         user_id=writer.user_id,
         session_id=writer.session_id,
@@ -878,7 +904,7 @@ async def _write_history(
         start,
     )
 
-    org, namespace, key = row.org, row.namespace, row.memory_key
+    org, namespace, key = row.org, target_of(row.namespace), row.memory_key
     await check_version_blacklist(org, namespace, payload)
     if is_mirror_name(namespace):
         payload = await decision_review_rights.owner_for_write(org, namespace, payload, target)
@@ -1765,12 +1791,17 @@ async def rewrite_decision(
     when either is a model's inference. A record that stores no class is read by the row
     alone. A rewrite that writes a source's statement (an accepted revision) names the
     class that statement declared as `own_class`, and the version stores the strictest
-    of the three, as a version the statement writes itself does (`write_version`)."""
+    of the three, as a version the statement writes itself does (`write_version`).
+
+    The version is written under the namespace the decision is stored for, beside its
+    record, whichever name holds `row`: over a row a labelled write stored in the
+    namespace's derived shadow, memory.set lands it there with that row's label, and the
+    record stays in the namespace (`_write_decision`)."""
     held = svc.parse_record_json(writer.record_json)
     before = svc.label_fields(held)
     return await _write_decision(
         org=row.org,
-        namespace=row.namespace,
+        namespace=target_of(row.namespace),
         agent=writer.agent,
         user_id=writer.user_id,
         session_id=writer.session_id,

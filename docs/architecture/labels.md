@@ -740,21 +740,30 @@ queue lists, and a status or attestation it writes never lands on a kept version
 served reads take the label scope of the namespace the decision is stored for
 (`naming.target_of`), whichever name holds the row, as its grants, its edges, its
 proposals and its decision record do; its review records and status writes go where the
-row is stored. A correction or an accepted revision rewrites the decision with no label
-beside its record, which the namespace alone keeps, so `decision.review` answers either of
-a decision stored in a shadow as for a decision with no live record, with nothing written.
-The review queue and the trust fields offer neither on such a decision, open or refused
-(`RowFacts.stored_apart`), and read the caller's grants on the namespace. Neither names
-`owner_inactive` for it, since `decision.review` corrects no decision stored there: the
-queue lists that kind, and the worklist's owner count counts it, from the namespace's own
-rows alone (`decision_owners.open_owned_sql`). `memory.get`, which serves a person their
-kept version of a decision when it is newer than the shared one, offers and refuses no
-review action on it. A caller that acts on the namespace's own rows reads
-them alone with `own_heads_by_ids`, under the scope's targets (`without_shadows`), so no
-shadow row is read or noted: the conflict mark, which flags no shadow row, a decision
-report, which reads none of the shadow's heads, the link suggestions and the kinds an
-accept writes on the namespace's own rows, and the team memory `memory.move_to_team`
-retires a note behind as one that holds its text. A change
+row is stored. A correction or an accepted revision reads the writer's live record in the
+namespace and writes the version there, beside it (`decision.rewrite_decision`), over the
+head the caller read: memory.set, which computes no label for it, lands the version beside
+a shadow's head with that head's label (`labels.stored_label`), and the record stays in
+the namespace. A decision's record is kept in the namespace whichever name holds its row,
+and stays live while its writer's shared row is live under either name: the reads of a
+record's live writer, the check a decision write makes once its record is written and the
+retirements that follow a delete or a supersede read both names, and a person's kept
+version keeps no record live (`records._LIVE_KIND_ROWS`, `pg_records._WRITER_LIVE`). The
+record carries that row's removals on ClickHouse, and a Postgres head is read by them: by
+the writer's live shared row in the shadow, else its row in the namespace, read as a row
+of the namespace, without the shadow's label set (`pg_records._WRITER_HEAD_OF`). The
+review queue and the trust fields read the caller's grants on the namespace, and offer,
+refuse and name on a decision stored in a shadow what they do on one stored in the
+namespace, `owner_inactive` included, which a correction settles. A caller not served the
+shadow's row is answered as for an id no namespace holds, before any read of the
+decision's record. `memory.get`, which serves a person their kept version of a decision
+when it is newer than the shared one, offers and refuses no review action on it and names
+no `owner_inactive`. A caller that acts on the namespace's own rows reads them alone with
+`own_heads_by_ids`, under the scope's targets (`without_shadows`), so no shadow row is
+read or noted: the conflict mark, which flags no shadow row, a decision report, which
+reads none of the shadow's heads, the link suggestions and the kinds an accept writes on
+the namespace's own rows, and the team memory `memory.move_to_team` retires a note behind
+as one that holds its text. A change
 request reads a memory's shared heads under both names with no label check
 (`settling_heads_by_ids`), whoever may read them: it is settled by the memory's one shared
 head, and stays open while each name holds one, and it is filed, shown and decided on the
@@ -1807,9 +1816,9 @@ person. Who reads such a decision is the current list of the item it governs fro
   candidates off every decision that lacks them.
 - **Refusals.** When the label names a namespace (the document's own label does, or the
   decisions go to another namespace whose readers do not all read the document's),
-  nothing is mined and the run reports why: a decision's record is kept only beside its
-  writer's row in the namespace itself, so a decision stored in the derived shadow would
-  lose its record.
+  nothing is mined and the run reports why: a decision's record is kept in the namespace
+  itself with no label entry, so every reader of the namespace would read the decision's
+  text in it, whichever name held its row.
 - **Waits.** A label that cannot be stored yet (`rollout_incomplete`) or read
   (`derivation_pending`) stops the run too, as a wait (`ExtractReport.label_wait`), and so
   do removals until every live build keeps them on a decision's record
@@ -3441,9 +3450,10 @@ reads attribute, 422 `derived_from_mirror`, and write nothing
 (`labels.refuse_drawn_from_items`). A decision, its outcome and its corrected fields are
 served to every reader of its namespace, `memory.for_file` and `decision.precedents` among
 them, and `decision.pr_block` renders them into pull requests; a review record's note and
-reason are served to the namespace's writers. A decision's record is kept only beside its
-row in the namespace itself ([mined decisions](#mined-decisions)), where no item's list is
-checked, so it can be neither kept nor labelled. The reads that attribute the text are
+reason are served to the namespace's writers. A decision's record is kept in the
+namespace itself whichever name holds its row ([mined decisions](#mined-decisions)), with
+no label entry, and no item's list is checked there, so it can be neither kept nor
+labelled. The reads that attribute the text are
 those that settle a line: the item entries of its run and of its token run
 (`labels._write_evidence`). While they are not all recorded the call is held 503
 `derivation_pending`, as a memory write is. As a line, it answers 503 `rollout_incomplete`

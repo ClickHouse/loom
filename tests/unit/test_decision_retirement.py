@@ -1550,3 +1550,164 @@ async def test_the_record_read_takes_the_stage_from_its_writers_row(
     other.update(memory_key=key, tags=["decision", PROPOSED_TAG])
     await local.insert("loom.memory", [other])
     assert (await h._decision_records(local, "o", "n", [key]))[key]["stage"] == "decided"
+
+
+# The namespace's derived shadow, where a labelled write stores a decision's row; its record
+# stays in the namespace.
+_SHADOW = "n~derived"
+
+
+def _stored_apart(row: dict[str, Any], *, kept_for: str = "") -> dict[str, Any]:
+    """`row` as a labelled write stores it in the derived shadow: under a label set, and for
+    a person's kept version (`kept_for`) with that person's kept entry."""
+    from server.core import label_scope
+
+    entry = label_scope.kept_entry(kept_for) if kept_for else "r1#0"
+    return {**row, "namespace": _SHADOW, "label_set_id": 21, "input_namespaces": [entry]}
+
+
+async def _moved_to_shadow(ch: KeptCH, version: int, *, kept_for: str = "") -> None:
+    """claude's row of _KEY, written at `version`, moved into the shadow as a labelled
+    write moves it: its version under the namespace tombstoned, the new one in the shadow."""
+    gone = _memory_row("claude", "decision", version + 1)
+    gone["tombstoned_at"] = gone["updated_at"]
+    await ch.insert("loom.memory", [gone])
+    moved = _stored_apart(_memory_row("claude", "decision", version + 2), kept_for=kept_for)
+    await ch.insert("loom.memory", [moved])
+
+
+@pytest.mark.asyncio
+async def test_a_record_stays_live_while_its_writers_shared_row_is_stored_in_the_shadow(
+    local: KeptCH,
+) -> None:
+    """A labelled write moved the writer's row into the namespace's derived shadow; the
+    record stays in the namespace. Fails when the record's writer is read, or the record
+    retired, by the namespace's rows alone: the writer then reads as having no live row,
+    so decision.review and decision.outcome answer that the decision has no live record,
+    and the closing check of a write, or a delete of another row of the key, retires the
+    record of a decision whose row still stands."""
+    from server.memory import store as memory_repo
+    from server.memory.store import records
+
+    version = await _write_decision_rows(local, "claude")
+    await _moved_to_shadow(local, version)
+    writer = await records.live_writer_record("o", "n", _KEY)
+    assert writer is not None and writer.agent == "claude"
+    await memory_repo.tombstone_kind_records(
+        "o", "n", [_KEY], schema="decision", version=version + 3
+    )
+    assert await _history() == ["active"]
+    # The shadow's row deleted too: no row of the writer is live under either name.
+    gone = _stored_apart(_memory_row("claude", "decision", version + 4))
+    gone["tombstoned_at"] = gone["updated_at"]
+    await local.insert("loom.memory", [gone])
+    assert await records.live_writer_record("o", "n", _KEY) is None
+    await memory_repo.tombstone_kind_records(
+        "o", "n", [_KEY], schema="decision", version=version + 5
+    )
+    assert await _history() == ["tombstoned", "active"]
+
+
+@pytest.mark.asyncio
+async def test_a_persons_kept_version_in_the_shadow_keeps_no_record_live(local: KeptCH) -> None:
+    """The writer's shared row is deleted while a person's kept version of it stands in
+    the shadow. Fails when the kept version, its person's own, keeps the record live: the
+    record is served to every reader of the namespace, and its writer deleted the decision
+    they all read."""
+    from server.memory import store as memory_repo
+    from server.memory.store import records
+
+    version = await _write_decision_rows(local, "claude")
+    await _moved_to_shadow(local, version, kept_for="ana")
+    assert await records.live_writer_record("o", "n", _KEY) is None
+    await memory_repo.tombstone_kind_records(
+        "o", "n", [_KEY], schema="decision", version=version + 3
+    )
+    assert await _history() == ["tombstoned", "active"]
+
+
+def _set_where_served(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """memory.set reduced to where a write with no label of its own stores its row: under
+    the name the key's served version is stored in, with that version's label columns
+    (`labels.stored_label`), after its `if_match_sha256` check over that version. Returns
+    the inputs."""
+    from server.memory.app.write import served_sha256
+    from server.memory.store import memory_rows_by_identity_keys
+
+    seen: list[Any] = []
+
+    async def _set(inp: Any) -> Any:
+        seen.append(inp)
+        assert inp._label is None  # a rewrite computes no label of its own
+        idents = [
+            (inp.org, ns, inp.agent, inp.user_id, inp.session_id, inp.memory_key)
+            for ns in (inp.namespace, f"{inp.namespace}~derived")
+        ]
+        heads = await memory_rows_by_identity_keys(idents)
+        (served,) = heads.values()
+        if served_sha256(served) != inp.if_match_sha256:
+            raise AssertionError("the rewrite is not over the version it read")
+        row = _memory_row(inp.agent, inp.memory_type, time.time_ns())
+        row.update(
+            namespace=served.namespace,
+            label_set_id=served.label_set_id,
+            input_namespaces=list(served.input_namespaces),
+            memory_key=inp.memory_key,
+            memory_id=str(served.memory_id),
+            value=inp.value,
+            tags=list(inp.tags),
+        )
+        await ch.insert("loom.memory", [row])
+        return SimpleNamespace(
+            version=row["version"], noop=False, memory_id=row["memory_id"], _row=row
+        )
+
+    monkeypatch.setattr("server.memory.app.write.handle_memory_set", _set)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_a_rewrite_of_a_decision_stored_in_the_shadow_keeps_its_row_there_and_its_record(
+    local: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """decision.review's correction of a decision whose row a labelled write stored in the
+    derived shadow (`rewrite_decision`). Fails when the version is written under any name
+    but the namespace, so the row would not land beside its label, or the record would
+    land in the shadow, where no read finds it; or when the closing check of the write
+    retires the new record because the namespace holds no live row of the writer."""
+    from server.memory.app import decision as h
+    from server.memory.app.write import served_sha256
+    from server.memory.store import memory_rows_by_identity_keys, records
+
+    await ensure_kind_schema("o", "n", KINDS["decision"])
+    version = await _write_decision_rows(local, "claude")
+    await _moved_to_shadow(local, version)
+    ident = ("o", _SHADOW, "claude", "-", "-", _KEY)
+    row = (await memory_rows_by_identity_keys([ident]))[ident]
+    writer = await records.live_writer_record("o", "n", _KEY)
+    assert writer is not None
+    seen = _set_where_served(local, monkeypatch)
+    await h.rewrite_decision(
+        row,
+        writer,
+        {**_SEEDED, "outcome": "hotfix"},
+        tags=["decision"],
+        if_match_sha256=served_sha256(row),
+    )
+    assert [i.namespace for i in seen] == ["n"]
+    live = await local.query_all(
+        "SELECT namespace, label_set_id FROM loom.memory FINAL "
+        "WHERE memory_key = {key:String} AND tombstoned_at IS NULL",
+        {"key": _KEY},
+    )
+    assert live == [{"namespace": _SHADOW, "label_set_id": 21}]
+    stored = await local.query_all(
+        "SELECT namespace, status, record_json FROM loom.memory_records FINAL "
+        "WHERE memory_key = {key:String} ORDER BY version",
+        {"key": _KEY},
+    )
+    assert [(r["namespace"], r["status"]) for r in stored] == [
+        ("n", "superseded"),
+        ("n", "active"),
+    ]
+    assert json.loads(stored[-1]["record_json"])["outcome"] == "hotfix"

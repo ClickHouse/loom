@@ -462,11 +462,8 @@ def test_every_read_of_decision_rows_takes_the_shared_version_alone() -> None:
     queue would list it, show its person's text and judge its records."""
     kinds = ("unconfirmed", "returned", "owner_inactive", "owner_unadmitted")
     sql = store.queue_keys_sql(_filters(kinds=kinds), _NAMES, _KEY_NAMES, after=False)
-    # m, the returned, owner_inactive and owner_unadmitted arms, and xm; the owner_inactive
-    # arm reads no row of the derived shadow, where every kept version is stored.
-    assert sql.count("FROM loom.memory FINAL") == 5
-    assert sql.count(SHARED_ROW_SQL) == 4
-    assert sql.count(f"NOT {naming.shadow_name_sql('namespace')}") == 1
+    # m, the returned, owner_inactive and owner_unadmitted arms, and xm
+    assert sql.count("FROM loom.memory FINAL") == sql.count(SHARED_ROW_SQL) == 5
     marked = store.marked_keys_sql(_NAMES, _KEY_NAMES, memory_key=False, after=False)
     assert marked.count("FROM loom.memory FINAL") == marked.count(SHARED_ROW_SQL) == 1
 

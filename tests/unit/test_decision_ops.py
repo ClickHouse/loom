@@ -288,12 +288,15 @@ def env(monkeypatch):
             sets = [
                 c
                 for c in calls["set"]
-                if c.memory_key == key and (c.agent, c.user_id, c.session_id) == ident[2:5]
+                if c.memory_key == key
+                and c.namespace == ns
+                and (c.agent, c.user_id, c.session_id) == ident[2:5]
             ]
             if sets and key not in ch.deleted:
                 out[ident] = SimpleNamespace(
                     memory_id=f"id-{key}",
                     version=len(sets),
+                    input_namespaces=(),
                     memory_type="decision",
                     namespace=ns,
                     agent=agent,
@@ -459,6 +462,73 @@ def test_a_derived_label_rides_the_row_and_its_record(env) -> None:
     assert len(calls["set"]) == 1
 
 
+def test_a_decision_is_written_under_the_namespace_it_is_stored_for(env) -> None:
+    """Fails when a decision write names the namespace's derived shadow: its record would
+    land there, where no read of a decision's records looks, and memory.set would store
+    the row under the shadow's own shadow."""
+    _ch, calls, h = env
+    with pytest.raises(ValueError, match="namespace it is stored for"):
+        asyncio.run(h.handle_decision_record(record_input(namespace="n~derived")))
+    assert calls["set"] == []
+
+
+def test_a_pending_rewrite_reads_its_row_under_the_name_it_landed(monkeypatch) -> None:
+    """Under Postgres a 'high' row's publication may be pending, and the decision write
+    reads the row as the authority holds it before it writes the record. Fails when that
+    read names the namespace alone: a rewrite of a decision a labelled write stored in the
+    derived shadow lands there, so the write would take its row for deleted, retire the
+    record and answer 409. A person's kept version beside it is never the row."""
+    from server.core import label_scope
+    from server.memory.app import decision as h
+    from server.memory.store import MemoryRow
+
+    def head(namespace: str, version: int, entries: list[str]) -> MemoryRow:
+        return MemoryRow.model_validate(
+            {
+                "memory_id": "00000000-0000-0000-0000-0000000000c1",
+                "org": "o",
+                "namespace": namespace,
+                "agent": "claude",
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "decision:k",
+                "memory_type": "decision",
+                "value": "v",
+                "confidence": 1.0,
+                "version": version,
+                "pinned": False,
+                "created_at": datetime(2026, 1, 1),
+                "expires_at": None,
+                "input_namespaces": entries,
+            }
+        )
+
+    held: dict[tuple[str, ...], MemoryRow] = {}
+    asked: list[list[tuple[str, ...]]] = []
+
+    async def by_keys(keys: list[tuple[str, ...]], **_: Any) -> dict[tuple[str, ...], MemoryRow]:
+        asked.append(list(keys))
+        return {k: held[k] for k in keys if k in held}
+
+    monkeypatch.setattr(h, "memory_rows_by_identity_keys", by_keys)
+    writer = ("claude", "", "")
+    target = ("o", "n", "claude", "-", "-", "decision:k")
+    shadow = ("o", "n~derived", "claude", "-", "-", "decision:k")
+    held[shadow] = head("n~derived", 5, ["r1#0"])
+    row = asyncio.run(h._pending_row("o", "n", writer, "decision:k"))
+    assert asked == [[target, shadow]]
+    assert row is not None and (row["namespace"], row["version"]) == ("n~derived", 5)
+    # Both names hold a shared head: the newest is the one the write stored.
+    held[target] = head("n", 4, [])
+    row = asyncio.run(h._pending_row("o", "n", writer, "decision:k"))
+    assert row is not None and row["namespace"] == "n~derived"
+    held[shadow] = head("n~derived", 6, [label_scope.kept_entry("ana")])
+    row = asyncio.run(h._pending_row("o", "n", writer, "decision:k"))
+    assert row is not None and row["namespace"] == "n"
+    del held[target]
+    assert asyncio.run(h._pending_row("o", "n", writer, "decision:k")) is None
+
+
 @pytest.mark.parametrize("postgres", [False, True])
 def test_the_record_retires_where_the_writers_row_is_gone(env, monkeypatch, postgres) -> None:
     """The record write retires the record when the writer's row was deleted before it:
@@ -476,8 +546,8 @@ def test_the_record_retires_where_the_writers_row_is_gone(env, monkeypatch, post
 def _publication_pending(monkeypatch, h, heads: dict[str, Any]) -> list[Any]:
     """Under Postgres: memory.set stores the row, then answers its publication pending, as
     for a 'high' row the lanes have not published by its lease's end, and the head of a
-    writer's key reads `heads` (by key, its row as dumped). Returns the keys the head read
-    asked."""
+    writer's key reads `heads` (by key, its row as dumped, under the namespace). Returns
+    the keys the head read asked."""
     from server.core import pg_lease
     from server.memory.app import write as write_mod
 
@@ -492,9 +562,11 @@ def _publication_pending(monkeypatch, h, heads: dict[str, Any]) -> list[Any]:
     async def rows_by_identity(idents):
         asked.extend(idents)
         return {
-            ident: SimpleNamespace(model_dump=lambda key=ident[5]: dict(heads[key]))
+            ident: SimpleNamespace(
+                model_dump=lambda key=ident[5]: dict(heads[key]), input_namespaces=(), version=1
+            )
             for ident in idents
-            if ident[5] in heads
+            if ident[5] in heads and ident[1] == "n"
         }
 
     monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: True))
@@ -531,7 +603,7 @@ def test_under_postgres_a_pending_row_is_recorded_linked_and_supersedes(env, mon
     assert [r.memory_key for r in calls["record"]] == [key]
     assert calls["flags"] == [(True, False)] and "tombstone" not in calls
     assert [ln.relation for ln in calls["link"]] == ["caused", "influenced"]
-    assert asked == [("o", "n", "claude", "-", "-", key)]
+    assert asked == [("o", ns, "claude", "-", "-", key) for ns in ("n", "n~derived")]
     assert behind == [([old], key, held)]
     assert calls["resting"] == []  # read only for an answer
 
@@ -609,7 +681,8 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
     }
     assert len(calls["record"]) == 1 and calls["flags"] == [(True, False)]
     assert calls["link"] == [] and superseded == [] and "tombstone" not in calls
-    assert asked == ([("o", "n", "claude", "-", "-", key)] if pending else [])
+    read = [("o", ns, "claude", "-", "-", key) for ns in ("n", "n~derived")]
+    assert asked == (read if pending else [])
 
 
 def test_under_postgres_an_outcome_whose_row_is_pending_is_recorded_and_credited(

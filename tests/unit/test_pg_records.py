@@ -939,6 +939,67 @@ async def test_a_writer_with_no_live_row_leaves_no_head(
     assert records[2]["version"] > records[1]["version"] and retired
 
 
+async def test_a_record_stays_while_its_writers_shared_row_is_live_under_either_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A labelled write stores a decision's row in the namespace's derived shadow while its
+    record head stays in the namespace. Fails when a statement that decides whether a head
+    stays (a record write's check of its writer, the read of the live writer's head, a
+    retirement or a supersede) reads the namespace's rows alone, so the record of a
+    decision whose row stands in the shadow is retired or read as having no live writer;
+    or when it counts a person's kept version, its person's own, as the writer's row."""
+    either = "m.namespace IN (r.namespace, r.namespace || '~derived')"
+    kept = (
+        "AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(m.row->'input_namespaces') "
+        "AS e(entry) WHERE starts_with(e.entry, 'user:') AND right(e.entry, 5) = '#kept')"
+    )
+    sent: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any) -> None:
+        sent.append(sql)
+
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    assert await pg_records.live_writer_head("acme", "team", "decision", "k1") is None
+    deciding = [
+        pg_records._WRITER_ROW,
+        *sent,
+        pg_records._delete_orphan_heads_sql(False),
+        pg_records._delete_orphan_heads_sql(True),
+    ]
+    assert len(deciding) == 4
+    for sql in deciding:
+        # The label a head is read by reads both names too: the test is of what keeps it.
+        live = sql.replace(pg_records._WRITER_LABEL, "")
+        assert either in live and kept in live, sql
+
+
+def test_a_record_is_read_by_its_writers_live_shared_row_under_either_name() -> None:
+    """A Postgres head is read by its writer's memory row at the key. Fails when that row
+    is the one under the namespace alone: a decision whose row a labelled write stored in
+    the derived shadow would be read by the version that write left behind, and a
+    correction's record served to a reader the shadow row's removals leave out, which
+    ClickHouse, where the record carries that row's removals, does not serve. Fails too
+    when the shadow row lends the head its label set or entries, which only a shadow's
+    rows take, or when a person's kept version or a deleted shadow row is the row read."""
+    hidden = pg_records._WRITER_HIDDEN.format(admits="ADMITS")
+    for sql in (pg_records._WRITER_LABEL, hidden):
+        assert "m.namespace IN (r.namespace, r.namespace || '~derived')" in sql, sql
+        # The shadow's row only while live and shared, and first.
+        assert (
+            "AND (m.namespace = r.namespace OR (m.row->>'tombstoned_at' IS NULL AND NOT EXISTS "
+            "(SELECT 1 FROM jsonb_array_elements_text(m.row->'input_namespaces') AS e(entry) "
+            "WHERE starts_with(e.entry, 'user:') AND right(e.entry, 5) = '#kept')))"
+        ) in sql, sql
+        assert "ORDER BY m.namespace = r.namespace LIMIT 1" in sql, sql
+        # Read as a row of the namespace, with its removals alone.
+        assert "SELECT r.namespace AS namespace, m.memory_id, m.content_sha256, " in sql
+        assert (
+            "CASE WHEN m.namespace = r.namespace THEN m.row "
+            "ELSE m.row - 'input_namespaces' - 'label_set_id' END AS row"
+        ) in sql, sql
+    assert hidden.endswith(" m WHERE NOT ADMITS)")
+
+
 async def test_a_first_write_of_a_key_has_nothing_to_supersede(
     monkeypatch: pytest.MonkeyPatch, written: list[Any]
 ) -> None:
