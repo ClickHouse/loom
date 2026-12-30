@@ -7,9 +7,10 @@ the window (`served.by_key_sql`) and keeps `lim` rows of each kind after the ord
 the kind's whole count beside every row. Both reads of `loom.memory` take the request's
 namespace condition (`label_scope`) on that table after the merge, as the Review queue's
 count does (`conflicts.count_review`), so the caller's own rows of a set read on its own
-rows, and a version an open publication request names, wait there too. The kinds whose
-settle op reads no requested version (`UNREQUESTED_KINDS`) take that condition without
-one as well. The rows of the changed-evidence kind are those the caller names by id.
+rows, and a version an open publication request names, wait there too. The kinds that
+report on the namespace's rows (`UNREQUESTED_KINDS`) take that condition without the
+requested versions as well. The rows of the changed-evidence kind are those the caller
+names by id.
 """
 
 from __future__ import annotations
@@ -45,10 +46,12 @@ KIND_SQL: dict[str, str] = {
     DUPLICATE: DUPLICATE_SQL,
 }
 
-# The kinds whose settle op answers a version an open publication request names as
-# missing (`memory.verify`, `memory.dedup_resolve`): their rows take the namespace
-# condition without the requested versions (`label_scope.without_requested`), as
-# `memory.dedup_list` lists its clusters.
+# The kinds that report on the namespace's rows, a verification gone stale and a stored
+# duplicate: as a read that reports on a namespace's rows does (`namespace.validate`'s
+# checks), their rows take the namespace condition without the versions open publication
+# requests let in (`label_scope.without_requested`), as `memory.dedup_list` lists its
+# clusters. The conflict and proposal kinds count what the Review queue counts, a
+# requested proposal among them.
 UNREQUESTED_KINDS = ("stale_verification", DUPLICATE)
 
 

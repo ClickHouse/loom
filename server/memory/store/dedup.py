@@ -359,9 +359,9 @@ async def find_duplicate_clusters(
     duplicates per cluster in the groupArray.
 
     The label condition names `loom.memory`, so the caller's own duplicates of a set read
-    on its own rows are listed, as the worklist's duplicate kind lists them; it reads no
-    version an open publication request lets in, which `memory.dedup_resolve` answers as
-    missing.
+    on its own rows are listed, as the worklist's duplicate kind lists them; as a listing
+    that reports on the namespace's rows, it reads no version an open publication request
+    lets in.
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "lim": int(limit)}

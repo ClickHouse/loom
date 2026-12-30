@@ -1,7 +1,14 @@
 """The Review queue's conflict count on clickhouse-local against the real loom.memory table:
 two conflicted rows that name each other are one conflict, a row that several conflicted
 rows name back is one conflict with each, and a conflicted row that no conflicted row in
-the read scope names back is one conflict on its own. The row count stays beside it."""
+the read scope names back is one conflict on its own. The row count stays beside it.
+
+Under a scope that reads a set of the derived shadow on the caller's own rows alone and
+lets in a requested version, the reads beside that count take the same rows: the
+worklist's ranking (`worklist.ranked`) counts what the Review queue counts and sums the
+served reads of the copies it lists alone, its stale-verification and duplicate kinds
+list no requested version, and the duplicate clusters (`dedup.find_duplicate_clusters`)
+hold the duplicates the worklist lists."""
 
 from __future__ import annotations
 
@@ -137,19 +144,22 @@ def _shadow_row(
     *,
     status: str = "proposed",
     namespace: str = "n~derived",
+    key: str = "",
+    session_id: str = "-",
     **columns: str,
 ) -> str:
     """A row of `status` stored in `namespace`, the derived shadow unless named, under
     label set `label`, written by `actor` with the content hash `sha` and the String
-    `columns` given."""
+    `columns` given, at `key` (`k-<name>` unless named) in `session_id`."""
     names = "".join(f", {c}" for c in columns)
     values = "".join(f", '{v}'" for v in columns.values())
     entries = "['r1#0']" if label else "[]"
+    key = key or f"k-{name}"
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         f"memory_id, version, status, actor, label_set_id, input_namespaces, content_sha256"
-        f"{names}) VALUES ('o', '{namespace}', 'a', '-', '-', 'k-{name}', '{_id(name)}', 1, "
-        f"'{status}', '{actor}', {label}, {entries}, '{sha}'{values})"
+        f"{names}) VALUES ('o', '{namespace}', 'a', '-', '{session_id}', '{key}', "
+        f"'{_id(name)}', 1, '{status}', '{actor}', {label}, {entries}, '{sha}'{values})"
     )
 
 
@@ -215,17 +225,28 @@ async def test_the_worklist_counts_the_proposals_and_conflicts_the_review_count_
     """The worklist's proposal and conflict kinds take the Review count's predicates
     (`worklist.KIND_SQL`), and under the same scope its totals are the count's: the
     caller's own shadow proposal and the requested version wait in it too, with the served
-    reads of the copy it lists and of no other writer's. Fails when the worklist's read
-    names no table, which lists neither, or when its served read names none, which sums no
-    read of the caller's own row."""
+    reads of the copy it lists and of no other writer's copy of the same key. Fails when
+    the worklist's read names no table, which lists neither, when its served read names
+    none, which sums no read of the caller's own row, or when that read takes the names
+    alone, which sums the other writer's copy too."""
     from datetime import date
 
     from server.memory.store import worklist
 
     _own_and_requested(monkeypatch)
     rows = (_row("a1", ["b1"]), _row("b1", ["a1"]), _row("p0", [], status="proposed"))
-    served = (_served("p1"), _served("p2"))
-    setup = (ddl("memory"), ddl("memory_served_daily"), *rows, *_SHADOW_PROPOSALS, *served)
+    # Another writer's copy of `k-p1` in set 7, in a session of its own so the merge keeps
+    # both, which the scope does not read.
+    theirs = _shadow_row("p3", "sa:y", key="k-p1", session_id="s2")
+    served = (_served("p1"), _served("p2"), _served("p3"))
+    setup = (
+        ddl("memory"),
+        ddl("memory_served_daily"),
+        *rows,
+        *_SHADOW_PROPOSALS,
+        theirs,
+        *served,
+    )
     conflicted, proposed, _ = await _counts(*rows, *_SHADOW_PROPOSALS)
     ranked = await worklist.ranked(
         "o",
@@ -253,11 +274,11 @@ async def test_the_worklist_counts_the_proposals_and_conflicts_the_review_count_
 # A verified hash the rows' content no longer matches.
 _OLD = "d" * 64
 
-# Shadow rows of the kinds whose settle op reads no requested version, beside a requested
+# Shadow rows of the kinds that report on the namespace's rows, beside a requested
 # proposal: the caller's own stale verification and duplicate of set 7, the requested
 # versions of set 9 in the same states, and another writer's duplicate of set 7. A
 # duplicate of the target's points at the same canonical.
-_SETTLED_UNREQUESTED = (
+_REPORTED_ROWS = (
     _shadow_row("q1", "sa:y", 9, _SHA),
     _shadow_row("s1", "sa:x", status="active", verified_by="v", verified_sha256=_OLD),
     _shadow_row("s2", "sa:y", 9, _SHA, status="active", verified_by="v", verified_sha256=_OLD),
@@ -269,13 +290,13 @@ _SETTLED_UNREQUESTED = (
 
 
 @pytest.mark.asyncio
-async def test_the_worklist_lists_no_requested_version_its_settle_op_reads_as_missing(
+async def test_the_worklist_lists_no_requested_version_in_a_kind_that_reports_on_the_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A requested version waits as a proposal, which `memory.proposal_decide` settles,
-    and never as a stale verification or a duplicate, which `memory.verify` and
-    `memory.dedup_resolve` answer as missing; the caller's own rows of those kinds wait
-    there. Fails when those kinds take the whole condition, which lists `s2` and `d2`."""
+    """A requested version waits as a proposal, as the Review queue counts it, and never
+    as a stale verification or a duplicate, kinds that report on the namespace's rows; the
+    caller's own rows of those kinds wait there. Fails when those kinds take the whole
+    condition, which lists `s2` and `d2`."""
     from datetime import date
 
     from server.memory.store import worklist
@@ -287,7 +308,7 @@ async def test_the_worklist_lists_no_requested_version_its_settle_op_reads_as_mi
         date(2026, 1, 1),
         10,
         scope=WHOLE_NAMESPACE,
-        ch=_LocalCH(ddl("memory"), ddl("memory_served_daily"), *_SETTLED_UNREQUESTED),  # type: ignore[arg-type]
+        ch=_LocalCH(ddl("memory"), ddl("memory_served_daily"), *_REPORTED_ROWS),  # type: ignore[arg-type]
     )
     keys: dict[str, set[str]] = {}
     for r in ranked:
@@ -313,7 +334,7 @@ async def test_the_duplicate_clusters_hold_the_duplicates_the_worklist_lists(
     [cluster] = await dedup.find_duplicate_clusters(
         "o",
         "n",
-        ch=_LocalCH(ddl("memory"), *_SETTLED_UNREQUESTED),  # type: ignore[arg-type]
+        ch=_LocalCH(ddl("memory"), *_REPORTED_ROWS),  # type: ignore[arg-type]
     )
     assert cluster.canonical_id == _id("c0")
     assert sorted(str(d[1]) for d in cluster.dups) == ["k-d0", "k-d1"]

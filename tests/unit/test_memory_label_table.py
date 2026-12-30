@@ -25,9 +25,9 @@ from tests.unit.label_reads import Function, Module
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# The functions whose `label_scope.where` calls on `loom.memory` still name no table, so
-# each leaves out the caller's own rows of a set read on those rows alone. Each names the
-# table in a change of its own.
+# The functions whose `label_scope.where` (or `where_stored`) calls on `loom.memory` still
+# name no table, so each leaves out the caller's own rows of a set read on those rows
+# alone. Each names the table in a change of its own.
 NO_TABLE: frozenset[str] = frozenset(
     {
         "server.identity.app.namespace_catalog:_scans",
@@ -104,8 +104,9 @@ def _names_table(call: ast.Call) -> bool:
 
 @pytest.fixture(scope="module")
 def memory_reads() -> dict[str, list[tuple[str, bool]]]:
-    """Each function that reads `loom.memory` and calls `label_scope.where` in its own
-    body, by key: each call's place and whether it names the table."""
+    """Each function that reads `loom.memory` and calls `label_scope.where` (or
+    `where_stored`) in its own body, by key: each call's place and whether it names the
+    table."""
     index = label_reads.analyse(label_reads.server_modules(ROOT))
     out: dict[str, list[tuple[str, bool]]] = {}
     for m in index.values():
@@ -120,9 +121,10 @@ def memory_reads() -> dict[str, list[tuple[str, bool]]]:
 def test_every_where_on_loom_memory_names_the_table(
     memory_reads: dict[str, list[tuple[str, bool]]],
 ) -> None:
-    """Fails when a function reads `loom.memory` with a `label_scope.where` condition that
-    names no table and is not listed in NO_TABLE: under that condition the caller's own
-    rows of a set read on those rows alone are never read."""
+    """Fails when a function reads `loom.memory` with a `label_scope.where` (or
+    `where_stored`) condition that names no table and is not listed in NO_TABLE: under
+    that condition the caller's own rows of a set read on those rows alone are never
+    read."""
     missing = sorted(
         f"{place} {key}"
         for key, calls in memory_reads.items()
@@ -131,8 +133,8 @@ def test_every_where_on_loom_memory_names_the_table(
         if not named
     )
     assert missing == [], (
-        'pass table="loom.memory" to label_scope.where, with requested=False for a read '
-        "that reports on the namespace or reads beside an answer"
+        'pass table="loom.memory" to label_scope.where (or where_stored), with '
+        "requested=False for a read that reports on the namespace or reads beside an answer"
     )
 
 
