@@ -243,6 +243,15 @@ async def test_package_dictionary_writes_can_bypass_the_branch(suffix: str) -> N
     assert not await _inspect(edits={_MODULE: _FILES[_MODULE] + suffix + "\n"})
 
 
+@pytest.mark.parametrize(
+    ("path", "name"),
+    [(_MODULE, "normalize"), (_MODULE, "tracking"), (_FORMAT, "normalize")],
+)
+async def test_a_class_can_write_to_the_module_namespace(path: str, name: str) -> None:
+    suffix = f"class Setup:\n    global {name}\n    {name} = str\n"
+    assert not await _inspect(edits={path: _FILES[path] + suffix})
+
+
 async def test_a_match_in_the_preview_still_needs_its_own_opening() -> None:
     hits = [_row(_MODULE, _FILES[_MODULE]), _row(_NOTES, _FILES[_NOTES])]
     assert await _inspect(hits=hits) == _MATCH

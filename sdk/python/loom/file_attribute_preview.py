@@ -22,7 +22,7 @@ from loom.file_selection import (
     _locations,
     _ordered_anchors,
 )
-from loom.file_subjects import _module_path, absolute_import, named_import
+from loom.file_subjects import _module_path, _scope, absolute_import, named_import
 from loom.file_validators import _bindings
 from loom.pointers import _TEST_PATH
 
@@ -41,8 +41,9 @@ def _child(init: str, name: str, files: set[str]) -> bool:
 
 
 def _replaced(tree: ast.Module, watched: set[str]) -> bool:
-    # Class bodies execute on import. Also check writes through the namespace
-    # dictionary and setattr, which do not bind a local name.
+    # Even a nested class can redirect its assignment to a module global.
+    if watched & _scope(tree).redirected:
+        return True
     for receiver, name in _mutations(tree, namespace_aliases=True):
         if name in watched or name in ("__dict__", "__class__"):
             return True
