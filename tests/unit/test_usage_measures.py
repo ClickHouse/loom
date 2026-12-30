@@ -10,6 +10,7 @@ definitions."""
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,7 +21,7 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import pg, pg_groups, replicas
+from server.core import pg, pg_groups, replicas, request_work
 from server.core.ch_params import FIELD_BYTES
 from server.core.vectors.index import budget
 from server.core.vectors.index import build as index_build
@@ -671,3 +672,145 @@ def test_compute_reads_every_replica_with_the_orgs_quota_key(
     ((table, params),) = seen
     assert (table, params["org_key"]) == ("system.query_log", "acme:")
     assert "keys" not in params
+
+
+# The request's own work in the case below: the ledger's read of the viewer's namespace.
+LEDGER_ROWS = 30
+# The rows each build unit holds in a state table: method, build, reset, graph and more.
+UNIT_ROWS = 6
+
+
+def _noted(rows: int, comments: list[str]) -> None:
+    """One ClickHouse statement that read `rows` rows (100 bytes a row), noted on the bound
+    work as the client notes a statement's summary, and the `log_comment` the client would
+    send with it."""
+    from server.core import ch as ch_module
+
+    request_work.note_ch_summary(
+        {"read_rows": rows, "read_bytes": 100 * rows, "elapsed_ns": 1_000_000}
+    )
+    comments.append(ch_module.query_settings().get("log_comment", ""))
+
+
+async def _viewer_summary(
+    monkeypatch: pytest.MonkeyPatch, measure: str, *, others: bool
+) -> tuple[dict[str, Any], tuple[int, int, int], str, list[str]]:
+    """The answer, the counted work, the `Server-Timing` and the `log_comment` of each
+    statement, the ledger's first, of an org-wide `cost.summary` of `measure` by
+    namespace, in its own HTTP request, by a member of team-a alone. Each
+    measure's reads read what they read in production past that scope: every build unit of
+    the org in each state table (`index_state.org_build_states`) and the names that hold a
+    graph (`auth.context.admitted`), each table's parts on the replica, every statement of
+    the window in the query log. With `others` team-b holds a graph of each plane, rows
+    and statements as well."""
+    from server.auth import context as auth_context
+    from server.core import ch as ch_module
+    from server.core.vectors.index import state as index_state
+    from server.knowledge.app.vector_index_build import DOCUMENTS
+    from server.memory.app.vector_index_build import MEMORY
+    from server.transport.http import server_timing_header
+
+    graphs = {"team-a": 4096, **({"team-b": 8192} if others else {})}
+    comments: list[str] = []
+    tables = {plane.spec.state_table: plane.spec for plane in (DOCUMENTS, MEMORY)}
+
+    class StateCH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            (spec,) = [s for s in tables.values() if sql == index_state.sql(s).org_build_states]
+            _noted(UNIT_ROWS * len(graphs), comments)
+            return [
+                {
+                    "org": params["org"],
+                    "namespace": ns,
+                    "method": vi.HNSW,
+                    "build": vi.READY,
+                    "build_detail": json.dumps(_counted(n)),
+                }
+                for ns, n in graphs.items()
+            ]
+
+    class NamesCH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            assert "arrayJoin({admit_names:Array(String)})" in sql, sql
+            _noted(len(params["admit_names"]), comments)
+            return [{"namespace": n} for n in params["admit_names"] if n in params["ns_list"]]
+
+    async def scope(org: str) -> Any:
+        return auth_context.OrgScopeFilter(
+            accessible=True,
+            where=" AND namespace IN {ns_list:Array(String)}",
+            params={"ns_list": ["team-a"]},
+            names=("team-a",),
+        )
+
+    async def summary_reads(*_: Any, **__: Any) -> Any:
+        _noted(LEDGER_ROWS, comments)
+        return [], None, 0, 0.0
+
+    async def storage(org: str, scope_where: str, scope_params: Any, *, ch: Any) -> Any:
+        _noted(100 + (50 if others else 0), comments)
+        return {"team-a": 1000}
+
+    async def compute_rows(*_: Any, **__: Any) -> Any:
+        _noted(400 + (70 if others else 0), comments)
+        return [], 0.5
+
+    async def compute_from(*_: Any, **__: Any) -> Any:
+        _noted(20 + (5 if others else 0), comments)
+        return TODAY
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    monkeypatch.setattr(index_state, "_default_client", lambda: StateCH())
+    monkeypatch.setattr(ch_module, "get_client", lambda: NamesCH())
+    monkeypatch.setattr(auth_context, "resolve_org_scope", scope)
+    monkeypatch.setattr(cost_app, "get_client", lambda: object())
+    monkeypatch.setattr(cost_app, "_summary_reads", summary_reads)
+    monkeypatch.setattr(usage_measures, "storage_by_namespace", storage)
+    monkeypatch.setattr(usage_measures, "compute_rows", compute_rows)
+    monkeypatch.setattr(usage_measures, "compute_from", compute_from)
+    inp = CostSummaryInput(
+        org="acme",
+        from_date=TODAY,
+        to_date=TODAY,
+        group_by=["namespace"],
+        measures=[measure],  # type: ignore[list-item]
+    )
+    bag = request_work.RequestWork()
+    with (
+        request_work.http_owner({}),
+        request_work.bind(bag),
+        ch_module.query_tag("cost.summary req-1"),
+    ):
+        out = await cost_app.handle_cost_summary(inp)
+        timing = server_timing_header(5, narrowed=False)
+    work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+    return out.model_dump(), work, timing, comments
+
+
+@pytest.mark.parametrize("measure", ["storage", "index_memory", "compute"])
+def test_a_measure_counts_no_work_on_the_request_whatever_other_namespaces_hold(
+    monkeypatch: pytest.MonkeyPatch, measure: str
+) -> None:
+    """A measure reads past the viewer's scope (other namespaces' build units, each table's
+    parts, every org's statements in the query log), so its reads are the request's
+    private work: the viewer's `ch` part of `Server-Timing` and the ledger figures count
+    the ledger's read alone, the same whether team-b holds anything or not, and the answer
+    holds team-a's figure alone. A measure's statements name the op alone in
+    `log_comment`, with no request id, so no later summary's compute counts them either."""
+    quiet = asyncio.run(_viewer_summary(monkeypatch, measure, others=False))
+    busy = asyncio.run(_viewer_summary(monkeypatch, measure, others=True))
+    assert busy == quiet
+    answer, work, timing, comments = busy
+    assert work == (1, LEDGER_ROWS, 100 * LEDGER_ROWS)
+    assert timing.endswith('ch;dur=1.0;desc="1 statement, 3 kB"'), timing
+    ledger, *measured = comments
+    assert ledger == "cost.summary req-1"
+    assert measured and set(measured) == {"cost.summary"}
+    # Each plane holds a graph of team-a's: the documents' and the memories'.
+    sizes = {"storage": ("storage_bytes", 1000), "index_memory": ("index_memory_bytes", 8192)}
+    if measure in sizes:
+        field, size = sizes[measure]
+        assert [(r["namespace"], r[field]) for r in answer["rows"]] == [("team-a", size)]
+    else:
+        assert (answer["rows"], answer["total_compute_cpu_s"]) == ([], 0.5)

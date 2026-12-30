@@ -247,6 +247,15 @@ window and the deployment's traffic. A query log of 10.3 million rows in 30 days
 about 2 s to read over 7 days and about 10 s over 30 days on one thread: read compute
 over a short window, and a long one past the statement timeout answers 504.
 
+The measures' reads are the request's private work, since each reads rows past the
+caller's scope. Index memory reads every build unit of the org and the names of those that
+hold a graph. Storage reads the parts of every org on the replica, and the org's rows of
+each table whose sort key does not put `namespace` after `org`. Compute reads every
+statement of the window. Their statements count in no `ch` or `pg` part of
+`Server-Timing` and in no `out_ch_*` or `out_pg_*` figure of the call's ledger row. They
+carry `cost.summary` alone in `log_comment`, with no request id, so no summary's compute
+counts them. The call's `app` and `handler` times still include them.
+
 What the measures leave out:
 
 - **Storage** is one replica's copy, the replica that answers. It covers the tables
@@ -265,11 +274,12 @@ What the measures leave out:
   that spent nothing, a removed source's retirement, other worker passes, private work (whose
   statements carry no request id, in `log_comment` or `query_id`: an empty `log_comment`,
   or the first word of the query tag for work under `ch.op_named` (the op for an audit
-  page's reads, a derived shadow's document heads read by address inside a request and a
-  write's reads of the memories it cites, `labels.sets_by_id` for a label set read by
-  id)) and statements already rotated out of `system.query_log` count nothing. A request
-  id a caller chose (`X-Request-Id`) and reused for calls of the same operation in the
-  org counts the statements of all of them in each of their rows.
+  page's reads, a summary's measure reads, a derived shadow's document heads read by
+  address inside a request and a write's reads of the memories it cites,
+  `labels.sets_by_id` for a label set read by id)) and statements already rotated out of
+  `system.query_log` count nothing. A request id a caller chose (`X-Request-Id`) and
+  reused for calls of the same operation in the org counts the statements of all of them
+  in each of their rows.
 - **Index memory** reads the build rows, not a process's memory. For a namespace whose
   documents graph is ready and that holds no memory graph, it equals the `memory_bytes`
   that `knowledge.vector_search_status` reports for the documents class's namespace-wide
