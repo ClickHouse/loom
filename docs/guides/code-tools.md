@@ -1561,6 +1561,13 @@ Loom skips test files and uncertain owners. It can omit all links when
 the graph is unavailable, the reply would exceed its budget or the
 bounded read runs out of time. Declarations can still be available.
 
+By default each link query has 100 ms. The queries share up to 200 ms
+from the listing budget. Raising `LOOM_LATENCY_BUDGET_MULTIPLIER` raises
+these limits up to 200 ms per query and 400 ms in total. The listing
+keeps at least the usual 100 ms allowance for links when little time
+remains. A longer budget changes neither the number of reads nor the
+checks on their results.
+
 A file can also carry `local_functions`. Its `total` counts nested functions
 across this reply. Its `spans` list belongs to this file. Each entry gives
 the zero-based enclosing declaration, the relative name and the inclusive

@@ -138,7 +138,8 @@ export interface PairEnd {
   origin?: string | null;
   partition?: string | null;
   state?: "live" | "retired" | null;
-  /** A mention's text, and one item the caller may read that mentions it. */
+  /** A mention's text, and one item the caller may read that mentions it: none when it may
+   *  read none, or when the read ran out of time (`identity: mention_examples_unread`). */
   text?: string | null;
   example_item?: string | null;
   example_namespace?: string | null;
@@ -173,6 +174,8 @@ export interface SuggestionsAnswer {
   dropped_total: number;
   next_cursor?: string | null;
   truncated?: boolean;
+  /** What the page left out, one note each (`identity: mention_examples_unread`). */
+  degraded?: string[];
 }
 
 export interface DecideAnswer {
@@ -199,10 +202,11 @@ export interface DecideAnswer {
     | "allow_identifier_mismatch_ignored"
   >;
   /** On entity addresses: the decision, and the mentions it resolves differently (at most 50 of
-   *  `re_resolved_total`; `re_resolved_capped` when more may follow). */
+   *  `re_resolved_total`; `re_resolved_capped` when more may follow). Both null when the read
+   *  of the mentions ran out of time (`identity: mention_preview_unread`). */
   address_decision?: AddressDecisionView | null;
-  re_resolved?: ReResolved[];
-  re_resolved_total?: number;
+  re_resolved?: ReResolved[] | null;
+  re_resolved_total?: number | null;
   re_resolved_capped?: boolean;
   did_you_mean?: Record<string, string[]>;
   /** What the answer left out, one note each (`<op>: identity_unavailable (…)`). */
