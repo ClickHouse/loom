@@ -283,6 +283,7 @@ from server.live.store import specs as live_specs
 from server.memory.api.models_records import MemoryRecordWriteInput, RecordFieldInput
 from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
 from server.memory.app import (
+    copy_ops,
     curation,
     decision_cascade_acts,
     decision_current,
@@ -306,6 +307,7 @@ from server.memory.app import (
     items_gone,
     labels,
     link_ends,
+    namespace_rollback,
     person_identity,
     projection_failures,
     records,
@@ -317,6 +319,7 @@ from server.memory.app import evidence as memory_evidence
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_split import Part, SplitPlan
 from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
+from server.memory.domain.rollback import RollbackAction
 from server.memory.store import (
     Identity,
     MemoryRow,
@@ -3357,6 +3360,7 @@ async def _stored_apart_link_repair(client: _SettingsRecorder) -> None:
 
 
 async def _restored_link_retirement(client: _SettingsRecorder) -> None:
+    """A restore batch's reads of the heads of its ids and of its keys in the shadow."""
     row = {
         "org": "acme",
         "namespace": "team~derived",
@@ -3368,9 +3372,46 @@ async def _restored_link_retirement(client: _SettingsRecorder) -> None:
         "input_namespaces": ["hr#0"],
         "reach_removed": [],
     }
-    payload = SimpleNamespace(agent="a", user_id="-")
-    planned = [snapshot_rows.RestoredRow(payload, snapshot_rows.version_label(row))]
-    await snapshot_rows.links_widened([row], planned, ch=client)
+    await snapshot_rows.links_widened([row], ch=client)
+
+
+async def _stored_apart_target_recheck(client: _SettingsRecorder) -> None:
+    """The recheck's read of a found head's key in the target, a newer version there
+    leaving the shadow's standing for nothing."""
+    head = _HEAD.model_copy(update={"namespace": "team~derived"})
+
+    async def found(*a: Any, **kw: Any) -> dict[str, Any]:
+        return {_HEAD.memory_id: head}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(memory_evidence, "heads_by_ids_for_write", found)
+        await memory_evidence.unlink_moved(
+            "acme",
+            "team~derived",
+            {_HEAD.memory_id: ("deploy_day", 1, None)},
+            ["00000000-0000-4000-8000-00000000000b"],
+            ch=client,
+        )
+
+
+async def _rollback_heads(client: _SettingsRecorder) -> None:
+    """A rollback's read of the heads its reinstated versions are put back over."""
+
+    async def versions(*a: Any, **kw: Any) -> list[MemoryRow]:
+        return [_HEAD]
+
+    action = RollbackAction(
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="deploy_day",
+        action="reinstate",
+        version_from=2,
+        version_to=1,
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.memory.store.fetch_version_rows", versions)
+        await namespace_rollback._reinstated("acme", "team", [action], ch=client)
 
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
@@ -3405,6 +3446,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # Which rows a restore puts back in a derived shadow under a label wider than the head
     # it replaces, whose links it retires.
     "restored rows' link retirement": _restored_link_retirement,
+    # Whether the key of a row stored apart holds a newer version in the target.
+    "stored apart link recheck in the target": _stored_apart_target_recheck,
+    # What a rollback puts back over, and whose links it retires.
+    "rollback heads": _rollback_heads,
+    # What a copy rule's copy replaces, and whose links it retires.
+    "copy heads": lambda c: copy_ops.copy_heads(
+        [("acme", n, "-", "-", "-", "k") for n in ("team", "team~derived")], ch=c
+    ),
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
     "instance export owed deletions": lambda c: instance_export._refuse_owed_deletions(

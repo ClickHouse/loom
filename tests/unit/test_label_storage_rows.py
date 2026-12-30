@@ -867,13 +867,14 @@ async def test_a_labelled_set_over_a_deleted_kept_head_retires_its_links_around_
     events.clear()
     retired: list[tuple[str, ...]] = []
 
-    async def retire(org: str, shadow: str, key: str, mid: str, **kw: Any) -> None:
+    async def retire(org: str, shadow: str, rows: list[Any], **kw: Any) -> None:
         events.append("retire")
-        retired.append(
-            (org, shadow, key, mid, diagnostics.codes_only(), ch_module._op_named_var.get())
-        )
+        for key, mid in rows:
+            retired.append(
+                (org, shadow, key, mid, diagnostics.codes_only(), ch_module._op_named_var.get())
+            )
 
-    monkeypatch.setattr(apart_turns, "retire_links", retire)
+    monkeypatch.setattr(apart_turns, "retire_links_of", retire)
     await memory_write.handle_memory_set(
         _body(LABELLED, user_id="alice", value="w", per_item_outcome="labelled", classify=False)
     )
@@ -902,8 +903,8 @@ async def test_a_set_whose_step_after_its_insert_fails_still_retires_again(
     memory_id = await _deleted_kept_head(store)
     retired: list[str] = []
 
-    async def retire(org: str, shadow: str, key: str, mid: str, **kw: Any) -> None:
-        retired.append(mid)
+    async def retire(org: str, shadow: str, rows: list[Any], **kw: Any) -> None:
+        retired.extend(mid for _, mid in rows)
 
     recorded: list[dict[str, Any]] = []
 
@@ -911,7 +912,7 @@ async def test_a_set_whose_step_after_its_insert_fails_still_retires_again(
         recorded.append(kw)
         return "f1"
 
-    monkeypatch.setattr(apart_turns, "retire_links", retire)
+    monkeypatch.setattr(apart_turns, "retire_links_of", retire)
     monkeypatch.setattr(pf, "record_projection_failure", record)
     monkeypatch.setattr(labels, "naive_utc_now", lambda: NOW)
     if failing == "after_set":
@@ -972,7 +973,7 @@ async def test_a_set_whose_second_retirement_fails_answers_and_records_it(
         recorded.append(kw)
         return "f1"
 
-    monkeypatch.setattr(apart_turns, "retire_links", second_fails)
+    monkeypatch.setattr(apart_turns, "retire_links_of", second_fails)
     monkeypatch.setattr(pf, "record_projection_failure", record)
     monkeypatch.setattr(labels, "naive_utc_now", lambda: NOW)
     out = await memory_write.handle_memory_set(

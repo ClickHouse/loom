@@ -28075,22 +28075,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       field). N's `governance.declassify`, its disclosure of a labelled row, N's
       memory.set or share by id whose row, stored in the shadow, drops the kept entry of a
       version it is written over there under its id (the version it is served or the head
-      it lands on, a deleted one too, so a kept row's copy into the shadow), and N's
-      `namespace.rollback`, `namespace.restore` and copy rule run whose row, put back in
-      the shadow, leaves out an entry or a removal of the head it replaces or lands over a
-      head of another id, write a tombstone version of each of the row's links in the
-      shadow that names a turn stored there (`apart_turns.retire_links`), before the row's
-      insert and again once its insert or commit is sent, whatever that and the steps
-      after it answered. A declassify confirm that supersedes a row left live in the
-      shadow behind a newer version in the target retires that row's links first. A
-      retirement over the head alone runs as private work under the op's name. So
-      `memory.evidence`, `memory.ask`'s deep pass and search's source passages no longer
-      open those turns through the row's new version or a later version of its id stored
-      in the shadow again. A kept row's copy into the target retires nothing. A failure of
-      the second retirement, or a write whose row was sent and not confirmed in, is
-      recorded as a `memory_belief_sources_retire` projection failure with its writer's
-      clock as its bound (`through`); a refusal that wrote nothing records none. Its
-      repair on N waits until its clock is past `through` plus
+      it lands on, a deleted one too, so a kept row's copy into the shadow), N's
+      memory.set served the target's version whose row lands in the shadow on a head of
+      another version it reads wider, N's `namespace.rollback` and copy rule run whose
+      row, put back in the shadow, leaves out an entry, a removal or an item of the head
+      it replaces or lands over a head of another id, and N's `namespace.restore` (per
+      batch, in `snapshot_rows.insert_version_rows`) whose row leaves out an entry, a
+      removal or an item of the newest version of its id the shadow holds, at any
+      identity, or carries an id the shadow holds no version of, write a tombstone version
+      of each of the row's links in the shadow that names a turn stored there
+      (`apart_turns.retire_links_of`), before the row's insert and again once its insert
+      or commit is sent, whatever that and the steps after it answered. A declassify
+      confirm that supersedes a row left live in the shadow behind a newer version in the
+      target retires that row's links first. A retirement over a version the request may
+      not be served runs as private work under the op's name. So `memory.evidence`,
+      `memory.ask`'s deep pass and search's source passages no longer open those turns
+      through the row's new version or a later version of its id stored in the shadow
+      again. A kept row's copy into the target retires nothing. A failure of the second
+      retirement, or a write whose row was sent and not confirmed in, is recorded as a
+      `memory_belief_sources_retire` projection failure with its writer's clock as its
+      bound (`through`), one per identity of the write's rows; a refusal before the insert
+      was sent, or by a Postgres commit that wrote nothing, records none. Its repair on N
+      waits until its clock is past `through` plus
       `projection_failures.LINKS_RETIRE_MARGIN_S`, retires the row's links written by
       then, and gives up one with no bound with nothing retired; N-1 leaves it active as
       `unsupported_projection` (rule 17). N-1 writes no tombstone, so a row it

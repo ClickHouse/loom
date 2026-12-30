@@ -35,7 +35,7 @@ from server.identity.app import namespace_kinds, registration
 from server.identity.app.restricted_access import named_namespaces
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
-from server.memory.app import blacklist_guard, labels
+from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
 from server.memory.app.copy_rule_audit import audit_names, held_names_shown
 from server.memory.app.namespace_types import declared_row
@@ -410,11 +410,7 @@ async def handle_namespace_restore(
     auto-created if missing and the caller (a delegated token: the account
     that created it) becomes its admin; a collection is refused. One
     provenance audit row records the source snapshot_id + namespace, which its readers
-    get by who reads that namespace (`audit_naming.NAMING_EVENTS`). A row put back in the
-    target's derived shadow under a label admitting more readers than the version it
-    replaces (`memory_snapshot.links_widened`) has its id's links to the turns stored there
-    retired before the rows are written, where a failure writes none, and again after
-    (`labels.links_retired`)."""
+    get by who reads that namespace (`audit_naming.NAMING_EVENTS`)."""
     import time as _time
 
     from server.knowledge.app import collection_wide_ack  # it reads the source registry
@@ -500,14 +496,7 @@ async def handle_namespace_restore(
     await memory_snapshot.refuse_forgotten(rows, ch=ch)
     # Our namespace/grant writes move policy too: the insert rechecks all values and
     # captures admission after them, so concurrent blacklist changes still refuse.
-    # A row put back in the shadow under a label admitting more readers than the version it
-    # replaces would serve the turns that version's links name to them.
-    wider = await memory_snapshot.links_widened(rows, restored.planned, ch=ch)
-    async with labels.links_retired(wider, op="namespace.restore", ch=ch) as confirm:
-        pending, late = (
-            await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, [])
-        )
-        confirm()
+    pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, [])
     # A restored key's version under the other name (target or its derived shadow) goes once
     # the restored one is in: a crash between the two leaves two live versions, which reads
     # resolve by the served one.

@@ -1775,62 +1775,136 @@ def is_kept(label: LabelSet | None) -> bool:
     return label is not None and label_scope.holds_kept(label.entries)
 
 
-async def retire_kept_links(row: Mapping[str, Any], served: Any, head: Any = None) -> None:
+async def retire_kept_links(
+    row: Mapping[str, Any], served: Any, head: Any = None, *, items: Collection[ItemRef] = ()
+) -> None:
     """Retire the links `row`, a version a write stores in the derived shadow, would read
     under its key and id (`apart_turns.retire_links`) when a version it is written over
-    there under that id holds a kept entry `row` drops (`_dropping_kept`). Called right
-    before the row is written: a retirement that fails raises with the row unwritten."""
-    await _dropping_kept(
-        row,
-        served,
-        head,
-        lambda: apart_turns.retire_links(
+    there reads them for fewer readers (`_retiring`). `items`: those of `row`'s label,
+    whose label set may not be stored yet. Called right before the row is written: a
+    retirement that fails raises with the row unwritten, and so does a read of the items
+    of the head's label set."""
+    hidden = await _retiring(row, served, head, items)
+    if hidden is None:
+        return
+    with _private(hidden):
+        await apart_turns.retire_links(
             str(row["org"]), str(row["namespace"]), str(row["memory_key"]), str(row["memory_id"])
-        ),
-    )
+        )
 
 
 async def retire_kept_links_landed(
-    row: Mapping[str, Any], served: Any, head: Any = None, *, confirmed: bool, op: str
+    row: Mapping[str, Any],
+    served: Any,
+    head: Any = None,
+    *,
+    items: Collection[ItemRef] = (),
+    confirmed: bool,
+    op: str,
 ) -> None:
     """`retire_kept_links` again once the row's write was sent, answered or not, for a
     capture's link written between the two (`evidence.unlink_moved`): `retire_landed`,
     which records a failure for repair under `op`, and does so too when the write is not
-    `confirmed` in."""
-    await _dropping_kept(row, served, head, lambda: retire_landed(row, op=op, confirmed=confirmed))
+    `confirmed` in. The row may be in, so a read of the head's items that fails retires
+    them as for a head whose items the row drops."""
+    try:
+        hidden = await _retiring(row, served, head, items)
+    except Exception as e:  # noqa: BLE001 — the row may be in; its links are retired
+        log.warning("items of a head a write landed on unread (links retired): %s", e)
+        hidden = True
+    if hidden is None:
+        return
+    with _private(hidden):
+        await retire_landed(row, op=op, confirmed=confirmed)
 
 
-async def _dropping_kept(
-    row: Mapping[str, Any], served: Any, head: Any, retire: Callable[[], Awaitable[None]]
-) -> None:
-    """Run `retire` when a version `row` is written over in the derived shadow under its
-    id holds a kept entry `row` drops (`rules.drops_kept`): the version the write is
-    `served`, or the `head` under the name it lands in, a deleted one too, whose label
-    columns its tombstone carries. The turns those links name were read under the kept
-    label, and a read judges them by the label of the version whose link it follows. A
-    row stored in the target reads no link of the shadow, so a kept version it leaves live
-    keeps its links. Retired over the head alone, a version the request may not be served,
-    it runs as private work under the op's name (`op_named`), so the request's counted
-    work and ledger row do not tell that the version is there; its log lines follow the
-    block."""
+async def _retiring(
+    row: Mapping[str, Any], served: Any, head: Any, items: Collection[ItemRef]
+) -> bool | None:
+    """Whether a write of `row` retires its links in the derived shadow, and over what:
+    None for no retirement, False over the version the write is `served`, True over the
+    `head` under the name it lands in alone, a version the request may not be served.
+    Either version, of `row`'s id in the shadow, holds a kept entry `row` drops
+    (`rules.drops_kept`), a deleted head too, whose label columns its tombstone carries;
+    or `row`, carrying the id of the version it is served, lands on a head there that is
+    not that version and whose label it reads wider (`links_wider`), or that holds another
+    id. A keyed write stores the union of the served label, so only a head left by a
+    writer under the other name can be such a one: a put-back writer that tombstoned the
+    shadow version (`namespace.rollback`, `namespace.restore`, a copy rule's copy into the
+    target), whose links stayed. The turns those links name were read under the head's
+    label, and a read judges them by the label of the version whose link it follows. A row
+    stored in the target reads no link of the shadow, so a version it leaves keeps its
+    links."""
     shadow = str(row.get("namespace") or "")
     memory_id = str(row.get("memory_id") or "")
+    if not naming.is_shadow(shadow):
+        return None
+
+    def here(version: Any) -> bool:
+        return version is not None and str(rules.column(version, "namespace")) == shadow
 
     def drops(version: Any) -> bool:
         return (
-            version is not None
-            and str(rules.column(version, "namespace")) == shadow
+            here(version)
             and str(rules.column(version, "memory_id")) == memory_id
             and rules.drops_kept(version, row)
         )
 
-    if not naming.is_shadow(shadow):
-        return
-    hidden = not drops(served)
-    if hidden and not drops(head):
-        return
+    if drops(served):
+        return False
+    if drops(head):
+        return True
+    carried = served is not None and str(rules.column(served, "memory_id")) == memory_id
+    if not here(head) or not carried or _same_version(head, served):
+        return None
+    set_id = int(row.get("label_set_id") or 0)
+    (wider,) = await links_wider([(head, row)], items={set_id: tuple(items)} if set_id else None)
+    return True if wider else None
+
+
+def _same_version(a: Any, b: Any) -> bool:
+    return all(
+        str(rules.column(a, c)) == str(rules.column(b, c))
+        for c in ("namespace", "memory_id", "version")
+    )
+
+
+@contextmanager
+def _private(hidden: bool) -> Iterator[None]:
+    """The block a retirement runs in, under the op's name (`op_named`): as private work
+    when it is over a version the request may not be served, so the request's counted work
+    and ledger row do not tell that the version is there; its log lines follow the
+    block."""
     with private_work(logs_after=True) if hidden else nullcontext(), op_named():
-        await retire()
+        yield
+
+
+async def links_wider(
+    pairs: Sequence[tuple[Any, Mapping[str, Any]]],
+    *,
+    items: Mapping[int, Collection[ItemRef]] | None = None,
+) -> list[bool]:
+    """For each (head, row) of `pairs`, whether `row`, a version a write stores in a
+    derived shadow over `head`, there, may serve its id's links to readers the turns they
+    name were not read for (`rules.reads_links_wider`). The items of the two label sets are
+    read where their entries and removals leave it open (`rules.items_asked`), from the
+    label sets of `row`'s shadow (`items_of_sets`); `items` holds those of a label set not
+    stored yet, by its id: a write's own. Raises what that read raises,
+    LabelStateUnavailable for a label set not found, before anything is written."""
+    known: dict[int, Collection[ItemRef]] = dict(items or {})
+    wanted: dict[str, set[tuple[str, int]]] = {}
+    for head, row in pairs:
+        if not rules.items_asked(head, row):
+            continue
+        org, shadow = str(rules.column(row, "org")), str(rules.column(row, "namespace"))
+        for version in (head, row):
+            set_id = int(rules.column(version, "label_set_id", 0) or 0)
+            if set_id and set_id not in known:
+                wanted.setdefault(org, set()).add((shadow, set_id))
+    for org, sets in sorted(wanted.items()):
+        found = await items_of_sets(org, sets)
+        known |= {set_id: held for (_, set_id), (_, held) in found.items()}
+    return [rules.reads_links_wider(head, row, known) for head, row in pairs]
 
 
 # The failure recorded for a write sent and not confirmed in: its row may land after the
@@ -1842,92 +1916,129 @@ async def retire_landed(
     row: Mapping[str, Any], *, op: str, confirmed: bool, ch: Any = None
 ) -> None:
     """The second retirement of a write that stores `row`, a memory version, in the derived
-    shadow under a label admitting more readers (`apart_turns.retire_links`): run once the
-    write was sent, answered or not, whatever the steps after it did, for a capture's link
-    written since the retirement before the insert. The row may be in, so a retirement
-    that fails does not fail the write: it is recorded for the repair loop
-    (`projection_failures.LINKS_RETIRE`, under `op`), which retires the row's links again.
-    A write not `confirmed` in is recorded too, after a retirement that ran: its row may
-    land later, past a capture's recheck, and the repair retires the links written until
-    the bound the failure records."""
-    org, shadow = str(row["org"]), str(row["namespace"])
-    key, memory_id = str(row["memory_key"]), str(row["memory_id"])
-    try:
-        await apart_turns.retire_links(org, shadow, key, memory_id, ch=ch)
-    except Exception as e:  # noqa: BLE001 — the row may be in; the repair retires its links
-        log.warning("retirement of links once a write was sent failed (repaired): %s", e)
-        await _record_unretired(row, op=op, error=e, ch=ch)
-        return
-    if not confirmed:
-        await _record_unretired(row, op=op, error=UNCONFIRMED, ch=ch)
+    shadow under a label admitting more readers (`retire_landed_rows`)."""
+    await retire_landed_rows([row], op=op, confirmed=confirmed, ch=ch)
+
+
+async def retire_landed_rows(
+    rows: Sequence[Mapping[str, Any]], *, op: str, confirmed: bool, ch: Any = None
+) -> None:
+    """The second retirement of a write that stores `rows`, memory versions, in a derived
+    shadow under labels admitting more readers (`apart_turns.retire_links_of`, one call
+    per shadow): run once the write was sent, answered or not, whatever the steps after it
+    did, for a capture's link written since the retirement before the insert. The rows may
+    be in, so a retirement that fails does not fail the write: it is recorded for the
+    repair loop (`projection_failures.LINKS_RETIRE`, under `op`), which retires the rows'
+    links again. A write not `confirmed` in is recorded too, after a retirement that ran:
+    its rows may land later, past a capture's recheck, and the repair retires the links
+    written until the bound the failure records."""
+    for (org, shadow), group in _by_shadow(rows).items():
+        try:
+            await apart_turns.retire_links_of(
+                org, shadow, [(str(r["memory_key"]), str(r["memory_id"])) for r in group], ch=ch
+            )
+        except Exception as e:  # noqa: BLE001 — the rows may be in; the repair retires their links
+            log.warning("retirement of links once a write was sent failed (repaired): %s", e)
+            await _record_unretired(group, op=op, error=e, ch=ch)
+            continue
+        if not confirmed:
+            await _record_unretired(group, op=op, error=UNCONFIRMED, ch=ch)
+
+
+def _by_shadow(
+    rows: Sequence[Mapping[str, Any]],
+) -> dict[tuple[str, str], list[Mapping[str, Any]]]:
+    groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault((str(row["org"]), str(row["namespace"])), []).append(row)
+    return groups
+
+
+@dataclass
+class Landing:
+    """What the write `links_retired` surrounds reports of its rows: `send` right before
+    its insert or commit is sent, from which they may be in, and `confirm` once they are
+    confirmed in."""
+
+    sent: bool = False
+    confirmed: bool = False
+
+    def send(self) -> None:
+        self.sent = True
+
+    def confirm(self) -> None:
+        self.sent = self.confirmed = True
 
 
 @asynccontextmanager
 async def links_retired(
     rows: Sequence[Mapping[str, Any]], *, op: str, ch: Any = None
-) -> AsyncIterator[Callable[[], None]]:
-    """Around the write of `rows`, memory versions a writer stores in a derived shadow
+) -> AsyncIterator[Landing]:
+    """Around the one write of `rows`, memory versions a writer stores in a derived shadow
     under labels that may admit more readers than the versions they replace there: a
-    declassification's, or a stored version put back (`rules.reads_links_wider`). Each
-    row's links to turns stored there are retired before the block
-    (`apart_turns.retire_links`), where a retirement that fails raises with nothing
-    written, and again once it ends (`retire_landed`), for a capture's link written between
-    the two. The block calls the callable it is given once its write is confirmed in. A
-    write refused before anything was sent (503 `ADMISSION_CONTENDED`) is not retired
-    again."""
-    from server.memory.store.pg_memory import AdmissionContendedError
+    declassification's, or a stored version put back (`links_wider`). The rows' links to
+    turns stored there are retired before the block (`apart_turns.retire_links_of`), where
+    a retirement that fails raises with nothing written, and again once it ends, if its
+    write was sent (`retire_landed_rows`), for a capture's link written between the two.
+    The block reports its write to the `Landing` it is given. A Postgres commit that raised
+    wrote nothing, unless its answer was lost (`high_fence.may_have_landed`), so a write
+    refused there is not sent; a ClickHouse insert is sent from inside its fences, past
+    every refusal. A write refused before it was sent records nothing. The retirements
+    depend on the label of a version the request may not be served, so they run as
+    private work under the op's name (`_private`)."""
+    from server.memory.app.high_fence import may_have_landed
 
-    for row in rows:
-        await apart_turns.retire_links(
-            str(row["org"]),
-            str(row["namespace"]),
-            str(row["memory_key"]),
-            str(row["memory_id"]),
-            ch=ch,
-        )
-    confirmed = False
-
-    def confirm() -> None:
-        nonlocal confirmed
-        confirmed = True
-
-    sent = True
+    with _private(True):
+        for (org, shadow), group in _by_shadow(rows).items():
+            await apart_turns.retire_links_of(
+                org, shadow, [(str(r["memory_key"]), str(r["memory_id"])) for r in group], ch=ch
+            )
+    landing = Landing()
     try:
-        yield confirm
-    except AdmissionContendedError:
-        sent = False
+        yield landing
+    except BaseException as e:
+        if pg.enabled() and not landing.confirmed and not may_have_landed(e):
+            landing.sent = False
         raise
     finally:
-        for row in rows if sent else ():
-            await retire_landed(row, op=op, confirmed=confirmed, ch=ch)
+        if landing.sent and rows:
+            with _private(True):
+                await retire_landed_rows(rows, op=op, confirmed=landing.confirmed, ch=ch)
 
 
 async def _record_unretired(
-    row: Mapping[str, Any], *, op: str, error: BaseException | str, ch: Any
+    rows: Sequence[Mapping[str, Any]], *, op: str, error: BaseException | str, ch: Any
 ) -> None:
-    """The `LINKS_RETIRE` failure of a retirement `retire_landed` could not run, or ran
-    before its row may land, under the shadow and the row's identity, naming its key and
-    id, and its bound: this clock's time, by which the links its repair retires were
-    written (`through`)."""
+    """The `LINKS_RETIRE` failures of a retirement `retire_landed_rows` could not run, or
+    ran before its rows may land, one per identity of the shadow the rows are stored
+    under, naming their keys and ids, and its bound: this clock's time, by which the links
+    its repair retires were written (`through`)."""
     from server.memory.app.projection_failures import LINKS_RETIRE, record_projection_failure
 
-    memory_id = str(row["memory_id"])
-    try:
-        await record_projection_failure(
-            org=str(row["org"]),
-            namespace=str(row["namespace"]),
-            agent=str(row.get("agent") or ""),
-            projection=LINKS_RETIRE,
-            source_operation=op,
-            source_resource_id=memory_id,
-            memory_keys=[str(row["memory_key"])],
-            error=error,
-            payload={"memory_ids": [memory_id], "through": naive_utc_now().isoformat()},
-            user_id=str(row.get("user_id") or ""),
-            ch=ch,
+    groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault((str(row.get("agent") or ""), str(row.get("user_id") or "")), []).append(
+            row
         )
-    except Exception as e:  # noqa: BLE001 — the row is stored; nothing else can record it
-        log.error("projection failure log failed for %s: %s", LINKS_RETIRE, e)
+    through = naive_utc_now().isoformat()
+    for (agent, user_id), group in sorted(groups.items()):
+        memory_ids = [str(r["memory_id"]) for r in group]
+        try:
+            await record_projection_failure(
+                org=str(group[0]["org"]),
+                namespace=str(group[0]["namespace"]),
+                agent=agent,
+                projection=LINKS_RETIRE,
+                source_operation=op,
+                source_resource_id=memory_ids[0],
+                memory_keys=[str(r["memory_key"]) for r in group],
+                error=error,
+                payload={"memory_ids": memory_ids, "through": through},
+                user_id=user_id,
+                ch=ch,
+            )
+        except Exception as e:  # noqa: BLE001 — the rows are stored; nothing else can record it
+            log.error("projection failure log failed for %s: %s", LINKS_RETIRE, e)
 
 
 async def kept_user(ctx: WriteContext | None, label: LabelSet | None, user_id: str) -> str | None:

@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core import label_scope, naming, pg, pg_lease
+from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.hashing import served_row_value
@@ -51,7 +52,7 @@ from server.settings import settings
 if TYPE_CHECKING:
     from server.identity.domain.read_scope import ReadFilters
     from server.memory.domain.labels import LabelSet, Pair
-    from server.memory.store import MemoryRow
+    from server.memory.store import IdentityKey, MemoryRow
 
 # What a copy into another namespace resets: the row is a new memory there,
 # so its lifecycle, usage, lock and expiry start over, and it holds no capture
@@ -215,6 +216,18 @@ async def _write_copy(row: dict[str, Any], value: Any, *, ch: Any) -> bool:
     return published
 
 
+async def copy_heads(keys: Sequence[IdentityKey], *, ch: Any) -> dict[IdentityKey, MemoryRow]:
+    """The heads at a copy's identity under both names, a deleted one too, read with
+    sequential consistency and the decision settings: they decide what the copy replaces
+    and whose links it retires."""
+    import server.memory.store as memory_repo
+
+    with decision_reads():
+        return await memory_repo.memory_rows_by_identity_keys(
+            keys, ch=ch, sequential=True, include_tombstoned=True
+        )
+
+
 async def copy_one(
     read: MemoryRow,
     *,
@@ -246,9 +259,9 @@ async def copy_one(
     sequential consistency and judged again (`destination_outcome`), and the insert holds
     the key to the head under the name it is stored in, so two runs at once write one
     copy; a live version under the other name is superseded. A copy stored in the shadow
-    under a label that leaves out an entry or a removal of the head it replaces there, or
-    over a head of another id (`label_rules.reads_links_wider`), has its id's links to the
-    turns stored there retired before its insert and again after it. The destination's
+    under a label that leaves out an entry, a removal or an item of the head it replaces
+    there, or over a head of another id (`labels.links_wider`), has its id's links to the
+    turns stored there retired before its insert and again once it was sent. The destination's
     blacklist, a label that cannot be stored, a lock on a row the copy would replace, a
     retirement that fails before the insert and the fences of the insert funnel refuse by
     raising."""
@@ -280,9 +293,7 @@ async def copy_one(
     store = labels.store_namespace(namespace, label)
     other_name = naming.shadow_of(namespace) if store == namespace else namespace
     keys = [(src.org, n, "-", "-", "-", src.memory_key) for n in (store, other_name)]
-    heads = await memory_repo.memory_rows_by_identity_keys(
-        keys, ch=ch, sequential=True, include_tombstoned=True
-    )
+    heads = await copy_heads(keys, ch=ch)
     head, other = heads.get(keys[0]), heads.get(keys[1])
     at_key = [h.model_dump() for h in (head, other) if h is not None]
     outcome = destination_outcome(src, at_key)
@@ -319,12 +330,13 @@ async def copy_one(
     )
     # A copy that replaces a version in the shadow under a label admitting more readers
     # would serve the turns that version's links name to them (`labels.links_retired`).
-    wider = [row] if naming.is_shadow(store) and label_rules.reads_links_wider(head, row) else []
-    async with labels.links_retired(wider, op="memory.copy_rule.run", ch=ch) as confirm:
+    shadowed = naming.is_shadow(store) and (await labels.links_wider([(head, row)]))[0]
+    wider = [row] if shadowed else []
+    async with labels.links_retired(wider, op="memory.copy_rule.run", ch=ch) as landing:
         # `exact`: the key is held to the head read, under the fences every memory insert
         # takes (a deleted value's refusal, an unfinished erasure, the review fence).
         await memory_repo.insert_versions_over_heads(
-            [row], [head], ch=ch, exact=True, on_commit=confirm
+            [row], [head], ch=ch, exact=True, on_send=landing.send, on_commit=landing.confirm
         )
     await labels.supersede_other_name(_superseded(label, other), "memory.copy_rule.run")
     # The copy is stored without a vector: its stub queues it for the embedding worker.

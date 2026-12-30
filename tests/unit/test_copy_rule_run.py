@@ -540,8 +540,9 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         return state.label
 
     async def insert(rows: list[Any], read: list[Any], **named: Any) -> int:
-        sent = {k: v for k, v in named.items() if k not in ("ch", "on_commit")}
+        sent = {k: v for k, v in named.items() if k not in ("ch", "on_send", "on_commit")}
         state.inserts.append((rows[0], read[0], sent))
+        named["on_send"]()
         named["on_commit"]()
         return 0
 
@@ -742,10 +743,10 @@ async def test_a_copy_over_its_copy_in_the_shadow_under_a_narrower_label_retires
 
     done: list[Any] = []
 
-    async def retire(org: str, shadow: str, key: str, memory_id: str, **_: Any) -> None:
-        done.append(("retired", shadow, key, memory_id, len(one.inserts)))
+    async def retire(org: str, shadow: str, rows: list[Any], **_: Any) -> None:
+        done.append(("retired", shadow, rows, len(one.inserts)))
 
-    async def landed(row: Any, *, op: str, confirmed: bool, ch: Any = None) -> None:
+    async def landed(rows: list[Any], *, op: str, confirmed: bool, ch: Any = None) -> None:
         done.append(("landed", op, confirmed, len(one.inserts)))
 
     async def tombstone(rows: list[Any], **_: Any) -> list[Any]:
@@ -754,19 +755,23 @@ async def test_a_copy_over_its_copy_in_the_shadow_under_a_narrower_label_retires
     async def record_write(*args: Any, **named: Any) -> None:
         return None
 
-    monkeypatch.setattr(apart_turns, "retire_links", retire)
-    monkeypatch.setattr(labels, "retire_landed", landed)
+    monkeypatch.setattr(apart_turns, "retire_links_of", retire)
+    monkeypatch.setattr(labels, "retire_landed_rows", landed)
     monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
     monkeypatch.setattr(labels, "record_write", record_write)
     one.label = LabelSet(("k#0",), (), "person", "person")
     one.head = _held(
-        namespace=shadow_of(TEAM), status="proposed", content_sha256=H2, input_namespaces=held
+        namespace=shadow_of(TEAM),
+        status="proposed",
+        content_sha256=H2,
+        input_namespaces=held,
+        label_set_id=LabelSet(held, (), "person", "person").label_set_id,
     )
     out = await one.copy()
     [(row, _, _)] = one.inserts
     assert (out.target_memory_id, row["namespace"]) == (mid("the-copy"), shadow_of(TEAM))
     expected = [
-        ("retired", shadow_of(TEAM), "a", mid("the-copy"), 0),
+        ("retired", shadow_of(TEAM), [("a", mid("the-copy"))], 0),
         ("landed", "memory.copy_rule.run", True, 1),
     ]
     assert done == (expected if retired else [])

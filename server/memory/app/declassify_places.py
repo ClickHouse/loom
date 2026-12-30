@@ -81,7 +81,7 @@ async def _memory(
     shadow again under another label. A retirement before the write that fails stops the
     row unwritten. The one after it catches a capture that linked the row between the two
     and read its version before the insert (`evidence.unlink_moved`); it records a failure
-    for repair when it fails or the row is not confirmed in (`on_commit`), and never
+    for repair when it fails or the row was sent and not confirmed in, and never
     raises. Returns the announcement of a row moved to the target (`Moved`), else None."""
     namespace, agent, user_id, session_id, key = row.key
     store_in = labels.store_namespace(target, label)
@@ -129,11 +129,11 @@ async def _memory(
     try:
         async with labels.links_retired(
             retired if shadowed else [], op="governance.declassify", ch=ch
-        ) as confirm:
+        ) as landing:
             # `confirm` runs before the insert's holder cleanup, publication or hearing of
             # evidence can fail: the row is in.
             await memory_repo.insert_versions_over_heads(
-                [new], [head], ch=ch, exact=True, on_commit=confirm
+                [new], [head], ch=ch, exact=True, on_send=landing.send, on_commit=landing.confirm
             )
             landed()
             if store_in != namespace:

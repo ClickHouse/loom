@@ -1028,11 +1028,12 @@ async def heads_by_ids_for_write(
     *,
     ch: _CHClient | None = None,
     strong: bool = False,
+    include_tombstoned: bool = False,
 ) -> dict[str, MemoryRow]:
     """`get_by_id` over the whole namespace for many ids: each live id's head, keyed by each
-    spelling of the id given. An id that is not a UUID, deleted, or no longer the head of
-    its key is absent. `strong` reads with sequential consistency, as
-    `get_by_id(strong=True)` does.
+    spelling of the id given. An id that is not a UUID, deleted (kept with
+    `include_tombstoned`), or no longer the head of its key is absent. `strong` reads with
+    sequential consistency, as `get_by_id(strong=True)` does.
 
     No head is left out by the request's label scope: a write path rewrites every head it
     names, each carrying its label columns into the version written. A read that serves
@@ -1050,17 +1051,25 @@ async def heads_by_ids_for_write(
     if not ids:
         return {}
     if pg.enabled():
-        heads = {
-            mid: _hydrate(row)
-            for mid, row in (await pg_memory.heads_by_ids(org, namespace, ids)).items()
-        }
+        found = await pg_memory.heads_by_ids(
+            org, namespace, ids, include_tombstoned=include_tombstoned
+        )
+        heads = {mid: _hydrate(row) for mid, row in found.items()}
     else:
-        heads = await _clickhouse_heads_by_ids(org, namespace, ids, ch=ch, strong=strong)
+        heads = await _clickhouse_heads_by_ids(
+            org, namespace, ids, ch=ch, strong=strong, include_tombstoned=include_tombstoned
+        )
     return {given: heads[mid] for given, mid in canonical.items() if mid in heads}
 
 
 async def _clickhouse_heads_by_ids(
-    org: str, namespace: str, ids: list[str], *, ch: _CHClient | None, strong: bool
+    org: str,
+    namespace: str,
+    ids: list[str],
+    *,
+    ch: _CHClient | None,
+    strong: bool,
+    include_tombstoned: bool,
 ) -> dict[str, MemoryRow]:
     ch = ch or _default_client()
     sequential = strong and read_your_writes_enabled()
@@ -1076,7 +1085,9 @@ async def _clickhouse_heads_by_ids(
             for r in located
         }
     )
-    rows = await memory_rows_by_identity_keys(keys, ch=ch, sequential=sequential)
+    rows = await memory_rows_by_identity_keys(
+        keys, ch=ch, sequential=sequential, include_tombstoned=include_tombstoned
+    )
     # An id found under two keys (a restore) answers with its newer head. A key whose head
     # is another id's row is that id's head; `heads_by_ids` keeps only the ids asked.
     heads: dict[str, MemoryRow] = {}

@@ -153,12 +153,12 @@ EXPIRY_MIRROR = "memory_expiry_mirror"
 # older build replays `memory_belief_sources` by linking every live row of the failure's
 # keys, another user's row of the same key included.
 BELIEF_SOURCES_APART = "memory_belief_sources_apart"
-# A write's second retirement of a row's links in the derived shadow to turns stored there,
-# run once its write was sent under a label admitting more readers, that failed or ran
-# before a row not confirmed in (`labels.retire_landed`): payload memory_ids, aligned with
-# memory_keys, and through, the writer's clock when it recorded the failure. The retry
-# waits until `LINKS_RETIRE_MARGIN_S` past it, then retires the links each row holds that
-# were written by then (`apart_turns.retire_links`).
+# A write's second retirement of its rows' links in the derived shadow to turns stored
+# there, run once its write was sent under labels admitting more readers, that failed or ran
+# before rows not confirmed in (`labels.retire_landed_rows`), one per identity of its rows:
+# payload memory_ids, aligned with memory_keys, and through, the writer's clock when it
+# recorded the failure. The retry waits until `LINKS_RETIRE_MARGIN_S` past it, then retires
+# the links each row holds that were written by then (`apart_turns.retire_links_of`).
 LINKS_RETIRE = "memory_belief_sources_retire"
 # How far past a links retirement's `through` its repair reaches, and how long after it the
 # repair waits: a link's time is stamped by the capture's replica, whose clock may run ahead
@@ -1196,10 +1196,9 @@ async def _retry_links_retire(failure: ProjectionFailureRow, *, ch: Any) -> str 
     bound = through + timedelta(seconds=LINKS_RETIRE_MARGIN_S)
     if naive_utc_now() <= bound:
         return None
-    for memory_id, key in rows:
-        await apart_turns.retire_links(
-            failure.org, failure.namespace, key, memory_id, through=bound, ch=ch
-        )
+    await apart_turns.retire_links_of(
+        failure.org, failure.namespace, [(key, mid) for mid, key in rows], through=bound, ch=ch
+    )
     return ""
 
 
