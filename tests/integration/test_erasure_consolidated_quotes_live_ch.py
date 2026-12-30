@@ -5,7 +5,8 @@ the same rows. A summary of a key in a namespace where the user holds none stays
 so do the answers that quoted it. In-process against a live ClickHouse; skips without
 LOOM_CH_HOST. A `namespace` erasure sent to the server deletes the precedents asked in
 the namespace and those whose window names a memory row of it, and moves the org's
-write mark."""
+write mark. A `user_id` erasure sent to the server deletes the cached answers and the
+precedents that list a record of the user under the record's own key."""
 
 from __future__ import annotations
 
@@ -37,6 +38,9 @@ _STEPS = (
     ("ask_precedents.delete", graph_steps.delete_ask_precedents_by_user),
     ("memory.retire", graph_steps.retire_memory_by_user),
 )
+# Two records of the schema `plans` with no memory key: the first user's and another's.
+_SCHEMA_ID = "33333333-3333-4333-8333-333333333333"
+_RECORD_IDS = ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222")
 
 
 async def _run(name: str, step: Any, org: str, ch: Any) -> None:
@@ -297,3 +301,63 @@ async def test_a_namespace_erasure_deletes_the_precedents_that_name_a_memory_row
         parameters={"org": org, "at": receipts[0]["requested_at"]},
     ).result_rows
     assert marks == [(1,)]
+
+
+async def test_a_user_erasure_deletes_the_cached_answers_and_precedents_that_list_a_record_it_deletes(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """`erasure.request` for the user `u1`, sent to the server: the saga's own step reads
+    the keys of the user's records, deletes the answers that list one with two mutations
+    over an array column, and deletes the records. Fails when a cached answer or a
+    precedent that lists only a record of `u1` under the record's own key stays, or when
+    a record of `u2` or an answer that lists it is deleted."""
+    org = unique_org("erlisted")
+    mine, theirs = _RECORD_IDS
+    ch_client.insert(
+        "loom.memory_records",
+        [
+            [mine, org, "a", _SCHEMA_ID, "plans", "u1"],
+            [theirs, org, "a", _SCHEMA_ID, "plans", "u2"],
+        ],
+        column_names=["record_id", "org", "namespace", "schema_id", "schema_name", "user_id"],
+    )
+    ch_client.insert(
+        "loom.llm_response_cache",
+        [
+            ["m", f"{org}-u1", org, "a", "ask_synthesize", "x", [f"record:plans:{mine}"]],
+            ["m", f"{org}-u2", org, "a", "ask_synthesize", "x", [f"record:plans:{theirs}"]],
+        ],
+        column_names=["model", "key", "org", "namespace", "stage", "text", "window_keys"],
+    )
+    ch_client.insert(
+        "loom.memory_ask_precedents",
+        [
+            [org, "a", "a" * 64, "of u1", "x", [f"record:plans:{mine}"]],
+            [org, "a", "b" * 64, "of u2", "x", [f"record:plans:{theirs}"]],
+        ],
+        column_names=["org", "namespace", "precedent_key", "question", "answer", "window_keys"],
+    )
+    records = "SELECT user_id FROM loom.memory_records WHERE org = {org:String}"
+    cache = "SELECT key FROM loom.llm_response_cache WHERE org = {org:String}"
+    prec = "SELECT question FROM loom.memory_ask_precedents WHERE org = {org:String}"
+    assert _column(ch_client, org, records) == ["u1", "u2"]
+    assert _column(ch_client, org, cache) == [f"{org}-u1", f"{org}-u2"]
+    assert _column(ch_client, org, prec) == ["of u1", "of u2"]
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+    body = {"org": org, "scope_type": "user_id", "scope_value": "u1", "requester": "ops@loom.test"}
+    receipt: dict[str, Any] = {}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
+        for _ in range(3):  # sent again while a step left rows
+            r = await past_rate_limit(
+                lambda: client.post(
+                    "/v1/erasure.request", json=body, headers={"Authorization": f"Bearer {admin}"}
+                )
+            )
+            assert r.status_code == 200, r.text[:400]
+            receipt = r.json()
+            if receipt["status"] == "completed":
+                break
+    assert receipt["status"] == "completed", receipt
+    assert _column(ch_client, org, records) == ["u2"]
+    assert _column(ch_client, org, cache) == [f"{org}-u2"]
+    assert _column(ch_client, org, prec) == ["of u2"]
