@@ -2559,7 +2559,12 @@ reader still reads, so it is split by version rather than moved whole.
   left for a person for a reason the collection's own rows decide, its versions and
   records, by reason (`edited: <key>; unread: <key>`), so the admin who made the switch
   learns which decisions stay readable to the whole collection
-  (`decision_narrowing.NAMED_REASONS`). It names no decision left `refused` or
+  (`decision_narrowing.NAMED_REASONS`). The run reads a writer's own edit
+  (`decision_narrowing._edit_lost`) after it removes what an earlier move left in the
+  mirror and after it checks whether a part's earlier copy waits on a record, so a
+  decision those leave `refused`, `busy` or `unrecorded` first is not named `edited`,
+  though its split would lose an edit: a mirror row can leave unnamed a decision that
+  would otherwise be named. It names no decision left `refused` or
   `unrecorded`, as it names none left `busy` or `later`, and no answer, sync state or
   log names one at any run: rows of the mirror that admin may not be admitted to decide
   both, one bit per decision that every run reads again. A decision is left `refused`
@@ -2577,7 +2582,16 @@ reader still reads, so it is split by version rather than moved whole.
   `decisions_left`, and `SOURCE_RETIRING` for another switch while the retirement holds
   the copies. One left `unrecorded` holds them for up to `SPLIT_WAIT_SECONDS`, stays
   owed and is tried again at each run of the split; one left `refused` waits for a
-  person and holds them no more than a decision the run split. The retirement worker's
+  person and holds them no more than a decision the run split. One thing it shows that
+  a decision left `busy` or `later` does not: the switch's preview lists each kept
+  decision the split affects by key, with the versions that move, and one left
+  `refused` or `unrecorded` keeps those versions in the collection after later runs,
+  named nowhere, where a decision the run split has lost them and one left `edited` or
+  `unread` is named. So an admin who compares the preview with the collection after a
+  rerun can tell that a row stands at a key derived from the decision, never what that
+  row holds. This is accepted, since the refusal must stand: hiding it would take a
+  narrowing past the mirror's refusal, touching rows their writer did not ask to touch,
+  or hiding the collection's own decision from its readers. The retirement worker's
   runs are private work, whose log lines are dropped, so each pass counts what they
   leave, with no key or address, in its status row (the `counts` of the
   `knowledge_source_retire` entry of `GET /v1/admin/workers.status`, a platform admin's

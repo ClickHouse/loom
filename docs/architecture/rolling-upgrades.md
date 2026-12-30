@@ -29139,7 +29139,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1124. **A narrowing's switch names no decision that rows of the mirror leave `refused`**
       (no migration, no setting, no wire field; no stored row changes shape;
-      `assigned_sources._for_a_person`, `decision_narrowing.NAMED_REASONS`). The
+      `assigned_sources._named_for_a_person`, `decision_narrowing.NAMED_REASONS`). The
       `decisions_left` note of a `knowledge.source.worker_assign` that narrows a source
       names, on N, the decisions its run left `edited` or `unread`; N-1 also names those
       left `refused` (`refused: <key>`), which what the mirror holds at the copy's key
