@@ -379,6 +379,7 @@ def build(
     *,
     terms: Callable[[str], set[bytes]],
     masks: dict[str, bytearray],
+    on_call: Callable[[str, int, str], None] | None = None,
 ) -> Links:
     """Build only from the exact source strings accepted by the passage index."""
     if not covers(tuple(m.path for m in catalog._modules)):
@@ -415,7 +416,11 @@ def build(
             regions = _Regions(verified[path])
             for line, name, prefix, tail in _words(path, verified[path], regions):
                 if tail.lstrip(" \t").startswith("("):
-                    if name not in catalog._owners or _DEFINITION.search(prefix):
+                    if _DEFINITION.search(prefix):
+                        continue
+                    if on_call:
+                        on_call(path, line, name)
+                    if name not in catalog._owners:
                         continue
                     result = _target(catalog, paths, direct.get((path, name), []), path, line, name)
                     if not result:

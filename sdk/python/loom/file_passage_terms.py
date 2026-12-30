@@ -129,18 +129,31 @@ class Document:
     content_digest: bytes
     active: bytes  # per section, 0 for none, 1 for control, 2 for return or yield
     type_only: bool = False
+    role_calls: frozenset[tuple[bytes, int]] = frozenset()
 
 
 def build(
     catalog: FileCatalog, verified: Mapping[str, str], digest: _Digest
 ) -> tuple[tuple[Document, ...], connections.Links]:
     masks: dict[str, bytearray] = {}
+    calls: dict[str, set[tuple[bytes, int]]] = defaultdict(set)
+
+    def record_role(path: str, line: int, name: str) -> None:
+        # A role can be local or imported without a link to another indexed file.
+        if name.lower().endswith("tor") and (parts := _parts(name)):
+            calls[path].add((digest(parts[-1]), (line - 1) // passages.SECTION_LINES))
+
     links = connections.build(
-        catalog, verified, digest, terms=lambda text: terms(text, digest), masks=masks
+        catalog,
+        verified,
+        digest,
+        terms=lambda text: terms(text, digest),
+        masks=masks,
+        on_call=record_role,
     )
     if len(masks) < 2 or any(passages._eligible(path) and path not in masks for path in verified):
         return (), MappingProxyType({})
-    docs = _build(verified, masks, digest)
+    docs = _build(verified, masks, digest, calls)
     return docs, links if docs else MappingProxyType({})
 
 
@@ -206,7 +219,10 @@ def _type_only(parser: Parser, source: bytes) -> bool:
 
 
 def _build(
-    verified: Mapping[str, str], masks: dict[str, bytearray], digest: _Digest
+    verified: Mapping[str, str],
+    masks: dict[str, bytearray],
+    digest: _Digest,
+    calls: Mapping[str, set[tuple[bytes, int]]],
 ) -> tuple[Document, ...]:
     """Discard the temporary lexicon when source indexing finishes."""
     remaining = _MAX_TOKENS
@@ -270,7 +286,15 @@ def _build(
             and _type_only(parser, source)
         )
         docs.append(
-            Document(path, layout, postings, sha256(source).digest(), bytes(active), type_only)
+            Document(
+                path,
+                layout,
+                postings,
+                sha256(source).digest(),
+                bytes(active),
+                type_only,
+                frozenset(calls.get(path, ())),
+            )
         )
     return tuple(docs)
 

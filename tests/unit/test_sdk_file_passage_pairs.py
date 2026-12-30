@@ -557,16 +557,21 @@ def test_single_file_needs_distinct_code_for_each_action_in_one_passage() -> Non
 
 
 @pytest.mark.parametrize(
-    ("call", "competitor", "expected"),
+    ("call", "nearby", "competitor", "expected"),
     [
-        ("Calculator(transfer)", "", ("lib/payment.py",)),
-        ("Gateway(transfer)", "", ()),
-        ("Gateway('Calculator', transfer)", "", ()),
-        ("Calculator(transfer)", "def calculation(): return 0\n", ()),
+        ("Calculator(transfer)", "", "", ("lib/payment.py",)),
+        ("Gateway(transfer)", "", "", ()),
+        ("Gateway('Calculator', transfer)", "", "", ()),
+        ("Calculator(transfer)", "", "def calculation(): return 0\n", ()),
+        ("Gateway(transfer)", "from .tax import Calculator\n", "", ()),
+        ("Gateway(transfer)", "from .tax import (\n    Calculator,\n)\n", "", ()),
+        ("Gateway(transfer)", "alias = Calculator\n", "", ()),
+        ("Gateway(transfer)", "class Calculator(Base): pass\n", "", ()),
+        ("Calculator(transfer)", "from .tax import Calculator\n", "", ("lib/payment.py",)),
     ],
 )
 def test_a_file_that_only_repeats_the_setup_cannot_win_a_second_location(
-    call: str, competitor: str, expected: tuple[str, ...]
+    call: str, nearby: str, competitor: str, expected: tuple[str, ...]
 ) -> None:
     files = {
         "lib/queue.py": (
@@ -579,7 +584,7 @@ def test_a_file_that_only_repeats_the_setup_cannot_win_a_second_location(
             "def calculation(invoice):\n"
             "    if invoice:\n"
             "        return invoice.calculation()\n"
-            "    return 0\n" + "\n" * 24 + "def process(transfer, receipt):\n"
+            "    return 0\n" + "\n" * 24 + nearby + "def process(transfer, receipt):\n"
             "    if receipt:\n"
             f"        return {call}.publish_receipt(receipt)\n"
             "    return None\n"

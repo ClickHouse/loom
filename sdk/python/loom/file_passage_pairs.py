@@ -336,19 +336,15 @@ class Evidence:
         sites = {i for i in whole.supported if any(doc.active[i : i + 2])}
         if joint & first and joint & second:
             return bool(sites)
-        # A role can confirm a winning action nearby only when no other
-        # file implements a competing match for that action.
+        # An import can name the role without ever calling it.
         missing = second if joint & first else first
         for word, role in self.roles:
             if word not in missing or role in self.words:
                 continue
             if any(_in_code(d, word) for d in self.docs if d is not doc):
                 continue
-            for i in doc.positions.get(role, ()):
-                if doc.layout.code[i] == 1:
-                    section = bisect_right(doc.layout.ends, i)
-                    if section in sites or section - 1 in sites:
-                        return True
+            if any((role, section) in doc.role_calls for i in sites for section in (i, i + 1)):
+                return True
         return False
 
     def unlinked(
