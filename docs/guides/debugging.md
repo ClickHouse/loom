@@ -48,8 +48,9 @@ caller may not be served. They are omitted too for a read by key, id or working-
 block, at a past time too, under a label scope that can leave a version at the key out,
 for a list, a count or a search that scans a namespace under a label scope that can leave
 a row out, and, in an org that may hold a labelled row, for every such read and scan, a
-write's read of a key's head or versions included: a labelled row is stored beside the
-rows of its namespace ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
+write's read of a key's head or versions included, or a knowledge write by address: a
+namespace's rows share storage granules with the rows of the names sorted beside it, a
+labelled shadow's among them ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 A missing run in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
@@ -71,16 +72,17 @@ request and of a marked one carries the same figures as `out_provider_wait_ms`,
 `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
 
 A request that Loom omits the database details for because of a live mirror, a cleared
-namespace, `audit.list`, `memory.delete_version`, a version delete, a label scope or a read
-in an org that may hold a labelled row (above) is a held request, over HTTP and MCP alike.
-Its ledger row leaves out the statement figures: it has no `out_ch_statements`,
-`out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`,
-`out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each refused statement and
-each connection checkout adds to the last two, so they grow with the statements. An admin
-of the namespace reads that row through `erasure.export`, and its bytes read would count
-rows its caller may not be admitted to. `latency_ms`, `out_provider_wait_ms`, the stage
-timings (`out_stage_ms`), `out_ch_share_wait_ms` and `out_ch_share_peak` stay. An operator
-finds a held request's statements in `system.query_log` by its request id
+namespace, `audit.list`, `memory.delete_version`, a version delete, a label scope, or a
+read, a scan or a knowledge write by address in an org that may hold a labelled row (above)
+is a held request, over HTTP and MCP alike. Its ledger row leaves out the statement
+figures: it has no `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`,
+`out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or
+`out_pg_wait_ms`. Each refused statement and each connection checkout adds to the last two,
+so they grow with the statements. An admin of the namespace reads that row through
+`erasure.export`, and its bytes read would count rows its caller may not be admitted to.
+`latency_ms`, `out_provider_wait_ms`, the stage timings (`out_stage_ms`),
+`out_ch_share_wait_ms` and `out_ch_share_peak` stay. An operator finds a held request's
+statements in `system.query_log` by its request id
 ([below](#2-join-the-request-across-systems)). An absent entry reads as not recorded, never
 as 0.
 
