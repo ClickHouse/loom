@@ -69,7 +69,14 @@ def loom_server(
     verify = ssl.create_default_context(cafile=str(tls_files[0])) if tls_files else True
     # No drain: a test server that kept serving past SIGTERM would outlast the
     # stop grace and be killed, ten seconds a test. A caller may still set one.
-    full_env = {**os.environ, "LOOM_SHUTDOWN_READY_DELAY_S": "0", **env}
+    full_env = {
+        **os.environ,
+        "LOOM_SHUTDOWN_READY_DELAY_S": "0",
+        # A server beside the content warehouses another test registered in the cell's
+        # Postgres refuses to start with no destination. Its workers alone write there.
+        "LOOM_CONTENT_BACKUP_DESTINATION": "http://127.0.0.1:9/backups/it",
+        **env,
+    }
     full_env["PYTHONPATH"] = os.pathsep.join(
         [str(ROOT), str(ROOT / "sdk" / "python"), os.environ.get("PYTHONPATH", "")]
     )

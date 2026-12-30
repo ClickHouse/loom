@@ -495,16 +495,21 @@ async def dry_run_mentions(
     differently, each resolved now and with it (at most RE_RESOLVED_SHOWN), named as the
     links read names its item; how many of the first MENTIONS_READ rows read are such
     links; and whether the read was full of links the caller may read, so more may
-    follow. The read binds the namespaces the caller's links read reads, so a mention it
-    cannot read there neither fills the read nor moves the count; the links read's
-    visibility check filters the rest, and a full read holding a link it drops is not
-    capped, so the flag tells nothing of links the caller cannot read."""
+    follow. The read takes the caller's label condition over the namespaces its links
+    read reads (`LinkScope.label_targets`), so a mention of a namespace or a label set it
+    cannot read neither fills the read nor moves the count; the links read's visibility
+    check filters the rest, and a full read holding a link it drops is not capped, so a
+    set flag tells nothing of links the caller cannot read. An unset one may follow from
+    such a link: a mirrored copy the caller's check refuses still takes a place in the
+    read. A labelled item is shown under its target to a reader of its label set, and
+    the row of each mentioning item it read that the caller may read is noted on the
+    run's record of the caller's reads (`item_links_read.note_served`)."""
     if not affected:
         return [], 0, False
     scope = await item_links_read.scope_for(org, namespace)
     keys = {key(org, a): a for a in affected}
     ends, served = await entity_link_reads.mention_ends(
-        org, list(keys), scope.owner_namespaces(), limit=MENTIONS_READ
+        org, list(keys), scope.label_targets(), limit=MENTIONS_READ
     )
     heads = await item_links_read.head_rows(org, {(e.namespace, e.owner_uri) for e in ends})
     seen = await item_links_read.visible(org, scope, owners=heads.values())
@@ -517,6 +522,10 @@ async def dry_run_mentions(
         )
         if now != then
     ]
+    # The count and the cap flag draw on every mention shown, listed or not.
+    item_links_read.note_served(
+        item_links_read.served_row(scope, heads[(e.namespace, e.owner_uri)]) for e in shown
+    )
     listed = []
     for e, now, then in moved[:RE_RESOLVED_SHOWN]:
         ns, item = item_links_read.shown_item(scope, heads[(e.namespace, e.owner_uri)])

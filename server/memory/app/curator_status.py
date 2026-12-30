@@ -473,7 +473,17 @@ def _last_pass(row: Any) -> CuratorLastPass:
     metadata = run.pass_metadata(row)
     mode, outcome, counts = codes.pass_facts(metadata)
     model, llm_calls, spend_usd = codes.model_facts(metadata)
+    maintenance = metadata.get("maintenance")
     return CuratorLastPass(
+        maintenance={
+            key: value
+            for key, value in maintenance.items()
+            if key in ("preview", "matched", "changed", "skipped", "incomplete")
+            and type(value) is int
+            and 0 <= value <= 100
+        }
+        if isinstance(maintenance, dict)
+        else {},
         run_id=str(row["run_id"]),
         started_at=_at(row["started_at"]),
         status=str(row["status"]),

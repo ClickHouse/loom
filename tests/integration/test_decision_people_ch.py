@@ -105,7 +105,7 @@ async def test_an_agents_owner_is_asserted_or_stated_as_its_evidence_finds_it(
         "owner_basis": "stated",
         "due": "2031-04-02",
         "due_basis": "stated",
-        "unlinked": ["decision_maker", "owner"],
+        "unlinked": ["owner"],
     }
     (prompt,) = model.prompts
     assert OWNER_TURN[1] in prompt
@@ -223,7 +223,8 @@ async def test_an_outcome_keeps_every_people_key(org: str) -> None:
 
 async def test_a_correction_keeps_every_people_key(org: str) -> None:
     """Fails when a person's `decision.review` correction, which writes the record again
-    from the current one with the fields they changed, drops or changes a people key."""
+    from the current one with the fields they changed, drops a people key or changes one but
+    the bases: a field no person confirmed turns `reviewed`."""
     from server.core.hashing import served_content_sha256
     from server.memory.api.models_decision import CorrectFields, DecisionReviewInput
     from server.memory.app.decision_review import handle_decision_review
@@ -250,4 +251,8 @@ async def test_a_correction_keeps_every_people_key(org: str) -> None:
     assert review.changed and review.confirmation.state == "corrected"
     after = await people.stored(org, out.memory_key)
     assert after["outcome"] == corrected
-    assert {k: after.get(k) for k in PEOPLE_KEYS} == {k: before.get(k) for k in PEOPLE_KEYS}
+    reviewed = {f"{field}_basis": "reviewed" for field in ("owner", "due", "decision_maker")}
+    assert {k: after.get(k) for k in PEOPLE_KEYS} == {
+        **{k: before.get(k) for k in PEOPLE_KEYS},
+        **reviewed,
+    }

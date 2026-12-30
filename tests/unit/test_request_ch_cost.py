@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextvars
 import time
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -254,6 +255,56 @@ def test_request_work_columns_flatten_the_bag() -> None:
         "out_injected_chunks": "1",
         "schema_skipped": "memory_reinforcement",
     }
+
+
+def test_a_bag_that_holds_its_store_parts_back_keeps_only_the_share() -> None:
+    """A request that holds its store parts back leaves its statements' figures off the
+    row, as its `Server-Timing` does: their bytes count rows its caller may not be
+    admitted to. Its refusals and its Postgres wait go too, since each refused statement
+    and each checkout adds to them, so they grow with the statements. The share's longest
+    wait and peak stay."""
+    bag = rw.begin()
+    rw.note_ch_summary(_CLOUD_SUMMARY)
+    rw.note_ch_refused()
+    rw.note_share_wait(4.0)
+    rw.note_share_held(1)
+    rw.note_share_held(-1)
+    rw.note_pg_wait(0.3)
+    rw.note_pg_statement(2.0)
+    rw.withhold_store_parts()
+    assert request_work_columns(bag) == {
+        "out_ch_share_wait_ms": "4.0",
+        "out_ch_share_peak": "1",
+    }
+
+
+@pytest.mark.parametrize(
+    ("note", "unheld"),
+    [
+        pytest.param(
+            lambda: rw.note_pg_wait(2.0),
+            {"out_pg_statements": "0", "out_pg_elapsed_ms": "0.0", "out_pg_wait_ms": "2.0"},
+            id="postgres-wait",
+        ),
+        pytest.param(
+            lambda: (rw.note_ch_refused(), rw.note_ch_refused()),
+            {"out_ch_refused": "2"},
+            id="refused-statements",
+        ),
+    ],
+)
+def test_a_held_bag_whose_only_figure_grows_with_its_statements_yields_nothing(
+    note: Callable[[], object], unheld: dict[str, str]
+) -> None:
+    """A wait for a pooled connection, or statements refused OVERLOADED, are on the row of
+    a request that holds nothing back, with no statement summary, and on no row of one that
+    holds its store parts back: a held search reads on in wider rounds while refused rows
+    fill its pool, so either grows with the rounds."""
+    bag = rw.begin()
+    note()
+    assert request_work_columns(bag) == unheld
+    rw.withhold_store_parts()
+    assert request_work_columns(bag) == {}
 
 
 def test_refusals_and_the_pool_share_reach_the_row_and_a_marked_row_keeps_counts() -> None:

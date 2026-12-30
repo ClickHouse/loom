@@ -124,9 +124,11 @@ sources locally. If the catalog is incomplete, its commit differs from
 HEAD or the sources cannot be checked, the command stops before search.
 
 By default, the questions stay local. Add `--search-misses` to send a
-multiword question to search if the catalog has no suggestion. The search
-can embed the question. It covers the repository even when `--extension`
-limits the catalog and the files the command can print. Repeated
+multiword question to search if the catalog has no suggestion. Search
+starts across the repository. If files outside `--extension` prevent
+inspection of an unresolved behavior question, the command can search
+once more with that extension. Each request can embed the question.
+The command prints only files in the catalog. Repeated
 identical questions share one lookup. A single word or identifier such
 as `parse_record` uses only the catalog in either mode. An unchanged
 file can still carry an older indexed revision. A preview that names a
@@ -219,6 +221,22 @@ preview as a question, which goes straight to search. The host keeps
 the complete `preview` for a model or a person, including any abstention,
 partial results, source locations and revision hints. The SDK requests
 neither model reranking nor text generation. The server may embed the query.
+
+For a short behavior question with several words, `file_selection` can
+retry search once if a fresh, low-risk preview has no suggestion and
+other file types block local inspection. The retry uses the extension of
+a source catalog that covers the repository at that extension, with no
+directory prefix. Both replies must match the organization, namespace
+and catalog commit. Identifier, path, definition, test and documentation
+requests keep the first search. The SDK checks for a single operation
+or an observation followed by two behavior questions. When it detects
+several tasks, it keeps the first search. Checking the scope does not read
+deferred sources.
+
+`choice.previews` holds the search replies in request order, including
+their trace IDs. `choice.preview` is the reply used for suggestions. If
+the retry is incomplete, stale or outside the catalog, the caller keeps
+the first preview for inspection.
 
 For triage, `shortlist` suggests the definition path or a tuple of likely files.
 A search suggestion needs a fresh, low-risk preview and a common revision.
@@ -326,6 +344,20 @@ If neither has enough evidence, it returns `(None, ())`. It reuses
 the passage scores during this call and discards them when it returns.
 A preview containing only tests can suggest lines but cannot establish a call.
 
+With the optional parsers in the Python SDK's `scip` extra, two questions
+about one observed problem can identify a caller and a helper whose name
+matches the report. A passage near the call and one near the helper's
+declaration must each score more than half their file's score. Each
+function body must match a distinct action from the questions.
+
+With the same parsers, two indexed calls can identify a helper even when
+the report omits its name. For example, two nearby functions might both
+test the helper's return value. The SDK checks both conditions in the
+supplied source. For a question about what happens before or after an
+operation, the functions can instead pass opposite values for a boolean
+parameter. The SDK checks the arguments and the condition that tests the
+parameter. Inspect the suggested files to confirm which branches run.
+
 For a Go report that contrasts two outcomes, `inspect_preview` can
 connect a struct to the default check for a callback field. The preview
 must have one implementation hit that shows the struct declaration or
@@ -348,6 +380,14 @@ with passages in the same catalog. Supply the text mapping used to build
 the catalog. The host checks each selected file against its digest and
 any opening lines from the preview. A mismatch or a missing file cancels
 the comparison.
+
+For two separate questions about the same observation, the host can
+compare a preview hit with another file in the catalog. Each must lead
+one question on words found in code. Together they must also be the two
+strongest code matches for the report. The extra file needs a match in
+code beyond the terms in the observation. The host checks the opening lines
+of every implementation hit, including those it leaves out. A tie at
+either decision leaves the preview open.
 
 When the preview stays open, `choice.preview_evidence(question,
 sources=index, texts=texts, expected_commit=head)` can compare two or
@@ -400,6 +440,38 @@ implementation, and the name must be unique in the catalog. The files
 must use the same language family. For example, a JavaScript test can
 support a TypeScript implementation. The comparison shows only
 implementation lines.
+
+For a report with two questions, a leading test can point to code in
+the same directory. The test must lead vector search and match text
+search. If both implementation hits match strings and no code in their
+strongest passages, the comparison can show a third file. Its base name
+must match the test and be unique in the catalog. The file must rank
+among the first two matches in code and ahead of both visible hits.
+
+The test name and code near a branch or return must share words from both
+questions. A conditional question such as “If a surcharge and a discount
+apply, which one takes priority?” needs a distinct matching word on
+each side of “and” or “or” in the condition. A verb can supply a match.
+The words must fit on the displayed lines of indexed functions or methods.
+Ordinary type annotations count as code. The excerpts suggest where to
+look. Check the implementation before deciding what executes. The
+comparison keeps both original implementation hits and leaves the choice
+open.
+
+The name and line range must match the declaration in the source. A
+nested routine can supply unrelated words, so the comparison skips the
+enclosing routine. Python checks module functions and direct methods of
+classes. JavaScript and TypeScript need the optional parser grammars in
+the `scip` extra. This comparison supports `.js`, `.mjs`, `.cjs`, `.ts`,
+`.mts` and `.cts` implementations. The passage index excludes `.jsx` and
+`.tsx` files. JavaScript expressions inside JSX can supply evidence.
+The index can skip expressions in template strings.
+The comparison excludes comments, regular expressions
+and literal text. For Go and scripts, the first line must contain the
+complete signature and open the body. Only lines between the opening and
+closing braces can supply evidence. Without a Go grammar, the comparison
+matches the outer braces of simple named functions and methods, including
+those with grouped results. A nested signature rules out the match.
 
 The result contains up to three `(path, line_numbers)` pairs. A path can
 come from outside the preview. Show the named lines with outer whitespace
@@ -616,6 +688,14 @@ or a write and read of the same field can support a second location.
 For a single file, each question needs a distinct code term beyond the
 observation. The best passage for the report must support both actions,
 or it must support one and a second passage must support both.
+With two separate questions, a report can also describe an action
+the program skips. One file can answer both questions if it leads
+each one on code terms, leads the full report with and without prose,
+and has evidence of both actions near control flow. For Python, words
+in a function or class signature alone cannot establish either action.
+Two questions about where operations happen can share a file when
+the code supports both. A request to skip files still limits the search.
+
 When a question asks when a recipient from the
 observation gets a value, the same passage may call one helper to store
 it and another to send it. In a close comparison the recipient name
@@ -861,6 +941,24 @@ property must store each record under a key such as
 `ticket.get("label") or ticket.get("code")`. This expression falls
 back to the code for any false value, including an empty label.
 
+A Python report can also ask why a handler catches a raised exception.
+For example, “My handler for an absent key runs when a record changes.
+What does the update hook raise for a locked key? Why does my exception
+handler catch it?” The client can suggest the file that raises the
+exception and the sibling module that defines it. A top-level function
+must raise a class from a direct relative import. The client follows
+up to four local classes to a built-in exception. The raised class and
+the built-in base must share a word from the handler description. If
+several raises match, the check leaves the choice open. A matching
+raise in an async function or package initializer can block a suggestion.
+So can a function that imports the class locally or does other work before
+raising. The suggested function must have a single raise after any
+docstring. The package must have an initializer. A relative import in
+a namespace package or a wildcard import can still block a suggestion.
+This check compares names from relative imports in up to 64 Python
+files, 1 MiB of source and 32 candidate raises. Check absolute imports
+and any runtime changes to the exception classes separately.
+
 For example, “Where does Board group its jobs and where does Bundle
 aggregate exceptions into a single error?” can locate the method or
 property that passes the jobs to `Bundle`, then the file that defines
@@ -1078,6 +1176,17 @@ An abbreviated key can match a field when just one method on the record
 uses that abbreviation as a parameter name. The method must assign the
 parameter directly to the field on the record or a copy. Other uses of
 the parameter rule out that match.
+
+For a Go package setting, ask about its default and the effect of
+setting it to zero. For example, “The parcel stays in the queue. What
+is the default number of attempts? If I set it to zero, why does
+delivery cancel?” With `include_links=True` and the Python SDK's
+`scip` extra, the catalog can suggest the file declaring the positive
+default and the file that checks it. The variable's doc comment must
+match the report. One branch must pass the value to a call and the
+other must pass a message that matches the reported effect. Another
+use of the variable rules out this suggestion. If the declaration or
+reader targets one platform, name that platform in the observation.
 
 For a Go list that stays unchanged after a conversion fails, give the
 integer type and the comma-separated input. For example, “My list of

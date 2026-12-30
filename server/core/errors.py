@@ -1695,6 +1695,8 @@ class PreconditionFailedError(LoomServerError):
     in; `"not_disputed"` for an adjudication of an item whose labels agree; and
     `"not_seated"` for a label or adjudication by a holder of the set past the seats it
     needs, whose claim earlier claims outrank.
+    `person.remove` answers it with `reason: "ambiguous_email"` for an email verified for
+    two accounts: send the login handle of the one to remove. Nothing changed.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -2178,33 +2180,9 @@ class OrgNameRetiredError(LoomServerError):
         super().__init__(f"org {quoted_name(org)} was deleted, and its name is retired", org=org)
 
 
-class OrgNotSuspendedError(LoomServerError):
-    """409 — `org.delete` names an org that is not suspended: a platform admin suspends an
-    org with org.update before deleting it (docs/architecture/cells.md, "Deleting an
-    org"). Nothing was written."""
-
-    code = "ORG_NOT_SUSPENDED"
-    status_code = 409
-
-    def __init__(self, message: str, org: str) -> None:
-        super().__init__(message, org=org)
-
-
-class OrgDeleteGraceError(LoomServerError):
-    """409 — `org.delete` names an org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago,
-    with no `immediate` (docs/architecture/cells.md, "Deleting an org"). Nothing was
-    written; delete it after `deletable_at`, or with `immediate` and a reason."""
-
-    code = "ORG_DELETE_GRACE"
-    status_code = 409
-
-    def __init__(self, message: str, org: str, deletable_at: str) -> None:
-        super().__init__(message, org=org, deletable_at=deletable_at)
-
-
 class OrgRegistryRequiredError(LoomServerError):
-    """409 — `org.delete` on a first cell whose org registry is not required yet: a deleted
-    org has no live row, and only a required registry refuses an org with none
+    """409 — `org.delete` on a cell whose org registry is not required yet: a deleted org
+    has no live row, and only a required registry refuses an org with none
     (docs/architecture/cells.md, "The org registry"). Nothing was written; an operator makes
     the registry required first."""
 
@@ -3013,7 +2991,10 @@ class BackendUnavailableError(LoomServerError):
     A removal (a delete, a clear, a redaction, a source or namespace removal, an erasure)
     answers it with `reason: "governance_outbox_unavailable"` when its governance record
     could not be written first (`GovernanceOutboxUnavailable`): nothing was removed, and the
-    refusal is `retryable`.
+    refusal is `retryable`. `person.remove` answers it with `reason: "erasure_unfinished"`
+    and a 30 s wait when an erasure it started failed, or handed what was left to recovery
+    near its deadline: the message names the erasure, whose receipt erasure.status reads,
+    and no namespace was released. Send the removal again; each step repeats harmlessly.
 
     A call whose rate limiter failed answers it with `reason: "rate_limiter_unavailable"`
     and a 5 s wait while `ratelimit_on_error` refuses such calls (its default): nothing ran.
