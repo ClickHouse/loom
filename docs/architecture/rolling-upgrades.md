@@ -28614,6 +28614,40 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_upstream_name_lists.py` and `tests/unit/test_upstream.py` check
       N's side; the mixed-version gate does not check this rule.
 
+1113. **Over MCP, the memory type and the tag a count view names are fenced whatever the
+      class of the rows counted, and a memory type Loom ships is served as written** (no
+      migration, no setting, no wire field; `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`,
+      `UNTRUSTED_ANY_CLASS_FIELDS_BESIDE`, `AS_WRITTEN_UNDER` and `AS_WRITTEN_KEYS` in
+      `server/memory/domain/prompt_fence.py`; `BUILT_IN_TYPES` in
+      `server/memory/domain/memory_types.py`; `measures` in
+      `server/knowledge/app/catalog_page.py`). In the text block of an MCP reply, and in
+      `structuredContent` for a client whose model reads it, N fences the type and tag
+      names of a `memory.inspect` view (`by_type[].name`, `top_tags[].name`), the type
+      names of `memory.health` (`by_type[].memory_type`, `top_recalled[].memory_type`), of
+      `namespace.summary` (`type_counts[].memory_type`) and of `memory.owner_report`
+      (`rows[].memory_type`), the tags and memory types of `namespace.taxonomy`
+      (`tags[].value`, `memory_types[].value`), the tags of `knowledge.catalog`'s pushed
+      sets (`pushed_sets[].tag`) and the keys of `memory.outline`'s `rows_by_type`, and
+      serves as written a memory type that is one of `BUILT_IN_TYPES`; N-1 serves each of
+      those names as written. N tells an owner report's row under `rows` by the count it
+      holds (`n`), so it also fences the `memory_type` of a `live.query` row that holds an
+      `n` column, which adds markers only. Every count is the same on both builds, and so
+      is the HTTP reply, which neither build fences; two keys of `rows_by_type` that read
+      the same once fenced are one key on N, with the later count. Under an MCP reply
+      budget N measures a pushed set with its tag fenced, so a `knowledge.catalog` page of
+      N can hold fewer pushed sets than a page of N-1 under the same budget; the cursor is
+      unchanged, so either build reads on from the other's page. Nothing is stored and no
+      field is added or removed: the fence is applied when the reply is written. So during
+      the upgrade the same MCP call holds those markers or not by the build that serves
+      it, and a client that reads `rows_by_type` by a type's name finds a type Loom ships
+      under its name on both builds and any other type under its fenced name on N. A
+      rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+      `tests/unit/test_memory_inspect.py`, `tests/unit/test_memory_health.py`,
+      `tests/unit/test_namespace_summary_served.py`, `tests/unit/test_taxonomy_memo.py`,
+      `tests/unit/test_memory_outline_backlinks_op.py`, `tests/unit/test_owner_report.py`,
+      `tests/unit/test_catalog_cards.py` and `tests/unit/test_memory_types.py` check N's
+      side; the mixed-version gate does not check this rule.
+
 1113. **A usage credit is recorded under the name its row is stored in** (no migration,
       setting or wire field; a `loom.memory_usage_events` row of a labelled memory names
       another namespace by build). N records each credit of `memory.outcome`,
