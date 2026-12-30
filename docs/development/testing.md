@@ -669,15 +669,18 @@ each extra allows. Python 3.11 installs every direct requirement, including the 
 at its lower bound. A Haystack release inside `haystack-ai>=3.5,<4` is installed on
 the next run. The extras are not in `uv.lock`.
 
-The `autogen` extra cannot go into `.venv`: `autogen-core` pins a `protobuf` below the one
-the server needs. AutoGen's case in `tests/integration/test_sdk_per_item_recall.py` runs
-the client in an interpreter whose path holds a private target of the extra and the
-standard library alone, and skips unless `LOOM_AUTOGEN_CLIENT` names that target:
+The AutoGen and CrewAI recall cases run their clients in separate interpreters.
+AutoGen needs an older `protobuf` than the server uses, and CrewAI needs an older
+`httpx`. Install each client in a private directory. These commands run both cases
+against the server used for the [integration tests](#integration-tests).
 
 ```bash
-target="$(mktemp -d)"
-uv pip install --python .venv/bin/python --target "$target" './sdk/python[autogen]'
-LOOM_AUTOGEN_CLIENT="$target" pytest tests/integration/test_sdk_per_item_recall.py -k autogen
+clients="$(mktemp -d)"
+uv pip install --python .venv/bin/python --target "$clients/autogen" './sdk/python[autogen]'
+uv pip install --python .venv/bin/python --target "$clients/crewai" './sdk/python[crewai]'
+LOOM_AUTOGEN_CLIENT="$clients/autogen" LOOM_CREWAI_CLIENT="$clients/crewai" \
+  CREWAI_DISABLE_TELEMETRY=true pytest tests/integration/test_sdk_per_item_recall.py \
+  -k 'autogen or a_crew_s_memory_recall'
 ```
 
 ## How tests skip

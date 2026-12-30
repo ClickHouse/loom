@@ -1735,9 +1735,16 @@ jobs:
       # make a mirror, and the server with mirrored sources on sets it at its boot, on the
       # same database), so that server refuses a session-content call that declares
       # nothing: a builder that loses its declaration fails here.
-      - name: Install Rust for live SDK contracts
+      # Compile before starting the five-minute clock for the live requests.
+      - name: Build the Rust SDK live tests
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
-        run: rustup toolchain install stable --profile minimal
+        env:
+          RUSTUP_TOOLCHAIN: stable
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo test --manifest-path sdk/rust/Cargo.toml --test live --test live_identity --features blocking --no-run
       - name: Rust SDK live contracts (auth on)
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
         timeout-minutes: 6
@@ -1745,6 +1752,8 @@ jobs:
           LOOM_AUTH_REQUIRED: "true"
           LOOM_BASE_URL: http://localhost:7778
           RUSTUP_TOOLCHAIN: stable
+          CARGO_PROFILE_TEST_DEBUG: "0"
+          CARGO_INCREMENTAL: "0"
         run: pytest -q tests/integration/_rust_sdk_ci.py
       # LangChain's knowledge retriever over the mirrored copy of the per-item recall cases,
       # and its memory retriever over the rows drawn from a copy, served in this process,
@@ -1863,12 +1872,8 @@ jobs:
       - name: analyzer statement corpus
         if: matrix.part == 'isolation' && steps.migrate.outcome == 'success' && !cancelled()
         run: pytest tests/analyzer -q
-      # CrewAI's memory recall over the rows drawn from a copy, served in this process on a
-      # loopback port to a SyncAgent that runs its own loop. The crewai extra installs beside
-      # the server with uv.lock's versions as constraints, so a resolution that would change
-      # a package of the server's environment fails the step. It adds packages no other step
-      # should see, so this step comes last. The import check comes first: without the extra
-      # the case would skip, not fail.
+      # CrewAI and the server require different versions of httpx. Only the client
+      # interpreter sees the extra. Fail the step if that interpreter cannot import it.
       - name: CrewAI memory recall per-item reads (auth on)
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
         timeout-minutes: 10
@@ -1876,13 +1881,11 @@ jobs:
           LOOM_AUTH_REQUIRED: "true"
           LOOM_BASE_URL: http://localhost:7778
           CREWAI_DISABLE_TELEMETRY: "true"
+          LOOM_CREWAI_CLIENT: ${{ runner.temp }}/loom-crewai-client
         run: |
-          uv export --frozen --no-hashes --no-emit-project --extra dev --extra code \
-            -o "$RUNNER_TEMP/server-locked.txt"
           uv pip install --python "$PWD/.venv/bin/python" \
-            --constraints "$RUNNER_TEMP/server-locked.txt" \
-            -r <(python scripts/gates/sdk_extra_requirements.py crewai)
-          python -c 'import crewai.memory.unified_memory'
+            --target "$LOOM_CREWAI_CLIENT" './sdk/python[crewai]'
+          PYTHONPATH="$LOOM_CREWAI_CLIENT" python -S -P -c 'import crewai.memory.unified_memory, loom.integrations.crewai'
           pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_crew_s_memory_recall_reads_as_the_client_asks
       - name: Upload server log on failure
         if: failure()
