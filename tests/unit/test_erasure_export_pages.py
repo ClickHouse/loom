@@ -14,7 +14,7 @@ from pydantic import ValidationError as PydanticError
 
 from server.auth.aliases import TooManySpellings
 from server.auth.context import set_current_auth
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.core.key_range import key_json
 from server.erasure.api.erasure import ErasureExportInput
 from server.erasure.app import handlers as h
@@ -579,6 +579,34 @@ async def test_a_user_id_past_the_spellings_read_refuses_the_export_before_any_s
     assert held["reads"] == [] and held["audit"] == []
 
 
+async def test_past_the_spellings_read_a_receipts_page_is_refused_and_another_sections_served(
+    held: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A walk whose first page was served while the spellings read took every pair of its
+    user id, continued once more pairs name the id than that read takes. Fails when the
+    continuation of the read receipts answers anything but 409 `too_many_spellings`, or
+    writes an `erasure.exported` row, or when the continuation of another section, which
+    reads its rows under the user id alone, is refused or left unaudited."""
+
+    async def _one_receipt(export: h._Export, after: Any) -> tuple[list[dict[str, Any]], Any]:
+        return [{"reader": "ops", "read_at": "2026-01-01T00:00:00"}], {"k": ["r1"]}
+
+    monkeypatch.setattr(h, "_receipts_page", _one_receipt)
+    first = await h.handle_erasure_export(_input())
+    assert first.memory is not None and first.memory.next is not None
+    assert first.read_receipts is not None and first.read_receipts.next is not None
+    monkeypatch.setattr(h, "_receipts_page", _RECEIPTS_PAGE)
+    monkeypatch.setattr(h, "folded_spellings", _past_the_spellings_read)
+    with pytest.raises(PreconditionFailedError) as e:
+        await h.handle_erasure_export(ErasureExportInput(**first.read_receipts.next.arguments))
+    assert e.value.extra["reason"] == "too_many_spellings"
+    assert len(held["audit"]) == 1 and len(held["reads"]) == 1  # the first page's alone
+    page = await h.handle_erasure_export(ErasureExportInput(**first.memory.next.arguments))
+    assert page.memory is not None and page.read_receipts is None
+    assert [r["memory_key"] for r in page.memory.rows] == [f"k{n:02d}" for n in range(10, 20)]
+    assert [a["subject"].get("section") for a in held["audit"]] == [None, "memory"]
+
+
 async def test_a_persons_receipts_refuse_a_loom_user_past_the_spellings_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -592,6 +620,29 @@ async def test_a_persons_receipts_refuse_a_loom_user_past_the_spellings_read(
     with pytest.raises(PreconditionFailedError) as e:
         await h._receipts_page(replace(_person_export(), request=request), None)
     assert e.value.extra["reason"] == "too_many_spellings"
+
+
+async def test_a_persons_receipts_answer_503_to_a_requester_who_is_not_org_wide(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the receipts of a person who is a Loom user past the spellings read
+    answer a requester without the org-wide role anything but the retryable 503, whose
+    text names no bound and no account: that requester's export names no user id of the
+    person."""
+    monkeypatch.setattr(h.person_export, "folded_spellings", _past_the_spellings_read)
+    scope = {"preview_id": PREVIEW, "namespaces": ["ns"], "identifiers": {"emails": ["a@x"]}}
+    request = ErasureExportInput(
+        org=ORG, scope_type="speaker", scope_value=json.dumps(scope), requester="ops@example.com"
+    )
+    export = _person_export()
+    assert export.person is not None
+    person = replace(export.person, view="namespace_admin", org_wide=False)
+    assert person.user_ids == () and person.loom_users == ("u1", "u2")
+    with pytest.raises(OverloadedError) as e:
+        await h._receipts_page(replace(export, request=request, person=person), None)
+    detail = e.value.to_detail()
+    assert detail["retry_after_s"] == 2 and "reason" not in detail
+    assert "pairs" not in e.value.message and "claim-release" not in e.value.message
 
 
 async def test_a_receipts_page_reads_the_callers_receipts_narrowed_and_resumes(
