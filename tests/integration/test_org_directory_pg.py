@@ -14,6 +14,7 @@ import asyncio
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import tempfile
 import uuid
@@ -46,7 +47,7 @@ from server.identity.store import org_replica
 from server.identity.workers import org_directory_sync
 from server.knowledge.app import legal_holds
 from server.operations.base import Role
-from server.router import directory, org_hosts, orgs, routing
+from server.router import directory, moves, org_hosts, orgs, routing
 from server.router.app import Router, build_app, placement_refusal
 from server.settings import settings
 from tests.integration._pg_database import create_database, drop_database, own_database
@@ -640,6 +641,75 @@ async def test_no_carry_or_suspension_leaves_a_stale_schedule_due(router_db: str
         )
         assert again["delete_after"] is None and again["delete_requested_by"] == ""
         assert await orgs.list_orgs(FIRST, first, cell=None, due=True, **listed) == []
+    finally:
+        await conn.close()
+
+
+async def test_an_org_in_a_move_refuses_its_deletion_until_the_move_frees_its_cells(
+    router_db: str,
+) -> None:
+    """An org whose move is open, or aborted with its cells still held, refuses a deletion
+    before any write: its own cell's schedule and the first cell's `immediate` answer 409
+    `org_moving` and leave the row as it was. Once the move frees its cells the schedule is
+    written."""
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await _cell_row(conn, LATER)
+        await _reconcile(conn, FIRST)
+        await _reconcile(conn, LATER)
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) VALUES ('acme', $1)", LATER
+        )
+        await conn.execute(
+            "INSERT INTO loom_router.org_directory (org, state, display_name, legacy_name, "
+            "origin, version) VALUES ('acme', 'active', 'acme', false, 'admin', 1)"
+        )
+        first, later = (hashlib.sha256(TOKENS[c].encode()).hexdigest() for c in (FIRST, LATER))
+        run, stopper = (
+            moves.Owner(secrets.token_hex(16), kind, f"loom-participant/{uuid.uuid4().hex}")
+            for kind in ("run", "abort")
+        )
+        move = await moves.open_move("acme", LATER, FIRST, run)
+        kw: dict[str, Any] = {
+            "name": "acme",
+            "actor": "human:ann",
+            "grace_s": 3600,
+            "receipt_sha256": hashlib.sha256(b"receipt").digest(),
+            "due": False,
+            "reissue": False,
+        }
+        calls = (
+            (LATER, later, {"immediate": False, "reason": ""}),
+            (FIRST, first, {"immediate": True, "reason": "closing"}),
+        )
+
+        async def _refused() -> None:
+            for cell_name, presented, how in calls:
+                with pytest.raises(orgs.OrgRefused) as refused:
+                    await orgs.delete(cell_name, presented, **kw, **how)
+                assert (refused.value.status, refused.value.code) == (409, "PRECONDITION_FAILED")
+                assert refused.value.extra == {"reason": "org_moving", "move_id": move.move_id}
+            row = await conn.fetchrow(
+                "SELECT state, version, delete_after, delete_receipt_sha256 "
+                "FROM loom_router.org_directory WHERE org = 'acme'"
+            )
+            assert tuple(row.values()) == ("active", 1, None, None)
+
+        await _refused()
+        # An aborted move holds its cells until its abort's owner releases them.
+        await moves.take_over(move.move_id, run.owner, stopper)
+        await moves.abort(move.move_id, stopper.owner)
+        await _refused()
+        await moves.release(move.move_id, stopper.owner)
+        row = await orgs.delete(LATER, later, **kw, immediate=False, reason="")
+        assert (row["state"], row["version"]) == ("suspended", 2) and row["delete_after"]
+        actions = await conn.fetch(
+            "SELECT action FROM loom_router.audit WHERE detail::jsonb ->> 'org' = 'acme' "
+            "AND action LIKE 'org_%' ORDER BY id"
+        )
+        assert [a["action"] for a in actions] == ["org_delete"]
     finally:
         await conn.close()
 

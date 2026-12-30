@@ -799,9 +799,11 @@ async def _close(work: _Pass) -> None:
 async def receipt(row: dict[str, Any]) -> OrgDeletion | None:
     """Where the deletion of the org whose directory row is `row` is, as its receipt link
     and org.get answer it: None while no deletion was asked. Scheduled, the row's
-    `delete_after`; once deleting, the record's step and when its stop wait ends; once the
-    count found nothing left, each store it counted at 0, the org's final usage sums and
-    when. The record is this deployment's: a cell holds those of the orgs placed on it."""
+    `delete_after`; once deleting, the record's step, when its stop wait ends and, on a
+    cell, when the org's content became unreadable and when the last backup of its shards
+    expires; once the count found nothing left, each store it counted at 0, the org's final
+    usage sums and when. The record is this deployment's: a cell holds those of the orgs
+    placed on it."""
     retired = row["state"] in org_names.RETIRED
     if row.get("delete_after") is None and not retired:
         return None
@@ -813,6 +815,8 @@ async def receipt(row: dict[str, Any]) -> OrgDeletion | None:
         deleted_at=row.get("deleted_at"),
         step=None,
         wait_ends_at=None,
+        unreadable_at=None,
+        backups_expire_at=None,
         counts=None,
         final_sums=None,
         verified_at=None,
@@ -823,6 +827,10 @@ async def receipt(row: dict[str, Any]) -> OrgDeletion | None:
     s = float(settings.jwt_revocation_max_stale_seconds)
     answer.step = record.step
     answer.wait_ends_at = (record.stop_from + timedelta(seconds=s + record.d_s)).isoformat()
+    if record.unreadable_at is not None:
+        answer.unreadable_at = record.unreadable_at.isoformat()
+    if record.backups_expire_at is not None:
+        answer.backups_expire_at = record.backups_expire_at.isoformat()
     if record.verified_at is not None:
         answer.counts, answer.final_sums = record.counts, record.final_sums
         answer.verified_at = record.verified_at.isoformat()

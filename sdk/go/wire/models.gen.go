@@ -25480,16 +25480,18 @@ type OrgDeleted struct {
 
 // OrgDeletion is a model used by Loom operations.
 type OrgDeletion struct {
-	Org         string                       `json:"org"`
-	State       string                       `json:"state"`
-	DeleteAfter *string                      `json:"delete_after"`
-	DeletingAt  *string                      `json:"deleting_at"`
-	DeletedAt   *string                      `json:"deleted_at"`
-	Step        *string                      `json:"step"`
-	WaitEndsAt  *string                      `json:"wait_ends_at"`
-	Counts      *map[string]int64            `json:"counts"`
-	FinalSums   *map[string]map[string]int64 `json:"final_sums"`
-	VerifiedAt  *string                      `json:"verified_at"`
+	Org             string                       `json:"org"`
+	State           string                       `json:"state"`
+	DeleteAfter     *string                      `json:"delete_after"`
+	DeletingAt      *string                      `json:"deleting_at"`
+	DeletedAt       *string                      `json:"deleted_at"`
+	Step            *string                      `json:"step"`
+	WaitEndsAt      *string                      `json:"wait_ends_at"`
+	UnreadableAt    *string                      `json:"unreadable_at"`
+	BackupsExpireAt *string                      `json:"backups_expire_at"`
+	Counts          *map[string]int64            `json:"counts"`
+	FinalSums       *map[string]map[string]int64 `json:"final_sums"`
+	VerifiedAt      *string                      `json:"verified_at"`
 }
 
 // OrgDomain is a model used by Loom operations.

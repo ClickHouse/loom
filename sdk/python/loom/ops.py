@@ -47980,6 +47980,8 @@ class OrgDeletion(TypedDict, total=False):
     deleted_at: Required[Optional[str]]
     step: Required[Optional[str]]
     wait_ends_at: Required[Optional[str]]
+    unreadable_at: Required[Optional[str]]
+    backups_expire_at: Required[Optional[str]]
     counts: Required[Optional[dict[str, int]]]
     final_sums: Required[Optional[dict[str, dict[str, int]]]]
     verified_at: Required[Optional[str]]

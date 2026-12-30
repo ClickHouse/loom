@@ -53,6 +53,10 @@ export interface OrgDeletion {
   step: string | null;
   /** When the wait for the org's in-flight work ends. */
   wait_ends_at: string | null;
+  /** On a cell: when the org's content stopped opening, and when its shards' last backup
+   *  expires. */
+  unreadable_at: string | null;
+  backups_expire_at: string | null;
   /** Once the count found nothing left: each store it counted, each 0. */
   counts: Record<string, number> | null;
   final_sums: Record<string, Record<string, number>> | null;

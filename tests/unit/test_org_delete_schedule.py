@@ -342,7 +342,11 @@ async def test_the_receipt_answers_the_schedule_then_the_progress_then_the_count
     assert deleting is not None and deleting.step == "wait"
     assert deleting.wait_ends_at == (STOP_FROM + timedelta(seconds=4200)).isoformat()
     assert deleting.counts is None and deleting.verified_at is None
+    assert deleting.unreadable_at is None and deleting.backups_expire_at is None
     done = records["acme"]
+    # On a cell, the content key step's commit and the shard step's drops.
+    done.unreadable_at = STOP_FROM + timedelta(hours=1)
+    done.backups_expire_at = STOP_FROM + timedelta(days=14)
     done.step, done.counts = "done", {"clickhouse": 0, "objects": 0}
     done.final_sums = {"2026-01-01": {"requests.write": 3}}
     done.verified_at = STOP_FROM + timedelta(hours=2)
@@ -351,6 +355,8 @@ async def test_the_receipt_answers_the_schedule_then_the_progress_then_the_count
     assert deleted.counts == {"clickhouse": 0, "objects": 0}
     assert deleted.final_sums == {"2026-01-01": {"requests.write": 3}}
     assert deleted.verified_at == done.verified_at.isoformat()
+    assert deleted.unreadable_at == done.unreadable_at.isoformat()
+    assert deleted.backups_expire_at == done.backups_expire_at.isoformat()
     # A cancelled record is no deletion's progress.
     done.step = "cancelled"
     cancelled = await org_delete.receipt(_row(state="deleting"))
@@ -445,11 +451,14 @@ def test_the_receipt_link_answers_where_the_deletion_is_and_404_for_an_unknown_o
     assert 'name="receipt"' in unknown.text
     limit.failed = 0
     rows["acme"] = _row(state="deleting")
-    records["acme"] = Deletion(org="acme", stop_from=STOP_FROM, d_s=0.0, step="erase")
-    assert (
-        client.post("/org/deletion", json={"org": "acme", "receipt": "secret"}).json()["step"]
-        == "erase"
+    unreadable = STOP_FROM + timedelta(hours=1)
+    records["acme"] = Deletion(
+        org="acme", stop_from=STOP_FROM, d_s=0.0, step="erase", unreadable_at=unreadable
     )
+    progress = client.post("/org/deletion", json={"org": "acme", "receipt": "secret"}).json()
+    assert (progress["step"], progress["unreadable_at"]) == ("erase", unreadable.isoformat())
+    page = client.post("/org/deletion", data={"org": "acme", "receipt": "secret"}).text
+    assert "Content unreadable" in page and unreadable.isoformat() in page
     for bad in ({"org": "acme", "receipt": "guess"}, {"org": "beta", "receipt": "secret"}, {}):
         assert client.post("/org/deletion", json=bad).status_code == 404
     assert limit.failed == 3

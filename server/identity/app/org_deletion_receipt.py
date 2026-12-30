@@ -2,12 +2,13 @@
 answers a secret, of which the org's directory row keeps only the sha256, and posting it to
 `/org/deletion` with the org's name answers where the deletion is, with no token: the org's
 own tokens are refused from the request on. Scheduled, when it starts; then the org_delete
-job's step and when its stop wait ends; once its count found nothing left, the rows it found
-in each store, all zero, the org's final usage sums and when it counted. The deleted org's
-row keeps the hash, so the receipt answers to the end. The org's own cell serves it, at its
-host; with no router, every process. `GET /org/deletion` answers the form a person posts
-it with, and a form's post answers a page: the secret goes in a post, never in a link. A
-JSON post answers JSON."""
+job's step and when its stop wait ends, and on a cell when the org's content became
+unreadable and when its shards' last backup expires; once its count found nothing left, the
+rows it found in each store, all zero, the org's final usage sums and when it counted. The
+deleted org's row keeps the hash, so the receipt answers to the end. The org's own cell
+serves it, at its host; with no router, every process. `GET /org/deletion` answers the form
+a person posts it with, and a form's post answers a page: the secret goes in a post, never
+in a link. A JSON post answers JSON."""
 
 from __future__ import annotations
 
@@ -46,6 +47,8 @@ _SHOWN = (
     ("deleting_at", "Deletion started"),
     ("step", "Step"),
     ("wait_ends_at", "Erasing may start"),
+    ("unreadable_at", "Content unreadable"),
+    ("backups_expire_at", "Last backup expires"),
     ("verified_at", "Counted nothing left"),
     ("deleted_at", "Deleted"),
 )

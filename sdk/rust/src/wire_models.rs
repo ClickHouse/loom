@@ -147386,6 +147386,10 @@ pub struct OrgDeletion {
     #[serde(deserialize_with = "required_nullable")]
     pub wait_ends_at: Option<String>,
     #[serde(deserialize_with = "required_nullable")]
+    pub unreadable_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
+    pub backups_expire_at: Option<String>,
+    #[serde(deserialize_with = "required_nullable")]
     pub counts: Option<std::collections::HashMap<String, Integer>>,
     #[serde(deserialize_with = "required_nullable")]
     pub final_sums:

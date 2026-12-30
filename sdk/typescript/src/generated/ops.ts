@@ -28558,10 +28558,14 @@ export interface OrgDeletion {
   deleting_at: string | null;
   /** When nothing of the org was left and it became `deleted` (ISO 8601). */
   deleted_at: string | null;
-  /** The org_delete job's step: `wait`, `pg`, `erase`, `delete`, `count`, `close`, `done` or `stuck`; null before it starts, and where the org's own cell is not the… */
+  /** The org_delete job's step: `wait`, then on a cell `content_keys`, `pg` and `content_shards`, then `erase`, `delete`, `count`, `close` and `done`, or `stuck`… */
   step: string | null;
   /** When the job's stop wait ends and erasing may start (ISO 8601); null before the job starts. */
   wait_ends_at: string | null;
+  /** On a cell, when the org's content keys were deleted, after which no sealed byte of the org opens, in a content shard or a backup (ISO 8601); null before, for… */
+  unreadable_at: string | null;
+  /** On a cell, when the last backup of a content shard that held the org's rows expires (ISO 8601); null before the job dropped them, for an org with no content… */
+  backups_expire_at: string | null;
   /** Once the job counted nothing left: each store it counted (`clickhouse`, `postgres`, `pre_copy`, `objects`), each 0, since only a count that found no row is… */
   counts: Record<string, number> | null;
   /** Once the job counted nothing left: the org's usage meter totals per month and meter, read before its meter rows went; null before. */

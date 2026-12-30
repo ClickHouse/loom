@@ -28,13 +28,24 @@ class OrgDeletion(BaseModel):
         description="When nothing of the org was left and it became `deleted` (ISO 8601)."
     )
     step: str | None = Field(
-        description="The org_delete job's step: `wait`, `pg`, `erase`, `delete`, `count`, "
-        "`close`, `done` or `stuck`; null before it starts, and where the org's own cell "
-        "is not the one answering."
+        description="The org_delete job's step: `wait`, then on a cell `content_keys`, `pg` "
+        "and `content_shards`, then `erase`, `delete`, `count`, `close` and `done`, or "
+        "`stuck`; null before it starts, and where the org's own cell is not the one "
+        "answering."
     )
     wait_ends_at: str | None = Field(
         description="When the job's stop wait ends and erasing may start (ISO 8601); null "
         "before the job starts."
+    )
+    unreadable_at: str | None = Field(
+        description="On a cell, when the org's content keys were deleted, after which no "
+        "sealed byte of the org opens, in a content shard or a backup (ISO 8601); null "
+        "before, for an org with no content namespace, and with no router."
+    )
+    backups_expire_at: str | None = Field(
+        description="On a cell, when the last backup of a content shard that held the org's "
+        "rows expires (ISO 8601); null before the job dropped them, for an org with no "
+        "content namespace, and with no router."
     )
     counts: dict[str, int] | None = Field(
         description="Once the job counted nothing left: each store it counted "
