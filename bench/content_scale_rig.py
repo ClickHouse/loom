@@ -397,8 +397,8 @@ def hybrid_truth(
 ) -> dict[str, list[list[int]]]:
     """Each case's exact hybrid top 10 chunk ids for each query: on every row the case
     reads in its scope, the int8 dot product and BM25 over every query term with the
-    scope's `stats`, each leg's best fused as a search for a page of `TOP` fuses them
-    (`content_search.fusion_depth`'s rule), equal scores by key. `batches` streams the
+    scope's `stats`, each leg's best `content_search.fusion_depth(TOP)`, the rule applied
+    inline, fused as the search fuses them, equal scores by key. `batches` streams the
     chunks; only each case's leg tops are kept, each row with its id and key."""
     depth = max(settings.knowledge_content_fusion_depth, fused_rows(TOP))
     fusion = read_fusion(1.0)

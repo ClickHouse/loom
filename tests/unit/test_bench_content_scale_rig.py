@@ -320,13 +320,17 @@ def _direct(chunks, queries, case, scopes) -> list[list[int]]:
     return out
 
 
+# 15 is below `fused_rows(TOP)`, 30, and 40 above it: each side of the rule decides once.
+@pytest.mark.parametrize("setting", [15, 40])
 @pytest.mark.parametrize(
     "wide",
     [lambda d: d % 5 == 0, lambda d: False],
     ids=["a fifth namespace-wide", "all-access-listed"],
 )
-def test_hybrid_truth_streamed_equals_a_direct_score_of_every_row(monkeypatch, wide) -> None:
-    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 15)
+def test_hybrid_truth_streamed_equals_a_direct_score_of_every_row(
+    monkeypatch, wide, setting
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", setting)
     chunks = _chunks(wide)
     queries = [(q.vector, q.text) for q in corpus.queries(SPEC, 8)]
     scopes = {"one": frozenset({"ns0"}), "all": frozenset({"ns0", "ns1", "ns2"})}
