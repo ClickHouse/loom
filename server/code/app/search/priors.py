@@ -367,11 +367,8 @@ def _asks_for_lockfile(query: str, intent: frozenset[str]) -> bool:
     """True for a lockfile. "lock" alone is a mutex, and "file lock" is a lock on a file."""
     if intent & _LOCK_INTENT:
         return True
-    phrase = _LOCK_FILE_PHRASE_RE.search(query)
-    if phrase is None:
-        return False
-    words_before = len(query[: phrase.start()].split())
-    return words_before < _INTENT_HEAD_LEXEMES or not _is_long(query.split())
+    joined, phrases = _LOCK_FILE_PHRASE_RE.subn("lockfile", query)
+    return phrases > 0 and bool(_intent_lexemes(code_tokens(joined)) & _LOCK_INTENT)
 
 
 def asks_for_implementation(query: str, intent: frozenset[str] | None = None) -> bool:

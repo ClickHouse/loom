@@ -506,18 +506,31 @@ def test_a_lockfile_named_in_the_question_keeps_its_rank(name: str) -> None:
     assert out[0].path == name
 
 
-def test_a_long_report_that_opens_with_lock_file_keeps_the_lockfile() -> None:
-    report = "the lock file is stale after an upgrade " + "and the resolver prints a line " * 40
-    lock = _u("uv.lock", 0.031)
-    out = _apply_fusion_signals([lock, _u("src/resolver.py", 0.030)], report)
-    assert out[0].path == lock.path
+# 26 lexemes in 50 words: over the limit only if repeated words count.
+_REPEATED_WORDS = (
+    "When I change the name of a package and then I change it back I see a change in the {} and "
+    "I want to know why the version is different after I change it back to the same name and run "
+    "the same command in the same directory"
+)
+_FILLER = " ".join(f"detail{chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(60))
 
 
-def test_a_lock_file_deep_in_a_long_report_does_not_ask_for_it() -> None:
-    report = "the resolver lock stalls after an upgrade " + "and prints one more line " * 40
-    source = _u("src/resolver.py", 0.030)
-    out = _apply_fusion_signals([_u("uv.lock", 0.031), source], report + "in the lock file")
-    assert out[0].path == source.path
+@pytest.mark.parametrize("words", ["lockfile", "lock file", "lock files"])
+@pytest.mark.parametrize(
+    ("report", "asks"),
+    [
+        (_REPEATED_WORDS, True),
+        (f"the {{}} is stale after an upgrade {_FILLER}", True),
+        (f"the resolver stalls after an upgrade {_FILLER} in the {{}}", False),
+    ],
+    ids=["repeated words", "opening of a long report", "end of a long report"],
+)
+def test_each_spelling_of_lockfile_has_the_same_length_limit(
+    report: str, asks: bool, words: str
+) -> None:
+    lock, source = _u("uv.lock", 0.031), _u("src/parser.rs", 0.030)
+    out = _apply_fusion_signals([lock, source], report.format(words))
+    assert out[0].path == (lock if asks else source).path
 
 
 def test_rust_benches_are_demoted_unless_asked_for() -> None:
