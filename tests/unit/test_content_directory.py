@@ -1026,7 +1026,7 @@ CALLER_ROLES = {
     ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
     ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
     ("server/knowledge/app/content_backups.py", "back_up"): "writer",
-    ("server/knowledge/app/content_cutover.py", "cutover_namespace"): "writer",
+    ("server/knowledge/app/content_cutover.py", "_cutover_namespace"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
     ("server/knowledge/app/content_erasure.py", "_finish_shard"): "writer",

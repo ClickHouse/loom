@@ -485,8 +485,33 @@ def _keep_verified(
 ) -> None:
     """Forget a read that raised or answered unverified, so the next check asks again. Its
     failure is retrieved here, so the loop never logs it unretrieved."""
-    if done.cancelled() or done.exception() is not None or done.result().reads is None:
+    if not _verified(done):
         memo.pop(key, None)
+
+
+def _verified(read: asyncio.Future[_Read]) -> bool:
+    """Whether `read` is done with a verified answer: it neither raised nor was cancelled,
+    and answered other than None."""
+    return (
+        read.done()
+        and not read.cancelled()
+        and read.exception() is None
+        and (read.result().reads is not None)
+    )
+
+
+def take_verified_reads(
+    mine: dict[tuple[str, str], asyncio.Future[_Read]],
+    theirs: Mapping[tuple[str, str], asyncio.Future[_Read]],
+) -> dict[tuple[str, str], asyncio.Future[_Read]]:
+    """`mine`, with each check of `theirs` (a `reads_memo` dict) it does not hold that is
+    done with a verified answer. One that still runs is left to `theirs`: `_keep_verified`
+    forgets it there if it raises or answers unverified, so the next check asks again, and
+    a copy that held it would answer its failure to every later check."""
+    for key, read in theirs.items():
+        if key not in mine and _verified(read):
+            mine[key] = read
+    return mine
 
 
 async def refuse_labelled_source(
@@ -2055,6 +2080,8 @@ class ItemMemo:
     `LABEL_ITEM_ROWS_LOADED_MAX`, and `counted` those its loads for a count alone
     (`_counted_items`) charged to a bound of their own of that size, so a count never
     takes what a read that serves rows may load; a set either loaded costs neither again.
+    `charged` holds what each set a load took charged, and whether to `counted`, so a set
+    is charged once whichever memo loaded it first (`take_newer`).
     `lock` is held across one scope's bound, load and check, so tasks of the request that
     build scopes at once load and check each item once, within those bounds. `apart` is the
     request's `ApartLoads` (`apart_loads`), which every memo its reads load in apart shares
@@ -2071,8 +2098,64 @@ class ItemMemo:
     counted: int = 0
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     apart: ApartLoads = field(default_factory=ApartLoads)
+    charged: dict[tuple[str, int], tuple[int, bool]] = field(default_factory=dict)
     # Other answers that depend on the principal, by name (`principal_memo`).
     facts: dict[str, dict[Any, Any]] = field(default_factory=dict)
+
+    def seeded(self) -> ItemMemo:
+        """A memo of its own that starts from a copy of what this one loaded and learned,
+        with a lock of its own and the same `ApartLoads` (`take_newer`): a read apart from
+        the request loads and checks nothing the request judged, and what it learns stays
+        in it (`context.request_memos_apart`)."""
+        return ItemMemo(apart=self.apart).take_newer(self)
+
+    def take_newer(self, other: ItemMemo) -> ItemMemo:
+        """This memo, with a copy of each entry of `other` it does not hold: the sets
+        `other` loaded, each charged to this memo's bounds as `other` charged it, and the
+        verdicts, limits and unverified marks of the items it checked, and its other
+        answers. An entry this memo holds stays as it is, and nothing goes to `other`."""
+        for key, items in other.sets.items():
+            if key not in self.sets:
+                self.sets[key] = items
+                if (charged := other.charged.get(key)) is not None:
+                    self.charged[key] = charged
+                    if charged[1]:
+                        self.counted += charged[0]
+                    else:
+                        self.loaded += charged[0]
+        # A check notes each item's verdict, limit and unverified mark together (`_checked`).
+        for view, verdicts in other.items.items():
+            known = self.items.setdefault(view, {})
+            taken = verdicts.keys() - known.keys()
+            known.update((i, verdicts[i]) for i in taken)
+            limits = other.clamped.get(view, {})
+            self.clamped.setdefault(view, {}).update((i, limits[i]) for i in taken & limits.keys())
+            if unverified := taken & other.unverified.get(view, set()):
+                self.unverified.setdefault(view, set()).update(unverified)
+        _absent_nested(self.listed, other.listed)
+        _absent_nested(self.own_sets, other.own_sets)
+        _absent_nested(self.platform, other.platform)
+        for name, held in other.facts.items():
+            facts = self.facts.setdefault(name, {})
+            for key, value in held.items():
+                if key not in facts:
+                    facts[key] = dict(value) if isinstance(value, dict) else value
+                elif isinstance(value, dict) and isinstance(facts[key], dict):
+                    take_absent(facts[key], value)
+        return self
+
+
+def take_absent[K, V](mine: dict[K, V], theirs: Mapping[K, V]) -> None:
+    """Add to `mine` each entry of `theirs` it does not hold."""
+    for key, value in theirs.items():
+        mine.setdefault(key, value)
+
+
+def _absent_nested[K, J, V](mine: dict[K, dict[J, V]], theirs: Mapping[K, Mapping[J, V]]) -> None:
+    """Add to each dict of `mine` each entry of `theirs`'s dict under its key it does not
+    hold, the dicts it lacks as copies."""
+    for key, held in theirs.items():
+        take_absent(mine.setdefault(key, {}), held)
 
 
 # The memo beside the principal it was built for. Binding a principal binds a new one
@@ -2491,7 +2574,10 @@ def principal_memo(name: str) -> dict[Any, Any]:
     """The memo `name` of the request's current principal: one dict its reads share while
     the request reads as that principal, and a new one once it binds another
     (`context.set_current_auth`), so an answer that depends on the caller never serves
-    another caller. Without a bound principal, a fresh dict kept nowhere."""
+    another caller. Without a bound principal, a fresh dict kept nowhere. Each value is
+    immutable or a dict of immutable values: a copy of the memo kept apart from the request
+    (`ItemMemo.take_newer`) copies no deeper, so anything deeper a read changes in place
+    would reach the request."""
     return _memo().facts.setdefault(name, {})
 
 
@@ -2604,15 +2690,14 @@ async def _load_item_sets(
     carries the retired marker too, so no list admits it. An item set that cannot be read
     loads none, and names no count either."""
     taken: dict[int, int] = {}
+    charged: dict[int, int] = {}
     refused: set[int] = set()
-    charge = 0
     used = memo.counted if counting else memo.loaded
     for set_id, count in {s.item_set_id: s.item_count for s in sets if s.item_count > 0}.items():
         if (org, set_id) in memo.sets:
             taken[set_id] = count
-        elif used + charge + count <= label_scope.LABEL_ITEM_ROWS_LOADED_MAX:
-            charge += count
-            taken[set_id] = count
+        elif used + sum(charged.values()) + count <= label_scope.LABEL_ITEM_ROWS_LOADED_MAX:
+            charged[set_id] = taken[set_id] = count
         else:
             refused.add(set_id)
     if refused:
@@ -2630,10 +2715,14 @@ async def _load_item_sets(
         # The rows it leaves out are of items no check judged: no count holds them.
         per_item_scope.note_uncounted()
         return {}, past
+    # A set the memo took from the request's while this load ran is charged already
+    # (`ItemMemo.take_newer`).
+    charged = {i: count for i, count in charged.items() if (org, i) not in memo.charged}
     if counting:
-        memo.counted += charge
+        memo.counted += sum(charged.values())
     else:
-        memo.loaded += charge
+        memo.loaded += sum(charged.values())
+    memo.charged.update(((org, i), (count, counting)) for i, count in charged.items())
     return {i: as_counted(loaded[i], count) for i, count in taken.items()}, past
 
 
@@ -2741,6 +2830,9 @@ async def _checked(
             platform.update(found.platform)
         if found is None and not read:
             return frozenset(i for i in wanted if known.get(i)), _clamped_of(clamped, wanted)
+        # An item a take from the request's memo judged while the check ran keeps the
+        # verdict, limit and mark it took together (`ItemMemo.take_newer`).
+        new = [i for i in new if i not in known]
         checked = found or label_scope.ItemsChecked(frozenset())
         known.update((i, i in checked.admitted) for i in new)
         clamped.update(_clamped_of(checked.clamped, new))
@@ -2926,6 +3018,22 @@ class GateChecks:
         default_factory=lambda: asyncio.Semaphore(_GATE_CHECKS_AT_ONCE)
     )
 
+    def seeded(self) -> GateChecks:
+        """Checks of their own that start from those of these that answered
+        (`take_answered`): a scope built apart from the request asks the gate nothing the
+        request had its answer to, and a check it starts stays in it
+        (`context.request_memos_apart`)."""
+        return GateChecks().take_answered(self)
+
+    def take_answered(self, other: GateChecks) -> GateChecks:
+        """These checks, with each check of `other` that answered and that these do not
+        hold. One that raised or still runs is left to `other`: a scope here that stopped
+        waiting on it would cancel it under `other`'s scopes (`_awaited`)."""
+        for key, check in other.started.items():
+            if key not in self.started and _answered(check.task):
+                self.started[key] = _GateCheck(check.task)
+        return self
+
 
 @dataclass
 class _Shared:
@@ -2967,6 +3075,11 @@ async def _gate_check(org: str, namespace: str, slots: asyncio.Semaphore) -> _Ve
         with request_work.handler_checks_unnoted(), request_work.platform_access_held() as held:
             verdict = await authz.row_reach(org, namespace)
     return _Verdict(verdict, (org, namespace) in held)
+
+
+def _answered(task: asyncio.Task[_Verdict]) -> bool:
+    """Whether `task` is done with an answer: it neither raised nor was cancelled."""
+    return task.done() and not _failed(task)
 
 
 def _failed(task: asyncio.Task[_Verdict]) -> bool:
