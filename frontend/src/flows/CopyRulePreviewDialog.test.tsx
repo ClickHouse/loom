@@ -164,7 +164,9 @@ describe("CopyRulePreviewDialog", () => {
     expect(await within(box).findByText("2 memories would be proposed to team's reviewers.")).toBeInTheDocument();
     expect(within(box).getByText("1 is already in team.")).toBeInTheDocument();
     expect(
-      within(box).getByText("1 waits: a rule holds at most 25 undecided proposals and 24 are undecided now."),
+      within(box).getByText(
+        "1 waits: a rule holds at most 25 undecided proposals, counting any that some readers do not see, and you see 24 undecided now.",
+      ),
     ).toBeInTheDocument();
     expect(within(box).getByText("5 are held back.")).toBeInTheDocument();
     const reasons = within(box).getByRole("list", { name: "Why memories are held back" });

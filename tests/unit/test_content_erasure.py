@@ -825,7 +825,7 @@ async def test_a_shard_that_cannot_be_read_leaves_the_others_to_run(
     assert (again.waits, again.failed) == (1, []) and noted == ["content hold waits shard"]
 
 
-async def test_a_waits_run_past_its_deadline_is_left_for_the_next_pass(waits: _Waits) -> None:
+async def test_a_waits_run_past_its_deadline_is_left_for_a_later_pass(waits: _Waits) -> None:
     waits.rows = {11: [_wait(1, b"A")]}
     result = content_holds.Released()
     await ce.finish_waits(result, 0.0)

@@ -211,7 +211,9 @@ describe("Fork a skill", () => {
     expect(forkReason(published, { ...read, rows: null }, whoami, [])).toBe(
       "Your namespaces could not be read. Reload the page.",
     );
-    expect(forkReason(published, read, whoami, [])).toBe("You write no other namespace.");
+    expect(forkReason(published, read, whoami, [])).toBe(
+      "You need writer or admin access in another memory namespace.",
+    );
     expect(forkReason(published, read, whoami, ["apps"])).toBeNull();
   });
 

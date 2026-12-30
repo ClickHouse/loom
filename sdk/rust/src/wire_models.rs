@@ -111517,6 +111517,8 @@ pub struct DedupDuplicate {
     pub agent: String,
     #[serde(default = "default_dedup_duplicate_created_at")]
     pub created_at: Option<String>,
+    #[serde(default = "default_dedup_duplicate_pair_revision")]
+    pub pair_revision: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111531,6 +111533,8 @@ pub struct DedupCluster {
     pub canonical_created_at: Option<String>,
     #[serde(default = "default_dedup_cluster_bulk_revision")]
     pub bulk_revision: String,
+    #[serde(default = "default_dedup_cluster_ambiguous_ids")]
+    pub ambiguous_ids: Vec<String>,
     pub dup_count: Integer,
     #[serde(default = "default_dedup_cluster_duplicates")]
     pub duplicates: Vec<DedupDuplicate>,
@@ -111647,6 +111651,12 @@ pub struct MemoryDedupResolveInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub if_match_pair: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub canonical_key: Option<String>,
     #[serde(
         default,
@@ -111669,6 +111679,7 @@ impl MemoryDedupResolveInput {
             duplicate_id: duplicate_id.into(),
             decision,
             confirm_canonical_key: confirm_canonical_key.into(),
+            if_match_pair: None,
             canonical_key: None,
             duplicate_key: None,
         }
@@ -111679,6 +111690,10 @@ impl MemoryDedupResolveInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn if_match_pair(mut self, if_match_pair: impl Into<String>) -> Self {
+        self.if_match_pair = Some(if_match_pair.into());
         self
     }
     pub fn canonical_key(mut self, canonical_key: impl Into<String>) -> Self {
