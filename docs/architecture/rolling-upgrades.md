@@ -28414,6 +28414,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_record_query_per_writer.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1108. **An answer files each item's read receipt by the name the item is stored under**
+      (no migration, no setting, no wire field; no stored row changes shape;
+      `read_receipts._shares`). An answer that read no mirror and ran and noted nothing
+      under private work files an item under a reserved name (a code store's, a derived
+      shadow's or the org layer's) in `loom.read_receipts_private` and every other item
+      in `loom.read_receipts`, each receipt of an ordinary item with its content hash.
+      N-1 files every item of such an answer in `loom.read_receipts_private`, with no
+      content hash, once one item is under a reserved name. While both serve, an
+      ordinary row's receipts of answers that also carried a shadow's, a code store's or
+      the org layer's item are in the ordinary table when N served the read and in the
+      private store when N-1 did, so every reader of the ordinary table on either build
+      (`run.reliance`, `run.revision_runs`, `run.compare_revisions`, a copy rule's
+      `served_to`, the `pin` section of `curator.status`, the usage prior of
+      `search.query`'s catalogue section) counts the reads N served and misses those N-1
+      served, until retention drops them. A read `audit_reads_required` covers that N
+      serves commits up to two waited inserts, the private store's share first; N-1
+      commits one. Erasure, retention and the audit chain take both stores on both builds,
+      so a receipt is deleted and sealed wherever it is filed. A rollback needs no step:
+      N-1 reads the rows N filed in the ordinary table as any ordinary receipt.
+      `tests/unit/test_read_receipts.py` and `tests/unit/test_read_receipts_required.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 1108. **A labelled document write that cannot remove the hidden document at its address
       stores nothing, and a hold on a document the caller is not served answers as a
       hidden kept version does** (no migration, no setting, no wire field; no stored row
