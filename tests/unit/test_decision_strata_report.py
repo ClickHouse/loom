@@ -2453,19 +2453,25 @@ async def test_mined_decisions_on_items_keep_located_quotes_and_stated_people(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a mined decision loses a located quote or a stated person, keeps a quote
-    with no offsets, or is kept while the caller reads another record of its key than the
-    one it is judged by (k3, whose judged record the caller does not read)."""
+    with no offsets, carries another memory id than its newest edge's, or is kept while
+    the caller reads another record of its key than the one it is judged by (k3, whose
+    judged record the caller does not read)."""
     from server.core.diagnostics import codes_only
 
     quotes = [{"text": "we ship", "char_start": 4, "char_end": 11}, {"text": "later"}]
     located = json.dumps([{"text": "ship", "char_start": 0, "char_end": 4}])
     no_offsets = json.dumps([{"text": "no offsets"}])
-    # An edge an earlier row of k1 left, under another id: the newest edge's id is k1's.
+    # k1 holds one edge on each asked document (one per key and document, as FINAL keeps
+    # them), in the read's order, at versions 2, 5 and 1: the earlier rows of k1 left the
+    # first and last under other ids, and the newest edge's id is k1's.
+    items = [(NS, "doc://m1", 3), (NS, "doc://m2", 3), (NS, "doc://m3", 3)]
     edges = [
-        {"namespace": NS, "memory_key": "decision:k1", "memory_id": "m-k1", "version": 5,
-         "doc_namespace": NS, "source_uri": "doc://m1", "quotes": json.dumps(quotes)},
         {"namespace": NS, "memory_key": "decision:k1", "memory_id": "m-old", "version": 2,
-         "doc_namespace": NS, "source_uri": "doc://m0", "quotes": no_offsets},
+         "doc_namespace": NS, "source_uri": "doc://m1", "quotes": no_offsets},
+        {"namespace": NS, "memory_key": "decision:k1", "memory_id": "m-k1", "version": 5,
+         "doc_namespace": NS, "source_uri": "doc://m2", "quotes": json.dumps(quotes)},
+        {"namespace": NS, "memory_key": "decision:k1", "memory_id": "m-first", "version": 1,
+         "doc_namespace": NS, "source_uri": "doc://m3", "quotes": no_offsets},
         {"namespace": NS, "memory_key": "decision:k2", "memory_id": "m-k2", "version": 5,
          "doc_namespace": NS, "source_uri": "doc://m1", "quotes": no_offsets},
         {"namespace": NS, "memory_key": "decision:k3", "memory_id": "m-k3", "version": 5,
@@ -2507,16 +2513,16 @@ async def test_mined_decisions_on_items_keep_located_quotes_and_stated_people(
     monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
     monkeypatch.setattr(decision_sample.records, "judged_record_labels", judged_record_labels)
-    found = await decision_sample.mined_on_items(ORG, NS, [(NS, "doc://m1", 3)])
+    found = await decision_sample.mined_on_items(ORG, NS, items)
     assert asked == [
-        ([NS], [(NS, "doc://m1", 3)]),
+        ([NS], items),
         (NS, ["decision:k1", "decision:k3"]),
     ]
     [k1] = found
     assert (k1.namespace, k1.memory_key, k1.quotes, k1.memory_id) == (
         NS,
         "decision:k1",
-        ((NS, "doc://m1", 4, 11),),
+        ((NS, "doc://m2", 4, 11),),
         "m-k1",
     )
     # Asserted is not stated: the maker is left out.

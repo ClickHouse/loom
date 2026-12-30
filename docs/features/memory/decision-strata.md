@@ -323,19 +323,6 @@ precision sample. A person a gold span marks, such as the owner `owner_recall` c
 is read from the item's text as two labels' names are, so none is read from a hidden
 passage.
 
-A decision a widening moves from the namespace's mirror into the namespace is held in
-both, under one key and memory id, from its copy until the mirror's copy is purged
-([path changes](../../architecture/decision-lineage.md#path-changes)). Once the switch to
-collection-wide is stored, no access list admits the source's per-item copies, so a
-report's answer adds neither the per-item document nor a decision that quotes it. A
-report whose checks admitted the copy before the switch was stored can read the decision
-in both stores, and matches it at most once: its answer adds no per-item decision
-([per-item items](#per-item-items)) that the caller's read of the namespace keeps under
-its key and memory id, so the namespace's copy is the one matched, as a draw takes it,
-and `caller_counted` counts it as it counts the namespace's other decisions. For a caller
-whose read hides the namespace's copy, the mirror's copy counts. The stored report
-counts neither.
-
 A figure is `pass`, `fail` (below the gate) or `too_few`. A figure over fewer than 30
 items, none included, reads `too_few` and never fails, so a fresh task, or an origin with
 no reviews or settled labels, is below nothing. `below_gate` lists the origins with a
@@ -439,6 +426,18 @@ decision read, a per-item item's gold would read as missed. A per-item item draw
 another mirror is not added either. A draw takes the per-item documents of every live
 mirror in each state, so their items count in no figure until the namespace has one live
 mirror again.
+
+A decision a widening moves from the namespace's mirror into the namespace is held in
+both, under one key and memory id, from its copy until the mirror's copy is purged
+([path changes](../../architecture/decision-lineage.md#path-changes)). Once the switch to
+collection-wide is stored, no access list admits the source's per-item copies, so a
+report's answer adds neither the per-item document nor a decision that quotes it. A
+report whose checks admitted the copy before the switch was stored can read the decision
+in both stores, and matches it at most once: its answer adds no per-item decision that
+the caller's read of the namespace keeps under its key and memory id, so the namespace's
+copy is the one matched, as a draw takes it, and `caller_counted` counts it as it counts
+the namespace's other decisions. For a caller whose read hides the namespace's copy, the
+mirror's copy counts. The stored report counts neither.
 
 ## From a terminal
 
