@@ -284,7 +284,9 @@ async def _query_located(
 # all-zero memory id sorts first). `{of_ids}` adds the refs of every other name whose
 # memory id starts with one of the ids a sync names, and `{ids_first}` sorts those refs
 # first within each name, so the cut keeps them (the sync names the all-zero id too, so a
-# watermark still comes first); `{scope}` binds a narrowed read scope.
+# watermark still comes first); `{scope}` binds a narrowed read scope. Every version of a
+# ref copies its memory's user and session, so that filter keeps the same rows whether
+# ClickHouse applies it before `FINAL` merges the versions or after.
 _REFS_FOR_REPO_SQL = """
 SELECT namespace, memory_id, agent, user_id, session_id, memory_key, repo_name, path,
        content_sha8, state, declined_sha8, loaded_by, commit, committed_at, version

@@ -445,8 +445,8 @@ async def test_a_namespace_past_the_cap_is_left_out_of_the_call_and_said_so(worl
     """A namespace whose refs, or its shadow's, pass the read's cap applies no commit and
     gets no ref or watermark written, noted as a partial answer, while another namespace
     of the call applies as before; a call whose every namespace is past it writes nothing
-    and counts each entry it was sent unmatched, as a namespace left out beside one that
-    ran counts its markers. Fails when a sync acts on the refs it read in part."""
+    and, having resolved nothing, counts each loaded marker, decline, keep and undo it was
+    sent unmatched. Fails when a sync acts on the refs it read in part."""
     world.writable = {"P", "Q"}
     world.memory(1, "P")
     world.memory(2, "Q")
@@ -469,6 +469,40 @@ async def test_a_namespace_past_the_cap_is_left_out_of_the_call_and_said_so(worl
     )
     assert out == type(out)(unmatched=3), "the loaded marker, the decline and the undo"
     assert len(world.inserts) == 1
+
+
+async def test_a_call_whose_every_namespace_is_past_the_cap_still_names_unwritable_ones(
+    world: World,
+) -> None:
+    """The call writes P and tries X, which the token reads and cannot write and which
+    holds memory 1. With P past the read's cap the call resolves nothing, and still names
+    X in `unwritable_namespaces`, as it does with P read whole. Fails when a call that
+    leaves out every namespace skips that answer."""
+    world.readable = {"X"}
+    world.taken_up = ["X"]
+    world.memory(1, "X")
+    answers = []
+    for over in (frozenset(), frozenset({"P"})):
+        world.refs_over = over
+        out = await sync(include_taken_up=True, commit=C1, committed_at=T1, markers=[marker(1)])
+        answers.append((out.unmatched, out.unwritable_namespaces))
+    assert answers == [(1, ["X"]), (1, ["X"])]
+
+
+def test_the_most_ids_a_sync_names_stay_below_the_refs_cap() -> None:
+    """The refs of the ids a sync names sort first within each name, so the read's cut
+    keeps them only while a sync can name fewer than the cap: every marker, decline, keep
+    and undo the input allows, and the watermark's all-zero id. Fails when either bound
+    moves past the other."""
+    from server.memory.api.models_instructions import InstructionsSyncInput
+
+    def most(field: str) -> int:
+        info = InstructionsSyncInput.model_fields[field]
+        return next(m.max_length for m in info.metadata if hasattr(m, "max_length"))
+
+    ids = sum(most(f) for f in ("markers", "declined", "kept", "undeclined")) + 1
+    assert ids == 2_601
+    assert ids < refs_store.REFS_PER_NAMESPACE
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

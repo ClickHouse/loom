@@ -4024,18 +4024,19 @@ through `guidance_heads`, which reads Postgres heads there.
   them: the sync leaves that namespace out of the call (no commit applied, no ref or
   watermark written) and notes a partial answer (`refs_over_cap`), since a sync that
   missed a ref would locate its marker again and write over the ref's decline or keep, and
-  a call that leaves out every namespace counts each entry it was sent unmatched; the plan
-  proposes nothing of that namespace's memories, as the locate's ceiling leaves it none:
-  no rule is added or counted, a named one is refused (`not_found`, the detail naming the
-  namespace), a cited line stays as the file holds it, `unavailable` says so,
-  `scanned.truncated` is set and the answer notes `refs_over_cap`; the hide hides none of
-  them, as a failed read, and notes `instruction_refs_over_cap`. Whether a name passes the
-  cap still counts refs of rows the caller does not read: a shadow's rows under sets the
-  caller does not read for every caller, and other users' rows under a narrowed token for
-  the sync and the hide, which bind no read scope (the sync acts on them, the hide's cache
-  serves every caller). No read filters `state` under `FINAL`: ClickHouse may move that
-  predicate to `PREWHERE` and resurrect an older row; every read selects `state` and
-  filters in Python.
+  a call that leaves out every namespace resolves nothing, so it counts each loaded
+  marker, decline, keep and undo unmatched and names the namespaces it tried and could not
+  write as for entries no namespace resolves; the plan proposes nothing of that
+  namespace's memories, as the locate's ceiling leaves it none: no rule is added or
+  counted, a named one is refused (`not_found`, the detail naming the namespace), a cited
+  line stays as the file holds it, `unavailable` says so, `scanned.truncated` is set and
+  the answer notes `refs_over_cap`; the hide hides none of them, as a failed read, and
+  notes `instruction_refs_over_cap`. Whether a name passes the cap still counts refs of
+  rows the caller does not read: a shadow's rows under sets the caller does not read for
+  every caller, and other users' rows under a narrowed token for the sync and the hide,
+  which bind no read scope (the sync acts on them, the hide's cache serves every caller).
+  No read filters `state` under `FINAL`: ClickHouse may move that predicate to `PREWHERE`
+  and resurrect an older row; every read selects `state` and filters in Python.
   `memory.get` reads the newest row per repository with `argMax` by the memory's id under
   the namespace and its derived shadow, the name and the id both in the group: a restored
   namespace keeps its memory ids, so another namespace's ref of the id is not the
@@ -4104,17 +4105,17 @@ through `guidance_heads`, which reads Postgres heads there.
   Loom deletes only what its writer asked, and the repository is not Loom's.
 - **Hiding what a file carries.** The coding-agent plugins send
   `X-Loom-Repo: repo:<10 hex>` (the checkout's repository tag) and `X-Loom-Client`
-  (`claude-code` or `codex`); both transports publish them on per-request context variables
-  (`server/memory/domain/request_repo.py`). A served memory is left out while a
+  (`claude-code` or `codex`); both transports publish them on per-request context
+  variables (`server/memory/domain/request_repo.py`). A served memory is left out while a
   `present` or `kept` ref of that repository holds it at its current hash, in a file the
   request's client loads (`loaded_by`). The hide matches a ref by the namespace's target,
   agent, user, session, key and hash prefix, so a ref holds its key under either name of
-  the namespace. A request with no `X-Loom-Client` leaves out only what both clients
-  load, and one with no `X-Loom-Repo` leaves out nothing. The check runs on the search
-  pool before the window is cut, after a duplicate is exchanged for its canonical, so a
-  seated canonical is judged too, on the `anchor_first` and `recent_first` tier rows, on
-  taken-up hits before their cut, on `context.pack`'s startup recall before the cut to
-  `top_k`, on another namespace's pins, and on `memory.for_file`'s rows
+  the namespace. A request with no `X-Loom-Client` leaves out only what both clients load,
+  and one with no `X-Loom-Repo` leaves out nothing. The check runs on the search pool
+  before the window is cut, after a duplicate is exchanged for its canonical, so a seated
+  canonical is judged too, on the `anchor_first` and `recent_first` tier rows, on taken-up
+  hits before their cut, on `context.pack`'s startup recall before the cut to `top_k`, on
+  another namespace's pins, and on `memory.for_file`'s rows
   (`server/memory/app/instruction_hide.py`); a search inside `context.pack` or
   `loom_search` goes through the search pool. A search whose hits are not served to the
   agent runs as a request that names no repository (`without_request_repo`):
@@ -4125,9 +4126,9 @@ through `guidance_heads`, which reads Postgres heads there.
   `retrieval_work.in_instruction_file_dropped` on a search, the memories section's
   `in_instruction_file_dropped` on a startup pack, and `in_instruction_file_dropped` on
   `memory.for_file`, each absent at 0, and the `loom.memory.drops` counter at stage
-  `instruction_file`. It is a serving decision, not a belief change: no memory is
-  written, and a revised memory, whose hash no longer matches the line, is served again.
-  The repository's present refs of the namespaces the served rows sit in, each with its
+  `instruction_file`. It is a serving decision, not a belief change: no memory is written,
+  and a revised memory, whose hash no longer matches the line, is served again. The
+  repository's present refs of the namespaces the served rows sit in, each with its
   derived shadow, are read once a minute per replica, by key prefix under `FINAL`, the
   namespaces not cached in one statement, in an org that holds no ref too: no probe of
   whether the org holds one gates the read, since whether it ran, and so whether it could
@@ -4147,48 +4148,48 @@ through `guidance_heads`, which reads Postgres heads there.
   memory and notes a partial answer (`instruction_refs_unread`). A ref of such a row still
   changes the request's time, by the rows the read selects: `app` and `handler` in
   `Server-Timing`, the ledger row's duration, and the waits of its other statements for a
-  share slot. The
-  dashboard, the SDKs and a plain MCP client send no header and see every memory.
-  `memory.for_file`'s documents (`include_documents`) read the same `X-Loom-Client`: no
-  section of a repository file the client loads by itself is offered, by the table of
-  those files in `server/memory/domain/instruction_lines.py` (`HOST_LOADED`), which the
-  plugins copy in `lib/doc-context.mjs` with the same cases checked on both sides. A
-  request with no `X-Loom-Client` offers none that either client loads, so a plugin asks
-  for documents only as a client the table names (Claude Code, Codex).
-- **Planning an edit.** `memory.instructions_plan` (`server/memory/app/instructions_plan.py`,
-  [repository instruction files](../features/memory/repo-instructions.md)) reads the refs and
-  writes nothing: it returns line edits of the instruction file the client sent, which the
-  client applies and a person reviews. It locates the repository's keys in one statement with
-  no `FINAL` (the `tags` bloom filter skips granules) under the request's read scope, ranks
-  them in Python, and reads the current version of at most 200 of them, plus the memories
-  the file's markers name, in one read by identity key (Postgres heads under that
-  authority). Removals and rewrites rest only on facts about the memory, never on who asks;
-  a memory filed under another user, or outside the read scope, is never located and its
-  line is left alone. The read by key holds no label condition, so the plan judges each head
-  by the request's label scope (`label_scope.admits`). The locate judges a key's newest
-  tagged version, and under a scope that reads a label column its head can be a later one the
-  scope leaves out: there the plan first reads the label columns alone of every located key,
-  and of every memory a marker names (`label_heads_by_identity_keys`, one form field of keys
-  a statement), and forgets the ones left out before it resolves a name, counts or ranks.
-  Such a memory answers as one the locate did not return: it is not found by name, counts
-  nowhere, becomes no rule, and its line is left alone too. A head read in full that the
-  scope leaves out changed after it was judged: the plan starts over from the locate once,
-  and when the second pass reads such a head too it answers 503 `BACKEND_UNAVAILABLE`, for
-  the call to be sent again. The equivalence ends at the ceilings that count a memory the
-  scope leaves out. A forgotten key took a place among the locate's 20,000 keys, so the key
-  just past the cap is not scanned, `scanned.repo_tagged` is lower by one, and
-  `scanned.truncated` is set. The locate's row ceiling, the cap on a name's refs and the
-  cap on the event refs of the out-of-date check count rows and refs the request may not
-  read too. The read of the repository's refs binds the plan's namespaces and their
-  readable shadows alone, so a ref of another namespace never shapes the plan, and the
-  request's read scope, so another user's ref under a narrowed token neither shapes it nor
-  counts toward the cap. It keeps
-  the refs of each readable shadow name, a row under a label set the caller does not read
-  included, so it runs as private work, counted nowhere in the request, with the op alone
-  in its `log_comment`; the read of label columns forgets those a marker names. A marker
-  of such a ref adds its key to that read, so whether the read runs, and how many rows it
-  reads, depend on a row the caller does not read: it runs as private work too, with no
-  span. The
+  share slot. The dashboard, the SDKs and a plain MCP client send no header and see every
+  memory. `memory.for_file`'s documents (`include_documents`) read the same
+  `X-Loom-Client`: no section of a repository file the client loads by itself is offered,
+  by the table of those files in `server/memory/domain/instruction_lines.py`
+  (`HOST_LOADED`), which the plugins copy in `lib/doc-context.mjs` with the same cases
+  checked on both sides. A request with no `X-Loom-Client` offers none that either client
+  loads, so a plugin asks for documents only as a client the table names (Claude Code,
+  Codex).
+- **Planning an edit.** `memory.instructions_plan`
+  (`server/memory/app/instructions_plan.py`, [repository instruction
+  files](../features/memory/repo-instructions.md)) reads the refs and writes nothing: it
+  returns line edits of the instruction file the client sent, which the client applies and
+  a person reviews. It locates the repository's keys in one statement with no `FINAL` (the
+  `tags` bloom filter skips granules) under the request's read scope, ranks them in
+  Python, and reads the current version of at most 200 of them, plus the memories the
+  file's markers name, in one read by identity key (Postgres heads under that authority).
+  Removals and rewrites rest only on facts about the memory, never on who asks; a memory
+  filed under another user, or outside the read scope, is never located and its line is
+  left alone. The read by key holds no label condition, so the plan judges each head by
+  the request's label scope (`label_scope.admits`). The locate judges a key's newest
+  tagged version, and under a scope that reads a label column its head can be a later one
+  the scope leaves out: there the plan first reads the label columns alone of every
+  located key, and of every memory a marker names (`label_heads_by_identity_keys`, one
+  form field of keys a statement), and forgets the ones left out before it resolves a
+  name, counts or ranks. Such a memory answers as one the locate did not return: it is not
+  found by name, counts nowhere, becomes no rule, and its line is left alone too. A head
+  read in full that the scope leaves out changed after it was judged: the plan starts over
+  from the locate once, and when the second pass reads such a head too it answers 503
+  `BACKEND_UNAVAILABLE`, for the call to be sent again. The equivalence ends at the
+  ceilings that count a memory the scope leaves out. A forgotten key took a place among
+  the locate's 20,000 keys, so the key just past the cap is not scanned,
+  `scanned.repo_tagged` is lower by one, and `scanned.truncated` is set. The locate's row
+  ceiling, the cap on a name's refs and the cap on the event refs of the out-of-date check
+  count rows and refs the request may not read too. The read of the repository's refs
+  binds the plan's namespaces and their readable shadows alone, so a ref of another
+  namespace never shapes the plan, and the request's read scope, so another user's ref
+  under a narrowed token neither shapes it nor counts toward the cap. It keeps the refs of
+  each readable shadow name, a row under a label set the caller does not read included, so
+  it runs as private work, counted nowhere in the request, with the op alone in its
+  `log_comment`; the read of label columns forgets those a marker names. A marker of such
+  a ref adds its key to that read, so whether the read runs, and how many rows it reads,
+  depend on a row the caller does not read: it runs as private work too, with no span. The
   restricted names check items only when the shadows hold a tagged rule under a set that
   carries items, which the plan never serves, so every plan's answer leaves its statement
   count and bytes read out of `Server-Timing` (`request_work.withhold_store_parts`), as
@@ -4210,7 +4211,7 @@ through `guidance_heads`, which reads Postgres heads there.
   counts for whoever calls. It reads and hides by the name a ref is stored under, so its
   refs do not follow a moved key ([rule 1104](rolling-upgrades.md#the-rules)). It reads
   the first 5,000 refs of the repository across the org, where N reads each caller's
-  names up to 5,000 a name ([rule 1106](rolling-upgrades.md#the-rules)).
+  names up to 5,000 a name ([rule 1110](rolling-upgrades.md#the-rules)).
 
 ## Scoped memories
 

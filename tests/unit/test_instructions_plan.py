@@ -1164,10 +1164,29 @@ async def test_a_namespace_past_the_cap_proposes_nothing_of_its_memories(world: 
     assert (out.scanned.repo_tagged, out.scanned.truncated) == (1, True)
     assert out.unavailable[0] == (
         "partial: rules from Loom — P holds more than 5,000 instruction-file refs for this "
-        "repository; its rules were left out, as the plan cannot tell which lines a review "
-        "declined or kept"
+        "repository; no step brings its rules into a plan, which cannot tell which lines a "
+        "review declined or kept: write any of them into the file by hand"
     )
     assert "memory.instructions_plan: refs_over_cap (P)" in degradations.current()
+
+
+async def test_a_full_id_not_located_in_a_namespace_past_the_cap_is_refused(world: World) -> None:
+    """A full id the locate did not return is found through its head, and when its
+    namespace's refs pass the read's cap it is refused with the reason, as a located one
+    is. Fails when a memory named by its head is proposed from a namespace past the cap."""
+    world.memory(1, located=False)
+    world.ref(1, state="declined")
+    world.refs_over = frozenset({"P"})
+    out = await plan(memory_ids=[mid(1)])
+    assert out.added == []
+    assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [
+        (
+            mid(1),
+            "not_found",
+            "'P' holds more than 5,000 instruction-file refs for this repository, so the plan "
+            "adds none of its rules",
+        )
+    ]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

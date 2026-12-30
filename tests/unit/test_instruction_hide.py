@@ -294,7 +294,7 @@ async def test_a_namespace_past_the_cap_hides_nothing_and_says_so(store: _Store)
         hits = [_hit(), _hit(namespace="team"), _hit("other")]
         assert await _served(hits) == [KEY, "other"]
         assert degradations.current() == [
-            "memory.search: instruction_refs_over_cap (more than 5000 in a namespace)"
+            "memory.search: instruction_refs_over_cap (more than 5,000 in team)"
         ]
     assert store.repo_reads == 1
     degradations.begin()
@@ -337,7 +337,7 @@ async def test_another_users_refs_before_the_callers_past_the_cap_change_nothing
         == answers[1]
         == (
             [KEY, "other"],
-            ["memory.search: instruction_refs_over_cap (more than 2 in a namespace)"],
+            ["memory.search: instruction_refs_over_cap (more than 2 in app)"],
         )
     )
 

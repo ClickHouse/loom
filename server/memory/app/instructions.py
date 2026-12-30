@@ -26,8 +26,10 @@ ref of any other namespace already causes. The statements a call runs depend on 
 so its answer withholds its store parts. The read of the repository's refs selects those
 of the namespaces the call writes, each whole up to a cap of its own, and those of the ids
 it names in every namespace, so it runs uncounted in the request, in no statement total.
-A namespace whose refs pass the cap is left out of the call (`_read_refs`), and a call
-that leaves out every namespace counts each entry it was sent unmatched.
+A namespace whose refs pass the cap is left out of the call (`_read_refs`). A call that
+leaves out every namespace resolves nothing: it counts each loaded marker, decline, keep
+and undo unmatched, and names the namespaces it tried and could not write as for entries
+no namespace of the call resolves (`_unwritable`).
 
 A marker resolves against the stored refs of every namespace of the repository first; only
 a marker no ref knows is looked up in `loom.memory`, in the namespaces the call writes. A
@@ -508,8 +510,21 @@ async def handle_instructions_sync(input: InstructionsSyncInput) -> Instructions
         input.org, repo_id, namespaces, [*(m.id12 for m in [*loaded, *reviewed]), *input.undeclined]
     )
     if not namespaces:
-        # Each namespace passed the cap: no entry resolved, as beside a namespace that ran.
-        return InstructionsSyncOutput(unmatched=len(loaded) + len(reviewed) + len(input.undeclined))
+        # Each namespace passed the cap, so no entry resolved: each counts unmatched, and
+        # the namespaces tried that hold one are named as for entries no namespace resolves.
+        unwritable = await _unwritable(
+            input,
+            tag,
+            [*refused, *skipped],
+            _Refs(stored, [], set()),
+            markers=[m.id12 for m in loaded],
+            reviewed=[m.id12 for m in reviewed],
+            undeclined=list(input.undeclined),
+        )
+        return InstructionsSyncOutput(
+            unmatched=len(loaded) + len(reviewed) + len(input.undeclined),
+            unwritable_namespaces=unwritable,
+        )
     hidden = await _hidden_refs(input.org, stored.values(), namespaces)
     refs = _Refs(stored, namespaces, hidden)
     applies = {ns for ns in namespaces if input.commit and input.committed_at > refs.watermark(ns)}

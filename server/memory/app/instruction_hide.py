@@ -175,9 +175,12 @@ async def present_refs(org: str, targets: Iterable[str], *, op: str) -> Stated:
     except Exception as e:  # noqa: BLE001 — a failed read serves the memory, never hides it
         degradations.partial(op, "instruction_refs_unread", e)
         return NOTHING
-    if any(entry.over for entry in read.values()):
+    if over := sorted(target for target, entry in read.items() if entry.over):
         cap = store.REFS_PER_NAMESPACE
-        degradations.partial(op, "instruction_refs_over_cap", f"more than {cap} in a namespace")
+        # The served rows sit in these namespaces, so the note tells the caller nothing new.
+        degradations.partial(
+            op, "instruction_refs_over_cap", f"more than {cap:,} in {', '.join(over)}"
+        )
     held = [entry.masks for entry in read.values() if entry.masks]
     return Stated(ChainMap(*held), CLIENT_BIT.get(current_request_client(), BOTH))
 

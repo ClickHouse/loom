@@ -537,8 +537,9 @@ class _Planner:
                     "rules from Loom",
                     f"{', '.join(over)} {'holds' if len(over) == 1 else 'hold'} more than "
                     f"{REFS_PER_NAMESPACE:,} instruction-file refs for this repository",
-                    f"{'its' if len(over) == 1 else 'their'} rules were left out, as the "
-                    "plan cannot tell which lines a review declined or kept",
+                    f"no step brings {'its' if len(over) == 1 else 'their'} rules into a "
+                    "plan, which cannot tell which lines a review declined or kept: write "
+                    "any of them into the file by hand",
                 )
             )
         for key, ref in read.refs.items():
