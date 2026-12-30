@@ -29,6 +29,7 @@ from server.memory.domain.copy_rules import (
     updated_since,
 )
 from server.memory.domain.delete_marks import TRACE_BODY_SQL, copy_rule_trace
+from server.memory.domain.team_contribution import PROJECT_KEY
 from server.memory.store.receipt_reads import READER, SERVED_TO_NARROW
 from server.memory.store.rows import MemoryRow, _hydrate
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, attested_sql
@@ -264,6 +265,8 @@ async def candidates(
     from_namespace: str,
     conditions: CopyRuleConditions,
     *,
+    team: str,
+    rule_id: str,
     now: datetime,
     scope: ReadFilters,
     limit: int,
@@ -284,14 +287,27 @@ async def candidates(
     readers: its caller drops the rows whose readers besides the writer are too few.
     Only such a rule's read runs under the caller-shaped ceilings."""
     # `ns` names the source namespace of the receipts `served_to` reads.
-    params: dict[str, Any] = {"org": org, "ns": from_namespace, "lim": limit}
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": from_namespace,
+        "lim": limit,
+        "project_key": PROJECT_KEY,
+        "project_prefix": f"lessons/{rule_id}/",
+        "project_team": f"project-team:{team}",
+    }
     own = label_scope.without_shadows(await label_scope.scope(org, [from_namespace]))
     where = [
         "org = {org:String}",
-        label_scope.namespaces_sql(own, params),
+        label_scope.namespaces_sql(own, params, table="loom.memory"),
         "user_id = '-'",
         "tombstoned_at IS NULL",
         *conditions_where(conditions, params, now=now),
+        # Mirror team_contribution.routed_to before LIMIT. Another team's lessons take no slots.
+        "if(match(memory_key, {project_key:String}), "
+        "startsWith(memory_key, {project_prefix:String}) AND "
+        "arrayDistinct(arrayFilter(t -> startsWith(t, 'project-team:'), tags)) "
+        "= [{project_team:String}], "
+        "NOT arrayExists(t -> startsWith(t, 'project-team:'), tags))",
         *scope_where(scope, params),
     ]
     served = conditions.served_to

@@ -157,7 +157,7 @@ async def lessons_for_symbol(
         limit=limit,
         changed=_changed_memories(matched),
     )
-    served, _dropped = await current_file_rows(org, served)
+    served, _dropped = await current_file_rows(org, served, requested=False)
     _note_lessons(served)
     rows = {str(r["mid"]): r for r in served}
     # a link of a row the read left out (another writer's in a shadow) names nothing
@@ -473,7 +473,7 @@ async def _decisions_in_scope(org: str, trunk: str, *, scope: Scope, limit: int)
     read = len(rows)
     # Under the Postgres authority, current_file_rows merges each head it keeps at the row's
     # version; the statement's rules run again on the merged row so the two never disagree.
-    rows, _gone = await current_file_rows(org, rows)
+    rows, _gone = await current_file_rows(org, rows, requested=False)
     by_key: dict[str, list[_ScopeRow]] = {}
     for r in rows:
         facts = pr_block_select.KeyRowFacts(

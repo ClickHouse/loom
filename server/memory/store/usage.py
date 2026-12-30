@@ -21,6 +21,7 @@ from server.core import label_scope, pg
 from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.key_range import key_range_where
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.shielded import to_its_end
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
@@ -424,20 +425,23 @@ async def record_usage_for_keys(
     event_type: str,
     agent: str = "",
     consumer: str | None = None,
+    label: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> int:
     """Resolve (namespace, memory_key) pairs to live memory_ids and append one
     usage event of `event_type` per resolved row. Returns rows credited.
-    `consumer` as in `record_usage_event` (None = the request's).
+    `consumer` as in `record_usage_event` (None = the request's). `label`, the
+    reader's label condition (`recall_credit.reader_label`), keeps each pick on a
+    copy the reader's labels admit (`newest_key_ids`).
 
     One funnel for key-addressed usage credit: the search handler's recall
-    auto-touch and memory.ask's cited-key `used` credit resolve keys the same
-    way, so a tombstoned or unknown key is silently skipped in both rather
-    than raising in one."""
+    auto-touch and memory.ask's cited-key `used` credit and `contradicted` mark
+    resolve keys the same way, so a tombstoned or unknown key is silently skipped
+    in each rather than raising in one."""
     from server.core.repo_base import _default_client
 
     ch = ch or _default_client()
-    rows = await newest_key_ids(org, ns_keys, ch=ch)
+    rows = await newest_key_ids(org, ns_keys, label=label, ch=ch)
     return await record_usage_for_rows(
         org, rows, event_type=event_type, agent=agent, consumer=consumer, ch=ch
     )
@@ -474,21 +478,45 @@ async def newest_key_ids(
     ns_keys: Mapping[str, Iterable[str]],
     *,
     scope: ReadFilters = WHOLE_NAMESPACE,
+    label: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The newest live row of each (namespace, memory_key) pair: `memory_id`, `namespace`,
-    `memory_key`. A key is shared by every session's copy of the same fact (hundreds of
-    rows for a generic key); usage on each copy would turn one read into hundreds of
-    events, so the newest live row carries it. `scope` keeps the pick inside a narrowed
-    reader's rows, the ones it could have been served. Under Postgres, from the
-    authority's heads by key; ClickHouse sorts `loom.memory` by key last, so its read
-    scans the namespace."""
+    `memory_key`. The served-keys interface names a key, not the row an answer carried, and
+    a key is shared by every session's copy of the same fact (hundreds of rows for a generic
+    key); usage on each copy would turn one read into hundreds of events, so the newest live
+    row carries it, resolved when the credit is written so that it lands on a row the key
+    still holds live (a revision keeps the row's id; a key deleted and set again takes a
+    new one). `scope` keeps the pick inside a narrowed reader's rows, the ones it could have
+    been served. `label`, the reader's label condition over the pairs' targets, keeps it
+    inside the rows that reader's labels admit, as its point lookup renders them
+    (`loom.memory`), so a read of a copy another reader may not see never lands on one that
+    reader sees: the served reads and the usage credits of a request with a caller pass it.
+    None for a request with no caller (auth off), which has no reader to hide a row from,
+    and for the usage fold's acted credit, a worker's write that holds no caller to load
+    the condition of the run it credits. That run's keys are in the namespace its read
+    addressed, a target, since no token names a shadow, so the credit never lands on a
+    shadow copy. It can land on a target's own row that a removal hides from some reader;
+    no total counts the acted kind (`memory_usage_totals_mv` maps evidence, recall, used
+    and harm alone), and only memory.search's `acted_count` reads it (`payload._fill_hit_usage`).
+    With no label, the pick reads every live row. Under Postgres, from the authority's heads
+    by key; ClickHouse sorts `loom.memory` by key last, so its read scans the namespace."""
     pairs = {(ns, k) for ns, keys in ns_keys.items() for k in keys if ns and k}
     if not pairs:
         return []
     if pg.enabled():
-        return await pg_memory.newest_live_ids(org, pairs, scope=scope)
+        return await pg_memory.newest_live_ids(org, pairs, scope=scope, label=label)
     ch = ch or _default_client()
+    if label is None:
+        return await _newest_ids(ch, org, pairs, scope)
+    return await _newest_admitted_ids(ch, org, pairs, scope, label)
+
+
+async def _newest_ids(
+    ch: _CHClient, org: str, pairs: set[tuple[str, str]], scope: ReadFilters
+) -> list[dict[str, Any]]:
+    """`newest_key_ids` with no label condition, for the usage fold's acted credit and a
+    request with no caller (auth off): the newest live row of each pair asked."""
     params: dict[str, Any] = {
         "org": org,
         "namespaces": sorted({ns for ns, _k in pairs}),
@@ -508,8 +536,35 @@ async def newest_key_ids(
         """,
         params=params,
     )
-    # the same key in another namespace is not what was read
+    # the same key in another namespace asked is not what was read
     return [r for r in rows if (str(r["namespace"]), str(r["memory_key"])) in pairs]
+
+
+async def _newest_admitted_ids(
+    ch: _CHClient,
+    org: str,
+    pairs: set[tuple[str, str]],
+    scope: ReadFilters,
+    label: LabelScope,
+) -> list[dict[str, Any]]:
+    """`newest_key_ids` under the reader's label condition `label`, rendered as its point
+    lookup renders it: the newest live row of each pair among the rows it admits. The
+    pairs bound the read to the names asked, as the Postgres pick reads each pair alone.
+    The condition names the table's columns through its alias (`m.memory_id` of a
+    requested version), which the output's `memory_id` would otherwise shadow."""
+    params: dict[str, Any] = {"org": org, "pairs": sorted(pairs)}
+    admitted = label_scope.namespaces_sql(label, params, table="loom.memory", alias="m")
+    return await ch.query_all(
+        f"""
+        SELECT argMax(toString(m.memory_id), updated_at) AS memory_id, namespace, memory_key
+        FROM loom.memory AS m FINAL
+        WHERE org = {{org:String}} AND {admitted}
+          AND (namespace, memory_key) IN {{pairs:Array(Tuple(String, String))}}
+          AND tombstoned_at IS NULL{scope_and(scope, params)}
+        GROUP BY namespace, memory_key
+        """,
+        params=params,
+    )
 
 
 async def live_memories_by_key(
@@ -521,7 +576,9 @@ async def live_memories_by_key(
     condition admits take credit."""
     params: dict[str, Any] = {"org": org, "keys": keys}
     in_scope = scope_and(scope, params)
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    names = await label_scope.where(
+        params, org=org, targets=[namespace], table="loom.memory", requested=False
+    )
     rows = await query_all_sliced(
         ch or _default_client(),
         f"""

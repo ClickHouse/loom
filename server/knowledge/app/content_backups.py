@@ -186,6 +186,23 @@ async def forget(
         result.deleted += 1
 
 
+async def forget_dropped(shard: Shard, c: ch.ContentShardClient) -> bool:
+    """Delete every backup of `shard`, a dedicated shard an org deletion dropped, which holds
+    no other org, under the shard's lease, through `c` on its warehouse's writer service:
+    False, deleting none, while that service still takes one of them, since it would land
+    after the deletion. True with no destination, which holds none."""
+    if not settings.content_backup_destination:
+        return True
+    dest = backups.destination(settings.content_backup_destination)
+    path = backups.shard_path(settings.cell_number, shard.shard)
+    async with leases.cluster_lease(f"content-backup:{shard.shard}", ttl_s=LEASE_TTL_S):
+        if any(p.startswith(f"{path}/") for p in await store.running(c, f"{dest.url}/")):
+            return False
+        for b in await store.listed(dest, path):
+            await store.delete(dest, f"{path}/{b.name}")
+    return True
+
+
 async def back_up(
     shard: Shard, dest: backups.Destination, result: Result, restored: datetime | None
 ) -> None:

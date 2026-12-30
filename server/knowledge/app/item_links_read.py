@@ -1251,13 +1251,15 @@ class NodeLinks:
 @dataclass(eq=False)
 class _Read:
     """One seed's read in progress (`node_links`): the keys it reads, those not yet
-    ended, where each next page starts, the rows of links a page left partial, the links
-    gathered and what each one's other end names."""
+    ended, where each next page starts, the rows of links a page left partial, the
+    logical link of each key's whole rows (`collapse`), the links gathered from them
+    (their address forms joined, `merge_forms`) and what each one's other end names."""
 
     seed: SeedRef
     unended: list[int]
     pos: dict[int, LinkPosition | RowPosition] = field(default_factory=dict)
     carried: list[EndRow] = field(default_factory=list)
+    parts: list[LogicalLink] = field(default_factory=list)
     links: list[LogicalLink] = field(default_factory=list)
     resolved: dict[LinkKey, Resolved] = field(default_factory=dict)
 
@@ -1293,7 +1295,7 @@ async def node_links(
     hub_degree: int,
     skip: Sequence[str],
     direction: Literal["out", "in", "both"] = "both",
-    after: LinkPosition | None = None,
+    after: Mapping[SeedRef, LinkKey] | None = None,
     at: datetime | None = None,
     valid_at: datetime | None = None,
     ends: Literal["resolved", "stored"] = "resolved",
@@ -1301,17 +1303,19 @@ async def node_links(
     """Each seed's visible logical links: pages of `max(want, hub_degree) + 1` rows per key
     (`hub_degree` as the read's `WalkLimits` holds it), each past the furthest row the
     key's page before returned, until the seed holds more than `want` whole links or its
-    keys end; a seed holding more keeps the first `want + 1` in key order and is bounded.
+    keys end; a seed holding more is bounded and keeps the first `want + 1` in key order,
+    each joined of its forms up to the last of them alone: how far past it a page reached
+    follows the rows the checks dropped.
     Each page reads the keys of every seed still reading in one `end_rows` call, a key
     for the first seed that holds it, and resolves their whole links in one `resolve`. A
     link's rows are checked once it is whole (`_Read.page`), every row of it at hand, its
     other end resolved from the items asserting it alone, so no link is served or dropped
     by the size of a page. An address names one item: among a seed's links kept, the
     first live one a link toward it finds in key order, else the first deleted one
-    (`_one_item_per_address`). From the start, or after a position in the sorted block
-    (rank 0 or 1), the links come in `hub_order` with each position up to `after`
-    dropped; after a rank-2 position they come in key order past it. With `at`, the rows
-    live then, with `valid_at` the links that hold then (`store.end_rows`).
+    (`_one_item_per_address`). From the start the links come in `hub_order`; past the
+    seed's position in `after`, the last link a read before kept (`NodeLinks.last_key`),
+    in key order. With `at`, the rows live then, with `valid_at` the links that hold then
+    (`store.end_rows`).
     `ends="stored"` keeps the owner check, the authority rule and `collapse`, resolves no
     other end and leaves checking it to the caller: each link's `other_address` is its
     end as stored, and `resolved` is empty. No row stored under a relation `skip` names
@@ -1322,9 +1326,10 @@ async def node_links(
     owner_namespaces = scope.owner_namespaces()
     seed_of = {k: s for s in reversed(seeds) for k in s.keys}
     reads = [_Read(s, [k for k in s.keys if seed_of[k] is s]) for s in seeds]
-    if after is not None and after.rank == 2:
-        for read in reads:
-            read.pos = dict.fromkeys(read.unended, after)
+    past = after or {}
+    for read in reads:
+        if (start := past.get(read.seed)) is not None:
+            read.pos = dict.fromkeys(read.unended, LinkPosition(2, 0, *start))
     # The seeds were read, so their own rows need no check; a caller that serves one keeps
     # its proof.
     readable: dict[Address, Admitted | None] = {_at(s): None for s in seeds}
@@ -1369,18 +1374,15 @@ async def node_links(
                 for r in mine
                 if (r.namespace, r.owner_uri) in readable and (stored or (i, r.link) in found)
             ]
+            read.parts += collapse(kept)
             if stored:
-                read.links += collapse(kept)
+                read.links = list(read.parts)
                 continue
             read.resolved |= {r.link: found[(i, r.link)] for r in kept}
-            read.links = merge_forms([*read.links, *collapse(kept)], read.nodes)
+            read.links = merge_forms(read.parts, read.nodes)
         pending = [read for read in pending if read.unended and len(read.links) <= want]
-    # Bounded by the visible links alone: whether a page was full counts the rows the
-    # checks then dropped.
     return {
-        read.seed: _served(
-            read.links, len(read.links) > want, want, after, read.resolved, readable, owner_rows
-        )
+        read.seed: _served(read, want, past.get(read.seed), readable, owner_rows, stored)
         for read in reads
     }
 
@@ -1432,23 +1434,19 @@ def _names_document(address: str) -> bool:
     )
 
 
-def _one_item_per_address(
-    found: Mapping[LinkKey, Resolved], through: LinkKey | None
-) -> dict[LinkKey, Resolved]:
-    """What each link of `found` up to `through` (every one, when None) names. An edge
-    names its ends by address alone, so an address names one item in a read: the first
-    live item a link toward it found in key order, else the first deleted one. Every
-    other link toward that address names that item too, its own proofs kept beside the
-    item's; when its own end found another item there, what it names stands in for that
-    one (`Resolved.stands_in`). The address forms of one link, the links of one relation
-    and direction toward the address (`merge_forms`), each found an item by its own end:
-    what each names records where the others are stored (`Resolved.also_found`), in
-    sorted order, so the order its rows arrive in never decides. They are gathered from
-    every link of `found`: a form past `through` is joined into a link the read keeps,
-    which carries its owners. The places each end recorded (`resolve`) are joined with
+def _one_item_per_address(found: Mapping[LinkKey, Resolved]) -> dict[LinkKey, Resolved]:
+    """What each link of `found` names. An edge names its ends by address alone, so an
+    address names one item in a read: the first live item a link toward it found in key
+    order, else the first deleted one. Every other link toward that address names that
+    item too, its own proofs kept beside the item's; when its own end found another item
+    there, what it names stands in for that one (`Resolved.stands_in`). The address forms
+    of one link, the links of one relation and direction toward the address
+    (`merge_forms`), each found an item by its own end: what each names records where the
+    others are stored (`Resolved.also_found`), in sorted order, so the order its rows
+    arrive in never decides. The places each end recorded (`resolve`) are joined with
     what the forms found, and ends are compared without them: two links that found one
     item may record different places."""
-    held = sorted(link for link in found if through is None or link <= through)
+    held = sorted(found)
     bare = {link: replace(end, also_found=()) for link, end in found.items()}
     items: dict[str, Resolved] = {}
     for link in held:
@@ -1473,32 +1471,87 @@ def _one_item_per_address(
 
 
 def _served(
-    links: list[LogicalLink],
-    bounded: bool,
+    read: _Read,
     want: int,
-    after: LinkPosition | None,
-    resolved: Mapping[LinkKey, Resolved],
+    after: LinkKey | None,
     owners: Mapping[Address, Admitted | None],
     owner_rows: Mapping[Address, ServedRow],
+    stored: bool,
 ) -> NodeLinks:
-    """A seed's gathered links in served order past `after`, each naming what its other
-    end's address names among them (`_one_item_per_address`). A read that gathered more
-    than `want` links (`bounded`) keeps its first `want + 1` in key order, so what it
-    holds, what an address names and whether it is bounded move neither with the size of
-    its pages nor with the rows its checks dropped from them."""
+    """A seed's gathered links in served order (in key order past `after`), each naming
+    what its other end's address names among them (`_one_item_per_address`). A read that
+    gathered more than `want` links is bounded and keeps its first `want + 1` in key
+    order, rebuilt of the links of its keys (`_Read.parts`) up to the last of them alone,
+    as are what each one's other end names and the places its forms found: whether it is
+    bounded, what it holds and what an address names move neither with the size of its
+    pages nor with the rows its checks dropped from them."""
+    links, found = read.links, read.resolved
+    bounded = len(links) > want
+    last_key: LinkKey | None = None
     if bounded:
-        links = sorted(links, key=lambda link: link.link)[: want + 1]
-    last_key = links[-1].link if bounded and links else None
-    resolved = _one_item_per_address(resolved, last_key)
-    if after is not None and after.rank == 2:
-        tail = sorted((link for link in links if link.link > after.link), key=lambda x: x.link)
-        return NodeLinks(tail, None, bounded, last_key, resolved, owners, owner_rows=owner_rows)
-    ordered = hub_order(links)
+        last_key = sorted(link.link for link in links)[want]
+        parts = [p for p in read.parts if p.link <= last_key]
+        links = parts if stored else merge_forms(parts, read.nodes)
+        found = {k: end for k, end in found.items() if k <= last_key}
+    resolved = _one_item_per_address(found)
     if after is not None:
-        ordered = [link for link in ordered if position_of(link, sorted_block=True) > after]
+        tail = sorted(links, key=lambda x: x.link)
+        return NodeLinks(tail, None, bounded, last_key, resolved, owners, owner_rows=owner_rows)
     return NodeLinks(
-        ordered, len(links), bounded, last_key, resolved, owners, owner_rows=owner_rows
+        hub_order(links), len(links), bounded, last_key, resolved, owners, owner_rows=owner_rows
     )
+
+
+async def holds_more(
+    scope: LinkScope,
+    reads: Sequence[tuple[SeedRef, NodeLinks]],
+    pairs: Sequence[tuple[str, str]],
+    terms: AuthorityTerms,
+    *,
+    hub_degree: int,
+    skip: Sequence[str],
+    direction: Literal["out", "in", "both"] = "both",
+    at: datetime | None = None,
+    valid_at: datetime | None = None,
+) -> dict[SeedRef, NodeLinks]:
+    """The read past the links each read of `reads` kept, by seed, for each node holding a
+    link the reader may read there that is no address form of a kept one (`merge_forms`);
+    a node that holds none, or whose read is not bounded, is left out. `reads` pairs each
+    seed with its `node_links` read of resolved ends with the same arguments. A bounded
+    read keeps `want + 1` links whether or not more follow, so a caller that tells the
+    reader more exist asks this first, and notes the rows of the links it answers, whose
+    existence its answer then tells. One `node_links` call for each batch of seeds that
+    share no key (`disjoint`), each seed past the last link its read kept, of one link
+    more than the most links a read of the batch kept: the forms of a node's kept links
+    there join into one link each, so they are no more than it kept."""
+    after = {seed: nl.last_key for seed, nl in reads if nl.last_key is not None}
+    kept = {seed: {_joined_by(nl, x) for x in nl.links} for seed, nl in reads if seed in after}
+    past: dict[SeedRef, NodeLinks] = {}
+    for batch in disjoint(list(after)):
+        past |= await node_links(
+            scope,
+            batch,
+            pairs,
+            terms,
+            max(len(kept[seed]) for seed in batch),
+            hub_degree=hub_degree,
+            skip=skip,
+            direction=direction,
+            after={seed: after[seed] for seed in batch},
+            at=at,
+            valid_at=valid_at,
+        )
+    return {
+        seed: nl
+        for seed, nl in past.items()
+        if nl.degree_bounded or any(_joined_by(nl, x) not in kept[seed] for x in nl.links)
+    }
+
+
+def _joined_by(nl: NodeLinks, link: LogicalLink) -> tuple[str, str, str]:
+    """What `link` joins its address forms by (`merge_forms`): the address its other end
+    names in `nl`, its relation and its direction."""
+    return nl.resolved[link.link].address, link.relation, link.direction
 
 
 # --- A links read and its answer ----------------------------------------------------------
@@ -2133,7 +2186,7 @@ class _Walk:
         self.terms = authority_terms(self.scope, self.req.authority)
 
     async def read(
-        self, refs: Sequence[SeedRef], want: int, after: LinkPosition | None = None
+        self, refs: Sequence[SeedRef], want: int, after: Mapping[SeedRef, LinkKey] | None = None
     ) -> dict[SeedRef, NodeLinks]:
         if not refs:
             return {}
@@ -2302,7 +2355,9 @@ class _Walk:
             return await self.node_page(seed, cursor, ahead.reads[seed])
         nodes = [_seed_node(s).model_copy(update=ahead.updates.get(s.address)) for s in seeds]
         counted = [r for rows in ahead.counted.values() for r in rows]
-        kinds = [(node, _at(seed), seed.tags) for node, seed in zip(nodes, seeds, strict=True)]
+        kinds: list[tuple[GraphNode, Address, Sequence[str]]] = [
+            (node, _at(seed), seed.tags) for node, seed in zip(nodes, seeds, strict=True)
+        ]
         reached: set[str] = {seed.address for seed in seeds}
         walked: set[int] = {seed.node_key for seed in ahead.frontier}
         seen: set[tuple[str, str, str]] = set()
@@ -2332,25 +2387,12 @@ class _Walk:
                     # reached, yet their hub flags and cuts decide what the next hop
                     # serves: it notes what each node read counts.
                     counted += (r for rows in ahead.counted.values() for r in rows)
-            found = _finding(steps, end_at)
-            for s in kept:
-                end = end_at[s.point]
-                ref = ref_at[s.point.node]
-                nl = read_at[s.point.node]
-                rows = list(served_rows(ref, nl, s.link))
-                node = None
-                if s.reaches:
-                    finding = found.get(s.other, [])
-                    node = _node(end, [f.link for f in finding], hop)
-                    for f in finding:  # the node's state reads each link that found it
-                        rows += served_rows(ref_at[f.point.node], read_at[f.point.node], f.link)
-                    if s.other in ahead.updates:
-                        node = node.model_copy(update=ahead.updates[s.other])
-                        rows += ahead.counted[s.other]
-                    kinds.append((node, (end.namespace, end.source_uri), end.tags))
-                edge = _edge(ref, s.link, end, hop, self.ix)
-                served.append(_Served(s.point, edge, node, link_proofs(nl, s.link), tuple(rows)))
-                served_ends.append(_ServedEnd(s.link, _at(ref), end, edge, node))
+            hop_served, hop_ends, hop_kinds = self.serve_steps(
+                hop, steps, kept, ref_at, read_at, end_at, ahead
+            )
+            served += hop_served
+            served_ends += hop_ends
+            kinds += hop_kinds
             if capped:
                 last = served[-1].point if served else after
                 assert last is not None  # a page reaches one node at least before the cap
@@ -2371,6 +2413,45 @@ class _Walk:
             plan=self.scope.plan,
             rows=tuple(counted),
         )
+
+    def serve_steps(
+        self,
+        hop: int,
+        steps: Sequence[WalkStep],
+        kept: Sequence[WalkStep],
+        ref_at: Mapping[int, SeedRef],
+        read_at: Mapping[int, NodeLinks],
+        end_at: Mapping[WalkPoint, Resolved],
+        ahead: _Hop,
+    ) -> tuple[list[_Served], list[_ServedEnd], list[tuple[GraphNode, Address, Sequence[str]]]]:
+        """The links `kept` of one hop's `steps` as the page serves them, each read from
+        the node `ref_at` and `read_at` hold by node key, with the end `end_at` resolves,
+        and the node each lists with the kind it needs: a node a step reaches first is
+        listed with each link that found its item and with what the next hop's read of it
+        (`ahead`) shows, and the step notes the rows each of them draws on."""
+        found = _finding(steps, end_at)
+        served: list[_Served] = []
+        served_ends: list[_ServedEnd] = []
+        kinds: list[tuple[GraphNode, Address, Sequence[str]]] = []
+        for s in kept:
+            end = end_at[s.point]
+            ref = ref_at[s.point.node]
+            nl = read_at[s.point.node]
+            rows = list(served_rows(ref, nl, s.link))
+            node = None
+            if s.reaches:
+                finding = found.get(s.other, [])
+                node = _node(end, [f.link for f in finding], hop)
+                for f in finding:  # the node's state reads each link that found it
+                    rows += served_rows(ref_at[f.point.node], read_at[f.point.node], f.link)
+                if s.other in ahead.updates:
+                    node = node.model_copy(update=ahead.updates[s.other])
+                    rows += ahead.counted[s.other]
+                kinds.append((node, (end.namespace, end.source_uri), end.tags))
+            edge = _edge(ref, s.link, end, hop, self.ix)
+            served.append(_Served(s.point, edge, node, link_proofs(nl, s.link), tuple(rows)))
+            served_ends.append(_ServedEnd(s.link, _at(ref), end, edge, node))
+        return served, served_ends, kinds
 
     async def node_page(
         self, seed: SeedRef, cursor: WalkCursor, read: NodeLinks | None = None
@@ -2395,8 +2476,9 @@ class _Walk:
             past = [x for x in read.links if position_of(x, sorted_block=True) > after]
             nl = replace(read, links=past)
             gathered = read.links  # its degree counts them all
-        else:
-            nl = (await self.read([seed], self.req.limit or self.lim.max_nodes, after))[seed]
+        else:  # up to the hub degree, as an expansion reads: a shorter tail is counted
+            want = max(self.req.limit or self.lim.max_nodes, self.lim.hub_degree)
+            nl = (await self.read([seed], want, {seed: after.link}))[seed]
             gathered = nl.links
         page, stop = _page(nl.links, nl.resolved, self.req.limit, self.lim.max_nodes)
         last: LinkPosition | None = None
@@ -2418,27 +2500,8 @@ class _Walk:
                 node.truncated = True
             else:
                 cut = GraphCut(reason="nodes", next=nxt)
-        kinds = [(node, _at(seed), seed.tags)]
-        served: list[_Served] = []
-        listed: set[str] = set()
-        for link in page:
-            end = nl.resolved[link.link]
-            other: GraphNode | None = None
-            if end.address not in listed:  # a node is listed with the first link that reaches it
-                listed.add(end.address)
-                found = [
-                    x
-                    for x in page
-                    if (e := nl.resolved[x.link]).address == end.address and not e.stands_in
-                ]
-                other = _node(end, found, 1)
-                kinds.append((other, (end.namespace, end.source_uri), end.tags))
-            point = WalkPoint(1, seed.node_key, position_of(link, sorted_block=block))
-            edge = _edge(seed, link, end, 1, self.ix)
-            served.append(
-                _Served(point, edge, other, link_proofs(nl, link), served_rows(seed, nl, link))
-            )
-        await with_kinds(self.scope.org, kinds)
+        served, kinds = _page_served(seed, nl, page, block, self.ix)
+        await with_kinds(self.scope.org, [(node, _at(seed), seed.tags), *kinds])
         ends = [
             _ServedEnd(link, _at(seed), nl.resolved[link.link], s.edge, s.node)
             for link, s in zip(page, served, strict=True)
@@ -2459,6 +2522,36 @@ class _Walk:
             plan=self.scope.plan,
             rows=tuple(counted_rows(seed, nl, gathered)),
         )
+
+
+def _page_served(
+    seed: SeedRef, nl: NodeLinks, page: Sequence[LogicalLink], block: bool, ix: RelationIndex
+) -> tuple[list[_Served], list[tuple[GraphNode, Address, Sequence[str]]]]:
+    """The links of a node's own page (`page`, read from `seed` by `nl`) as served at
+    depth 1, each at its position in the item's sorted block (`block`) or in key order,
+    and the node each lists with the kind it needs: a node is listed with the first link
+    that reaches it, and found by each link of the page that names its item."""
+    kinds: list[tuple[GraphNode, Address, Sequence[str]]] = []
+    served: list[_Served] = []
+    listed: set[str] = set()
+    for link in page:
+        end = nl.resolved[link.link]
+        other: GraphNode | None = None
+        if end.address not in listed:  # a node is listed with the first link that reaches it
+            listed.add(end.address)
+            found = [
+                x
+                for x in page
+                if (e := nl.resolved[x.link]).address == end.address and not e.stands_in
+            ]
+            other = _node(end, found, 1)
+            kinds.append((other, (end.namespace, end.source_uri), end.tags))
+        point = WalkPoint(1, seed.node_key, position_of(link, sorted_block=block))
+        edge = _edge(seed, link, end, 1, ix)
+        served.append(
+            _Served(point, edge, other, link_proofs(nl, link), served_rows(seed, nl, link))
+        )
+    return served, kinds
 
 
 def _depth_applied(requested: int, served: int, *, by_hops: bool = False) -> tuple[Applied, ...]:

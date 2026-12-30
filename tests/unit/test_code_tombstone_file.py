@@ -1,13 +1,14 @@
 """A file deleted at HEAD leaves no live row behind: tombstone_file retires its chunks,
-parser symbols, parser edges, caller guards, declined call sites, contract facts,
-registration facts and file row, each as a newer version of the same key, and forgets the
-file's cached header text. Its calls go to the commit's risk refresh as gone. The two
-disclosure tables are best effort: their failure never keeps the file's own rows alive. The
-contract and registration facts are not: their failure fails the delete before the file row
-goes.
+parser symbols, parser edges, caller guards, declined call sites, test facets, contract
+facts, registration facts and file row, each as a newer version of the same key, and
+forgets the file's cached header text. Its calls go to the commit's risk refresh as gone.
+The two disclosure tables are best effort: their failure never keeps the file's own rows
+alive. The test facets, contract and registration facts are not: their failure fails the
+delete before the file row goes.
 
 `ingest_file` retires a path the same way when the denylist now refuses it, and when no
-parser reads its new content."""
+parser reads its new content. A file grown past `code_ingest_max_file_bytes` is retired
+too, all but its file row, which is rewritten with the reason."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from server.code.app.index.denylist import GENERATED_REFUSAL
 from server.code.app.index.gitrepo import BlobTooLarge
 from server.code.app.index.ingest_parse import detect_lang
 from server.code.app.unit_risk import CallerMove
+from server.code.domain.extract.lang_sql_dialect import CONF_FOLDER, FACET_DIALECT
 from server.code.store.index import ScipSite
 from server.settings import settings
 from tests.unit.code_fixtures import NODE_SCRIPT
@@ -39,10 +41,12 @@ class _Repo:
         self,
         *,
         fail: str = "",
+        facets: list[dict[str, Any]] | None = None,
         contracts: list[dict[str, Any]] | None = None,
         registrations: list[dict[str, Any]] | None = None,
     ) -> None:
         self.fail = fail
+        self.facets = facets or []
         self.contracts = contracts or []
         self.registrations = registrations or []
         self.inserted: dict[str, list[dict[str, Any]]] = {}
@@ -78,6 +82,11 @@ class _Repo:
         if self.fail == "misses":
             raise RuntimeError("code_call_sites_unresolved unavailable")
         return [_live(callee_name="helper", line=7, path=path)]
+
+    async def live_facets_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
+        if self.fail == "facets":
+            raise RuntimeError("code_test_facets unavailable")
+        return list(self.facets)
 
     async def live_contracts_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
         if self.fail == "contracts":
@@ -321,6 +330,125 @@ def test_a_deleted_file_takes_its_registration_rows_before_its_file_row() -> Non
     assert repo.order[-2:] == ["code_registrations", "code_files"]
 
 
+def test_a_deleted_file_takes_its_test_facet_rows_before_its_file_row() -> None:
+    """Fails when the delete leaves the rows `code.tests_for` and the closest-test scoring
+    read: each names a test at a path that no longer exists. A dialect row the folder
+    pass wrote goes with the file too."""
+    held = [
+        _live(facet_kind="table", name="orders", ordinal=0, line=3, confidence=1.0),
+        _live(
+            facet_kind=FACET_DIALECT, name="clickhouse", ordinal=0, line=1, confidence=CONF_FOLDER
+        ),
+    ]
+    repo = _Repo(facets=held)
+    _tombstone(repo)
+
+    rows = repo.inserted["code_test_facets"]
+    assert [(r["facet_kind"], r["name"], r["path"]) for r in rows] == [
+        ("table", "orders", PATH),
+        ("dialect", "clickhouse", PATH),
+    ]
+    assert all(r["tombstoned_at"] is not None and r["version"] > 1 for r in rows)
+    assert repo.order.index("code_test_facets") < repo.order.index("code_files")
+
+
+def _grown(repo: _Repo, **kw: Any) -> ingest_stats.FileIngestStats:
+    return asyncio.run(
+        ingest.ingest_file(
+            repo,  # type: ignore[arg-type]
+            "o",
+            "n",
+            path="src/app.py",
+            source=b"def f():\n    return 1\n" * 8,
+            commit_sha="a" * 40,
+            embedding_model="m",
+            **kw,
+        )
+    )
+
+
+def _error_row_replaces_the_file_row(repo: _Repo, path: str) -> None:
+    """Every earlier row of `path` has its tombstone, and the one live file row is the
+    error row written after them: no tombstone of the file row, which would hide it."""
+    tombstoned = {t: len(rows) for t, rows in repo.inserted.items() if t != "code_files"}
+    assert tombstoned == {
+        "code_chunks": 2,
+        "code_symbols": 1,
+        "code_edges": 1,
+        "code_caller_guards": 1,
+        "code_call_sites_unresolved": 1,
+        "code_test_facets": 1,
+        "code_contract_facets": 1,
+        "code_registrations": 1,
+    }
+    for table, rows in repo.inserted.items():
+        if table != "code_files":
+            assert all(r["tombstoned_at"] is not None and r["path"] == path for r in rows)
+    (file,) = repo.inserted["code_files"]
+    assert (file["path"], file["tombstoned_at"], file["chunk_count"]) == (path, None, 0)
+    assert file["index_error"].startswith(f"{ingest_stats.SKIPPED}: ")
+    assert repo.order[-1] == "code_files" and repo.order.count("code_files") == 1
+
+
+def _held_rows(path: str) -> _Repo:
+    return _Repo(
+        facets=[_live(facet_kind="env_var", name="API_TOKEN", path=path)],
+        contracts=[_live(facet_kind="http_call", name="GET /v1/orders/{}", path=path)],
+        registrations=[_live(role="table", key="T.run", path=path)],
+    )
+
+
+def test_a_file_that_grows_past_the_size_cap_keeps_no_row_of_its_earlier_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the ingest records the error and leaves the earlier content's chunks,
+    symbols and facets live: search, grep and the symbol reads serve them as the file's
+    current text, under a file row that says it has no chunk."""
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 16)
+    repo = _held_rows("src/app.py")
+    stats = _grown(repo)
+    assert stats.error.startswith(ingest_stats.SKIPPED) and not stats.excluded
+    _error_row_replaces_the_file_row(repo, "src/app.py")
+    move = CallerMove("s9", (ScipSite("calls", "f", "g", "src/app.py", 4),), ())
+    assert (stats.caller_moves, stats.call_sources) == ([move], ["s1"])
+
+
+def test_a_blob_the_mirror_holds_past_the_size_cap_keeps_no_row_of_its_earlier_content() -> None:
+    """The same verdict from the blob's size alone, for a file the commit pass and the
+    reconcile do not read."""
+    path = "src/app.py"
+    too_large = BlobTooLarge(path, 10**9, "b" * 40, 10**6, b"def f():\n")
+    repo = _held_rows(path)
+    stats = asyncio.run(
+        ingest.record_oversize(
+            repo,  # type: ignore[arg-type]
+            "o",
+            "n",
+            path=path,
+            too_large=too_large,
+            commit_sha="a" * 40,
+            embedding_model="m",
+        )
+    )
+    assert stats.error.startswith(ingest_stats.SKIPPED) and not stats.excluded
+    _error_row_replaces_the_file_row(repo, path)
+    (file,) = repo.inserted["code_files"]
+    assert (file["blob_sha"], file["size_bytes"]) == ("b" * 40, 10**9)
+    move = CallerMove("s9", (ScipSite("calls", "f", "g", path, 4),), ())
+    assert (stats.caller_moves, stats.call_sources) == ([move], ["s1"])
+
+
+def test_a_dependents_reextraction_of_a_file_past_the_size_cap_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under `edges_only` the content did not change: its rows are the last full
+    ingest's."""
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 16)
+    repo = _held_rows("src/app.py")
+    stats = _grown(repo, edges_only=True)
+    assert stats.skipped and repo.inserted == {}
+
+
 def test_with_the_facts_off_a_delete_neither_reads_nor_retires_registration_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -331,7 +459,7 @@ def test_with_the_facts_off_a_delete_neither_reads_nor_retires_registration_rows
     assert repo.order[-1] == "code_files"
 
 
-@pytest.mark.parametrize("fail", ["contracts", "registrations"])
+@pytest.mark.parametrize("fail", ["facets", "contracts", "registrations"])
 def test_a_failing_fact_read_fails_the_delete_and_keeps_the_file_row(fail: str) -> None:
     repo = _Repo(fail=fail, registrations=[_live(role="file", key="")])
     with pytest.raises(RuntimeError, match="unavailable"):

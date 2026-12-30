@@ -345,7 +345,7 @@ Machine translations follow the English source after its merge.
 ### Scope and risk
 
 This generated-data batch preserves pending coverage and link dependencies. Missing
-or stale pages remain queued for bounded batches across all five translation locales.
+or stale pages remain queued for bounded batches across the rollout locales.
 Checkpoints outside a requested batch stay intact. No executable source changes.
 
 ### Compatibility, rollout and rollback

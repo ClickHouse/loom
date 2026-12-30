@@ -21,6 +21,7 @@ from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.models_links import ExpandLinks
 from server.knowledge.app import item_links_read, link_targets
 from server.knowledge.domain.addresses import canonical, key
+from server.knowledge.domain.item_links import LinkPosition
 from server.knowledge.store import item_links as link_store
 from server.memory.app import entity_address_decide, entity_suggestions, run_reads
 from server.memory.app.entity_read import Resolution
@@ -170,7 +171,7 @@ def label_sets(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _recorded(served: request_work.Served) -> set[str]:
     """What the run's record of `served` adds to a write's label beside its namespaces."""
-    entries, _ = await run_reads.label_entries(ORG, served)
+    entries, _ = await run_reads.label_entries(ORG, served, op="knowledge.get")
     return {f"{e.namespace}#{e.incarnation}" for e in entries}
 
 
@@ -356,12 +357,11 @@ async def test_a_dropped_row_in_a_read_s_first_page_leaves_its_node_as_it_was(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when whether a read is bounded follows how full its pages were before the
-    checks dropped rows: Q, read at hop 1 for a hub check of two links, holds three
-    visible ones. Alone they fill its first page, which bounds its degree; H's mention,
-    of a set the reader lacks, takes a place on that page first, the read runs to the
-    end of Q's rows, and Q is served an exact degree instead."""
+    checks dropped rows: Q, read at hop 1 for a hub check of two links, holds five
+    visible ones and keeps the first three, bounded, whatever places H's mention, of a
+    set the reader lacks and first in Q's rows, takes on its pages."""
     monkeypatch.setattr(settings, "knowledge_links_hub_degree", 2)
-    for uri in ("docs/a.md", "docs/b.md"):
+    for uri in ("docs/a.md", "docs/b.md", "docs/c.md", "docs/d.md"):
         world.doc(uri)
         world.link(Q, Q, uri)
     world.link(SEED, SEED, Q)
@@ -373,6 +373,146 @@ async def test_a_dropped_row_in_a_read_s_first_page_leaves_its_node_as_it_was(
     [q] = [n for n in graph["nodes"] if n["address"] == Q]
     assert (q["degree"], q.get("degree_bounded"), q.get("hub")) == (3, True, True)
     assert graph == without
+
+
+async def test_a_bounded_read_keeps_its_links_as_they_stand_up_to_its_last(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a bounded read joins into a link it keeps a form read past the last
+    link it keeps: how far past it the last page reached follows the rows the checks
+    dropped. The seed links F by a lead form first and a strong one last, with three
+    links between; a read of two keeps F, B and C. Alone, its second page reaches F's
+    strong form and F is kept strong; behind H's mention, of a set the reader lacks and
+    first in the seed's rows, the pages fall one row later and F is kept lead."""
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 2)
+    lead, item = "kb/f0", "docs/f0.md"
+    between = sorted((f"docs/f{i}.md" for i in (3, 8, 35)), key=lambda u: key(ORG, u))
+    assert key(ORG, lead) < key(ORG, between[0]) and key(ORG, between[-1]) < key(ORG, item)
+    world.alias(lead, item, reason="lookup_form")
+    world.link(SEED, SEED, lead, authority="lead", basis="inferred")
+    for uri in (item, *between):
+        world.doc(uri)
+        world.link(SEED, SEED, uri)
+    scope = await item_links_read.scope_for(ORG, "pub")
+    seed = item_links_read.SeedRef("pub", SEED, SEED, "pub", (key(ORG, SEED),))
+    terms = item_links_read.authority_terms(scope, "all")
+
+    async def read() -> item_links_read.NodeLinks:
+        got = await item_links_read.node_links(scope, [seed], [], terms, 2, hub_degree=2, skip=())
+        return got[seed]
+
+    alone = await read()
+    world.link(H, H, SEED, ns=SHADOW, relation="mentions")
+    behind = await read()
+
+    def held(nl: item_links_read.NodeLinks) -> tuple[Any, ...]:
+        links = [(x.other_address, x.authority, x.owners) for x in nl.links]
+        return links, nl.degree, nl.degree_bounded, nl.last_key, nl.resolved
+
+    assert [(x.other_address, x.authority) for x in alone.links] == [
+        (between[0], "strong"),
+        (between[1], "strong"),
+        (lead, "lead"),
+    ]
+    assert (alone.degree, alone.degree_bounded) == (3, True)
+    assert held(behind) == held(alone)
+
+
+async def test_a_read_past_a_bounded_read_finds_more_only_in_a_visible_new_link(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`holds_more` over real reads: the seed links F by two address forms, the first
+    sorting first and the second last, with three links between; a read of three keeps
+    F, B, C and D. Fails when the read past D finds more in F's later form alone, or in a
+    row of a set the reader lacks; a link X asserts there is more. Fails too when two
+    nodes read past in one read do not each start at their own last link."""
+    monkeypatch.setattr(settings, "knowledge_links_hub_degree", 2)
+    first, item, later = "kb/f0", "docs/f0.md", "docs/f2.md"
+    between = sorted((f"docs/f{i}.md" for i in (3, 8, 35)), key=lambda u: key(ORG, u))
+    assert key(ORG, first) < key(ORG, between[0])
+    assert key(ORG, between[-1]) < min(key(ORG, item), key(ORG, later))
+    world.alias(first, item, reason="lookup_form")
+    world.link(SEED, SEED, first)
+    for uri in (item, *between):
+        world.doc(uri)
+        world.link(SEED, SEED, uri)
+    scope = await item_links_read.scope_for(ORG, "pub")
+    seed = item_links_read.SeedRef("pub", SEED, SEED, "pub", (key(ORG, SEED),))
+    terms = item_links_read.authority_terms(scope, "strong")
+
+    async def more() -> item_links_read.NodeLinks | None:
+        got = await item_links_read.node_links(scope, [seed], [], terms, 3, hub_degree=2, skip=())
+        assert got[seed].last_key == ("references", 1, key(ORG, between[-1]))
+        past = await item_links_read.holds_more(
+            scope, [(seed, got[seed])], [], terms, hub_degree=2, skip=()
+        )
+        return past.get(seed)
+
+    assert await more() is None
+    world.doc(later)
+    world.link(H, SEED, later, ns=SHADOW)
+    assert await more() is None
+    world.link(X, SEED, later, ns=SHADOW)
+    found = await more()
+    assert found is not None and later in [x.other_address for x in found.links]
+
+    # Two nodes read past in one read, each from its own last link.
+    for uri in ("docs/q1.md", "docs/q2.md", "docs/q3.md"):
+        world.doc(uri)
+        world.link(Q, Q, uri)
+    q = item_links_read.SeedRef("pub", Q, Q, "pub", (key(ORG, Q),))
+    reads = await item_links_read.node_links(scope, [seed, q], [], terms, 1, hub_degree=2, skip=())
+    world.pages.clear()
+    both = await item_links_read.holds_more(
+        scope, list(reads.items()), [], terms, hub_degree=2, skip=()
+    )
+    assert set(both) == {seed, q}
+    assert world.pages[0].after == {
+        s.keys[0]: LinkPosition(2, 0, *last)
+        for s in (seed, q)
+        if (last := reads[s].last_key) is not None
+    }
+
+
+async def test_a_read_past_nodes_that_kept_different_counts_reads_as_far_as_the_most(
+    world: LinkWorld,
+) -> None:
+    """Two nodes read past in one read: the seed kept six links, three of them the first
+    forms of items whose later forms alone lie past them, and Q kept two with one new link
+    past. Fails when the read wants as few links as the node that kept fewest: the seed's
+    three later forms then fill it, and the seed reads as holding more."""
+    forms = [(f"kb/g{i}", f"docs/g{i}.md") for i in (1, 2, 3)]
+    plain = [f"docs/h{i}.md" for i in (1, 3, 4)]
+    kept = [first for first, _ in forms] + plain
+    assert max(key(ORG, u) for u in kept) < min(key(ORG, later) for _, later in forms)
+    for first, later in forms:
+        world.alias(first, later, reason="lookup_form")
+        world.doc(later)
+        world.link(SEED, SEED, first)
+        world.link(SEED, SEED, later)
+    for uri in plain:
+        world.doc(uri)
+        world.link(SEED, SEED, uri)
+    qs = sorted((f"docs/q{i}.md" for i in (1, 2, 3)), key=lambda u: key(ORG, u))
+    for uri in qs:
+        world.doc(uri)
+        world.link(Q, Q, uri)
+    scope = await item_links_read.scope_for(ORG, "pub")
+    terms = item_links_read.authority_terms(scope, "strong")
+    seed = item_links_read.SeedRef("pub", SEED, SEED, "pub", (key(ORG, SEED),))
+    q = item_links_read.SeedRef("pub", Q, Q, "pub", (key(ORG, Q),))
+
+    async def read(ref: item_links_read.SeedRef, want: int) -> item_links_read.NodeLinks:
+        got = await item_links_read.node_links(scope, [ref], [], terms, want, hub_degree=2, skip=())
+        return got[ref]
+
+    reads = [(seed, await read(seed, 5)), (q, await read(q, 1))]
+    assert [len(nl.links) for _, nl in reads] == [6, 2]
+    assert all(nl.degree_bounded for _, nl in reads)
+
+    more = await item_links_read.holds_more(scope, reads, [], terms, hub_degree=2, skip=())
+
+    assert list(more) == [q] and [x.other_address for x in more[q].links] == [qs[-1]]
 
 
 async def test_a_capped_shadow_s_row_is_judged_by_its_entries_in_a_links_read(

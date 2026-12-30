@@ -2132,6 +2132,12 @@ _UNNOTED_CALLERS = {
         "decides which shadow rows a read shows (`_admission`), not a namespace the call acts "
         "on, and keeps none of its checks (`handler_checks_unnoted`); it admits nobody"
     ),
+    ("server/auth/namespace_labels.py", "_apart_from_request"): (
+        "builds the scope a write's citation reads a cited namespace's shadow under "
+        "(`citing`), which decides which cited rows the write's label takes, not a "
+        "namespace the call acts on, and keeps none of its checks (`handler_checks_unnoted`), "
+        "so none depends on a cited head the writer may not read; it admits nobody"
+    ),
     ("server/insights/app/audit_pages.py", "decided"): (
         "decides which of the rows an audit page reads it serves, not a namespace the call "
         "acts on, and keeps none of its checks (`handler_checks_unnoted`); the page's answer "
@@ -2209,6 +2215,7 @@ _UNNOTED_CALLERS = {
     ("server/identity/app/label_settings.py", "_require_org_admin"): _OWN_ROLE,
     ("server/identity/app/org_owner.py", "_setter"): _OWN_ROLE,
     ("server/identity/app/org_public_grants.py", "handle_org_set_public_grants"): _OWN_ROLE,
+    ("server/identity/app/orgs.py", "_deleter"): _OWN_ROLE,
     ("server/identity/app/public_grant.py", "handle_public_grant"): _OWN_ROLE,
     ("server/insights/app/cost.py", "_org_admin"): _OWN_ROLE,
     ("server/knowledge/app/consolidate.py", "_require_admin"): _OWN_ROLE,
@@ -2218,6 +2225,7 @@ _UNNOTED_CALLERS = {
     ("server/knowledge/app/sources.py", "_require_registrant_or_org_admin"): _OWN_ROLE,
     ("server/live/app/sources.py", "_org_admin"): _OWN_ROLE,
     ("server/memory/app/labels.py", "reach_plan"): _OWN_ROLE,
+    ("server/transport/gates.py", "_admits_own_org_admin"): _OWN_ROLE,
 }
 
 

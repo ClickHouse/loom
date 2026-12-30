@@ -32,6 +32,7 @@ import contextlib
 import logging
 import os
 import threading
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -39,8 +40,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from server.cli import absorb_objects
+from server.cli import absorb_objects, consolidate_people
 from server.cli._apply import add_apply_flags
+from server.cli.instance_wait import add_erasure_wait
 from server.core import absorbs_here
 from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.lite_command import lite_flags
@@ -111,6 +113,7 @@ class Request:
     dry_run: bool = True
     actor: str = ACTOR
     as_org: str | None = None
+    wait_for_erasures: int = 0
 
 
 @dataclass
@@ -154,6 +157,7 @@ def add_absorb_parser(isub: Any) -> None:
         metavar="NAME",
         help="Land a single --org under a new name, history included (ClickHouse only)",
     )
+    add_erasure_wait(p, requires="With --as-org. ")
     p.add_argument(
         "--source-secret-file",
         type=Path,
@@ -255,6 +259,7 @@ def run_absorb(args: argparse.Namespace) -> int:
                 ("--from-postgres", args.from_postgres),
                 ("--org", args.orgs),
                 ("--as-org", args.as_org),
+                ("--wait-for-erasures", args.wait_for_erasures),
                 ("--source-secret-file", args.source_secret_file),
                 ("--live", args.live),
             )
@@ -276,6 +281,8 @@ def run_absorb(args: argparse.Namespace) -> int:
         return 0
     if args.from_clickhouse is None:
         raise AbsorbRefused("name the source with --from-clickhouse, or an absorb with --abandon")
+    if args.wait_for_erasures and not args.as_org:
+        raise AbsorbRefused("--wait-for-erasures needs --as-org")
     request = Request(
         clickhouse=args.from_clickhouse,
         clickhouse_password=os.environ.get(PASSWORD_ENV, ""),
@@ -283,6 +290,7 @@ def run_absorb(args: argparse.Namespace) -> int:
         postgres_password=os.environ.get(PG_PASSWORD_ENV) or None,
         orgs=tuple(args.orgs),
         as_org=args.as_org,
+        wait_for_erasures=args.wait_for_erasures,
         source_root=_root(args.source_secret_file),
         live=args.live,
         dry_run=args.dry_run,
@@ -292,7 +300,8 @@ def run_absorb(args: argparse.Namespace) -> int:
         _refuse_this_deployment(request)
         if not request.live:
             _refuse_before_rollout()
-    if request.source_root is not None and not request.dry_run:
+    # A rename checks both stores' person keys even on a dry run.
+    if request.source_root is not None and (request.as_org or not request.dry_run):
         _refuse_unsealable()
     if request.dry_run:
         out = absorb(request)
@@ -392,6 +401,9 @@ class _Checked:
     # A source moved away or taken whole: its refusal, which a pass raises once it knows
     # its absorb's key (`_taken_elsewhere`).
     moved_away: _Taken | None = None
+    people: consolidate_people.People = field(
+        default_factory=consolidate_people.People, repr=False, compare=False
+    )
 
     def close(self) -> None:
         from server.cli import move_ch
@@ -531,6 +543,7 @@ def _absorb_checked(
     absorb_id = _pass_key(checked, named, request.as_org)
     if request.as_org:
         say(f"  {named[0]} lands here as {request.as_org}, history included")
+        say("  Pending owner claims expire. Reissue them with org.update on the destination.")
     if cc.abandon_begun(dst, target.database, absorb_id):
         raise AbsorbRefused(
             f"an abandon of the absorb {absorb_id} began here and did not end: finish it with "
@@ -573,6 +586,8 @@ def _absorb_checked(
             _refuse_beside_named(checked, orgs, own=absorb_id)
     copied = _committed(checked, absorb_id)
     _check_pass(request, copied)
+    if request.as_org and request.wait_for_erasures:
+        _wait_for_erasures(src, source.database, orgs[0], request.wait_for_erasures, stop)
     owed = _preflight(request, checked, orgs, done, copied, say, own=absorb_id)
     copy = _Landing(
         checked,
@@ -1337,6 +1352,19 @@ def _preflight(
     _refuse_custom_retention(src, source.database, orgs, side)
     if request.as_org:
         _check_rename(src, source.database, orgs[0])
+        from server.cli import move_ch
+
+        try:
+            cc.check_renamed_ids(src, source, orgs[0], request.as_org)
+            checked.people.prepare(
+                (src, source.database),
+                (dst, target.database),
+                orgs[0],
+                request.as_org,
+                _resealer(request.source_root),
+            )
+        except move_ch.MoveRefused as e:
+            raise AbsorbRefused(f"--as-org: {e}") from e
     _refuse_unrevoked(checked, orgs, new_org=request.as_org or "")
     found = {"ClickHouse": _bucket_objects(src, source.database, orgs, catalog=side is None)}
     if side is not None:
@@ -1353,6 +1381,29 @@ def _preflight(
     return side.plan(orgs, request.live, copied) if side is not None else {}
 
 
+def _wait_for_erasures(
+    src: Any, database: str, org: str, seconds: int, stop: Callable[[], bool]
+) -> None:
+    """The normal preflight checks the ledger again after the wait."""
+    from server.cli import consolidate_ch as cc
+    from server.cli import move_ch
+
+    until = time.monotonic() + seconds
+    while not stop():
+        pending = src.query(
+            f"SELECT 1 FROM {move_ch.quoted(database)}.erasure_requests FINAL "
+            "WHERE org = {org:String} AND status != 'completed' LIMIT 1",
+            parameters={"org": org},
+            settings=dict(cc.FRESH_READS),
+        ).result_rows
+        if not pending:
+            return
+        if (left := until - time.monotonic()) <= 0:
+            raise AbsorbRefused(f"--as-org: timed out waiting for erasures of {org} on the source")
+        time.sleep(min(left, 1.0))
+    raise AbsorbRefused("the absorb stopped while waiting for source erasures")
+
+
 def _check_rename(src: Any, database: str, org: str) -> None:
     """An org-salted digest cannot be moved by changing its row's org. Fail before
     claiming the name, including on the final pass after a live copy."""
@@ -1360,40 +1411,46 @@ def _check_rename(src: Any, database: str, org: str) -> None:
     from server.cli import move_ch
     from server.core.principals import PERSONAL_PREFIX
     from server.memory.domain import assistant_rules
-    from server.memory.domain.decision_schema import MAKER_TAG, OWNER_TAG
+    from server.memory.domain.decision_schema import MAKER_TAG, OWNER_TAG, REF_FIELDS
     from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
     from server.memory.domain.fact_scope import PERSON_PREFIX
 
-    # Upload mining uses an org-derived UUIDv5 for both deduplication and spend
-    # (mining.may_be_uploads_id). Registered sources have random UUIDs.
-    upload = "substring(toString(source_id), 15, 1) = '5'"
+    refs = " OR ".join(
+        f"notEmpty(JSONExtract(JSONExtractString(record_json, '{name}'), 'keys', 'Array(String)'))"
+        for name in REF_FIELDS
+    )
     checks = {
-        "speaker_suppressions": "1",
-        "speaker_erasure_items": "1",
-        "speaker_outside_rows": "1",
-        "discussion_turns": "notEmpty(person_keys)",
-        "person_address_history": "1",
-        "org_identity_people": "1",
-        "document_removals": "1",
-        "erasure_requests": "1",
-        "memory_projection_failures": "status != 'resolved'",
+        "speaker_suppressions": " OR ".join(
+            f"notEmpty({column})" for column in consolidate_people.OTHER_IDENTIFIERS
+        ),
+        "speaker_outside_rows": (
+            "empty(removed_by) OR notEmpty(person_sha256) OR notEmpty(runs_sha256)"
+        ),
+        "memory_records": f"schema_name = 'decision' AND ({refs})",
+        "memory_record_versions": f"schema_name = 'decision' AND ({refs})",
+        "memory_record_fields": (
+            "schema_name = 'decision' AND field_name IN {refs:Array(String)} "
+            "AND notEmpty(JSONExtract(value_string, 'keys', 'Array(String)'))"
+        ),
+        "memory_record_conflicts": (
+            "schema_name = 'decision' AND field_name IN {refs:Array(String)} AND ("
+            "notEmpty(JSONExtract(JSONExtractString(prior_value), 'keys', 'Array(String)')) OR "
+            "notEmpty(JSONExtract(JSONExtractString(incoming_value), 'keys', 'Array(String)')))"
+        ),
+        # Completed scope receipts name a user, namespace or session directly.
+        # A completed speaker scope is checked against the source directory below.
+        "erasure_requests": (
+            "status != 'completed' OR scope_type NOT IN "
+            "('user_id', 'session', 'namespace', 'namespace_list', 'speaker')"
+        ),
         # A rejection outlives the suggestion whose org, keys and kind produced
         # its fingerprint. The suggestion's public id uses that fingerprint too.
         "memory_suggestion_rejections": "1",
         "memory_suggestions": "1",
-        "decision_mining": upload,
-        "decision_mining_spend": upload,
         "learnings_queue": "source_kind IN {draft_kinds:Array(String)}",
         "corrections": "1",
         # Replayed turns use the org to find the user's original decision.
         "memory_user_corrections": "1",
-        # Re-registering a category computes its id from the org and name.
-        "categories": "1",
-        "memory_categories": "1",
-        "document_links": "target_key != 0",
-        "document_link_targets": "1",
-        "link_target_checks": "1",
-        "org_directory": "owner_claim_sha256 != '' AND claimed_at IS NULL",
         "namespaces": (
             "attribution_opt_out NOT IN ('', '[]') OR startsWith(namespace, {personal:String})"
         ),
@@ -1403,7 +1460,7 @@ def _check_rename(src: Any, database: str, org: str) -> None:
         ),
     }
     for table, predicate in checks.items():
-        final = " FINAL" if table in {"namespaces", "org_directory"} else ""
+        final = " FINAL" if table in {"namespaces", "erasure_requests"} else ""
         if src.query(
             f"SELECT 1 FROM {move_ch.quoted(database)}.{move_ch.quoted(table)}{final} "
             f"WHERE org = {{org:String}} AND ({predicate}) LIMIT 1",
@@ -1412,6 +1469,7 @@ def _check_rename(src: Any, database: str, org: str) -> None:
                 "personal": PERSONAL_PREFIX,
                 "person": PERSON_PREFIX,
                 "maker": MAKER_TAG,
+                "refs": list(REF_FIELDS),
                 "owner": OWNER_TAG,
                 "draft_kinds": [*PRIVATE_CANDIDATE_KINDS, assistant_rules.SOURCE_KIND],
             },
@@ -1493,6 +1551,7 @@ class _Landing:
             target=target,
             orgs=list(orgs),
             source_org=self.source_org,
+            people=self.checked.people,
             run_id=uuid.uuid4().hex[:12],
             absorb_id=self.absorb_id,
             reseal=reseal,
@@ -2433,7 +2492,9 @@ def _plan(
     say("  caches, leases, entity records (each comes back when its origin writes it again),")
     say("  and bots whose name another org holds here or that wield platform_admin; this")
     say("  deployment's audit verifier reports the windows the copied audit rows land in as")
-    say("  late inserts")
+    say("  late inserts; a copied row that names a document by a keyed hash (address_hmac)")
+    say("  keeps the value the source's root secret made, so no document check here matches it:")
+    say("  run the document checks the team needs on the source before the absorb")
     if request.live:
         say("  until the last run lands, use no token for these orgs here: each pass replaces")
         say("  their rows in the partitions it copies again, rows such a token wrote included")
@@ -2666,6 +2727,9 @@ def _suspend(src: Any, database: str, orgs: list[str], rows: dict[str, dict[str,
                 "owner_claim_sha256": "",
                 "owner_claim_version": 0,
                 "owner_email": "",
+                "delete_requested_by": "",
+                "delete_reason": "",
+                "delete_receipt_sha256": "",
                 "created_at": now,
                 "version": 0,
             }

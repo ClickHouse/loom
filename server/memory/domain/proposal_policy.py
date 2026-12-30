@@ -26,6 +26,31 @@ class TeamPromotion(ClosedModel):
         return value
 
 
+class CuratorMaintenance(ClosedModel):
+    """A shared namespace's bounded rule for the scheduled Curator pass."""
+
+    mode: Literal["paused", "preview", "apply"] = "preview"
+    key_prefix: str = Field(min_length=2, max_length=256, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._/-]*/$")
+    actions: list[
+        Literal["episodic", "preference", "direct", "reject_preferences", "pin", "rotate"]
+    ] = Field(min_length=1, max_length=6)
+    max_changes: int = Field(default=10, ge=1, le=100, strict=True)
+    expiry_days: int = Field(default=14, ge=14, le=365, strict=True)
+    pin_sessions: int = Field(default=3, ge=2, le=1000, strict=True)
+    pin_days: int = Field(default=7, ge=1, le=30, strict=True)
+    pin_cap: int = Field(default=5, ge=1, le=5, strict=True)
+    convert_days: int = Field(default=30, ge=30, le=365, strict=True)
+
+    @field_validator("actions")
+    @classmethod
+    def _actions(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("Choose each action once")
+        if "rotate" in value and "pin" not in value:
+            raise ValueError("Rotation requires pin")
+        return value
+
+
 class ProposalPolicy(BaseModel):
     """The namespace owner's rule for proposals (stored as JSON on
     `loom.namespaces.proposal_policy`; '' = the defaults, manual)."""
@@ -39,6 +64,9 @@ class ProposalPolicy(BaseModel):
     max_fails: int = Field(default=0, ge=0, le=1000)
     # Reject once this many failed (0 = never reject on counts).
     reject_after_fails: int = Field(default=0, ge=0, le=1000)
+    maintenance: CuratorMaintenance | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     promotion: TeamPromotion | None = Field(
         default=None,
         description=(
@@ -68,6 +96,14 @@ def parse_policy(raw: Any) -> ProposalPolicy:
         except ValidationError:
             rule = None
         data = {**data, "promotion": rule}
+    if isinstance(data, dict) and data.get("maintenance") is not None:
+        try:
+            schedule: CuratorMaintenance | None = CuratorMaintenance.model_validate(
+                data["maintenance"]
+            )
+        except ValidationError:
+            schedule = None
+        data = {**data, "maintenance": schedule}
     try:
         return ProposalPolicy.model_validate(data or {})
     except ValidationError:

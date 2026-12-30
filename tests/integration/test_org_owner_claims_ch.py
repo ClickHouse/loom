@@ -895,9 +895,13 @@ async def test_a_deleted_org_is_erased_by_one_pass_and_its_name_stays_retired(
     with pytest.raises(OrgSuspendedError):
         await tenancy.ensure_held(org, None)
 
-    async def _no_deadline() -> float:
+    async def _no_deadlines() -> dict[str, float]:
+        return {}
+
+    async def _no_deadline(org: str, deadlines: dict[str, float]) -> float:
         return 0.0
 
+    monkeypatch.setattr(org_delete, "worker_deadlines", _no_deadlines)
     monkeypatch.setattr(org_delete, "stop_bound_s", _no_deadline)
     monkeypatch.setattr(settings, "ch_timeout_write_s", 0)
     count = org_delete._count
@@ -944,7 +948,9 @@ async def test_the_deletion_of_an_org_made_active_again_is_cancelled_and_a_new_o
 ) -> None:
     """After a rollback a build before this one lets org.update make a deleting org active,
     dropping `deleting_at`: the job then cancels the open deletion and erases nothing, and a
-    later org.delete starts a new one, its stop wait counting again."""
+    later org.delete starts a new one, its stop wait counting again. `loom org erase`
+    reopens neither the cancelled record nor one still in its stop wait, and a stuck one
+    from the step after the wait."""
     from server.auth import local_orgs
     from server.core import instances
     from server.erasure.app import org_delete
@@ -968,6 +974,7 @@ async def test_the_deletion_of_an_org_made_active_again_is_cancelled_and_a_new_o
     await org_delete.run(300)
     cancelled = await _record(org)
     assert cancelled.step == org_deletions.CANCELLED and cancelled.completed_at
+    assert await org_deletions.reopen(org, org_deletions.ERASE) is None
     with acting_as(ADMIN):
         again = await handlers.handle_update(
             OrgUpdateInput(name=org, version=back["version"], state="suspended")
@@ -978,6 +985,15 @@ async def test_the_deletion_of_an_org_made_active_again_is_cancelled_and_a_new_o
     second = await _record(org)
     assert second.step == org_deletions.WAIT and second.completed_at is None
     assert second.stop_from > first.stop_from and second.version > cancelled.version
+    # `loom org erase` leaves a deletion still in its stop wait to it.
+    assert await org_deletions.reopen(org, org_deletions.ERASE) == org_deletions.WAIT
+    assert (await _record(org)).version == second.version
+    # A stuck one runs again from the step after the wait.
+    second.step, second.rounds = org_deletions.STUCK, 3
+    await org_deletions.save(second)
+    assert await org_deletions.reopen(org, org_deletions.ERASE) == org_deletions.ERASE
+    reopened = await _record(org)
+    assert (reopened.step, reopened.rounds) == (org_deletions.ERASE, 0)
 
 
 async def _refused_call(ch: Any, org: str) -> None:

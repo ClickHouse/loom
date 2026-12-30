@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -26,6 +27,13 @@ from server.observability.budget_shape import current_budget_shape, note_budget_
 from server.operations.registry import ALL_OPERATIONS
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.session_reach_fakes import everyone, mine_only, read_for_a_group
+from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
+    _WORDS,
+    _minuted,
+    _words,
+    records,
+)
+from tests.unit.test_decision_trust import reads as trust_reads  # noqa: F401 — the fixture
 
 
 def test_scope_reads_the_support_type_and_the_legacy_window() -> None:
@@ -355,7 +363,56 @@ async def test_a_read_under_a_wildcard_user_or_session_names_the_class_of_the_ro
 
 
 @pytest.mark.asyncio
+async def test_a_decision_found_under_a_wildcard_axis_takes_its_trust_from_where_it_is_stored(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision the open-axis read (`_key_head`) finds in its target's derived shadow takes
+    its trust fields from its key there, the name it is stored under, as a read that serves
+    the row by its key (`get_by_key`) does. Fails when the trust read keys it by the target,
+    whose key holds another row or none: `[('ns', ...)] == [('ns~derived', ...)]`."""
+    head = {
+        "mid": "mem-w",
+        "stored_in": "ns~derived",
+        "value": "Ship on Fridays.",
+        "sensitivity": "",
+        "memory_type": "decision",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s1",
+        "source_resource_id": "",
+        "source_class": "",
+        "label_set_id": 7,
+        "reach_removed": [],
+    }
+    ch = _FakeCH(links=[], evidence=[], heads=[head])
+    trusted: list[tuple[str, ...]] = []
+
+    async def missed(identity: Any, key: str, **kw: Any) -> Any:
+        return None
+
+    async def apply_page_trust(org: str, pairs: Any, **_: Any) -> None:
+        trusted.extend(
+            tuple(r[c] for c in ("namespace", "agent", "user_id", "session_id", "memory_key"))
+            for _m, r in pairs
+        )
+
+    monkeypatch.setattr(memory_repo, "get_by_key", missed)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr(evidence_reads, "apply_page_trust", apply_page_trust)
+    out = await handle_memory_evidence(
+        MemoryEvidenceInput(
+            org="o", namespace="ns", agent="a", user_id="u", session_id="*", memory_key="k"
+        )
+    )
+    assert (out.found, out.memory_id) == (True, "mem-w")
+    assert trusted == [("ns~derived", "a", "u", "s1", "k")]
+
+
+@pytest.mark.asyncio
 async def test_a_high_rows_evidence_read_is_audited(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the read of a `high` row writes no audit row, or does not tell the trust
+    read that it serves the value (`serves_high_value`), so the row's people are left out
+    as a listing leaves them out."""
     from server.observability import audit
 
     class _HighRow(_Row):
@@ -369,13 +426,54 @@ async def test_a_high_rows_evidence_read_is_audited(monkeypatch: pytest.MonkeyPa
     async def fake_emit(event: str, **kw: Any) -> None:
         audits.append(f"{event}:{kw['subject']['memory_key']}")
 
+    told: list[dict[str, Any]] = []
+
+    async def apply_page_trust(org: str, pairs: Any, **kw: Any) -> None:
+        told.append(kw)
+
     monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
     monkeypatch.setattr("server.core.ch.get_client", lambda: _FakeCH(links=[], evidence=[]))
     monkeypatch.setattr(audit, "emit", fake_emit)
+    monkeypatch.setattr(evidence_reads, "apply_page_trust", apply_page_trust)
     out = await handle_memory_evidence(
         MemoryEvidenceInput(org="o", namespace="ns", agent="a", memory_key="vault")
     )
     assert out.found and audits == ["memory.sensitive_read:vault"]
+    assert [kw.get("serves_high_value") for kw in told] == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_high_decisions_evidence_read_serves_its_people_and_check_flags(
+    monkeypatch: pytest.MonkeyPatch,
+    trust_reads: SimpleNamespace,  # noqa: F811
+    records: SimpleNamespace,  # noqa: F811
+) -> None:
+    """The handler over a `high` mined decision whose record names its people and whose
+    edge flags a word of its outcome: the read serves the value and writes an audit row.
+    Fails when it serves the value without the decision's people, its check flags or the
+    class its record is read by, or writes no audit row."""
+    from server.observability import audit
+
+    row = _minuted(trust_reads, records, "high")
+    said = "Ship the beta on the 18th"
+    head = SimpleNamespace(**{**row, "value": said, "source_class": "derived"})
+
+    async def fake_get_by_key(identity: Any, key: str, **kw: Any) -> Any:
+        return head
+
+    audits: list[str] = []
+
+    async def fake_emit(event: str, **kw: Any) -> None:
+        audits.append(f"{event}:{kw['subject']['memory_key']}")
+
+    monkeypatch.setattr(memory_repo, "get_by_key", fake_get_by_key)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _FakeCH(links=[], evidence=[]))
+    monkeypatch.setattr(audit, "emit", fake_emit)
+    asked = {"namespace": row["namespace"], "agent": row["agent"], "memory_key": row["memory_key"]}
+    out = await handle_memory_evidence(MemoryEvidenceInput(org="o", **asked))
+    assert (out.found, out.value) == (True, said)
+    assert (_words(out), out.source_class) == (_WORDS, "external")
+    assert audits == [f"memory.sensitive_read:{row['memory_key']}"]
 
 
 @pytest.mark.asyncio

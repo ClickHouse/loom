@@ -73,6 +73,8 @@ async def test_two_event_diff_computes_interval() -> None:
         namespace="ns",
         agent="a",
         user_id="-",
+        session_id=None,
+        session_ids=[],
         operand_vecs=[[0.0], [0.0]],
         embedding_model="m",
         to_observation=False,
@@ -105,6 +107,8 @@ async def test_an_operand_of_a_derived_shadow_goes_to_the_runs_record() -> None:
             namespace="ns",
             agent="a",
             user_id="-",
+            session_id=None,
+            session_ids=[],
             operand_vecs=[[0.0], [0.0]],
             embedding_model="m",
             to_observation=False,
@@ -129,6 +133,8 @@ async def test_two_event_diff_orders_pair_chronologically() -> None:
         namespace="ns",
         agent="a",
         user_id="-",
+        session_id=None,
+        session_ids=[],
         operand_vecs=[[0.0], [0.0]],
         embedding_model="m",
         to_observation=False,
@@ -148,6 +154,8 @@ async def test_event_vs_observation_diff() -> None:
         namespace="ns",
         agent="a",
         user_id="-",
+        session_id=None,
+        session_ids=[],
         operand_vecs=[[0.0]],
         embedding_model="m",
         observation_date="2022-04-04",
@@ -175,6 +183,8 @@ async def test_missing_operand_date_fails_open() -> None:
         namespace="ns",
         agent="a",
         user_id="-",
+        session_id=None,
+        session_ids=[],
         operand_vecs=[[0.0], [0.0]],
         embedding_model="m",
         to_observation=False,
@@ -198,6 +208,8 @@ async def test_low_similarity_operand_fails_open() -> None:
         namespace="ns",
         agent="a",
         user_id="-",
+        session_id=None,
+        session_ids=[],
         operand_vecs=[[0.0], [0.0]],
         embedding_model="m",
         to_observation=False,
@@ -214,6 +226,8 @@ async def test_observation_diff_requires_observation_date() -> None:
         namespace="ns",
         agent="a",
         user_id="-",
+        session_id=None,
+        session_ids=[],
         operand_vecs=[[0.0]],
         embedding_model="m",
         observation_date=None,
@@ -232,6 +246,8 @@ async def test_wrong_operand_count_abstains() -> None:
         namespace="ns",
         agent="a",
         user_id="-",
+        session_id=None,
+        session_ids=[],
         operand_vecs=[[0.0]],
         embedding_model="m",
         to_observation=False,
@@ -253,6 +269,8 @@ async def test_operand_query_uses_coalesce_event_date() -> None:
         namespace="ns",
         agent="a",
         user_id="-",
+        session_id=None,
+        session_ids=[],
         operand_vecs=[[0.0], [0.0]],
         embedding_model="m",
         to_observation=False,
@@ -262,6 +280,51 @@ async def test_operand_query_uses_coalesce_event_date() -> None:
     assert "coalesce(temporal_anchor, valid_at)" in operand_sql
     # Only dated rows participate.
     assert "coalesce(temporal_anchor, valid_at) IS NOT NULL" in operand_sql
+
+
+@pytest.mark.asyncio
+async def test_each_operand_keeps_to_the_reads_user_session_and_session_set() -> None:
+    """Each operand binds to a row inside the read's user and session bounds: its statement
+    tests the row's user, session and session set against the read's, and a read that
+    names none of them reads every session of the rows written for no user."""
+    ch = _RouteCH([])
+    await ms.fetch_temporal_diff(
+        ch,
+        org="dev",
+        namespace="ns",
+        agent="a",
+        user_id="u",
+        session_id="s1",
+        session_ids=["s1", "s2"],
+        operand_vecs=[[0.0], [0.0]],
+        embedding_model="m",
+        to_observation=False,
+    )
+    assert len(ch.calls) == 2
+    for sql, params in ch.calls:
+        assert "user_id = {user_id:String}" in sql and params["user_id"] == "u"
+        assert "session_id = {session_id:String}" in sql and params["session_id"] == "s1"
+        assert "session_id IN {session_ids:Array(String)}" in sql
+        assert params["session_ids"] == ["s1", "s2"]
+
+    unbounded = _RouteCH([])
+    await ms.fetch_temporal_diff(
+        unbounded,
+        org="dev",
+        namespace="ns",
+        agent="a",
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+        operand_vecs=[[0.0], [0.0]],
+        embedding_model="m",
+        to_observation=False,
+    )
+    assert len(unbounded.calls) == 2
+    for sql, params in unbounded.calls:
+        assert "user_id = {user_id:String}" in sql and params["user_id"] == "-"
+        assert "session_id =" not in sql and "session_id IN" not in sql
+        assert "session_id" not in params and "session_ids" not in params
 
 
 # ----------------------------------------------------------------------
@@ -360,6 +423,8 @@ async def test_same_fact_for_both_operands_fails_open() -> None:
         namespace="ns",
         agent="a",
         user_id="-",
+        session_id=None,
+        session_ids=[],
         operand_vecs=[[0.0], [0.0]],
         embedding_model="m",
         to_observation=False,
@@ -379,6 +444,8 @@ async def test_anchored_row_within_margin_wins_the_binding() -> None:
         namespace="ns",
         agent="a",
         user_id="-",
+        session_id=None,
+        session_ids=[],
         operand_vec=[0.0],
         embedding_model="m",
     )
@@ -391,6 +458,8 @@ async def test_anchored_row_within_margin_wins_the_binding() -> None:
         namespace="ns",
         agent="a",
         user_id="-",
+        session_id=None,
+        session_ids=[],
         operand_vec=[0.0],
         embedding_model="m",
     )
@@ -411,6 +480,8 @@ async def test_mention_dated_operand_marks_the_interval_approximate() -> None:
         namespace="ns",
         agent="a",
         user_id="-",
+        session_id=None,
+        session_ids=[],
         operand_vecs=[[0.0], [0.0]],
         embedding_model="m",
         to_observation=False,

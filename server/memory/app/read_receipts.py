@@ -583,6 +583,16 @@ def row_label(row: Any) -> dict[str, Any]:
 
 
 @_never_fails
+def note_served_rows_aside(rows: Iterable[Any]) -> None:
+    """Note each row a shared read serves on the run's record beside the rows its reply
+    notes, with the label columns its read selected (`row_label`,
+    `request_work.note_served_aside`): whichever rows the reply notes, and in whatever
+    order, the record takes these rows' sets."""
+    for row in rows:
+        request_work.note_served_aside(str(row_field(row, "namespace")), **row_label(row))
+
+
+@_never_fails
 def note_served_rows(rows: Iterable[Any]) -> None:
     """Note each row a page serves, a model or a row dict, on the run's record with the
     label columns its read selected (`row_label`, `request_work.note_served_row`), so a
@@ -1602,9 +1612,9 @@ def timeline_items(input: Any, out: Any) -> list[Item]:
 
 
 def related_items(input: Any, out: Any) -> list[Item]:
-    """memory.related: each related row, in the namespace read, at the version its read
-    noted."""
-    return keyed_items((input.namespace, hit.memory_key) for hit in out.results)
+    """memory.related: each related row, in the namespace it is stored in (`hit_row`, a
+    derived shadow's included), at the version its read noted."""
+    return keyed_items(hit_row(hit, input.namespace) for hit in out.results)
 
 
 def inspect_items(input: Any, out: Any) -> list[Item]:

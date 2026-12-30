@@ -80,10 +80,8 @@ def _admitting(
     (None)."""
     calls: list[tuple[Any, ...]] = []
 
-    async def admitted_keys(
-        org: str, collection: str, mirror: str, keys: Any, *, counting: bool = False
-    ) -> set[str]:
-        calls.append((collection, mirror, list(keys), counting))
+    async def admitted_keys(org: str, collection: str, mirror: str, keys: Any) -> set[str]:
+        calls.append((collection, mirror, list(keys), False))
         return {k for k in keys if k in admitted}
 
     async def plan(org: str, collection: str, *, counting: bool) -> object:
@@ -357,33 +355,26 @@ def _checked_plan(
 async def test_a_count_of_admitted_decisions_marks_nothing_and_notes_no_item(
     monkeypatch: pytest.MonkeyPatch, scope: per_item_scope.PerItemScope
 ) -> None:
-    """Through the real `_plan`. Fails when a check that counts the per-item content a
-    caller is admitted to (`admitted_keys` with `counting`, and a report's checks of
-    copies and decisions under one `counting_plan`) marks the request as one that read a
-    mirror, notes a governing item as served, which would attribute the caller's later
-    writes to it, prepares or reads outside private work, checks only under a scope that
-    serves per-item content, or prepares the plan again for a later check of one read."""
+    """Through the real `_plan`. Fails when a report's checks of the per-item copies and
+    decisions a caller is admitted to, under one `counting_plan`, mark the request as one
+    that read a mirror, note a governing item as served, which would attribute the
+    caller's later writes to it, prepare or read outside private work, check only under a
+    scope that serves per-item content, or prepare the plan again for the second check."""
     from server.core import request_work
 
     seen = _checked_plan(monkeypatch)
     per_item_scope.bind(scope)
     with request_work.bind(request_work.RequestWork()), request_work.collect_served():
-        found = await decision_mirror.admitted_keys(ORG, COLLECTION, MIRROR, [KEY], counting=True)
-        assert found == {KEY}
         plan = await decision_mirror.counting_plan(ORG, COLLECTION)
-        assert await decision_mirror.counted_copies(plan, COLLECTION, [ITEM_AT]) == {ITEM_AT}
+        copies = await decision_mirror.counted_copies(plan, COLLECTION, [ITEM_AT])
+        assert copies == decision_mirror.CountedCopies(frozenset({ITEM_AT}))
         held = await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
-        assert [r.memory_key for r in held] == [KEY]
+        assert ([r.memory_key for r in held.admitted], held.unconfirmed) == ([KEY], frozenset())
         assert not request_work.mirror_marked()
         assert request_work.served_items() == []
-    assert seen.reads == [
-        ("records", True, False),
-        ("plan", True, True),
-        ("plan", True, True),
-        ("records", True, False),
-    ]
-    # Each check is handed the plan its read prepared, and a report's two checks share one.
-    assert seen.checked == [seen.plans[0], seen.plans[1], seen.plans[1]]
+    assert seen.reads == [("plan", True, True), ("records", True, False)]
+    # Both checks are handed the one plan the report prepared.
+    assert seen.checked == [seen.plans[0], seen.plans[0]]
 
 
 @pytest.mark.parametrize("where", ["plan", "copy check", "decision check"])
@@ -407,9 +398,110 @@ async def test_a_failed_plan_fails_a_count_and_admits_none_to_a_read_that_serves
         await decision_mirror.counted_copies(plan, COLLECTION, [ITEM_AT])
         await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
     if where == "plan":
-        with pytest.raises(BackendUnavailableError):
-            await decision_mirror.admitted_keys(ORG, COLLECTION, MIRROR, [KEY], counting=True)
         assert await decision_mirror.admitted_keys(ORG, COLLECTION, MIRROR, [KEY]) == set()
+
+
+# A source id as a mirrored copy's address and tags carry it, and an item of that source.
+SOURCE_ID = "00000000-0000-4000-8000-0000000000aa"
+ITEM_OF_SOURCE = f"{ITEM_SERVED}#{SOURCE_ID}"
+
+
+def _recheck_plan(monkeypatch: pytest.MonkeyPatch, *, past_age: bool) -> Any:
+    """A real read plan of one source whose copies a recheck must confirm past 10 minutes,
+    its listing read 20 minutes ago when `past_age`, else 1: every copy's list admits the
+    caller, no source is asked, as under an audience, so a copy past its age gets no live
+    answer, and every decision of the mirror governs from ITEM_OF_SOURCE."""
+    from server.knowledge.app import permission_recheck, source_access
+
+    at = datetime(2026, 12, 1, 9, tzinfo=UTC)
+    listed = at - (timedelta(minutes=20) if past_age else timedelta(minutes=1))
+    plan = source_access.ReadPlan(
+        ORG,
+        sources={(MIRROR, SOURCE_ID): COLLECTION},
+        listing_starts={(MIRROR, SOURCE_ID): listed},
+        recheck_ages={(MIRROR, SOURCE_ID): source_access.RecheckAge(600, "slack")},
+    )
+
+    async def prepare(org: str, namespaces: list[str], **_: Any) -> Any:
+        return plan
+
+    async def active_decision_records(org: str, mirror: str, keys: list[str], **_: Any) -> Any:
+        body = json.dumps({"scope": "C0456", "origin_item": ITEM_OF_SOURCE})
+        return [SimpleNamespace(memory_key=k, record_json=body) for k in keys]
+
+    async def admitted_copies(p: Any, collection: str, copies: Any) -> list[Any]:
+        # Every copy's list admits the caller; the live recheck is the plan's own.
+        tags = [f"source-id:{SOURCE_ID}"]
+        return await p.confirm(
+            [
+                source_access.Admitted(
+                    collection,
+                    {"namespace": m, "source_uri": u},
+                    {"namespace": m, "source_uri": u, "tags": tags},
+                )
+                for m, u in copies
+            ]
+        )
+
+    monkeypatch.setattr(source_access, "now", lambda: at)
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(source_access, "serves_copies", lambda names: True)
+    monkeypatch.setattr(permission_recheck, "asks", lambda auth: False)
+    monkeypatch.setattr(decision_mirror, "active_decision_records", active_decision_records)
+    monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
+    return plan
+
+
+@pytest.mark.parametrize("check", ["copy check", "decision check"])
+@pytest.mark.parametrize("past_age", [True, False])
+async def test_a_copy_past_its_recheck_age_no_source_answers_for_is_named_unconfirmed(
+    monkeypatch: pytest.MonkeyPatch, check: str, past_age: bool
+) -> None:
+    """Through the real `ReadPlan.confirm`. Fails when a report's check reads a copy the
+    caller's list admits, past its source's recheck age and with no live answer from the
+    source (withheld as `recheck_unavailable`), as admitted, or as one the list refuses with
+    no word of it, or refuses the whole count; whether it is a per-item item's copy or the
+    copy of the item a per-item decision governs from. Such a copy is left out and named
+    unconfirmed, so the report can say so in `caller_unchecked`. Within the age the same
+    copy counts."""
+    plan = _recheck_plan(monkeypatch, past_age=past_age)
+    per_item_scope.bind(DASHBOARD)
+    assert await decision_mirror.counting_plan(ORG, COLLECTION) is plan
+
+    copy = (MIRROR, ITEM_OF_SOURCE)
+    if check == "copy check":
+        copies = await decision_mirror.counted_copies(plan, COLLECTION, [copy])
+        held = {copy}
+        assert (copies.admitted, copies.unconfirmed) == (
+            (set(), held) if past_age else (held, set())
+        )
+    else:
+        records = await decision_mirror.counted_records(plan, ORG, COLLECTION, MIRROR, [KEY])
+        admitted = [r.memory_key for r in records.admitted]
+        assert (admitted, records.unconfirmed) == (([], {KEY}) if past_age else ([KEY], set()))
+
+
+@pytest.mark.parametrize(("scope", "mode"), [(SDK_TRUE, "ask"), (DEFAULT, "count")])
+@pytest.mark.parametrize("past_age", [True, False])
+async def test_a_list_that_counts_names_no_count_when_its_check_could_not_confirm_a_copy(
+    monkeypatch: pytest.MonkeyPatch, scope: per_item_scope.PerItemScope, mode: str, past_age: bool
+) -> None:
+    """Through the real `ReadPlan.confirm`. Fails when a list that counts the per-item
+    decisions it leaves out states a count, 0 here, though its check withheld the copy of
+    the item they govern from as `recheck_unavailable` (past its source's recheck age,
+    with no live answer from the source): those decisions are neither admitted nor
+    refused, so the entry names no count (`left_out: null`), as after a failed read. Within
+    the age the same decisions are counted, and the list serves none of them either way."""
+    from server.memory.app.query import _Leg, _per_item_leg
+
+    _recheck_plan(monkeypatch, past_age=past_age)
+    _mirror_of(monkeypatch)
+    _mirror_rows(monkeypatch, _decisions(6))
+    per_item_scope.bind(scope)
+    leg = await _per_item_leg(_list(limit=5), mode, {}, 0)  # type: ignore[arg-type]
+    assert leg == _Leg(folds=False)
+    entry = per_item_scope.applied_entry()
+    assert entry is not None and entry.left_out == (None if past_age else 3)
 
 
 async def test_no_counting_plan_admits_nothing_and_reads_no_record(
@@ -418,8 +510,10 @@ async def test_no_counting_plan_admits_nothing_and_reads_no_record(
     """Fails when a count under no plan, as for a caller whose plan binds no source, checks
     a copy, reads a record of the mirror, or admits anything."""
     seen = _checked_plan(monkeypatch)
-    assert await decision_mirror.counted_copies(None, COLLECTION, [ITEM_AT]) == set()
-    assert await decision_mirror.counted_records(None, ORG, COLLECTION, MIRROR, [KEY]) == []
+    nothing = decision_mirror.CountedCopies()
+    assert await decision_mirror.counted_copies(None, COLLECTION, [ITEM_AT]) == nothing
+    none = await decision_mirror.counted_records(None, ORG, COLLECTION, MIRROR, [KEY])
+    assert none == decision_mirror.CountedRecords()
     assert (seen.reads, seen.checked) == ([], [])
 
 

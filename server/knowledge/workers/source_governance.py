@@ -170,7 +170,9 @@ def _failures() -> int:
 async def _content_holds_leg(*, stop_at: float) -> content_holds.Released:
     """Under the Postgres authority, the release leg's part on content shards: the hold rule
     and the key deletion of each hold released, then the user erasures their holds kept a
-    document from. A failure is noted on the pass and leaves the rest to the next one."""
+    document from. Each step notes the failure of one hold, shard or namespace on the pass
+    and goes on to the others; a failure that stops a step is noted here and leaves the rest
+    to the next pass."""
     released = content_holds.Released()
     if not pg.enabled():
         return released

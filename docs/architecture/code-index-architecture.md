@@ -1099,14 +1099,32 @@ tombstoned. A round reads the live contract rows of those files, one statement p
 round, whose files reconcile no contract fact, reads only the latter. A file that is not
 parsed again goes through `tombstone_file` in `code/app/index/ingest.py`: one deleted at the
 head, the old path of a rename (git reports a rename as a delete and an add), one the
-denylist now refuses, and one whose new content no parser reads. It tombstones every live
-contract row of the path before the file row. Unlike the caller-guard and declined-site
-steps, that step is not best effort: a row left live names a caller at a path that no longer
-exists, so a failed read or insert fails the delete, and the next pass deletes the file
-again. Each flush of a batched round writes a table's rows in one INSERT, in the order its
-buffer first took them, so a failed INSERT can drop a path's contract tombstones while its
-file-row tombstone lands; the reconcile then finds a refused path, or one no parser reads,
-missing, and the backfill's ingest retires what is left.
+denylist now refuses, one whose new content no parser reads, and one grown past
+`code_ingest_max_file_bytes`, whose file row is then rewritten with the reason instead of
+tombstoned. It tombstones every live test facet and contract row of the path before the file
+row. Unlike the caller-guard and declined-site steps, that step is not best effort: a row
+left live names a test or a caller for content the path no longer holds, so a failed read or
+insert fails the delete, and the next pass deletes the file again. Each flush of a batched
+round writes a table's rows in one INSERT, in the order its buffer first took them. The
+commit pass does not prefetch a deleted path or an oversize blob, which the reconcile, the
+first index and the backfill record outside any round, so each read `tombstone_file` makes
+of them first writes the rows the round holds for the path, and their test facet and
+contract tombstones land before the file row is buffered. A refused path, or one no parser
+reads, is prefetched, so a failed INSERT can drop its test facet or contract tombstones
+while its file-row tombstone lands.
+
+A step that logs its own failure and goes on, such as the caller-guard tombstones or one
+file's ingest in a round, also swallows a flush it started, and that flush can hold rows of
+any file of the round. So the commit pass, a first-index slice, a shipped batch and a
+dependents batch call `RoundReads.check_landed` once the round's last flush is done, and a
+dropped INSERT fails the round as a failed write outside such a step does: the commit pass
+resumes at the round, a first-index slice keeps its cursor, a shipped batch waits or fails
+before it writes its file-row tombstones, and a dependents batch raises before its caller
+settles its paths, which stay queued, owed or in a slice that keeps its cursor. The
+reconcile heal and the backfill read `RoundReads.unwritten` instead: a heal counts the round
+as an error and the backfill stops at it. A refused path, or one no parser reads, whose
+file-row tombstone landed is then found missing by the reconcile, and the backfill's ingest
+retires what is left.
 
 The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
 key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100
@@ -2226,7 +2244,8 @@ so one spelling names the same scope in both ops.
   file, the generated files after that one. Outlines and units are
   built from the rows in a worker thread, as the plan and the exact pass are. A file
   larger than `code_ingest_max_file_bytes`, and any past 8 MB, is never read whole: the
-  read stops at the first blob past that cap, so the plan gives such a file its outline.
+  read stops at the first blob past that cap, so the plan gives such a file its outline when
+  it has declarations, and leaves it out as `unreadable` when it has none.
   A notebook is not read either: its lines in the index are those of its code cells, not
   of its bytes. Nor is a generated file the index declares without its text
   (`bundle.declared_only`): its row has no chunks, yet has declarations and at least the

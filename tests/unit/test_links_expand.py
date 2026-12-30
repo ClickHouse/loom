@@ -45,7 +45,7 @@ from server.knowledge.app.item_links_read import disjoint
 from server.knowledge.domain import addresses
 from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
 from server.knowledge.domain.findings import finding_address
-from server.knowledge.domain.item_links import LINEAGE_ASSERTER
+from server.knowledge.domain.item_links import LINEAGE_ASSERTER, LogicalLink, merge_forms
 from server.knowledge.domain.kinds.github_boards import BoardId, board_address
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import handler
@@ -1531,21 +1531,36 @@ async def test_an_edge_records_no_item_the_links_read_did_not_resolve(
     assert [sorted(items) for items, _, _ in classed.reads] == [[("pub", P)]]
 
 
-def test_a_link_a_read_keeps_records_the_item_a_form_past_its_bound_found() -> None:
-    """A read that stopped before its rows ended keeps the links up to its bound, and a
-    form keyed past the bound is joined into a link it keeps: what that link names
-    records where the item the later form found is stored. Fails when the places are
-    gathered from the kept links alone."""
+def test_a_bounded_read_records_the_places_of_the_forms_up_to_its_last_link() -> None:
+    """A bounded read keeps the links up to its last one, each joined of the address
+    forms up to it alone: a form keyed past it, which a read gathers or not as the rows
+    its checks dropped fall, is neither joined into a link it keeps nor recorded among
+    the places what that link names was found. Fails when a kept link joins it."""
     kept, later = ("references", 1, 1), ("references", 1, 2)
-    found = {
-        kept: item_links_read.Resolved(Q, "team", "team", Q, "live"),
-        later: item_links_read.Resolved(Q, "pub", "pub", Q, "live"),
-    }
+    seed = item_links_read.SeedRef("pub", P, P, "pub", (9,))
 
-    named = item_links_read._one_item_per_address(found, kept)
+    def form(other_key: int, authority: str) -> LogicalLink:
+        return LogicalLink(
+            9, "out", other_key, Q, "references", (LINEAGE_ASSERTER,), (("pub", P),),
+            authority, "stated", {}, None, None, AT,
+        )  # fmt: skip
 
-    assert list(named) == [kept]
-    assert named[kept].also_found == (("pub", Q),)
+    read = item_links_read._Read(
+        seed,
+        [],
+        parts=[form(1, "lead"), form(2, "strong")],
+        resolved={
+            kept: item_links_read.Resolved(Q, "team", "team", Q, "live"),
+            later: item_links_read.Resolved(Q, "pub", "pub", Q, "live"),
+        },
+    )
+    read.links = merge_forms(read.parts, read.nodes)
+
+    got = item_links_read._served(read, 0, None, {}, {}, False)
+
+    assert [(x.link, x.authority) for x in got.links] == [(kept, "lead")]
+    assert (got.degree, got.degree_bounded, got.last_key) == (1, True, kept)
+    assert list(got.resolved) == [kept] and got.resolved[kept].also_found == ()
 
 
 def _held_in_both(world: LinkWorld, monkeypatch: pytest.MonkeyPatch) -> ClassedWorld:
@@ -1887,7 +1902,7 @@ def test_what_an_address_names_keeps_the_places_each_link_recorded() -> None:
         ("references", 1, 2): item_links_read.Resolved(Q, "pub", "pub", Q, "live"),
     }
 
-    named = item_links_read._one_item_per_address(found, None)
+    named = item_links_read._one_item_per_address(found)
 
     assert {link: end.also_found for link, end in named.items()} == {
         ("fixes", 1, 1): (("team", R),),

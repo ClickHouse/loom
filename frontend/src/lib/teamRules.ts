@@ -1,11 +1,16 @@
 import type { NamespaceInfo, TeamPromotion } from "../api/admin";
 
+export const PROJECT_LESSONS = { label: "Project lessons", topic: "project-lesson", key_prefix: "lessons/" } as const;
+
 export const LESSONS = [
   { label: "Investigations", topic: "investigation", key_prefix: "alerts/howto/" },
   { label: "Decisions", topic: "decision", key_prefix: "decisions/" },
   { label: "System limits", topic: "limit", key_prefix: "limits/" },
   { label: "Runbooks", topic: "runbook", key_prefix: "runbooks/" },
+  { label: "Recurring gotchas", topic: "gotcha", key_prefix: "gotchas/" },
 ] as const;
+
+export const PUBLICATION_TOPICS = [PROJECT_LESSONS, ...LESSONS] as const;
 
 export function promotionHold(ns: NamespaceInfo): string | null {
   if (ns.own || ns.kind !== "memory" || !ns.active) return "Choose an active shared memory namespace.";

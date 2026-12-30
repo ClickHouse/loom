@@ -25,6 +25,7 @@ from dataclasses import asdict, dataclass, is_dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Final, Literal, cast, get_args
 
+from server.core import naming
 from server.core.datetimes import as_aware_utc, end_of_second
 from server.memory.domain.decision_schema import PEOPLE_FAMILY, PROPOSED_TAG, WINDOW_TAG
 from server.memory.domain.decision_schema import SCHEMA_FIELDS as DECISION_FIELDS
@@ -236,7 +237,9 @@ class State:
 @dataclass(frozen=True, slots=True)
 class KindHead:
     """One row at a key, as `store.reads.kind_heads` returns it: live and served, or one
-    that holds its value when read with `held`."""
+    that holds its value when read with `held`. `namespace` is the one it is stored under,
+    its target's derived shadow for a row stored under a label set, which `label_set_id`
+    names."""
 
     namespace: str
     agent: str
@@ -254,6 +257,7 @@ class KindHead:
     # Where its text came from, as stored (`ifc`); no default, which would read as trusted.
     source_class: str
     reach_removed: tuple[str, ...] = ()  # the removal entries it carries (`assesses`)
+    label_set_id: int = 0  # its label set in the derived shadow; 0 for a target row
 
     @property
     def identity(self) -> tuple[str, str, str, str]:
@@ -439,12 +443,19 @@ def reaches(evidence: tuple[str, str], target: tuple[str, str]) -> bool:
 
 def assesses(experiment: KindHead, row: KindHead) -> bool:
     """Whether the `experiment` row counts for the hypothesis `row` of its namespace:
-    every reader of the row can read it, by user and session (`reaches`) and by label,
-    since it carries only removal entries the row carries too. Neither depends on who
-    asks."""
-    return reaches(
-        (experiment.user_id, experiment.session_id), (row.user_id, row.session_id)
-    ) and set(experiment.reach_removed) <= set(row.reach_removed)
+    every reader of the row can read it, by user and session (`reaches`), by label set,
+    since it is stored in the row's target or under the row's own name and set, and by
+    removals, since it carries only removal entries the row carries too. None depends on
+    who asks. For a row of the target it counts what `kind_status` counts, which reads
+    the target alone: an experiment under the derived shadow counts for no such row."""
+    stored = experiment.namespace == naming.target_of(row.namespace) or (
+        (experiment.namespace, experiment.label_set_id) == (row.namespace, row.label_set_id)
+    )
+    return (
+        stored
+        and reaches((experiment.user_id, experiment.session_id), (row.user_id, row.session_id))
+        and set(experiment.reach_removed) <= set(row.reach_removed)
+    )
 
 
 def slug(name: str) -> str:
