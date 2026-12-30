@@ -532,6 +532,7 @@ async def test_a_withheld_replacer_leaves_no_audit_pair_recorded_check_cut_or_st
         {(ORG, NS): ("VIEWER", int(Role.VIEWER))},
         [],
     )
+    assert OPS in got.withheld_reads
 
 
 def _read(rows: int) -> None:
