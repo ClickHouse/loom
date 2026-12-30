@@ -104,11 +104,11 @@ curl -s -X POST "$LOOM_URL/v1/admin/embedding_endpoint.set" \
 ### 3. Set the endpoint
 
 The org admin opens Settings › Models & keys › **Embedding endpoint** and chooses
-**Set…**: the endpoint's API root, its key, the calls it takes at once from the whole
-deployment and the fallback. **Test & save** stores the endpoint only once it passes the
-test against the deployment's own vectors; **Test** runs the test again on the saved
-endpoint, and **Clear** removes it. The same is `org.set_embedding_endpoint` over HTTP or
-an SDK ([an org's own embedding
+**Set…**: the endpoint's API root, its key, the calls each Loom process sends it at once
+and the fallback. **Test & save** stores the endpoint only once it passes the test against
+the deployment's own vectors; **Test** runs the test again on the saved endpoint, and
+**Clear** removes it. The same is `org.set_embedding_endpoint` over HTTP or an SDK ([an
+org's own embedding
 endpoint](../getting-started/models-and-keys.md#an-orgs-own-embedding-endpoint)).
 
 With the fallback off, the default, the org's stored text never goes to the deployment's
@@ -138,8 +138,9 @@ endpoint.
   an org with the fallback off waits in the rebuild, and Health names the org
   (`embedding_route_rebuild_waiting`). Serve the new model and test again, or clear the
   org's endpoint.
-- The live processes split an endpoint's calls at once, which the org admin sets up to
-  `LOOM_EMBEDDING_ROUTE_MAX_CONCURRENCY`, each sending at least one. A process gives the
+- Each Loom process sends an endpoint at most its calls at once, which the org admin sets
+  up to `LOOM_EMBEDDING_ROUTE_MAX_CONCURRENCY`; an endpoint that takes fewer answers 429,
+  or 503 with `Retry-After`, which Loom treats as back-pressure. A process gives the
   calls of every org's endpoint at most `LOOM_EMBEDDING_ROUTE_REPLY_BUFFER_MB` of reply
   buffers, about 3.2 MB a call.
 

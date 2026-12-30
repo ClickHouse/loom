@@ -44,7 +44,11 @@ const STATES: Record<EmbeddingRouteState, { label: string; badge: BadgeState; li
     badge: "warning",
     line: "The endpoint has not passed a test for the deployment's current model.",
   },
-  failing: { label: "Failing", badge: "danger", line: "A call or a recheck failed since the last save." },
+  failing: {
+    label: "Failing",
+    badge: "danger",
+    line: "A call or a recheck failed, and the endpoint has answered none since.",
+  },
   held: {
     label: "Held",
     badge: "warning",
@@ -227,7 +231,7 @@ export function OrgEmbeddingEndpoint({ routeRole: role = "served" }: { routeRole
                   {route.base_url}
                 </MetaRow>
                 <MetaRow label="Key">{route.has_key ? "Stored" : "None"}</MetaRow>
-                <MetaRow label="Calls at once">{route.concurrency} across the deployment</MetaRow>
+                <MetaRow label="Calls at once">{route.concurrency} from each Loom process</MetaRow>
                 <MetaRow label="Fallback">
                   {route.fallback_to_deployment ? `On. ${fallbackOn(words)}` : `Off. ${fallbackOff(words)}`}
                 </MetaRow>
@@ -454,7 +458,7 @@ function EndpointDialog({
             )}
           />
           <p id={`${id}calls-hint`} className="m-0 mt-1 text-xs text-text-muted">
-            How many calls the endpoint takes at once from the whole deployment.
+            How many calls each Loom process sends the endpoint at once.
           </p>
         </div>
         <div>

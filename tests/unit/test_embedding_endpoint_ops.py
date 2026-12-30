@@ -232,7 +232,9 @@ def test_the_content_route_names_its_model_and_never_fails_on_refused_settings(
     when content settings the boot allows without content namespaces (an empty model under
     the compatible provider, a previous model without its URL) fail its read or a clear of
     it, or a set of it answers anything but a refusal that names the setting."""
-    monkeypatch.setattr(handler.pg, "enabled", lambda: True)
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     settings_override(
         content_embedding_provider="compatible",
         content_embedding_model="bge-m3",
