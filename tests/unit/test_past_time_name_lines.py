@@ -37,10 +37,11 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import changes, past_time
 from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.app.past_time import ReadRule
+from server.memory.domain import refusals
 from server.memory.store import past_time as store
 from server.memory.store import past_time_search
 from server.memory.store.past_time import ChangeQuery, HeadFilters, ScopeQuery
-from server.memory.store.rows import version_time
+from server.memory.store.rows import read_memory_value, version_time
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = [
@@ -71,7 +72,7 @@ SERVED = ("active", "conflicted")
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
     " content_sha256, version, created_at, updated_at, last_reinforced_at, tombstoned_at,"
-    " label_set_id, source_trace"
+    " label_set_id, source_trace, status"
 )
 _WRITTEN = "'2026-01-01 00:00:00'"
 _TIME = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$")
@@ -85,13 +86,16 @@ def _row(
     label: int = 0,
     deleted: bool = False,
     trace: str = "",
+    status: str = "active",
+    memory_type: str = "semantic",
 ) -> str:
-    """A version of `KEY` under `IDENTITY`, in `namespace` under the label set `label`."""
+    """A version of `KEY` under `IDENTITY`, in `namespace` under the label set `label`,
+    whose content hash is its value's first letter, repeated."""
     deleted_at = f"toDateTime({version // 1_000_000_000}, 'UTC')" if deleted else "NULL"
     return (
-        f"('{ORG}', '{namespace}', 'a', '-', '-', '{KEY}', '{MEMORY_ID}', 'semantic',"
-        f" '{value}', '{value.lower() * 64}', {version}, {_WRITTEN}, {_WRITTEN}, {_WRITTEN},"
-        f" {deleted_at}, {label}, '{trace}')"
+        f"('{ORG}', '{namespace}', 'a', '-', '-', '{KEY}', '{MEMORY_ID}', '{memory_type}',"
+        f" '{value}', '{value[0].lower() * 64}', {version}, {_WRITTEN}, {_WRITTEN}, {_WRITTEN},"
+        f" {deleted_at}, {label}, '{trace}', '{status}')"
     )
 
 
@@ -99,6 +103,7 @@ class _Local(LocalCH):
     """A `LocalCH` that answers a time as the naive datetime the server's client answers."""
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        self.__dict__.setdefault("sent", []).append(sql)
         rows = await super().query_all(sql, params, **kw)
         return [{k: _timed(v) for k, v in r.items()} for r in rows]
 
@@ -113,9 +118,10 @@ def _timed(value: Any) -> Any:
     return value
 
 
-def _store(history: tuple[str, ...]) -> _Local:
+def _store(history: tuple[str, ...], *more: str) -> _Local:
     """`history` in `loom.memory_versions`, and in `loom.memory`, which `FINAL` reduces to
-    the newest row under each name, with the tables the guards read empty."""
+    the newest row under each name, with the tables the guards read empty but for the
+    statements `more` runs."""
     rows = ", ".join(history)
     return _Local(
         ddl("memory_versions"),
@@ -126,6 +132,7 @@ def _store(history: tuple[str, ...]) -> _Local:
         ddl("memory_refusals"),
         f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES {rows}",
         f"INSERT INTO loom.memory ({_COLUMNS}) VALUES {rows}",
+        *more,
     )
 
 
@@ -370,3 +377,201 @@ async def test_under_the_postgres_authority_a_key_answers_as_on_clickhouse(
     # The read waits for the projection apart (`_admit`), as a request that has waited.
     read = await past_time.read_keys(ORG, NS, IDENTITY, [KEY], _at(V4), admitted=True)
     assert read.answers[KEY] == expected
+
+
+# A delete of the shared version while the shadow holds nothing, then a labelled write of
+# the key: the delete ended the key, and the labelled write began it again.
+DELETED_THEN_LABELLED = (
+    SHARED,
+    _row(NS, V2, "A", deleted=True),
+    _row(SHADOW, V3, "B", label=LABELLED),
+)
+# A move, then a revision of the moved version: the tombstone left the key standing.
+MOVED_REVISED = (*MOVED, _row(SHADOW, V4, "C", label=LABELLED))
+# The holder deletes their kept version, then keeps it again, with the same text or a new
+# one: the key stood under the shared version between.
+KEPT_AGAIN = (*KEPT_GONE, _row(SHADOW, V4, "B", label=KEPT))
+KEPT_ANEW = (*KEPT_GONE, _row(SHADOW, V4, "C", label=KEPT))
+
+
+@pytest.mark.parametrize(
+    ("history", "label", "at", "expected"),
+    [
+        (DELETED_THEN_LABELLED, READER, V1, (V1, "deleted", version_time(V2))),
+        (KEPT_AGAIN, HOLDER, V2, (V2, "current", version_time(V3))),
+        (KEPT_ANEW, HOLDER, V2, (V2, "changed", version_time(V3))),
+    ],
+    ids=["deleted_then_labelled", "kept_again", "kept_anew"],
+)
+async def test_since_reads_a_delete_by_whether_the_other_name_stood_when_it_was_stamped(
+    history: tuple[str, ...], label: LabelScope, at: int, expected: tuple[Any, ...], served_by: Any
+) -> None:
+    """A delete ended the key when the other name's line did not stand at its stamp, which
+    is where a read with no time field then found no version. Fails when a delete is
+    judged by where its line stands now: a delete before a labelled write would read as no
+    delete, and a holder's delete of a kept version kept again would read as one."""
+    assert _served(await _get(_store(history), label, served_by, at)) == expected
+
+
+@pytest.mark.parametrize(
+    ("history", "label", "since", "expected"),
+    [
+        (MOVED_REVISED, READER, V1, [("revised", V1, V4, bound_time(V4))]),
+        (KEPT_AGAIN, HOLDER, V2, [("revised", V2, V4, bound_time(V4))]),
+        (KEPT_ANEW, HOLDER, V1, [("revised", V1, V4, bound_time(V4))]),
+        (DELETED_THEN_LABELLED, READER, V1, [("restored", V1, V3, bound_time(V3))]),
+    ],
+    ids=["moved_revised", "kept_again", "kept_anew", "deleted_then_labelled"],
+)
+async def test_the_change_feed_restores_a_key_only_after_a_delete_that_ended_it(
+    history: tuple[str, ...],
+    label: LabelScope,
+    since: int,
+    expected: list[tuple[Any, ...]],
+    served_by: Any,
+) -> None:
+    """A change is `restored` only past a delete stamped while the other name's line did
+    not stand. Fails when a delete is judged by the lines at the two bounds: the tombstone
+    of a move, or a holder's delete of a kept version kept again, would make a revision
+    read as a restore."""
+    ch = served_by(_store(history), label)
+    assert await _changed(ch, since, V5) == expected
+
+
+def _refusal(value: str) -> str:
+    """The identity refusal a delete of `value` under `IDENTITY` in `NS` records."""
+    rows = ", ".join(
+        f"('{ORG}', '{NS}', 'a', '-', '-', 'identity', '{NS}', 'sa:writer', 'derived',"
+        f" '{kind}', {units}, '{digest}')"
+        for kind, units, digest in refusals.fingerprint(read_memory_value(value))
+    )
+    return (
+        "INSERT INTO loom.memory_refusals (org, namespace, agent, user_id, session_id,"
+        f" scope_kind, scope_value, actor, source_class, kind, units, digest) VALUES {rows}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("history", "label"),
+    [(SHARED_GONE, HOLDER), (DELETED_THEN_LABELLED, READER)],
+    ids=["shared_deleted_kept_lives", "deleted_then_labelled"],
+)
+async def test_a_version_its_own_names_delete_retains_is_probed_for_erasures_alone(
+    history: tuple[str, ...], label: LabelScope, served_by: Any
+) -> None:
+    """The shared version, deleted by a delete that refused its text, is served at a past
+    time before that delete: retained history of its own name's delete is withheld only by
+    an erasure's refusal, whatever the other name held. Fails when the probe is chosen by
+    whether a delete of the key lies above the version, so a delete that left the key
+    standing under the other name probes the version it removed with its own refusal."""
+    answer = await _get(_store(history, _refusal("A")), label, served_by, V1)
+    assert answer.serves_value and answer.row is not None and answer.row.version == V1, answer
+
+
+# A write of the shared version stored as the duplicate of another key, which no read
+# serves, above the holder's live kept version.
+SHARED_RETIRED = (SHARED, KEPT_LIVE, _row(NS, V3, "A", status="duplicate"))
+
+
+async def test_a_name_whose_version_is_not_served_leaves_the_key_to_the_other(
+    served_by: Any,
+) -> None:
+    """A read with no time field serves a version that is live and served before any other
+    (`reads.WILDCARD_KEY_ORDER`), so the holder is served the kept version under a shared
+    one stored as a duplicate; a read at a past time serves it too, and the change feed
+    compares it. Fails when a name stands while its newest version is not a delete, so the
+    unserved shared version decides."""
+    assert _served(await _get(_store(SHARED_RETIRED), HOLDER, served_by, V4)) == (
+        V2,
+        "current",
+        None,
+    )
+    ch = served_by(_store(SHARED_RETIRED), HOLDER)
+    assert await _changed(ch, V1, V4) == [("revised", V1, V2, bound_time(V2))]
+
+
+async def test_a_name_whose_full_page_holds_the_newest_versions_leaves_the_other_read(
+    served_by: Any,
+) -> None:
+    """The holder's kept versions fill a key's page of versions above the shared one, the
+    newest of them a delete. Each name's newest versions are read, so the shared version
+    stands and is served. Fails when the page is a key's newest versions under both names:
+    the other name's are cut, and the kept delete decides the key."""
+    step = 1_000_000_000
+    kept = tuple(
+        _row(SHADOW, V2 + i * step, "B", label=KEPT, deleted=i == store.VERSIONS_PER_KEY - 1)
+        for i in range(store.VERSIONS_PER_KEY)
+    )
+    newest = V2 + store.VERSIONS_PER_KEY * step
+    answer = await _get(_store((SHARED, *kept)), HOLDER, served_by, newest)
+    assert _served(answer) == (V1, "current", None)
+    assert "cut" not in answer.gaps
+
+
+async def _unmerged(served_by: Any, shared: str) -> _Local:
+    """`shared` and two rows of the kept version at one version, one live and one deleted,
+    as the mirror holds them before a merge, where the deleted row is the one an order on
+    the state (`store.past_time._state`) takes first."""
+    for value in "BCDEFGHIJKLMNOPQRSTUVWXYZ":
+        # Inserted apart, so the two rows lie in two parts that no merge has reduced.
+        deleted = _row(SHADOW, V2, value, label=KEPT, deleted=True)
+        apart = f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES {deleted}"
+        ch: _Local = served_by(_store((shared, _row(SHADOW, V2, value, label=KEPT)), apart), HOLDER)
+        rows = await ch.query_all(
+            "SELECT tombstoned_at IS NULL AS live, cityHash64(toString(status),"
+            " isNull(tombstoned_at), ifNull(toUnixTimestamp(tombstoned_at), 0),"
+            " content_sha256) AS state FROM loom.memory_versions"
+            f" WHERE namespace = '{SHADOW}' ORDER BY live"
+        )
+        if int(rows[0]["state"]) > int(rows[1]["state"]):
+            return ch
+    raise AssertionError("no value orders the deleted row first")
+
+
+async def test_a_list_flags_a_key_whose_line_depends_on_unmerged_rows(served_by: Any) -> None:
+    """Two rows of the kept version share a version, one live and one deleted, as the
+    mirror holds them before a merge. Which name stands then depends on which row the
+    list's reduction, which reads without `FINAL`, takes, so the key is flagged for the
+    statements that read with it. Fails when only the head inside the line taken is
+    compared, which a deleted row taken first leaves to the shared version, unflagged."""
+    ch = await _unmerged(served_by, SHARED)
+    sql, params = store.scope_reduction(
+        ScopeQuery(ORG, NS, "*", "*", "*"),
+        V3,
+        scope=WHOLE_NAMESPACE,
+        label=HOLDER,
+        after=None,
+        limit=10,
+        since_s=0,
+        margin_s=0,
+    )
+    assert [bool(int(r["head_differs"])) for r in await ch.query_all(sql, params)] == [True]
+
+
+@pytest.mark.parametrize("value", "BCDEFGH")
+async def test_a_search_keeps_a_key_whose_line_depends_on_unmerged_rows(
+    value: str, served_by: Any
+) -> None:
+    """Two rows of the kept version share a version, one active and one stored as a
+    duplicate, beside a shared version of a type the search leaves out. Where the search's
+    set, which reads without `FINAL`, takes the duplicate row, the shared version stands
+    and fails the test, while the active row the mirror may keep passes it; so the key
+    stays in the set for the legs that read with `FINAL`, whichever row is taken. Which is
+    taken turns on the rows' state hash, so the values cover both. Fails, for a value whose
+    duplicate row is taken, when only the head inside the line taken is compared, which
+    leaves the key out."""
+    duplicate = _row(SHADOW, V2, value, label=KEPT, status="duplicate")
+    apart = f"INSERT INTO loom.memory_versions ({_COLUMNS}) VALUES {duplicate}"
+    shared = _row(NS, V1, "A", memory_type="episodic")
+    ch = served_by(_store((shared, _row(SHADOW, V2, value, label=KEPT)), apart), HOLDER)
+    as_of = past_time_search.as_of_set(
+        past_time_search.SearchSet(
+            query=ScopeQuery(ORG, NS, "*", "*", "*"), served=SERVED, excluded_types=("episodic",)
+        ),
+        V3,
+        scope=WHOLE_NAMESPACE,
+        label=HOLDER,
+        since_s=0,
+        margin_s=0,
+    )
+    assert [store._key_id(r) for r in await ch.query_all(as_of.sql, as_of.params)] == [KEY_ID]

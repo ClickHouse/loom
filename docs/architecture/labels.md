@@ -1127,15 +1127,21 @@ The other labelled tables follow the same placement:
   on the kept sets the scope holds, not on whether a key has a kept version. Its holder
   reads the newer of it and the shared version. A key's versions under the namespace and
   under a shadow the request reads are two lines, one row of the key under each name, and
-  a delete ends its own line alone: at a bound where one name's newest version is a delete
-  and the other's is not, the deleted name's versions decide nothing
-  (`domain.past_time.standing_lines`), as a read with no time field serves the live head
-  first. So a holder who deleted their kept version reads the shared one, a holder whose
-  shared version was deleted reads their kept one, and the tombstone a labelled write
-  stamps on the version it moved away from, above the version it wrote
+  a delete ends its own line alone: at a bound where one name's newest version is served
+  and the other's is not, a delete or a version stored unserved such as a `duplicate`, the
+  other name's versions decide nothing (`domain.past_time.standing_lines`), as a read with
+  no time field serves a served head first (`reads.WILDCARD_KEY_ORDER`). So a holder who
+  deleted their kept version reads the shared one, a holder whose shared version was
+  deleted or stored as a duplicate reads their kept one, and the tombstone a labelled
+  write stamps on the version it moved away from, above the version it wrote
   (`labels.supersede_other_name`), is no delete of the key for a reader of the moved
-  version. A reader of no shadow set reads that tombstone as the key's delete, as a read
-  with no time field finds no version. Every other hidden version stays among
+  version. A delete ended the key only where the other name held no served version when
+  it was stamped (`past_time._ended`): only such a delete makes an earlier version read
+  as `deleted` since and a later one `restored`, and a version below a delete under its
+  own name is probed for refusals as retained history. A reader of no shadow set reads
+  that tombstone as the key's delete, as a read with no time field finds no version. Each
+  name's versions are read up to the page bound of a key apart, so a page of one name
+  leaves the other's read. Every other hidden version stays among
   the key's versions, hides the key where it decides and labels it `high` when it is. A
   kept set the loader did not reach (a shadow read short, a set stored since the copy was
   loaded) is not left out, and its version is judged as any hidden one is. A request that
@@ -1143,9 +1149,9 @@ The other labelled tables follow the same placement:
   the statements it sent without the term; the sets are bound in as many parameters as
   they take (`ch_params.none_of`). The change feed judges the two versions a change
   compares and counts only the versions the condition admits. It compares the versions
-  that stand at each bound, so a delete under one name with the key standing under the
-  other changes nothing, and dates a change back to an older version under the other name
-  by the delete that ended the newer one. The upstream ladder ends a
+  that stand at each bound, so a delete under one name stamped while the key was served
+  under the other changes nothing and restores nothing after it, and dates a change back
+  to an older version under the other name by the delete that ended the newer one. The upstream ladder ends a
   key's list above its first hidden version, which then reads as cut, and selects and
   judges the label columns only while the condition reads them. An identity's list there
   holds its versions under the target and the derived shadow together; `memory.chain`,
@@ -4010,7 +4016,8 @@ function under `server/` that calls `pair_of` without either.
   does not read the kept set reads the key's other versions alone: the kept version is
   left out of its versions, its bounds, the keys a list or a search names and the changes
   `memory.changes` lists ([reading labelled rows](#reading-labelled-rows)). Its holder is
-  served there as at present: a delete of either version leaves the other.
+  served there as at present: a delete of either version, or a version of either stored
+  unserved, leaves the other.
 - **Write.** `Pair.others` never returns a kept-side version. A kept write tombstones
   nothing; a write served the shared version supersedes the other shared versions as
   above and leaves the kept version live and unchanged.

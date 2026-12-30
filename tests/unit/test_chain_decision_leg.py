@@ -592,7 +592,7 @@ async def test_served_lives_lists_a_key_where_the_history_lists_it(
     )
 
     def bounds(anonymized: int | None = None, *, high: bool = False) -> store.KeyBounds:
-        return store.KeyBounds(5, None, None, anonymized, high, born, "", "active")
+        return store.KeyBounds(5, None, None, None, anonymized, high, born, "", "active")
 
     asked: list[tuple[list[KeyId], int, Any, bool]] = []
 

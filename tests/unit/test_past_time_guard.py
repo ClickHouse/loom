@@ -263,6 +263,7 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
             key: store.KeyBounds(
                 newest=history[key][0].version,
                 last_delete=None,
+                key_delete=None,
                 next_above=None,
                 anonymized_through=None,
                 high=False,

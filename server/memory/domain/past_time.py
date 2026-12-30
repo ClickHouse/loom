@@ -29,6 +29,7 @@ from typing import Literal, Protocol
 from server.core.datetimes import as_aware_utc
 from server.core.past_time import record_bound_ns
 from server.memory.domain.delete_marks import is_amend
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 Verdict = Literal[
     "value",
@@ -164,25 +165,46 @@ class NamedVersion(HeldVersion, Protocol):
     def namespace(self) -> str: ...
 
 
-def standing_lines[R: NamedVersion](rows: Iterable[R], record_ns: int) -> list[R]:
-    """`rows`, a key's versions under one or two names, less those of a name whose newest
-    version that counts at K is a delete while another name's is not. Each name holds one
-    row of the key at a time, so its versions are a line of their own, and a delete ends
-    only its own line: a person's delete of their kept version leaves them the shared
-    version, and the tombstone a keyed write leaves on the version under the other name
-    leaves the key to the row it wrote. A read with no time field serves the live head of
-    either name the same way. With every name's newest version a delete, or one name, the
-    rows are returned whole."""
-    held = list(rows)
+def _served(row: HeldVersion) -> bool:
+    """Whether a read with no time field serves the version as its key's head: not a
+    delete, in a served status (`reads.SERVED_ROWS`)."""
+    return row.tombstoned_at is None and row.status in SERVED_STATUSES
+
+
+def _line_heads[R: NamedVersion](rows: Iterable[R], record_ns: int) -> dict[str, R]:
+    """Each name's newest version that counts at K."""
     heads: dict[str, R] = {}
-    for r in held:
+    for r in rows:
         head = heads.get(r.namespace)
         if _counts(r, record_ns) and (head is None or r.version > head.version):
             heads[r.namespace] = r
-    if all(h.tombstoned_at is not None for h in heads.values()):
+    return heads
+
+
+def standing_lines[R: NamedVersion](rows: Iterable[R], record_ns: int) -> list[R]:
+    """`rows`, a key's versions under one or two names, less those of a name whose newest
+    version that counts at K is not served, a delete or a version stored unserved, while
+    another name's is. Each name holds one row of the key at a time, so its versions are a
+    line of their own, and a delete ends only its own line: a person's delete of their
+    kept version leaves them the shared version, and the tombstone a keyed write leaves on
+    the version under the other name leaves the key to the row it wrote. A read with no
+    time field takes a served head of either name first the same way
+    (`reads.WILDCARD_KEY_ORDER`). With no name's newest version served, or one name, the
+    rows are returned whole."""
+    held = list(rows)
+    heads = _line_heads(held, record_ns)
+    if not any(_served(h) for h in heads.values()):
         return held
-    gone = {name for name, h in heads.items() if h.tombstoned_at is not None}
+    gone = {name for name, h in heads.items() if not _served(h)}
     return [r for r in held if r.namespace not in gone]
+
+
+def lines_unread[R: NamedVersion](rows: Iterable[R], record_ns: int, full: Collection[str]) -> bool:
+    """Whether a key's versions read leave open which line stands at K: a name of `full`,
+    whose page of versions the read's bound filled, holds no version that counts at K, so
+    its newest one may lie below the page, while another name's versions read hold one."""
+    heads = _line_heads(rows, record_ns)
+    return bool(heads) and any(name not in heads for name in full)
 
 
 def _removed(row: HeldVersion, anonymized_through: int | None) -> bool:

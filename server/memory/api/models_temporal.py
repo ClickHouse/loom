@@ -426,12 +426,13 @@ class MemoryChange(BaseModel):
     user_id: str
     session_id: str
     memory_key: str
-    # `deleted`: the newest version at `until` is a delete. `added`: no version at
-    # `since`, or one that was not in force. `restored`: in force again after a delete.
+    # `deleted`: the version at `until` is a delete. `added`: no version at `since`, or
+    # one that was not in force. `restored`: in force again after a delete that ended it.
     # `retired`: in force at `since` and not at `until`. `revised`: any other change.
     kind: ChangeKind
-    # The key's newest version at `since`, as a number and as a decimal string, and
-    # when it was recorded; null when the key had none.
+    # The key's version at `since`, the one that stood then (its newest, or of a kept
+    # version and the shared one the newest of the one served), as a number and as a
+    # decimal string, and when it was recorded; null when the key had none.
     version_before: int | None = None
     version_before_text: str | None = None
     recorded_before: datetime | None = None

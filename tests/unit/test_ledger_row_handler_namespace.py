@@ -884,6 +884,7 @@ def _a_read_at_a_past_time(
         bounds = past_time_store.KeyBounds(
             newest=newest,
             last_delete=None,
+            key_delete=None,
             next_above=None,
             anonymized_through=None,
             high=False,

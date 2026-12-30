@@ -645,6 +645,7 @@ async def test_a_key_no_revision_matched_is_judged_over_its_versions(
     bounds = store.KeyBounds(
         newest=V3,
         last_delete=None,
+        key_delete=None,
         next_above=None,
         anonymized_through=None,
         high=False,

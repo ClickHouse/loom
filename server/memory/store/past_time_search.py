@@ -139,8 +139,9 @@ def as_of_set(
     head, delete or `high` version of a key: each leg reads the head version it ranks
     under the whole condition. Where those names are the namespace and its shadow, the
     head is that of the name whose line stands at the bound, and the delete tested is of
-    that line (`past_time._shadow_stands`): a delete under one name with the key standing
-    under the other ends its own line alone."""
+    that line (`past_time._shadow_stands`): a delete under one name with the key served
+    under the other ends its own line alone, and a key whose standing line turns on which
+    of a version's rows the mirror keeps is `head_differs`."""
     params = _reduction_params(search.query, record_ns, since_s, margin_s)
     params["anonymized"] = ANONYMIZED_REASON
     two = _two_names(label, search.query.namespace, params)
@@ -190,7 +191,10 @@ def as_of_set(
 
     passed = " AND ".join(passes)
     highest = of_head(lambda t: f"maxIf({head}, {t})")
-    differs = f"bitXor({highest}, {of_head(lambda t: f'maxIf({lowest}, {t})')})"
+    differs = f"bitXor({highest}, {of_head(lambda t: f'maxIf({lowest}, {t})')}) != {_ONE_STATE}"
+    if two:
+        # Which line stands can turn on the row a version's duplicates resolve to too.
+        differs = f"{differs} OR ({shadow}) != ({_shadow_stands(_COUNTED, lowest)})"
     deleted = "tombstoned_at IS NOT NULL"
     sql = f"""
         SELECT {_KEY_COLS}, head_version, head_sha
@@ -200,7 +204,7 @@ def as_of_set(
                {of_head(lambda t: f"argMaxIf(toStringCutToZero(content_sha256), {head}, {t})")}
                    AS head_sha,
                {of_head(lambda t: f"argMaxIf({passed}, {head}, {t})")} AS head_passes,
-               {differs} != {_ONE_STATE}
+               {differs}
                    AS head_differs,
                countIf({_COUNTED}) AS counted_rows,
                {of_head(lambda t: f"maxIf(version, {t})", deleted)} AS newest_delete,
