@@ -3896,6 +3896,7 @@ async def keys_owed_document(keys: Sequence[IdentityKey]) -> set[IdentityKey]:
         if r["own"]
         or (
             r["revision"] is not None
+            and r["content_key"] is not None
             and open_row(r["head"], r["content_key"]).get("applies_when", [])
             == open_row(r["revision"], r["content_key"]).get("applies_when", [])
         )

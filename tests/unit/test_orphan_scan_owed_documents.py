@@ -18,6 +18,7 @@ from server.core import pg
 from server.memory import store as memory_repo
 from server.memory.domain.repair_walk import KeySlice
 from server.memory.store import pg_memory
+from tests.unit.memory_rows import sealed
 
 NUL = "a\x00b"
 
@@ -117,7 +118,12 @@ async def test_the_owed_read_joins_the_batch_to_the_deliveries_in_one_statement(
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         calls.append((sql, args))
-        return [{**_key("owed"), "own": True}]
+        # An older delivery without its content key cannot prove the cues match.
+        row = sealed({"applies_when": ["offline"]})
+        return [
+            {**_key("owed"), "own": True},
+            {**_key("lost"), "own": False, "head": row, "revision": row, "content_key": None},
+        ]
 
     monkeypatch.setattr(pg, "fetch", fetch)
     keys = [("o", "n", "a", "u", "s", k) for k in ("owed", "lost", NUL)]
