@@ -4679,9 +4679,11 @@ lists it, once declined, as `publication_declined` to its person, whichever targ
 declined request off that list: the read keeps the newest request of each row and target
 (`publication_requests.declined_for`), so a request to another target leaves it listed. The
 cap of `publication_requested` is the cap of the read of every request naming the caller.
-`publication_declined` reads at most 200 such requests of its person, those closed last
+`publication_declined` reads at most 200 declined requests of its person, those closed last
 across every namespace (`publish_requests.DECLINED_READ_MAX`), and is `capped` when it reads
-that many.
+that many. The 200 include the requests the worklist then leaves out, whose rows' heads it
+reads after them: a request closed before those 200 is not read, even when the worklist
+lists none of them, and `publication_declined` is `capped`.
 
 ## When items leave
 
