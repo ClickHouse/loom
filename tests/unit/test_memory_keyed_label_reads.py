@@ -115,20 +115,33 @@ async def test_a_bulk_key_read_fetches_its_located_versions_by_names_alone(
     assert fetch.params["lk_n"] == [NS] and "ns" not in fetch.params
 
 
-async def test_the_label_sets_of_cited_keys_are_read_under_any_label(
+async def test_the_label_columns_of_cited_keys_are_read_under_any_label(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:
-    """Fails when the read of the label sets a write's cited keys carry in a shadow takes
-    the request's label condition, which leaves out the very sets the write's scope must
-    check, or reads other than the live heads of those keys in that shadow."""
+    """Fails when the read of the key, version and label columns a write's cited keys
+    carry in a shadow takes the request's label condition, which leaves out the very sets
+    the write's scope must check, reads other than the live heads of those keys in that
+    shadow, or loses the removals that decide whether the write reads a head or the key
+    and version that tell a head stored since."""
     shadow = naming.shadow_of(NS)
-    ch = RecordingCH().on("FROM loom.memory FINAL", [{"label_set_id": 7}])
-    got = await memory_reads.label_sets_by_keys(ORG, shadow, ["k"], scope=WHOLE_NAMESPACE, ch=ch)
-    assert got == frozenset({7}) and hiding == []
+    found = {
+        "namespace": shadow,
+        "memory_key": "k",
+        "version": 3,
+        "label_set_id": 7,
+        "input_namespaces": ["hr#0"],
+    }
+    ch = RecordingCH().on("FROM loom.memory FINAL", [{**found, "reach_removed": ["x#0"]}])
+    got = await memory_reads.label_rows_by_keys(ORG, shadow, ["k"], scope=WHOLE_NAMESPACE, ch=ch)
+    assert got == [{**found, "reach_removed": ["x#0"]}] and hiding == []
     (call,) = ch.calls
     assert call.params == {"org": ORG, "shadow": shadow, "keys": ["k"]}
     assert "tombstoned_at IS NULL" in call.sql and "label_set_id != 0" in call.sql
-    assert "reach_removed" not in call.sql
+    assert " ".join(call.sql.split()).startswith(
+        "SELECT DISTINCT namespace, memory_key, version, label_set_id, input_namespaces,"
+        " reach_removed FROM loom.memory FINAL"
+    )
+    assert "hasAny(reach_removed" not in call.sql
 
 
 async def test_the_newest_version_of_an_id_is_judged_in_the_having(

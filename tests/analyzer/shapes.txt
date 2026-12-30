@@ -3994,7 +3994,6 @@
 78358d75d3f9	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi
 78430a186c9b	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
 7844ee6d5fce	SELECT memory_id, memory_key, memory_type, confidence, version, created_at, expires_at, on_expire, tombstoned_at, valid_at, pinned, pinned_by, status, evidence_count, recall_count, last_recalled_at, t
-784af3cf68fc	SELECT DISTINCT label_set_id FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {shadow:String} AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL AND label_set_id != ? SETT
 785a0b726673	SELECT count() AS n FROM loom.conflict_allowlist WHERE org = {org:String} AND namespace = {ns:String}
 786daffb1c05	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, ? - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(e.temporal_
 78703a3b4435	DELETE FROM loom.decision_rederivations WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND user_id = {user:String} AND session_id = {session:String} AND memory_key IN
@@ -7763,6 +7762,7 @@ e891c559c832	SELECT memory_id, version, confidence, source_trace, pinned, create
 e897aec38590	SELECT org, namespace, memory_id, code_namespace, ref, agent, user_id, session_id, memory_key, cue, cue_version, inputs_hash, written_at, tombstoned_at, version FROM loom.memory_event_refs FINAL WHERE
 e8aabb985523	SELECT DISTINCT namespace FROM loom.legal_holds FINAL WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} AND state = ?
 e8acd99abff5	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
+e8c38917ff01	SELECT DISTINCT namespace, memory_key, version, label_set_id, input_namespaces, reach_removed FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {shadow:String} AND memory_key IN {keys:Ar
 e8c5bd15c501	WITH heads AS ( SELECT memory_id, memory_key, agent, user_id, session_id, content_sha256 FROM loom.memory FINAL PREWHERE org = {org:String} AND namespace = {ns:String} AND (agent, user_id, session_id,
 e8c6ba585f9a	SELECT session_id, chunk_index, sha, version, distance FROM (WITH (SELECT any(CAST(embedding AS Array(Float32))) FROM loom.memory_chunk_vectors_staging WHERE org = {org:String} AND namespace = {ns:Str
 e8d112454f3f	SELECT JSONExtractString(subject, ?) AS source_name, argMin(actor, ts) AS declarer FROM loom.audit_log WHERE org = {org:String} AND namespace = {ns:String} AND event_type IN {events:Array(String)} AND

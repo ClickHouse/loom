@@ -2,7 +2,8 @@
 (`server.memory.store.label_sets_pg`): `labels.record_write` stores the set under the
 target's shadow and each removal entry once, the loader reads the set back, an id past the
 signed range included, and an entry a count cleared is made live again by the next write
-that relies on it. The kept count finds the live sets that hold a person's kept entry and
+that relies on it. A citation's read by id finds the live sets of its ids with their item
+sets, unsigned. The kept count finds the live sets that hold a person's kept entry and
 counts the live heads stored under them. A user erasure
 (`server/erasure/store/steps_pg.py`) takes the label sets that hold a person entry of the
 user, plain (`user:<p>`) or in a bot's form (`user:<p>/<bot>`), in any case and under any
@@ -114,6 +115,35 @@ async def test_a_labelled_write_stores_its_set_and_removal_once(
         assert await admin.fetchval(count, org) == 1
         loaded = await namespace_labels.shadow_sets(org, ["c~derived"])
         assert loaded["c~derived"].sets == (ShadowSet(label.label_set_id, ("r1#0", "r2#0")),)
+
+
+async def test_the_live_label_sets_of_ids_read_back_unsigned_with_their_item_sets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read by id of a citation's sets (`namespace_labels.live_sets_by_id`): each live
+    set of an asked id in the shadow reads back with its entries, its item set and its item
+    count, ids past the signed range unsigned; a removed set, another shadow's, another
+    org's and an id no set holds do not."""
+    big = 2**63 + 5
+    async with _own_postgres(monkeypatch) as admin:
+        org, other = unique_org("label-pg"), unique_org("label-pg")
+        stored = [
+            (org, "c~derived", 7, ["r1#0"], big, 3, False),
+            (org, "c~derived", big, ["r2#0"], 0, 0, False),
+            (org, "c~derived", 8, ["r3#0"], 0, 0, True),
+            (org, "d~derived", 9, ["r1#0"], 0, 0, False),
+            (other, "c~derived", 10, ["r1#0"], 0, 0, False),
+        ]
+        await admin.executemany(
+            "INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces,"
+            " item_set_id, item_count, removed) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            [
+                (o, ns, set_ids.pg_int64(i), entries, set_ids.pg_int64(items), count, removed)
+                for o, ns, i, entries, items, count, removed in stored
+            ],
+        )
+        found = await namespace_labels.live_sets_by_id(org, "c~derived", [big, 11, 10, 9, 8, 7])
+        assert found == (ShadowSet(7, ("r1#0",), big, 3), ShadowSet(big, ("r2#0",)))
 
 
 async def test_an_org_holds_a_label_set_once_a_labelled_write_stored_one(

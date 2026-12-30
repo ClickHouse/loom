@@ -1139,18 +1139,38 @@ async def test_live_keys_stop_at_the_first_head_of_each_key(
 
 
 @pytest.mark.asyncio
-async def test_a_cited_keys_label_sets_are_read_from_the_authoritys_live_heads(
+async def test_a_cited_keys_label_columns_are_read_from_the_authoritys_live_heads(
     fake: _PG, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the label sets a write's cited keys carry in a shadow are read from
-    ClickHouse under the Postgres authority, where the newest heads live, or include a
-    deleted head's set, which no read serves."""
+    """Fails when the key, version and label columns a write's cited keys carry in a
+    shadow are read from ClickHouse under the Postgres authority, where the newest heads
+    live, include a deleted head's, or lose the removals that decide whether the write
+    reads a head or the key and version that tell a head stored since."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    fake.rows = [{"label_set_id": Decimal(2**64 - 1)}]
-    got = await reads.label_sets_by_keys("o", "n~derived", ["k"], scope=WHOLE_NAMESPACE)
-    assert got == frozenset({2**64 - 1})
+    fake.rows = [
+        {
+            "namespace": "n~derived",
+            "memory_key": "k",
+            "version": 3,
+            "label_set_id": Decimal(2**64 - 1),
+            "input_namespaces": ["hr#0"],
+            "reach_removed": ["x#0"],
+        }
+    ]
+    got = await reads.label_rows_by_keys("o", "n~derived", ["k"], scope=WHOLE_NAMESPACE)
+    assert got == [
+        {
+            "namespace": "n~derived",
+            "memory_key": "k",
+            "version": 3,
+            "label_set_id": 2**64 - 1,
+            "input_namespaces": ["hr#0"],
+            "reach_removed": ["x#0"],
+        }
+    ]
     sql, args = fake.only()
     assert args == ("o", "n~derived", ["k"]) and "FROM loom.memory_current" in sql
+    assert sql.startswith("SELECT DISTINCT namespace, memory_key, version, ")
     assert "tombstoned_at' IS NULL" in sql and "<> 0" in sql
 
 

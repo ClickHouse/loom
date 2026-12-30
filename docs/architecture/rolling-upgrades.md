@@ -27819,13 +27819,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       its loaded copy lacks: such a memory labels the write on N and adds nothing on N-1.
       N refuses a write that cites a memory or a document 503 `derivation_pending` when
       that scope may leave out a cited row (its label sets, a grant one names, an item's
-      check or load, the removals or the gate check that holds a lapsed removal unread),
-      and 503 `label_state_unavailable` when the cited sets whose entries the writer holds
-      that carry items pass a bound of one read (1,000 sets in one shadow or 20,000 item
-      rows), where N-1 labels the write without the item the scope leaves out. A cited set
-      the writer lacks refuses nothing on either build. Both builds store and read
-      labelled rows, so a rollback leaves N's rows readable as stored and needs no step.
-      No pass labels again a row written before the rollout or by N-1.
+      check or load, the removals or the gate check that holds a lapsed removal unread) or
+      when a cited memory's head was stored again as the write read it, and 503
+      `label_state_unavailable` when the cited sets whose entries the writer holds that
+      carry items pass a bound of one read (1,000 sets in one shadow or 20,000 item rows),
+      where N-1 labels the write without the item the scope leaves out. A cited set the
+      writer lacks refuses nothing on either build. Both builds store and read labelled
+      rows, so a rollback leaves N's rows readable as stored and needs no step. No pass
+      labels again a row written before the rollout or by N-1.
       `tests/unit/test_readable_heads_mirrors.py`, `tests/unit/test_label_for_write.py`,
       `tests/unit/test_namespace_labels_items.py` and `tests/unit/test_request_scope.py`
       check N's side; the mixed-version gate does not check this rule.

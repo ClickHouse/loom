@@ -1297,11 +1297,11 @@ The label is gathered from:
   namespace withholds could not be read refuses the write, as an item that cannot be
   read does, and so does a memory or document read under a scope that may leave out a
   cited row: the namespace's label sets, a grant one names, an item's check or load, the
-  removals or the gate check that holds a lapsed removal went unread (503
-  `derivation_pending`). Cited sets whose entries the writer holds that carry items,
-  more than 1,000 of them in one shadow or more than 20,000 item rows together, refuse
-  the write 503 `label_state_unavailable`, which the same write meets again; a cited set
-  the writer lacks refuses nothing;
+  removals or the gate check that holds a lapsed removal went unread, and a memory whose
+  cited head was stored again as the write read it (503 `derivation_pending`). Cited sets
+  whose entries the writer holds that carry items, more than 1,000 of them in one shadow
+  or more than 20,000 item rows together, refuse the write 503 `label_state_unavailable`,
+  which the same write meets again; a cited set the writer lacks refuses nothing;
 - the namespaces `labels` names, with those their default labels name when the writer
   reads the namespace. One it does not read adds only itself, and no removal drops it, so
   neither a refusal nor the width says what its settings or grants hold. `labels: []`
@@ -1382,26 +1382,26 @@ it, that bot's row, never from a cache (`run_reads.companion_of`). A person's wr
 target that labels people's writes also reads its run's incomplete markers
 (`run_reads.marked_reads`), since a run that lost reads refuses it. The heads of the items
 of each namespace the write cites are read together, eight namespaces at a time, as
-decision statements. Each cited namespace's memories take one read more, of the label
-sets the cited heads carry in its derived shadow, and its documents one read of the
-shadow's heads, without their text; a cited set the shadow's loaded sets lack takes one
-read by id, and the scope the heads are read under checks the items of the cited sets
-alone. Those reads and that check run as private work, the check with memos of its own
-for its scopes, gate checks and item loads, counted in no part of `Server-Timing` or of
-the request's ledger row, so a hidden row there changes no count the writer is served.
-Two answers the item check reads are the request's, which a later read of it takes
-without a statement: the collection of each item's mirror (`item_check.collections_of`,
-kept in `request_work.memo("knowledge.collections_of.decision")`) and the collection
-limits the request's `per_item_scope` binding holds (`per_item_scope.limits_read`). As
-with any label set's checks, a repeat of the call need not pass that check. When a
-platform grant admitted a step of that check, the scope is built again over the cited
-sets the first build admits, which checks their items again, and only the grants that
-admit that build leave their `namespace.platform_access` rows
-(`namespace_labels.citing`), so a hidden cited row leaves none. The incarnations of the
-namespaces `labels` declares and of the cited items' namespaces are read in one
-statement, and one more only when a default label names a namespace outside them. The
-target's default label, whether it labels people's writes, and the grants to everyone in
-the org come from the org's cached values.
+decision statements. Each cited namespace's memories take two reads more, of the key,
+version and label columns of the cited heads in its derived shadow under any label, one
+before the heads and one after them: a head the second finds that the first did not, one
+stored meanwhile, may carry a set the scope did not check, so it refuses the write. Its
+documents take one read of the shadow's heads, without their text, and the scope judges
+those same heads. A cited set the shadow's loaded sets lack takes one read by id, and the
+scope the heads are read under checks the items of the cited sets alone. Those reads and
+that check run as private work, the check with memos of its own for its scopes, gate
+checks and item loads and with copies of the request's other memos
+(`request_work.memos_apart`), counted in no part of `Server-Timing` or of the request's
+ledger row and keeping no answer a later read of the request takes, so a hidden row there
+changes no count the writer is served. As with any label set's checks, a repeat of the
+call need not pass that check. When a platform grant admitted a step of that check, the
+scope is built again over the sets of the cited heads the first build admits, a head its
+removals hide left out, which checks their items again, and only the grants that admit
+that build leave their `namespace.platform_access` rows (`namespace_labels.citing`), so a
+hidden cited row leaves none. The incarnations of the namespaces `labels` declares and of
+the cited items' namespaces are read in one statement, and one more only when a default
+label names a namespace outside them. The target's default label, whether it labels
+people's writes, and the grants to everyone in the org come from the org's cached values.
 
 A write whose label is empty is stored in its target, with the label's removals in
 `reach_removed`. The audit row of a stored write (`memory.set`'s receipt, and one

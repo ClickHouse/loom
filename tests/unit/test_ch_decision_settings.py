@@ -326,8 +326,8 @@ from server.memory.store import (
     label_heads_by_identity_keys,
     label_heads_by_keys,
     label_item_sets,
+    label_rows_by_keys,
     label_sets,
-    label_sets_by_keys,
     publication_requests,
     record_query,
     review_gate,
@@ -4791,7 +4791,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     # The label sets the cited memories' heads carry pick the sets a write's label checks.
-    "label sets of cited memories": lambda c: label_sets_by_keys(
+    "label columns of cited memories": lambda c: label_rows_by_keys(
         "acme",
         "team~derived",
         ["k1", "k2"],

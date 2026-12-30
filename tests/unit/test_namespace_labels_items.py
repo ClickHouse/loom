@@ -23,8 +23,8 @@ item rows a request loaded, once a load succeeds, a count's loads within a bound
 own, and a set that does not fit refuses itself alone; a memo apart has a bound of its
 own; a write's citation checks the sets its cited rows carry alone, apart from the
 request's loads, reads by id and judges as loaded ones those the shadow's loaded copy
-lacks, counts no statement a hidden cited row causes, and refuses a scope that may leave
-one out; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, the item
+lacks, and refuses a scope that may leave one out; a hidden cited row, by an item's list or by its removals, leaves no statement,
+audit row or answer of the request that a missing one does not; a shadow lets in at most `SHADOW_IDS_BOUND_MAX` sets that carry items, the item
 sets load in parts that each fit a form field, or as bigints from Postgres, and the
 statement that finds the caller's own sets sends its ids in such parts too, and asks once
 per request and writer of a set, also from scopes built at once."""
@@ -69,6 +69,8 @@ from server.core.label_scope import (
     Removal,
 )
 from server.core.per_item_scope import BULK_LIMIT, RECALL_LIMIT, Items, PerItemScope, Rows
+from server.knowledge.app import item_check
+from server.knowledge.store import mirrors as mirrors_repo
 from server.operations.base import Role
 
 ORG = "acme"
@@ -98,9 +100,14 @@ class _Check:
         # Whether each check ran for a count that serves no item (`label_scope.counts_items`).
         self.counting: list[bool] = []
         self.fail = False
+        # Whether a check reads its items' collections, once per request, as
+        # `item_check.check` does.
+        self.collections = False
 
     async def __call__(self, org: str, items: Sequence[ItemRef]) -> ItemsChecked | None:
         self.asked.append(list(items))
+        if self.collections:
+            await item_check.collections_of(org, {i.mirror for i in items})
         self.lets_in.append(label_scope.lets_in_per_item())
         self.counting.append(label_scope.counts_items())
         await asyncio.sleep(0)  # a read: another task of the request runs meanwhile
@@ -803,11 +810,49 @@ def loader(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
 
 
-async def _cited(*ids: int) -> LabelScope:
-    """The scope a write that cites rows of the sets `ids` of `c`'s shadow reads them
-    under."""
-    async with namespace_labels.citing(ORG, "c", ids) as scope:
+def _head(label_set_id: int, *removed: str) -> dict[str, Any]:
+    """The label columns of a head of `c`'s shadow of `label_set_id`, which carries the
+    removal entries `removed`."""
+    entries = next((s.entries for s in SETS if s.label_set_id == label_set_id), ())
+    return {
+        "namespace": SHADOW,
+        "label_set_id": label_set_id,
+        "input_namespaces": list(entries),
+        "reach_removed": list(removed),
+    }
+
+
+async def _cited(*heads: int | dict[str, Any]) -> LabelScope:
+    """The scope a write that cites `heads` of `c`'s shadow reads them under, a number
+    naming a head of that label set that carries no removal."""
+    rows = [h if isinstance(h, dict) else _head(h) for h in heads]
+    async with namespace_labels.citing(ORG, "c", rows) as scope:
         return scope
+
+
+def _hiding(monkeypatch: pytest.MonkeyPatch, how: str) -> str:
+    """A removal entry the writer does not hold, which hides a row that carries it: a
+    lapsed removal of `c` (`unheld`), or any entry while the removals are past
+    `label_removals_max`, read as none (`summary_unread`)."""
+    lapsed = Removal("c", "s", 0, "default_label")  # `c`'s default label left `s`
+    if how == "unheld":
+        _removals(monkeypatch, (lapsed,))
+
+        async def primitives(org: str, names: Any) -> Primitives:
+            return Primitives(default_label={"c": ()})
+
+        async def gate_reads(auth: Any, org: str, namespace: str) -> bool:
+            return False
+
+        monkeypatch.setattr(namespace_labels, "primitives", primitives)
+        monkeypatch.setattr(namespace_labels, "_gate_reads", gate_reads)
+    else:
+
+        async def past(org: str) -> Any:
+            return namespace_labels._Removals(None)
+
+        monkeypatch.setattr(namespace_labels, "_removals", past)
+    return lapsed.entry
 
 
 ADMITTED = PerItemScope(Items.ADMITTED, Rows.ADMITTED)
@@ -874,28 +919,34 @@ async def test_cited_sets_past_the_item_bound_refuse_for_good(
         await _cited(21, 22)
 
 
+@pytest.mark.parametrize("how", ["unheld", "past the bound"])
 async def test_a_citation_leaves_platform_access_only_for_the_cited_sets_it_reads(
-    world: Any, loader: None
+    world: Any, loader: None, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
     """A platform grant admits the caller on the collections of B and C, and C's list
     leaves the caller out, so a row of 22 (B, C) is hidden from the writer and a row of 21
     (A, B) is read. Fails when citing a row of 22 leaves a `namespace.platform_access` row
     that citing a missing row does not: the trail's readers would learn that the write
     cited a row whose items the writer may not read. Citing 21 leaves B's, also beside 22,
-    whose items the check asked about. Fails too when a citation keeps a check a repeat of
-    the call must pass, which would hold one for the hidden row: its checks decide which
-    cited rows the write reads, as a label set's do."""
+    whose items the check asked about. Fails too when a row of 21 that its removals hide,
+    by a lapsed removal the writer does not hold or under removals past the bound, leaves
+    B's: its set is one the writer reads, its row is not. Fails too when a citation keeps
+    a check a repeat of the call must pass, which would hold one for the hidden row: its
+    checks decide which cited rows the write reads, as a label set's do."""
     world.check.admits = {A, B, D}
     world.check.platform = {B: "col-b", C: "col-c"}
 
-    async def left(*ids: int) -> tuple[list[tuple[str, str]], dict[Any, Any]]:
+    async def left(*heads: int | dict[str, Any]) -> tuple[list[tuple[str, str]], dict[Any, Any]]:
         with request_work.bind(request_work.RequestWork()), request_work.handler_checks_noted():
-            await _cited(*ids)
+            await _cited(*heads)
             return request_work.take_platform_access(), request_work.handler_checks()
 
     assert await left(22) == await left() == ([], {})
     assert world.check.asked == [[B, C]]
     assert await left(21) == await left(21, 22) == ([(ORG, "col-b")], {})
+    hidden = _head(21, _hiding(monkeypatch, how))
+    assert await left(hidden) == ([], {})
+    assert await left(hidden, 21) == ([(ORG, "col-b")], {})
 
 
 @pytest.mark.parametrize(
@@ -1018,23 +1069,43 @@ async def test_cited_sets_that_cannot_be_read_refuse_for_a_retry(
     assert type(e.value) is LabelStateUnavailable
 
 
-async def test_a_hidden_cited_row_counts_no_statement_that_a_missing_one_does_not(
-    world: Any, loader: None
+@pytest.mark.parametrize("hidden", ["by an item", "by its removals"])
+async def test_a_hidden_cited_row_leaves_nothing_a_missing_one_does_not(
+    world: Any, loader: None, monkeypatch: pytest.MonkeyPatch, hidden: str
 ) -> None:
     """The writer holds 22's entries and C's list leaves it out, so a row of 22 is hidden
-    from it. The scope of a citation of such a row loads 22's item set and checks B and C,
-    statements the hidden row causes. Fails when they count in the request's work, where
-    a citation of a missing row counts none: the writer would learn the row exists."""
+    from it; a row of 21, whose items the writer reads, B on a platform grant, is hidden
+    by its removals. The scope of a citation of such a row loads its item set, checks its
+    items and reads their collections, statements the hidden row causes. Fails when they
+    count in the request's work, when the platform grant leaves a
+    `namespace.platform_access` row, or when a later read of the request takes the
+    collections the citation read and runs no statement: a citation of a missing row
+    does none of that, and the writer would learn the row exists."""
     world.check.admits = {A, B, D}
+    world.check.platform = {B: "col-b"}
+    world.check.collections = True
+    owners: list[list[tuple[str, str]]] = []
 
-    async def counted(*ids: int) -> tuple[int, int, int]:
+    async def owners_of(keys: Sequence[tuple[str, str]], **_: Any) -> dict[tuple[str, str], str]:
+        owners.append(list(keys))
+        request_work.note_ch_summary({"read_rows": len(keys), "read_bytes": 10, "elapsed_ns": 1})
+        return dict.fromkeys(keys, "col")
+
+    monkeypatch.setattr(mirrors_repo, "owners_of", owners_of)
+    row = _head(22) if hidden == "by an item" else _head(21, _hiding(monkeypatch, "past"))
+
+    async def left(*heads: dict[str, Any]) -> tuple[Any, ...]:
         bag = request_work.RequestWork()
-        with request_work.bind(bag):
-            await _cited(*ids)
-        return bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes
+        with request_work.bind(bag), request_work.handler_checks_noted():
+            await _cited(*heads)
+            counted = bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes
+            noted = request_work.take_platform_access(), request_work.handler_checks()
+            await item_check.collections_of(ORG, [M])
+            return counted, noted, bag.ch_statements - counted[0]
 
-    assert await counted(22) == await counted() == (0, 0, 0)
-    assert world.loads == [[102]] and world.check.asked == [[B, C]]
+    assert await left(row) == await left() == ((0, 0, 0), ([], {}), 1)
+    assert world.check.asked == ([[B, C]] if hidden == "by an item" else [[A, B]])
+    assert len(owners) == 3
 
 
 @pytest.mark.parametrize("bound", ["SHADOW_IDS_BOUND_MAX", "LABEL_ITEM_ROWS_LOADED_MAX"])

@@ -137,7 +137,7 @@ class World:
         self.memory: dict[tuple[str, str], Any] = {}
         # Each derived shadow's live label sets, none by default.
         self.shadow_sets: dict[str, tuple[ShadowSet, ...]] = {}
-        # The (shadow, keys) of each read of the label sets cited memories carry there.
+        # The (shadow, keys) of each read of the label columns of cited memories' heads there.
         self.set_reads: list[tuple[str, tuple[str, ...]]] = []
         # The live label sets a read by id finds, by (shadow, id), which the loaded copy of
         # the shadow's sets may lack.
@@ -222,10 +222,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def live_sets_by_id(org: str, shadow: str, ids: Any) -> tuple[ShadowSet, ...]:
         return tuple(w.by_id[(shadow, i)] for i in sorted(ids) if (shadow, i) in w.by_id)
 
-    async def label_sets_by_keys(org: str, shadow: str, keys: list[str], **_: Any) -> Any:
+    async def label_rows_by_keys(org: str, shadow: str, keys: list[str], **_: Any) -> Any:
         w.set_reads.append((shadow, tuple(keys)))
-        rows = (w.memory.get((shadow, k)) for k in keys)
-        return frozenset(int(r.get("label_set_id") or 0) for r in rows if r)
+        return _label_rows(w, shadow, keys)
 
     async def readable_heads(org: str, namespace: str, uris: list[str]) -> list[Any]:
         w.item_reads.append(("knowledge", namespace, tuple(uris)))
@@ -263,7 +262,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(labels.namespace_labels, "label_writes_ready", labels_ready)
     monkeypatch.setattr(labels.namespace_labels, "removals_ready", removals_ready)
     monkeypatch.setattr(memory_repo, "label_heads_by_keys", label_heads_by_keys)
-    monkeypatch.setattr(memory_repo, "label_sets_by_keys", label_sets_by_keys)
+    monkeypatch.setattr(memory_repo, "label_rows_by_keys", label_rows_by_keys)
     monkeypatch.setattr(labels.namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(labels.namespace_labels, "live_sets_by_id", live_sets_by_id)
     monkeypatch.setattr(document_reads, "readable_heads", readable_heads)
@@ -310,6 +309,23 @@ def _row(
     namespace: str, entries: tuple[str, ...] = (), removed: tuple[str, ...] = ()
 ) -> dict[str, Any]:
     return {"namespace": namespace, "input_namespaces": entries, "reach_removed": removed}
+
+
+def _label_rows(w: World, shadow: str, keys: list[str]) -> list[dict[str, Any]]:
+    """The key, version and label columns of the world's heads at `keys` in `shadow` that
+    carry a label set (`label_rows_by_keys`)."""
+    return [
+        {
+            "namespace": shadow,
+            "memory_key": k,
+            "version": int(r.get("version") or 1),
+            "label_set_id": int(r["label_set_id"]),
+            "input_namespaces": list(r.get("input_namespaces") or ()),
+            "reach_removed": list(r.get("reach_removed") or ()),
+        }
+        for k in keys
+        if (r := w.memory.get((shadow, k))) and r.get("label_set_id")
+    ]
 
 
 async def test_an_unreadable_run_record_is_derivation_pending(world: World) -> None:
@@ -935,7 +951,7 @@ async def test_a_cited_memory_the_writers_own_scope_leaves_out_past_a_bound_is_r
     monkeypatch.setattr(labels, "items_of_sets", items_of_sets)
     with pytest.raises(DerivedFromMirrorError):
         await _label(refs=("memory:r1/k",))
-    assert world.set_reads == [(shadow, ("k",))]
+    assert world.set_reads == [(shadow, ("k",))] * 2
     world.shadow_sets[shadow] = (ShadowSet(7, ("hr#0",)),)
 
     async def no_items(org: str, wanted: Any) -> dict[Any, Any]:
@@ -1005,26 +1021,66 @@ async def test_a_cited_set_stored_since_the_shadows_sets_were_loaded_labels_the_
     assert lacking == await _label(refs=("memory:r1/k",))
 
 
+@pytest.mark.parametrize("back", [False, True], ids=["another set", "another set and back"])
+async def test_a_cited_memory_stored_again_as_it_is_read_refuses_the_write(
+    world: World, scoped: None, monkeypatch: pytest.MonkeyPatch, back: bool
+) -> None:
+    """`k`'s head in `r1`'s shadow, of set 7 at version 2, is stored again under set 8,
+    which carries items, after the label columns of the cited heads were read and before
+    the heads are read under the scope they pick, which checks 7 alone; then, or not,
+    stored again under set 7 before the label columns are read once more. Fails when the
+    write is stored: the head of set 8 reads as missing under that scope, and the write
+    would go without the label of the head it cites. Refused 503 `derivation_pending`,
+    which a retry passes; with no head stored meanwhile the same write is labelled."""
+    shadow = "r1~derived"
+    world.shadow_sets[shadow] = (ShadowSet(7, ("hr#0",)), ShadowSet(8, ("fin#0",), 80, 1))
+    world.memory[(shadow, "k")] = {**_row(shadow, ("hr#0",)), "label_set_id": 7, "version": 2}
+    assert (await _label(refs=("memory:r1/k",))).entries == ("hr#0", "r1#0")
+    columns, heads = memory_repo.label_rows_by_keys, memory_repo.label_heads_by_keys
+
+    def store(**row: Any) -> None:
+        world.memory[(shadow, "k")] = {**world.memory[(shadow, "k")], **row}
+
+    async def columns_then_store(org: str, at: str, keys: list[str], **kw: Any) -> Any:
+        read = await columns(org, at, keys, **kw)
+        if read and read[0]["version"] == 2:
+            store(label_set_id=8, input_namespaces=("fin#0",), version=3)
+        return read
+
+    async def heads_then_store(identity: Any, keys: list[str], **kw: Any) -> list[Any]:
+        read = await heads(identity, keys, **kw)
+        if back:
+            store(label_set_id=7, input_namespaces=("hr#0",), version=4)
+        return read
+
+    monkeypatch.setattr(memory_repo, "label_rows_by_keys", columns_then_store)
+    monkeypatch.setattr(memory_repo, "label_heads_by_keys", heads_then_store)
+    with pytest.raises(DerivationPendingError) as e:
+        await _label(refs=("memory:r1/k",))
+    assert type(e.value.__cause__) is LabelStateUnavailable
+    assert e.value.extra["reason"] == "derivation_pending"
+
+
 async def test_a_cited_memory_whose_label_the_writer_lacks_adds_what_a_missing_one_does(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a memory stored under a label the writer's scope does not admit adds to
     the label, or changes a count of the request's work or anything a missing memory would
-    not: the writer could tell a memory its labels hide exists. The read of the sets the
-    cited heads carry, which finds it, is private work."""
+    not: the writer could tell a memory its labels hide exists. The reads of the cited
+    heads' label columns, which find it, are private work."""
     shadow = "r1~derived"
     world.shadow_sets[shadow] = (ShadowSet(7, ("hr#0",)),)
     world.records["tok:jti-x::"] = _reads("c")
 
-    async def sets(org: str, at: str, keys: list[str], **_: Any) -> Any:
+    async def heads(org: str, at: str, keys: list[str], **_: Any) -> Any:
         world.set_reads.append((at, tuple(keys)))
-        found = frozenset({7}) if (at, "k") in world.memory else frozenset()
+        found = _label_rows(world, at, keys)
         # One statement, which reads more where it finds a head.
         rows = len(found)
         request_work.note_ch_summary({"read_rows": rows, "read_bytes": 100 * rows})
         return found
 
-    monkeypatch.setattr(memory_repo, "label_sets_by_keys", sets)
+    monkeypatch.setattr(memory_repo, "label_rows_by_keys", heads)
 
     async def label() -> tuple[Any, tuple[int, int, int]]:
         bag = request_work.RequestWork()

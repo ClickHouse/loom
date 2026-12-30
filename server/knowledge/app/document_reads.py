@@ -2221,7 +2221,7 @@ async def readable_heads(
         documents_repo.head_reach(org, namespace, served),
         *([] if shadow is None else [shadow_heads(shadow, served)]),
     )
-    cited = {int(row["label_set_id"] or 0) for heads in read[1:] for row in heads.values()}
+    cited = [row for heads in read[1:] for row in heads.values()]
     found: dict[str, dict[str, Any]] = {}
     async with namespace_labels.citing(org, namespace, cited) as scope:
         for heads in read:
