@@ -787,9 +787,13 @@ of a removed turn's words reads the item's own text alone: a page a kept turn li
 holds its host's words, even where the person quoted them. A Slack channel's name is
 never rewritten: Slack owns it. A held document is listed and left: its wait row has the
 hold's release erase it
-([legal holds and release](#legal-holds-and-release)). When the head written since still
-has something to change, the rewrite's second try reads the holds and that head's source
-tags again, and lists and leaves a head a hold covers the same way.
+([legal holds and release](#legal-holds-and-release)). `speaker.rewrite` reads the holds
+beside each page of at most 20 documents it loads and beside each page of deleted
+documents it removes (`legal_holds.held_documents`), one keyed read of the namespace's
+active holds a page, so a document a hold covers at its page's read is listed and left.
+When the head written since still has something to change, the rewrite's second try
+reads the holds and that head's source tags again, and lists and leaves a head a hold
+covers the same way.
 
 ### Versions below the head
 
@@ -2000,7 +2004,11 @@ since `speaker.decisions` changed one stored before the entry and the mining tha
 it one stored since ([suppression](#suppression)). The rewrite step judges a decision
 mined from a document's current text since `speaker.decisions` ran as that step does,
 purging or keeping and changing it. It then rewrites a live head that holds them and
-purges the versions below every live head. A deleted head that holds the person, by a
+purges the versions below every live head. That purge runs in calls of at most 500
+addresses, each after a read of the holds by address (`legal_holds.held_documents`): an
+address a hold covers at that read keeps its versions and waits for the next try, and an
+`erased` document with no head left is read the same way before its rows go, by its
+address and the source its wait row names. A deleted head that holds the person, by a
 turn, a participant or a title to neutralize, or the deleted document an `erased` record
 names, is removed for good with every version. Below any other deleted head every row is
 purged and the head stays, as below a live one: a document written at the address during

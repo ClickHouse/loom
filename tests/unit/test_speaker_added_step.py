@@ -81,6 +81,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     w.on_hold: set[str] = {HELD}  # type: ignore[attr-defined]
     w.deleted: set[str] = set()  # type: ignore[attr-defined]
     w.gone: set[str] = set()  # type: ignore[attr-defined]
+    # The held set each rewrite of the person's items was handed.
+    w.handed: list[HeldSet] = []  # type: ignore[attr-defined]
     world_waits = hold_waits.record_waits
 
     async def head_facts(org: str, ns: str, uris: Sequence[str]) -> dict[str, HeadFacts]:
@@ -141,9 +143,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return await world_waits(org, ns, erasure_id, kind, held, **kw)
 
     async def rewrite_page(
-        run: Any, ns: str, sel: Any, page: Sequence[str], held: Any, not_live: set[str]
+        run: Any, ns: str, sel: Any, page: Sequence[str], not_live: set[str], *, held: HeldSet
     ) -> int:
         writes.append(f"{unrecorded(page)}rewrite:{','.join(page)}")
+        w.handed.append(held)  # type: ignore[attr-defined]
         return len(page)
 
     monkeypatch.setattr(document_state, "head_facts", head_facts)
@@ -260,6 +263,15 @@ async def test_each_kept_row_is_recorded_before_its_write_then_erased_by_its_lab
     assert erased == 4  # the memory, the upload, the synced document, the clear head
     assert run.counts["added_erased_document"] == 3
     assert (run.counts["added_units_removed"], run.counts["added_head_kept"]) == (1, 1)
+
+
+async def test_the_persons_items_are_rewritten_by_the_held_set_the_batch_read(
+    world: World,
+) -> None:
+    """The rewrite of the person's items is handed the held set the batch's outcomes were
+    recorded from, so a page judges its documents by the read their records rest on."""
+    await speaker_added.step(_run())
+    assert world.handed == [HeldSet({}, {HELD: (7,)})]  # type: ignore[attr-defined]
 
 
 async def test_each_item_keeps_its_heads_removals_and_heads_are_matched_a_page_at_a_time(
