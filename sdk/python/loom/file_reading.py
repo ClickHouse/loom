@@ -9,8 +9,8 @@ from collections.abc import Iterator, Mapping
 from itertools import groupby
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_options import _nodes, _text
-from loom.file_passage_terms import _ROUTINES, _WORD, _invocation, _root, _tokens
+from loom.file_options import _items, _nodes, _text
+from loom.file_passage_terms import _ROUTINES, _invocation, _root, _tokens
 from loom.file_selection import repository_path
 from loom.file_sources import _FILE_BYTES
 
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 _LINES = 96
 _BYTES = 4800
 _CALL = re.compile(r"([\w$.:]+)\s*\(")
+_QUOTED = re.compile(r"""([`'"])([^\s`'"]+)\1""")
 
 
 class ReadingRange(NamedTuple):
@@ -202,6 +203,12 @@ def _checks(routine: Node, matches: list[set[str]]) -> dict[int, set[str]]:
                 checks[row].update(words)
             continue
         condition = node.child_by_field_name("condition")
+        if node.type in ("conditional_expression", "if_clause"):
+            # Python gives the test no field name. Inline expressions put
+            # a result on each side of it. A filter holds only the test.
+            children = _items(node)
+            if children:
+                condition = children[len(children) // 2]
         for child in node.named_children:
             stack.append((child, child.start_point.row if child == condition else row))
     return checks
@@ -212,12 +219,14 @@ def _routine_name(routine: Node) -> str:
     parent = routine.parent
     if name is None and parent and parent.child_by_field_name("value") == routine:
         name = parent.child_by_field_name("name")
-    return _text(name).lstrip("_")
+    return _text(name)
 
 
 def _mentions(question: str, shared: set[str]) -> set[str]:
     names = set()
-    for match in _WORD.finditer(question):
+    # Preserve identifier spelling even when ranking splits or skips the name.
+    text = "".join(c if c == "$" or ("a" + c).isidentifier() else " " for c in question)
+    for match in re.finditer(r"\S+", text):
         spelling = match[0]
         words = _words(spelling)
         # A word common to several predicates can describe the data. A call
@@ -246,9 +255,10 @@ def _focus(windows: list[_Window], matches: list[set[str]], question: str) -> No
     lexical = {word: rs for word, rs in owners.items() if word[0].isalpha()}
     names = _mentions(question, {word for word, rs in lexical.items() if len(rs) > 1})
     named = [r for r in routines if _routine_name(r) in names]
-    # A call can refer to an indirect binding with no name on its syntax node.
-    calls = set(_CALL.findall(question))
-    if calls and (len(named) != 1 or calls != {_routine_name(named[0])}):
+    # A call or quoted name can refer to an indirect binding with no name on its syntax node.
+    explicit = set(_CALL.findall(question))
+    explicit.update(value.removesuffix("()") for _, value in _QUOTED.findall(question))
+    if explicit and (len(named) != 1 or explicit != {_routine_name(named[0])}):
         return None
     if named:
         if len(named) > 1 or not _words(_routine_name(named[0])):
@@ -316,7 +326,14 @@ def _routine_lines(
     first = next(w for w in windows if w.routine == routine)
     omit = _docstring(routine, lines) if first.path.endswith(".py") else range(0)
     body = range(first.lines[0], routine.end_point.row + 1)
-    return set(body) - set(omit) if len(body) - len(omit) <= _LINES else set()
+    if len(body) - len(omit) > _LINES:
+        return set()
+    selected = set(body) - set(omit)
+    # A comparison can return a value directly without a condition node.
+    exact = {word for w in windows for word in w.weights if word.startswith(("#", "@"))}
+    for i in selected:
+        exact.difference_update(matches[i])
+    return set() if exact else selected
 
 
 def _plan(
