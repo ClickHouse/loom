@@ -435,20 +435,22 @@ async def _kept_heads_plan(
     measured: bool = False,
 ) -> dict[str, Any]:
     """The executed plan of the ladder's kept heads statement for `keys` under `kept_sets`,
-    as `EXPLAIN (ANALYZE, FORMAT JSON)` returns it: with `measured`, with its costs, times
-    and buffers; otherwise without them, so that two runs compare."""
+    as `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON)` returns it, with no clock read at each
+    node: with `measured`, with its costs, its buffers and the statement's planning and
+    execution times; otherwise without them, so that two runs compare."""
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def recorded(sql: str, *args: Any) -> list[Any]:
         sent.append((sql, args))
         return []
 
-    monkeypatch.setattr(pg, "fetch", recorded)
-    await pg_memory.kept_heads_at_keys(org, SHADOW, keys, kept_sets, scope=WHOLE_NAMESPACE)
-    monkeypatch.setattr(pg, "fetch", conn.fetch)
+    with monkeypatch.context() as patched:
+        patched.setattr(pg, "fetch", recorded)
+        await pg_memory.kept_heads_at_keys(org, SHADOW, keys, kept_sets, scope=WHOLE_NAMESPACE)
     ((sql, args),) = sent
-    options = "BUFFERS" if measured else "COSTS OFF, TIMING OFF, SUMMARY OFF"
-    value = await conn.fetchval(f"EXPLAIN (ANALYZE, {options}, FORMAT JSON) {sql}", *args)
+    options = "BUFFERS" if measured else "COSTS OFF, SUMMARY OFF"
+    explain = f"EXPLAIN (ANALYZE, TIMING OFF, {options}, FORMAT JSON) {sql}"
+    value = await conn.fetchval(explain, *args)
     (plan,) = json.loads(value) if isinstance(value, str) else value
     return dict(plan)
 
@@ -484,11 +486,13 @@ async def test_the_kept_heads_statement_reads_a_large_backlog_alike(
     """Over a backlog of `_BACKLOG` owed and parked deliveries of other row keys beside the
     kept head's own revisions, the ladder's kept heads statement reads, for a key with no
     kept head, the same deliveries, journal rows and stored backlog as for the kept key,
-    and tests each backlog row against the heads by a hashed sub-select. It prints each
-    plan's nodes with their rows and buffers, and its planning and execution times: the
-    measurement of what such a backlog costs a read (shown under `-s` or `-rP`). Fails
-    when the two read different rows, or the backlog is matched by anything but a hashed
-    sub-select, whose work per row does not depend on what the heads hold."""
+    and tests each backlog row against the heads by a hashed sub-select, whose table also
+    holds a row that matches none, so each row is hashed and looked up either way. With no
+    parallel worker, so that the two runs take one plan, it prints each plan's nodes with
+    their rows and buffers, and the statement's planning and execution times with no clock
+    read at each node: the measurement of what such a backlog costs a read (shown under
+    `-s` or `-rP`). Fails when the two read different rows, or the backlog is matched by
+    anything but a hashed sub-select."""
     org = unique_org("past-time-backlog-pg")
     await _write(
         heads,
@@ -539,6 +543,7 @@ async def test_the_kept_heads_statement_reads_a_large_backlog_alike(
     )
     for table in ("memory_current", "memory_deliveries", "memory_journal"):
         await heads.execute(f"ANALYZE loom.{table}")
+    await heads.execute("SET max_parallel_workers_per_gather = 0")
 
     measured: dict[str, dict[str, Any]] = {}
     for key in ("kept", "other"):

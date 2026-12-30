@@ -378,13 +378,15 @@ async def test_a_kept_heads_statement_reads_the_backlog_by_the_scope_alone(
     and matches the shadow's undelivered backlog by that list of sets alone: each delivery
     leg tests the parameter and names no row the statement reads, the backlog joins no
     head, each of its rows is tested against the heads by a sub-select that `IS TRUE`
-    keeps from becoming a join, and a branch that returns no row counts what that test
-    keeps, so the backlog is read and tested for every asked key alike. Fails when a leg
-    is gated on a kept head among the asked keys (`EXISTS (SELECT 1 FROM kept)`), or when
-    the backlog is matched by a join with the heads, which a plan skips where no head is
-    found, or the count reads the backlog alone: the backlog, or the pass that matches it,
-    is then read, and its time spent, only for a key that holds a kept head, which a read
-    that runs past its time limit tells apart."""
+    keeps from becoming a join, beside a row that matches no row key, and a branch that
+    returns no row counts what that test keeps, so the backlog is read and tested for
+    every asked key alike. Fails when a leg is gated on a kept head among the asked keys
+    (`EXISTS (SELECT 1 FROM kept)`), when the backlog is matched by a join with the heads,
+    which a plan skips where no head is found, when the count reads the backlog alone, or
+    when the sub-select holds the heads alone, whose empty hash table answers each row
+    without hashing it: the backlog, the pass that matches it, or each row's probe, is
+    then read or paid only for a key that holds a kept head, which a read that runs past
+    its time limit tells apart."""
     send, kept_sets = _KEPT_READS[read]
     await send("kept")
     await send("other")
@@ -398,8 +400,9 @@ async def test_a_kept_heads_statement_reads_the_backlog_by_the_scope_alone(
     assert "kept" not in backlog
     assert "JOIN kept" not in undelivered
     assert (
-        "WHERE ((b.agent, b.user_id, b.session_id, b.memory_key) IN ( SELECT agent, user_id,"
-        " session_id, memory_key FROM kept)) IS TRUE" in " ".join(undelivered.split())
+        "WHERE ((b.agent, b.user_id, b.session_id, b.memory_key, true) IN ( SELECT agent,"
+        " user_id, session_id, memory_key, true FROM kept UNION ALL SELECT '', '', '', '',"
+        " false)) IS TRUE" in " ".join(undelivered.split())
     )
     assert kept_sql.endswith("WHERE (SELECT count(*) FROM undelivered) < 0")
 
@@ -427,9 +430,9 @@ async def test_a_kept_heads_statement_parses_only_the_kept_row_keys_revisions(
     backlog, undelivered = _kept_ctes(sql)
     assert "j.payload" in backlog and "->" not in backlog and "jsonb_" not in backlog
     assert sql.count("payload->'row'") == 1
-    parsed = undelivered.split("FROM (", 1)[1]
-    assert "b.payload->'row' AS stored" in parsed and parsed.rstrip().endswith(
-        "OFFSET 0\n    ) r\n    GROUP BY r.agent, r.user_id, r.session_id, r.memory_key"
+    parsed = " ".join(undelivered.split("FROM (", 1)[1].split())
+    assert "b.payload->'row' AS stored" in parsed and parsed.endswith(
+        "OFFSET 0 ) r GROUP BY r.agent, r.user_id, r.session_id, r.memory_key"
     )
     assert "payload" not in undelivered.split("FROM (", 1)[0]
 

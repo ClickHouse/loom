@@ -3676,13 +3676,17 @@ def _kept_with_undelivered(heads: str, kept_sets: str, args: list[Any]) -> Await
     alone decides, and never otherwise: each leg tests the parameter, which names no row.
     It keeps each journal row's payload as stored, unparsed, and every backlog row is then
     tested against the heads by a sub-select, which Postgres hashes and `IS TRUE` keeps
-    from becoming a join that could skip the backlog when no head is found. The last
-    branch counts the revisions that test keeps under a filter no count meets: it returns
-    no row, and the backlog is read and tested whole whatever heads the asked keys hold.
-    What depends on those heads is their hash table, the revisions of their row keys, whose
-    payloads alone are parsed (once each: `OFFSET 0` keeps the parsed row out of each
-    field's expression), and the final join. No index of the deliveries or the journal
-    reads by key, so the backlog cannot be bounded by those heads."""
+    from becoming a join that could skip the backlog when no head is found. A row that
+    matches no row key stands in the hash table beside the heads, so it is never empty and
+    every backlog row computes, hashes and looks up its row key whatever heads were found,
+    where an empty table would answer each row without its key. The last branch counts the
+    revisions that test keeps under a filter no count meets: it returns no row, and the
+    backlog is read and tested whole whatever heads the asked keys hold. What depends on
+    those heads is the revisions of their row keys, whose payloads alone are parsed (once
+    each: `OFFSET 0` keeps the parsed row out of each field's expression) and aggregated,
+    the count over their row keys, and the final join, O(K) for K heads. No index of the
+    deliveries or the journal reads by key, so the backlog cannot be bounded by those
+    heads."""
 
     def leg(state: str) -> str:
         return (
@@ -3714,8 +3718,9 @@ def _kept_with_undelivered(heads: str, kept_sets: str, args: list[Any]) -> Await
         SELECT b.agent, b.user_id, b.session_id, b.memory_key, b.memory_id, b.version,
             b.payload->'row' AS stored
         FROM backlog b
-        WHERE ((b.agent, b.user_id, b.session_id, b.memory_key) IN (
-            SELECT agent, user_id, session_id, memory_key FROM kept)) IS TRUE
+        WHERE ((b.agent, b.user_id, b.session_id, b.memory_key, true) IN (
+            SELECT agent, user_id, session_id, memory_key, true FROM kept
+            UNION ALL SELECT '', '', '', '', false)) IS TRUE
         OFFSET 0
     ) r
     GROUP BY r.agent, r.user_id, r.session_id, r.memory_key
