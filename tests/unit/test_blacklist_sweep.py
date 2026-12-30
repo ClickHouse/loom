@@ -6,7 +6,7 @@ import hashlib
 import json
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -17,7 +17,7 @@ from server.memory.app import blacklist_sweep as bs
 from server.memory.store import pg_memory
 from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.pg_memory import AdmissionContendedError
-from server.observability import ledger
+from server.observability import degradations, ledger
 from server.transport.http import server_timing_header
 
 
@@ -648,7 +648,7 @@ async def test_a_row_that_keeps_moving_is_answered_in_error_after_the_others_lan
     store = _Heads(monkeypatch, dict.fromkeys(("m0", "m1", "m2", "h1", "p1"), "a secret"))
     store.moves = {"m0": 10**6}
     if authority:
-        _parked_page(monkeypatch, pg_memory.ParkedHead("a", 1, "p1", "a secret"))
+        _sweep_stores(monkeypatch, pg_memory.ParkedHead("a", 1, "p1", "a secret"))
     res = await _sweep([*_matched("m0", "m1", "m2"), *_matched("h1", ns="a~derived", served=0)])
     assert set(store.heads) == ({"m0"} if authority else {"m0", "p1"})
     assert store.calls.count(["m0"]) == CONTENDED_TRIES
@@ -658,13 +658,15 @@ async def test_a_row_that_keeps_moving_is_answered_in_error_after_the_others_lan
     assert res.error.startswith("ADMISSION_CONTENDED")
 
 
-def _parked_page(
+def _sweep_stores(
     monkeypatch: pytest.MonkeyPatch, *parked: Any, postgres: bool = True
 ) -> list[tuple[Any, ...]]:
-    """The Postgres authority (with `postgres` False, ClickHouse alone), with ClickHouse
-    level with it and `parked` its parked heads. Each read here is a statement on the
-    request bound, as its store client counts it. Returns the governance records the sweep
-    writes, as (kind, org, namespace, filed_on, body)."""
+    """The stores a sweep reads beside its match query: the Postgres authority (with
+    `postgres` False, ClickHouse alone), level with ClickHouse and holding `parked` as its
+    parked heads, a label scope that reads the namespace alone, a protection gate that
+    protects nothing, and a governance journal that keeps what it records. Each read here
+    is a statement on the request bound, as its store client counts it. Returns the
+    governance records the sweep writes, as (kind, org, namespace, filed_on, body)."""
     from server.core import pg
     from server.memory.app.search import pg_validation
 
@@ -789,16 +791,32 @@ def _statement(rows: int = 0, *, postgres: bool = False) -> None:
 _IDENTITY = {"org": "o", "namespace": "a", "agent": "-", "user_id": "-", "session_id": "-"}
 
 
+class _Observed(NamedTuple):
+    """What the caller of a sweep observes of it, or what follows from it."""
+
+    answer: dict[str, Any]
+    # The `Server-Timing` header.
+    timing: str
+    # The ledger row's arguments.
+    args: dict[str, str]
+    # The ClickHouse and Postgres statements the request counted.
+    statements: tuple[int, int]
+    # Whether the ledger row withholds the call's arguments (`request_work.args_withheld`).
+    withheld: bool
+    # The labels the request noted for its audit rows.
+    labels: dict[tuple[str, str, str], list[dict[str, Any]]]
+    # Whether the idempotency row reads it as one that touched a labelled row.
+    touched: bool
+    # The notes the response lists as `degraded` (`degradations.current`).
+    degraded: list[str]
+
+
 async def _requested(
     monkeypatch: pytest.MonkeyPatch, entry: str, matched: list[dict[str, Any]]
-) -> tuple[Any, ...]:
+) -> _Observed:
     """`entry` (`blacklist.sweep` with pattern `p`, or `blacklist.add` of it with `sweep`)
     in an HTTP request of its own, over a store whose match query returns `matched`: what
-    its caller observes of it. That is the answer, the `Server-Timing` header, the ledger
-    row's arguments, whether the row withholds the call's arguments
-    (`request_work.args_withheld`), the labels the request noted for its audit rows, and
-    whether the idempotency row reads it as one that touched a labelled row
-    (`request_work.touched_labelled`)."""
+    its caller observes of it."""
     import server.memory.app.blacklist as h
     from server.auth import authz
     from server.memory.api.models_blacklist import BlacklistAddInput, BlacklistSweepInput
@@ -840,6 +858,7 @@ async def _requested(
         )
     with request_work.http_owner({}):
         bag = request_work.begin()
+        degradations.begin()
         if entry == "sweep":
             out = await h.handle_blacklist_sweep(call)  # type: ignore[arg-type]
         else:
@@ -847,6 +866,7 @@ async def _requested(
         timing = server_timing_header(5, narrowed=False)
         withheld = request_work.args_withheld("o")
         touched = request_work.touched_labelled()
+        degraded = degradations.current()
         ledger.emit_agent_event(
             op_name=op,
             identity=_IDENTITY,
@@ -858,8 +878,16 @@ async def _requested(
             result=out,
         )
     (row,) = rows
-    statements = (bag.ch_statements, bag.pg_statements)
-    return out.model_dump(), timing, row.args, statements, withheld, bag.row_labels, touched
+    return _Observed(
+        answer=out.model_dump(),
+        timing=timing,
+        args=row.args,
+        statements=(bag.ch_statements, bag.pg_statements),
+        withheld=withheld,
+        labels=bag.row_labels,
+        touched=touched,
+        degraded=degraded,
+    )
 
 
 @pytest.mark.parametrize("entry", ["sweep", "add"])
@@ -875,7 +903,7 @@ async def test_matches_the_caller_cannot_read_leave_nothing_it_observes(
     counts, which `cost.summary` joins by request id, and whether its removal is recorded at
     all. They are also the labels their tombstones note on the request, which would drop
     the call's arguments from its ledger row and mark its idempotency row as one that
-    touched a labelled row. Each entry point and authority is compared with the same sweep
+    touched a labelled row, and the `degraded` notes of its response. Each entry point and authority is compared with the same sweep
     in a store without them, and the matches are tombstoned all the same."""
     read = [_SERVED] if reads else []
     parked = [pg_memory.ParkedHead("a", 1, "p1", "a secret")] if postgres and reads else []
@@ -883,20 +911,22 @@ async def test_matches_the_caller_cannot_read_leave_nothing_it_observes(
     hidden_parked = [pg_memory.ParkedHead("a~derived", 2, "ph", "the secret")] if postgres else []
     seen: list[tuple[Any, ...]] = []
     for matched, heads in ((read, parked), ([*read, *hidden], [*parked, *hidden_parked])):
-        records = _parked_page(monkeypatch, *heads, postgres=postgres)
+        records = _sweep_stores(monkeypatch, *heads, postgres=postgres)
         ids = [str(r["memory_id"]) for r in matched] + [head.memory_id for head in heads]
         store = _Heads(monkeypatch, dict.fromkeys(ids, "a secret"))
         logged = _logged(monkeypatch)
         observed = await _requested(monkeypatch, entry, matched)
-        seen.append((*observed, records, store.announced, store.drops, list(logged)))
+        seen.append((observed, records, store.announced, store.drops, list(logged)))
         assert not store.heads  # every match is tombstoned, those the caller cannot read too
     without, beside_hidden = seen
     assert beside_hidden == without
-    answer, timing, args, _, withheld, labels, touched, records, *_ = without
-    assert answer["matched" if entry == "sweep" else "swept"] == (1 + postgres if reads else 0)
-    assert "ch;" not in timing and "pg;" not in timing
-    assert not any(k.startswith(("out_ch_", "out_pg_")) for k in args)
-    assert (withheld, labels, touched) == (False, {}, False)
+    observed, records, *_ = without
+    swept = observed.answer["matched" if entry == "sweep" else "swept"]
+    assert swept == (1 + postgres if reads else 0)
+    assert "ch;" not in observed.timing and "pg;" not in observed.timing
+    assert not any(k.startswith(("out_ch_", "out_pg_")) for k in observed.args)
+    assert (observed.withheld, observed.labels, observed.touched) == (False, {}, False)
+    assert observed.degraded == []
     assert [record[0] for record in records] == ["blacklist.sweep"]
 
 

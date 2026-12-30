@@ -383,11 +383,11 @@ async def sweep_pattern(
             pattern_id, len(found) + unseen, len(landed), truncated, error, protected=len(kept)
         )
 
-    # The record names the pattern, which the journal seals: replayed, it tombstones what
-    # the pattern matches. A long one is named by its SHA-256; its row keeps the text. A
-    # sweep that matches nothing is recorded too: a record only when it matched would say
-    # whether it matched rows the caller cannot read, and under Postgres the parked heads
-    # are judged page by page inside it.
+    # The record names the pattern, which the journal seals; `loom reconcile` lists it for
+    # re-issue. A long one is named by its SHA-256; its row keeps the text. A sweep that
+    # matches nothing is recorded too: a record only when it matched would say whether it
+    # matched rows the caller cannot read, and under Postgres the parked heads are judged
+    # page by page inside it.
     removal = governance_journal.removal(
         "blacklist.sweep",
         org=org,

@@ -101,10 +101,10 @@ which records for an owner that holds none. An allowed `knowledge.bulk_delete` r
 every source it names, found or not. Replaying such a record removes nothing. A blacklist
 sweep records whatever it matched under the ClickHouse authority too: it also removes
 matches its caller cannot read, and a record written only when it matched would say
-whether there were any. `loom reconcile` has no replay of a sweep: the restored blacklist
-need not hold its pattern, since a pattern added after the governance group's point, by
-`blacklist.add` with `sweep` for one, is not in it. So it lists each sweep record from the
-replay start, one that matched nothing included, for re-issue, exit 3, but after a
+whether there were any. `loom reconcile` has no replay of a sweep: its record does not say
+which matches the call left live (rows past its 5,000-row page, contended rows, protected
+rows), so a replay would remove more than the call did. It lists each sweep record from
+the replay start, one that matched nothing included, for re-issue, exit 3, but after a
 ClickHouse restore under the Postgres authority, where the republication carries it
 ([replay after a restore](#replay-after-a-restore)).
 
