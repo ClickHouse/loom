@@ -66,6 +66,8 @@ def test_digest_row_carries_links_and_session_into_the_hit() -> None:
             user_id=None,
             query_vec=[0.1],
             embedding_model="m",
+            session_id=None,
+            session_ids=[],
         )
     )
     assert len(hits) == 1 and hits[0].source == "summary"
@@ -104,6 +106,8 @@ def test_digest_leg_keeps_to_the_run_when_scoped() -> None:
             query_vec=[0.1],
             embedding_model="m",
             run_id="run-7",
+            session_id=None,
+            session_ids=[],
         )
     )
     sql, params = ch.calls[0]
@@ -119,6 +123,8 @@ def test_digest_leg_keeps_to_the_run_when_scoped() -> None:
             user_id=None,
             query_vec=[0.1],
             embedding_model="m",
+            session_id=None,
+            session_ids=[],
         )
     )
     sql, params = ch.calls[0]

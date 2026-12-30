@@ -223,6 +223,99 @@ async def test_bulk_review_uses_hashes_from_the_compared_objects(
 
 
 @pytest.mark.asyncio
+async def test_an_agent_can_ask_for_conflict_advice_without_settling_the_pair(
+    control_plane_url, mint_test_token
+) -> None:
+    import httpx
+    from loom import Agent
+
+    from tests.integration._catalog import mcp, mcp_request
+
+    org = unique_org("pair-advice")
+    ns = "limits"
+    scope = {"org": org, "namespace": ns}
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin", "writer"])
+    viewer = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="reader")
+    async with (
+        Agent(**scope, agent="t", base_url=control_plane_url, api_key=admin) as a,
+        httpx.AsyncClient(base_url=control_plane_url) as client,
+    ):
+        await a.namespaces.register(
+            owner_email="test-suite",
+            conflict_threshold=0.60,
+            default_conflict_policy="manual_review",
+        )
+        ids = []
+        for key, attempts in [("limit", 12), ("other", 40)]:
+            result = await a.memory.set(
+                key,
+                f"The maximum retry count for the sync service is {attempts} attempts per batch.",
+                memory_type="semantic",
+                labels=[],
+                wait_for_verdict=True,
+            )
+            ids.append(result["memory_id"])
+            await _wait_for_embedding(a, "maximum retry count", key)
+
+        async def open_pair():
+            page = await a.transport.post("/v1/conflicts.list", {**scope, "fresh": True})
+            return {r["memory_id"]: r["version_text"] for r in page["rows"]}
+
+        async def linked():
+            versions = await open_pair()
+            return versions if len(versions) == 2 else None
+
+        before = await eventually(linked, description="both versions in the review queue")
+        assert set(before) == set(ids)
+        pair = {**scope, "memory_id": ids[0], "peer_id": ids[1]}
+        op = "conflicts.propose_revision"
+        request = {"op": op, "arguments": pair}
+        saved = await a.transport.post("/v1/" + op, pair)
+        assert [r["memory_id"] for r in saved["memories"]] == ids
+        assert [s["decision"] for s in saved["suggestions"]] == ["allow"]
+        for toolset in ("coding", "readonly"):
+            reply = await mcp(client, viewer, "loom_op", request, "?toolset=" + toolset)
+            assert {field: reply[field] for field in saved} == saved
+        other = await mcp(
+            client,
+            viewer,
+            "loom_op",
+            {"op": op, "arguments": {**pair, "peer_id": str(uuid.uuid4())}},
+            "?toolset=coding",
+        )
+        assert [m["memory_id"] for m in other["memories"]] == ids[:1]
+        assert not other.get("suggestions") and "No open pair" in other["note"]
+
+        limited = mint_test_token(
+            org=org, namespaces=[ns], roles=["viewer"], read_scope="own_user", read_user_id="one"
+        )
+        # The fixture's default subject owns this namespace through a direct grant.
+        outside = mint_test_token(
+            org=org, namespaces=["elsewhere"], roles=["viewer"], subject="outside"
+        )
+        for token, call, code in (
+            (limited, request, "AUTH_INSUFFICIENT"),
+            (outside, request, "NAMESPACE_NOT_ACCESSIBLE"),
+            (
+                viewer,
+                {"op": "conflicts.resolve", "arguments": {**pair, "decision": "allow"}},
+                "AUTH_INSUFFICIENT",
+            ),
+        ):
+            response = await mcp_request(
+                client,
+                token,
+                "tools/call",
+                {"name": "loom_op", "arguments": call},
+                "?toolset=coding",
+            )
+            refused = response.json()["result"]
+            assert refused["isError"] and refused["structuredContent"]["code"] == code, refused
+            assert "maximum retry count" not in response.text
+        assert await open_pair() == before
+
+
+@pytest.mark.asyncio
 async def test_conflict_advice_reads_the_pair_from_the_later_restore(
     control_plane_url, mint_test_token
 ) -> None:
@@ -284,11 +377,13 @@ async def test_conflict_advice_reads_only_the_context_its_writer_requested(
     monkeypatch, mint_test_token
 ) -> None:
     """A private copy gives its writer context. It never calls for a conflict decision."""
+    import httpx
     from loom import Agent
 
     from server.core.ch import get_client
     from server.knowledge.domain.access_list import AccessList
     from tests.integration import _mirrored_copy
+    from tests.integration._catalog import mcp
     from tests.integration._in_process import listening
     from tests.integration.label_world import boot_label_loader
     from tests.integration.per_item_world import AGENT, ENG, R1, add_people, email, grant_people
@@ -335,14 +430,23 @@ async def test_conflict_advice_reads_only_the_context_its_writer_requested(
                 return str(kept["memory_id"]) if kept["found"] else None
 
             mid = await eventually(ready, description="the copy the writer can read")
-            for mode, expected in (("own", True), (False, False)):
-                advice = await a.transport.post(
-                    "/v1/conflicts.propose_revision",
-                    {**scope, "memory_id": mid, "include_per_item": mode},
-                )
-                assert advice["found"] is expected
-                assert [row["value"] for row in advice["memories"]] == ([text] if expected else [])
-                assert not advice["suggestions"]
+            async with httpx.AsyncClient(base_url=url) as client:
+                for mode, expected in (("own", True), (False, False)):
+                    args = {**scope, "memory_id": mid, "include_per_item": mode}
+                    api = await a.transport.post("/v1/conflicts.propose_revision", args)
+                    agent = await mcp(
+                        client,
+                        token,
+                        "loom_op",
+                        {"op": "conflicts.propose_revision", "arguments": args},
+                        "?toolset=coding",
+                    )
+                    for advice in (api, agent):
+                        assert advice["found"] is expected
+                        assert [row["value"] for row in advice["memories"]] == (
+                            [text] if expected else []
+                        )
+                        assert not advice["suggestions"]
 
 
 @pytest.mark.asyncio
@@ -663,8 +767,15 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
     in Loom, whole and under `fields`, where each row keeps its `memory_id`.
     Fails when the write answers `active` for the row it stored as `conflicted`, or when
     the listing names a class for the row written in Loom, none for the copied row, or
-    leaves `memory_id` out under `fields`."""
+    leaves `memory_id` out under `fields`, or when the advice serves the copied text to
+    an agent without a fence."""
+    import json
+
+    import httpx
     from loom import Agent
+
+    from tests.integration._catalog import mcp_request
+    from tests.integration._mcp_revisions import SESSION, stateless
 
     ns = f"conf-{uuid.uuid4().hex[:6]}"
     tok = mint_test_token(org=ORG, namespaces=[ns], roles=["admin"])
@@ -714,6 +825,49 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
         named = {r["memory_id"]: r.get("source_class") for r in page["rows"]}
         assert named == {written["memory_id"]: "external", held["memory_id"]: None}
     assert all("value" in r and "version" not in r for r in lean["rows"])
+    # A copied value needs a fence whether the caller targets it or its peer.
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as client:
+        plugin = {"name": "claude-code", "version": "1"}
+        query = "?toolset=coding"
+        opened = await mcp_request(
+            client,
+            tok,
+            "initialize",
+            {"protocolVersion": SESSION, "capabilities": {}, "clientInfo": plugin},
+            query,
+        )
+        for target, peer in ((held, written), (written, held)):
+            pair = {
+                "org": ORG,
+                "namespace": ns,
+                "memory_id": target["memory_id"],
+                "peer_id": peer["memory_id"],
+            }
+            call = {"op": "conflicts.propose_revision", "arguments": pair}
+            params = {"name": "loom_op", "arguments": call}
+            replies = (
+                await mcp_request(
+                    client,
+                    tok,
+                    "tools/call",
+                    params,
+                    query,
+                    session=opened.headers["mcp-session-id"],
+                ),
+                await stateless(client, tok, "tools/call", params, client=plugin, query=query),
+            )
+            for reply in replies:
+                result = reply.json()["result"]
+                assert not result["isError"], result
+                text = json.loads(result["content"][0]["text"].splitlines()[-1])
+                for body in (text, result["structuredContent"]):
+                    rows = {r["memory_id"]: r for r in body["memories"]}
+                    copied = rows[written["memory_id"]]
+                    assert copied["value"].startswith("<<data value ")
+                    assert "\nDeploys go out on Thursday\n<</data " in copied["value"]
+                    assert copied["source_class"] == "external"
+                    assert rows[held["memory_id"]]["value"] == "Deploys go out on Tuesday"
+    assert {r["memory_id"]: r.get("source_class") for r in advice["memories"]} == named
 
 
 @pytest.mark.asyncio
