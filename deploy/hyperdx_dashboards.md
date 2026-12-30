@@ -479,21 +479,21 @@ Outcome is an enum of the values below, counted in
 `memory/app/set_commit.count_write` and, for the entries of a batch, in
 `memory/app/bulk_set._bulk_record_write_metrics`:
 
-| Outcome               | Means                                                                                                                                                                  |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `created`             | a write to a key with no live version (a new key, or one written again after a delete), or on the point path to one whose live version the caller's label scope hides  |
-| `updated`             | a new version over a live version of the key, or on the bulk/extract path over the version an earlier entry of the same batch wrote                                    |
-| `merged`              | canonical-form match — caller restated something Loom already knew, **no row inserted**                                                                                |
-| `duplicate`           | very-high similarity but canonical mismatch; inserted with `status='duplicate'`                                                                                        |
-| `conflicted`          | close-but-different peers; inserted and both sides flagged                                                                                                             |
-| `rejected`            | a refusal no other row names: a pinned row (409 PINNED_CONFLICT), a required suite (409 CHECKS_REQUIRED), any other 4xx, an entry past a call's bound on writes alone  |
-| `blacklisted`         | value matched a blacklist pattern (422 BLACKLISTED)                                                                                                                    |
-| `too_large`           | value exceeded `char_limit` (422 CHAR_LIMIT_EXCEEDED); on the bulk/extract path only for an entry written alone for its label                                          |
-| `precondition_failed` | `if_match_sha256` did not match the live row (409)                                                                                                                     |
-| `protected`           | a person pinned or verified the memory, and only people change it in this namespace (423 LOCKED, `reason: memory_protected`); the bulk/extract path skips the entry    |
-| `error`               | any other failure — a CH outage or a namespace-config bug, not a policy refusal (`rejected`); on the bulk/extract path only for an entry written alone for its label   |
-| `unchanged`           | bulk/extract path only: a byte-identical restatement skipped by the re-ingest gate. Distinct from `merged`, which is a canonical-form match with a row of another key. |
-| `deduplicated`        | bulk/extract path only: a new key whose bytes a live row of the same agent and user holds, under any key in any session; that row is reinforced, **no row inserted**   |
+| Outcome               | Means                                                                                                                                                                                                                                                                                                                |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `created`             | a write to a key with no live version (a new key, or one written again after a delete), or on the point path to one whose live version the caller's label scope hides                                                                                                                                                |
+| `updated`             | a new version over a live version of the key, or on the bulk/extract path over the version an earlier entry of the same batch wrote                                                                                                                                                                                  |
+| `merged`              | canonical-form match — caller restated something Loom already knew, **no row inserted**                                                                                                                                                                                                                              |
+| `duplicate`           | very-high similarity but canonical mismatch; inserted with `status='duplicate'`                                                                                                                                                                                                                                      |
+| `conflicted`          | close-but-different peers; inserted and both sides flagged                                                                                                                                                                                                                                                           |
+| `rejected`            | a refusal no other row names: a pinned row (409 PINNED_CONFLICT), a required suite (409 CHECKS_REQUIRED), any other 4xx, an entry past a call's bound on writes alone                                                                                                                                                |
+| `blacklisted`         | value matched a blacklist pattern (422 BLACKLISTED)                                                                                                                                                                                                                                                                  |
+| `too_large`           | value exceeded `char_limit` (422 CHAR_LIMIT_EXCEEDED); on the bulk/extract path only for an entry written alone for its label                                                                                                                                                                                        |
+| `precondition_failed` | `if_match_sha256` did not match the live row (409)                                                                                                                                                                                                                                                                   |
+| `protected`           | a person pinned or verified the memory, and only people change it in this namespace (423 LOCKED, `reason: memory_protected`); the bulk/extract path skips the entry                                                                                                                                                  |
+| `error`               | any other failure — a CH outage or a namespace-config bug, not a policy refusal (`rejected`); on the bulk/extract path only for an entry written alone for its label, not sent since an earlier one of its key or the batch before it failed, or in a batch whose commit's answer was lost, so that it may be stored |
+| `unchanged`           | bulk/extract path only: a byte-identical restatement skipped by the re-ingest gate. Distinct from `merged`, which is a canonical-form match with a row of another key.                                                                                                                                               |
+| `deduplicated`        | bulk/extract path only: a new key whose bytes a live row of the same agent and user holds, under any key in any session; that row is reinforced, **no row inserted**                                                                                                                                                 |
 
 The four refusal outcomes of `_WRITE_OUTCOME_BY_ERROR_CODE` are mapped once at
 the handler boundary from the `code` of the raised refusal, not counted at
@@ -507,13 +507,14 @@ The bulk/extract path counts each entry of a batch once, after the batch's
 verdicts are settled, under the outcome a write that waits for its verdict
 counts on the point path for the same verdict or refusal; an entry skipped for
 a text its writer dropped in review before counts `rejected`. A batch that
-fails before then counts none of its entries, where the point path counts
+fails before its commit counts none of its entries, where the point path counts
 `too_large`, `rejected` or `error`: an entry over its `char_limit` or the
 org's quota refuses the whole call, and a 5xx ends it; an entry
 [written alone](../docs/architecture/labels.md#each-entry-of-a-bulk-write) for
-its label is a point-path write and counts as one. A settle that raises still
-counts each entry, under the verdict stamped before it, so a conflict whose
-mark was never tried counts `conflicted`.
+its label is a point-path write and counts as one. When the settle, or another
+step after the commit, raises, each entry is still counted, under the verdict
+stamped before it, so a conflict whose mark was never tried counts
+`conflicted`.
 
 `conflicted` counts the `conflict` verdict, not the row's status, for a write
 that waits for its verdict and for a batch. A write that would retire an older

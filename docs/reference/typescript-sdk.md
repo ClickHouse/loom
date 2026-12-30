@@ -257,15 +257,16 @@ is sent and stored unlabelled whatever the option.
 While `timeoutMs` is unset, an op the server declares a longer client timeout for
 (`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets that
 per attempt: 300 s for `memory.redact`, `erasure.request`, `collection.delete`,
-`knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview`, `erasure.export`
-and `knowledge.synthesize`, the time Node's built-in `fetch` waits for response headers.
+`knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview`, `erasure.export`,
+`knowledge.synthesize` and `memory.bulk_set`, the time Node's built-in `fetch` waits for response headers.
 Under the Postgres storage authority each of the first five can wait inside the call until
 no server process can still be copying what it removes into ClickHouse
 ([publication](../architecture/storage-authority.md#publication)); the preview runs its
 selection proof inline, up to 242 s ([source
 registration](../architecture/mcp-source-worker-boundary.md#source-registration)); an
-export runs its seven section reads one after another; and a synthesis ends within 240 s,
-the rest being a reserve for the steps before its answer is sent. A client-wide
+export runs its seven section reads one after another; a synthesis ends within 240 s,
+the rest being a reserve for the steps before its answer is sent; and a bulk write can
+wait for the publication of each entry it writes alone, about 255 s in all. A client-wide
 `timeoutMs` applies to every op, these included; a per-call `timeoutMs` changes one call
 alone. On Node, an attempt longer than 300 s needs a `fetch` whose dispatcher waits as
 long for headers.
