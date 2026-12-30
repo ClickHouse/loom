@@ -1463,7 +1463,8 @@ async def test_a_renewal_that_raises_cancels_the_rest_of_its_source(named, monke
     assert [(r.state, r.rows) for r in result.legs] == [("unavailable", 0)]
 
 
-async def test_one_hung_renewal_keeps_the_other_sources_hits(named, monkeypatch):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_one_hung_renewal_keeps_the_other_sources_hits(named, monkeypatch, idle_clock):
     monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_s", 1.0)
     named.add("hung")
     named.add("fine")
@@ -1477,7 +1478,7 @@ async def test_one_hung_renewal_keeps_the_other_sources_hits(named, monkeypatch)
     async with _request(named.auth):
         result = await live_search.search("org", ["allowed"], "question", top_k=4)
         assert await live_search.publish(result) is result
-        assert time.monotonic() <= result.deadline + 0.25
+        assert idle_clock.monotonic() <= result.deadline + 0.25
     assert [hit.id for hit in result.hits] == ["fine-0"]
     assert [(r.source_name, r.state, r.reason, r.rows) for r in result.legs] == [
         ("hung", "cut_off", "deadline", 0),
@@ -1596,7 +1597,8 @@ async def test_the_summary_view_of_sixteen_searched_sources_fits_its_bound(named
     ]
 
 
-async def test_one_sources_renewals_run_four_at_a_time(named, monkeypatch):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_one_sources_renewals_run_four_at_a_time(named, monkeypatch, idle_clock):
     named.add("wide", hits=10)
     running = peak = 0
 
@@ -1611,9 +1613,9 @@ async def test_one_sources_renewals_run_four_at_a_time(named, monkeypatch):
     monkeypatch.setattr(live_search.live_provider_search, "revalidate", revalidate)
     async with _request(named.auth):
         result = await live_search.search("org", ["allowed"], "question", top_k=10)
-        began = time.monotonic()
+        began = idle_clock.monotonic()
         assert await live_search.publish(result) is result
-        assert time.monotonic() - began < 0.4
+        assert idle_clock.monotonic() - began < 0.4
     assert peak == 4 and len(result.hits) == 10
 
 
