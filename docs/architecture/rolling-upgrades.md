@@ -27916,11 +27916,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`predicates.USER_LISTED_KEY_LIST`), and N's census counts the two tables by that
       list. Rule 1080 says which keys a row lists on each build; a row either build stored
       lists each hit under the hit's own key, which N's steps match. So those rows are
-      deleted by a step build N runs. One of the four row steps that either build recorded
-      as completed is not run again, unless the saga's last census counted a row of one of
-      its tables, and an answer step not unless it counted a row of its table. No operator
-      step: a `user_id` erasure requested once every replica runs N deletes by every key.
-      A rollback restores N-1's statements, and nothing is left behind.
+      deleted by a step build N runs. One of the four row steps or an answer step that
+      either build recorded as completed is run again only when the saga's last census
+      counted a row of a table it owns in the user scope; a copy the census counted runs
+      `memory.retire` again, which owns `loom.shared` there. No operator step: a `user_id`
+      erasure requested once every replica runs N deletes by every key. A rollback
+      restores N-1's statements, and nothing is left behind.
       `tests/unit/test_erasure_cache_key_axis.py`, `tests/unit/test_erasure_step_order.py`
       and `tests/unit/test_shared_heads_erasure.py` check N's side; the mixed-version gate
       does not check this rule.
