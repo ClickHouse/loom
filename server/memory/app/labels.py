@@ -68,7 +68,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
@@ -90,7 +90,6 @@ from server.core import (
 )
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import uncounted_in_request
-from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     RUN_INCOMPLETE_NEXT_STEP,
@@ -132,7 +131,7 @@ from server.memory.api.models_labels import (
     WayForward,
     Withheld,
 )
-from server.memory.app import run_reads
+from server.memory.app import after_write, run_reads
 from server.memory.domain import labels as rules
 from server.memory.domain.labels import (
     SUPERSEDED_TRACE,
@@ -2824,24 +2823,43 @@ async def document_pair[D](org: str, namespace: str, rows: Sequence[D]) -> Pair[
     return pair
 
 
-async def supersede_other_name(rows: Sequence[MemoryRow], op: str, *, hidden: bool = False) -> None:
+async def supersede_other_name(rows: Sequence[MemoryRow], op: str) -> None:
     """Tombstone `rows`, a key's live versions under the other name than the row a keyed
     write or a copy by `op` stored, with their vectors and chunks
     (`handlers.tombstone_unannounced`, `SUPERSEDED_TRACE`): the key lives on in that row,
     so nothing else derived from it goes. A failure is logged and left: the row stands,
-    and reads resolve the two names by the served version. `hidden`: versions the request
-    is not served, which a write at a new key has none of, so their tombstones are private
-    work: none of their statements counts for the request, and none of their spans or log
-    lines, a failure's included, is recorded."""
+    and reads resolve the two names by the served version."""
     if not rows:
         return
     from server.memory.app.handlers import tombstone_unannounced
 
-    with private_work() if hidden else nullcontext():
-        try:
-            await tombstone_unannounced(rows, trace=SUPERSEDED_TRACE, op=op, superseded=True)
-        except Exception as e:  # noqa: BLE001 — the stored row stands; reads resolve the pair
-            log.warning("%s: a version under the other name was left: %s", op, error_summary(e))
+    try:
+        await tombstone_unannounced(rows, trace=SUPERSEDED_TRACE, op=op, superseded=True)
+    except Exception as e:  # noqa: BLE001 — the stored row stands; reads resolve the pair
+        log.warning("%s: a version under the other name was left: %s", op, error_summary(e))
+
+
+def supersede_hidden(rows: Sequence[MemoryRow], op: str) -> None:
+    """`supersede_other_name` of `rows`, versions under the other name that the request is
+    not served, which a write at a new key has none of, as the process's work after the
+    answer rather than the request's. It is a task the request does not wait for
+    (`after_write.schedule`, whose `drain` lets it land at shutdown), queued with no
+    request bag bound, so it is no step of the request (`write_trace.timed_step`), and run
+    uncounted (`ch.uncounted_in_request`): its statements, under Postgres its commit and
+    the wait for its publication included, count for no request and add nothing to its
+    time, carry the op and no request id in `system.query_log`, and record no span. Its
+    log lines, a failure's warning included, are logged once it ends, for the operator.
+    The caller's row is stored first; a crash or a failure before the tombstone lands
+    leaves two live versions, which reads resolve by the served one."""
+    if not rows:
+        return
+    with request_work.bind(None):
+        after_write.schedule(_supersede_uncounted(rows, op), name=f"{op}.supersede-hidden")
+
+
+async def _supersede_uncounted(rows: Sequence[MemoryRow], op: str) -> None:
+    with uncounted_in_request():
+        await supersede_other_name(rows, op)
 
 
 # The label sets and removal entries this process stored or found live, so a later write

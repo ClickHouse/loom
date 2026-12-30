@@ -4219,29 +4219,29 @@ tombstoned one included.
   tombstoned with its vectors and chunks (`handlers.tombstone_unannounced`, `source_trace`
   `superseded:label`), drawn over the version read. What follows the key (a procedure's
   run ledger, the summaries that cite it, its kind records) stays with the new row. The
-  tombstone sends no webhook and refuses no value. On `memory.set` the tombstone of a
-  version the caller is not served is private work, since a write at a new key sends
-  none: its statements, a Postgres commit's included, count in no part of `Server-Timing`
-  and in none of the request's ledger row's figures, and its spans and log lines, a
-  failure's included, are not recorded, so a write over a key whose only live version is
-  such a one answers and counts as a write at a new key, though the request's time
-  includes the tombstone. On ClickHouse it writes no audit row,
-  which would name a version the caller may not be served: the write's own row records
-  the key. Under the Postgres authority each tombstone is a commit of its own after the
-  row's, which writes the hash-only `memory.revision` row every committed version has,
-  under the version's own name. It cannot join the row's commit: a commit's idempotency
-  record lists every revision it committed and a retry is answered from it, and the
-  erasure and refused-value checks judge every row of a commit, so either would answer
-  over a version the caller is not served. A failure to tombstone is logged and leaves the
-  stored row: writing first means a crash or failure between the two leaves two live
-  versions, which reads resolve by the served one; the reverse order could remove a
-  version without its replacement. A proposal retires no fact: it is refused
-  `KEY_HOLDS_FACT` over an accepted fact in any version of the key the caller is served,
-  under either name, and an accepted version under the other name that the caller is not
-  served stays live. The guard reads every identity's facts under both names through the
-  label scope, in one statement that stops at the first, so a fact the caller reads
-  refuses the proposal and one carrying a removal the caller does not hold refuses
-  nothing. On ClickHouse a record write supersedes the active
+  tombstone sends no webhook and refuses no value. On ClickHouse it writes no audit row,
+  which would name a version the caller may not be served: the write's own row records the
+  key. Under the Postgres authority each tombstone is a commit of its own after the row's,
+  which writes the hash-only `memory.revision` row every committed version has, under the
+  version's own name. It cannot join the row's commit: a commit's idempotency record lists
+  every revision it committed and a retry is answered from it, and the erasure and
+  refused-value checks judge every row of a commit, so either would answer over a version
+  the caller is not served. On `memory.set` a version the caller is not served is
+  tombstoned after the answer, as the process's work and not the request's
+  (`labels.supersede_hidden`), since a write at a new key tombstones none. The request
+  does not wait for it, so it adds nothing to the time `Server-Timing`, the ledger row and
+  the write trace measure, and none of its statements, under the Postgres authority its
+  commit and the wait for its publication included, counts for the request or records a
+  span; in `system.query_log` they carry the op and no request id. A failure to tombstone
+  is logged for the operator and leaves the stored row: writing first means a crash or
+  failure between the two leaves two live versions, which reads resolve by the served one;
+  the reverse order could remove a version without its replacement. A proposal retires no
+  fact: it is refused `KEY_HOLDS_FACT` over an accepted fact in any version of the key the
+  caller is served, under either name, and an accepted version under the other name that
+  the caller is not served stays live. The guard reads every identity's facts under both
+  names through the label scope, in one statement that stops at the first, so a fact the
+  caller reads refuses the proposal and one carrying a removal the caller does not hold
+  refuses nothing. On ClickHouse a record write supersedes the active
   records under both names, and one served under the shadow is superseded without
   folding its fields into the new record; with `if_record_version` it holds the key's
   record lock from its read to its insert. Under the Postgres authority a record write
