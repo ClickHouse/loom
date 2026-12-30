@@ -638,6 +638,16 @@ _ONE_ROW = (
     ", toUInt8(version_now != 0 AND seen_at AND NOT seen_now) AS one_row,"
     " sum(one_row) OVER () AS seen_reinstate"
 )
+# Of named keys, the label of the version then of each key that comes into the caller's
+# reads, once for each key and label, on every row: the call's audit row names those keys
+# (`memory_keys`), so it carries their labels, those of keys past the bound too
+# (`namespace_rollback.note_seen`). At most one entry for each label set the caller reads
+# under each of at most 500 names.
+_INPUTS_THEN = ", argMax(input_namespaces, version) AS inputs_then"
+_SEEN_LABELS = (
+    ", groupUniqArrayIf((memory_key, at.label_set_id, at.reach_removed, inputs_then), one_row)"
+    " OVER () AS seen_labels"
+)
 # A key no plan writes: no head, or a delete over no version then. For the caller, a delete
 # over a version it does not read too.
 _SETTLED = "toUInt8(version_now = 0 OR version_at = 0 AND tombstoned_now)"
@@ -747,7 +757,9 @@ async def rollback_change_rows(
     version then (`seen_at`), so the bound and the count of protected keys are of
     those keys alone, and a head it does not read is never marked protected; a key
     that comes into its reads, its version then read and its head not (`one_row`),
-    comes after the others and is counted on each row (`seen_reinstate`); one that goes
+    comes after the others and is counted on each row (`seen_reinstate`), and with
+    `memory_keys` each row carries the labels of those keys' versions then, once for each
+    key and label (`seen_labels`: key, label set, removals, entries); one that goes
     out of them, its head read and its version then not, sorts as a key created since
     does; one whose head it reads is a delete over a version it does not read is settled.
     With `terms.unread`, the keys with a row the caller does not read.
@@ -787,6 +799,9 @@ async def rollback_change_rows(
             order = (
                 "greatest(protected_now, settled), one_row, memory_key, agent, user_id, session_id"
             )
+            if memory_keys:
+                version_label += _INPUTS_THEN
+                seen += _SEEN_LABELS
         params |= terms.params
     if page is not None:
         order = ", ".join(_PAGE_KEY)

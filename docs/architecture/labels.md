@@ -2278,11 +2278,15 @@ out of its reads and the version then of one that comes into them
 (`namespace_rollback.note_seen`), as its own write of a key created or deleted since notes
 the row it writes (`audit_label.note`). So its ledger row withholds its arguments
 (`ARGS_WITHHELD`) and its audit row carries the labels of the keys `memory_keys` names
-alike for both. A key counted as coming into the caller's reads past the read's bound,
-which the plan does not name, marks the request as one that touched a labelled row. The
-call logs one line, with the counts it answers. The rollback waits for the
-publication of the shadow as for the namespace's (`namespace_rollback.wait_published`), so
-its 503 `PROJECTION_BEHIND` can follow writes to rows the caller does not read.
+alike for both. With `memory_keys`, the change read also returns, on each row, the label
+of the version then of every named key that comes into the caller's reads, those past the
+read's bound too (`seen_labels`), and the call notes each under its key, so the audit row
+carries the same labels whatever the bound. Without names, a key counted as coming into
+the caller's reads past the bound marks the request as one that touched a labelled row:
+the audit row names no key. The call logs one line, with the counts it answers. The
+rollback waits for the publication of the shadow as for the namespace's
+(`namespace_rollback.wait_published`), so its 503 `PROJECTION_BEHIND` can follow writes to
+rows the caller does not read.
 
 The keys with a row the caller does not read, those of which it reads one row among them,
 are written once the call has answered, by `namespace_rollback.roll_back_apart`: a task of

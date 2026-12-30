@@ -965,6 +965,12 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     if c["vector"]:
         after = (shadow, "a", "-", "-", "k9")
         await M.slice_end(ORG, after, rows=5000, namespace_filter=shadow, memory_keys=named, ch=ch)
+    elif c["user_id"]:
+        # The caller's read of named keys, which carries the labels of those that come into
+        # its reads.
+        await M.rollback_change_rows(
+            ORG, shadow, 5, memory_keys=["k1"], terms=terms, keep_protected=True, **window, ch=ch
+        )
     await M.earliest_readable_version(ORG, NS, **window, ch=ch)
     await M.find_duplicate_clusters(ORG, NS, ch=ch)
     await M.chained_duplicates(ORG, await label_scope.scope(ORG, [NS]), ch=ch)

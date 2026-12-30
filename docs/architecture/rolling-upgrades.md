@@ -28464,10 +28464,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       of them is served it. An applied rollback on N leaves the `ch` and `pg` parts out of
       `Server-Timing` and the statement figures out of its ledger row, notes for its ledger
       and audit rows the row the caller reads of each key it counts that the task writes,
-      and logs one line with the counts it answers. N leaves out of the plan a key whose
-      head holds what its version then held, compared as a reinstatement writes each column,
-      so a rollback sent again goes on past the keys an earlier one returned, where N-1
-      plans them again. N-1 counts every key of the shadow, refuses the whole rollback 409
+      the version then of a named key that comes into its reads past the bound too, and
+      logs one line with the counts it answers. N leaves out of the plan a key whose head
+      holds what its version then held, compared as a reinstatement writes each column, so
+      a rollback sent again goes on past the keys an earlier one returned, where N-1 plans
+      them again. N-1 counts every key of the shadow, refuses the whole rollback 409
       `CHECKS_REQUIRED` or 422 for one of them, and writes them in the caller's batches. N-1
       takes no lease, so its rollback can write keys of a namespace while N's task writes
       them: each build writes a key over the head it read, by the same version then. While

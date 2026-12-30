@@ -42,11 +42,13 @@ pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 _NS, _SHADOW = "n", "n~derived"
-# Label sets: the caller's own kept rows, and another person's.
+# Label sets: the caller's own kept rows, another person's, and a third of the caller's.
 _MINE = (1, ("user:owner#kept",))
 _THEIRS = (2, ("user:someone#kept",))
+_OTHER = (3, ("user:owner#other",))
 _READS_MINE = label_scope.LabelScope(targets=(_NS,), shadows={_SHADOW: (1,)})
 _READS_BOTH = label_scope.LabelScope(targets=(_NS,), shadows={_SHADOW: (1, 2)})
+_READS_MINE_AND_OTHER = label_scope.LabelScope(targets=(_NS,), shadows={_SHADOW: (1, 3)})
 _PREFIX = "notes/"
 # The row kept for another person, under a key the caller may name.
 _HIDDEN = f"{_PREFIX}k"
@@ -161,6 +163,8 @@ class _World:
         ) -> list[dict[str, Any]]:
             note("changes", namespace)
             rows = []
+            # Of named keys, the label of each key that comes into the caller's reads.
+            labels: list[tuple[Any, ...]] = []
             after, upto = (page.after, page.upto) if page else (None, None)
             known = [*self.heads, *self.at, *self.history]
             for key in sorted({k for ns, k in known if ns == namespace}):
@@ -216,12 +220,23 @@ class _World:
                         row["settled"] = int(not head or gone and not then)
                         # A key that comes into the caller's reads: the version then alone.
                         row["one_row"] = int(bool(head) and then and not now)
+                        if row["one_row"] and memory_keys:
+                            labels.append(
+                                (
+                                    key,
+                                    was.label_set_id,
+                                    list(was.reach_removed),
+                                    list(was.input_namespaces),
+                                )
+                            )
                 rows.append(row)
             # Counted over every key, past the bound too.
-            counts = {
+            counts: dict[str, Any] = {
                 "protected": sum(r["protected_now"] for r in rows),
                 "seen_reinstate": sum(r.get("one_row", 0) for r in rows),
             }
+            if terms is not None and not terms.unread and memory_keys:
+                counts["seen_labels"] = labels
             for row in rows:
                 row |= counts
             if page is None:
@@ -1047,6 +1062,35 @@ async def test_a_key_that_goes_out_of_the_callers_reads_answers_as_one_created_s
     ]
 
 
+async def test_a_named_key_that_comes_into_the_callers_reads_past_the_bound_labels_its_audit_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller reads its own set and a third. Of the named keys, `a/x`, the caller's, was
+    created after the instant, and `c/z` holds a head kept for another person over a
+    version of the third set then, so it comes into the caller's reads. Applied with a
+    bound of one key, `c/z` falls past the read, and with none it is read. Fails when the
+    call's stored audit row carries other labels with the bound than without it: a row
+    that names `c/z` and counts it without its label is served to a reader of the
+    namespace who does not read that version."""
+    keys = ["a/x", "c/z"]
+    stored = []
+    for max_keys in (1, None):
+        world = _World(monkeypatch, _READS_MINE_AND_OTHER)
+        world.changed(_SHADOW, "a/x", _MINE, born=True)
+        world.changed(_SHADOW, "c/z", _OTHER, now=_THEIRS)
+        over = {"max_keys": max_keys} if max_keys else {}
+        try:
+            request_work.begin()
+            out = await _rollback(dry_run=False, memory_keys=keys, **over)
+        finally:
+            request_work._current.set(None)
+        assert (out.reinstate, out.remove, out.truncated) == (1, 1, False)
+        (own,) = [r for r in world.audited if not r.get("apart")]
+        stored.append(sorted(own[audit_label.FIELD], key=lambda e: e["label_set_id"]))
+    assert stored[0] == stored[1]
+    assert [(e["namespace"], e["label_set_id"]) for e in stored[1]] == [(_SHADOW, 1), (_SHADOW, 3)]
+
+
 async def test_the_callers_apply_logs_nothing_of_its_own(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1594,6 +1638,63 @@ async def test_the_change_read_keeps_the_keys_the_caller_sees_change_or_the_othe
         "i/born_gone",
     ]
     assert await read(label_scope.LabelScope(targets=(_NS,))) == []
+
+
+@needs_clickhouse
+async def test_the_change_read_of_named_keys_labels_those_that_come_into_the_callers_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On the tables: the caller reads its own set and a third. Of the keys it names, two
+    it reads whole, two come into its reads from versions of each set then, and one is
+    another person's; a key it does not name comes into its reads too. Fails when a read
+    of named keys bounded to the two it reads whole does not carry, on each row, the label
+    of the version then of each named key that comes into its reads, or carries another
+    key's, or when a read that names no key, or the pass's read, carries any."""
+    now = {"content_sha256": "now"}
+    history = [
+        (_SHADOW, "b/mine", 100, _MINE),
+        (_SHADOW, "c/kept_since", 100, _MINE),
+        (_SHADOW, "d/other_since", 100, _OTHER),
+        (_SHADOW, "e/theirs", 100, _THEIRS),
+        (_SHADOW, "f/unnamed", 100, _MINE),
+    ]
+    heads = [
+        (_SHADOW, "a/born_mine", 300, _MINE, now),
+        (_SHADOW, "b/mine", 300, _MINE, now),
+        (_SHADOW, "c/kept_since", 300, _THEIRS, now),
+        (_SHADOW, "d/other_since", 300, _THEIRS, now),
+        (_SHADOW, "e/theirs", 300, _THEIRS, now),
+        (_SHADOW, "f/unnamed", 300, _THEIRS, now),
+    ]
+    ch = LocalCH(
+        ddl("memory"),
+        ddl("memory_versions"),
+        _memory_rows("memory_versions", history + heads),
+        _memory_rows("memory", heads),
+    )
+    terms = await _terms(monkeypatch, _READS_MINE_AND_OTHER)
+    named = ["a/born_mine", "b/mine", "c/kept_since", "d/other_since", "e/theirs"]
+
+    async def rows(**kw: Any) -> list[dict[str, Any]]:
+        return await store.rollback_change_rows("o", _SHADOW, 200, ch=ch, **kw)
+
+    bounded = await rows(terms=terms, limit=1, memory_keys=named)
+    assert [r["memory_key"] for r in bounded] == ["a/born_mine", "b/mine"]
+    labels = {
+        (key, label_set_id, tuple(removed), tuple(inputs))
+        for r in bounded
+        for key, label_set_id, removed, inputs in r["seen_labels"]
+    }
+    assert labels == {
+        ("c/kept_since", _MINE[0], (), _MINE[1]),
+        ("d/other_since", _OTHER[0], (), _OTHER[1]),
+    }
+    assert {len(r["seen_labels"]) for r in bounded} == {2}
+    assert {r["seen_reinstate"] for r in bounded} == {2}
+    plan = svc.plan_rollback(bounded, limit=1)
+    assert sorted(plan.seen_labels) == sorted(tuple(label) for label in bounded[0]["seen_labels"])
+    for kw in ({"terms": terms}, {"terms": terms.others(), "memory_keys": named}):
+        assert all("seen_labels" not in r for r in await rows(**kw))
 
 
 @needs_clickhouse

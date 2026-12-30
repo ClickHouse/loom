@@ -268,14 +268,28 @@ async def note_seen(org: str, shadow: str, plan: svc.RollbackPlan, *, ch: Any) -
     unnoted after the answer: the head of a key that goes out of its reads, and the version
     then of one that comes into them. So they are noted as the call's own write of a key
     created or deleted since notes the row it writes. A row the caller's label scope no
-    longer admits is not noted. A key counted as coming into its reads that the plan does
-    not name, past the read's bound, marks the request as one that touched a labelled row
-    (`request_work.note_labelled_row`): every row of the shadow carries a label. At most
-    `max_keys` rows, read by identity as private work (`_unseen`)."""
+    longer admits is not noted. Of named keys, the label of each key that comes into its
+    reads is noted by its key from the change read (`RollbackPlan.seen_labels`), past the
+    read's bound too, where the same statement judged it read. Without names, such a key
+    past the bound marks the request as one that touched a labelled row
+    (`request_work.note_labelled_row`): every row of the shadow carries a label, and the
+    call's audit row names no key. At most `max_keys` rows, read by identity as private
+    work (`_unseen`)."""
     out = [identity(org, shadow, a) for a in plan.seen if a.action == "remove"]
     back = [a for a in plan.seen if a.action == "reinstate"]
     if plan.seen_reinstate > len(back):
         request_work.note_labelled_row()
+    for key, label_set_id, removed, inputs in plan.seen_labels:
+        audit_label.note(
+            {
+                "org": org,
+                "namespace": shadow,
+                "memory_key": key,
+                "label_set_id": label_set_id,
+                "reach_removed": removed,
+                "input_namespaces": inputs,
+            }
+        )
     if not plan.seen:
         return
     wanted = {(a.agent, a.user_id, a.session_id, a.memory_key, a.version_to) for a in back}
