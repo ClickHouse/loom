@@ -42,9 +42,10 @@ report a missing ID. Loom also omits them for `audit.list` when the filters allo
 `memory.sensitive_read`, even if the page is empty, and for `memory.delete_version` when the
 key moved on after the caller's read or its recovery reads the key's head. They are omitted
 too when a read by key, id or working-memory block, at a past time too, runs under a label
-scope that can leave a version at the key out, and, in an org that may hold a labelled row,
-when a request reads the rows at a key whatever its caller reads, as a write reads a key's
-head or versions
+scope that can leave a version at the key out, when a read of a document by address runs
+under one that can leave out a document of the namespace itself, and, in an org that may
+hold a labelled row, when a request reads the rows at a key whatever its caller reads, as a
+write reads a key's head or versions
 ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 A missing run in a named namespace can still show counts.
 

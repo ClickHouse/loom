@@ -9,7 +9,15 @@ statements (`documents._newest`), so inside a request the shadow's read is priva
 whose statements still name the op in `log_comment` (`ch.uncounted_in_request`); a
 worker pass, which reads for no caller, counts it. The statements are those the fakes
 below note, one for each read the store sends, each ClickHouse one with the
-`log_comment` the client would send (`ch.query_settings`)."""
+`log_comment` the client would send (`ch.query_settings`).
+
+The target's own read counts, and takes its row at an address whatever label columns it
+carries. So a request whose scope leaves rows of the target itself out (a removal entry
+its caller does not hold, or removals it could not read) holds its store figures back
+(`request_work.withhold_store_parts`), decided by the scope before the read, and the
+answer, `Server-Timing` and the ledger row's `out_ch_*` and `out_pg_*` columns are the
+same whether the target holds such a row at an address or nothing there. A caller whose
+scope reads every row of the target keeps them."""
 
 from __future__ import annotations
 
@@ -25,6 +33,7 @@ from server.core.label_scope import LabelScope
 from server.knowledge.app import source_claims
 from server.knowledge.store import document_removals, document_text, pg_documents
 from server.knowledge.store import documents as documents_repo
+from server.observability.event_args import request_work_columns
 from server.transport.http import server_timing_header
 
 ORG, NS, URI = "acme", "docs", "kb://plan.md"
@@ -35,11 +44,11 @@ AT = datetime(2030, 1, 1)
 TAG, OP = "knowledge.get req-1", "knowledge.get"
 
 
-def _row(namespace: str, version: int, label: int = 0) -> dict[str, Any]:
+def _row(namespace: str, version: int, label: int = 0, uri: str = URI) -> dict[str, Any]:
     return {
         "org": ORG,
         "namespace": namespace,
-        "source_uri": URI,
+        "source_uri": uri,
         "doc_id": "11111111-1111-1111-1111-111111111111",
         "title": "Plan",
         "content": "text",
@@ -390,3 +399,138 @@ async def test_a_worker_pass_counts_its_read_of_a_shadow(
     assert answer == (SHADOW, 2)
     assert work == _target_work(postgres)
     assert world["comments"] == [(SHADOW, TAG)]
+
+
+# A removal entry a document of the target carries, and a second address of the target
+# that holds a document every scope below reads.
+REMOVED, URI2 = "legal#0:r", "kb://notes.md"
+# Scopes that leave rows of the target itself out: one of a reader who does not hold
+# `REMOVED`, which reads the shadow's set too, and one whose removals could not be read.
+_LEAVE_TARGET_ROWS_OUT = {
+    "leaves a removal out": LabelScope(
+        targets=(NS,),
+        unheld={NS: (REMOVED,)},
+        shadows={SHADOW: (SHARED,)},
+        loaded={SHADOW: frozenset({SHARED})},
+    ),
+    "removals unread": LabelScope(targets=(NS,), summary_unread=True),
+}
+# Scopes that read every row of the target: the plain filter, and one that reads a set of
+# the shadow, whose read runs uncounted.
+_READ_EVERY_TARGET_ROW = {
+    "plain": LabelScope(targets=(NS,)),
+    "reads a shadow's set": LabelScope(
+        targets=(NS,), shadows={SHADOW: (SHARED,)}, loaded={SHADOW: frozenset({SHARED})}
+    ),
+}
+
+
+async def _document_at_uri() -> Any:
+    row = await source_claims.served_document(ORG, NS, URI)
+    return None if row is None else (row.namespace, row.version)
+
+
+async def _heads_at_both() -> Any:
+    heads = await source_claims.served_heads(ORG, NS, [URI, URI2])
+    return {u: (h["namespace"], h["version"]) for u, h in heads.items()}
+
+
+async def _sized_heads_at_both() -> Any:
+    heads = await source_claims.served_heads(ORG, NS, [URI, URI2], deleted=False, sized=True)
+    return {u: (h["namespace"], h["version"], h["content_bytes"]) for u, h in heads.items()}
+
+
+async def _documents_at_both() -> Any:
+    heads = await source_claims.served_documents(ORG, NS, [URI, URI2])
+    return {u: (h["namespace"], h["version"]) for u, h in heads.items()}
+
+
+# The readers of the target's heads at addresses, judged by the request's scope after the
+# read: `served_document` at `URI`, the others at `URI` and `URI2`.
+_ADDRESS_READERS: dict[str, Callable[[], Awaitable[Any]]] = {
+    "served_document": _document_at_uri,
+    "served_heads": _heads_at_both,
+    "sized_served_heads": _sized_heads_at_both,
+    "served_documents": _documents_at_both,
+}
+
+
+def _store(world: dict[str, Any], row: dict[str, Any]) -> None:
+    """Store `row` in the target, published: its head and its ClickHouse row."""
+    key = (row["namespace"], row["source_uri"])
+    world["heads"][key] = pg_documents.Head(row, owed=False)
+    world["rows"][key] = row
+
+
+def _scope_is(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> None:
+    async def scope_of(org: str, names: Any) -> LabelScope:
+        assert list(names) == [NS]
+        return scope
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+
+
+async def _figures(read: Callable[[], Awaitable[Any]]) -> tuple[Any, str, dict[str, str], bool]:
+    """The answer of one read in its own HTTP request, its `Server-Timing`, the store
+    figures of its ledger row (`out_ch_*`, `out_pg_*`) and whether it holds them back."""
+    bag = request_work.RequestWork()
+    with request_work.http_owner({}), request_work.bind(bag), ch.query_tag(TAG):
+        answer = await read()
+        timing = server_timing_header(5, narrowed=False)
+    ledger = {
+        k: v for k, v in request_work_columns(bag).items() if k.startswith(("out_ch_", "out_pg_"))
+    }
+    return answer, timing, ledger, bag.store_parts_withheld
+
+
+@pytest.mark.parametrize("scope", list(_LEAVE_TARGET_ROWS_OUT))
+@pytest.mark.parametrize("reader", list(_ADDRESS_READERS))
+@pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
+async def test_a_target_row_the_caller_cannot_read_tells_nothing_by_the_figures(
+    world: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    postgres: bool,
+    reader: str,
+    scope: str,
+) -> None:
+    """Fails when the target's read, which counts in the request, takes a document there
+    that carries a removal the caller does not hold and the request keeps its store
+    figures: the rows and bytes on its ledger row would tell that document from none at
+    the address. The answer is the same either way, and so are `Server-Timing` and the
+    ledger row, which carry no store figures whether or not the target holds one there."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    _scope_is(monkeypatch, _LEAVE_TARGET_ROWS_OUT[scope])
+    del world["heads"][(NS, URI)], world["rows"][(NS, URI)]
+    _store(world, _row(NS, 1, uri=URI2))
+    read = _ADDRESS_READERS[reader]
+    missing = await _figures(read)
+    _store(world, {**_row(NS, 2), "reach_removed": [REMOVED]})
+    hidden = await _figures(read)
+    assert hidden == missing
+    answer, timing, ledger, withheld = missing
+    assert answer in (None, {URI2: (NS, 1)}, {URI2: (NS, 1, 4)})
+    assert (timing, ledger, withheld) == ("app;dur=5", {}, True)
+
+
+@pytest.mark.parametrize("scope", list(_READ_EVERY_TARGET_ROW))
+@pytest.mark.parametrize("reader", list(_ADDRESS_READERS))
+@pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
+async def test_a_caller_who_reads_every_target_row_keeps_its_figures(
+    world: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    postgres: bool,
+    reader: str,
+    scope: str,
+) -> None:
+    """Fails when a caller whose scope leaves no row of the target out, here one who holds
+    the removal the document carries, loses its store figures: every row the target's read
+    counts is one it is served, and a shadow's read runs uncounted."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    _scope_is(monkeypatch, _READ_EVERY_TARGET_ROW[scope])
+    _store(world, {**_row(NS, 1), "reach_removed": [REMOVED]})
+    _store(world, _row(NS, 1, uri=URI2))
+    answer, timing, ledger, withheld = await _figures(_ADDRESS_READERS[reader])
+    assert answer in ((NS, 1), {URI: (NS, 1), URI2: (NS, 1)}, {URI: (NS, 1, 4), URI2: (NS, 1, 4)})
+    assert not withheld
+    assert "ch;" in timing and ledger["out_ch_statements"] == "1"
+    assert ("pg;" in timing) is postgres

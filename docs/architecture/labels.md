@@ -1070,6 +1070,23 @@ of `memory.upstream` take, and `holders_at`, `key_of_id` and the Postgres heads 
 under a plain one, which a write passes whatever its caller reads and which it cannot tell
 from the request's own, it holds the figures back where labels may be, as below.
 
+A read of a document by address that serves the caller reads the target's head at each
+address whatever label columns it carries, counted in the request, and judges it by the
+request's scope of the target after the read: `source_claims.served_document`
+(`knowledge.get`, at a past time too, `knowledge.outline`, `knowledge.synthesize` and the
+`memory.ask` and `memory.brief` answered through it, and the reads of a report's, a
+correction's or a tracker item's document), `served_heads` (`knowledge.search` and
+`search.query` at a past time, `run.reliance`) with `served_document_heads`
+(`knowledge.citations.check`, a proposal's document source and the citation checks of
+`memory.proposals`, `memory.proposal_decide`, `curator.status`, the corrections and a
+`memory.set` that cites a document) and `served_documents` (`knowledge.bulk_add`, a
+decision's evidence windows). Each holds the request's store figures back when that scope
+leaves rows of the target itself out (`LabelScope.leaves_out`: a removal entry its caller
+does not hold, removals it could not read, or a scope of the shadows alone), decided before
+the read, whatever it finds (`source_claims._hold_figures`). The shadow's read runs
+uncounted ([one current version per key](#one-current-version-per-key)), so a scope that
+reads every row of the target keeps them, one that reads a set of the shadow too.
+
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no
 namespace, which `id_namespace.namespace_for_id` and `namespaces_for_ids` resolve an op
@@ -4424,7 +4441,11 @@ tombstoned one included.
   `knowledge.delete` reads (`source_claims.document_pair`) and a write's own reads of its
   shadow head. A row the caller's labels hide there adds nothing to those counts, and
   neither does a row it is served; only the request's time grows with the statements a
-  hidden head takes. A worker pass reads for no caller, and counts its reads of a shadow
+  hidden head takes. The target's read counts, and takes its head at an address whatever
+  label columns it carries, so `served_document`, `served_heads` and `served_documents`
+  hold the request's store figures back when the scope of the target leaves rows of the
+  target itself out ([reading labelled rows](#reading-labelled-rows)).
+  A worker pass reads for no caller, and counts its reads of a shadow
   where it counts its work. `knowledge.upsert` unions the label of the document its
   caller is served, read before the address's claim since the label decides where the
   write is stored, and once its revision is published, removes the document under the
