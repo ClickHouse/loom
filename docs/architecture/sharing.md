@@ -291,7 +291,7 @@ restricted repository's too, though it serves none.
 The switch is off by default because a public grant is the one grant that reaches people
 outside the org: an org decides once, as an org, that its content may leave it before any
 collection admin can make it do so. Turning it on takes the authority a public grant
-takes (`authz.org_wide_admin`); turning it off only narrows, so any org admin may. While it
+takes (`authz.org_reach`); turning it off only narrows, so any org admin may. While it
 is off the grants are withheld rather than deleted: turning it off is then a reversible
 stop that loses no admin's decision, a deletion would need its own erasure and journal
 path, and turning it back on restores exactly the grants that were made, each with its own
@@ -301,7 +301,7 @@ says; an org's switch takes effect once no such build is live.
 `grants.create` of `public` is its own path (`server/identity/app/public_grant.py`). It is
 refused unless the collection is shared and not restricted, the role is `viewer`, the
 grant lists no field class (one would unmask its fields to anyone), and the caller is an
-admin of the collection and an org admin (`authz.org_wide_admin`). The op's gate admits an
+admin of the collection and an org admin (`authz.org_reach`). The op's gate admits an
 org admin on every shared collection, so the handler asks the gate again for the admin
 role without the access administration flag, before it reads the classification: an org
 admin with no admin grant there is answered as for a missing collection. Past every one
@@ -1232,9 +1232,9 @@ other writers' documents stay: Loom deletes only what its writer asked to delete
 rows off disk) before the collection leaves the tree. A user-scope `erasure.export`
 returns the chunks and the conversation rows (transcript turns, saved messages and
 threads) that user owns in the collections its caller may read, and in the user's own
-personal collection. An org admin may erase a collection's rows without reading them; a
-platform admin sees every collection. Each section's read leaves out what the caller may
-not see before its limit, so a hidden row never takes a visible row's place on the page.
+personal collection. An org admin may erase a collection's rows without reading them.
+Each section's read leaves out what the caller may not see before its limit, so a hidden
+row never takes a visible row's place on the page.
 
 ## Namespace guides
 

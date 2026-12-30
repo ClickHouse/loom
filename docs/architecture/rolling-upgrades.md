@@ -1202,19 +1202,18 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 56. **Mirror erasure receipts** (migrations `101_erasure_mirror_mark.sql` and
     Postgres `013_erasure_mirror_mark.sql`): N adds a Boolean `mirror_marked`, false
     for ordinary receipts, to both erasure ledgers. Before a namespace step or its
-    failure census reaches mirrors, N persists true. Request replies and namespace
-    audit rows then carry codes only; status and list expose counts only to a freshly
-    authorized flat platform admin. Recovery, reverify resume and restore replay
-    preserve the mark; cross-store copies promote it without replacing terminal
-    state. A replay promotion changes no receipt or pending fence. Marked versions
-    reserve bit 63 of the UInt64 version, so even a later unmarked checkpoint cannot
-    replace one; timestamps order marked writes. N-1 ignores the column and cannot
-    advance a marked saga. Mirrored sources remain refused
-    until every process implements this protection and the later read and session
-    protections. Before N-1 may serve after enablement, the enablement and rollback
-    procedure must settle outstanding marked sagas, remove mirrored content and scrub
-    marked receipts and audit counts while preserving their mark and version priority;
-    a schema downgrade alone provides no privacy protection.
+    failure census reaches mirrors, N persists true. Request, status and list replies
+    and namespace audit rows then carry codes only. Recovery, reverify resume and
+    restore replay preserve the mark; cross-store copies promote it without replacing
+    terminal state. A replay promotion changes no receipt or pending fence. Marked
+    versions reserve bit 63 of the UInt64 version, so even a later unmarked checkpoint
+    cannot replace one; timestamps order marked writes. N-1 ignores the column and
+    cannot advance a marked saga. Mirrored sources remain refused until every process
+    implements this protection and the later read and session protections. Before N-1
+    may serve after enablement, the enablement and rollback procedure must settle
+    outstanding marked sagas, remove mirrored content and scrub marked receipts and
+    audit counts while preserving their mark and version priority; a schema downgrade
+    alone provides no privacy protection.
 
 57. **Stopped mirrored sources retain their retirement requests**: N writes a
     `knowledge_source_retire:<source id>` key under the mirror in `code_index_state`
@@ -2803,9 +2802,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
      An unaddressed `all_mine` search from such a token stays on N's default unless the
      same check admits the caller's own namespace among its fan-out, where N-1 moves it
-     there (the page park and the ledger row follow it). Where its claims and grants open
-     nothing in an org this cell holds, N tells it to name a namespace on each call, which
-     the gate admits by name, and N-1 that it reads no namespace of its org here.
+     there (the page park and the ledger row follow it).
 
      N-1 also answers such a token's default with a 503 when the repository registry
      cannot be read for a candidate only platform reach admits; N does not read it for
@@ -27402,9 +27399,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       keep a line stored `resolved` or `dismissed` as it is, so N-1 opens no report N
       resolved. Over a head at the outcome's version, and over another writer's row, the
       two builds store the same line. Both builds store an item's outcome with the
-      version its write answered, and N stores nothing N-1 does not read: after a
-      rollback N-1 serves a report N resolved on a copy's version as any resolved report
-      and keeps its line. `tests/unit/test_knowledge_reports.py` and
+      version its write answered, or with the head's version where the resume read
+      records the item as the plan's own write, and N stores nothing N-1 does not read:
+      after a rollback N-1 serves a report N resolved on a copy's version as any
+      resolved report and keeps its line. `tests/unit/test_knowledge_reports.py` and
       `tests/integration/test_corrections_apply.py` check N's side; the mixed-version
       gate does not check this rule.
 
@@ -27727,10 +27725,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       none of the memories sorted after it, and the same ask on N opens turns of those
       memories too, inside the character bounds, so its answer and its `deep_chars` can
       differ between the two builds while both serve. Where the memories an ask opens hold
-      400 such rows or fewer between them, both builds keep every row and open the same
-      turns. The read writes nothing, so a rollback needs no step, and no operator step is
-      needed. `tests/unit/test_memory_ask_deep_evidence.py` and
-      `tests/unit/test_ask_holds_out_external_turns.py` check N's side, and the
+      400 such rows or fewer between them and none of them is labelled, both builds keep
+      every row and open the same turns. The read writes nothing, so a rollback needs no
+      step, and no operator step is needed. `tests/unit/test_memory_ask_deep_evidence.py`
+      and `tests/unit/test_ask_holds_out_external_turns.py` check N's side, and the
       mixed-version gate does not check this rule.
 
 1088. **`curator.status` says when it did not count the proposal decisions** (no
@@ -27799,6 +27797,60 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the reviewer of the records it finds. A rollback restores N-1's read.
       `tests/unit/test_erasure_session_scope.py` and `tests/unit/test_decision_review.py`
       check N's side; the mixed-version gate does not check this rule.
+
+1091. **`platform_admin` is an operations role** (`530_org_owner_claim_opens_at.sql` adds
+      `owner_claim_opens_at` to `loom.org_directory`; wire change: the op
+      `audit.mirror_purges` and the routes `/v1/admin/credentials.list`,
+      `/v1/admin/vector_search.report` and `/v1/admin/model_calls.set` are new, `audit.list`
+      no longer takes `mirror_purges` and `org.set_model_calls` no longer takes `locked`,
+      both named in `ignored_args`, `credentials.list` refuses `scope: deployment`,
+      `knowledge.vector_search_report` refuses a call that names no org, and
+      `compliance.export` answers 422 to `sections` naming `canaries`; authorization answers
+      change). On N the role counts only where a check asks for it, so it reaches no
+      namespace, collection, repository or org-level role; another org's namespace opens
+      only through a platform grant, and a check there that names no namespace admits only
+      the platform ops and `gates.OTHER_ORG_OPS`; a platform admin adds an org admin only in
+      an open org, and a claim redeems only in an org open to the redeeming account unless
+      the host issued it. N-1 admits a platform admin in every namespace, so beside N an
+      operator's request would pass or fail by the replica that served it. N is the first
+      release after 1.4, whose upgrade is a full stop, so no N-1 process serves on
+      migration 530. A rollback is the full stop's restore: N-1 reads no
+      `owner_claim_opens_at`, and a claim the host issued on N redeems there as any claim
+      does. No gate holds the rollout. `tests/unit/test_platform_operations_role.py`,
+      `tests/unit/test_other_org_ops.py`, `tests/unit/test_platform_grants.py` and
+      `tests/unit/test_org_owner_claims.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1092. **A labelled memory's source turns open from the names its links are stored in**
+      (no migration; no wire field added or removed; no stored row changes shape). A
+      capture stores a labelled fact, its links and its turns in the namespace's derived
+      shadow; a fact captured unlabelled and then revised under a label keeps its memory
+      id in the shadow while its links and turns stay in the namespace; and a capture no
+      per-item read attributes that restates a key whose live version is labelled stores
+      the fact and its link in the shadow and its turns in the namespace. In
+      `memory.ask`'s deep pass and in search's source passages (`bodies: "source"`), N
+      reads a hit's memory under the name it is stored in and renders the caller's label
+      condition on the memory rows, so a shadow's label set the caller reads on its own
+      rows alone admits the rows it wrote there. N reads the memory's links under that
+      name and, for a shadow, under the namespace too, where it follows them by the
+      memory's id alone. It joins a link to a turn stored under the link's own name and,
+      for a link of the shadow, under the namespace, and a link of the namespace only to a
+      turn of the namespace; the deep pass counts the rows of every name toward its one
+      cap of 400. N-1's deep pass reads links and turns in the namespace alone: it opens
+      the namespace's turns of a labelled memory that kept its id, no turn a link of the
+      shadow names, and can open the turns of the namespace's row of the same key in place
+      of a labelled memory's own. N-1's source passages join a labelled hit to its links
+      in the shadow alone, so a labelled memory that kept its id is served no passage from
+      the namespace, and read the turns under every name of the page, matched to a link by
+      its id alone: a link of the shadow opens its turn in the namespace only beside a hit
+      of the namespace, and beside a labelled hit a fact of the namespace can be served a
+      turn stored in the shadow under a label set the caller does not read. On both paths
+      N-1 opens no turn of a row read on the caller's own rows alone. While both serve,
+      the same ask or search can answer from different turns. The reads write nothing, so
+      a rollback needs no step, and no operator step is needed.
+      `tests/unit/test_labelled_source_turns.py` and
+      `tests/unit/test_memory_ask_deep_evidence.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

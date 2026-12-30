@@ -318,7 +318,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(labels, "repoint_left", repoint_left)
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(authz, "readable_among", readable_among)
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: True)
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: True)
     monkeypatch.setattr(governance_journal, "record", record)
     monkeypatch.setattr(sources, "handle_knowledge_source_remove", remove)
     monkeypatch.setattr(sources, "handle_knowledge_source_update", update)
