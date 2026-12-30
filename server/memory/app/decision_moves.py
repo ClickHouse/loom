@@ -31,11 +31,12 @@ deletes the source last, at the decision's key, or a narrowing's at the key it m
 written there under that key. It is refused while the target holds another decision at
 that key or the target's blacklist refuses the decision's active record, and left `busy`
 while ClickHouse lacks a version or a record the Postgres authority holds of the key, or the
-target still deletes the history of a copy removed there. It writes the decision's
-records (`records.copy_records`), every memory version as stored through the authority's
-own insert, its search documents and chunks through their writers, its proposals, then
-the rows no other writer owns, each counted against the source's, and, last, its edges
-(`server/memory/store/decision_moves.py`). The lineage link set is then sent under the
+target still deletes the history of a copy removed there. It writes every memory version
+as stored through the authority's own insert, its search documents and chunks through
+their writers, its proposals, then the rows no other writer owns, each counted against the
+source's, its edges (`server/memory/store/decision_moves.py`) and, last, its records
+(`records.copy_records`, whose checks run before anything is written), so a move stopped
+partway holds no record at the target. The lineage link set is then sent under the
 decision's new owner, with the scope links it held, and the decision purge removes every
 row of the key in the source namespace; its deletes run only while the source's head
 stands at the newest version the copy read, checked inside the fence that holds the key's
@@ -1060,9 +1061,9 @@ async def _copy_keyed(
     to_key: str,
     scope: str,
 ) -> None:
-    """The keyed copies of the key at `to_key`, the edges last and only once every other
-    one wrote whole (`store.copy_rows`): RuntimeError naming what wrote short, so no edge
-    marks the copy done."""
+    """The keyed copies of the key at `to_key`, the edges after them and only once every
+    other one wrote whole (`store.copy_rows`): RuntimeError naming what wrote short, so no
+    edge stands at the target beside rows written short."""
     with decision_reads(), own_write_reads():
         short = await store.copy_rows(
             org, memory_key, ids, from_namespace=from_store, to_namespace=to_store, to_key=to_key
@@ -1109,15 +1110,20 @@ async def _write_target(
     set_keys: Mapping[str, Any],
 ) -> _Copied:
     """Steps one to three of a move of the decision `head` heads to `to_key`, under its
-    review lease, which the caller holds: unless refused, its records, every memory
-    version, its search documents, its proposals, the keyed rows and, last, its edges,
-    with the scope links it holds at the source. Refused when the target's head `there`
-    at `to_key` is another decision, or, where the target holds no head yet, when its
-    blacklist refuses this one; `busy` where the target holds no head yet but a history
-    of the key, a history left by a removed copy whose delete still runs, which the
-    version copy would take for versions it holds. A head there under an earlier
-    incarnation of the source's key is the start of this decision's own copy, which a move
-    stopped partway left (`_copied_head`): the move goes on over it."""
+    review lease, which the caller holds: unless refused, every memory version, its search
+    documents, its proposals, the keyed rows, its edges and, last, its records, with the
+    scope links it holds at the source. The records go last so that a move stopped before
+    them holds none at the target: an older build takes records stating a part's versions
+    at their times for its own copy of that part, and would purge the collection's
+    decision onto it (rolling-upgrade rule 1101). Their checks run first
+    (`records.check_copy`), so a target another decision's active record holds is refused
+    before anything is written. Refused when the target's head `there` at `to_key` is
+    another decision, or, where the target holds no head yet, when its blacklist refuses
+    this one; `busy` where the target holds no head yet but a history of the key, a history
+    left by a removed copy whose delete still runs, which the version copy would take for
+    versions it holds. A head there under an earlier incarnation of the source's key is
+    the start of this decision's own copy, which a move stopped partway left
+    (`_copied_head`): the move goes on over it."""
     memory_key = head.memory_key
     try:
         if there is not None and str(there.memory_id) != str(head.memory_id):
@@ -1129,19 +1135,16 @@ async def _write_target(
                     return _Copied("busy")
             if await _blacklisted(org, memory_key, from_store=from_store, to_store=to_store):
                 return _Copied("refused")
+        await records.check_copy(
+            org, memory_key, from_namespace=from_store, to_namespace=to_store, to_key=to_key
+        )
         links = await decision_lineage_links.scope_links(org, from_store, memory_key)
+    except records.CopyRefused:
+        return _Copied("refused")
     except Exception as e:  # noqa: BLE001 — one decision's move must not stop the others
         log.warning("decision %s/%s not copied: %s", from_store, memory_key, e)
         return _Copied("busy" if isinstance(e, OverloadedError) else "failed")
     try:
-        await records.copy_records(
-            org,
-            memory_key,
-            from_namespace=from_store,
-            to_namespace=to_store,
-            to_key=to_key,
-            set_keys=set_keys,
-        )
         version, ids = await _copy_versions(
             org, head, from_store=from_store, to_store=to_store, to_key=to_key
         )
@@ -1164,8 +1167,16 @@ async def _write_target(
             to_key=to_key,
             scope=scope,
         )
+        await records.copy_records(
+            org,
+            memory_key,
+            from_namespace=from_store,
+            to_namespace=to_store,
+            to_key=to_key,
+            set_keys=set_keys,
+        )
     except records.CopyRefused:
-        return _Copied("refused")
+        return _Copied("refused", wrote=True)
     except OverloadedError:
         return _Copied("busy", wrote=True)
     except Exception as e:  # noqa: BLE001 — one decision's move must not stop the others
@@ -1402,27 +1413,35 @@ async def _finish_gone(
 ) -> dict[str, str]:
     """The moves of `memory_keys`, keys with no row left at the source: one whose copy
     landed at the target (the target holds a live or kept edge at the key it moves to
-    (`_at`) under a memory id the source's edges of the key name, and its head under one
-    of those ids) had its purge sent and not confirmed, and only that purge is finished;
-    any other is `gone`, a head there under another id included, which is no copy of the
-    move's and keeps its key: the decision's edges there alone are written `deleted`
-    (`_edges_deleted`), as a removal finds them where another write took the key, and the
-    key is `purging` until they are. A copy writes its head before its edges, so edges
-    with no head at the target are what a removal of a copy left unconfirmed: that removal
-    is finished, and the key is `purging` until it is confirmed."""
+    (`_at`) under a memory id the source's edges of the key name, its head under one of
+    those ids, and records, which a move writes last) had its purge sent and not
+    confirmed, and only that purge is finished; any other is `gone`, a head there under
+    another id included, which is no copy of the move's and keeps its key: the decision's
+    edges there alone are written `deleted` (`_edges_deleted`), as a removal finds them
+    where another write took the key, and the key is `purging` until they are. A copy
+    writes its head before its edges, and both before its records, so edges with no head
+    at the target, or a head and edges with no record, are what a move stopped before its
+    records or a removal of a copy left unconfirmed, whose source is gone since: that copy
+    is removed, at the head's version where it has one, and the key is `purging` until
+    the removal is confirmed."""
     if not memory_keys:
         return {}
     at = {k: _at(renamed, k) for k in memory_keys}
     with decision_reads(), own_write_reads():
         edged = await store.copied_keys(org, at, from_namespace=from_store, to_namespace=to_store)
     heads = await extractor_heads(org, to_store, [at[k] for k in edged])
-    landed = {
+    copied = {
         k: heads[at[k]]
         for k, ids in edged.items()
         if at[k] in heads and str(heads[at[k]].memory_id) in ids
     }
+    recorded: dict[str, set[str]] = {}
+    if copied:
+        with decision_reads(), own_write_reads():
+            recorded = await purge_store.record_ids(org, to_store, [at[k] for k in copied])
+    landed = {k: head for k, head in copied.items() if at[k] in recorded}
     out = dict.fromkeys(memory_keys, "gone")
-    if taken := {k: ids for k, ids in edged.items() if at[k] in heads and k not in landed}:
+    if taken := {k: ids for k, ids in edged.items() if at[k] in heads and k not in copied}:
         with decision_reads(), own_write_reads():
             there = await decision_sources.edges_of_decisions(
                 org, [extractor_key(to_store, at[k]) for k in taken]
@@ -1438,8 +1457,15 @@ async def _finish_gone(
         out |= dict.fromkeys(
             await _edges_deleted({k: es for k, es in edges.items() if es}), "purging"
         )
-    if strays := {at[k]: k for k in edged if at[k] not in heads}:
-        removed, _ = await _purge(org, to_store, sorted(strays), until=until, moved_to=None)
+    if strays := {at[k]: k for k in edged if at[k] not in heads or k in copied.keys() - landed}:
+        removed, _ = await _purge(
+            org,
+            to_store,
+            sorted(strays),
+            until=until,
+            moved_to=None,
+            held={t: int(heads[t].version) for t in strays if t in heads},
+        )
         out |= dict.fromkeys((k for t, k in strays.items() if t not in removed), "purging")
     if landed:
         confirmed, _ = await _purge(
@@ -1590,10 +1616,11 @@ async def purge_left(
     rows and versions and none of its records or edges. `memory_ids`: every memory id the
     key's versions and live or kept edges carry, whose review leases the purge holds, so a
     removal of theirs that runs, or a move whose versions landed there, keeps the key
-    (`busy`). A decision's records name no memory id: the caller judges that no move copies
-    records there meanwhile (`decision_narrowing._keeper_key`). The purge takes those ids'
-    rows by id too (`with_ids`), all but those a row of the namespace at another key holds,
-    and drops each link another decision holds to the key. It runs only while the key still
+    (`busy`). A decision's records name no memory id, but a move writes them last, after
+    versions whose ids these leases cover (`_write_target`). The purge takes those ids'
+    rows by id too (`with_ids`), all but those a row of the namespace at another key holds
+    that no head at this key holds (`decision_purge._own_ids`), and drops each link another
+    decision holds to the key. It runs only while the key still
     holds no head, or, with `copy_of` (the source store, key and memory id of a decision
     whose move began there), the head that move copied (`_copied_head`), at the version
     read: a head a write made since keeps the key, `refused` under one of `memory_ids` (that

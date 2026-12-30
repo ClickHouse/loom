@@ -89,7 +89,7 @@ LIMIT {{lim:UInt32}}"""
 # one of its record ids, or a live or kept edge under one of those memory ids: every key a
 # move of the decision whole wrote at, as a move keeps them and every other write draws its
 # own.
-_KEYS_HOLDING: Final = f"""
+_KEYS_OF_IDS: Final = f"""
 SELECT DISTINCT memory_key FROM (
   SELECT memory_key FROM loom.memory_versions
   WHERE {_FROM} AND {EXTRACTOR_ROWS_SQL} AND memory_id IN {{ids:Array(UUID)}}
@@ -311,7 +311,7 @@ async def copied_keys(
     return {str(r["source_key"]): {str(i) for i in r["ids"]} for r in rows}
 
 
-async def keys_holding(
+async def keys_of_ids(
     org: str,
     namespace: str,
     memory_ids: Collection[str],
@@ -321,12 +321,12 @@ async def keys_holding(
 ) -> set[str]:
     """The extractor's keys of `namespace` that hold one of `memory_ids` in any version,
     one of `record_ids`, or a live or kept edge under one of `memory_ids`
-    (`_KEYS_HOLDING`): every key a move of the decision whose ids they are wrote at, at
+    (`_KEYS_OF_IDS`): every key a move of the decision whose ids they are wrote at, at
     most ID_KEYS_MAX."""
     if not memory_ids and not record_ids:
         return set()
     rows = await (ch or _default_client()).query_all(
-        _KEYS_HOLDING,
+        _KEYS_OF_IDS,
         {
             "org": org,
             "ns": namespace,

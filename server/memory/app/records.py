@@ -1734,20 +1734,13 @@ async def copy_records(
     holds another active record at the key. The target's schema must be active. Answers the
     records copied."""
     schema = decision_schema.SCHEMA_NAME
-    # Decision reads on this replica's writes: what they find is what moves, and a schema
-    # the caller just registered is found.
+    read = await _copy_read(
+        org, memory_key, from_namespace=from_namespace, to_namespace=to_namespace, to_key=to_key
+    )
+    if read is None:
+        return 0
+    ids, schema_id, field_map, there = read
     with decision_reads(), own_write_reads():
-        ids = await record_store.writer_record_ids(
-            org, from_namespace, schema, memory_key, EXTRACTOR_WRITER
-        )
-        if pg.enabled():
-            await _all_delivered(org, from_namespace, schema, memory_key, ids)
-        if not ids:
-            return 0
-        schema_id, _defs, field_map, _link = await _active_schema(org, to_namespace, schema)
-        there, active_there = await record_rewrites.versions(org, to_namespace, schema, to_key, ids)
-        if active_there - set(ids):
-            raise CopyRefused(f"another active record holds the key in {quoted_name(to_namespace)}")
         stored, _active, fields = await record_rewrites.stored(
             org, from_namespace, schema, memory_key, ids, field_map
         )
@@ -1799,6 +1792,42 @@ async def copy_records(
             list(rows.values()), [f for rid in sorted(field_rows) for f in field_rows[rid]]
         )
     return len(rows)
+
+
+async def check_copy(
+    org: str, memory_key: str, *, from_namespace: str, to_namespace: str, to_key: str
+) -> None:
+    """The checks `copy_records` runs before it writes, alone, for a caller that copies the
+    records last: OverloadedError while ClickHouse lacks a record of the source's key the
+    authority holds, CopyRefused while the target holds another active record at
+    `to_key`."""
+    await _copy_read(
+        org, memory_key, from_namespace=from_namespace, to_namespace=to_namespace, to_key=to_key
+    )
+
+
+async def _copy_read(
+    org: str, memory_key: str, *, from_namespace: str, to_namespace: str, to_key: str
+) -> tuple[list[str], str, dict[str, dict[str, Any]], dict[str, int]] | None:
+    """What `copy_records` reads before it writes: the source's record ids, the target's
+    active schema id and field map, and the version the target holds of each record. None
+    for a key with no record; raises as `copy_records` does."""
+    schema = decision_schema.SCHEMA_NAME
+    # Decision reads on this replica's writes: what they find is what moves, and a schema
+    # the caller just registered is found.
+    with decision_reads(), own_write_reads():
+        ids = await record_store.writer_record_ids(
+            org, from_namespace, schema, memory_key, EXTRACTOR_WRITER
+        )
+        if pg.enabled():
+            await _all_delivered(org, from_namespace, schema, memory_key, ids)
+        if not ids:
+            return None
+        schema_id, _defs, field_map, _link = await _active_schema(org, to_namespace, schema)
+        there, active_there = await record_rewrites.versions(org, to_namespace, schema, to_key, ids)
+    if active_there - set(ids):
+        raise CopyRefused(f"another active record holds the key in {quoted_name(to_namespace)}")
+    return ids, schema_id, field_map, there
 
 
 async def _all_delivered(

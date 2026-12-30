@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.hashing import sha256_value
 from server.knowledge.domain.addresses import decision_address
@@ -73,14 +74,31 @@ def link_holders(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 @pytest.fixture(autouse=True)
 def moved_to(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     """No key of the mirror holds the decision's ids beyond those a run derives unless a
-    case puts it in the set (`store.keys_holding`)."""
+    case puts it in the set (`store.keys_of_ids`)."""
     keys: set[str] = set()
 
-    async def keys_holding(*_a: Any, **_k: Any) -> set[str]:
+    async def keys_of_ids(*_a: Any, **_k: Any) -> set[str]:
         return set(keys)
 
-    monkeypatch.setattr(dn.store, "keys_holding", keys_holding)
+    monkeypatch.setattr(dn.store, "keys_of_ids", keys_of_ids)
     return keys
+
+
+async def _move_keeper(change: Any, read: Any, keeper: str, seen: Any) -> str:
+    """`_move_keeper` with the decision's ids read as `_narrow_one` reads them once."""
+    return await dn._move_keeper(change, read, keeper, seen, await dn._own(change, read))
+
+
+async def _keeper_key(change: Any, read: Any, keeper: str) -> Any:
+    return await dn._keeper_key(change, read, keeper, await dn._own(change, read))
+
+
+async def _moves_left(change: Any, read: Any, keeper: str | None) -> str:
+    return await dn._moves_left(change, read, keeper, await dn._own(change, read))
+
+
+async def _rows_at(change: Any, read: Any, keys: list[str]) -> Any:
+    return await dn._rows_at(change, read, keys, await dn._own(change, read))
 
 
 def _split(rid: str, action: Any, *origins: str, wide: tuple[Any, ...] = ()) -> VersionSplit:
@@ -181,9 +199,13 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> _Calls:
     async def no_moves_left(*_a: Any) -> str:
         return ""
 
+    async def own(_change: Any, read: Any) -> dn._Own:
+        return dn._Own({str(read.head.memory_id)}, set())
+
     monkeypatch.setattr(dn, "_records", records)
     monkeypatch.setattr(dn, "_edits", edits)
     monkeypatch.setattr(dn, "_moves_left", no_moves_left)
+    monkeypatch.setattr(dn, "_own", own)
     monkeypatch.setattr(dn, "_fork", fork)
     monkeypatch.setattr(dn, "_move_keeper", move_keeper)
     monkeypatch.setattr(dn, "_settle", settle)
@@ -363,7 +385,7 @@ async def test_a_decision_left_edited_keeps_nothing_a_move_left_in_the_mirror(
     `busy`, the edit not yet read."""
     asked: list[str | None] = []
 
-    async def moves_left(_change: Any, _read: Any, keeper: str | None) -> str:
+    async def moves_left(_change: Any, _read: Any, keeper: str | None, *_a: Any) -> str:
         asked.append(keeper)
         return left
 
@@ -862,7 +884,7 @@ async def test_the_keeper_moves_with_only_its_own_edges_and_proposals(
     stale = read(versions[:2], [own, other, wide, refused, gone])
     change = _fresh_change()
     with caplog.at_level(logging.DEBUG, logger=dn.__name__):
-        assert await dn._move_keeper(change, stale, "a", (3, 1)) == outcome
+        assert await _move_keeper(change, stale, "a", (3, 1)) == outcome
     assert change.unasked == (set() if asked else {WIDE})
     assert "wiki/w" not in caplog.text
     assert steps == [
@@ -900,7 +922,7 @@ async def test_a_keeper_whose_proposals_could_not_be_deleted_keeps_every_edge(
     read = dn._Read(KEY, head, versions, [own, wide], frozenset({own.address}), plan)  # type: ignore[arg-type]
     leased["fresh"] = read
     steps = _moves(monkeypatch, busy=True)
-    assert await dn._move_keeper(CHANGE, read, "a", (3, 1)) == "busy"
+    assert await _move_keeper(CHANGE, read, "a", (3, 1)) == "busy"
     assert [s[0] for s in steps] == ["move"]
 
 
@@ -919,7 +941,7 @@ async def test_a_keeper_whose_decision_changed_under_its_lease_is_left(
     else:
         leased["queueing"] = _queued(r1=(WIDE,))
     steps = _moves(monkeypatch)
-    assert await dn._move_keeper(CHANGE, read, "a", (3, 1)) == "changed"
+    assert await _move_keeper(CHANGE, read, "a", (3, 1)) == "changed"
     assert [s[0] for s in steps] == ["move"]
 
 
@@ -1041,10 +1063,10 @@ _BESIDE = disambiguated(_UNDER, item_scope(COLLECTION, MIRROR, _ORIGIN, _ORIGIN)
             {KEY: {"m-1"}, _UNDER: {"m-1"}},
             {},
             False,
-            KEY,
+            _UNDER,
             True,
-            [_UNDER],
-            False,
+            [KEY, _UNDER],
+            True,
             {},
             {},
             "",
@@ -1218,7 +1240,11 @@ async def test_the_keeper_moves_to_the_key_its_list_origin_derives(
     own key, as an older build moves it, so that build never reads the move as a part's
     copy. A move an earlier run began goes on where it wrote, whatever the mark, while no
     other decision holds that key: at the decision's own key, beside the key, or under it,
-    its rows or its edges alone there. One at a key taken since goes where a new move
+    its rows or its edges alone there. Where moves left the decision's rows at two keys,
+    both are named for removal and the move starts afresh where a new move goes: a
+    removal by the decision's memory id takes its head at the other key too under the
+    Postgres authority, and a move going on there would find a history with no head
+    (`busy` for good). One at a key taken since goes where a new move
     goes: the key while it is free, else beside it, or, before the mark, the decision's own
     key. Another decision holds a key by its rows or by its live edges alone, as a twin's
     removal whose rows went leaves them: a copy there would share those edges' sort key at
@@ -1276,7 +1302,7 @@ async def test_the_keeper_moves_to_the_key_its_list_origin_derives(
     plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
     head = SimpleNamespace(memory_id="m-1", version=3)
     read = dn._Read(memory_key, head, [], [], frozenset(), plan)  # type: ignore[arg-type]
-    got = await dn._keeper_key(CHANGE, read, "a")
+    got = await _keeper_key(CHANGE, read, "a")
     assert got[:3] == (want, left, why)
     assert (None if why or want not in got.found.other else got.found.other[want]) == theirs
     # The collection is read for the key under the list origin only while no other
@@ -1300,6 +1326,9 @@ async def test_a_keeper_refused_at_a_key_taken_since_its_read_is_busy(
     async def keeper_key(*_a: Any) -> dn._KeeperKey:
         return dn._KeeperKey(next(keys), [], "", dn._AtKeys(set(), {}, set(), {}))
 
+    async def own(*_a: Any) -> dn._Own:
+        return dn._Own(set(), set())
+
     async def move(_org: str, _key: str, **kw: Any) -> Any:
         asked.append(kw["to_key"])
         return SimpleNamespace(left="refused")
@@ -1308,10 +1337,11 @@ async def test_a_keeper_refused_at_a_key_taken_since_its_read_is_busy(
         return frozenset()
 
     monkeypatch.setattr(dn, "_keeper_key", keeper_key)
+    monkeypatch.setattr(dn, "_own", own)
     monkeypatch.setattr(dn.decision_moves, "move", move)
     monkeypatch.setattr(dn.decision_moves, "mine_again", mine_again)
     plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
-    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == left
+    assert await _move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == left
     assert asked == [_UNDER]
 
 
@@ -1433,7 +1463,7 @@ async def test_a_keeper_never_moves_to_a_key_another_decision_holds(
     _keys_ready(monkeypatch, ready)
     asked = _theirs_at(monkeypatch, at, theirs, {})
     plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
-    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == "refused"
+    assert await _move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == "refused"
     assert asked == []
 
 
@@ -1482,7 +1512,7 @@ async def test_a_keeper_purges_what_another_decision_left_at_its_key_then_moves(
     _keys_ready(monkeypatch, ready)
     asked = _theirs_at(monkeypatch, at, theirs, {}, purged=purged)
     plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
-    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == purged
+    assert await _move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == purged
     assert asked == [f"purge {at} {ids}"] + ([] if purged else [f"move {at}"])
 
 
@@ -1514,7 +1544,7 @@ async def test_a_keeper_kept_from_a_key_removes_what_its_earlier_move_left_first
     _keys_ready(monkeypatch, True)
     asked = _theirs_at(monkeypatch, _BESIDE, theirs, {_UNDER: mine}, purged="busy")
     plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
-    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == left
+    assert await _move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == left
     assert asked == [f"remove {_UNDER}", *steps]
 
 
@@ -1546,7 +1576,7 @@ async def test_a_keeper_at_a_key_holding_its_own_and_another_decisions_leftovers
     _keys_ready(monkeypatch, True)
     asked = _theirs_at(monkeypatch, _BESIDE, theirs, {_BESIDE: mine})
     plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
-    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == ""
+    assert await _move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == ""
     assert asked == [f"purge {_BESIDE} {ids}", f"move {_BESIDE}"]
 
 
@@ -1567,15 +1597,15 @@ async def test_a_key_a_link_still_names_after_its_purge_keeps_every_later_move_b
     link_holders[address] = [_HOLDER]
     plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
     asked = _theirs_at(monkeypatch, _BESIDE, "edges", {}, purged="busy")
-    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == "busy"
+    assert await _move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == "busy"
     assert asked == [f"purge {_BESIDE} ['m-mined']"]
     asked = _theirs_at(monkeypatch, _BESIDE, "nothing", {})
-    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == "busy"
+    assert await _move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == "busy"
     link_holders[address] = OverloadedError("lineage read refused")
-    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == "busy"
+    assert await _move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == "busy"
     assert asked == []
     del link_holders[address]
-    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == ""
+    assert await _move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == ""
     assert asked == [f"move {_BESIDE}"]
 
 
@@ -1589,7 +1619,7 @@ async def test_a_move_going_on_where_its_own_rows_are_reads_no_links(
     link_holders[decision_address(MIRROR, _BESIDE)] = [_HOLDER]
     asked = _theirs_at(monkeypatch, _BESIDE, "nothing", {_BESIDE: "rows"})
     plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
-    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == ""
+    assert await _move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == ""
     assert asked == [f"move {_BESIDE}"]
 
 
@@ -1680,21 +1710,25 @@ async def test_a_keeper_moved_beside_removes_what_an_earlier_move_left_under_the
     monkeypatch.setattr(dn.decision_moves, "move", move)
     monkeypatch.setattr(dn.decision_moves, "mine_again", mine_again)
     plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), "a")
-    assert await dn._move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == left
+    assert await _move_keeper(_fresh_change(), _read(plan), "a", (3, 1)) == left
     assert steps == [("remove", _UNDER), *([] if left else [("move", _BESIDE)])]
 
 
+@pytest.mark.parametrize("everywhere", [True, False], ids=["at every key", "the keeper's alone"])
 @pytest.mark.parametrize("keeper", ["a", None], ids=["a part keeps the id", "none does"])
-async def test_a_run_removes_what_a_move_left_only_at_keys_no_move_of_it_goes_on_at(
-    monkeypatch: pytest.MonkeyPatch, keeper: str | None
+async def test_a_run_removes_what_a_move_left_at_keys_no_move_of_it_goes_on_at(
+    monkeypatch: pytest.MonkeyPatch, keeper: str | None, everywhere: bool
 ) -> None:
-    """A move of the decision whole left its rows in the mirror at every key a move may
-    write: the decision's own, and under and beside each part's list origin key. Before
-    it copies a part, the run removes them at the other part's keys alone while a part
-    keeps the decision's id, whose move goes on at, or removes, its own keys
-    (`_keeper_key`), and at every one of them while no part keeps it. Fails when a key of
-    the keeper's is removed under the move about to go on there, or when a key is left
-    holding the decision's memory id."""
+    """Moves of the decision whole left its rows in the mirror at every key a move may
+    write (the decision's own, and under and beside each part's list origin key), or
+    under the keeper's list origin key alone. Before it copies a part, the run removes
+    every one of them, the keeper's too: a removal by the decision's memory id takes its
+    head at every key under the Postgres authority, so the move going on at the keeper's
+    key would find a history with no head there. The keeper's key alone is left for its
+    move to go on at while a part keeps the decision's id (`_keeper_key`), and removed
+    while none does. Fails when a key holding the decision's memory id is left beside one
+    removed, or when the keeper's key alone is removed under the move about to go on
+    there."""
     other = f"b#{SOURCE_ID}"
     b_under = under_origin(KEY, other)
     b_beside = disambiguated(b_under, item_scope(COLLECTION, MIRROR, other, other))
@@ -1705,7 +1739,7 @@ async def test_a_run_removes_what_a_move_left_only_at_keys_no_move_of_it_goes_on
         if namespace == COLLECTION:
             return {KEY: {"m-1"}}
         read_keys.append(list(keys))
-        return {k: {"m-1"} for k in keys}
+        return {k: {"m-1"} for k in keys if everywhere or k == _UNDER}
 
     async def no_keys(*_a: Any) -> dict[str, set[str]]:
         return {}
@@ -1723,26 +1757,29 @@ async def test_a_run_removes_what_a_move_left_only_at_keys_no_move_of_it_goes_on
         (_part("a", "r1"), _part("b", "r2")),
         keeper="a",
     )
-    assert await dn._moves_left(CHANGE, _read(plan), keeper) == ""
-    want = sorted({b_under, b_beside} | ({KEY, _UNDER, _BESIDE} if keeper is None else set()))
-    assert (read_keys, removed) == ([want], want)
+    assert await _moves_left(CHANGE, _read(plan), keeper) == ""
+    every = sorted({KEY, _UNDER, _BESIDE, b_under, b_beside})
+    want = every if everywhere else [] if keeper else [_UNDER]
+    assert (read_keys, removed) == ([every], want)
 
 
+@pytest.mark.parametrize("b_too", [False, True], ids=["there alone", "and under b's key"])
 @pytest.mark.parametrize("keeper", ["b", None], ids=["the new part keeps the id", "none does"])
 async def test_a_move_left_under_a_part_gone_from_the_plan_is_removed(
-    monkeypatch: pytest.MonkeyPatch, moved_to: set[str], keeper: str | None
+    monkeypatch: pytest.MonkeyPatch, moved_to: set[str], keeper: str | None, b_too: bool
 ) -> None:
     """A run moved the decision whole as the part of `a` and stopped, its copy's removal
     not confirmed, under `a`'s list origin; `a`'s item then left the plan (it is gone, or
-    no longer supports the decision), and the next run's plan holds the part of `b`. Fails
-    when the rows the stopped move left stay under `a`'s key, which no part of the plan
-    derives: the mirror then holds the decision's memory id while the collection does, and
-    once the decision moves, at two keys. The keys of the part that keeps the id, which
-    its move goes on at or removes (`_keeper_key`), are left to it."""
+    no longer supports the decision), and the next run's plan holds the part of `b`, under
+    whose key a later move may have stopped too. Fails when the rows the stopped move left
+    stay under `a`'s key, which no part of the plan derives: the mirror then holds the
+    decision's memory id while the collection does, and once the decision moves, at two
+    keys. The key of the part that keeps the id, which its move goes on at
+    (`_keeper_key`), is left to it only while no other key holds the decision's rows."""
     other = f"b#{SOURCE_ID}"
     b_under = under_origin(KEY, other)
     b_beside = disambiguated(b_under, item_scope(COLLECTION, MIRROR, other, other))
-    moved_to.update({_UNDER, b_under})
+    moved_to.update({_UNDER, b_under} if b_too else {_UNDER})
     removed: list[str] = []
 
     async def incarnations(_org: str, namespace: str, keys: list[str]) -> dict[str, set[str]]:
@@ -1762,8 +1799,8 @@ async def test_a_move_left_under_a_part_gone_from_the_plan_is_removed(
     monkeypatch.setattr(dn.decision_sources, "edges_of_decisions", no_keys)
     monkeypatch.setattr(dn.decision_moves, "remove_moved", remove_moved)
     plan = SplitPlan((_split("r1", "move", "b"),), (_part("b", "r1"),), keeper="b")
-    assert await dn._moves_left(CHANGE, _read(plan), keeper) == ""
-    assert removed == ([_UNDER] if keeper else sorted({_UNDER, b_under}))
+    assert await _moves_left(CHANGE, _read(plan), keeper) == ""
+    assert removed == (sorted({_UNDER, b_under}) if b_too else [_UNDER])
     assert b_beside not in removed
 
 
@@ -2876,7 +2913,7 @@ async def test_a_keeper_move_beside_a_key_the_mirror_mined_since_writes_its_edge
     `refused`, which leaves the decision unmoved at every later run, or purges the key."""
     under, beside = _mined_beside_edge(mirror)
     read, _ = _forked("r1", "r2")
-    to_key, left_at, why, found = await dn._keeper_key(CHANGE, read, "drive/a")
+    to_key, left_at, why, found = await _keeper_key(CHANGE, read, "drive/a")
     assert (to_key, left_at, why) == (beside, [under], "")
     assert await dn._remove_moved(CHANGE, read, left_at, found) == ""
     assert (removal.deleted, removal.purged) == ([(under, "m-1")], [])
@@ -2897,7 +2934,7 @@ async def test_only_a_live_or_kept_edge_marks_a_key_the_decisions_own(
     ]
     read, _ = _forked("r1", "r2")
     held = {under} if state in ("live", "kept") else set()
-    assert (await dn._rows_at(CHANGE, read, [under]))[:2] == (held, {})
+    assert (await _rows_at(CHANGE, read, [under]))[:2] == (held, {})
 
 
 def _scoped_part() -> tuple[dn._Read, Part, str, str]:
@@ -3224,21 +3261,152 @@ async def test_no_part_is_copied_onto_a_mined_decision_at_the_key_the_lookup_cho
 
 @pytest.mark.parametrize("edge", [True, False], ids=["its edge landed", "before its edge"])
 @pytest.mark.parametrize("form", ["under", "after"], ids=["the run's key form", "the other"])
-async def test_a_keeper_is_moved_whole_beside_a_mined_decision_with_its_texts_and_times(
+async def test_a_mined_decision_with_the_keepers_texts_and_times_leaves_it_to_move_whole(
     calls: _Calls, mirror: _Mirror, form: str, edge: bool
 ) -> None:
     """Nothing stays, so the part holding every version would keep the decision's id; the
     mirror mined the item's copy at that part's key, in either form, stating its first
     version said when it was. Fails when the mined decision is taken for a copy an earlier
     run left (`_copied_before`): the part is copied onto it and the collection's decision
-    purged, losing its id, history, links and every row its id names. The decision moves
-    whole."""
+    purged, losing its id, history, links and every row its id names. The keeper is left
+    to its move (`_move_keeper`, whose key `_keeper_key` reads), no copy asked."""
     read, part, under, after = _scoped_part()
     read = dataclasses.replace(read, plan=dataclasses.replace(read.plan, keeper=part.origin))
     mirror.held = dict(HELD)
     _mined_at(mirror, under if form == "under" else after, edge=edge)
     assert await dn._narrow_one(CHANGE, read) == ("moved", "")
     assert calls.steps == [f"move {part.origin}"]
+
+
+@pytest.mark.parametrize("keeper", [False, True], ids=["a part copied", "the keeper"])
+@pytest.mark.parametrize("form", ["under", "after"], ids=["the run's key form", "the other"])
+async def test_a_decision_citing_the_mirror_is_never_copied_onto_a_mined_one_with_its_edge(
+    monkeypatch: pytest.MonkeyPatch, mirror: _Mirror, form: str, keeper: bool
+) -> None:
+    """The collection's decision cites a document of the mirror, as one a widening moved
+    into the collection does (its rows are the mirror's, as mined there), so a copy of a
+    part cites it too; the mirror mined the item's copy at the part's key, in either form,
+    its edge there landed, stating the part's first version said when it was. Fails when
+    that citation makes the mined decision's edge at the mirror's document count for
+    nothing and texts and times judge it a copy of the part: the part is written over it,
+    or the keeper's move is dropped and the collection's decision purged onto it, losing
+    its id, history, links and every row its id names. The part goes at a key of its own,
+    and the keeper is left to move whole."""
+    read, part, under, after = _scoped_part()
+    read = dataclasses.replace(
+        read, head=SimpleNamespace(**{**vars(HEAD), "source_resource_id": _MINED})
+    )
+    at = under if form == "under" else after
+    _mined_at(mirror, at, edge=True)
+    if keeper:
+        moves: list[str] = []
+
+        async def move_keeper(_change: Any, _read: Any, origin: str, *_a: Any) -> str:
+            moves.append(origin)
+            return ""
+
+        async def no_edit(*_a: Any) -> tuple[bool, bool]:
+            return False, False
+
+        async def nothing(*_a: Any, **_k: Any) -> Any:
+            return None
+
+        monkeypatch.setattr(dn, "_move_keeper", move_keeper)
+        monkeypatch.setattr(dn, "_moves_left", nothing)
+        monkeypatch.setattr(dn, "_edits", no_edit)
+        monkeypatch.setattr(dn, "_queueing", nothing)
+        monkeypatch.setattr(dn.decision_review, "reviewed_state", _seen)
+        mirror.held = dict(HELD)
+        read = dataclasses.replace(read, plan=dataclasses.replace(read.plan, keeper=part.origin))
+        assert await dn._narrow_one(CHANGE, read) == ("moved", "")
+        assert moves == [part.origin]
+        assert list(mirror.records) == ["x1"]
+        return
+    item = f"drive/a#{SOURCE_ID}"
+    want = (
+        disambiguated(under, item_scope(COLLECTION, MIRROR, item, item)) if at == under else under
+    )
+    assert await dn._fork(CHANGE, read, part, HELD) == ("", want)
+    assert mirror.heads[at].memory_id == "m-mined"
+    assert [r.memory_key for r in mirror.records.values()] == [at, want, want]
+
+
+async def _seen(*_a: Any) -> tuple[int, int]:
+    return (3, 1)
+
+
+@pytest.mark.parametrize("lookup", [False, True], ids=["its own key", "the key the lookup chose"])
+async def test_no_part_is_copied_onto_another_decisions_edges_alone(
+    monkeypatch: pytest.MonkeyPatch, mirror: _Mirror, lookup: bool
+) -> None:
+    """The part's key holds no record and serves no row, but another decision's live edge
+    at the part's document: what a removal whose rows went leaves until its edges are
+    written `deleted`. Fails when the key is taken for an empty one and the part copied
+    there: the copy's edge would share that edge's sort key at the document both cite, and
+    under FINAL one would hide the other. The part goes beside it; at the key the lookup
+    chose, which has no beside, the fork is `busy` and writes nothing."""
+    read, part, under, _after = _scoped_part()
+    item = f"drive/a#{SOURCE_ID}"
+    beside = disambiguated(under, item_scope(COLLECTION, MIRROR, item, item))
+    at = beside if lookup else under
+    mirror.edges.append(
+        dataclasses.replace(
+            _edge("drive/a", "o1"), key=extractor_key(MIRROR, at), memory_id="m-other"
+        )
+    )
+    if lookup:
+
+        async def chose(_org: str, key: str, scope: Any) -> tuple[str, None]:
+            return disambiguated(key, scope), None
+
+        monkeypatch.setattr(dn, "recorded_key", chose)
+        assert await dn._fork(CHANGE, read, part, HELD) == ("busy", "")
+        assert mirror.records == {}
+        return
+    assert await dn._fork(CHANGE, read, part, HELD) == ("", beside)
+    assert {r.memory_key for r in mirror.records.values()} == {beside}
+
+
+@pytest.mark.parametrize("keeper", ["b", None], ids=["the new part keeps the id", "none does"])
+async def test_a_move_left_where_the_authority_alone_holds_its_head_is_removed(
+    monkeypatch: pytest.MonkeyPatch, keeper: str | None
+) -> None:
+    """Under Postgres, a stopped move's versions under the key of a part that left the plan
+    are in the authority's journal and not yet in ClickHouse. Fails when the run reads
+    ClickHouse alone for the keys holding the decision's ids, and so leaves them: the
+    collection's decision is then purged or moved with its memory id still in the mirror
+    there. The authority's heads name the key and mark it the decision's, and it is
+    removed."""
+    removed: list[str] = []
+
+    async def incarnations(_org: str, namespace: str, keys: list[str]) -> dict[str, set[str]]:
+        return {KEY: {"m-1"}} if namespace == COLLECTION else {}
+
+    async def none(*_a: Any) -> dict[str, set[str]]:
+        return {}
+
+    async def head_keys_by_ids(_org: str, namespace: str, ids: list[str]) -> dict[str, set[str]]:
+        assert namespace == MIRROR
+        return {"m-1": {_UNDER}} if "m-1" in ids else {}
+
+    async def identities_at_keys(_org: str, namespace: str, keys: list[str]) -> list[Any]:
+        assert namespace == MIRROR
+        return [(*dn.purge_store.EXTRACTOR, k, None, "m-1") for k in keys if k == _UNDER]
+
+    async def remove_moved(_org: str, _key: str, **kw: Any) -> str:
+        removed.append(kw["to_key"])
+        return ""
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(dn.purge_store, "incarnations", incarnations)
+    monkeypatch.setattr(dn.purge_store, "record_ids", none)
+    monkeypatch.setattr(dn.decision_sources, "edges_of_decisions", none)
+    monkeypatch.setattr(pg_memory, "head_keys_by_ids", head_keys_by_ids)
+    monkeypatch.setattr(pg_memory, "identities_at_keys", identities_at_keys)
+    monkeypatch.setattr(dn.decision_moves, "remove_moved", remove_moved)
+    plan = SplitPlan((_split("r1", "move", "b"),), (_part("b", "r1"),), keeper="b")
+    assert await _moves_left(CHANGE, _read(plan), keeper) == ""
+    assert removed == [_UNDER]
 
 
 @pytest.mark.parametrize("ready", [True, False], ids=["after the mark", "before it"])
@@ -3286,7 +3454,7 @@ async def test_a_widened_decision_narrowed_back_to_its_origin_keeps_its_key_and_
     plan = SplitPlan(tuple(_split(r, "move", "drive/a") for r in ("r1", "r2")), (part,), None)
     read = dn._Read(widened, HEAD, [], list(part.edges), frozenset(), plan)  # type: ignore[arg-type]
     assert await dn._fork(CHANGE, read, part, HELD) == ("", beside)
-    assert (await dn._keeper_key(CHANGE, read, "drive/a"))[:3] == (widened, [], "")
+    assert (await _keeper_key(CHANGE, read, "drive/a"))[:3] == (widened, [], "")
 
 
 @pytest.mark.parametrize("purged", [False, True], ids=["before its purge", "after it"])

@@ -495,45 +495,41 @@ async def test_an_id_whose_head_stands_at_the_purged_key_is_purged_with_it(
 
 
 @pytest.mark.parametrize("newer", ["decision:a", "decision:b"])
-async def test_an_id_whose_head_stands_at_another_key_too_keeps_that_head(
+async def test_an_id_whose_head_stands_at_the_purged_key_goes_whatever_another_key_holds(
     world: _World, newer: str
 ) -> None:
     """Two copies of one decision, two earlier moves of it, stand at two keys of the
-    namespace under the one memory id `m-copy`, at different versions: the purged key's
-    and another's, whichever is newer. Under Postgres the delete by (namespace, id) takes
-    every head of the id, at either key. Fails when the purge reads one head of the id
-    (the newest) and judges by it: with the purged key's newer it sends `m-copy` and
-    takes the other key's head too; with the other's newer it keeps the id here as well,
-    so both reads must agree. The id is kept while a head of it stands at another key:
-    that head stays, and the purged key waits, its head left, until it goes; then the
-    purge takes the id and is confirmed."""
+    namespace under the one memory id `m-copy`, at different versions, the purged key's
+    or the other's newer; `m-left`, with no head at the purged key, has one at a third.
+    Fails when the purge keeps `m-copy` while its head stands at the purged key, as a read
+    of one head per id (the newest) does when the other key's is newer, or as one that
+    waits for the other key's head does: under Postgres the delete by (namespace, id)
+    then skips the purged key's head, the residue check finds it at every call, and the
+    key waits for a head the narrowing removes only once this key is clear. Fails too
+    when `m-left` is taken, whose decision lives at that third key. The id headed here
+    goes with the key, in both modes alike, its head at the other key with it under
+    Postgres (the narrowing removes every key holding a decision's rows together,
+    `decision_narrowing._moves_left`)."""
     world.instant = True
     world.heads = {(ORG, *_key("team", "decision:a")): _head("m-copy")}
     world.incarnations = {"decision:a": {"m-copy"}}
     world.elsewhere = {"m-copy"}
-    world.pg_heads_at = {"m-copy": {"decision:a", "decision:b"}}
-    world.pg_newest = {"m-copy": newer}
-
-    async def purge() -> list[Any]:
-        return await app.purge_keys(
-            ORG,
-            [_key("team", "decision:a")],
-            identity=store.EXTRACTOR,
-            lineage=False,
-            cause="moved",
-            pass_id="p",
-            vectors="now",
-            held_at={"decision:a": 7},
-            with_ids={"decision:a": {"m-copy", "m-left"}},
-        )
-
-    assert await purge() == []
-    assert world.pg_pairs == [[("team", "m-left")]]
-    assert world.review_ids == [["m-left"]]
-    world.pg_heads_at, world.pg_newest = {"m-copy": {"decision:a"}}, {"m-copy": "decision:a"}
-    world.pg_pairs, world.review_ids = [], []
-    assert await purge() == [_key("team", "decision:a")]
-    assert [sorted(pairs) for pairs in world.pg_pairs] == [[("team", "m-copy"), ("team", "m-left")]]
+    world.pg_heads_at = {"m-copy": {"decision:a", "decision:b"}, "m-left": {"decision:c"}}
+    world.pg_newest = {"m-copy": newer, "m-left": "decision:c"}
+    done = await app.purge_keys(
+        ORG,
+        [_key("team", "decision:a")],
+        identity=store.EXTRACTOR,
+        lineage=False,
+        cause="moved",
+        pass_id="p",
+        vectors="now",
+        held_at={"decision:a": 7},
+        with_ids={"decision:a": {"m-copy", "m-left"}},
+    )
+    assert done == [_key("team", "decision:a")]
+    assert world.pg_pairs == [[("team", "m-copy")]]
+    assert world.review_ids == [["m-copy"]]
 
 
 async def test_mutations_behind_reads_each_table(monkeypatch: pytest.MonkeyPatch) -> None:
