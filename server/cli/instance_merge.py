@@ -130,7 +130,8 @@ def add_merge_parser(isub: Any, run: Any) -> None:
     m.add_argument(
         "--with-activity",
         action="store_true",
-        help="With --from-env on ClickHouse alone, bring eligible turns and unclaimed tasks",
+        help="With --from-env on ClickHouse alone, bring eligible turns, saves and pending "
+        "tasks. Claimed work enters triage",
     )
     m.add_argument(
         "--map",
