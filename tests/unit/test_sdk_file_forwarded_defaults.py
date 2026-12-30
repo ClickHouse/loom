@@ -1919,6 +1919,27 @@ def test_two_parameters_can_receive_the_same_boolean() -> None:
             "enabled is not None",
             (),
         ),
+        (
+            "enabled = None\n    if order.reversed: enabled = not order.active",
+            "enabled is None",
+            _PAIR,
+        ),
+        (
+            "enabled = None\n    if order.reversed: enabled = not order.active",
+            "None is not enabled",
+            _PAIR,
+        ),
+        ("enabled = 0\n    if order.reversed: enabled = not order.active", "enabled == 0", _PAIR),
+        (
+            "enabled = 0\n    if order.reversed: enabled = not order.active",
+            "enabled is None",
+            _PAIR,
+        ),
+        (
+            "enabled = 0\n    if order.reversed: enabled = not order.active",
+            "enabled is not None",
+            (),
+        ),
         ("if order.reversed: enabled = not order.active", "enabled", ()),
         ("if order.reversed: enabled = order.active", "enabled", ()),
     ],

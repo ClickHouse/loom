@@ -6,7 +6,6 @@ import ast
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
-from enum import Enum, auto
 from functools import cache, partial
 from itertools import islice
 from typing import TYPE_CHECKING, NamedTuple
@@ -26,9 +25,14 @@ _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _Terms = Callable[[str], Iterator[bytes]]
 
 
-class _Runtime(Enum):
-    INPUT = auto()
-    BOOLEAN = auto()
+class _Runtime(NamedTuple):
+    # An empty tuple means unrestricted input. A boolean can also retain
+    # one entry literal on a path that skips its assignment.
+    choices: tuple[object, ...]
+
+
+_RUNTIME_INPUT = _Runtime(())
+_RUNTIME_BOOLEAN = _Runtime((False, True))
 
 
 class Site(NamedTuple):
@@ -151,11 +155,11 @@ def _literal(expr: ast.expr, known: Mapping[str, object]) -> object:
     if isinstance(expr, ast.Constant):
         return expr.value
     value = known.get(_name(expr), expr)
-    return expr if value is _Runtime.INPUT else value
+    return expr if value is _RUNTIME_INPUT else value
 
 
 def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool | None:
-    """Decide simple tests on literals and comparisons that hold for either boolean."""
+    """Decide simple tests on literals and comparisons that agree for every choice."""
     if depth > 8:
         return None
     match test:
@@ -177,16 +181,16 @@ def _truth(test: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool 
         if isinstance(left, ast.expr) or isinstance(right, ast.expr):
             return None
         operator = test.ops[0]
-        if right is _Runtime.BOOLEAN:
+        if isinstance(right, _Runtime):
             left, right = right, left
-        if left is _Runtime.BOOLEAN:
-            if right is _Runtime.BOOLEAN:
+        if isinstance(left, _Runtime):
+            if isinstance(right, _Runtime):
                 return None
-            yes, no = _compare(True, operator, right), _compare(False, operator, right)
-            return yes if yes is no else None
+            results = {_compare(choice, operator, right) for choice in left.choices}
+            return results.pop() if len(results) == 1 else None
         return _compare(left, operator, right)
     value = _literal(test, known)
-    return None if isinstance(value, ast.expr) or value is _Runtime.BOOLEAN else bool(value)
+    return None if isinstance(value, (ast.expr, _Runtime)) else bool(value)
 
 
 class _ExitReads(NamedTuple):
@@ -293,7 +297,7 @@ def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) 
         case ast.Name(name):
             return isinstance(known.get(name), _Runtime)
         case ast.Attribute(ast.Name(name), _) | ast.Call(ast.Attribute(ast.Name(name), _), [], []):
-            return known.get(name) is _Runtime.INPUT
+            return known.get(name) is _RUNTIME_INPUT
         case ast.Call(ast.Name() | ast.Attribute(ast.Name(), _), args, []):
             return bool(args) and all(_runtime_read(arg, known, depth + 1) for arg in args)
         case ast.Subscript(ast.Call() as call, ast.Constant()):
@@ -308,19 +312,19 @@ def _runtime_expression(
     if depth > 8:
         return None
     match value:
-        case ast.Name(name) if known.get(name) is _Runtime.BOOLEAN:
-            return _Runtime.BOOLEAN
+        case ast.Name(name) if isinstance(runtime := known.get(name), _Runtime):
+            return runtime
         case ast.UnaryOp(ast.Not(), operand):
-            return _Runtime.BOOLEAN if _runtime_expression(operand, known, depth + 1) else None
+            return _RUNTIME_BOOLEAN if _runtime_expression(operand, known, depth + 1) else None
         case ast.Compare(left, [ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot() as op], [right]):
             if isinstance(left, ast.Constant):
                 left, right = right, left
             if not isinstance(right, ast.Constant) or not _runtime_read(left, known):
                 return None
             # User-defined equality can return an arbitrary value.
-            if isinstance(op, (ast.Is, ast.IsNot)) or _literal(left, known) is _Runtime.BOOLEAN:
-                return _Runtime.BOOLEAN
-            return _Runtime.INPUT
+            if isinstance(op, (ast.Is, ast.IsNot)) or isinstance(_literal(left, known), _Runtime):
+                return _RUNTIME_BOOLEAN
+            return _RUNTIME_INPUT
         case ast.BoolOp(op, parts):
             decisive = isinstance(op, ast.Or)
             live = []
@@ -335,11 +339,11 @@ def _runtime_expression(
                 return None
             kind = _runtime_expression(live[0], known, depth + 1)
             # A short circuit returns the operand itself, including a non-boolean fallback.
-            if kind is _Runtime.BOOLEAN and live[0] is not parts[-1]:
+            if kind is not None and live[0] is not parts[-1]:
                 if not isinstance(_literal(parts[-1], known), bool):
-                    return _Runtime.INPUT
+                    return _RUNTIME_INPUT
             return kind
-    return _Runtime.INPUT if _runtime_read(value, known) else None
+    return _RUNTIME_INPUT if _runtime_read(value, known) else None
 
 
 def _fixed_boolean(step: ast.If, name: str) -> bool | None:
@@ -367,16 +371,24 @@ def _branch_value(left: object, right: object, entry: object, test: ast.expr) ->
     if type(left) is type(right) and left == right:
         return left
     if isinstance(left, _Runtime) and isinstance(right, _Runtime):
-        return _Runtime.INPUT
+        if left is _RUNTIME_BOOLEAN:
+            return right
+        if right is _RUNTIME_BOOLEAN:
+            return left
+        return _RUNTIME_INPUT
     # Keep a conditional update to an entry value. Two different assignments
     # can tie a literal to the branch that selects it.
     if isinstance(right, _Runtime):
         left, right = right, left
     if isinstance(right, ast.expr) or type(right) is not type(entry) or right != entry:
         return test
-    if left is _Runtime.INPUT or (left is _Runtime.BOOLEAN and isinstance(right, bool)):
+    if not isinstance(left, _Runtime):
+        return test
+    if isinstance(right, bool):
         return left
-    return test
+    if left is _RUNTIME_BOOLEAN:
+        return _Runtime((*left.choices, right))
+    return _RUNTIME_INPUT
 
 
 def _blocked(
@@ -407,7 +419,7 @@ def _blocked(
                 and isinstance(value.values[1], ast.Name)
                 and all(_runtime_read(part, known) for part in value.values)
             ):
-                known[name] = kind or _Runtime.INPUT
+                known[name] = kind or _RUNTIME_INPUT
             else:
                 known[name] = value
         if not isinstance(step, ast.If):
@@ -435,7 +447,7 @@ def _blocked(
         for key in yes.keys() | no.keys():
             if key not in yes or key not in no:
                 known[key] = step.test
-            elif known.get(key) is yes[key] is no[key] is _Runtime.BOOLEAN:
+            elif known.get(key) is yes[key] is no[key] is _RUNTIME_BOOLEAN:
                 if (fixed := _fixed_boolean(step, key)) is not None:
                     known[key] = fixed
             else:
@@ -471,7 +483,7 @@ def _setup(
             return None
         reads += _name(node) == flag
         methods += isinstance(node, ast.Attribute) and node.attr == method
-    known = {a.arg: values.get(a.arg, _Runtime.INPUT) for a in fn.args.args + fn.args.kwonlyargs}
+    known = {a.arg: values.get(a.arg, _RUNTIME_INPUT) for a in fn.args.args + fn.args.kwonlyargs}
     earlier = _ExitReads(set(), set(), known, [], [])
     body = _body(fn)[: -2 if receiver else -1]
     if (
@@ -695,7 +707,7 @@ def _forwarded_values(
         actual = (
             argument.value
             if isinstance(argument, ast.Constant)
-            else known.get(_name(argument), _Runtime.INPUT)
+            else known.get(_name(argument), _RUNTIME_INPUT)
         )
         if (
             key != flag
