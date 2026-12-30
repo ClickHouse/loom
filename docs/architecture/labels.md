@@ -934,7 +934,21 @@ lists a link the same way. A page reads on past the items it leaves out until it
 a short page that says more follow nor the cursor, which any client can decode, tells of an
 item left out. A page still short after its scan budget refuses rather than answer short.
 Each list of links of `memory.backlinks`, newest first, reads on the same way
-(`filled_pages.filled`), so it holds `limit` links while the caller reads that many.
+(`filled_pages.filled`), so it holds `limit` links while the caller reads that many, and
+so does the list of the newest 50 links `memory.provenance` serves beside a key, both ways
+(`operator_edges.touching_rows`). A link is stored under the namespace its call names, so
+these reads find a labelled row's links under its target, and judge each by its other end.
+`memory.provenance` answers a request bound below the namespace, which the other two
+refuse. The label checks that follow judge a key by every writer's rows, so such a
+request is listed only the links whose other end a live row inside its read scope holds,
+whatever the row's status, that the label checks admit (`reads.keys_held_in_scope`, every
+end in one read), or is a session digest key no live row holds whose session's latest
+digest is proved inside that scope, as `memory.digests` lists one
+(`link_ends.judged_ends`). Under the Postgres authority the key read takes ClickHouse's
+copy, as the label checks do, so a row it has not received yet holds no key there; the
+digest proof reads its source heads from Postgres, as `memory.digests` does. A
+`memory.provenance` whose links cannot all be judged, past a scan budget, answers with
+none and names `links_unread` in `degraded`, and never lists a link unjudged.
 A link with an end at a key the caller reads no row of is left out, and a chunk's links
 name only the keys the caller reads a row of (`reads.hidden_keys`). A chunk is cut from
 its parent key's row at the chunk's writer `(agent, user_id)`, in a session the chunk does
@@ -1060,6 +1074,17 @@ The other labelled tables follow the same placement:
   an older, readable version. A statement that only names keys or versions, or reads a
   fact of a key's whole history (its newest version, whether any version is `high`), reads
   the names alone, and the text of a version is read again under the whole condition.
+  The upstream notes and the marks of a replaced decision read a served shadow row under
+  the shadow's target (`upstream.RowRef.under_target`): a condition whose target is the
+  shadow holds none of its label sets and reads every row of it, and the row's edges are
+  stored under the target. Each row is still answered under the name it was served from,
+  with the marks of its own text, so a kept version and the shared one at its key are
+  marked apart. They are dated together: a kept version stored under the identity of the
+  shared one keeps its `memory_id`, so the confirmation reads both as one memory's
+  versions, and a mark is dated by the newest of them the caller may read; a newer one it
+  may not read cuts the history there, and the memory takes no mark. The list of replaced
+  decisions a process keeps for every reader of a namespace holds the target's decisions
+  alone, so a decision stored in the shadow marks no memory.
 - A Postgres document head (`knowledge_heads`) serves text only through a keyed read that
   applies `admits` to the head it fetched (`section_slice`) or that pairs it with the
   `documents` rows the caller then filters. The head lists, revisions, hashes and serving
@@ -2237,11 +2262,11 @@ memory and document builders, `memory.set`, `memory.pin` and a version delete no
 labelled row they write. The reads that serve a request its rows note each labelled row they
 serve, a writer's own shadow row (`own_actor`) among them: the memory store's `get_by_key`,
 `get_by_id`, `heads_by_ids` and `kind_heads`, under either authority, the version a key
-pair serves (`labels.split_key`), the documents `document_pair`, `served_document` and
-`served_documents` serve, and the chunk read `knowledge.synthesize` serves. So an op that
-acts on a row it read there and writes nothing files an audit row that carries the row's
-entry: `memory.unlock` of a row with no lock, `memory.unpin` of one with no pin, a
-repeated `memory.set_aside`, a `memory.verify` revoke with nothing to revoke, a
+pair serves (`labels.split_key`), the documents `document_pair`, `served_document`,
+`served_documents` and `served_heads` serve, and the chunk read `knowledge.synthesize`
+serves. So an op that acts on a row it read there and writes nothing files an audit row that
+carries the row's entry: `memory.unlock` of a row with no lock, `memory.unpin` of one with
+no pin, a repeated `memory.set_aside`, a `memory.verify` revoke with nothing to revoke, a
 `memory.change_request_decide` reject. A write's read that leaves no row out
 (`get_by_key_for_write`, `heads_by_ids_for_write`, `kind_heads_for_write`) notes nothing.
 The ops that read a row with no label condition note it only when the request's label
@@ -2263,10 +2288,13 @@ subject; the transport's row keeps the naming fields of an op's input as sent
 (`audit.input_subject`). An entry so rides only an audit row that names its row, or a
 value the row shares, which lists the audit row to fewer readers, never to more, and a
 request that touches many labelled rows hides no other row's audit row. The versions a
-keyed write or delete leaves behind without serving them to its caller, under the other
-name or hidden from it (`tombstone_unannounced`, a document's `_remove_unserved`), are
-noted for no audit row (`audit_label.unnoted`), so the caller's own audit row of the key
-or address is listed as it would be with no such version. The rows the owner's proposal
+keyed write, a delete or `memory.restore` leaves behind without serving them to its
+caller, under the other name or hidden from it (`tombstone_unannounced`, a document's
+`_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the caller's
+own audit row of the key or address is listed as it would be with no such version. A read
+judges inside `audit_label.unnoted` the rows it serves none of too: a search at a past
+time judges the heads of the ingestions it found under another embedding model only to
+tell whether its block lists `cut` (`past_time._left_out`). The rows the owner's proposal
 rules decide under `run.grade` are noted for none either (`run._policy_apart`): the grade
 notes only the decided rows its answer names, those its caller's label scope admits.
 
