@@ -770,15 +770,14 @@ not refused this way, nor are the audit's `status` and `label`, which answer no 
 The preview of an erasure (`erasure.speaker_preview`, its first call and each page after
 it) and a person's export (`erasure.export` with the scope `speaker`) refuse the same way
 where a class is hidden from the request in a namespace that stores a document the
-preview lists or the export serves from the preview's record, as their answers name
-those documents' titles, the export their text too, and none is masked. That is each
-namespace the call searches or exports, checked before a document is read, and each
-other namespace that stores a row added from the identifier search, refused before its
-text is read, or a derived document the preview would list or the export would serve.
-The refusal says to send the call as an admin of the namespace alone, with no audience
-and through no bot or trusted caller. The erasure itself is not refused this way, and an
-erasure by speaker, which takes its preview's hash, is asked for once the preview was
-served.
+preview lists or the export serves from the preview's record, as their answers name those
+documents' titles, the export their text too, and none is masked. That is each namespace
+the call searches or exports, checked before a document is read, and each other namespace
+that stores a document added from the identifier search, refused before its text is read,
+or a derived document the preview would list or the export would serve. The refusal says
+to send the call as an admin of the namespace alone, with no audience and through no bot
+or trusted caller. The erasure itself is not refused this way, and an erasure by speaker,
+which takes its preview's hash, is asked for once the preview was served.
 A 403 `field_class_not_granted` names the class and the grants that may lack it (the
 caller's, that of a bot or trusted caller the read runs through and that of the audience
 it is narrowed to), never which of them does. Two answers name a document whose values
