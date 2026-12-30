@@ -1487,15 +1487,17 @@ one read, with every field row, and lands only while the record is still at the 
 its caller read; a record moved since is left for its caller to read again. Without
 `scrub` that insert is the whole write: both record tables serve the new row under
 `FINAL`, no mutation is queued, and the record-time history keeps the earlier rows, so a
-read at an earlier time serves what it served then. With `scrub`, the erasure form, the
-records' rows below the new version in the three record tables and the conflict rows
-naming them are then deleted, one lightweight `DELETE` per table for the call, and an
-emptied required field is written `absent`. A change that would leave the key two active
-records is refused, and a call that sets a status lands whole or leaves every record: its
-insert lands only while every record still stands at the version read, judged in that one
-statement, so a swap of the active record never lands half over a write that landed
-before it. ClickHouse holds no lock of the key, so a writer that takes none, such as
-`decision.record`, can still land inside the statement, as it can between two writes of
+read at an earlier time serves what it served then. With `scrub`, the erasure form, a copy
+of each new row is kept in the record-time history at the version its record was first
+written at, so the record keeps the stamp by which a redaction pairs it with a memory
+version, and the records' other rows below the new version in the three record tables and
+the conflict rows naming them are then deleted, one lightweight `DELETE` per table for the
+call, and an emptied required field is written `absent`. A change that would leave the key
+two active records is refused, and a call that sets a status lands whole or leaves every
+record: its insert lands only while every record still stands at the version read, judged
+in that one statement, so a swap of the active record never lands half over a write that
+landed before it. ClickHouse holds no lock of the key, so a writer that takes none, such
+as `decision.record`, can still land inside the statement, as it can between two writes of
 its own; a caller that sets a status serialises its writes of the key. Under the Postgres
 memory authority the key's held head and the pending `record.publish` rows of the records
 are rewritten first, under the key's record lock, and a record the authority holds at

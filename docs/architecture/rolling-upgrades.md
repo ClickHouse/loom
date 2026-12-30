@@ -29356,6 +29356,35 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_labelled_row_rewrites.py` checks N's side; the mixed-version gate
       does not check this rule.
 
+1132. **An erasure's rewrite keeps a record at the version it was first written at** (no
+      migration, setting or wire field; the rows the rewrite leaves in
+      `loom.memory_record_versions`, so the version a later `memory.redact` pairs the
+      record with, differ by build). The erasure form of `records.restamp_records` (a
+      person erasure's scrub and people clear of a kept decision's records, the decision
+      cascade's strip and people clear) writes each rewritten record's new row again at
+      the version the record was first written at, into `loom.memory_records`, whose view
+      copies it into the record-time history, and its delete of the lower rows spares
+      that copy there (`record_rewrites.delete_below`). So on N a record an erasure
+      emptied keeps its first stamp and goes with the version it was written with. N-1
+      deletes every lower row, so the record's first stamp becomes the rewrite's: it goes
+      with the version live when the erasure ran, and a later redaction of that version
+      deletes it. Both builds read the stamp from the stored rows
+      (`redaction.kind_records`), so each pairs a record by the rows the other left. N's
+      census of a kept decision (`decision_purge.scrub_left`, and the records
+      `records_holding` selects again) settles a row at a scrubbed record's first version
+      that holds its newest row's text; N-1's counts it as left. So a `verify.residue`
+      N-1 runs after N's rewrite reopens `speaker.decisions`, and N-1's rerun rewrites the
+      record in its own form, which deletes the copy and stamps the record at that
+      rewrite; the saga completes on either build. A record N-1 rewrote keeps that
+      rewrite's stamp after the upgrade. A read of the records as they stood at an
+      earlier time finds the record from its first version on, holding the rewrite's
+      values, on both builds, where N-1's rewrite leaves none below its own version.
+      After a rollback the copies N wrote stay, and N-1's census counts one only in an
+      erasure that scrubs that record again, whose rewrite deletes it; no operator step is
+      needed. `tests/unit/test_redact_kind_records.py` and
+      `tests/unit/test_speaker_decisions_scrub.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

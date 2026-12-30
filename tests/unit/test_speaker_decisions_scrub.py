@@ -119,19 +119,23 @@ async def test_the_erasure_form_deletes_the_conflicts_holding_the_keys_it_is_giv
     """A scrubbed record loses every conflict row naming it; a record whose keys alone go
     keeps every conflict but its owner and decision maker ones holding the keys, such as
     an open one on the outcome or between two other people. Both lose every lower
-    version."""
+    version but the copy of the row written at 9 kept at 4, the version the record was
+    first written at, in the mirror."""
     ch = RecordingCH()
+    ch.on("min(version) AS first", [{"rid": R1, "first": 4}])
+    written = {"record_id": R1, "record_json": _record(outcome=""), "version": 9}
     await record_rewrites.delete_below(
         "acme",
         "eng",
         "decision",
         KEY[4],
-        [R1],
+        {R1: written},
         ["outcome", "owner_ref"],
         version=9,
         conflict_keys=conflict_keys,
         ch=ch,
     )
+    assert ch.inserted("loom.memory_records") == [{**written, "version": 4}]
     sent = ch.statements(kind="execute")
     assert [s.sql.split()[2] for s in sent] == [
         "loom.memory_records",
@@ -139,6 +143,8 @@ async def test_the_erasure_form_deletes_the_conflicts_holding_the_keys_it_is_giv
         "loom.memory_record_versions",
         "loom.memory_record_conflicts",
     ]
+    assert sent[2].params["kept"] == [(R1, 4, written["record_json"])]
+    assert "NOT IN {kept:" in sent[2].sql and "{kept:" not in sent[0].sql + sent[1].sql
     conflicts = sent[-1]
     assert ("field_name IN" in conflicts.sql) is (keys is not None)
     assert conflicts.params.get("person_keys") == keys

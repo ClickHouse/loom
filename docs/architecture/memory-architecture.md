@@ -3358,9 +3358,12 @@ states goes with the earliest later version that does. A record whose text no ve
 holds is paired with none: a previous build wrote it beside a version it stored in the
 shadow, and it goes only when that version is redacted, which names its text. A record
 that states no text goes with the newest live version at or before its stamp, and so does
-a record an erasure scrubbed, whose texts are emptied: the erasure writes it again above
-every version then written (`records.restamp_records`), so it goes with the version live
-when the erasure ran.
+a record an erasure scrubbed, whose texts are emptied. The erasure writes such a record
+again above every version then written and deletes its lower rows, but keeps a copy of the
+new row in the record-time history at the version the record was first written at
+(`record_rewrites.delete_below`), so the record keeps its first stamp and goes with the
+version it was written with, whichever version was live when the erasure ran. The copy
+holds only the rewrite's values, and the erasure's census counts it as settled.
 
 A record is deleted when the version it was written with is redacted, by this call (the
 named one or one of its later copies) or by an earlier one, and is not of the run of

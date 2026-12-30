@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection, Mapping, Sequence
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -27,7 +28,9 @@ from server.core.hashing import sha256_value
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemoryRedactInput
-from server.memory.app import curation
+from server.memory.app import curation, speaker_decisions
+from server.memory.app import records as record_app
+from server.memory.domain import decision_schema
 from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.record_kinds import KINDS, row_text
 from server.memory.domain.redaction_lineage import (
@@ -36,11 +39,12 @@ from server.memory.domain.redaction_lineage import (
     Version,
     records_of_versions,
 )
-from server.memory.store import pg_memory, pg_records, record_query, redaction
+from server.memory.store import decision_purge as purge_store
+from server.memory.store import pg_memory, pg_records, record_query, record_rewrites, redaction
 from server.memory.store.history import HistoryTarget
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, view
 
 _OLD = "00000000-0000-0000-0000-0000000000a1"
 _NEW = "00000000-0000-0000-0000-0000000000a2"
@@ -1133,28 +1137,118 @@ async def test_a_person_erasure_keeps_a_record_stamped_in_a_scrubbed_versions_sp
 
 
 @pytest.mark.parametrize(
-    ("stamp", "stated_only", "purged"),
-    [(15, True, 0), (15, False, 1), (25, True, 0), (25, False, 0)],
+    ("redacted", "stated_only", "purged"),
+    [(10, False, [_OLD]), (10, True, []), (20, False, [_NEW])],
+    ids=["redact_10", "erasure_10", "redact_20"],
 )
-async def test_a_record_an_erasure_scrubbed_goes_with_the_version_live_at_its_rewrite(
-    monkeypatch: pytest.MonkeyPatch, stamp: int, stated_only: bool, purged: int
+async def test_a_record_an_erasure_scrubbed_goes_with_the_version_it_was_written_with(
+    monkeypatch: pytest.MonkeyPatch, redacted: int, stated_only: bool, purged: list[str]
 ) -> None:
-    """A person erasure writes the record of version 10 it scrubs again at a stamp above
-    every version then written (`records.restamp_records`), and deletes its earlier
-    rows, so the record's stamp is the erasure's: 15 when it ran while version 10 was the
-    head, 25 when version 20 was. The record states no text, so it is paired by that
-    stamp. `memory.redact` of version 10 purges it when the erasure ran in version 10's
-    span, and keeps it when version 20 was written first: its stamp then pairs it with
-    version 20, which the call does not redact. The erasure's own redaction purges it at
-    neither stamp. Fails when a scrubbed record is paired by the text it no longer states,
-    or purged with a version written before its stamp's."""
-    _ch(monkeypatch, old=_SCRUBBED, old_stamp=stamp)
-    assert (
-        await curation._purge_kind_records(
-            "acme", _target(), [10], _live(), stated_only=stated_only
-        )
-        == purged
+    """A person erasure rewrites the record of version 10 it scrubs above every version
+    then written and keeps the stamp the record was first written at, 11
+    (`record_rewrites.delete_below`), whichever version was the head when it ran. The
+    record states no text, so it is paired by that stamp, with version 10. Once version 30
+    is the head, `memory.redact` of version 10 purges it, that of version 20 purges
+    version 20's record alone, and the erasure's own redaction of version 10 purges none.
+    Fails when a scrubbed record is paired by the text it no longer states, or with a
+    version written after it."""
+    ch = _ch(monkeypatch, old=_SCRUBBED)
+    sha = _sha("old") if redacted == 10 else _sha("new")
+    await curation._purge_kind_records(
+        "acme",
+        _target(version=redacted, content_sha256=sha),
+        [redacted],
+        _live(30),
+        stated_only=stated_only,
     )
+    assert sorted({i for s in ch.statements(kind="execute") for i in s.params["ids"]}) == purged
+
+
+_WRITTEN = {
+    "org": "acme",
+    "namespace": "team",
+    "schema_id": "00000000-0000-0000-0000-0000000000c1",
+    "schema_name": "decision",
+    "memory_key": _KEY,
+    "identity_agent": "agent-1",
+    "user_id": "u1",
+    "session_id": "-",
+}
+_SCHEMA_FIELDS = [
+    {
+        "field_name": f["name"],
+        "field_type": f["type"],
+        "required": bool(f.get("required")),
+        "enum_values": list(f.get("enum_values") or []),
+    }
+    for f in decision_schema.SCHEMA_FIELDS
+]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_an_erasure_rewrite_keeps_the_stamp_a_scrubbed_record_was_written_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The record of version 10, first written at 11 and superseded at 21 by version 20's,
+    is scrubbed by a person erasure while version 20 is the head: rewritten at 25 in the
+    erasure form, on the tables and the mirror view as the schema declares them. The
+    rewrite keeps the record at its first stamp, so the record read answers 11 for it, a
+    `memory.redact` of version 20 once version 30 is the head takes version 20's record
+    alone, no stored row of the record holds a text of version 10, and the census counts
+    nothing left. Fails when the rewrite leaves the record stamped at 25, which pairs it
+    with version 20, or keeps a row the census counts."""
+    tables = (
+        "memory_records",
+        "memory_record_versions",
+        "memory_record_fields",
+        "memory_record_conflicts",
+        "decision_proposals",
+        "decision_sources",
+    )
+    ch = KeptCH(tmp_path, *(ddl(t) for t in tables), view("memory_record_versions_mv"))
+    old, new = json.dumps(_fields("old")), json.dumps(_fields("new"))
+    await ch.insert(
+        "loom.memory_records",
+        [
+            _WRITTEN | {"record_id": _OLD, "record_json": old, "status": "active", "version": 11},
+            _WRITTEN
+            | {"record_id": _OLD, "record_json": old, "status": "superseded", "version": 21},
+            _WRITTEN | {"record_id": _NEW, "record_json": new, "status": "active", "version": 21},
+        ],
+    )
+    stored = {"org": "acme", "namespace": "team", "schema_name": "decision", "version": 11}
+    await ch.insert(
+        "loom.memory_record_fields",
+        [
+            stored
+            | {"record_id": _OLD, "field_name": name, "field_type": "string", "value_string": v}
+            for name, v in _fields("old").items()
+        ],
+    )
+
+    async def schema(*_a: Any) -> tuple[str, list[dict[str, Any]], dict[str, Any], str]:
+        return "sid", _SCHEMA_FIELDS, {str(f["field_name"]): f for f in _SCHEMA_FIELDS}, ""
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(record_app, "_active_schema", schema)
+    monkeypatch.setattr(record_app, "next_version", lambda: 25)
+    monkeypatch.setattr(record_app, "get_client", lambda: ch)
+    monkeypatch.setattr(record_rewrites, "_default_client", lambda: ch)
+    monkeypatch.setattr(purge_store, "_default_client", lambda: ch)
+    key = ("team", "agent-1", "u1", "-", _KEY)
+    assert await speaker_decisions.restamp_kept("acme", key, {_OLD}, person_keys=()) == 0
+
+    found = await redaction.kind_records(_IDENTITY, ["decision"], ch=ch)
+    assert [(r.record_id, r.first_version) for r in found] == [(_OLD, 11), (_NEW, 21)]
+    history = [Version(10, _sha("old")), Version(20, _sha("new")), Version(30, _sha("newer"))]
+    assert records_of_versions(history, [20], found, live=30) == [_NEW]
+    for table in ("loom.memory_records", "loom.memory_record_versions"):
+        texts = await ch.query_all(
+            f"SELECT record_json FROM {table} WHERE record_id = toUUID({{rid:String}})",
+            {"rid": _OLD},
+        )
+        assert texts and all(json.loads(t["record_json"])["outcome"] == "" for t in texts)
+    assert await purge_store.scrub_left("acme", "team", [_KEY], [_OLD], [], [], ch=ch) == {}
 
 
 async def test_under_postgres_the_journals_versions_bound_a_record(

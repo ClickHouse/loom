@@ -4599,7 +4599,8 @@ tombstoned one included.
   the record states, and a record that could be either of two versions with its text goes
   only once both are redacted. A record whose text no version under the target holds, as
   one a previous build wrote beside a version it stored in the shadow, is paired with no
-  version there, and one an erasure scrubbed is paired by its stamp. A version stored in
+  version there, and one an erasure scrubbed is paired by its stamp, the version it was
+  first written at, which the erasure's rewrite keeps. A version stored in
   the shadow is paired with no record and keeps none, so no shadow version but the one
   redacted, served to the caller or not, changes which records go or the count, which
   takes the purged records the caller's labels admit, by each record's removal entries

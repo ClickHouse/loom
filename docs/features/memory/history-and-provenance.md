@@ -1231,6 +1231,8 @@ and the text it states, once that version is redacted, by this call or an earlie
 is not of the live head's run of copies. The record of a version no redaction scrubbed
 stays even when it states the redacted text. A record that could be either of two versions
 with its text, an earlier one and a later one, goes only once both are redacted. A record
+a person erasure emptied states no text and goes with the version it was written with, by
+the stamp it was first written at, which the erasure's rewrite keeps. A record
 whose text no version under the target holds, written beside a version stored in the
 derived shadow, goes only with a redaction of that version. A version stored in the
 derived shadow keeps no record, so the count does not depend on one the caller is not
