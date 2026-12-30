@@ -2177,7 +2177,10 @@ That version lends the row no origin, confirmation, attestation, review state, s
 writer or date: the key answers as one with no head, with the same fields, in the same
 statement. `memory.timeline` and `memory.related` read their decisions' trust fields this
 way, and so does every decision trust read that lacks the head's columns, a search hit's
-and a `context.pack` section's among them. Search reads its guidance, review and taken-up
+and a `context.pack` section's among them. `memory.timeline`, `memory.related`, search,
+`context.pack` and `memory.evidence`, the row it finds under an open user or session axis
+included, key each such row by the name it is stored under, a shadow's included, so the
+head they read is that of the row served. Search reads its guidance, review and taken-up
 checks and its date window this way too, and a fresh search drops a hit whose head it
 cannot read, as it drops one whose head is gone. The other readers of those heads read them
 under the condition as well: the marker check of `memory.instructions_sync`, the decisions
