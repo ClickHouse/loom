@@ -26,8 +26,8 @@ _Terms = Callable[[str], Iterator[bytes]]
 
 
 class _Runtime(NamedTuple):
-    # An empty tuple means unrestricted input. A boolean can also retain
-    # one entry literal on a path that skips its assignment.
+    # An empty tuple means unrestricted input. A branch can also retain
+    # concrete operands from a short circuit or an earlier assignment.
     choices: tuple[object, ...]
     # Aliases use the same position for the same input. Without a source,
     # the choices can rule out a value but cannot prove a path is open.
@@ -42,6 +42,7 @@ class _Runtime(NamedTuple):
 # for all other falsey and truthy values, never for equality comparisons.
 _IDENTITY_INPUTS = (None, False, True, 0, 1)
 _TRUTH_OUTCOMES = tuple(bool(item) for item in _IDENTITY_INPUTS)
+_MAX_BRANCH_OUTCOMES = 8
 
 
 class Site(NamedTuple):
@@ -430,7 +431,7 @@ def _branch_value(
     selector: _Runtime | None,
     joined: dict[tuple[object, object], object],
 ) -> object:
-    """Keep boolean outcomes and at most one unchanged entry literal."""
+    """Keep a bounded set of branch outcomes, distinguishing literals by type."""
     if _same_value(left, right):
         return left
     for value in (left, right):
@@ -473,8 +474,9 @@ def _branch_value(
         return value.source, indexes
 
     key = positions(left, True), positions(right, False)
-    if len(outcomes) > 3:
-        return _Runtime((), object())
+    if len(outcomes) > _MAX_BRANCH_OUTCOMES:
+        # Losing track of the options cannot prove an exit is open.
+        return test
     values = tuple(item for _, item in outcomes)
     if len(values) == 1:
         return values[0]

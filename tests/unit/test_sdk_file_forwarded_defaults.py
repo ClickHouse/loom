@@ -1953,6 +1953,35 @@ def test_two_parameters_can_receive_the_same_boolean() -> None:
     _check_bindings(source)
 
 
+@pytest.mark.parametrize("point", ["return ship_order", "if verify:"])
+@pytest.mark.parametrize(
+    "count,guard,expected",
+    [
+        (4, "enabled is not None", ()),
+        (4, "enabled is not False", _PAIR),
+        (6, "enabled != 3", _PAIR),
+        (8, "enabled != 5", _PAIR),
+        (8, "enabled != 6", ()),
+        (9, "enabled is not None", ()),
+        (9, "enabled != 6", ()),
+        (9, "order.suspended", _PAIR),
+    ],
+)
+def test_a_large_set_of_branch_results_cannot_prove_an_exit_is_open(
+    point: str, count: int, guard: str, expected: tuple[str, ...]
+) -> None:
+    # The two booleans are distinct from the integers zero and one.
+    steps = [
+        "if order.reversed: enabled = (not order.active) or 1",
+        "else: enabled = (not order.active) and 0",
+    ]
+    for number in range(2, count - 2):
+        op = "and" if number % 2 else "or"
+        steps.append(f"if order.option_{number}: enabled = (not order.active) {op} {number}")
+    steps.extend([f"if {guard}: raise RuntimeError", point])
+    _check_bindings(_SOURCE.replace(point, "\n    ".join(steps)), expected=expected)
+
+
 @pytest.mark.parametrize("location", ["wrapper", "direct", "forwarded"])
 @pytest.mark.parametrize(
     "setup,guard,expected",
