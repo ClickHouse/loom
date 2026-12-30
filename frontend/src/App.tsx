@@ -11,6 +11,7 @@ import {
   isProxyMode,
   isAuthDisabled,
   setToken,
+  restoreSession,
   hasToken,
   clearToken,
   forgetToken,
@@ -290,7 +291,8 @@ export default function App() {
   }, [shellDrawn]);
   const dockMounted = useDock((s) => s.mounted);
 
-  // Auth bootstrap on mount
+  const [signIn, setSignIn] = useState(0);
+  // Boot again after a password sign-in, including one this tab can hold only in memory.
   useEffect(() => {
     (async () => {
       // A sign-in link's token, taken first thing; the catch below reads it too.
@@ -339,7 +341,7 @@ export default function App() {
               if (!ok) link = { ...link, token: null };
             } else linkAnswer = answer;
           }
-          if (link.token) setToken(link.token);
+          if (link.token && !(await setToken(link.token))) return reloadPage();
           try {
             (await import("./lib/linkToken")).returnToSignInStart(link.atRoot);
           } catch {
@@ -408,6 +410,7 @@ export default function App() {
 
         sent = storedToken();
         const w = linkAnswer ?? (await whoamiWhenReady());
+        if (!storedToken() && hasToken()) await restoreSession();
         // Another tab stored someone's token while whoami answered for this one: that
         // token decides, on a fresh boot.
         if (storedToken() && storedToken() !== sent) {
@@ -617,9 +620,7 @@ export default function App() {
         setAuthed(false);
       }
     })();
-    // Auth bootstrap runs once per page load; later store changes must not re-run it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [signIn]);
 
   if (linkAsk) {
     return (
@@ -639,7 +640,7 @@ export default function App() {
     return (
       <>
         <Suspense fallback={null}>
-          <TokenGate onLogin={() => location.reload()} reason={gateReason} ssoAsked={ssoAsked} />
+          <TokenGate onLogin={() => setSignIn((n) => n + 1)} reason={gateReason} ssoAsked={ssoAsked} />
         </Suspense>
         <ToastViewport />
         <Suspense fallback={null}>
