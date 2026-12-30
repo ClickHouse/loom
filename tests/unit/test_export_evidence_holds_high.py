@@ -24,6 +24,9 @@ class _CH:
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         if "session_summaries" in sql:
             return self.digests
+        # The chunks the caller admits at the page's positions (`_links_of`).
+        if "AS sha" in sql:
+            return []
 
         return [
             {

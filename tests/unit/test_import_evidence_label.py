@@ -164,8 +164,8 @@ async def test_a_run_that_read_nothing_stores_the_chunks_in_the_target_unlabelle
     bound: Bound,
 ) -> None:
     """A bot's import that read nothing declares content from outside Loom, as an ingest
-    write does: it is stored as before, with no label state written, and never refused
-    `derivation_required`."""
+    write does: it is stored in the target with no label columns and no label state
+    written, and never refused `derivation_required`."""
     out = await evidence_transfer.handle_memory_import_evidence(_import())
     assert _stored(bound) == _row(NS, 0, [])
     # `record_write` stores nothing for a label with no entry and no removal.
