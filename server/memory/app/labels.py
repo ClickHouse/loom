@@ -68,7 +68,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
@@ -90,6 +90,7 @@ from server.core import (
 )
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import uncounted_in_request
+from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     RUN_INCOMPLETE_NEXT_STEP,
@@ -2823,20 +2824,24 @@ async def document_pair[D](org: str, namespace: str, rows: Sequence[D]) -> Pair[
     return pair
 
 
-async def supersede_other_name(rows: Sequence[MemoryRow], op: str) -> None:
+async def supersede_other_name(rows: Sequence[MemoryRow], op: str, *, hidden: bool = False) -> None:
     """Tombstone `rows`, a key's live versions under the other name than the row a keyed
     write or a copy by `op` stored, with their vectors and chunks
     (`handlers.tombstone_unannounced`, `SUPERSEDED_TRACE`): the key lives on in that row,
     so nothing else derived from it goes. A failure is logged and left: the row stands,
-    and reads resolve the two names by the served version."""
+    and reads resolve the two names by the served version. `hidden`: versions the request
+    is not served, which a write at a new key has none of, so their tombstones are private
+    work: none of their statements counts for the request, and none of their spans or log
+    lines, a failure's included, is recorded."""
     if not rows:
         return
     from server.memory.app.handlers import tombstone_unannounced
 
-    try:
-        await tombstone_unannounced(rows, trace=SUPERSEDED_TRACE, op=op, superseded=True)
-    except Exception as e:  # noqa: BLE001 — the stored row stands; reads resolve the pair
-        log.warning("%s: a version under the other name was left: %s", op, error_summary(e))
+    with private_work() if hidden else nullcontext():
+        try:
+            await tombstone_unannounced(rows, trace=SUPERSEDED_TRACE, op=op, superseded=True)
+        except Exception as e:  # noqa: BLE001 — the stored row stands; reads resolve the pair
+            log.warning("%s: a version under the other name was left: %s", op, error_summary(e))
 
 
 # The label sets and removal entries this process stored or found live, so a later write

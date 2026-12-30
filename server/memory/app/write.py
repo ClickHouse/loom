@@ -156,14 +156,16 @@ async def _supersede_other_name(w: _SetWrite) -> None:
     tombstone is its own commit, after the row's: a commit's idempotency record names
     every revision it holds, which a replay of the write answers with, and its erasure and
     refused-value checks judge every row, so a version the caller is not served would be
-    named to it or refuse its write."""
+    named to it or refuse its write. Those it is not served go as private work, so the
+    request counts and logs what a write at a new key does."""
     if w.pair is None:
         return
     # A kept row leaves the shared version as it was.
     others = w.pair.others(w.memory_row["namespace"], kept=labels.is_kept(w.label))
     if w.input.proposed:
         others = tuple(r for r in others if not review_policy.holds_fact(r))
-    await labels.supersede_other_name(others, MEMORY_SET)
+    await labels.supersede_other_name(w.pair.admitted(others), MEMORY_SET)
+    await labels.supersede_other_name(w.pair.hidden_of(others), MEMORY_SET, hidden=True)
 
 
 def served_sha256(row: Any) -> str:

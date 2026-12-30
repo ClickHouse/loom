@@ -290,9 +290,11 @@ counts and answers what a write at a new key does. The stub over the hidden row'
 is the step's first insert, before it embeds the row (under the Postgres authority once
 the row is published), sent as private work, so a stub that fails names nothing in
 `degraded`. Until it is in, the replaced value serves the hidden row's readers, and a stub
-that is not stored leaves it serving as one that fails above does. The blacklist, the
-erased-content, review-rule, protection and required-suite refusals and a pinned key still
-answer on the request.
+that is not stored leaves it serving as one that fails above does. A hidden row under the
+key's other name is tombstoned once the row is in, as private work the request counts
+nowhere ([one current version per key](../../architecture/labels.md#one-current-version-per-key)).
+The blacklist, the erased-content, review-rule, protection and required-suite refusals and
+a pinned key still answer on the request.
 
 Who waits:
 

@@ -282,16 +282,16 @@ async def test_a_request_with_no_caller_reads_the_heads_sets_by_id(
     for pair in pairs:
         assert pair.kept_side == (kept,) and pair.others(T) == () and pair.unserved() == ()
     assert by_id.calls == [(SHADOW, (KEPT_SET,))] * 3
-    removed: list[tuple[Any, ...]] = []
+    removed: list[tuple[tuple[Any, ...], bool]] = []
 
-    async def supersede_other_name(rows: Any, op: str) -> None:
-        removed.append(tuple(rows))
+    async def supersede_other_name(rows: Any, op: str, *, hidden: bool = False) -> None:
+        removed.append((tuple(rows), hidden))
 
     monkeypatch.setattr(labels, "supersede_other_name", supersede_other_name)
     stored = SimpleNamespace(pair=pairs[0], memory_row={"namespace": T}, label=None)
     stored.input = SimpleNamespace(proposed=False)
     await write._supersede_other_name(stored)  # type: ignore[arg-type]
-    assert removed == [()]
+    assert removed == [((), False), ((), True)]
 
 
 def test_a_shadows_loaded_sets_name_their_kept_ones_once() -> None:

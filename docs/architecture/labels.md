@@ -4218,7 +4218,13 @@ tombstoned one included.
   tombstoned with its vectors and chunks (`handlers.tombstone_unannounced`, `source_trace`
   `superseded:label`), drawn over the version read. What follows the key (a procedure's
   run ledger, the summaries that cite it, its kind records) stays with the new row. The
-  tombstone sends no webhook and refuses no value. On ClickHouse it writes no audit row,
+  tombstone sends no webhook and refuses no value. On `memory.set` the tombstone of a
+  version the caller is not served is private work, since a write at a new key sends
+  none: its statements, a Postgres commit's included, count in no part of `Server-Timing`
+  and in none of the request's ledger row's figures, and its spans and log lines, a
+  failure's included, are not recorded, so a write over a key whose only live version is
+  such a one answers and counts as a write at a new key, though the request's time
+  includes the tombstone. On ClickHouse it writes no audit row,
   which would name a version the caller may not be served: the write's own row records
   the key. Under the Postgres authority each tombstone is a commit of its own after the
   row's, which writes the hash-only `memory.revision` row every committed version has,
