@@ -718,20 +718,12 @@ async def _entries_holds_kept(
     """`_holds_kept` for a bulk write's `entries` over `stored`, the documents at their
     addresses by source_uri, of which `seen` holds the ones the call decides over
     (`_seen_all`): a document the request is not served is replaced too, so its tags are
-    kept as well, checked apart from the rest and worded as for a caller who reads no
-    hold. Each check names every entry of the call."""
+    kept as well, from the same read of the holds as the rest, and a refusal that holds
+    only such documents is worded as for a caller who reads no hold (`unserved`). The
+    refusal names every entry of the call."""
     writes = {e.source_uri: (stored.get(e.source_uri), e.tags) for e in entries}
     unserved = {uri for uri, (row, _) in writes.items() if seen.get(uri) is not row}
-    served = {uri: w for uri, w in writes.items() if uri not in unserved}
-    await legal_holds.assert_tags_kept(org, namespace, served, named=len(writes))
-    if unserved:
-        await legal_holds.assert_tags_kept(
-            org,
-            namespace,
-            {uri: writes[uri] for uri in unserved},
-            named=len(writes),
-            caller_is_admin=False,
-        )
+    await legal_holds.assert_tags_kept(org, namespace, writes, named=len(writes), unserved=unserved)
 
 
 def _original_names(
@@ -5009,10 +5001,10 @@ async def _over_unserved(
     hidden = [h for u, h in over.items() if h is not None and u not in seen and _live_id(h)]
     if not hidden:
         return over
-    await _remove_unserved_many(org, ns, hidden)
     uris = [d.source_uri for d in hidden]
     # not served: the rows the versions and revisions go above; the write serves no text
     with own_write_reads():
+        await _remove_unserved_many(org, ns, hidden)
         now = await documents_repo.get_many_by_uris(org, ns, uris, include_superseded=True)
     found = {d.source_uri: d for d in now}
     for uri in uris:
@@ -5830,7 +5822,11 @@ async def handle_knowledge_bulk_delete_op(
     and again under the claims on the own source tags of each served shadow document. The
     governance record names every address and is filed under the namespace. The served
     shadow documents are deleted in a commit of their own, before the namespace's: a
-    refusal of the second leaves the first in place, so the call can partly succeed."""
+    refusal of the second leaves the first in place, so the call can partly succeed, and
+    a resend of it then deletes the namespace's document at an address whose shadow
+    document went, which that address now serves (`knowledge.delete` leaves it, served
+    next). A shadow commit whose publication is owed (PublicationPending) still lets the
+    namespace's pass run, then is raised."""
     uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     org = input.org
     writer = writer_actor()
@@ -5905,16 +5901,24 @@ async def _bulk_delete_served(
         actor=document_rules.review_actor(),
     )
     counts: dict[str, int] = {}
+    # The shadow's commit, committed with its publication owed: the namespace's pass still
+    # runs, then it is raised.
+    pending: PublicationPending | None = None
     # Recorded once the call is allowed, every named address found or not.
     async with _removal("knowledge.bulk_delete", org, ns, uris):
-        # The shadow's first: a namespace pass that retires orphans writes the record
-        # before its commit, which a refused shadow commit after it would leave for a
+        # The shadow's first: a namespace pass with no live document writes the record
+        # before anything else, which a refused shadow commit after it would leave for a
         # call that removed nothing.
         if apart:
             uris_apart = [d.source_uri for d in apart]
-            counts |= await _delete_stored(org, stored_apart, uris_apart, apart, apart)
+            try:
+                counts |= await _delete_stored(org, stored_apart, uris_apart, apart, apart)
+            except PublicationPending as e:  # committed: the lanes publish it
+                pending = e
         if here or hidden:
             counts |= await _delete_stored(org, ns, here, rows, live, counted=list(hidden))
+    if pending is not None:
+        raise pending
     return _bulk_delete_answer(input, counts)
 
 
