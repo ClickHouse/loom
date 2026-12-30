@@ -684,6 +684,27 @@ async def test_a_fenced_table_is_measured_and_fitted_as_it_is_sent():
     assert cut.dropped and cut.kept and sent(cut.payload) <= budget
 
 
+def test_a_table_held_fenced_and_unfenced_measures_each_row_as_the_longer_of_the_two():
+    """A reply that holds a table of copied hits fenced in a block that writes non-ASCII
+    text as itself and unfenced in a block that escapes it (`Measure.also_unfenced`)
+    measures the table's head and each row as the longer of the two: a row of ASCII text
+    fenced, with the head, and a row of CJK text, whose escapes outgrow the markers,
+    unfenced with its escapes. Fails when a row is measured in one form whatever it holds."""
+    from server.code.domain.units import reply_chars
+
+    op, asked = "knowledge.search", _knowledge(format="table")
+    hits = [
+        _doc(0, source_class="imported", content="x" * 80),
+        _doc(1, source_class="imported", content="夜" * 80),
+    ]
+    fenced = shaped_measure(Measure(whole=reply_chars, ascii=True, fenced=True), op, asked)
+    plain = dataclasses.replace(fenced, fenced=False).entries("results", hits)
+    both = dataclasses.replace(fenced, also_unfenced=True).entries("results", hits)
+    held = fenced.entries("results", hits)
+    assert plain[0] < held[0] and plain[1] < held[1]
+    assert both == [held[0], plain[1]]
+
+
 def _sections(n: int) -> dict[str, Any]:
     """A search.query reply of three sections of `n` short hits each, whose tables' heads
     are a large part of what they send."""

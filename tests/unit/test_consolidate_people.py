@@ -45,6 +45,7 @@ def test_a_rename_plan_initializes_sealing_before_opening_person_keys(monkeypatc
         orgs=["source"],
         as_org="target",
         wait_for_erasures=0,
+        person_addresses_file=None,
         source_secret_file=root,
         live=False,
         dry_run=True,
@@ -316,6 +317,53 @@ def test_a_participants_own_key_can_confirm_an_address_for_rekeying_only(email, 
     people.translate("discussion_turns", row)
     assert json.loads(row["participants"])[0] == dict(participant, person_keys=[after])
     assert row["person_keys"] == [after]
+
+
+def test_a_historical_address_matches_only_its_own_stored_identifiers(monkeypatch, tmp_path):
+    from server.cli import consolidate_people
+
+    before = person_hash.person_hash("source", "email", EMAIL)
+    after = person_hash.person_hash("target", "email", EMAIL)
+    other = "retired@corp"
+    old = keyed_hash.person_key(person_hash.person_hash("source", "email", other), entity_key=OLD)
+    new = keyed_hash.person_key(person_hash.person_hash("target", "email", other), entity_key=NEW)
+
+    def rows(src, org, table, columns, where="1", *, first=False):
+        if table == "person_address_history":
+            yield (before,)
+        if table == "entity_pairs":
+            yield (1,) if first else ([old],)
+
+    monkeypatch.setattr(consolidate_people, "_rows", rows)
+    monkeypatch.setattr(consolidate_people, "_entity_key", lambda store, seal: OLD if seal else NEW)
+    path = tmp_path / "directory"
+    args = ((None, "loom"), (None, "loom"), "source", "target", lambda purpose, value: value)
+    path.write_text(EMAIL)
+    with pytest.raises(MoveRefused, match="entity_pairs.*--person-addresses-file"):
+        People().prepare(*args, addresses_file=path)
+    path.write_text(f"\n{EMAIL}\n{other}\n{EMAIL}\n")
+    people = People()
+    people.prepare(*args, addresses_file=path)
+    assert people.addresses == {before: after}
+    assert people.keys[old] == new
+    assert EMAIL not in repr(people) and other not in repr(people)
+    with pytest.raises(MoveRefused):
+        people.translate("decision_sources", {"speaker_keys": ["unknown"]})
+
+
+@pytest.mark.parametrize(
+    "data", [None, b"", b"\xff", b"bad address", b"one@example.test,two@example.test"]
+)
+def test_a_bad_directory_file_names_no_address_or_path(tmp_path, data):
+    from server.cli import consolidate_people
+
+    path = tmp_path / EMAIL
+    if data is not None:
+        path.write_bytes(data)
+    with pytest.raises(MoveRefused, match="--person-addresses-file") as caught:
+        list(consolidate_people._roster(path))
+    assert "@" not in str(caught.value)
+    assert "bad address" not in str(caught.value)
 
 
 def test_a_renamed_preview_keeps_its_evidence_but_cannot_authorize_another_request():
