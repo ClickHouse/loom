@@ -1253,6 +1253,11 @@ async def _guides(tools: Tools, bound: int) -> list[tuple[str, str | None]]:
     return list(zip(tools.members, texts, strict=True))
 
 
+# The query step of the answer loop's own statements, after the request's op, id and call
+# tag, so `cost.summary` counts them on the answer's row (`run`).
+_STEP: Final = "assistant.native"
+
+
 async def run(
     org: str,
     namespace: str,
@@ -1368,9 +1373,7 @@ async def run(
     if reads_mirrors:
         state.carried.add((org, endpoint_posture.UNNAMED))
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
-    # The answer's own statements carry its step after the request's op, id and call tag,
-    # so `cost.summary` counts them on its row: its mode's reads here, and its frames'
-    # (`_stepped`). What runs after the answer keeps the request's tag.
+    # The mode's reads carry the answer's step after the request's tag, as its frames do.
     with query_step_tag(_STEP):
         plan, roster, system = await _mode(
             tools,
@@ -1415,10 +1418,6 @@ async def run(
     ) as frames:
         async for frame in frames:
             yield frame
-
-
-# The query step of the answer loop's own statements (`run`).
-_STEP: Final = "assistant.native"
 
 
 async def _stepped(frames: AsyncGenerator[dict[str, Any]]) -> AsyncGenerator[dict[str, Any]]:

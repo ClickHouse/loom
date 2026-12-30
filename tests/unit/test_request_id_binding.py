@@ -308,10 +308,11 @@ def test_a_streamed_answers_row_carries_its_tag_after_a_tool_call(
 def test_the_answers_own_statements_carry_the_requests_call_tag(
     client: Any, world: Any, native_model: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The native answer loop's statements carry its step after the request's op, id and
-    call tag, and the answer's statements after the loop the request's tag, so
-    `cost.summary` counts both on the answer's row. A step tag set for the loop and left
-    in place names neither the request nor its call."""
+    """The final text's check inside the native answer loop runs under the loop's step
+    after the request's op, id and call tag, and the checks after the loop under the
+    request's tag alone, so statements sent at either point join the answer's row in
+    `cost.summary`. A step tag set for the loop alone, and left in place, names neither
+    the request nor its call."""
     from server.assistant.app import runtime
     from tests.unit.test_assistant_authorization import HEADERS, QUESTION, ROUTE
 
@@ -338,3 +339,46 @@ def test_the_answers_own_statements_carry_the_requests_call_tag(
         assert re.fullmatch("[0-9a-f]{32}", row.call_tag)
         assert tags == {"loop": f"{bound} assistant.native", "after": bound}
         tags.clear()
+
+
+def test_a_corpus_answers_mode_reads_and_host_plan_carry_its_step(
+    client: Any, world: Any, native_model: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A corpus answer's guide and facet reads, made as it chooses its mode, carry the
+    answer's step after the request's op, id and call tag and then their own, and its host
+    plan's calls are sent under the step, so their statements join the answer's row in
+    `cost.summary`. A mode read or a host plan made outside the step names no step, and a
+    read that replaces the tag names neither the request nor its call."""
+    from server.assistant.app import agent, catalogue, tools
+    from tests.unit._assistant_script import unlabelled
+    from tests.unit.test_assistant_authorization import HEADERS, QUESTION, ROUTE
+
+    tags: dict[str, str] = {}
+
+    async def guides(*_a: Any) -> dict[str, str]:
+        tags["guide"] = current_query_tag()
+        return {}
+
+    async def declared(*_a: Any) -> list[str]:
+        tags["facets"] = current_query_tag()
+        return []
+
+    async def tool(self: Any, name: str, args: Any) -> dict[str, Any]:
+        tags.setdefault("host", current_query_tag())  # the host plan's first call
+        return {"results": []}
+
+    http, _ = client
+    rows = _filed_rows(monkeypatch)
+    monkeypatch.setattr(agent.catalogue, "corpus_of", lambda _read: True)
+    monkeypatch.setattr(catalogue.namespace_guide, "current_guides", guides)
+    monkeypatch.setattr(catalogue.facet_reads, "declared", declared)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(tool))
+    answer = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION})
+    assert answer.status_code == 200
+    (row,) = rows
+    step = f"assistant.ask {row.request_id} {row.call_tag} assistant.native"
+    assert tags == {
+        "guide": f"{step} assistant.guide.read",
+        "facets": f"{step} assistant.facets.read",
+        "host": step,
+    }
