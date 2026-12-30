@@ -2216,17 +2216,19 @@ repeated `memory.set_aside`, a `memory.verify` revoke with nothing to revoke, a
 (`get_by_key_for_write`, `heads_by_ids_for_write`, `kind_heads_for_write`) notes nothing.
 The ops that read a row with no label condition note it only when the request's label
 scope admits it (`audit_label.note_admitted`): `memory.outcome_run`, `memory.restore`
-under ClickHouse, `memory.redact`, whose scrub writes no version row,
-`knowledge.dedup_resolve` of the target's deleted head where `document_pair` serves no
-document, which it judges only when the scope admits it, and `stewardship.assign` and
-`stewardship.review`, whose head read notes the rows their target is judged by (an assign
+under ClickHouse, `memory.redact`, whose scrub writes no version row, and
+`stewardship.assign` and `stewardship.review`, whose head read notes the rows their target is judged by (an assign
 that reads no head notes them from its label read alone): its live rows under the namespace
 and its shadow, else its newest deleted one, each read with its label columns whatever the
 condition leaves out. Of a memory's rows the read notes those the scope admits, and of a
 document's, through `audit_label.note`, those `documents.label_split` admits. So the audit
 row of an assign of a deleted target, or of a document stored in the shadow, or under
 Postgres of a memory stored there, any of which reads `missing`, carries the label too,
-whether or not the assign changes the item. A note of a row the caller is not served would
+whether or not the assign changes the item. `knowledge.dedup_resolve`, where
+`document_pair` serves no document, reads the target's deleted head with no label condition
+too: it judges and notes that head only when the scope admits it, and judges one the scope
+hides (`label_scope.hides`) as none, as at an empty address. A note of a row the caller is
+not served would
 drop the caller's audit row of the call from its own list, which would tell it the row
 exists. A row is noted under its org, its target and each of its key, id, URI, document id
 and content hash, and an audit row of that org and target takes the entry of each noted row
@@ -3615,7 +3617,9 @@ tombstoned one included.
   (`source_claims.document_pair`). `knowledge.get` serves the newest document the request
   admits under either name; with `include_superseded` it serves a deleted one only when
   no live one is served, since the tombstone a removal writes outranks the live document
-  under the other name. `knowledge.upsert` unions the label of the document its
+  under the other name, and judges its protection and write mode by the target's rules
+  wherever it is stored, as a list and the document's writes do. `knowledge.upsert`
+  unions the label of the document its
   caller is served, read before the address's claim since the label decides where the
   write is stored, and once its revision is published, removes the document under the
   other name when it is older, read again under the claim; a newer one stays, and reads
@@ -3641,10 +3645,14 @@ tombstoned one included.
   an edit of one stored in the shadow that names a document in `replaces` is refused 422,
   as a labelled write is, and an empty `replaces` there changes nothing.
   `knowledge.dedup_resolve` retires the served document under the name it is stored under,
-  and leaves a live document the caller is not served as it is. A guarded
-  `knowledge.delete` or `knowledge.bulk_add` entry refused at commit because another
-  writer moved the head names that head as none, as a deleted one is, when the caller is
-  not served it. A list reads the parse records and open marks of its documents, which
+  leaves a live document the caller is not served as it is, and judges a deleted one the
+  caller is not served as none. A head that a writer taking no claim stored at the address
+  since the call read it is answered as none, as a deleted one is, when the caller is not
+  served it: in the conflict of a guarded `knowledge.delete` or `knowledge.bulk_add` entry
+  refused at commit, in a re-delete's answer when the address was written again meanwhile,
+  and when a delete's read of the head under the claim finds it, where the delete, guarded
+  or not, deletes nothing under either name. A list reads the parse records and open marks
+  of its documents, which
   hold no label column, under `label_scope.read_names`, keeps a mark only when the
   condition admits its document, and matches protection rules, `protected_prefix` and the
   items under stewardship of a stale or `mine` list by the document's target. A document

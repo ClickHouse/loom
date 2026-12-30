@@ -3006,7 +3006,9 @@ async def handle_knowledge_delete(
     served it removes the ones it is not served, a hold on one of those keeping it, and then
     runs as for a missing document: the namespace's orphan chunks at the address go, unless
     a hidden document there holds them. A failure removing a document the caller is not
-    served is logged and leaves it (`_remove_hidden`), so no answer tells it from none. The
+    served is logged and leaves it (`_remove_hidden`), so no answer tells it from none. A
+    head the caller is not served that a writer taking no claim stored since the address
+    was read answers as none too: the delete leaves it and the other name's document. The
     namespace's legal holds cover the address under both names. They are checked before the
     claim on the address and the namespace's own head, read through the request's label
     scope, so a head the caller is not served reads as none and no refusal says more of it
@@ -3025,8 +3027,9 @@ async def handle_knowledge_delete(
                 await _remove_hidden(org, pair.unserved())
                 if any(doc.namespace == input.namespace for doc in pair.hidden):
                     # The address's chunks there are the hidden document's, not orphans.
-                    return _delete_answer(None, deleted=False, chunks=0)
-                return await _delete(input, review_route, input.namespace, scope=scope)
+                    return _nothing_served()
+                out = await _delete(input, review_route, input.namespace, scope=scope)
+                return out or _nothing_served()
             # A delete served a kept document removes that one alone, and none removes one.
             others = pair.others(served.namespace, kept=pair.serves_kept)
             removed = pair.admitted(others)
@@ -3040,6 +3043,10 @@ async def handle_knowledge_delete(
                 )
             await _judge_removed(org, removed, review_route)
             out = await _delete(input, review_route, served.namespace, scope=scope)
+            if out is None:
+                # A head the caller is not served took the served one's place: nothing of
+                # the address is deleted, under either name.
+                return _nothing_served()
             if out.outcome != "conflict":
                 # The delete has landed: a failure over a document the caller is not served
                 # stays out of the answer, one over a served document fails the call.
@@ -3107,7 +3114,8 @@ async def _remove_document(org: str, doc: DocumentRow, now: datetime) -> None:
     address = KnowledgeDeleteInput(org=org, namespace=target, source_uri=doc.source_uri)
     try:
         async with _removal("knowledge.delete", org, doc.namespace, [doc.source_uri]):
-            await _delete_found(address, doc.namespace, doc, active, now)
+            # A live document deleted unguarded: neither path that names a head runs.
+            await _delete_found(address, doc.namespace, doc, active, now, scope=None)
     except PublicationPending:
         pass  # committed: the lanes publish it
 
@@ -3152,6 +3160,12 @@ def _delete_answer(
     )
 
 
+def _nothing_served() -> KnowledgeDeleteOutput:
+    """`knowledge.delete`'s answer at an address where the caller is served no document
+    and a hidden one holds the chunks: as for a deleted document with none."""
+    return _delete_answer(None, deleted=False, chunks=0)
+
+
 def _delete_conflict(current: write_outcome.DocumentCurrent) -> KnowledgeDeleteOutput:
     """`knowledge.delete`'s answer when the live revision, `current`, is not the one it
     named: the document is kept."""
@@ -3168,12 +3182,12 @@ def _delete_conflict(current: write_outcome.DocumentCurrent) -> KnowledgeDeleteO
 
 async def _delete(
     input: KnowledgeDeleteInput, review_route: str, namespace: str, *, scope: LabelScope
-) -> KnowledgeDeleteOutput:
+) -> KnowledgeDeleteOutput | None:
     """The delete of `input`'s address as the document is stored under `namespace`, the
     input's own or its derived shadow, judged by the rules of that namespace's target.
-    `scope`: the request's label scope of the target, through which a guard's conflict
-    names the head read here (`_seen`): one a writer that takes no claim stored since
-    under a label the caller does not read is named as none."""
+    None, with nothing judged or deleted, when the live head read here is one `scope`, the
+    request's label scope of the target, does not admit (`_seen`): a writer that takes no
+    claim stored it since the address was read under both names."""
     # not served: a write's prior row; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     org, uri = input.org, input.source_uri
@@ -3184,8 +3198,10 @@ async def _delete(
     # needs its tombstone, or it lingers in the Documents list.
     doc = await documents_repo.get_one(org, namespace, uri, include_superseded=True, own_write=True)
     live = write_outcome.live_of(doc)
-    if live.exists and write_outcome.guard(input.expected_revision, live):
-        return _delete_conflict(write_outcome.live_of(_seen(doc, scope)).current())
+    if live.exists and _seen(doc, scope) is None:
+        return None
+    if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
+        return _delete_conflict(current)
     if not live.exists and await unpublished_head(org, namespace, {uri: doc.version if doc else 0}):
         # A head above the row this delete read: nothing of the source is deleted or recorded.
         if input.expected_revision is None:
@@ -3206,7 +3222,7 @@ async def _delete(
     # Recorded once the source holds something to delete and the delete is allowed: a
     # conflict, a missing source or a refusal writes no record.
     async with _removal("knowledge.delete", org, namespace, [uri]):
-        return await _delete_found(input, namespace, doc, active, now)
+        return await _delete_found(input, namespace, doc, active, now, scope=scope)
 
 
 async def _delete_found(
@@ -3215,9 +3231,14 @@ async def _delete_found(
     doc: DocumentRow | None,
     active: int,
     now: datetime,
+    *,
+    scope: LabelScope | None,
 ) -> KnowledgeDeleteOutput:
     """`_delete` of a source with a document row or `active` chunks under `namespace`,
-    once judged, inside its removal."""
+    once judged, inside its removal. `scope`: the request's label scope of the target,
+    through which the answer names the head read when the tombstone's commit is refused or
+    the address was written again meanwhile (`_seen`); None for a document no request is
+    served (`_remove_document`), whose removal reaches neither."""
     # not served: a write's prior row; the write serves no text
     org, uri = input.org, input.source_uri
     if doc is None or doc.superseded_at is not None:
@@ -3262,7 +3283,6 @@ async def _delete_found(
                 # The commit refused over a head above the row this delete read: say which.
                 raise await head_refusal(org, namespace, uri) from refused
             # A head the caller's labels hide is named as none, as a deleted one is.
-            scope = await label_scope.scope(org, [naming.target_of(namespace)])
             moved = await _settled_after_head_moved(org, namespace, uri, scope=scope)
             return _delete_conflict(moved.live.current())
         effects = await document_effects.after_delete(
@@ -3276,7 +3296,6 @@ async def _delete_found(
         left = await _retire_leftovers(org, namespace, uri)
         if left is None:  # written again meanwhile: nothing of it is deleted
             # A head the caller's labels hide answers as none.
-            scope = await label_scope.scope(org, [naming.target_of(namespace)])
             again = await documents_repo.get_one(org, namespace, uri, own_write=True)
             return _delete_answer(_seen(again, scope), deleted=False, chunks=0)
         active = left

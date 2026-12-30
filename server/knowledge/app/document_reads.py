@@ -485,8 +485,8 @@ class _ListRenderer:
     facts: ListFacts = field(default_factory=ListFacts)
     living: Living | None = None
     stale_cursor: str | None = None  # the stale_since order's cursor past the page
-    # The held set of each namespace of the page the caller administers; None when the
-    # rows carry no hold fields.
+    # The held set of each namespace of the page whose target the caller administers (a
+    # shadow's rows are held by its target's holds); None when the rows carry no hold fields.
     held: Mapping[str, HeldSet] | None = None
 
     def render(
@@ -1358,7 +1358,8 @@ async def _current_answer(
         _price_person_read(input, output.discussion)
         if not mirrored:  # a mirrored copy holds no drafts
             await _drafts(input.org, output, row, reads)
-        if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
+        # A mirrored copy is held by none; a document in the shadow, by its target's holds.
+        if row is not None and naming.target_of(row.namespace) == input.namespace:
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
         if row is not None:  # from where the row is stored: a copy's mirror, a shadow
             await item_labels.label_answer(input.org, output, row.namespace, row.source_uri)

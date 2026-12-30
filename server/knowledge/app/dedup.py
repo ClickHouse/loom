@@ -135,16 +135,14 @@ async def handle_knowledge_dedup_resolve(
                 # A live document the caller is not served: the address's chunks there
                 # are its own, not orphans, and the call judges it as none.
                 head, retire = None, False
-            elif head is not None and not await label_scope.admits_row(
-                input.org, input.namespace, head
-            ):
+            elif await label_scope.hides(input.org, input.namespace, head):
                 # A deleted document the caller's labels hide is judged as none, as an
                 # empty address is; the address's orphan chunks still go.
                 head = None
             elif head is not None:
                 # The call's audit rows name a document it may read only to its label's
-                # readers.
-                await audit_label.note_admitted(input.org, input.namespace, head)
+                # readers, which the caller is.
+                audit_label.note(head)
         await document_rules.judge(
             "knowledge.dedup_resolve",
             org=input.org,

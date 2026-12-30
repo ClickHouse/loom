@@ -112,7 +112,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return w.live.get(namespace) if uri == URI else None
 
     async def delete_found(
-        input: KnowledgeDeleteInput, namespace: str, doc: DocumentRow | None, active: int, *_: Any
+        input: KnowledgeDeleteInput,
+        namespace: str,
+        doc: DocumentRow | None,
+        active: int,
+        *_: Any,
+        **__: Any,
     ) -> KnowledgeDeleteOutput:
         w.addressed.add(input.namespace)
         if doc is None:  # a source with no document: its orphan chunks go
@@ -259,6 +264,33 @@ async def test_a_hidden_document_under_the_target_holds_its_chunks(
     assert (world.acted, world.live) == ([NS], {})
 
 
+@pytest.mark.parametrize("expected_revision", [None, 2], ids=["unguarded", "guarded"])
+async def test_a_head_stored_since_the_pair_read_that_the_caller_does_not_read_is_left(
+    world: World, monkeypatch: pytest.MonkeyPatch, expected_revision: int | None
+) -> None:
+    """Under the ClickHouse authority a writer that takes no claim (an older build's) can
+    store a head between the delete's read of the address under both names and its read
+    of the head it deletes. Fails when the delete judges, deletes or names a head stored
+    there under a label set the caller does not read, or removes the other name's
+    document: it answers as for a hidden document under that name, guarded or not."""
+    world.put(_doc(NS, 1))
+    world.put(_doc(SHADOW, 2))
+    _scope(monkeypatch, served=True)
+    hidden = _doc(SHADOW, 3, protected_by=PERSON).model_copy(update={"label_set_id": LABELLED + 1})
+    count = knowledge_repo.count_active_for_doc
+
+    async def lands_first(org: str, namespace: str, uri: str) -> int:
+        if namespace == SHADOW and world.live[SHADOW].version == 2:
+            world.put(hidden)
+        return await count(org, namespace, uri)
+
+    monkeypatch.setattr(knowledge_repo, "count_active_for_doc", lands_first)
+    out = await _delete(expected_revision=expected_revision)
+    none = writes._delete_answer(None, deleted=False, chunks=0)
+    assert out.model_dump_json() == none.model_dump_json()
+    assert (world.acted, world.live) == ([], {NS: _doc(NS, 1), SHADOW: hidden})
+
+
 async def _failing_count(org: str, namespace: str, uri: str) -> int:
     """The chunk count of a store that fails under the shadow."""
     if namespace == SHADOW:
@@ -322,10 +354,12 @@ async def test_a_document_left_under_the_other_name_fails_the_delete_only_when_s
         found = writes._delete_found
         refused = HeadMoved(URI) if failure == "moved" else LegalHoldError("held", namespace=NS)
 
-        async def refusing(input: KnowledgeDeleteInput, namespace: str, *args: Any) -> Any:
+        async def refusing(
+            input: KnowledgeDeleteInput, namespace: str, *args: Any, **kw: Any
+        ) -> Any:
             if namespace == SHADOW:
                 raise refused
-            return await found(input, namespace, *args)
+            return await found(input, namespace, *args, **kw)
 
         monkeypatch.setattr(writes, "_delete_found", refusing)
     if served:
@@ -354,9 +388,11 @@ async def test_a_document_left_over_a_head_clickhouse_does_not_hold_names_the_re
     head = 5  # the shadow's head: above its row, at a version ClickHouse does not hold
     head_reads: list[str] = []
 
-    async def delete_found(input: KnowledgeDeleteInput, namespace: str, *args: Any) -> Any:
+    async def delete_found(
+        input: KnowledgeDeleteInput, namespace: str, *args: Any, **kw: Any
+    ) -> Any:
         found = _DELETE_FOUND if namespace == SHADOW else deletes
-        return await found(input, namespace, *args)
+        return await found(input, namespace, *args, **kw)
 
     async def insert_one(row: dict[str, Any], *, over: int, **_: Any) -> None:
         """The commit, which refuses a tombstone written over a row below the head."""

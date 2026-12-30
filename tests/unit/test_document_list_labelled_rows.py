@@ -245,7 +245,7 @@ async def test_a_later_stale_since_page_reads_the_label_condition_past_its_curso
     )
     assert [(k.namespace, k.source_uri) for k in page] == [(SHADOW, "b.md")]
     [(sql, _, _)] = ch.answers
-    assert sql.count("HAVING") == 2
+    assert sql.count("{c_uri:String}") == 2  # the page's keyset and the label read's
 
 
 @needs_clickhouse
