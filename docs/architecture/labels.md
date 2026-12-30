@@ -1647,7 +1647,7 @@ again is stored for that namespace's readers alone:
   user is still held back by every key linked at its position (`evidence_transfer._hold_at`):
   the link table keeps one row per position and key for such chunks.
 - A chunk stored in the shadow is checked against the refusals of the shadow and of the
-  target (`refusals.raw_content_policy_rows`), before the embedder and in the insert's
+  target, as every write is ([erasure](#erasure)), before the embedder and in the insert's
   fence: a text its writer deleted in the target is left out and named in
   `forgotten_chunks`, as it is for a chunk stored in the target, and an unfinished erasure
   of the target holds the call back.
@@ -2002,7 +2002,7 @@ at the export. It leaves behind a document that carries removals
 `knowledge.upsert`, which stores none, and a document of a derived shadow
 (`documents_labelled`). It carries the deletion refusals of each namespace but not of its
 shadow, where `memory.delete` or an erasure records the refusal of a labelled memory's
-value, which keeps that value from being written there again. So when the shadow of a
+value, which keeps that value from being written there or in the namespace again. So when the shadow of a
 namespace whose content the export carries holds such a refusal, the export refuses
 before it writes anything and names each such namespace
 (`instance_export.refuse_shadow_refusals`, which reads the Postgres table under the
@@ -4678,7 +4678,26 @@ into its target does, so no labelled `loom.memory` write (the refusal policy's i
 lands in the shadow after the steps swept it: `scopes.may_cover_intake` judges a shadow row
 by its target. Knowledge document writes, conversation turns and working-memory blocks
 take no intake hold (a Postgres block write refuses only while an erasure page locks its
-names or its user, `refusals.lock_postgres`). The erasure's first step,
+names or its user, `refusals.lock_postgres`).
+
+A content refusal holds under both names of a key. `memory.delete`, a user erasure and a
+namespace erasure record a refusal under the name the deleted row is stored in, and every
+refusal check reads the refusals of the key's namespace and of its shadow
+(`naming.key_names`): a write of `memory.set` or `memory.bulk_set`, a capture's facts and
+turns, an evidence import's chunks, and a decision move's copies, stored in either name, are
+each refused a text deleted or erased under the other. So are the reads that predict or
+mirror that check: a read of the past, a restore's marks of refused values and a change
+request's refused values. Both names are bound in the check's one statement, under
+ClickHouse and Postgres, so a check sends no more statements than one under a single name.
+A ClickHouse write takes a refusal stripe of the namespace scope of each name, and a
+Postgres write tries the namespace lock of each, so a deletion or an erasure under either
+name holds it back while it records. A write refused for a text deleted from a row stored
+under the other name gets the answer a write refused under its own name does: 422
+`VALIDATION_FAILED`, reason `forgotten`, from the same statements. It names no key, row,
+namespace or label set, so a refusal that a row hidden from the caller recorded tells it
+nothing a refusal of a row it reads would not.
+
+The erasure's first step,
 `namespace_incarnations.bump`, records each named namespace's new incarnation: the second
 the erasure was recorded times 10^9, also the row's version, so a resumed run writes the
 same row and a replayed older erasure never takes a newer one back. A label entry of an

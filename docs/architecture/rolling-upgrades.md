@@ -27976,6 +27976,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1096. **A content refusal recorded under a namespace or its derived shadow refuses a
+      write stored under either name** (no migration, no setting; no wire field added or
+      removed; no stored row changes shape; the text of the refusal checks' statements
+      changes). On N every refusal check of a write, and every read that predicts or
+      mirrors one (a read of the past, a restore's marks, a change request's refused
+      values), binds both names a key is held under (`naming.key_names`) in its one
+      statement; a ClickHouse write takes a refusal stripe of the namespace scope of both
+      names, and a Postgres write tries the namespace lock of both. N-1 checks a row
+      against the refusals of the name it is stored in alone, an evidence import's chunk
+      in a shadow against its target's too, and takes the stripe and tries the lock of
+      that name alone. While both serve, N-1 can store a text deleted or erased under the
+      other name, as it did before; N refuses it. Each fence still meets its deletion: a
+      deletion on either build takes every stripe, or the exclusive lock, of the name its
+      row is stored in, and a writer on either build holds a stripe, or tries the lock, of
+      that name whenever its check reads that name's refusals. A text N-1 stored in the
+      window stays, as a write before the deletion would, until its writer deletes it. No
+      operator step is needed and a rollback needs none: both builds read the same rows.
+      `tests/unit/test_refusal_scopes_shadow_writes.py`,
+      `tests/unit/test_refusal_erasure_scope.py` and
+      `tests/unit/test_memory_refusal_fence.py` check N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

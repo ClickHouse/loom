@@ -27,6 +27,11 @@ A namespace erasure applies to later intake by every user in that namespace. The
 scope is separate from the original row's identity tuple, so a derived row keeps its
 writer identity without narrowing the erased subject's refusal. Captured derived content
 also records an indexed erasure refusal under that writer's namespace and user identity.
+A key is held under two names, its namespace and the derived shadow that stores its
+labelled rows (`naming.key_names`, [labels](labels.md#erasure)). A refusal is recorded
+under the name its row is stored in, and every check of a write, and every read that
+predicts or mirrors one, reads the refusals of both names in the same statement, so a
+value deleted or erased under one name is refused under the other.
 
 Canonical values are compared after JSON decoding. Literal comparisons normalize Unicode,
 letter case and whitespace, and check passages within later strings. Wrapping a deleted
@@ -67,7 +72,8 @@ named versions check the refusal scopes of all the keys they serve in one batch 
 connection (`refused_values_many` in `server/memory/store/refusals.py`); `memory.history`
 and shared copies still probe one group of keys at a time. The batch first reads which of
 those scopes hold a row, and looks fingerprints up only in them. Each lookup is an index
-equality. A user's own scopes are read through the primary key. A deletion of a user
+equality, one per name the namespace's keys are held under. A user's own scopes are read
+through the primary key. A deletion of a user
 everywhere and a namespace's scope record each captured row under that row's own user, so
 they are read through `memory_refusals_by_fingerprint`, keyed by scope, kind, length and
 digest without the user. Anchors are read through `memory_refusals_by_anchor`, which holds
@@ -81,8 +87,9 @@ into the erasure ledger read ([reads of the past](../features/memory/past-time-r
 
 ClickHouse writers and deletions share admission fences. Every scope (organization,
 namespace, user id) has 32 admission stripes and a gate. A publisher takes one stripe of
-each scope its rows are in, any stripe that is free, and none while a deletion holds the
-scope's gate; its row count does not change what it takes. Under Postgres a delivery's send
+each scope its rows are in, a namespace's under both names its keys are held under, any
+stripe that is free, and none while a deletion holds the scope's gate; its row count does
+not change what it takes. Under Postgres a delivery's send
 takes none: its delivery lease bounds it, and the erasure waits that lease out. A verified
 session digest's send takes none either: the transaction that checks it commits delivery
 rows of its own, whose lease the erasure waits out before capturing the digests. Nor does a
@@ -93,7 +100,7 @@ the insert bound. A deletion takes the gate of each scope it covers, then every 
 in one order shared by all deletions, holding what it has while it waits for the rest: a
 successful delete covers its user's scope, or its namespace's when the user id is `'-'`, the
 default shared across namespaces, records refusal under the exact head's write fence, and
-takes one free stripe of each other scope its rows are in; an erasure covers its scope, and a
+takes one free stripe of each other scope a write of its rows takes; an erasure covers its scope, and a
 user erasure the organization's too. A deletion and a fenced publisher of one scope therefore
 always share a stripe, so one waits for the other. Two publishers wait for each other only
 on a shared key fence, or when every stripe of a scope is held. Each pass of a deletion's
@@ -117,8 +124,8 @@ capture, so it waits out admitted sends before deleting content. Under Postgres 
 takes these fences: each sends under a delivery lease, a content or digest delivery row or a
 shared head's held job, and a deferred extraction request is a job, so an erasure has
 nothing to drain ([content deliveries](storage-authority.md#content-deliveries)). Postgres
-stores policy beside canonical memory. Native writers try their namespaces' locks and their
-users' erasure locks together, then take their user locks, then generation and head locks. A
+stores policy beside canonical memory. Native writers try their namespaces' locks, under
+both names of each key, and their users' erasure locks together, then take their user locks, then generation and head locks. A
 namespace erasure takes its namespaces' locks exclusively. A user erasure page takes its
 user's erasure lock exclusively, reads its cut, then takes the locks of the cut's
 namespaces, so the page's locks hold back only its user's writes and those namespaces'
