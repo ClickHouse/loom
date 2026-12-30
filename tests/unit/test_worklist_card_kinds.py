@@ -12,6 +12,7 @@ import re
 from pathlib import Path
 
 from server.memory.domain.worklist import KINDS
+from tests.unit._page_lists import record_keys
 
 ROOT = Path(__file__).resolve().parents[2]
 _CARD = "frontend/src/views/assistant/cards/WorklistBody.tsx"
@@ -22,9 +23,7 @@ PAGE = (ROOT / "docs/features/dashboard.md").read_text(encoding="utf-8")
 
 def _sections() -> list[str]:
     """The kinds the card's `KINDS` record has a section for, in the file's order."""
-    m = re.search(r"^const KINDS: Record<string, KindSpec> = \{\n(.*?)^\};", CARD_TSX, re.M | re.S)
-    assert m, f"KINDS not found in {_CARD}"
-    return re.findall(r"^  (\w+): ", m.group(1), re.M)
+    return record_keys(_CARD, "KINDS")
 
 
 def _heading(kind: str) -> str:

@@ -21,6 +21,7 @@ from server.knowledge.domain import catalog_card, modes
 from server.knowledge.domain.catalog_card import LintRule
 from server.knowledge.domain.modes import ClockState, QualityTier
 from server.knowledge.domain.source_contract import Word
+from tests.unit._page_lists import record_keys
 
 _SRC = Path(__file__).resolve().parents[2] / "frontend/src"
 CARD_TS = (_SRC / "lib/catalogCard.ts").read_text()
@@ -31,9 +32,7 @@ CATALOG_TS = (_SRC / "api/catalog.ts").read_text()
 
 def _keys(name: str) -> set[str]:
     """The keys of the record constant `name`."""
-    m = re.search(rf"^export const {name}\b[^=]*= \{{\n(.*?)^\}};", CARD_TS, re.M | re.S)
-    assert m, f"{name} not found in frontend/src/lib/catalogCard.ts"
-    return set(re.findall(r"^  (\w+):", m.group(1), re.M))
+    return set(record_keys("frontend/src/lib/catalogCard.ts", name))
 
 
 def _strings(name: str) -> list[str]:
