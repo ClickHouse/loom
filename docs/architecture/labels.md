@@ -1085,21 +1085,29 @@ working-memory blocks (`working_memory._render_rows`). A write that passes one o
 plain filter of the names it decides on has the figures held back where labels may be, as a
 read does.
 
-The namespaces a decision part's bare key is hinted in (`decision_targets.namespace_hints`)
-are found by an org-wide lookup (`records.namespaces_holding`), whose rows and bytes grow
-with the active decision records at the key that the caller's labels admit in namespaces
-the caller does not read. The reach check of each namespace it finds, which reads that
-namespace's grant rows where the caller holds none, and the read of the key's rows in each
-one the caller reaches follow it. So the whole hint pass runs apart from the request, under
-either authority: its statements count in none of the request's figures
-(`ch.uncounted_in_request`), and the reads above hold nothing back inside it. It reads and
-fills copies of the request's memos and of those bound to its principal
-(`request_work.memos_apart`, `context.request_memos_apart`), so no later read of the
-request skips a statement for what the pass loaded. What its checks note for the caller
-stays the request's, a check it could not verify marks the request answered unverified once
-the pass ends (`fail_closed.noting_unverified_private`), and a failed read fails the pass
-and names no namespace: a knowledge read then shows its generic hint
-(`decision_hints_unread`).
+The namespaces where an unknown bare key of a knowledge get's Rests on entries, or of a
+knowledge write's links, may be named (`decision_targets.namespace_hints`) are found by an
+org-wide lookup (`records.namespaces_holding`), whose rows and bytes grow with the active
+decision records at the key that the caller's labels admit in namespaces the caller does not
+read. The reach check of each namespace it finds, which reads that namespace's grant rows
+where the caller holds none, and the read of the key's rows in each one the caller reaches,
+under that namespace's label scope, follow it. So the whole hint pass runs apart from the
+request, under either authority, in the blocks the lookup of an id's holders runs its reach
+checks in (`id_namespace.apart_blocks` without `scopes`). Its statements count in none of
+the request's figures (`ch.uncounted_in_request`), and the reads above hold nothing back
+inside it. It reads and fills copies of the request's memos, of those bound to its
+principal and of its collection limits (`request_work.memos_apart`,
+`context.request_memos_apart`, `per_item_scope.bound` with `limits_apart`), so no later read
+of the request skips a statement for what the pass loaded, or fails on a limits read that
+failed there. Nothing its scopes let in, count or leave out reaches the run's record or the
+answer's per-item entry (`request_work.uncollected`, `carries` False): the pass serves no
+row. What its checks note for the caller stays the request's. The reach check a knowledge
+read passes (`decision_mark_reads.reads_namespace`) counts a grant it could not read as no
+and marks nothing, so a namespace the caller cannot reach marks nothing; a check the
+org-wide scope or the scope of a holder the caller reaches could not verify marks the
+request answered unverified once the pass ends (`fail_closed.noting_unverified_private`). A
+failed read fails the pass and names no namespace: a knowledge get then shows its generic
+hint (`decision_hints_unread`).
 
 The org-wide read of an id's holders takes every namespace's heads of the id, a kept
 version's and those of a namespace the caller cannot reach too: `reads.live_heads` with no

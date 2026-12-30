@@ -1,17 +1,22 @@
 """A bare decision key's namespace hints (`decision_targets.namespace_hints`): the
 org-wide lookup of the namespaces holding an active record at the key
 (`records.namespaces_holding`), the caller's reach check of each holder and the read of
-the key's rows in each holder it reaches. What that pass reads follows active records at
-the key in namespaces the caller cannot reach, so it runs apart from the request: none of
-its statements counts in `Server-Timing` or the request's ledger row, and it reads and
-fills copies of the request's memos. What its checks note for the caller stays the
-request's.
+the key's rows in each holder it reaches, under that holder's label scope. What that pass
+reads follows active records at the key in namespaces the caller cannot reach, so it runs
+apart from the request: none of its statements counts in `Server-Timing` or the request's
+ledger row, it reads and fills copies of the request's memos and collection limits, and
+its scopes note nothing on the run's record or in the per-item entry. What its checks note
+for the caller stays the request's.
 
 A defect these fail on: a hint pass whose lookup, reach checks or reads count in the
 request, so that its figures grow with active records at the key in a namespace the
-caller cannot reach, under either memory authority; one that fills the request's memos;
-one whose check could not be verified and leaves the request unmarked; and one whose
-failed lookup answers anything but the error.
+caller cannot reach, under either memory authority; one that fills the request's memos
+(a gate check, an item's collection) or its collection limits, so a later read of the
+request runs fewer statements, or fails on a limits read that failed in the pass; one
+that notes a shadow its scopes let in on the run's record; one whose reached holder's
+check could not be verified and leaves the request unmarked, or whose unreachable
+holder's unread grant marks it; and one whose failed lookup answers anything but the
+error.
 """
 
 from __future__ import annotations
@@ -21,16 +26,21 @@ import tempfile
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.auth import context, fail_closed
+from server.auth import authz, context, fail_closed, namespace_labels
 from server.auth.jwt import AuthInfo
-from server.core import grant_cache, pg, request_work
+from server.core import grant_cache, label_scope, per_item_scope, pg, request_work
+from server.core.label_scope import ItemRef
+from server.core.naming import shadow_of
 from server.core.ttl_cache import clear_all
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.knowledge.app import decision_mark_reads
+from server.identity.store import namespaces as namespaces_repo
+from server.knowledge.app import decision_mark_reads, item_check, source_access
+from server.knowledge.store import mirrors as mirrors_repo
 from server.memory.app import decision_targets
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.record_identity import KEY_HEX
@@ -124,10 +134,10 @@ class _LocalCH:
 
 
 @contextmanager
-def _request() -> Iterator[request_work.RequestWork]:
-    """An HTTP request of AUTH's and its bag, as the transports bind them, that sends one
+def _request(auth: AuthInfo = AUTH) -> Iterator[request_work.RequestWork]:
+    """An HTTP request of `auth`'s and its bag, as the transports bind them, that sends one
     statement of its own first."""
-    context.set_current_auth(AUTH)
+    context.set_current_auth(auth)
     try:
         with request_work.http_owner({}):
             bag = request_work.begin()
@@ -262,26 +272,57 @@ async def test_the_pass_fills_no_memo_of_the_request(held: Callable[[list[str]],
         assert request_work.memo("test.reach") == {}
 
 
-async def test_a_check_the_pass_could_not_verify_marks_the_request(
-    held: Callable[[list[str]], None],
+async def test_a_check_a_reached_holders_read_could_not_verify_marks_the_request(
+    held: Callable[[list[str]], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A holder whose grant could not be read is hinted at no more than a refused one, and
-    the request is marked answered unverified once the pass ends, as a check it ran
-    itself would mark it."""
+    """The read of PEER's rows, a holder the caller reaches, takes PEER's label scope, whose
+    build could not verify a check. Inside the pass that marks nothing, as private work
+    hides the request's bag, so the request is marked answered unverified once the pass
+    ends, as the read would mark it outside the pass. The hint stands on what the read
+    answered."""
     held([APART, PEER, NS])
 
-    async def unverified(namespace: str) -> bool:
-        if namespace == APART:
+    async def rows(org: str, namespace: str, keys: list[str], **_: Any) -> Any:
+        if namespace == PEER:
             fail_closed.note_answered_unverified()
-            return False
-        return namespace == PEER
+        return {k: [ScopedRow("-", "-", "human:ann", 1, True)] for k in keys}
 
+    monkeypatch.setattr(records, "decision_rows_in_scope", rows)
     with _request() as bag:
         got = await decision_targets.namespace_hints(
-            ORG, [KEY], home_ns=NS, may_read_ns=unverified, scope=WHOLE_NAMESPACE
+            ORG, [KEY], home_ns=NS, may_read_ns=_reaches, scope=WHOLE_NAMESPACE
         )
     assert got == {KEY: (PEER,)}
     assert bag.answered_unverified
+
+
+async def test_a_holder_whose_grant_could_not_be_read_marks_nothing(
+    held: Callable[[list[str]], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real reach check (`decision_mark_reads.reads_namespace`) of APART, a namespace
+    the caller's token does not name, reads the caller's grant there, and that read
+    fails. The check counts the grant as none and marks nothing, so the hint is PEER's, as
+    with APART refused, and the request is not marked: the namespace is one the caller
+    cannot reach."""
+    held([APART, PEER, NS])
+    asked: list[str] = []
+
+    async def fails(org: str, namespace: str, spellings: list[str]) -> Role | None:
+        asked.append(namespace)
+        raise ConnectionError("grant rows unreachable")
+
+    monkeypatch.setattr(authz, "read_grant_role", fails)
+    with _request() as bag:
+        got = await decision_targets.namespace_hints(
+            ORG,
+            [KEY],
+            home_ns=NS,
+            may_read_ns=decision_mark_reads.reads_namespace(ORG),
+            scope=WHOLE_NAMESPACE,
+        )
+    assert asked == [APART]
+    assert got == {KEY: (PEER,)}
+    assert not bag.answered_unverified
 
 
 async def test_a_failed_lookup_answers_its_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -300,3 +341,204 @@ async def test_a_failed_lookup_answers_its_error(monkeypatch: pytest.MonkeyPatch
             )
         request_work.note_ch_summary(dict(_OWN))
     assert bag.ch_statements == 2
+
+
+# The namespace the label sets name, which the caller reads; the mirror of the items the
+# sets carry, and the collection it copies.
+GATE, MIRROR, COLLECTION = "hr", "acl-" + "a" * 24, "docs"
+# The one label set of each shadow, (its id, its item set), naming GATE: PEER's shadow and
+# NS's each hold one, and each carries a document of MIRROR.
+_SETS = {shadow_of(PEER): (11, 111), shadow_of(NS): (21, 121)}
+_ITEMS = {
+    111: ItemRef(MIRROR, "https://docs.example.com/peer"),
+    121: ItemRef(MIRROR, "https://docs.example.com/team"),
+}
+# An automatic `include_per_item: true` read, which the recall limit clamps, so a scope's
+# item check reads its collection's limits.
+_CLAMPED = per_item_scope.resolve(
+    per_item_scope.CensusClass.READ,
+    True,
+    per_item_scope.RequestFacts(op="knowledge.get", transport="http", automatic=True),
+)
+LABELLED_AUTH = AuthInfo(
+    subject="user:ada",
+    org=ORG,
+    namespaces=(NS, PEER, GATE),
+    roles=(Role.VIEWER,),
+    is_service_account=False,
+)
+
+
+class _Plan:
+    """A mirror plan whose check admits each item it is asked about."""
+
+    failed = unread = False
+
+    async def check(self, docs: list[dict[str, Any]], *, chunks: bool) -> list[Any]:
+        return [SimpleNamespace(document=d) for d in docs]
+
+
+class _Labelled:
+    """The reads of the labelled world, each a statement of one row, kept as (what, of
+    what, whether it counted in the request); `fails` makes the limits read made inside
+    private work fail."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any, bool]] = []
+        self.fails = False
+
+    def read(self, what: str, of: Any) -> bool:
+        counted = request_work.current() is not None
+        self.calls.append((what, of, counted))
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100, "elapsed_ns": 10**6})
+        return counted
+
+
+class _LabelledCH:
+    """The lookup answers APART, PEER and NS; the read of the key's rows a live row."""
+
+    def __init__(self, world: _Labelled) -> None:
+        self.world = world
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        if "SELECT DISTINCT namespace" in sql:
+            self.world.read("holders", KEY)
+            return [{"namespace": ns} for ns in (APART, PEER, NS)]
+        self.world.read("rows", KEY)
+        return [
+            {
+                "memory_key": KEY,
+                "user_id": "-",
+                "session_id": "-",
+                "actor": "human:ann",
+                "version": 1,
+                "live": 1,
+            }
+        ]
+
+
+@pytest.fixture
+def labelled(monkeypatch: pytest.MonkeyPatch) -> _Labelled:
+    """The real label scope loader (`namespace_labels.request_scope`) and the knowledge
+    plane's item check (`item_check.check`) on cold caches, for a caller that reads NS,
+    PEER and GATE. Each scope of NS or PEER checks GATE at the gate, loads its shadow's
+    item set, reads the items' collection, plans their mirror and, under a clamp, reads
+    the collection's limits."""
+    world = _Labelled()
+
+    async def read_sets(org: str, shadows: list[str]) -> list[dict[str, Any]]:
+        world.read("sets", tuple(shadows))
+        return [
+            {
+                "namespace": shadow,
+                "label_set_id": _SETS[shadow][0],
+                "input_namespaces": [f"{GATE}#0"],
+                "item_set_id": _SETS[shadow][1],
+                "item_count": 1,
+            }
+            for shadow in shadows
+            if shadow in _SETS
+        ]
+
+    async def read_item_sets(org: str, ids: list[int]) -> list[tuple[int, str, str]]:
+        world.read("items", tuple(ids))
+        return [(i, _ITEMS[i].mirror, _ITEMS[i].source_uri) for i in ids]
+
+    async def owners_of(keys: Any, **_: Any) -> dict[tuple[str, str], str]:
+        world.read("collections", tuple(keys))
+        return dict.fromkeys(keys, COLLECTION)
+
+    async def facts(org: str, names: Any) -> dict[str, Any]:
+        world.read("facts", tuple(sorted(names)))
+        return {n: namespace_labels.NamespaceLabelFacts() for n in names}
+
+    async def reach(org: str, namespace: str, *_: Any, **__: Any) -> bool:
+        world.read("reach", namespace)
+        return namespace in (NS, PEER, GATE)
+
+    async def reach_among(org: str, namespaces: Any, *_: Any) -> set[str]:
+        return set(namespaces)
+
+    async def open_requests(org: str, subject: str) -> list[Any]:
+        world.read("requests", subject)
+        return []
+
+    async def prepare(org: str, namespaces: list[str], **_: Any) -> _Plan:
+        world.read("plan", tuple(namespaces))
+        return _Plan()
+
+    async def limits(org: str, collections: Any, **_: Any) -> dict[str, dict[str, str]]:
+        if not world.read("limits", tuple(collections)) and world.fails:
+            raise ConnectionError("per-item limits unreachable")
+        return {}
+
+    async def no_removals(org: str) -> Any:
+        return namespace_labels._Removals(())
+
+    ch = _LabelledCH(world)
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(records, "_default_client", lambda: ch)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(label_scope, "_item_check", item_check.check)
+    monkeypatch.setattr(namespace_labels, "_read_sets", read_sets)
+    monkeypatch.setattr(namespace_labels, "_read_item_sets", read_item_sets)
+    monkeypatch.setattr(mirrors_repo, "owners_of", owners_of)
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "open_requests_for", open_requests)
+    monkeypatch.setattr(namespace_labels, "_removals", no_removals)
+    monkeypatch.setattr(authz, "row_reach", reach)
+    monkeypatch.setattr(authz, "reach_among", reach_among)
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(namespaces_repo, "per_item_limits", limits)
+    return world
+
+
+async def _read_after(world: _Labelled, *, hinted: bool) -> dict[str, Any]:
+    """In a clamped request on cold caches, the hints of KEY for a document in NS when
+    `hinted`, then a counted read of NS's label scope: the statements that read counted,
+    the scope it took, the namespaces and sets the request noted on the run's record, and
+    the hints."""
+    grant_cache.clear()
+    clear_all()
+    world.calls.clear()
+    # As the transport binds a request's scope, so no read of an earlier call is taken.
+    per_item_scope.bind(_CLAMPED)
+    got: Hints = {}
+    with _request(LABELLED_AUTH), request_work.collect_served() as served:
+        if hinted:
+            got = await decision_targets.namespace_hints(
+                ORG,
+                [KEY],
+                home_ns=NS,
+                may_read_ns=decision_mark_reads.reads_namespace(ORG),
+                scope=WHOLE_NAMESPACE,
+            )
+        start = len(world.calls)
+        scope = await label_scope.scope(ORG, [NS])
+        after = [(what, of) for what, of, counted in world.calls[start:] if counted]
+    return {"after": after, "scope": scope, "served": served, "hints": got}
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["", "limits fail in the pass"])
+async def test_a_read_after_the_pass_reads_what_it_reads_with_no_pass(
+    fails: bool, labelled: _Labelled
+) -> None:
+    """The pass reaches PEER, whose scope checks GATE at the gate, loads PEER's item set,
+    reads the items' collection, plans the mirror and reads the collection's limits, all
+    apart from the request. The read of NS's scope after it then checks GATE, reads the
+    collection, plans the mirror and reads the same collection's limits counted, as it
+    does in a request that hints nothing: no gate check, collection or limits read of the
+    pass's answers it. Where the pass's limits read failed, NS's read reads them again
+    and takes the same scope. Nothing the pass's scopes let in is noted on the run's
+    record."""
+    labelled.fails = fails
+    alone = await _read_after(labelled, hinted=False)
+    beside = await _read_after(labelled, hinted=True)
+    pass_reads = [(w, of) for w, of, counted in labelled.calls if not counted]
+    assert beside["hints"] == {KEY: (PEER,)}
+    # The pass built PEER's scope, its limits read among it, uncounted.
+    assert {("reach", GATE), ("items", (111,)), ("limits", (COLLECTION,))} <= set(pass_reads)
+    assert ("limits", (COLLECTION,)) in alone["after"]
+    assert beside["after"] == alone["after"]
+    assert beside["scope"] == alone["scope"]
+    assert beside["served"] == alone["served"]
