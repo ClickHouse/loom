@@ -358,14 +358,14 @@ async def declined_waiting(
 ) -> tuple[int, bool, list[Entry]]:
     """The `publication_declined` entries of `namespace`: the caller's requests of rows
     kept there that were declined and not asked again, the newest close first. A request
-    whose row has left its shadow is not listed: no new request can settle it."""
+    whose row is not kept there for the caller is not listed: no new request can settle it."""
     del caller  # the requests read the request's caller
     person = labels.request_person()
     if is_bot() or not person:
         return 0, False, []
     found = await store.declined_for(org, [person], DECLINED_READ_MAX)
     asked = [r for r in found if naming.target_of(r.namespace) == namespace]
-    mine = await _with_live_row(org, asked)
+    mine = await _with_kept_row(org, asked, person)
     entries = [
         _entry(
             PUBLICATION_DECLINED, r.memory_id, r.request_id, r.target, r.closed_at or r.opened_at
@@ -375,11 +375,18 @@ async def declined_waiting(
     return len(entries), len(found) >= DECLINED_READ_MAX, entries[: max(0, limit)]
 
 
-async def _with_live_row(org: str, requests: Sequence[Request]) -> list[Request]:
-    """Those of `requests` whose row still has a live head in the shadow it was requested
-    in (`_heads_by_shadow`)."""
+async def _with_kept_row(org: str, requests: Sequence[Request], person: str) -> list[Request]:
+    """Those of `requests` whose row's live head in the shadow it was requested in
+    (`_heads_by_shadow`) is kept for `person`, as the row of a new request is
+    (`_own_kept_row`). A share, or a disclosure's copy stored in that shadow, is the row's
+    next version under its id, without the kept entry."""
     live = await _heads_by_shadow(org, requests)
-    return [r for r in requests if r.memory_id in live]
+    return [
+        r
+        for r in requests
+        if (head := live.get(r.memory_id)) is not None
+        and label_rules.kept_person(label_rules.row_label(head)[0]) == person
+    ]
 
 
 def _entry(kind: str, memory_id: str, request_id: str, label: str, since: Any) -> Entry:

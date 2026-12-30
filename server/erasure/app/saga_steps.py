@@ -366,13 +366,25 @@ async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mappin
     that copy passed, and a failed read raises. A user id that more pairs of handle and
     address name than the spellings read takes (`aliases.TooManySpellings`) is matched
     under the id alone, which every list of a user's spellings holds, so the boot goes
-    on. With no user, no directory read and no task matches."""
+    on, and one warning counts those users. With no user, no directory read and no task
+    matches."""
     spellings: set[str] = set()
+    narrowed = 0
     for user_id in user_ids:
         try:
             spellings.update(await folded_spellings(org, user_id))
         except aliases.TooManySpellings:
             spellings.add(user_id.lower())
+            narrowed += 1
+    if narrowed:
+        log.warning(
+            "erasure: the task copy leaves out the tasks of %d users of org %s under the user "
+            "id alone: more than %d pairs of handle and address name each one; release the "
+            "accounts that store the address without holding it (`loom claim-release`)",
+            narrowed,
+            quoted_name(org),
+            aliases.WHOLE_TIE_ROWS,
+        )
     return pg_steps.names_the_user(sorted(spellings))
 
 
