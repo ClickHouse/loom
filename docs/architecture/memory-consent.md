@@ -187,12 +187,15 @@ document write whose chunks went in before the refusal deletes them, as it does 
 erasure removed the document it was built from. An ingestion job deletes its chunk version
 and its tables and goes back to `pending` for a fixed 30 seconds, its attempt given back,
 and a source sync file waits with the reason `erasure_unfinished`, of class `dependency`
-as the job's is (`failures.ERASURE_WAIT`). A document delete, a bulk delete, a move's
-removal of its source and a ClickHouse working-memory delete read the ledger before they
-record the removal, since an outbox other than Postgres's writes the record before the
-tombstone; a tombstone the store refuses after that read records no removal under the
-Postgres outbox, and the move takes its copy back. A Postgres working-memory delete writes
-no text, so no erasure holds it. A move also reads the ledger of both namespaces under its
+as the job's is (`failures.ERASURE_WAIT`). A document delete, a bulk delete and a move's
+removal of its source read the ledger before the removal begins, since a delete that
+retires chunks before its tombstone records first; the document store reads it again
+before it writes the record (`governance_journal.removal` with `at_store_write`), so a
+tombstone it refuses records no removal under either outbox, and the move takes its copy
+back. A ClickHouse working-memory delete reads the ledger before it records the removal,
+since its outbox writes the record before the tombstone. A Postgres working-memory delete
+writes no text, so no erasure holds it. A move also reads the ledger of both namespaces
+under its
 claims right before it copies, so an erasure recorded since its first read finds no copy
 where the document goes. A copy or a source delete the hold refuses after that read (an
 erasure recorded since, or a full page of 100) takes the copy back, and the move answers

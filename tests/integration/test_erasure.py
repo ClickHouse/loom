@@ -43,7 +43,7 @@ sys.path.insert(0, str(ROOT))
 
 
 @pytest.fixture
-async def admin_agent(control_plane_url: str, mint_test_token):
+async def admin_agent(control_plane_url: str, mint_test_token, monkeypatch: pytest.MonkeyPatch):
     """An agent representing the platform admin who initiates erasures.
 
     Sets no timeout, so the erasure ops read for the time the server declares
@@ -66,6 +66,8 @@ async def admin_agent(control_plane_url: str, mint_test_token):
     tok = mint_test_token(
         org="erasure-test-org", namespaces=["*"], roles=["org_admin", "admin", "writer"]
     )
+    # The agents a test seeds this org with name no key: they take this one.
+    monkeypatch.setenv("LOOM_API_KEY", tok)
     async with Agent(
         org="erasure-test-org",
         namespace=ns,
@@ -1115,6 +1117,7 @@ async def test_a_session_erasure_removes_one_session_and_keeps_its_facts(
         "pg_conversation_states.delete",
         "conversations.tombstone",
         "class_vectors.drop_conversations",
+        "memory_chunks.tombstone",
         "raw_evidence.delete",
         "link_suggestions.delete",
         "change_requests.delete",

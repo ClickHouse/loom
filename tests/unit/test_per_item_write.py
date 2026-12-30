@@ -1703,7 +1703,7 @@ async def test_a_document_delete_removes_the_served_side_alone(
     async def document_pair(*_: Any) -> Pair[Any]:
         return pair
 
-    async def delete(input: Any, route: str, namespace: str) -> Any:
+    async def delete(input: Any, route: str, namespace: str, **_: Any) -> Any:
         deleted.append(namespace)
         return SimpleNamespace(outcome="deleted")
 

@@ -19,7 +19,7 @@ from typing import Any, Literal, NoReturn, TypeGuard
 from server.auth import namespace_labels
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
-from server.core import governance_journal, org_quota, pg
+from server.core import governance_journal, org_quota
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
@@ -854,8 +854,9 @@ async def _delete_source(doc: DocumentRow) -> bool:
     after the claims (`_forget_tables`). False when the tombstone is committed and still
     owed to ClickHouse. The source's side alone is a removal: the copy where it went is
     the row a restore lacks. An unfinished erasure that may reach the source's namespace
-    refuses before the removal's record (`ErasureUnfinished`): an outbox other than
-    Postgres's writes that record before the tombstone."""
+    refuses before the removal begins (`ErasureUnfinished`), as `knowledge.delete`'s
+    does (`writes._removal`); the store's own read refuses one recorded since, before the
+    record."""
     try:
         await erasure_hold.hold(doc.org, doc.namespace, what="A move")
         async with governance_journal.removal(
@@ -864,7 +865,7 @@ async def _delete_source(doc: DocumentRow) -> bool:
             namespace=doc.namespace,
             body={"addresses": [address_sha256(doc.source_uri)], "doc_id": doc.doc_id},
             actor=writer_actor(),
-            in_pg_commit=pg.enabled(),
+            at_store_write=True,
         ):
             # The stamp first: a writer's tombstone is never stamped after its version's
             # second, which is how `loom authority migrate` tells it from an erasure's stamp.
