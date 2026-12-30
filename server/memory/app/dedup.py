@@ -16,8 +16,10 @@ Wire ops:
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from contextlib import suppress
+from itertools import batched
 from typing import Any, Literal
 
 from server.core import label_scope, pg
@@ -59,8 +61,9 @@ from server.memory.domain.memory_types import is_definition
 from server.memory.domain.promotion_source import parse_promotion_source
 from server.memory.domain.provenance import copied_of
 from server.memory.store import pg_memory, protection_gate
+from server.memory.store.dedup import DuplicateRef
 from server.memory.store.reads import WILDCARD_KEY_ORDER
-from server.memory.store.rows import MemoryRow
+from server.memory.store.rows import MemoryRow, identity_key
 from server.observability import degradations
 
 
@@ -332,6 +335,40 @@ async def duplicate_rings(
     return rings
 
 
+async def _live_counts(org: str, namespace: str, ids: set[str]) -> Counter[str]:
+    """Count all readable keys holding each ID, including those outside this page.
+
+    A restore under another writer can preserve both the ID and the memory key.
+    The lookup by ID returns only one of those rows.
+    """
+    import server.memory.store as memory_repo
+    from server.core.ch import decision_reads, sequential_reads
+
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    counts: Counter[str] = Counter()
+    with sequential_reads(), decision_reads():
+        for batch in batched(sorted(ids), memory_repo.LIVE_HEADS_IDS_MAX):
+            heads = await memory_repo.live_heads(org, batch, [namespace], strong=True, label=label)
+            for head in heads:
+                # Zero names a readable tombstone. An absent ID must stay unnamed.
+                counts[head.memory_id] += int(head.tombstoned_at is None)
+    return counts
+
+
+def _pair_revision(original: DuplicateRef | MemoryRow, copy: DuplicateRef | MemoryRow) -> str:
+    # A restore can preserve an ID and version under another identity.
+    return sha256_value(
+        [
+            (
+                row.memory_id,
+                row.version,
+                row.identity if isinstance(row, DuplicateRef) else identity_key(row),
+            )
+            for row in (original, copy)
+        ]
+    )
+
+
 async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupListOutput:
     """List status='duplicate' clusters under a namespace.
 
@@ -340,9 +377,8 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
     hidden peer is not; its duplicates, which the caller reads, are listed.
     """
     import server.memory.store as memory_repo
-    from server.core.ch import decision_reads, get_client, sequential_reads
+    from server.core.ch import decision_reads, sequential_reads
     from server.memory.app.search import pg_validation
-    from server.memory.store import conflicts as conflicts_repo
 
     scope = await label_scope.scope(input.org, [input.namespace])
     current = True
@@ -362,14 +398,11 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
             input.namespace,
             limit=input.limit,
         )
-        named = await conflicts_repo.ids_in_scope(
-            get_client(),
-            input.org,
-            input.namespace,
-            [r.canonical_id for r in rows if r.canonical_id],
-            WHOLE_NAMESPACE,
+        originals = {r.canonical_id for r in rows if r.canonical_id}
+        counts = await _live_counts(
+            input.org, input.namespace, originals | {d.memory_id for row in rows for d in row.dups}
         )
-
+        named = originals.intersection(counts)
         refs = await memory_repo.canonical_refs(input.org, input.namespace, sorted(named))
     # Replacing the original would orphan any copies the label filter hid.
     whole = not scope.narrows
@@ -377,12 +410,18 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
     for row in rows:
         canonical_id = row.canonical_id if row.canonical_id in named else ""
         canon = refs.get(canonical_id)
+        members = Counter(d.memory_id for d in row.dups)
+        if canonical_id:
+            members[canonical_id] += 1
+        ambiguous = sorted(mid for mid in members if members[mid] > 1 or counts[mid] > 1)
+        complete = not ambiguous and all(counts[mid] == 1 for mid in members)
         duplicates = [
             _DedupDuplicate(
-                memory_id=str(d[0]),
-                memory_key=d[1],
-                agent=d[2],
-                created_at=d[3],
+                memory_id=d.memory_id,
+                memory_key=d.memory_key,
+                agent=d.agent,
+                created_at=d.created_at,
+                pair_revision=(_pair_revision(canon, d) if complete and canon else ""),
             )
             for d in row.dups
         ]
@@ -390,6 +429,7 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
         if (
             current
             and whole
+            and complete
             and canon
             and 1 <= len(canon.memory_key) <= MAX_DEDUP_CONFIRM_KEY
             and not canon.held
@@ -397,15 +437,14 @@ async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupLi
             and row.dup_count == len(duplicates)
         ):
             # The list has no fixed order and a rewrite preserves the memory's id.
-            revision = sha256_value(
-                [canonical_id, canon.version, sorted((str(d[0]), int(d[4])) for d in row.dups)]
-            )
+            revision = sha256_value(sorted(d.pair_revision for d in duplicates))
         clusters.append(
             _DedupCluster(
                 canonical_id=canonical_id,
                 canonical_key=canon.memory_key if canon else "",
                 canonical_agent=canon.agent if canon else "",
                 canonical_created_at=canon.created_at if canon else None,
+                ambiguous_ids=ambiguous,
                 bulk_revision=revision,
                 dup_count=row.dup_count,
                 duplicates=duplicates,
@@ -430,6 +469,63 @@ def _pair_not_found() -> Exception:
     )
 
 
+async def _checked_pair(
+    input: MemoryDedupResolveInput, label: label_scope.LabelScope
+) -> tuple[MemoryRow, MemoryRow]:
+    """Verify two distinct, unambiguous heads under the scope of this review."""
+    from fastapi import HTTPException
+
+    import server.memory.store as memory_repo
+
+    ids: dict[str, str] = {}  # each id given -> its dashed form
+    for given in (input.duplicate_id, input.canonical_id):
+        # The dashed form: ClickHouse refuses the braced and urn: forms Python reads.
+        with suppress(ValueError):  # not a UUID: no such row
+            ids[given] = str(uuid.UUID(given))
+    wanted = sorted(set(ids.values()))
+    served, repeated = await memory_repo.served_heads_by_ids(
+        input.org, input.namespace, wanted, label, strong=True
+    )
+    dup_row = served.get(ids.get(input.duplicate_id, ""))
+    canon_row = served.get(ids.get(input.canonical_id, ""))
+    if dup_row is None or canon_row is None:
+        raise _pair_not_found()
+    if dup_row.memory_id == canon_row.memory_id or repeated:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "DEDUP_AMBIGUOUS_ID",
+                "message": (
+                    "These IDs do not identify one original and one copy. "
+                    "Check the writer, user and session in Memories before deciding."
+                ),
+            },
+        )
+    if dup_row.status != "duplicate" or dup_row.duplicate_of != canon_row.memory_id:
+        raise _pair_not_found()
+    if input.if_match_pair and input.if_match_pair != _pair_revision(canon_row, dup_row):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "DEDUP_PAIR_CHANGED",
+                "message": "The original or copy changed. Reload and compare again.",
+            },
+        )
+    if input.confirm_canonical_key != canon_row.memory_key:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "CONFIRM_CANONICAL_KEY_MISMATCH",
+                "message": (
+                    "`confirm_canonical_key` must equal the canonical row's key. "
+                    "Mid-weight defense against destructive UI-dropdown "
+                    "accidents."
+                ),
+            },
+        )
+    return canon_row, dup_row
+
+
 async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryDedupResolveOutput:
     """Resolve one duplicate pair, addressed by the two memory ids.
 
@@ -448,8 +544,6 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
     stored in, and its head is judged by that condition again at each write: a row the
     caller may not read answers as a missing one, and adds no statement to the call.
     """
-    from fastapi import HTTPException
-
     import server.memory.store as memory_repo
     from server.memory.domain import lock as _lock
 
@@ -458,36 +552,7 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
     def _hidden(head: MemoryRow) -> bool:
         return not label_scope.admits(head, label, table="loom.memory")
 
-    ids: dict[str, str] = {}  # each id given -> its dashed form
-    for given in (input.duplicate_id, input.canonical_id):
-        # The dashed form: ClickHouse refuses the braced and urn: forms Python reads.
-        with suppress(ValueError):  # not a UUID: no such row
-            ids[given] = str(uuid.UUID(given))
-    wanted = sorted(set(ids.values()))
-    served = await memory_repo.served_heads_by_ids(
-        input.org, input.namespace, wanted, label, strong=True
-    )
-    dup_row = served.get(ids.get(input.duplicate_id, ""))
-    canon_row = served.get(ids.get(input.canonical_id, ""))
-    if (
-        dup_row is None
-        or canon_row is None
-        or dup_row.status != "duplicate"
-        or dup_row.duplicate_of != canon_row.memory_id
-    ):
-        raise _pair_not_found()
-    if input.confirm_canonical_key != canon_row.memory_key:
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "code": "CONFIRM_CANONICAL_KEY_MISMATCH",
-                "message": (
-                    "`confirm_canonical_key` must equal the canonical row's key. "
-                    "Mid-weight defense against destructive UI-dropdown "
-                    "accidents."
-                ),
-            },
-        )
+    canon_row, dup_row = await _checked_pair(input, label)
 
     canonical_tombstoned = False
     duplicate_tombstoned = False
@@ -500,8 +565,12 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
         locked since the pair was read included, is refused."""
 
         def _leave(head: MemoryRow) -> bool:
-            if _hidden(head) or (still is not None and not still(head)):
-                return True  # no longer the row the decision names, whatever its lock
+            if _hidden(head) or identity_key(head) != identity_key(row):
+                return True
+            if input.if_match_pair and head.version != row.version:
+                return True
+            if still is not None and not still(head):
+                return True
             _lock.assert_unlocked(head, "delete", op="memory.dedup_resolve")
             return False
 
@@ -518,12 +587,19 @@ async def handle_memory_dedup_resolve(input: MemoryDedupResolveInput) -> MemoryD
         return head.content_sha256 == canon_row.content_sha256
 
     async def _clear_flag() -> None:
+        def _changed(head: MemoryRow) -> bool:
+            return (
+                _hidden(head)
+                or identity_key(head) != identity_key(dup_row)
+                or head.version != dup_row.version
+            )
+
         if not await memory_repo.clear_duplicate_tag(
             input.org,
             dup_row.memory_id,
             namespace=dup_row.namespace,
             duplicate_of=canon_row.memory_id,
-            skip=_hidden,
+            skip=_changed,
         ):
             raise _pair_not_found()  # resolved, deleted or flagged anew since it was read
 

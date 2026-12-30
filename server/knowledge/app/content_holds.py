@@ -366,10 +366,10 @@ class Released:
 
 async def release_holds(result: Released, stop_at: float) -> None:
     """For each hold let go, until `stop_at` (monotonic): the rule on every content
-    namespace it covered, then its keys deleted. A hold whose release fails is noted on the
-    pass, except where a namespace's holds cannot be read (counted `unreadable`), and keeps
-    its key, so a later pass reads it again. A pass reads one page of the holds let go from
-    a random start, which keeps holds that stay in place from filling every page."""
+    namespace it covered, then its keys deleted. A hold whose release fails keeps its key,
+    so a later pass reads it again; it is noted on the pass, or counted `unreadable` where
+    a namespace's holds cannot be read. A pass reads one page of the holds let go from a
+    random start, which keeps holds that stay in place from filling every page."""
     page = int(settings.content_hold_release_page)
     async with pg.connection() as conn:
         let_go = await hold_keys.let_go(conn, page, secrets.randbits(63))

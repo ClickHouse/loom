@@ -648,7 +648,8 @@ async def _not_recorded_turns(
     """When the first answer says the memories do not record the asked fact,
     recall the raw turns the question's words match for a second reading — on
     chat-history QA misses the fact often sat in a turn the extractor passed over or
-    in a row the chunk wall kept out of the window. When `held_out` (the pool holds
+    in a row the chunk wall kept out of the window. The turns are those of the search's
+    user, session and session set (`fetch_dated_turns`). When `held_out` (the pool holds
     unattested `external` rows out), so do the turns, which the count leaves out too.
     Returns (rendered turns, note, turn count); empty text when the fallback does not
     apply or nothing matched."""
@@ -671,6 +672,8 @@ async def _not_recorded_turns(
         namespace=getattr(search_input, "namespace", "") or "",
         agent=getattr(search_input, "agent", "") or "*",
         user_id=getattr(search_input, "user_id", None),
+        session_id=search_input.session_id,
+        session_ids=list(search_input.session_ids),
         question=question,
         top_k=int(_s.memory_ask_when_evidence_top_k),
         held_out=held_out,

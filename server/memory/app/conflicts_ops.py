@@ -369,6 +369,7 @@ async def handle_conflicts_propose_revision(
                 memory_id=str(r["mid"]),
                 memory_key=str(r["memory_key"]),
                 value=value,
+                source_class=copied_of(str(r["source_class"])),
                 pinned=bool(r.get("pinned") or False),
                 created_at=r["created_at"],
             )

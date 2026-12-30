@@ -264,6 +264,7 @@ NOT_STORING: dict[str, str] = {
     "memory.apply": "deletes, expires, locks, labels or demotes rows it read, columns kept",
     "memory.copy_rule.set": "stores a copy rule in loom.memory_copy_rules, no labelled table",
     "memory.dedup_collapse": _TOMBSTONES,
+    "memory.dedup_resolve": _REWRITES,
     "memory.definitions.list": _READS,
     "memory.delete_version": _TOMBSTONES,
     "memory.demote": "retires a memory's shared copy; its own row keeps its columns",
