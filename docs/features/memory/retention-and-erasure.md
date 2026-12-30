@@ -1689,8 +1689,9 @@ masked. The refusal names the namespace and the class and says what to do: send 
 as an admin of the namespace alone, through no bot or trusted caller, or have the class
 added to the grant that lacks it. For a `user_id` or `namespace_list` scope the caller is
 still an org admin signed in itself, who is an admin of a restricted namespace only with
-an admin grant there. A walk refused on a later page goes on from the same call once the
-request reads the class, while its cursor lives.
+an admin grant there, and of a shared collection only through an admin grant on it or
+above it. A walk refused on a later page goes on from the same call once the request
+reads the class, while its cursor lives.
 
 For a `user_id` scope, `audit_log` holds the rows whose subject names the user id. The
 audit log has no user column, so the export reads the rows whose stored subject holds the

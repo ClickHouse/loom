@@ -1,11 +1,11 @@
 """`erasure.export` and field classes: in every scope, a page of the `knowledge` section
 is refused where a field class is hidden from the request in a namespace that stores a
 chunk of the page, and is served whole to a request that reads every class there. The
-section reads are stand-ins. `field_access.held` is the real one in every case but the
-503 case. The gate is the real one in the user, list, person and personal-collection
-cases and for the three callers of the serving case that have no other party;
-`parties_world` stands in for it elsewhere, except in the 503 case, whose calls have no
-auth."""
+section reads and the grant reads are stand-ins, and so is the person of the person
+case. `field_access.held` is the real one in every case but the 503 case. The gate is
+the real one in the user, list, person and personal-collection cases and for the three
+callers of the serving case that have no other party; `parties_world` and `_admission`
+stand in for it elsewhere, except in the 503 case, whose calls have no auth."""
 
 from __future__ import annotations
 
