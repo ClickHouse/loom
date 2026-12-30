@@ -1876,26 +1876,25 @@ async def _seen_under_claim(
 ) -> DocumentRow | None:
     """`_seen` of `head`, the row at the address a write of `body` read under its claim,
     from one split of the address under `scope` (`write_labels.pair_versions`, which reads
-    by its id a label set the loader did not read, once), after the refusal of a hold
-    placed since (`_holds_kept`). A live `head` stored since the write read the address
-    that its read would have refused (`labels.over_other_side`, as `_labelled` refuses
-    before the claim) refuses it HeadMoved (409): a person's kept version the request is
-    not served, any version but the caller's own kept one under a kept write, and the
-    caller's own kept version under a write that is not kept while the request is served
-    a newer version under the other name (`_claim_rows`). No write removes or rewrites
-    such a version in passing; the retry's read of the address refuses the write (422
-    `row_key_held` or `kept_beside_shared`)."""
+    by its id a label set the loader did not read, once), then the refusal of a hold
+    placed since (`_holds_kept`). First, a live `head` stored since the write read the
+    address that its read would have refused (`labels.over_other_side`, as `_labelled`
+    refuses before the claim) refuses it HeadMoved (409): a person's kept version the
+    request is not served, any version but the caller's own kept one under a kept write,
+    and the caller's own kept version under a write that is not kept while the request is
+    served a newer version under the other name (`_claim_rows`). No write removes or
+    rewrites such a version in passing; the retry's read of the address refuses the
+    write (422 `row_key_held` or `kept_beside_shared`)."""
     if head is None or scope is None:
         await _holds_kept(body, head, head)
         return head
     kept = label_scope.holds_kept(getattr(body, "_label_columns", {}).get("input_namespaces", ()))
     pair = await write_labels.pair_versions(body.org, await _claim_rows(body, head, kept), scope)
+    # Refused before the hold check, as `_labelled` refuses before `prepare_text`'s.
+    if write_labels.over_other_side(pair, head, kept=kept):
+        raise HeadMoved(head.source_uri)
     seen = head if pair.admitted((head,)) else None
     await _holds_kept(body, head, seen)
-    # `over_other_side` reads a memory row's tombstone, not a document's `superseded_at`:
-    # without `_live_id`, a deleted shared head would refuse a kept write over it.
-    if _live_id(head) and write_labels.over_other_side(pair, head, kept=kept):
-        raise HeadMoved(head.source_uri)
     return seen
 
 
@@ -2241,9 +2240,12 @@ async def _rebuild(
     moved settles again (`conflict`). An unguarded write over a head that now holds other
     text is HeadMoved (409, retried): its text was never embedded, so there is nothing to
     store. `kind`: the writer's author kind, as the write settled first (`settle_text`).
-    A head the request's label `scope` does not admit is read as none, and one stored
-    since the write read the address that its read would have refused is HeadMoved, as
-    `commit_text` judges it (`_seen_under_claim`): no list applies to it."""
+    The head is read as `commit_text` reads it (`_seen_under_claim`), before any of that:
+    one the request's label `scope` does not admit is read as none, one stored since the
+    write read the address that its read would have refused is HeadMoved, and a head that
+    moved to a version carrying a held `source:` tag the write does not send refuses it
+    423 (`_holds_kept`), guarded or not, where it would settle as a `conflict` or 409.
+    No list applies to such a head."""
     # not served: a write's prior row; the write serves no text
     org, ns, uri = body.org, body.namespace, body.source_uri
     with own_write_reads():

@@ -858,7 +858,9 @@ class _Moved(NamedTuple):
     """A head another writer stores at the address between a write's read of it and its
     claim: whether the write is the caller's kept one, the head's label set, the person
     whose kept entry it carries, whether it is deleted, whether the target holds a newer
-    version the caller is served, the write's guard, and whether the write is refused."""
+    version the caller is served, the write's guard, whether a hold placed since covers a
+    source tag of the head the write does not send, and whether the write is refused
+    409."""
 
     kept_write: bool
     label: int
@@ -866,6 +868,7 @@ class _Moved(NamedTuple):
     deleted: bool = False
     newer: bool = False
     guard: int | None = None
+    held: bool = False
     refused: bool = True
 
 
@@ -879,6 +882,8 @@ _MOVED: dict[str, _Moved] = {
     "own kept, newer target version": _Moved(False, KEPT, CALLER, newer=True),
     "own kept": _Moved(False, KEPT, CALLER, refused=False),
     "own kept, kept write": _Moved(True, KEPT, CALLER, refused=False),
+    "another's kept, a hold placed since": _Moved(False, KEPT, ANOTHER, held=True),
+    "own kept, a hold placed since": _Moved(False, KEPT, CALLER, held=True, refused=False),
 }
 
 # The caller reads the target, LABELLED and KEPT, a person's kept set, and its loader read
@@ -902,6 +907,17 @@ def _target_apart(monkeypatch: pytest.MonkeyPatch, target: DocumentRow | None) -
     monkeypatch.setattr(documents_repo, "get_one", by_name)
 
 
+def _held_since(monkeypatch: pytest.MonkeyPatch, head: DocumentRow) -> None:
+    """A hold placed once the write read the address covers a source tag of `head` that
+    the write does not send: a write over `head` is refused 423."""
+
+    async def assert_tags_kept(org: str, namespace: str, writes: Any, **_: Any) -> None:
+        if any(stored == head for stored, _tags in writes.values()):
+            raise LegalHoldError("held", namespace=NS)
+
+    monkeypatch.setattr(legal_holds, "assert_tags_kept", assert_tags_kept)
+
+
 def _labelled_columns(kept_write: bool) -> dict[str, Any]:
     """The label columns of the caller's kept write, or of a shared write stored apart."""
     if kept_write:
@@ -920,11 +936,12 @@ async def test_a_write_under_its_claim_refuses_a_head_its_read_would_refuse(
     to everyone but the caller; when a write removes or lands over another person's kept
     version; or when a write that is not kept rewrites the caller's own kept version while
     the caller is served the target's newer version. Each of those answers 409
-    (HeadMoved), guarded or not, naming nothing but the address, its retry's read of the
-    address refuses it, and the head stays. Fails too when a write over the caller's own
-    kept version, which it is served with no newer version beside it, is decided over as
-    none, or when a kept write over a deleted shared version is refused: each lands above
-    the head with the next revision and its own label."""
+    (HeadMoved), guarded or not, naming nothing but the address, as its read of the
+    address would have refused it before any hold check, and the head stays. Fails too
+    when a write over the caller's own kept version, which it is served with no newer
+    version beside it, is decided over as none, or when a kept write over a deleted shared
+    version is refused: each lands above the head with the next revision and its own
+    label, unless a hold placed since refuses it (423)."""
     from tests.unit.document_store_fake import DocumentWrites
 
     moved = _MOVED[case]
@@ -944,6 +961,8 @@ async def test_a_write_under_its_claim_refuses_a_head_its_read_would_refuse(
         }
     )
     _target_apart(monkeypatch, _doc(NS, 4) if moved.newer else None)
+    if moved.held:
+        _held_since(monkeypatch, landed)
     take = source_claims.holding_source
 
     @asynccontextmanager
@@ -963,15 +982,14 @@ async def test_a_write_under_its_claim_refuses_a_head_its_read_would_refuse(
     )
     body._label_columns = columns = _labelled_columns(moved.kept_write)
     with _read_as(CALLER), per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED)):
-        if moved.refused:
-            with pytest.raises(HeadMoved) as refused:
+        if moved.refused or moved.held:
+            with pytest.raises((HeadMoved, LegalHoldError)) as refused:
                 await writes.handle_knowledge_upsert(body, scope=_READS_KEPT)
         else:
             out = await writes.handle_knowledge_upsert(body, scope=_READS_KEPT)
     stored = store.documents[URI]
-    if moved.refused:
-        named = HeadMoved(URI)
-        assert (str(refused.value), refused.value.extra) == (str(named), named.extra)
+    if moved.refused or moved.held:
+        _names_the_address_alone(refused.value, refused=moved.refused)
         assert (removed, stored) == ([], landed)
         return
     assert (out.outcome, out.revision, removed) == ("published", landed.revision + 1, [])
@@ -987,14 +1005,25 @@ async def test_a_write_under_its_claim_refuses_a_head_its_read_would_refuse(
     )
 
 
+def _names_the_address_alone(error: Exception, *, refused: bool) -> None:
+    """`error` is the address's 409 (HeadMoved), naming nothing but the address, when
+    `refused`; else a hold's 423."""
+    if not refused:
+        assert isinstance(error, LegalHoldError)
+        return
+    named = HeadMoved(URI)
+    assert isinstance(error, HeadMoved)
+    assert (str(error), error.extra) == (str(named), named.extra)
+
+
 # A head stored at the address once a write's label was decided and before it read the
-# address, whose text the write sends: whether the write is the caller's kept one, the
-# head's label set, the person whose kept entry it carries, whether the target holds a
-# newer version the caller is served, and whether the rebuild is refused.
-_REBUILT: dict[str, tuple[bool, int, str, bool, bool]] = {
-    "kept write, shared version": (True, LABELLED, "", False, True),
-    "own kept, newer target version": (False, KEPT, CALLER, True, True),
-    "own kept, kept write": (True, KEPT, CALLER, False, False),
+# address, whose text the write sends (`_Moved`; the guard names the head's revision).
+_REBUILT: dict[str, _Moved] = {
+    "kept write, shared version": _Moved(True, LABELLED),
+    "kept write, shared version, guarded": _Moved(True, LABELLED, guard=1),
+    "own kept, newer target version": _Moved(False, KEPT, CALLER, newer=True),
+    "own kept": _Moved(False, KEPT, CALLER, refused=False),
+    "own kept, kept write": _Moved(True, KEPT, CALLER, refused=False),
 }
 
 
@@ -1007,15 +1036,16 @@ async def test_a_rebuild_under_its_claim_refuses_a_head_its_read_would_refuse(
     Fails when that head is one the write's read of the address would refuse, a shared
     version under a kept write or the caller's own kept version under a write that is not
     kept beside a newer version the caller is served, and the list applies to it: the
-    rebuild answers 409 (HeadMoved) and applies none. A kept write over the caller's own
-    kept version rebuilds it."""
+    rebuild answers 409 (HeadMoved), guarded or not, naming nothing but the address, and
+    applies none. A write over the caller's own kept version, kept or not, with no newer
+    version beside it rebuilds it."""
     from tests.fixtures.built_from_writes import SOURCE, BuiltFromWrites
 
-    kept_write, label, kept_by, newer, refused = _REBUILT[case]
+    moved = _REBUILT[case]
     world = BuiltFromWrites(monkeypatch)
     derived = [{"source_uri": SOURCE, "revision": 2}]
 
-    def body() -> KnowledgeUpsertInput:
+    def body(guard: int | None = None) -> KnowledgeUpsertInput:
         return KnowledgeUpsertInput(
             org=ORG,
             namespace=SHADOW,
@@ -1023,21 +1053,23 @@ async def test_a_rebuild_under_its_claim_refuses_a_head_its_read_would_refuse(
             content="page text",
             title="T",
             derived_from=derived,
+            expected_revision=guard,
         )
 
     await writes.handle_knowledge_upsert(body())
-    entries = [label_scope.kept_entry(kept_by)] if kept_by else []
+    entries = [label_scope.kept_entry(moved.kept_by)] if moved.kept_by else []
     head = world.documents[URI].model_copy(
-        update={"label_set_id": label, "input_namespaces": entries}
+        update={"label_set_id": moved.label, "input_namespaces": entries}
     )
     world.documents[URI], world.effects = head, []
-    _target_apart(monkeypatch, _doc(NS, head.version + 1) if newer else None)
-    again = body()
-    again._label_columns = _labelled_columns(kept_write)
+    _target_apart(monkeypatch, _doc(NS, head.version + 1) if moved.newer else None)
+    again = body(moved.guard)
+    again._label_columns = _labelled_columns(moved.kept_write)
     with _read_as(CALLER), per_item_scope.bound(PerItemScope(Items.ADMITTED, Rows.ADMITTED)):
-        if refused:
-            with pytest.raises(HeadMoved):
+        if moved.refused:
+            with pytest.raises(HeadMoved) as refused:
                 await writes.handle_knowledge_upsert(again, scope=_READS_KEPT)
+            _names_the_address_alone(refused.value, refused=True)
             assert (world.effects, world.documents[URI]) == ([], head)
             return
         out = await writes.handle_knowledge_upsert(again, scope=_READS_KEPT)

@@ -1730,12 +1730,11 @@ def over_other_side(pair: Pair[Any], head: Any, *, kept: bool) -> bool:
     than the request's own (`pair.kept`), or over its own one when the row is not kept
     and the request is served, or compared against, the shared version (`pair.served`).
     A request's own kept version takes its kept revision and the labelled one of a
-    request served it."""
-    # A memory row's deletion is its `tombstoned_at`. A document marks its own with
-    # `superseded_at`, which this does not read: a deleted document head would answer
-    # as live, so a document's caller passes a live head alone (`_labelled` a head of
-    # `pair.live`, `writes._seen_under_claim` one `_live_id` holds).
-    if head is None or rules.column(head, "tombstoned_at") is not None:
+    request served it. A deleted `head` is none: a memory row's deletion is its
+    `tombstoned_at`, a document's its `superseded_at`."""
+    if head is None or any(
+        rules.column(head, deleted) is not None for deleted in ("tombstoned_at", "superseded_at")
+    ):
         return False
     if pair.kept_version(head):
         return not (head is pair.kept and (kept or head is pair.served))
