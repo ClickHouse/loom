@@ -640,6 +640,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_claims.served_documents": "writer",
     "knowledge.app.source_claims.served_heads": (
         "inner",
+        "knowledge.app.past_time._kept",
         "knowledge.app.past_time.passages_as_served",
     ),
     "knowledge.app.source_governance._purge_owed": "retirement and sync",

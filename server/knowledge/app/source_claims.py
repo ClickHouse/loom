@@ -312,23 +312,30 @@ async def served_documents(
 
 
 async def served_heads(
-    org: str, namespace: str, source_uris: Sequence[str], *, own_write: bool = True
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    *,
+    deleted: bool = True,
+    own_write: bool = True,
 ) -> dict[str, dict[str, Any]]:
-    """The head at each of `source_uris` the request is served, a deleted one included, by
-    address, as `served_document` with `include_superseded` chooses one: of the newest row
-    under `namespace`'s target and under each derived shadow the scope may read, the
+    """The head at each of `source_uris` the request is served, a deleted one included
+    unless `deleted` is False, by address, as `served_document` chooses one: of the newest
+    row under `namespace`'s target and under each derived shadow the scope may read, the
     newest the request's label scope admits (`label_scope.admits`), a live one before any
     deleted one. Each with its version, deletion, revision and label columns alone
     (`documents_repo.head_reach`, as an own write unless `own_write` is False): one read
-    of each name for every address, the names read at once. An address with no head the
-    scope admits is absent, as one that holds nothing. Each one served is noted for the
-    request's audit rows that name its address (`audit_label.note`)."""
+    of each name for every address, the names read at once. The rows are judged in
+    process and no label set is read, so under the ClickHouse authority the statements
+    sent are the same whatever an address holds. An address with no head the scope admits
+    is absent, as one that holds nothing. Each one served is noted for the request's audit
+    rows that name its address (`audit_label.note`)."""
     target = naming.target_of(namespace)
     scope = await label_scope.scope(org, [target])
     uris = list(dict.fromkeys(source_uris))
     found = await asyncio.gather(
         *(
-            documents_repo.head_reach(org, name, uris, deleted=True, own_write=own_write)
+            documents_repo.head_reach(org, name, uris, deleted=deleted, own_write=own_write)
             for name in (target, *label_scope.reads_shadows(scope, [target]))
         )
     )

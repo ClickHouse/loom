@@ -1645,6 +1645,64 @@ async def test_the_ingestions_under_another_model_note_no_head_they_judge(
     assert (work.labelled_noted, work.row_labels) == (False, {})
 
 
+async def test_a_hidden_head_under_a_capped_shadow_costs_what_an_empty_address_does(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search at a past time under a label scope whose loader read the shadow short (a
+    capped shadow, its loaded sets lacking `_UNHELD_SET`) judges the hit the legs find and
+    an ingestion under another model of one address: `hidden`, stored in the shadow alone
+    under that set, or `empty`, which holds no head. Fails when anything of either is
+    served, or when the hidden head sends a statement the empty address does not, such
+    as a read of its label set by id, whose failure would refuse the search."""
+    from server.auth import namespace_labels
+    from server.knowledge.app import hit_documents
+
+    world = _Search(monkeypatch, now)
+    hidden, empty = "notes/hidden.md", "notes/empty.md"
+    world.in_shadow = {hidden: _UNHELD_SET}
+    world.deleted = {empty}
+    monkeypatch.setattr(hit_documents, "fill", AsyncMock())
+    capped = LabelScope(
+        targets=(NS,),
+        shadows={_SHADOW: (_READ_SET,)},
+        capped=frozenset({_SHADOW}),
+        loaded={_SHADOW: frozenset({_READ_SET})},
+    )
+    _scoped(monkeypatch, capped)
+    sets_read: list[str] = []
+
+    async def sets_by_id(org: str, shadow: str, ids: Any) -> dict[int, tuple[str, ...]]:
+        sets_read.append(shadow)
+        return {}
+
+    monkeypatch.setattr(namespace_labels, "sets_by_id", sets_by_id)
+
+    async def statements(uri: str) -> tuple[int, int, int]:
+        world.unread, world.read_by_legs = [(uri, world.k - 5)], {uri}
+        world.heads_read.clear()
+        world.shadow_heads_read.clear()
+        sets_read.clear()
+        hit = ChunkHit(
+            _SHADOW,
+            uri,
+            0,
+            f"text of {uri}",
+            [],
+            0.1,
+            doc_version=world.k - 5,
+            label_set_id=_UNHELD_SET,
+            reach_removed=(),
+        )
+        monkeypatch.setattr(past_time, "_ranked_at", AsyncMock(return_value=[hit]))
+        out = await world.run(collapse_sections=False)
+        assert out.results == []
+        return len(world.heads_read), len(world.shadow_heads_read), len(sets_read)
+
+    # Heads under the namespace and its shadow, for the hits and the other model's
+    # ingestions, and no label set read by id.
+    assert await statements(hidden) == await statements(empty) == (2, 2, 0)
+
+
 async def test_the_passages_a_run_was_served_and_a_past_time_read_judge_one_head(
     now: datetime, monkeypatch: pytest.MonkeyPatch
 ) -> None:

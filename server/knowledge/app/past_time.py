@@ -65,6 +65,7 @@ from server.knowledge.app import (
     item_labels,
     lexical_leg,
     search,
+    source_claims,
     vector_index_read,
 )
 from server.knowledge.domain import doc_lines
@@ -347,11 +348,11 @@ async def _head(org: str, ns: str, uri: str) -> DocumentRow | None:
     that holds nothing, and when the label condition leaves out every head there, which
     answers as missing at every time: an older ingestion is never served in its place.
     The heads read are named by the request's label scope, not by what the address
-    holds, so a hidden document and an empty address send the same statements, at the
-    read's own sequential consistency rather than as an own write."""
+    holds, so under the ClickHouse authority a hidden document and an empty address send
+    the same statements; under the Postgres authority a head ClickHouse does not hold yet
+    can add reads (`documents.get_many_by_uris`). Each is read at the read's own
+    sequential consistency rather than as an own write."""
     # served: hidden_text.served — only `_exact` serves the head's text (`_get_output`)
-    from server.knowledge.app import source_claims
-
     if await copy_freshness.hidden(org, ns, uri):
         return None
     return await source_claims.served_document(
@@ -387,15 +388,11 @@ async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput
     )
     # A delete a restore undid in the second asked left no retirement row to count.
     undone = int(uri in restores.in_second)
-    # A restore that recorded no delete time speaks for the name it is filed under, so it
-    # marks the answer when a row the answer serves is stored there.
-    named = {(str(r["namespace"]), uri) for r in _served_rows(input, rows)}
     found = _Found(
         cut=restores.cut,
-        unrecorded=int(bool(named & restores.unrecorded)),
         in_second=undone or await store.retired_in_second(org, ns, asked.k_s, source_uri=uri),
     )
-    return await _identified(input, head, rows, asked, found)
+    return await _identified(input, head, rows, asked, found, unrecorded=restores.unrecorded)
 
 
 async def _get_revision(input: KnowledgeGetInput, revision: int) -> KnowledgeGetOutput:
@@ -428,11 +425,14 @@ async def _identified(
     rows: list[dict[str, Any]],
     asked: _Asked,
     found: _Found,
+    *,
+    unrecorded: frozenset[tuple[str, str]] = frozenset(),
 ) -> KnowledgeGetOutput:
     """The passages of an earlier ingestion with the head row's title, description, tags
     and metadata, which are today's; none of the four for a document deleted now, whose
     row is no longer the document's. `lines` and `chars` address one text, which the
-    passages are not: either is refused."""
+    passages are not: either is refused. `unrecorded` holds the (namespace, address) of
+    each restore since the time asked that recorded no delete time (`_Restores`)."""
     from server.knowledge.domain.sources import json_object
 
     org, ns, uri = input.org, input.namespace, input.source_uri
@@ -469,6 +469,9 @@ async def _identified(
     omitted = len(passages) - len(shown)
     # The ingestion the answer names, its fields and label come from the rows it serves.
     served = _served_rows(input, rows)
+    # A restore that recorded no delete time speaks for the name it is filed under, so it
+    # marks the answer when a row the answer serves is stored there.
+    found.unrecorded = int(any((str(r["namespace"]), uri) in unrecorded for r in served))
     version = max(int(r["doc_version"]) for r in served)
     # The rows of the ingestion served: its write time and class, not the head row's.
     ingestion = [r for r in served if int(r["doc_version"]) == version]
@@ -567,8 +570,6 @@ async def passages_as_served(
     Under the Postgres authority the read starts once ClickHouse holds what the
     namespace committed, or answers 503 PROJECTION_BEHIND."""
     # served: hidden_text.served
-    from server.knowledge.app import source_claims
-
     served = await copy_freshness.served(org, namespace, list(named))
     async with pg_validation.published_reads(org, [namespace]):
         with sequential_reads(), query_tag("knowledge.past_time.as_served"):
@@ -855,20 +856,19 @@ async def _kept(
     documents withheld, fenced, or with no live head the request is served under the
     namespace or its derived shadow now, deleted or left out by the label condition (as
     at every time, `_head`); and those heads, by address, with their version, revision
-    and label columns (`source_claims.served_documents`, at the read's own consistency),
-    so a document stored in the shadow alone is judged by its row there. `model` is the
-    embedding model the search legs read. `unread` judges ingestions found under another
-    model (`_left_out`): one with chunks under `model` too is dropped, as the legs read
-    it."""
-    from server.knowledge.app import source_claims
-
+    and label columns, the live ones `source_claims.served_heads` judges by the rule of
+    `_head` and `passages_as_served`, at the read's own consistency, so a document stored
+    in the shadow alone is judged by its row there and, under the ClickHouse authority, a
+    hidden head costs no statement an empty address does not. `model` is the embedding
+    model the search legs read. `unread` judges ingestions found under another model
+    (`_left_out`): one with chunks under `model` too is dropped, as the legs read it."""
     org, ns = input.org, input.namespace
     # A source can pass the bound after the legs ranked its copies: such a hit has no
     # head here, so it leaves with the documents that have no row.
     uris = await copy_freshness.served(org, ns, dict.fromkeys(h.source_uri for h in hits))
     if not uris:
         return [], {}
-    heads = await source_claims.served_documents(org, ns, uris, own_write=False)
+    heads = await source_claims.served_heads(org, ns, uris, deleted=False, own_write=False)
     ingestions = await store.ingestions_at(
         org, ns, model, uris, asked.k, asked.k_s, gone=restores.gone(uris)
     )
