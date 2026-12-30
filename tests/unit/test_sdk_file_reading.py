@@ -1,0 +1,133 @@
+"""A local reading plan selects source ranges without exposing the source."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+
+import pytest
+from loom import file_reading
+from loom.file_reading import ReadingRange, reading_ranges
+
+
+def _selected(texts: dict[str, str], question: str) -> dict[str, set[int]]:
+    intervals = reading_ranges(question, texts)
+    assert intervals == reading_ranges(question, texts)
+    by_path: dict[str, set[int]] = defaultdict(set)
+    size = 0
+    for row in intervals:
+        lines = texts[row.path].split("\n")
+        assert row.start_line > max(by_path[row.path], default=0)
+        assert row.start_line <= row.end_line <= len(lines) - int(not lines[-1])
+        if not by_path[row.path]:
+            size += len(row.path.encode()) + 1
+        else:
+            size += 4
+        for n in range(row.start_line, row.end_line + 1):
+            by_path[row.path].add(n)
+            size += len(f"{n}\t{lines[n - 1]}\n".encode())
+    assert sum(map(len, by_path.values())) <= 96
+    assert size <= 4800
+    return dict(by_path)
+
+
+def test_short_helper_survives_a_busy_first_file() -> None:
+    sender = "def send_delivery(order):\n    return post(order)\n"
+    texts = {"queue.py": sender * 80, "net.py": "def post(x):\r\n    return client.write(x)"}
+    found = _selected(texts, "How does the queue send a delivery?")
+    assert list(found) == list(texts)
+    assert found["net.py"] == {1, 2}
+    assert {1, 2} <= found["queue.py"]
+
+
+def test_a_long_docstring_cannot_separate_the_signature_from_a_short_body() -> None:
+    docs = (
+        '    """Cancel a pending reservation.\n'
+        + ("    A reservation with changes.\n" * 60)
+        + '    """\n'
+    )
+    source = (
+        "def cancel_reservation(booking):\n"
+        + docs
+        + "    if booking.pending:\n        release(booking)\n    return booking\n"
+    )
+    words = "How does cancel_reservation release a pending booking?"
+    hits = _selected({"cancel.py": source}, words)
+    assert {1, 64, 65, 66} <= hits["cancel.py"]
+    assert len(hits["cancel.py"]) < 20
+
+
+def test_separated_actions_keep_their_own_code() -> None:
+    noise = "    pending = pending.next\n" * 130
+    text = (
+        "def reserve(items):\n    if not items:\n        raise Empty()\n"
+        + noise
+        + "    return pending\n\ndef publish(receipt):\n    return queue.push(receipt)\n"
+    )
+    ns = _selected(
+        {"orders.py": text}, "Where do empty items stop reserve? How does publish push a receipt?"
+    )["orders.py"]
+    assert {1, 2, 3, 136, 137} <= ns
+
+
+def test_numbered_lines_fit_the_byte_budget_with_non_ascii_and_a_final_newline() -> None:
+    text = "def update_payment():\n" + ("    receipt = '文'*2 # " + "文" * 30 + "\n") * 160
+    src = {"receipts.py": text, "audit.py": text, "fees.py": text}
+    hits = _selected(src, "How does update_payment change a receipt?")
+    assert hits and list(hits) == list(src)
+    assert all(1 in ns and len(ns) > 1 for ns in hits.values())
+
+
+def test_without_a_grammar_there_are_still_line_hints(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(file_reading, "_root", lambda path, text: None)
+    text = "ready = false\n" * 80 + "if priorityReady { deliverNow() }\n"
+    assert 81 in _selected({"src/orders.go": text}, "Where does deliverNow run?")["src/orders.go"]
+
+
+def test_reading_does_not_require_a_final_newline_or_emit_content() -> None:
+    result = reading_ranges(
+        "Where does confirm run?", {"cart.py": "def confirm():\n    return 'accepted'"}
+    )
+    assert result == (ReadingRange("cart.py", 1, 2),)
+    assert "accepted" not in repr(result)
+
+
+def test_caller_can_use_a_different_vocabulary_from_the_report() -> None:
+    filler = "def unrelated():\n    return 0\n" * 45
+    client = filler + "def run(item):\n    if not ready(item):\n        return defer_item(item)\n"
+    worker = filler + "def defer_item(item):\n    queue.push(item, retry_delay)\n"
+    found = _selected(
+        {"runner.py": client, "queue.py": worker}, "Where does the queue apply the retry delay?"
+    )
+    assert {91, 92, 93} <= found["runner.py"]
+    assert {91, 92} <= found["queue.py"]
+
+
+def test_a_name_in_a_comment_cannot_supply_the_only_cross_file_match() -> None:
+    filler = "def unrelated():\n    return 0\n" * 45
+    client = filler + "# defer_item(item)\n"
+    worker = filler + "def defer_item(item):\n    queue.push(item, retry_delay)\n"
+    assert not reading_ranges(
+        "Where does the queue apply the retry delay?", {"runner.py": client, "queue.py": worker}
+    )
+
+
+@pytest.mark.parametrize("question", ["", " ", "a" * 257, "a\nb", "a\0b"])
+def test_invalid_questions_leave_the_read_open(question: str) -> None:
+    assert not reading_ranges(question, {"x.py": "import a"})
+
+
+@pytest.mark.parametrize(
+    "sources",
+    [
+        {},
+        {"bad/path/../x": "x"},
+        {"untrusted\npath": "x"},
+        {"a.py": "x\0x"},
+        {"huge.py": "é" * 131073},
+        {"a.py": "\udcff"},
+        {"a.py": ""},
+        {"a": "x", "b": "x", "c": "x", "d": "x"},
+    ],
+)
+def test_an_invalid_input_does_not_return_a_partial_plan(sources: dict[str, str]) -> None:
+    assert not reading_ranges("Where is the total?", sources)
