@@ -13,12 +13,13 @@ is rescored by int8 in rounds (`vector_leg.rescore_rounds`), a drained shard ask
 below its bound only when a round may need them; beside the rounds, the best C lexical
 candidates are completed from `chunk_terms` in one keyed statement a shard. The two legs are
 fused by reciprocal rank over a depth of each (`fusion_depth`): the setting's, or three
-times the page when that is more, as main's search fuses. The rounds rescore at least that
-depth, up to `content_rescore_limit`, and no later round lengthens the fused list. The page
-alone is checked: one statement a shard holding one of the page's candidates or its margin's
-reads their heads by key, checks them, and reads the passing page candidates' segments; the
-margin replaces what the check refused, and a refill round reads more of the fused list only
-once the margin runs out. One Postgres statement reads the page's source keys.
+times the page and at least 20 when that is more, as main's search fuses. The rounds send at
+least that depth to rescoring, up to `content_rescore_limit`, and no later round lengthens
+the fused list. The page alone is checked: one statement a shard holding one of the page's
+candidates or its margin's reads their heads by key, checks them, and reads the passing page
+candidates' segments; the margin replaces what the check refused, and a refill round reads
+more of the fused list only once the margin runs out. One Postgres statement reads the
+page's source keys.
 
 A statement a shard has not answered by the shard's p95 for its kind is sent again on a new
 connection to the same service, and the first answer wins (`hedged`). The search answers by

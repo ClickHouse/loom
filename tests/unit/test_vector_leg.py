@@ -731,7 +731,7 @@ async def test_rescoring_stops_at_the_limit(monkeypatch: pytest.MonkeyPatch) -> 
     assert rounds == [[30, 29, 28, 27, 26], [25, 24]]
 
 
-async def test_rescoring_runs_past_the_stopping_rule_until_the_fusion_depth_is_rescored(
+async def test_rescoring_runs_past_the_stopping_rule_until_the_fusion_depth_is_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     shards = [_returned(1, range(30, 15, -1)), _returned(2, range(15, 0, -1))]
