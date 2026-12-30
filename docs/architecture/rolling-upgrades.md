@@ -28695,7 +28695,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_effects.py` and `tests/unit/test_label_one_document.py` check
       N's side; the mixed-version gate does not check this rule.
 
-1114. **A document, a working-memory block, a context offload and a conversation turn wait
+1116. **A document, a working-memory block, a context offload and a conversation turn wait
       for an unfinished erasure that may reach them, on N only** (no migration, no stored
       form, no wire field; a write N-1 stores, N may answer 503). N reads the erasure
       ledger right before it stores a document's row (under the Postgres authority its
