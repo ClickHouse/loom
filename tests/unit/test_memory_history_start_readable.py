@@ -391,15 +391,16 @@ async def test_a_read_by_key_stays_on_an_identity_whose_newest_version_under_a_n
 ) -> None:
     """`memory.get` at a past time of a key the caller's agent holds under the namespace's
     own name in a version the reader may not read, and under its derived shadow in an
-    older one it reads, beside another agent's readable version: the caller's identity
+    older one it reads, beside another agent's readable version written after the
+    shadow's, which a lookup of another identity would choose: the caller's identity
     holds the key, so the read looks up no other identity and serves nothing of the
     other agent, as `holders_at` counts an identity by each name's newest version. The
     hidden version is the newer, so it decides and the key answers as one never written.
     Fails when the identity is judged by its newest version across the names: the read
-    widens to the other agent."""
+    widens and serves the other agent's version."""
     hidden = _values(NS, _READ, (0, ()), (REMOVAL,))
     shadow = _values(SHADOW, _ASKED, _MINE)
-    other = _values(NS, _OLDER, (0, ()), agent="b")
+    other = _values(NS, _READ, (0, ()), agent="b")
     ch = world(_setup(hidden, shadow, other, heads=(hidden, shadow, other)))
     instants = resolve_instants(known_as_of=_SETTLED, now=_NOW)
     assert instants is not None

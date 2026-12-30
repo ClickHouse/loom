@@ -892,9 +892,9 @@ async def _content(
     user whose version then a read serves, a live one before a retired one
     (`store.holders_at`), as a read with no time field widens. The `*` agent takes that
     holder in the caller's scope at once, of a named user and session. The bounds and the
-    heads are read once, for the identities settled on. The statements
-    run one after another: a read holds one ClickHouse connection at a time, as a read
-    with no time field does."""
+    heads are read once, for the identities settled on. The statements run one after
+    another: a read holds one ClickHouse connection at a time, as a read with no time
+    field does."""
     scope = request_scope()
     agent, user_id, session_id = identity
     ids = {k: (agent, user_id, session_id, k) for k in memory_keys}

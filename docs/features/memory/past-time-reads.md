@@ -1010,10 +1010,11 @@ range: on 250,000 keys with ten versions each it answers in 108 ms at the median
 187 ms at the 95th percentile, inside its 500 ms budget. A caller who reads a label set
 of the derived shadow has the aggregate read `label_set_id` over the shadow's range, and
 one who lacks a removal the namespace's rows carry has it read `reach_removed` over the
-whole range. At that size, with one key in ten in the shadow, it reads 24 MiB for a
+whole range. At that size, with one key in ten in the shadow, it reads 21 MiB for a
 caller with neither, 26 MiB with a shadow set alone, 41 MiB with a missing removal alone
-and 47 MiB with both, where it takes 15 ms more, inside the same budget. A period adds the counts pass of the change list and is held to that
-list's budget of 1.5 s.
+and 47 MiB with both, where it takes 40 ms against 22 ms for a caller with neither,
+inside the same budget. A period adds the counts pass of the change list and is held to
+that list's budget of 1.5 s.
 
 ```bash
 LOOM_PAST_TIME_KEYS=250000 python -m pytest tests/integration/test_history_coverage.py -m slow -s

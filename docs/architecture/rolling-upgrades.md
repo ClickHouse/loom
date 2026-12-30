@@ -28111,8 +28111,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       decides answers as a key never written. So while both builds serve, a caller who may
       not read an older version gets a gap or a later start from N that N-1 does not give,
       and may get another agent's version from N where N-1 answers from the caller's own
-      identity; a reader of every version gets the same answer from both. `namespace.rollback` bounds `as_of` by the same version
-      on both builds. The change stores nothing, so a rollback needs no step.
+      identity; a reader of every version gets the same answer from both.
+      `namespace.rollback` bounds `as_of` by the same version on both builds. The change
+      stores nothing, so a rollback needs no step.
       `tests/unit/test_memory_history_start_readable.py` checks N's side; the
       mixed-version gate does not check this rule.
 
