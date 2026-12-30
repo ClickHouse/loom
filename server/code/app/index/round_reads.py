@@ -703,13 +703,16 @@ class RoundReads:
             self.misses += 1
             wanted = set(missing)
             # A name whose INSERT has started is not in the buffer to fold in, and the
-            # read has to wait until that write is visible. A name still only buffered
-            # is folded in below, which is the same candidates a flush would publish.
-            if not wanted.isdisjoint(self._inflight_keys.names):
+            # read has to wait until that write is visible. The store read holds the
+            # flush lock, so a flush cannot move a buffered row out from under the fold.
+            while not wanted.isdisjoint(self._inflight_keys.names):
                 await self.flush()
-            fetched, reads_fetched = await self._repo.name_candidate_views(org, ns, missing)
-            if not wanted.isdisjoint(self._pending_keys.names):
-                fetched, reads_fetched = self._fold_pending_names(wanted, fetched, reads_fetched)
+            async with self._flush_lock:
+                fetched, reads_fetched = await self._repo.name_candidate_views(org, ns, missing)
+                if not wanted.isdisjoint(self._pending_keys.names):
+                    fetched, reads_fetched = self._fold_pending_names(
+                        wanted, fetched, reads_fetched
+                    )
             self._names.update(fetched)
             self._read_names.update(reads_fetched)
             self._known.update(missing)
@@ -726,18 +729,24 @@ class RoundReads:
         merged: NameCandidates,
         reads: NameCandidates,
     ) -> tuple[NameCandidates, NameCandidates]:
-        """Live buffered symbols join the name read. A buffered tombstone drops that key.
+        """Live buffered symbols join the name read. The newest buffered row of a key wins:
+        a tombstone drops that key, and a later live row replaces it.
 
         Parser-tier rows (`treesitter`, the tier this round writes) are the preferred
         candidates, as the store's own read prefers them once they are written."""
         live: dict[str, set[tuple[str, str, str]]] = {}
         preferred: dict[str, set[tuple[str, str, str]]] = {}
-        dead: dict[str, set[tuple[str, str]]] = {}
+        seen: dict[str, set[tuple[str, str]]] = {}
         for name in names:
+            latest: dict[tuple[str, str], dict[str, Any]] = {}
             for row in self._by_name.get(name, ()):
                 key = (str(row.get("symbol_id") or ""), str(row.get("qualified_name") or ""))
+                latest[key] = row
+            if not latest:
+                continue
+            seen[name] = set(latest)
+            for key, row in latest.items():
                 if row.get("tombstoned_at"):
-                    dead.setdefault(name, set()).add(key)
                     continue
                 cand = (*key, str(row.get("kind") or ""))
                 live.setdefault(name, set()).add(cand)
@@ -746,12 +755,12 @@ class RoundReads:
         folded: NameCandidates = {}
         folded_reads: NameCandidates = {}
         for name in names:
-            gone = dead.get(name, set())
-            have = {c for c in merged.get(name, []) if (c[0], c[1]) not in gone}
-            have |= {c for c in live.get(name, set()) if (c[0], c[1]) not in gone}
+            covered = seen.get(name, set())
+            have = {c for c in merged.get(name, []) if (c[0], c[1]) not in covered}
+            have |= live.get(name, set())
             if not have:
                 continue
-            parser = {c for c in preferred.get(name, set()) if (c[0], c[1]) not in gone}
+            parser = preferred.get(name, set())
             parser_names = {c[1] for c in parser}
             folded[name] = sorted(have)
             if parser:
@@ -759,7 +768,7 @@ class RoundReads:
                     c for c in have if c in parser or c[1] not in parser_names
                 )
             else:
-                kept = [c for c in reads.get(name, []) if (c[0], c[1]) not in gone]
+                kept = [c for c in reads.get(name, []) if (c[0], c[1]) not in covered]
                 folded_reads[name] = kept
         return folded, folded_reads
 
@@ -804,11 +813,12 @@ class RoundReads:
         if missing:
             self.misses += 1
             wanted = set(missing)
-            if not wanted.isdisjoint(self._inflight_keys.qualified):
+            while not wanted.isdisjoint(self._inflight_keys.qualified):
                 await self.flush()
-            got = await self._repo.return_types_for_qualified(org, ns, missing)
-            if not wanted.isdisjoint(self._pending_keys.qualified):
-                got = self._fold_pending_return_types(wanted, got)
+            async with self._flush_lock:
+                got = await self._repo.return_types_for_qualified(org, ns, missing)
+                if not wanted.isdisjoint(self._pending_keys.qualified):
+                    got = self._fold_pending_return_types(wanted, got)
             for q in missing:
                 self._return_types[q] = got.get(q)
         else:

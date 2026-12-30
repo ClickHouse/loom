@@ -569,3 +569,53 @@ def test_a_buffered_tombstone_hides_the_stored_name() -> None:
         return merged
 
     assert "f" not in asyncio.run(go())
+
+
+def test_a_later_buffered_row_replaces_its_tombstone() -> None:
+    """The newest buffered row of a key wins, including over a tombstone of that key."""
+
+    class _Named(_Repo):
+        async def name_candidate_views(self, org: str, ns: str, names: list[str]) -> Any:
+            cand = [("s1", "pkg.f", "function")]
+            return {"f": cand}, {"f": cand}
+
+    async def go() -> Any:
+        reads = RoundReads(_Named(), ORG, NS)
+        gone = _symbol("f", "pkg.f", "s1")
+        gone["tombstoned_at"] = "2020-01-01 00:00:00"
+        live = _symbol("f", "pkg.f", "s1")
+        live["kind"] = "method"
+        await reads.insert_rows("code_symbols", [gone, live])
+        merged, _preferred = await reads.name_candidate_views(ORG, NS, ["f"])
+        return merged
+
+    assert asyncio.run(go())["f"] == [("s1", "pkg.f", "method")]
+
+
+def test_a_flush_during_the_read_cannot_hide_the_buffered_name() -> None:
+    """The read holds the flush lock, so the row is still buffered when the fold runs."""
+
+    async def go() -> Any:
+        started, release = asyncio.Event(), asyncio.Event()
+
+        class _Slow(_Repo):
+            async def name_candidate_views(self, org: str, ns: str, names: list[str]) -> Any:
+                started.set()
+                await release.wait()
+                return {}, {}
+
+        reads = RoundReads(_Slow(), ORG, NS)
+        row = _symbol("f", "pkg.f", "s1")
+        row["kind"] = "function"
+        await reads.insert_rows("code_symbols", [row])
+        read = asyncio.ensure_future(reads.name_candidate_views(ORG, NS, ["f"]))
+        await started.wait()
+        flush = asyncio.ensure_future(reads.flush())
+        await asyncio.sleep(0)
+        assert not flush.done()
+        release.set()
+        merged, _preferred = await read
+        await flush
+        return merged
+
+    assert asyncio.run(go())["f"] == [("s1", "pkg.f", "function")]
