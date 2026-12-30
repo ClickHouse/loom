@@ -1408,8 +1408,9 @@ async def served_key_rows(
     )
 
 
-# (agent, user_id, session_id, memory_key) of a memory in the namespaces read.
-HoldKey = tuple[str, str, str, str]
+# (namespace, agent, user_id, session_id, memory_key) of a memory row, by the namespace the
+# row is stored in (for a labelled row, its target's shadow).
+HoldKey = tuple[str, str, str, str, str]
 
 
 class Hold(NamedTuple):
@@ -1420,10 +1421,10 @@ class Hold(NamedTuple):
 
 
 def hold_key(row: Mapping[str, Any]) -> HoldKey:
-    agent, user_id, session_id, memory_key = (
-        str(row.get(c) or "") for c in ("agent", "user_id", "session_id", "memory_key")
+    namespace, agent, user_id, session_id, memory_key = (
+        str(row.get(c) or "") for c in ("namespace", "agent", "user_id", "session_id", "memory_key")
     )
-    return agent, user_id, session_id, memory_key
+    return namespace, agent, user_id, session_id, memory_key
 
 
 async def fetch_holds(
@@ -1433,19 +1434,22 @@ async def fetch_holds(
     *,
     ch: _Reads,
 ) -> dict[HoldKey, Hold]:
-    """The hold of the newest version at each of `idents` in `label`'s namespaces, read by
-    the table's sort key without FINAL."""
+    """The hold of the newest version of each row of `idents`, each in the namespace it is
+    stored in among `label`'s names on `loom.memory` (a shadow whose sets are read on the
+    reader's own rows alone included, as the fact leg reads it), read by the table's sort
+    key without FINAL. A row of the target and one of its shadow under the same identity
+    are two rows: a version the reader's labels hide answers for its own row alone."""
     params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
     rows = await query_all_sliced(
         ch,
         f"""
-        SELECT agent, user_id, session_id, memory_key,
+        SELECT namespace, agent, user_id, session_id, memory_key,
                argMax((pinned, {locked_predicate()} OR {attested_sql()}), version) AS hold
         FROM loom.memory
-        WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)}
-          AND (agent, user_id, session_id, memory_key)
-              IN {{idents:Array(Tuple(String, String, String, String))}}
-        GROUP BY agent, user_id, session_id, memory_key
+        WHERE org = {{org:String}} AND {label_scope.key_sql(label, params, table="loom.memory")}
+          AND (namespace, agent, user_id, session_id, memory_key)
+              IN {{idents:Array(Tuple(String, String, String, String, String))}}
+        GROUP BY namespace, agent, user_id, session_id, memory_key
         """,
         params,
         "idents",
