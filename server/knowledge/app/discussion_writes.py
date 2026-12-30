@@ -275,7 +275,7 @@ async def _suppressed(
     result = suppress.apply(item, held=False)
     hold_ids: list[int] = []
     if result.entries:
-        # Read here, beside the write an entry hits: the home namespace's holds.
+        # Read at this call, for the item an entry hits: the home namespace's holds.
         held = await legal_holds.held_set(src.org, home(src)[0])
         if not held.empty():
             stored = await legal_holds.held_documents(src.org, home(src)[0], [address], held=held)

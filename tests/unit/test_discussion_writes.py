@@ -343,9 +343,10 @@ class Suppressed:
         async def emit_many(event: str, *, namespace: str, subjects: Any, **kw: Any) -> None:
             self.audits.append((namespace, list(subjects)))
 
-        async def record_waits(org: str, ns: str, *a: Any, **kw: Any) -> int:
-            # `holds`: the address -> hold ids map, which `record_held` passes by position.
-            self.waits.append((ns, {**kw, "holds": a[2]}))
+        async def record_waits(
+            org: str, ns: str, erasure_id: str, scope_type: str, held: Any, **kw: Any
+        ) -> int:
+            self.waits.append((ns, {**kw, "holds": held}))
             return 1
 
         monkeypatch.setattr(speaker_entries, "active_entries", active_entries)
@@ -491,12 +492,17 @@ async def test_a_gated_write_uses_the_turns_suppressor_and_reads_by_address_only
     assert s.held_sets == ["eng"] and s.hold_reads == []
 
 
-@pytest.mark.parametrize("gate_read", [{}, {"other://doc": (9,)}], ids=["none", "another"])
+@pytest.mark.parametrize(
+    "gate_read",
+    [{}, {"other://doc": (9,)}, {"zoom://m/1": (9,)}],
+    ids=["none", "another", "its_address"],
+)
 async def test_a_gated_write_reads_the_holds_at_its_write_whatever_set_its_gate_read(
     monkeypatch: pytest.MonkeyPatch, gate_read: dict[str, tuple[int, ...]]
 ) -> None:
-    """The namespace's holds name the source and the gate's set does not: the write reads
-    the holds itself, stores the person's turns and records its wait row."""
+    """The namespace's holds name the source (hold 4) and the gate's set names nothing,
+    another document, or the item's address (hold 9): the write reads the holds itself,
+    stores the person's turns and records its wait row with hold 4 alone."""
     from server.knowledge.app import source_gate
     from tests.unit import speaker_world as sw
 
@@ -541,7 +547,7 @@ async def test_a_held_write_stores_the_persons_turns_and_writes_a_wait_row(
     from tests.unit import speaker_world as sw
 
     # The holds name another source, so the write asks which hold covers its address.
-    s = Suppressed(monkeypatch, holds=(4,), sources={"other": (9,)})
+    s = Suppressed(monkeypatch, holds=(4,), sources={"other": (4,)})
     with source_gate.bound(_gate(SPEAKER_SRC, s.entry, {})):
         await discussion_writes.write_item(
             SPEAKER_SRC, {**F, "author": "Ana Ruiz"}, _ana_item(), ingested_format="transcript"

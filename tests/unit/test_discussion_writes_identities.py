@@ -139,7 +139,7 @@ async def test_a_held_items_participants_are_stamped_like_any_other(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The write reads the holds itself: they name another source, and a hold covers its address.
-    s = Suppressed(monkeypatch, holds=(4,), sources={"other": (9,)})
+    s = Suppressed(monkeypatch, holds=(4,), sources={"other": (4,)})
     ident = Identified(monkeypatch)
     ident.capture(monkeypatch)
     with source_gate.bound(_gate(SPEAKER_SRC, s.entry, {})):

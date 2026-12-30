@@ -211,7 +211,7 @@ class _Writes:
 
 # A hold on another source: a write an entry hits then asks whether the head at its address
 # carries that source.
-OTHER_HOLD = HeldSet({"other": (9,)}, {})
+OTHER_HOLD = HeldSet({"other": (4,)}, {})
 
 
 def _gate(person: sm.HashedPerson | None, **entry: Any) -> source_gate.Gate:

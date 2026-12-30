@@ -1972,7 +1972,8 @@ turn counted. A sync write an entry hits reads the holds of where its document l
 mirrored source's in its mirror, at that write, whatever its turn's gate read, as does an
 archive import's read of the text that write would store (`discussion_writes.as_stored`):
 one keyed statement at sequential consistency for each, after one registry read in a
-mirror, and, where a hold names a source, the head tags of its address
+mirror, and, where a hold names a source, the head tags of its address and, under the
+Postgres authority, the source names of the head committed in Postgres
 ([legal holds](legal-holds.md#older-versions-and-originals)). Holds that cannot be read
 fail a write an entry hits, so nothing is stored without turns a hold may keep. A held
 copy in an included mirror, which holds no entry, waits on the entry of the namespace it
