@@ -96,14 +96,11 @@ export function PublicationStatus({
   org,
   memoryId,
   target,
-  reads,
   onRequest,
 }: {
   org: string;
   memoryId: string;
   target: string | null;
-  /** Bumped by a request: the dry run reads again. */
-  reads: number;
   onRequest: (target?: string) => void;
 }) {
   const [answer, setAnswer] = useState<PublishRequestAnswer | null>(null);
@@ -111,25 +108,27 @@ export function PublicationStatus({
   const [error, setError] = useState<unknown>(null);
   // The memory's request to another target than its own, read beside the own target's.
   const [elsewhere, setElsewhere] = useState<PublishRequestAnswer | null>(null);
-  const [checks, setChecks] = useState(0);
+  const [otherFailed, setOtherFailed] = useState(false);
+  // After a decision the default read may switch to a different open request.
+  const [refresh, setRefresh] = useState<{ destination: string | null }>({ destination: null });
   useEffect(() => {
     const stop = new AbortController();
     setAnswer(null);
     setNone(false);
     setError(null);
     setElsewhere(null);
-    publicationRequest(org, memoryId, target, true, stop.signal).then(
+    setOtherFailed(false);
+    publicationRequest(org, memoryId, target ?? refresh.destination, true, stop.signal).then(
       (a) => !stop.signal.aborted && setAnswer(a),
-      (e: unknown) => !stop.signal.aborted && (noPublisher(e) ? setNone(true) : setError(e)),
+      (e: unknown) => !stop.signal.aborted && (target && noPublisher(e) ? setNone(true) : setError(e)),
     );
     if (target)
-      publicationRequest(org, memoryId, null, true, stop.signal).then(
+      publicationRequest(org, memoryId, refresh.destination, true, stop.signal).then(
         (a) => !stop.signal.aborted && a.request?.target !== target && setElsewhere(a),
-        // The own target's lines stand without it.
-        () => {},
+        () => !stop.signal.aborted && setOtherFailed(true),
       );
     return () => stop.abort();
-  }, [org, memoryId, target, reads, checks]);
+  }, [org, memoryId, target, refresh]);
 
   const changedTarget =
     elsewhere?.request?.state === "open" &&
@@ -144,8 +143,12 @@ export function PublicationStatus({
   );
   const other = elsewhere?.request && elsewhereLine(elsewhere.request, elsewhere.holders);
   const open = answer?.request?.state === "open" || elsewhere?.request?.state === "open";
-  const check = (open || error !== null) && (
-    <Button type="secondary" htmlType="button" onClick={() => setChecks((n) => n + 1)}>
+  const retryOther = otherFailed && (
+    <Alert role="alert" state="danger" text="Could not check requests to other namespaces." />
+  );
+  const destination = (target ? elsewhere : answer)?.request?.target ?? refresh.destination;
+  const check = (open || otherFailed || error !== null) && (
+    <Button type="secondary" htmlType="button" onClick={() => setRefresh({ destination })}>
       Check request status
     </Button>
   );
@@ -162,6 +165,7 @@ export function PublicationStatus({
         <p className="m-0 text-text-muted">{noPublisherLine(target)}</p>
         {other && <p className="m-0 text-text-muted">{other}</p>}
         {update}
+        {retryOther}
         {check}
       </section>
     );
@@ -177,6 +181,7 @@ export function PublicationStatus({
       {unavailable && <p className="m-0 text-text-muted">{noPublisherLine(checked)}</p>}
       {other && <p className="m-0 text-text-muted">{other}</p>}
       {update}
+      {retryOther}
       {check}
       {offer && !unavailable && (
         <Button

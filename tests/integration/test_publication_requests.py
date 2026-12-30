@@ -120,6 +120,21 @@ async def test_a_holder_reads_the_requested_row_alone_and_publishes_it(
     got = await d.read("ld", memory_id)
     assert got["found"] and got["value"] == TEXT, got
     assert got["mirrored"] is True
+    # A personal token can read the requested version without the dashboard's disclosure preview.
+    w.tokens["la"] = mint_token(
+        subject="l",
+        org=w.org,
+        namespaces=[ENG, R1],
+        roles=["admin"],
+        is_service_account=False,
+        session_id="l-session",
+        first_party=True,
+    )
+    hidden = await d.read("la", other)
+    assert not hidden["found"] and not hidden.get("mirrored")
+    served_row = await d.read("la", memory_id)
+    assert served_row["found"] and served_row["value"] == TEXT, served_row
+    assert served_row["mirrored"] is True
     assert not (await d.read("ld", other))["found"]
     assert not (await d.read("r", memory_id))["found"]
     (line,) = await d.requests_view()

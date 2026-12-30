@@ -2326,7 +2326,7 @@ export function MemoryInspector({
                       org={identity.org}
                       memoryId={detail.memory_id}
                       target={isPersonalCollection(identity.namespace) ? null : identity.namespace}
-                      reads={requests}
+                      key={JSON.stringify([identity.org, identity.namespace, detail.memory_id, requests])}
                       onRequest={(target) => setRequesting(detail.memory_id ? { id: detail.memory_id, target } : null)}
                     />
                   </Suspense>

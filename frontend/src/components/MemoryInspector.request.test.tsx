@@ -158,6 +158,70 @@ describe("Request publication in the memory drawer", () => {
     ]);
   });
 
+  it.each(["no publisher", "available"] as const)(
+    "can retry a failed check for another destination while the own target is %s",
+    async (home) => {
+      vi.mocked(getMemory).mockResolvedValue(memory(label({ can_request_publication: true })));
+      let checks = 0;
+      vi.mocked(publicationRequest).mockImplementation(async (_org, _id, target) => {
+        if (target === ROLE_NAMESPACE) {
+          if (home === "no publisher") throw noPublisher();
+          return answer();
+        }
+        checks++;
+        if (checks === 2) throw new Error("offline");
+        return answer({
+          request: request(checks === 1 ? { target: "eng" } : { target: "eng", state: "published", closed_at: CLOSED }),
+          holders: ["grace@example.com"],
+        });
+      });
+      seed();
+      render(drawer());
+      const check = { name: "Check request status" };
+      await userEvent.click(await screen.findByRole("button", check));
+      const failure = "Could not check requests to other namespaces.";
+      expect(await screen.findByText(failure)).toBeVisible();
+      expect(
+        screen.getByText(home === "no publisher" ? noPublisherLine(ROLE_NAMESPACE) : whoCanLine(answer().holders)),
+      ).toBeVisible();
+      await userEvent.click(screen.getByRole("button", check));
+      expect(await screen.findByText(/^Published to eng on/)).toBeVisible();
+      expect(screen.queryByText(failure)).toBeNull();
+      expect(screen.queryByRole("button", check)).toBeNull();
+      expect(checks).toBe(3);
+      expect(vi.mocked(publicationRequest).mock.calls.every((args) => args[3])).toBe(true);
+    },
+  );
+
+  it.each(["published", "declined"] as const)(
+    "keeps a %s decision in view when the home request remains open",
+    async (state) => {
+      vi.mocked(getMemory).mockResolvedValue(memory(label({ can_request_publication: true })));
+      const destination = state === "published" ? "eng" : "design";
+      const other = request({ target: destination });
+      let decided = false;
+      vi.mocked(publicationRequest).mockImplementation(async (_org, _id, target) => {
+        // Once the other request closes, the default lookup returns the open request at home.
+        const remote = target === destination || (target === null && !decided);
+        const result = decided ? { ...other, state, closed_at: CLOSED } : other;
+        return answer({ request: remote ? result : request({}), holders: ["grace@example.com"] });
+      });
+      seed(ROLE_NAMESPACE, [member(ROLE_NAMESPACE), member("eng")]);
+      render(drawer());
+      expect(await screen.findByText(elsewhereLine(other))).toBeVisible();
+      decided = true;
+      await userEvent.click(screen.getByRole("button", { name: "Check request status" }));
+      expect(await screen.findByText(elsewhereLine({ ...other, state, closed_at: CLOSED }))).toBeVisible();
+      expect(screen.getByText(/^Waiting for grace@example.com since/)).toBeVisible();
+      expect(
+        dryRuns()
+          .slice(-2)
+          .map((call) => call[2]),
+      ).toEqual([ROLE_NAMESPACE, destination]);
+      expect(vi.mocked(publicationRequest).mock.calls.every((args) => args[3])).toBe(true);
+    },
+  );
+
   it("checks the original request after the team receives a copy under the same key", async () => {
     vi.mocked(getMemory).mockResolvedValue(memory(label({ can_request_publication: true })));
     vi.mocked(publicationRequest).mockResolvedValue(answer({ request: request({}), holders: ["grace@example.com"] }));

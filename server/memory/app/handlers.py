@@ -3593,6 +3593,9 @@ async def handle_memory_get_by_id(
     # A 'high' row past its retention window is never served, as memory.bulk_get leaves it out.
     if lapsed(row.sensitivity, row.expires_at, naive_utc_now()):
         return _not_served()
+    # The id lookup can reuse a reviewer check that served no document.
+    if not await per_item_marks.served(input.org, namespace, [row]):
+        return _not_served()
     await gate_row("memory.get_by_id")
     high = str(getattr(row, "sensitivity", "") or "") == "high"
     # A caller that only names the row (the dashboard's conflict peer) never reads a

@@ -47,8 +47,8 @@ class MemoryPublishRequestInput(BaseModel):
     )
     dry_run: bool = Field(
         default=False,
-        description="Store nothing: answer who could publish the row to `target` and the "
-        "row's request, refusing as the call would.",
+        description="Set true to read the request and eligible publishers without writing, "
+        "even if an existing request has no eligible publisher left (default false).",
     )
 
     @model_validator(mode="after")
