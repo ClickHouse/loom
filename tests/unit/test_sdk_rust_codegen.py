@@ -321,20 +321,11 @@ def test_an_open_enum_reads_a_value_it_does_not_know_as_unknown(
     assert em.declarations["Status"].endswith("Failed,\n#[serde(other)]\nUnknown,\n}")
 
 
-@pytest.mark.parametrize("name", ["DryRunWarningCode", "ScopeWarningCode"])
-def test_a_vector_search_warning_code_a_later_server_adds_reads_as_unknown(name: str) -> None:
-    """A newer server adds vector search warning codes (`WarningCode`): the Rust SDK reads
-    one it does not know as `Unknown` instead of failing the status or set answer, as
-    `sdk/rust/tests/compatibility.rs` reads one. Fails when the enum leaves `OPEN_ENUMS`."""
-    assert name in gen.OPEN_ENUMS
-    declared = re.search(rf"pub enum {name} \{{\n(.*?)\n\}}", gen.TARGET.read_text(), re.S)
-    assert declared and declared.group(1).endswith("#[serde(other)]\n    Unknown,")
-
-
-@pytest.mark.parametrize("name", ["GapKind", "GapReason"])
-def test_a_coverage_gap_a_later_server_adds_reads_as_unknown(name: str) -> None:
-    """A newer server adds coverage gap kinds and reasons (`Coverage.gaps`): the Rust SDK
-    reads one it does not know as `Unknown` instead of failing the answer, and
+@pytest.mark.parametrize("name", ["DryRunWarningCode", "ScopeWarningCode", "GapKind", "GapReason"])
+def test_an_enum_a_later_server_adds_values_to_reads_one_as_unknown(name: str) -> None:
+    """A newer server adds vector search warning codes (`WarningCode`) and coverage gap
+    kinds and reasons (`Coverage.gaps`): the Rust SDK reads one it does not know as
+    `Unknown` instead of failing the status, set or covered answer, as
     `sdk/rust/tests/compatibility.rs` reads one. Fails when the enum leaves `OPEN_ENUMS`."""
     assert name in gen.OPEN_ENUMS
     declared = re.search(rf"pub enum {name} \{{\n(.*?)\n\}}", gen.TARGET.read_text(), re.S)

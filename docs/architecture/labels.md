@@ -2934,7 +2934,7 @@ the bytes they read include those of the items left out. When the wait fails, th
 runs past its time, its key read answers more rows than its keys' ceiling, or the receipts
 and the report name more than 5,000 keys, no memory item and no report key is listed,
 `degraded` names `stored_keys_unread` and the answer's coverage names the gap
-`stored_keys_unread` of kind memory, so it is never complete; the other items are still
+`access_unchecked` of kind memory, so it is never complete; the other items are still
 listed. A receipt read that answers more than 5,000 items is read again without memory
 items, so the other items listed and `truncated` do not follow how many memory items there
 were. Whether the memory items answer unread follows the wait, the count of items and keys,

@@ -207,8 +207,8 @@ STORED_KEYS_JUDGED_MAX: Final = 5_000  # not a setting: a scale bound
 # after another took about 230 ms, past what the budget leaves, and side by side about
 # 80 ms. The cost: up to this many of one request's statements in flight on the ClickHouse
 # pool, and under the Postgres authority each judgment's read of the live label sets
-# (`namespace_labels.live_set_ids`) holds a Postgres connection too, so up to 8 of the
-# default 20 (`pg_pool_max_size`).
+# (`namespace_labels.live_set_ids`) holds a Postgres connection too, so up to this many of
+# the default 20 (`pg_pool_max_size`).
 _JUDGED_AT_ONCE: Final = 8  # not a setting: a bound on one request's share of the pool
 # How long an answer waits for a person's private notes to be credited, or for the credit to
 # be taken back.
@@ -2679,7 +2679,8 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     entries and flags of those keys are judged, as only their items are listed. After one
     wait for Postgres (`_stored_keys_published`), every run found and every request id;
     when it fails, or the keys answer unread, no memory item and no reported key is
-    listed, and `degraded` and the coverage's gaps name `stored_keys_unread`."""
+    listed, `degraded` names `stored_keys_unread` and the coverage's gaps
+    `access_unchecked`."""
     started_s = int(time.time())
     # Each named namespace is checked as a read of its own before the run row is read,
     # so a refusal does not depend on whether the run exists.
@@ -2732,10 +2733,11 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         receipts = await _served_receipts(
             input, namespaces, label, reported, stored_keys, judged=judged, keys=input.keys
         )
-        served, truncated, served_keys = receipts.items, receipts.truncated, receipts.keys
+        served, truncated, served_keys = receipts.items, receipts.truncated, receipts.served_keys
         unread = receipts.unread or not published
         if input.request_id and not served:
-            found, unread = await _request_found(input, namespaces, label, judged, unread)
+            found, every_unread = await _request_found(input, namespaces, label, judged)
+            unread = unread or every_unread
             if not found:
                 if unverified:
                     note_answered_unverified()  # an outage of the grants is no missing request
@@ -2773,20 +2775,19 @@ async def _request_found(
     namespaces: Sequence[str],
     label: runs_store.ReceiptLabel,
     judged: Sequence[str],
-    unread: bool,
 ) -> tuple[bool, bool]:
     """For a request id whose receipts under the call's `keys` list no item the caller is
-    served, whether the request holds one without them, and whether the memory items
-    answer unread: `unread`, or that read's own. A request id of another namespace, one
+    served, whether the request holds one without them, and whether that read's memory
+    items answer unread (neither without `keys`). A request id of another namespace, one
     that never was, one whose receipts are not the caller's to list, and one whose every
     receipt is of a key the caller is not served hold no receipt here. A request whose
     items the named keys leave out is still found: the label holds who may list it."""
     if not input.keys:
-        return False, unread
+        return False, False
     every = await _served_receipts(
         input, namespaces, label, [], frozenset(), judged=judged, keys=()
     )
-    return bool(every.items), unread or every.unread
+    return bool(every.items), every.unread
 
 
 def _served_marks(
@@ -2807,7 +2808,7 @@ class _ServedReceipts(NamedTuple):
     # Whether the cut left any out.
     truncated: bool
     # Of the keys the run's row stores, those the caller is served in its namespace.
-    keys: set[str]
+    served_keys: set[str]
     # Whether the memory items and the stored keys answer unread.
     unread: bool
 
