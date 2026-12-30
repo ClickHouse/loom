@@ -2598,13 +2598,13 @@ def _reader() -> tuple[str, Rows]:
 
 
 def _unknown_sets(scope: LabelScope, heads: Sequence[Any]) -> dict[str, set[int]]:
-    """By shadow, the label sets of `heads` whose entries the scope's loader did not read,
-    each neither readable nor known kept, so whether it is kept is unknown: one a shadow's
-    loaded sets lack (`scope.loaded`), past `namespace_labels.SETS_READ_MAX` in a shadow
-    read short or stored since the loaded copy was cached (on another replica than the
-    writer's, until the label set watermark moves), and any of a shadow no loader read: one
-    whose sets could not be read, and every shadow of a request with no caller, whose
-    scope loads none."""
+    """By shadow, the label sets of `heads` whose entries neither the scope's loader nor a
+    read by id (`with_capped_kept`) read, each neither readable nor known kept, so
+    whether it is kept is unknown: one a shadow's loaded sets lack (`scope.loaded`), past
+    `namespace_labels.SETS_READ_MAX` in a shadow read short or stored since the loaded
+    copy was cached (on another replica than the writer's, until the label set watermark
+    moves), and any of a shadow no loader read: one whose sets could not be read, and
+    every shadow of a request with no caller, whose scope loads none."""
     unknown: dict[str, set[int]] = {}
     for row in heads:
         shadow = str(rules.column(row, "namespace") or "")
@@ -2617,11 +2617,18 @@ def _unknown_sets(scope: LabelScope, heads: Sequence[Any]) -> dict[str, set[int]
     return unknown
 
 
-def _with_kept(scope: LabelScope, more: Mapping[str, Collection[int]]) -> LabelScope:
-    kept = dict(scope.kept)
+def _merged(
+    sets: Mapping[str, Collection[int]], more: Mapping[str, Collection[int]]
+) -> dict[str, frozenset[int]]:
+    """`sets` by shadow, each shadow's ids with those `more` holds for it added."""
+    merged = {shadow: frozenset(ids) for shadow, ids in sets.items()}
     for shadow, ids in more.items():
-        kept[shadow] = kept.get(shadow, frozenset()) | frozenset(ids)
-    return dataclasses.replace(scope, kept=kept)
+        merged[shadow] = merged.get(shadow, frozenset()) | frozenset(ids)
+    return merged
+
+
+def _with_kept(scope: LabelScope, more: Mapping[str, Collection[int]]) -> LabelScope:
+    return dataclasses.replace(scope, kept=_merged(scope.kept, more))
 
 
 async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) -> LabelScope:
@@ -2651,10 +2658,9 @@ async def with_capped_kept(org: str, scope: LabelScope, heads: Sequence[Any]) ->
         except Exception as e:  # any failure refuses the call: no head is taken for kept or shared
             raise LabelStateUnavailable(KEPT_SETS_UNREAD_TEXT) from e
         more[shadow] = {i for i in ids if label_scope.holds_kept(found.get(i, ()))}
-    loaded = dict(scope.loaded)
-    for shadow, ids in unknown.items():
-        loaded[shadow] = loaded.get(shadow, frozenset()) | frozenset(ids)
-    return dataclasses.replace(_with_kept(scope, more), loaded=loaded)
+    return dataclasses.replace(
+        scope, kept=_merged(scope.kept, more), loaded=_merged(scope.loaded, unknown)
+    )
 
 
 def held_kept(scope: LabelScope, heads: Sequence[Any]) -> LabelScope:

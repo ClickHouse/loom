@@ -1116,11 +1116,12 @@ class LabelScope:
     They are read by a statement over a table that names its writer (`OWN_ACTOR_COLUMNS`),
     or over a memory row's search documents, whose term finds the writer on the memory row
     each document is of by its key (`OWN_ACTOR_KEYS`, `_own_sql`), and are no part of
-    `shadows`, so a reader of the readable sets alone never serves them. `loaded` maps each
-    shadow the loader read to the id of every set it loaded, and `kept` to those whose
-    entries hold a kept entry, readable by the request or not: a keyed write never removes
-    a version of one of them in passing (`server.memory.domain.labels.pair_of`), and a set
-    a shadow's `loaded` lacks is read by its id before a pair is split. `org` and `admit`
+    `shadows`, so a reader of the readable sets alone never serves them. `loaded` maps a
+    shadow to the id of every set whose entries the loader, or a pair reader by id
+    (`labels.with_capped_kept`), read, and `kept` to those whose entries hold a kept entry,
+    readable by the request or not: a keyed write never removes a version of one of them
+    in passing (`server.memory.domain.labels.pair_of`), and a set a shadow's `loaded`
+    lacks is read by its id before a pair is split. `org` and `admit`
     (what the request holds) let the term of a shadow past `SHADOW_IDS_BOUND_MAX` ids, or
     of a capped one, apply the same rule in SQL over `loom.label_sets`; without `admit`
     (the sets are not stored in ClickHouse) a term binds the ids the scope holds, and a

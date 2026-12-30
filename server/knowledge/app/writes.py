@@ -1905,23 +1905,22 @@ async def _replaced_now(org: str, ns: str, moved_from: DocumentRow | None) -> Do
 async def _seen_under_claim(
     body: KnowledgeAddInput, head: DocumentRow | None, scope: LabelScope | None
 ) -> DocumentRow | None:
-    """`_seen` of `head`, the row at the address a write of `body` read under its claim,
-    in the order the steps run. `scope` takes the head's label set first when the loader
-    did not read it (`write_labels.with_capped_kept`, whose read by id runs uncounted in
-    the request), so no split reads it again; the head is split under it, and split again
+    """`_seen` of `head`, the row at the address a write of `body` read under its claim, in
+    the order the steps run. `scope` takes the head's label set first when the loader did
+    not read it (`write_labels.with_capped_kept`, whose read by id runs uncounted in the
+    request), so no split reads it again; the head is split under it, and split again
     beside the document under the other name of the address when the write reads that one
-    (`_beside_own_kept`). A live `head`
-    stored since the write read the address that its read would have refused
-    (`labels.over_other_side`) then refuses the write HeadMoved (409), before any hold
-    check, as `_labelled` refuses before `prepare_text`'s: a person's kept version the
-    request is not served, any version but the caller's own kept one under a kept write,
-    and the caller's own kept version under a write that is not kept while the request is
-    served a newer version under the other name. No write removes or rewrites such a
-    version in passing; the retry's read of the address refuses the write (422
-    `row_key_held` or `kept_beside_shared`). Last, a hold placed since on a source tag the
-    write drops refuses it (`_holds_kept`, 423). A head the request is not served adds no
-    statement to the request's counted work here but the legal-holds read its source tags
-    call for."""
+    (`_beside_own_kept`). A live `head` stored since the write read the address that its
+    read would have refused (`labels.over_other_side`) then refuses the write HeadMoved
+    (409), before any hold check, as `_labelled` refuses before `prepare_text`'s: a
+    person's kept version the request is not served, any version but the caller's own
+    kept one under a kept write, and the caller's own kept version under a write that is
+    not kept while the request is served a newer version under the other name. No write
+    removes or rewrites such a version in passing; the retry's read of the address
+    refuses the write (422 `row_key_held` or `kept_beside_shared`). Last, a hold placed
+    since on a source tag the write drops refuses it (`_holds_kept`, 423). A head the
+    request is not served adds no statement to the request's counted work here but the
+    legal-holds read its source tags call for."""
     if head is None or scope is None:
         await _holds_kept(body, head, head)
         return head

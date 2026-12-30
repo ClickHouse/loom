@@ -889,8 +889,10 @@ _CLAIM_SCOPE = label_scope.LabelScope(
     loaded={SHADOW: frozenset({7, OWN_KEPT, THEIR_KEPT})},
     kept={SHADOW: frozenset({OWN_KEPT, THEIR_KEPT})},
 )
-# A capped shadow, none of whose sets its loader read: a set of entries the caller holds,
-# its own kept entry among them, is admitted by those entries alone.
+# A capped shadow, none of whose sets its loader read: under ClickHouse a set of entries the
+# caller holds, its own kept entry among them, is admitted by those entries alone. Postgres
+# builds no `admit` (`namespace_labels._with_shadows`), so a set there is admitted only by
+# its id among the loaded ones.
 _CAPPED_SCOPE = label_scope.LabelScope(
     targets=(NS,),
     capped=frozenset({SHADOW}),
@@ -1029,23 +1031,24 @@ async def test_the_claims_judgement_of_a_head_its_writer_is_not_served_counts_no
     assert (seen, none) == (HeadMoved if at.refused else None, None)
     assert (_counted(sent), columns) == (_counted(at_empty), empty_columns)
     # A set its loader did not read is read by id once, as private work.
-    assert sent.count((_BY_ID[postgres], True)) == (at.scope is _CAPPED_SCOPE)
+    assert sent.count((_BY_ID[postgres], True)) == int(at.scope is _CAPPED_SCOPE)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 async def test_the_claims_judgement_reads_the_unread_set_of_a_served_kept_version_once(
-    monkeypatch: pytest.MonkeyPatch, postgres: bool
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a write's judgement under its claim of the caller's own kept version,
     one it is served whose label set the loader of a capped shadow did not read, reads
     that set by id more than once: to split the head, and again to split it beside the
     older document under the other name. The write decides over that version, and reads
-    the other name as counted work."""
-    seam, names = await _claim_world(monkeypatch, postgres)
+    the other name as counted work. Under ClickHouse alone: Postgres builds no `admit`
+    for a capped shadow (`_CAPPED_SCOPE`), so there a version whose set the loader did
+    not read is never served."""
+    seam, names = await _claim_world(monkeypatch, postgres=False)
     head = _kept_by(CALLER, _OWN_UNREAD)
     older = _doc(HIDDEN[1], version=head.version - 1)  # the target's, unlabelled
     seen, sent, _ = await _judged(seam, names, head, _CAPPED_SCOPE, target=older)
     assert seen is head
-    assert sent.count((_BY_ID[postgres], True)) == 1
+    assert sent.count((_BY_ID[False], True)) == 1
     assert _counted(sent)["store documents.get_one"] == 1  # the other name's
