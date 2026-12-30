@@ -263,8 +263,8 @@ async def samples(
     """Every sample of one extractor version, labelled or not, by sample id: those its
     admins labelled, those drawn and not labelled yet, which a call answers again before
     it draws more, and those retired (`removed` 1), whose links a draw may take again.
-    Read on every replica's writes, as are `sample` and `label_counts`, so a call sees
-    the samples and labels an earlier one wrote."""
+    Read on every replica's writes, as are `sample`, `label_counts` and
+    `counted_samples`, so a call sees the samples and labels an earlier one wrote."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT {_SAMPLE_COLUMNS}, removed FROM {AUDIT_TABLE} FINAL WHERE {_KEY} "
@@ -330,16 +330,39 @@ async def label_counts(
     version: int,
     *,
     ch: _CHClient | None = None,
-) -> tuple[int, int, int]:
-    """One extractor version's (correct, incorrect, unlabelled) samples."""
+) -> tuple[int, int]:
+    """One extractor version's (correct, incorrect) labels, every sample's: what its
+    serving verdict is computed over."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
-            f"SELECT {_LABELLED}, countIf(label = 'unlabelled') AS unlabelled "
-            f"FROM {AUDIT_TABLE} FINAL WHERE {_VERSION}",
+            f"SELECT {_LABELLED} FROM {AUDIT_TABLE} FINAL WHERE {_VERSION}",
             params=_version_params(org, namespace, source, extractor, version),
         )
     r = rows[0] if rows else {}
-    return int(r.get("correct", 0)), int(r.get("incorrect", 0)), int(r.get("unlabelled", 0))
+    return int(r.get("correct", 0)), int(r.get("incorrect", 0))
+
+
+async def counted_samples(
+    org: str,
+    namespace: str,
+    source: str,
+    extractor: str,
+    version: int,
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The first `limit` samples of one extractor version in sample-id order, labelled or
+    not, with the columns that decide whether a caller may read one and its label: what
+    an answer's counts are judged over."""
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT sample_id, owner_namespace, owner_uri, from_address, to_address, label "
+            f"FROM {AUDIT_TABLE} FINAL WHERE {_VERSION} ORDER BY sample_id "
+            "LIMIT {limit:UInt32}",
+            params={**_version_params(org, namespace, source, extractor, version), "limit": limit},
+        )
+    return [dict(r) for r in rows]
 
 
 async def org_label_counts(org: str, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:

@@ -9,8 +9,10 @@ that is not the 16-digit hash of the link's key (or loses its leading zeros), a 
 that a sample drawn again replaces, a retired sample answered, labelled or counted, or
 one a later draw cannot take again, counts read across extractor versions or from
 unlabelled samples, a removed source's label counted for a source added again under its
-name, a stopped version's label counted for a rule that takes its id and version, and an
-audit-table read that misses another replica's writes, or a draw that waits on them."""
+name, a stopped version's label counted for a rule that takes its id and version, the
+samples an answer's counts judge read out of sample-id order, past their bound or with a
+retired sample, and an audit-table read that misses another replica's writes, or a draw
+that waits on them."""
 
 from __future__ import annotations
 
@@ -154,6 +156,16 @@ def sample(
     )
 
 
+async def version_counts(*audit: Any, ch: Any) -> tuple[int, int, int]:
+    """The version's (correct, incorrect) labels, as its serving verdict reads them, and
+    its samples waiting unlabelled among those an answer's counts judge, whose labels
+    agree with the first."""
+    correct, incorrect = await store.label_counts(*audit, ch=ch)
+    judged = [r["label"] for r in await store.counted_samples(*audit, limit=100, ch=ch)]
+    assert (judged.count("correct"), judged.count("incorrect")) == (correct, incorrect)
+    return correct, incorrect, judged.count("unlabelled")
+
+
 async def test_a_label_outlives_a_sample_drawn_again(tmp_path: Path) -> None:
     ch = item_link_rows.kept(tmp_path)
     audit = (ORG, NS, "tickets", "ticket_refs", 2)
@@ -179,8 +191,8 @@ async def test_a_label_outlives_a_sample_drawn_again(tmp_path: Path) -> None:
         ("00000000000000a2", "unlabelled"),
     ]
     assert rows[0]["user_id"] == "ops@acme.com"
-    assert await store.label_counts(*audit, ch=ch) == (1, 0, 1)
-    assert await store.label_counts(ORG, NS, "tickets", "ticket_refs", 1, ch=ch) == (0, 0, 1)
+    assert await version_counts(*audit, ch=ch) == (1, 0, 1)
+    assert await version_counts(ORG, NS, "tickets", "ticket_refs", 1, ch=ch) == (0, 0, 1)
     assert await store.sample(*audit, "0123456789abcdef", ch=ch) is None
 
     # An unlabelled sample cut again at its owner's new revision; a label given before
@@ -208,7 +220,7 @@ async def test_a_label_outlives_a_sample_drawn_again(tmp_path: Path) -> None:
     # counted, until a draw takes its link again above the retired row.
     await store.insert_samples([store.retired_row(recut["00000000000000a2"])], ch=ch)
     assert await store.sample(*audit, "00000000000000a2", ch=ch) is None
-    assert await store.label_counts(*audit, ch=ch) == (1, 0, 0)
+    assert await version_counts(*audit, ch=ch) == (1, 0, 0)
     retired = {r["sample_id"]: r for r in await store.samples(*audit, ch=ch)}
     assert (retired["00000000000000a2"]["removed"], retired["00000000000000a1"]["removed"]) == (
         1,
@@ -218,7 +230,7 @@ async def test_a_label_outlives_a_sample_drawn_again(tmp_path: Path) -> None:
     await store.insert_samples([sample("00000000000000a2", retired=above)], ch=ch)
     again = await store.sample(*audit, "00000000000000a2", ch=ch)
     assert again is not None and again["owner_revision"] == 4
-    assert await store.label_counts(*audit, ch=ch) == (1, 0, 1)
+    assert await version_counts(*audit, ch=ch) == (1, 0, 1)
 
     counts = await store.org_label_counts(ORG, ch=ch)
     assert sorted((r["extractor_version"], r["correct"], r["incorrect"]) for r in counts) == [
@@ -226,6 +238,52 @@ async def test_a_label_outlives_a_sample_drawn_again(tmp_path: Path) -> None:
         (2, 1, 0),
     ]
     assert await store.labelled_orgs(ch=ch) == [ORG]
+
+
+async def test_the_counts_judge_the_first_live_samples_of_the_version(tmp_path: Path) -> None:
+    """An answer's counts are judged over the version's first samples in sample-id order,
+    up to the bound, each with the owner and ends that decide whether a caller may read
+    it and its label as last written: a retired sample, or one of another version, is not
+    among them."""
+    ch = item_link_rows.kept(tmp_path)
+    audit = (ORG, NS, "tickets", "ticket_refs", 2)
+    await store.insert_samples(
+        [
+            sample("00000000000000a3", owner=OWNERS[2]),
+            sample("00000000000000a1"),
+            sample("00000000000000a2", owner=OWNERS[1]),
+            sample("00000000000000a0", version=3),
+        ],
+        ch=ch,
+    )
+    row = await store.sample(*audit, "00000000000000a2", ch=ch)
+    assert row is not None
+    await store.insert_label(
+        store.label_row(row, "incorrect", agent="-", user_id="-", session_id="-", actor="-"),
+        ch=ch,
+    )
+    first = await store.sample(*audit, "00000000000000a1", ch=ch)
+    assert first is not None
+    await store.insert_samples([store.retired_row(first)], ch=ch)
+
+    judged = await store.counted_samples(*audit, limit=10, ch=ch)
+    bounded = await store.counted_samples(*audit, limit=1, ch=ch)
+
+    assert judged == [
+        {
+            "sample_id": sid,
+            "owner_namespace": NS,
+            "owner_uri": owner,
+            "from_address": owner,
+            "to_address": "https://tracker.example.com/OPS/70",
+            "label": label,
+        }
+        for sid, owner, label in (
+            ("00000000000000a2", OWNERS[1], "incorrect"),
+            ("00000000000000a3", OWNERS[2], "unlabelled"),
+        )
+    ]
+    assert bounded == judged[:1]
 
 
 async def test_a_retired_source_leaves_no_sample_or_label(tmp_path: Path) -> None:
@@ -250,9 +308,9 @@ async def test_a_retired_source_leaves_no_sample_or_label(tmp_path: Path) -> Non
 
     await retire_sources(ORG, NS, ["tickets"], ch=ch)
 
-    assert await store.label_counts(*audit, ch=ch) == (0, 0, 0)
+    assert await version_counts(*audit, ch=ch) == (0, 0, 0)
     assert await store.audited_versions(ORG, NS, "tickets", ids, ch=ch) == set()
-    assert await store.label_counts(ORG, NS, "wiki", "ticket_refs", 2, ch=ch) == (0, 0, 1)
+    assert await version_counts(ORG, NS, "wiki", "ticket_refs", 2, ch=ch) == (0, 0, 1)
     rows = {r["sample_id"]: r for r in await store.samples(*audit, ch=ch)}
     assert {s: r["removed"] for s, r in rows.items()} == {
         "00000000000000a1": 1,
@@ -261,7 +319,7 @@ async def test_a_retired_source_leaves_no_sample_or_label(tmp_path: Path) -> Non
     assert rows["00000000000000a1"]["user_id"] == "ops@acme.com"
     above = int(rows["00000000000000a1"]["version"])
     await store.insert_samples([sample("00000000000000a1", retired=above)], ch=ch)
-    assert await store.label_counts(*audit, ch=ch) == (0, 0, 1)
+    assert await version_counts(*audit, ch=ch) == (0, 0, 1)
 
 
 async def test_a_stopped_version_leaves_no_sample_or_label(tmp_path: Path) -> None:
@@ -288,9 +346,9 @@ async def test_a_stopped_version_leaves_no_sample_or_label(tmp_path: Path) -> No
 
     await retire_versions(ORG, NS, "tickets", [("ticket_refs", 2), ("other", 2)], ch=ch)
 
-    assert await store.label_counts(*audit, ch=ch) == (0, 0, 0)
-    assert await store.label_counts(ORG, NS, "tickets", "ticket_refs", 3, ch=ch) == (0, 0, 1)
-    assert await store.label_counts(ORG, NS, "wiki", "ticket_refs", 2, ch=ch) == (0, 0, 1)
+    assert await version_counts(*audit, ch=ch) == (0, 0, 0)
+    assert await version_counts(ORG, NS, "tickets", "ticket_refs", 3, ch=ch) == (0, 0, 1)
+    assert await version_counts(ORG, NS, "wiki", "ticket_refs", 2, ch=ch) == (0, 0, 1)
     [retired] = await store.samples(*audit, ch=ch)
     assert (retired["removed"], retired["label"], retired["user_id"]) == (
         1,
@@ -319,8 +377,9 @@ async def test_the_audit_table_is_read_on_every_replica_s_writes() -> None:
     await store.samples(*audit, ch=reads)  # type: ignore[arg-type]
     await store.sample(*audit, "0" * 16, ch=reads)  # type: ignore[arg-type]
     await store.label_counts(*audit, ch=reads)  # type: ignore[arg-type]
+    await store.counted_samples(*audit, limit=10, ch=reads)  # type: ignore[arg-type]
     await store.org_label_counts(ORG, ch=reads)  # type: ignore[arg-type]
     await store.labelled_orgs(ch=reads)  # type: ignore[arg-type]
     await store.audited_versions(ORG, NS, "tickets", ["ticket_refs"], ch=reads)  # type: ignore[arg-type]
     await store.candidates(ORG, NS, X, [store.Position(OWNERS[0])], [], per=4, ch=reads)  # type: ignore[arg-type]
-    assert reads.sequential == [True, True, True, True, True, True, False]
+    assert reads.sequential == [True] * 7 + [False]

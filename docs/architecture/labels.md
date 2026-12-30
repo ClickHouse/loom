@@ -2664,14 +2664,18 @@ that document.
 `knowledge.links.audit` checks each sample's owner and ends as a links read checks them,
 a labelled end in its target's shadow by the caller's label scope and an owner that
 carries a removal the caller does not hold left out (`item_links_read.visible`). A sample
-it leaves out is not answered, and `label` refuses it as a missing one. The walk over the
-samples, the checks and the read of the label counts run as private work, so no `ch` or
-`pg` part of the request's `Server-Timing` and none of its ledger row's statement figures
-move whether or not such a sample lies on the walk
-([extractor audits](links.md#extractor-audits)). The answer's counts are the version's,
-not the caller's: `correct`, `incorrect`, `labels` and `unlabelled` count every sample of
-the version, those whose owner or end the caller may not read included, so a waiting
-sample the caller may not read still moves `unlabelled`.
+it leaves out is not answered, and `label` refuses it as a missing one. The answer's
+counts (`labels`, `correct`, `incorrect`, `unlabelled`) take only the samples that check
+keeps, among the version's first 2,000 in sample-id order; one whose check could not
+verify counts for no caller and marks the answer the server's. The walk over the samples,
+the checks and the reads of the counts run as private work, so no `ch` or `pg` part of
+the request's `Server-Timing` and none of its ledger row's statement figures move whether
+or not such a sample lies on the walk or among the samples counted
+([extractor audits](links.md#extractor-audits)). The serving verdict is the one
+exception: `serving`, `verdict`, the interval's bounds and `labels_to_promote` count every
+label of the version, those of samples the caller may not read too, since the verdict
+sets the authority the version's links serve at for every reader. A label on such a sample
+moves those fields and none of the counts.
 
 A read that adds a served row's trust, review or date fields from its key's current head
 reads that head under the request's condition (`reads.guidance_heads` and

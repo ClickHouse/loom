@@ -2,9 +2,9 @@
 link reads and a decision's lineage erase, a writer's read-back of its own rows at an end
 and a source's board state, the decisions holding a lineage link to a purged one, the
 reads of field-class masking, the one-column card reads, the decision mining worker's
-reads and budget, and the reads of an upstream tenant's registrations: the org's sources
-of a kind that hold their own credential, and the count of the items two sources' copies
-share."""
+reads and budget, an extractor audit's label counts and the samples its counts judge, and
+the reads of an upstream tenant's registrations: the org's sources of a kind that hold
+their own credential, and the count of the items two sources' copies share."""
 
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ from server.knowledge.store import (
     field_classes,
     group_members,
     item_links,
+    link_audits,
     mining_spend,
     presenters,
     slack_removals,
@@ -394,6 +395,14 @@ async def _acknowledged(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await sources.acknowledged_in(ORG, [NS, "col-a/handbook"], ch=ch)
 
 
+async def _audit_counts(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """An extractor audit's answer: the labels of the version its serving verdict is
+    computed over, and the samples its counts judge."""
+    audit = (ORG, NS, "tickets", "ticket_refs", 2)
+    await link_audits.label_counts(*audit, ch=ch)
+    await link_audits.counted_samples(*audit, limit=2_000, ch=ch)
+
+
 async def _copy_titles(ch: RecordingCH, _c: dict[str, Any]) -> None:
     """The titles of a source's copies by item id, which a source's exposure reads."""
     await sources.copy_titles(ORG, NS, "src:wiki", ["p1", "p2"], ch=ch)
@@ -492,6 +501,7 @@ def cases() -> list[Case]:
         ),
         Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case("item_link_lineage_holders", item_links.__name__, _holders, {}),
+        Case("link_audit_counts", link_audits.__name__, _audit_counts, {}),
         Case(
             "item_link_reads",
             item_links.__name__,

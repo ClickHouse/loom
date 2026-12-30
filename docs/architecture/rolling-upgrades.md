@@ -29212,6 +29212,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_link_audits_app.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1127. **An extractor audit's counts are of the samples its caller may read** (no
+      migration, no setting, no wire field; no stored row changes shape;
+      `link_audits._counted`, `link_audits.counted_samples`). N's `knowledge.links.audit`
+      answers `labels`, `correct`, `incorrect` and `unlabelled` over the samples, among
+      the version's first 2,000 in sample-id order, whose owner and both ends the caller
+      may read, judged as private work; N-1 counts every sample of the version. Both
+      compute `serving`, `verdict`, the interval's bounds and `labels_to_promote` over
+      every label of the version, so those agree. N takes the caller's link scope on
+      every call, `status` included, and counts it in the request; N-1 takes it for
+      `sample` and `label` alone. While both serve, a caller who may not read some of
+      the version's samples reads smaller counts from N than from N-1, and a `status`
+      call's figures carry the link scope's statements on N alone; the dashboard shows
+      the counts of the build that answered. The samples stored, the labels written and
+      the draw's positions are the same on both. A rollback needs no step.
+      `tests/unit/test_link_audits_app.py` and `tests/unit/test_link_audits_store_sql.py`
+      check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

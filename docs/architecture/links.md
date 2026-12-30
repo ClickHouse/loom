@@ -1416,9 +1416,10 @@ version above it. One whose owner a read of the namespace leaves out
 served again. One whose match is gone answers `stale` and no text in the call that
 retires it, after the fresh samples, so stale samples never fill an answer. The unlabelled
 samples are read 50 at a time, in sample-id order, until the call holds as many with text
-as it answers, and never more than one batch past what its count takes, so a call reads
-what it answers, and samples the caller cannot read, which another admin may label, cost
-it at most that batch. An answer that serves a span records a read receipt for the owner,
+as it answers, and never more than one batch past what its count takes, so a call's walk
+reads what it answers, and samples the caller cannot read, which another admin may label,
+cost the walk at most that batch; the answer's counts judge the samples apart (**Counts**
+below). An answer that serves a span records a read receipt for the owner,
 and it retains the proof of each mirrored copy its samples rest on, their owners and ends,
 so access to one that ends before the answer is sent refuses it, and notes each end's row
 on the run's record of its reads (`item_links_read.note_served`). Only the samples
@@ -1434,8 +1435,9 @@ samples and links whose owner or end the caller may not read before its checks d
 and where those fall decides how many batches and rounds it reads. So the walk runs as
 private work (`link_audits._picked`, through `item_links_read.uncounted`), as a links
 read's pages do ([the end read](#the-end-read)), and so do `label`'s read and check of
-the sample it names and every call's read of the label counts, which reads every stored
-sample of the version. Their statements, the samples the walk stores included, count in no
+the sample it names and every call's reads and checks for its counts
+(`link_audits._counted`), which read every stored sample of the version. Their
+statements, the samples the walk stores included, count in no
 `ch` or `pg` part of `Server-Timing` and in none of the ledger row's statement figures, and
 carry no request id in `log_comment`, so `cost.summary`'s compute CPU leaves them out. The
 request's time, and with it the `app` and `handler` durations of `Server-Timing`, still
@@ -1443,14 +1445,40 @@ includes them. Reads that no sample decides stay counted, such as those of the s
 profile, the caller's link scope and the field classes where the answered ends are stored,
 so no `ch` or `pg` part of a call's `Server-Timing` and none of its ledger row's statement
 figures move whether or not a sample or link the caller may not read lies on its walk.
-`label` takes the caller's link scope whether or not the sample is stored, so a stored
-sample the caller may not read leaves those figures as a missing one does. A check inside that could not verify still marks the answer the
+Every call takes the caller's link scope, `status` and a `label` of a sample that is not
+stored included, so a stored sample the caller may not read leaves those figures as a
+missing one does. A check inside that could not verify still marks the answer the
 server's, and what the checks note, a platform grant's `namespace.platform_access` audit
 row, a check a repeat of the call must pass or the audience's cut, reaches the request only
 for a row they keep (`link_targets.readable_rows`), and nothing for the decisions and
-records they resolve (`item_links_read._unnoted`). The counts an answer carries are the
-version's, whoever reads them: `correct`, `incorrect`, `labels` and `unlabelled` count
-every sample of the version, those the caller may not read included.
+records they resolve (`item_links_read._unnoted`).
+
+**Counts.** An answer's `labels`, `correct`, `incorrect` and `unlabelled` count only the
+samples the caller may read, so two admins who read different items read different
+counts, and a sample one of them may not read moves neither its counts nor its figures. A
+sample counts when the caller's link scope reads the source's items where the sample is
+stored and the caller may read its owner and both ends: the check `label` passes, made by
+`_readable` as for the samples answered (`link_audits._counted`). A sample whose owner
+was deleted or is left out of reads of its namespace counts for no caller, and so does one
+whose check could not verify, which marks the answer the server's. The counts judge the
+version's first 2,000 samples in sample-id order (`SAMPLES_COUNTED`, twice the most
+labels `knowledge_extractor_audit_min_labels` can ask for): a sample past them counts in
+none of them, so a version that holds more counts short. Each call reads the version's
+labels in one statement and those samples in one more, then checks their owners and ends
+in the reads `label`'s check makes, each in as many statements as its parameter needs:
+the private work grows with the samples the version holds, up to that bound. On
+clickhouse-local, over 180,600 samples of 60 versions with 3,600 rows of the version read
+in two parts, the samples' read with `LIMIT 2000` read 590 KB (418 KB compressed) in
+11 ms against the 1.04 MB the walk's read of every sample takes. Its `read_rows` reads
+8,288 where the label read reads 5,384, because the second step of lazy materialization
+counts again the rows it takes.
+
+The serving verdict is the one exception: `serving`, `verdict`, `lower_bound`,
+`upper_bound` and `labels_to_promote` are the version's, every label counted, those of
+samples the caller may not read too. The verdict decides the authority the version's
+links serve at for every reader ([serving](#extractor-audits)), so it is a property of
+the extractor version, not of the rows one caller reads; the interval is then computed over
+more labels than `labels` counts whenever a sample the caller may not read is labelled.
 
 **Worklist and counts.** The `extractor_audit_due` worklist kind lists, for a namespace
 admin, each current version of the namespace's sources that serves leads, with the labels
