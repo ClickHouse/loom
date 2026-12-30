@@ -460,17 +460,17 @@ async def _key_history(
 async def key_versions(
     key: IdentityKey, memory_ids: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[Version]:
-    """Every version of `key` with its content hash and whether it deletes the key, under
-    any memory id (a key written again after a delete takes a new one), in no order: the
-    stamps a kind's records are matched to. Under the Postgres authority the journal's
-    versions of `memory_ids` under the key are added, so a version not yet delivered to
-    ClickHouse counts."""
+    """Every version of `key` with its content hash, whether it deletes the key and whether
+    a redaction scrubbed it, under any memory id (a key written again after a delete takes
+    a new one), in no order: the stamps a kind's records are matched to. Under the
+    Postgres authority the journal's versions of `memory_ids` under the key are added, so
+    a version not yet delivered to ClickHouse counts."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     rows = await ch.query_all(
         f"""
         SELECT version, toStringCutToZero(content_sha256) AS sha,
-               tombstoned_at IS NOT NULL AS tomb
+               tombstoned_at IS NOT NULL AS tomb, redacted_at IS NOT NULL AS red
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
           AND user_id = {{u:String}} AND session_id = {{sid:String}}
@@ -486,7 +486,12 @@ async def key_versions(
             "key": memory_key,
         },
     )
-    versions = [Version(int(r["version"]), str(r["sha"]), tombstoned=bool(r["tomb"])) for r in rows]
+    versions = [
+        Version(
+            int(r["version"]), str(r["sha"]), tombstoned=bool(r["tomb"]), redacted=bool(r["red"])
+        )
+        for r in rows
+    ]
     if pg.enabled():
         versions += await pg_memory.key_versions(key, memory_ids)
     return versions

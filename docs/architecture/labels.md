@@ -3918,18 +3918,19 @@ tombstoned one included.
   version, `redacted=false`, whatever refuses or fails on the way, a policy that denies
   `memory.redact` included, with no degradation note and no `memory.redacted` webhook, as
   a delete announces no version it does not serve; a failure is logged with the version's
-  org, id and number for an operator to scrub it again. A kind's records are filed under
-  the target whichever name holds the row, so the scrub purges them there, matched to the
-  key's versions under both names. A record goes only with the version it was written
-  with, paired by its stamp and its text under either name: a version the scrub leaves in
-  place keeps its record whatever text the record states, and so does the run of copies of
-  each of the key's live heads, so the purge and the count do not depend on a version the
-  caller is not served. A record that could be either a redacted version's or that of a
-  later version with the same text stays. A head's run is read under its own name, where a
-  copy is stored: a version under the other name with the same text is no copy of the
-  head. A move is the exception: a declassification or a disclosure copies a shadow row to
-  the target with no new record, so a target head holding the text of the shadow's live
-  version right before it keeps the records written with the shadow's run. A request to
+  org, id and number for an operator to scrub it again. A kind's records are stored under
+  the target whichever name holds the row, with no label that names a namespace, so the
+  scrub purges them there and pairs each with the key's versions under the target alone,
+  by its stamp and its text. A record goes when the version it was written with is
+  redacted, by this call or an earlier one, unless that version is of the run of copies of
+  the target's live head. A version no redaction scrubbed keeps its record whatever text
+  the record states, and a record that could be either a redacted version's or that of a
+  later version with the same text goes with the later one, so it stays unless that
+  version is redacted too. A version stored in the shadow is paired with no record and
+  keeps none, so no shadow version but the one redacted, served to the caller or not,
+  changes which records go or the count. A redaction of a shadow version names its text: a
+  record that states it and no text of a target version goes, and one whose text a target
+  version holds, a declassified copy's for one, is paired with that version. A request to
   change the memory is filed under the name of the head it was refused on or under the
   target a caller names, so the key's requests are purged under both names. A definition's
   drafts and plans are filed under the target and scrubbed there, unless the key's live

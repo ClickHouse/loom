@@ -107,7 +107,11 @@ from server.memory.domain.past_time import is_correction, retirement_time, world
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_of, fenced_class
 from server.memory.domain.record_kinds import KINDS
-from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
+from server.memory.domain.redaction_lineage import (
+    REDACTED_VALUE,
+    is_content_hash,
+    records_of_versions,
+)
 from server.memory.domain.sensitivity import listed_text, value_reads_high
 from server.memory.domain.suite_gate import served_hash
 from server.memory.domain.temporal_sql import served_status_sql
@@ -1485,19 +1489,19 @@ async def _purge_kind_records(
     stated_only: bool = False,
 ) -> int:
     """Delete the typed records of the `redacted` versions of a kind's key (a decision,
-    requirement, hypothesis or experiment), the named version and its later copies
-    (`redaction_lineage.records_of_versions`, with `stated_only` those stating their text
-    alone); returns how many records. The records are read and purged under the target
-    of the version's namespace, where a record write files them whichever name holds the
-    key's row, and matched to the key's versions under both of its names. `heads` are the
-    key's live heads by the name each is stored under (`KeyHeads.by_name`): each keeps
-    its record, judged by its run of copies under its own name, and a head under the
-    target by the shadow's run a move copied to it too, so a record goes only when
-    judging it by every live head purges it. A head the caller is not served counts too:
-    its record exists only because the head does, so keeping it leaves the purge and the
-    count as with no such head. A version of any other memory reads no record table, and
-    a key with no record of its writer reads nothing more. A failed read or purge raises:
-    the redaction is not reported as made with a record left."""
+    requirement, hypothesis or experiment), the named version and its later copies, and
+    of the key's versions an earlier redaction scrubbed (`redaction_lineage.
+    records_of_versions`, with `stated_only` those stating their text alone); returns
+    how many records. The records are read and purged under the target of the version's
+    namespace, where every record is stored: a record op stores its row in the namespace
+    itself, and a record carries no label that names a namespace. So each is paired with
+    the key's versions under the target alone, and the live head stored there keeps the
+    records of its run of copies, served or not. A version stored in the shadow is paired
+    with no record, so it changes neither the purge nor the count; a redaction of one
+    purges the records that state its text and no text of the target's versions. A
+    version of any other memory reads no record table, and a key with no record of its
+    writer reads nothing more. A failed read or purge raises: the redaction is not
+    reported as made with a record left."""
     import server.memory.store as memory_repo
 
     schemas = _record_schemas(target)
@@ -1508,27 +1512,21 @@ async def _purge_kind_records(
     records = await memory_repo.kind_records((org, home, *writer), schemas)
     if not records:
         return 0
+    head = heads.get(home)
     # A key written again takes a new id.
     memory_ids = sorted({target.memory_id, *(str(h.memory_id) for h in heads.values())})
-    by_name = {
-        name: await memory_repo.key_versions((org, name, *writer), memory_ids)
-        for name in naming.key_names(home)
-    }
-    history = [version for versions in by_name.values() for version in versions]
-    judged = [
-        records_of_versions(
-            history,
-            redacted,
-            records,
-            live=head.version,
-            apart={v.version for n, versions in by_name.items() if n != name for v in versions},
-            # A declassification or a disclosure moves a row from the shadow to the target.
-            moves_in=name == home,
-            stated_only=stated_only,
-        )
-        for name, head in heads.items()
-    ] or [records_of_versions(history, redacted, records, live=None, stated_only=stated_only)]
-    record_ids = [r for r in judged[0] if all(r in ids for ids in judged[1:])]
+    history = await memory_repo.key_versions((org, home, *writer), memory_ids)
+    # A version stored in the shadow pairs with no record: its text alone is named.
+    apart = target.namespace != home
+    named = is_content_hash(target.content_sha256)
+    record_ids = records_of_versions(
+        history,
+        () if apart else redacted,
+        records,
+        live=None if head is None else head.version,
+        apart_texts=[target.content_sha256] if apart and named else (),
+        stated_only=stated_only,
+    )
     if not record_ids:
         return 0
     await memory_repo.purge_kind_records(org, home, target.memory_key, record_ids, schemas)

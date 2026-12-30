@@ -1182,26 +1182,30 @@ copied, and every profile version a model built from the memory. It stamps `reda
 and `redaction_reason`, and keeps the rows and their audit entries. Use it for a secret or
 personal detail that leaked into an earlier version.
 
-| Where                                                                 | What happens                                                                                                                                                                                                               |
-| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.              |
-| `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                            |
-| The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                  |
-| `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                            |
-| The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a redacted version is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
+| Where                                                                 | What happens                                                                                                                                                                                                                                            |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.                                           |
+| `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                                                         |
+| The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                                               |
+| `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                                                         |
+| The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a version this or an earlier redaction scrubbed is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
 
 Such a record holds the fields its version's text was built from, so it is deleted with
 the version: `memory.record.history` of that record returns nothing, and `records_deleted`
 counts the records (0 for any other memory, and on a repeat). The redacted version row
-stays as the marker. A record goes with the version it was written with, found by its
-stamp and the text it states: the record of a version the redaction leaves in place stays
-even when it states the redacted text, and so does one that could be either a redacted
-version's or that of a later version with the same text. The key's other records keep
-every field; a conflict row that named the deleted record goes with it, and so does a
-decision proposal built on it (`loom.decision_proposals`), which holds the record with the
-changes its source stated. A decision's lineage edges stay: their quotes are the source
-document's words, which the decision cascade empties once the document is removed for
-privacy, and so does an erasure of the document's writer or namespace.
+stays as the marker. A record goes with the version it was written with among the key's
+versions under the target, found by its stamp and the text it states, once that version is
+redacted, by this call or an earlier one, and is not of the live head's run of copies. The
+record of a version no redaction scrubbed stays even when it states the redacted text, and
+so does one that could be either a redacted version's or that of a later version with the
+same text, until that later version is redacted too. A version stored in the derived
+shadow keeps no record, so the count does not depend on one the caller is not served. The
+key's other records keep every field; a conflict row that named the deleted record goes
+with it, and so does a decision proposal built on it (`loom.decision_proposals`), which
+holds the record with the changes its source stated. A decision's lineage edges stay:
+their quotes are the source document's words, which the decision cascade empties once the
+document is removed for privacy, and so does an erasure of the document's writer or
+namespace.
 
 A record under a schema named `requirement`, `hypothesis`, `experiment` or `decision` is
 that kind's record here, whether Loom or a caller registered the schema

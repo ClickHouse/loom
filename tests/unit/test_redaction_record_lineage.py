@@ -141,60 +141,6 @@ def test_a_head_without_a_hash_keeps_every_record_from_its_stamp_on() -> None:
     assert records_of_versions(history, [10], records, live=20) == ["r1"]
 
 
-def test_a_head_is_judged_by_the_versions_under_its_own_name() -> None:
-    """A key live under its target and its derived shadow: `apart` names the versions
-    under the other name than the head's. One there with the head's text is no copy of
-    the head, so the redacted version keeps its record; a write there after the head's
-    run began ends the records the head keeps by their stamp, and a copy there (a
-    tombstone) does not."""
-    # The shadow's head at 20 holds the text of the target's version 10.
-    across = [Version(10, _sha("a")), Version(20, _sha("a"))]
-    records = [_record("r1", 11, "a"), _record("r2", 21, "a")]
-    assert records_of_versions(across, [10], records, live=20, apart={10}) == ["r1"]
-    assert records_of_versions(across, [10], records, live=20) == []
-    # The shadow's head at 5 is older than the target's write at 10 and its head at 30.
-    older = [Version(5, _sha("a")), Version(10, _sha("a")), Version(30, _sha("b"))]
-    records = [_record("r0", 6, "a"), _record("r1", 11, "a"), _record("r3", 31, "b")]
-    assert records_of_versions(older, [10], records, live=5, apart={10, 30}) == ["r1"]
-    # The target's head at 20, after the shadow's version 10, and the shadow's tombstone
-    # copy at 25: the record stamped after the copy, with fields the head's row does not
-    # state, is the head's.
-    copied = [
-        Version(10, _sha("a")),
-        Version(20, _sha("b")),
-        Version(25, _sha("a"), tombstoned=True),
-    ]
-    records = [_record("r1", 11, "a"), _record("r2", 26, "c")]
-    assert records_of_versions(copied, [10, 25], records, live=20, apart={10, 25}) == ["r1"]
-
-
-def test_a_head_moved_out_of_the_shadow_continues_its_run_there() -> None:
-    """A declassification copies the shadow's X at 10 (record 11) to the target at 20
-    and tombstones it in the shadow at 21: with `moves_in`, the target head's run goes on
-    into the shadow, so a redaction of version 10 and its tombstone copy keeps record 11,
-    the record the moved row was written with. A shadow head takes no move in, and a
-    target write of the same text after the shadow's version was deleted copies nothing:
-    the record goes."""
-    moved = [
-        Version(10, _sha("x")),
-        Version(20, _sha("x")),
-        Version(21, _sha("x"), tombstoned=True),
-    ]
-    records = [_record("r11", 11, "x")]
-    shadow = {10, 21}
-    assert records_of_versions(moved, [10, 21], records, live=20, apart=shadow, moves_in=True) == []
-    assert records_of_versions(moved, [10, 21], records, live=20, apart=shadow) == ["r11"]
-    deleted = [
-        Version(10, _sha("x")),
-        Version(15, _sha("x"), tombstoned=True),
-        Version(20, _sha("x")),
-    ]
-    shadow = {10, 15}
-    assert records_of_versions(
-        deleted, [10, 15], records, live=20, apart=shadow, moves_in=True
-    ) == ["r11"]
-
-
 def test_a_version_the_redaction_leaves_keeps_its_record() -> None:
     """X at 10, Y at 20, X written again at 30 and Z at 40, the live head: version 30 is
     no copy of 10, so a redaction of 10 leaves it, and its record stays though it states
@@ -214,58 +160,66 @@ def test_a_version_the_redaction_leaves_keeps_its_record() -> None:
     assert records_of_versions(history, [10], records, live=40) == ["r11"]
 
 
-def test_a_rewrite_after_a_tombstone_takes_the_heads_records_back() -> None:
-    """Plain writes put X at the target's 10, Y at 20 and X at 30; a labelled write
-    stores L in the shadow at 40 and tombstones the target at 41; a plain writer writes X
-    at 50, the live head, and tombstones the shadow at 51. The record at 42 is the
-    labelled write's, and the one at 52 the head's, though the target's run of copies
-    began at 30, before the labelled write: a live version after a tombstone is a write.
-    A redaction of version 10 takes its record alone. Fails when the head's records end
-    at the labelled write for good (52 is taken too) or a tombstone is read as live (the
-    rewrite at 50 is then a copy, and 52 is the labelled write's)."""
-    history = [
-        Version(10, _sha("x")),
-        Version(20, _sha("y")),
-        Version(30, _sha("x")),
-        Version(40, _sha("l")),
-        Version(41, _sha("x"), tombstoned=True),
-        Version(50, _sha("x")),
-        Version(51, _sha("l"), tombstoned=True),
-    ]
-    records = [
-        _record("r11", 11, "x"),
-        _record("r21", 21, "y"),
-        _record("r31", 31, "x"),
-        _record("r42", 42, "l"),
-        _record("r52", 52, "x"),
-    ]
-    assert records_of_versions(history, [10], records, live=50, apart={40, 51}) == ["r11"]
+def test_a_version_an_earlier_redaction_scrubbed_gives_up_its_record() -> None:
+    """X at 10 and its copy at 15, the head: a redaction of 10 keeps record 11, the
+    head's. Once Y at 20 is the head, or a delete tombstones the key at 20, a redaction
+    of version 15 takes record 11 too: version 10 reads as redacted. Fails when a version
+    counts as redacted only when this call names it."""
+    records = [_record("r11", 11, "x"), _record("r21", 21, "y")]
+    pinned = [Version(10, _sha("x")), Version(15, _sha("x"))]
+    assert records_of_versions(pinned, [10], records, live=15) == []
+    scrubbed = [Version(10, _sha("x"), redacted=True), Version(15, _sha("x"))]
+    moved_on = [*scrubbed, Version(20, _sha("y"))]
+    assert records_of_versions(moved_on, [15], records, live=20) == ["r11"]
+    deleted = [*scrubbed, Version(20, _sha("x"), tombstoned=True)]
+    assert records_of_versions(deleted, [15, 20], records[:1], live=None) == ["r11"]
 
 
-def test_a_restatement_after_a_write_under_the_other_name_takes_the_heads_records_back() -> None:
-    """The rewrite case above with no tombstone under the target: a labelled L at 40 left
-    the target live (its supersede failed, or the labelled version is kept), and a plain
-    writer restated X at 50, a copy by its hash, whose record op stamped a new record at
-    52. Every live version under the head's name may stamp one, so 52 is the head's and
-    a redaction of version 10 takes its record alone. Fails when a restatement under the
-    head's name counts as no write: 52 goes to the labelled write and, stating the
-    redacted text, is taken too."""
+def test_a_rewrite_after_a_delete_gives_up_the_deleted_versions_record() -> None:
+    """X at 10, deleted at 15, written again at 20 and replaced by Y at 30, the head: an
+    earlier redaction of 10 and 15 kept record 11 while 20 was the head, and a redaction
+    of 20 takes it with record 21."""
     history = [
-        Version(10, _sha("x")),
-        Version(20, _sha("y")),
-        Version(30, _sha("x")),
-        Version(40, _sha("l")),
-        Version(50, _sha("x")),
-        Version(51, _sha("l"), tombstoned=True),
+        Version(10, _sha("x"), redacted=True),
+        Version(15, _sha("x"), tombstoned=True, redacted=True),
+        Version(20, _sha("x")),
+        Version(30, _sha("y")),
+    ]
+    records = [_record("r11", 11, "x"), _record("r21", 21, "x"), _record("r31", 31, "y")]
+    assert records_of_versions(history[:3], [10, 15], records[:2], live=20) == []
+    assert records_of_versions(history, [20], records, live=30) == ["r11", "r21"]
+
+
+def test_a_doubtful_record_goes_with_the_later_version_of_its_text() -> None:
+    """C at 50, A at 100, B at 1000 from a faster clock and C again at 1002, the head,
+    whose record is stamped at 961, below A's version: a live version of other text lies
+    between version 50 and the record, and the head holds its text, so the record is the
+    head's and a redaction of 50 keeps it. Fails when a record goes with the newest
+    version at or before its stamp holding its text."""
+    history = [
+        Version(50, _sha("c")),
+        Version(100, _sha("a")),
+        Version(1000, _sha("b")),
+        Version(1002, _sha("c")),
     ]
     records = [
-        _record("r11", 11, "x"),
-        _record("r21", 21, "y"),
-        _record("r31", 31, "x"),
-        _record("r42", 42, "l"),
-        _record("r52", 52, "x"),
+        _record("r51", 51, "c"),
+        _record("r101", 101, "a"),
+        _record("r1001", 1001, "b"),
+        _record("r961", 961, "c"),
     ]
-    assert records_of_versions(history, [10], records, live=50, apart={40, 51}) == ["r11"]
+    assert records_of_versions(history, [50], records, live=1002) == ["r51"]
+
+
+def test_a_text_redacted_under_the_other_name_takes_the_records_no_version_here_holds() -> None:
+    """A redaction of a version stored under the key's other name names its text: a
+    record that states it and no text of a version here goes, and one that states the
+    text of a version here is paired with that version."""
+    records = [_record("r11", 11, "x"), _record("r21", 21, "y")]
+    apart = [Version(20, _sha("y"))]
+    assert records_of_versions(apart, [], records, live=20, apart_texts=[_sha("x")]) == ["r11"]
+    held = [Version(20, _sha("x"))]
+    assert records_of_versions(held, [], records[:1], live=20, apart_texts=[_sha("x")]) == []
 
 
 def test_a_record_that_is_not_an_object_is_matched_by_its_stamp_alone() -> None:
