@@ -53,15 +53,7 @@ A name or alias that is one common English or programming word (`order`, `status
 
 ### One machine
 
-One person, with no Docker and no separate database, runs ClickHouse Loom Lite. From a checkout the command is `loom lite`. The package command is `clickhouse-loom-lite`, which is that same supervisor, and the package puts no other `loom` command on PATH ([packaging](../architecture/loom-lite.md#packaging)). The install lines in the [README](../../README.md#try-it) are:
-
-```bash
-npx @clickhouse/loom-lite
-uvx --python 3.13 clickhouse-loom-lite
-pipx install --python 3.13 clickhouse-loom-lite && clickhouse-loom-lite
-```
-
-`clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm yet. A final release publishes both once the Pillow release Lite pins is on PyPI. Until then, run the [full server](../getting-started/quickstart.md). The engine is chDB with its embedded Keeper (`embedded_keeper=1` in [the engine directory](../architecture/loom-lite.md#the-engine-directory)). Data stays in `~/.loom/lite`. [ClickHouse Loom Lite](../use-cases/loom-lite.md) · [Local memory server without Docker](local-memory-server-without-docker.md).
+One person, with no Docker and no separate database, runs ClickHouse Loom Lite. From a checkout the command is `loom lite`. The package command is `clickhouse-loom-lite`, which is that same supervisor, and the package puts no other `loom` command on PATH ([packaging](../architecture/loom-lite.md#packaging)). `clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm yet. A final release publishes both once the Pillow release Lite pins is on PyPI. Use the installer in the [README](../../README.md#try-it). The engine is chDB with its embedded Keeper (`embedded_keeper=1` in [the engine directory](../architecture/loom-lite.md#the-engine-directory)). Data stays in `~/.loom/lite`. [ClickHouse Loom Lite](../use-cases/loom-lite.md) · [Local memory server without Docker](local-memory-server-without-docker.md).
 
 A team runs the full server, with Docker or on Kubernetes. [Deployment](../operations/deployment.md).
 

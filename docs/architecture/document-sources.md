@@ -6314,7 +6314,8 @@ rules or the namespace's speaker suppression cannot be read, nothing is listed o
 and the source reads `blocked`. The turn takes the bound gate (`source_gate.current()`),
 its held set and its cut-off, and fails `gate_missing` before any request when none is
 bound. Of the four it reads only the legal holds again, by address: before each of its
-purge calls and before it writes a thread without its messages past retention
+purge calls and before it writes a thread without its messages past retention, and an
+archive import's judgement of such a thread reads them too, its preview's included
 ([older versions and originals](legal-holds.md#older-versions-and-originals)). A token
 that lost `reactions:read` while an opt-out reaction is set ends the turn
 `credential_invalid` before any read, since every listing would then answer no reaction.
@@ -6564,7 +6565,14 @@ A reply whose root the export lacks is `root_not_in_archive`, and so is a reply 
 day than a root in a day file past the reader's bounds. A name a rule compares that cannot
 be looked up pauses the job (`participants_unreadable`). Messages count as live sync
 writes them, so the figures add up: `messages` is the messages skipped plus those planned,
-and `not_read` the day files never read.
+and `not_read` the day files never read. A thread's `retention` count and its write take
+one cut-off: where the retention cut-off would leave a part of a thread that started
+before it and that the turn's held set does not cover, the leg reads the legal holds by
+address once as it judges the thread
+([older versions and originals](legal-holds.md#older-versions-and-originals)), a thread a
+hold covers there is planned whole with none of its messages counted `retention`, and the
+import's write renders from that answer. Holds that cannot be read there fail the job's
+turn.
 
 The leg saves its counts and position on the job row at most every 10 seconds and at each
 stop. A channel's index goes on the job's `index` row, so a later turn resumes without

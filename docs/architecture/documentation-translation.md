@@ -209,6 +209,26 @@ stamped with another blob was translated from other English text, so it keeps on
 stamp, banner, link and anchor checks until a refresh replaces it.
 This is a finite source contract, not a language classifier or a semantic review.
 
+## What a batch translates first
+
+`scripts/i18n/priority.txt` lists source paths. A batch takes those pages first, in that
+order, whether the translation is missing or its stamp is stale. Every other page keeps
+the previous order: a stale page that is already present, then a missing page, then the
+source path and the language.
+
+`check` and `update` print `stale/total` for each rollout language. A missing page counts
+as stale, because both wait on the same queue.
+
+## Glossary and kept regions
+
+Each rollout language has `scripts/i18n/glossary/<lang>.yaml`. The translator prompt
+includes those terms and asks for plain developer wording. Product names stay in English.
+
+A region between `<!-- i18n: keep -->` and `<!-- /i18n: keep -->` is copied from the
+previous translation into the refreshed page. The model output is checked before that
+copy, and the stored-page check ignores the region. The README openers are those regions.
+A README that does not have one yet takes the text in `scripts/i18n/keep/<lang>.txt`.
+
 ## Invariants
 
 - Every source slice sent to a provider stays within the bound; all source bytes and
