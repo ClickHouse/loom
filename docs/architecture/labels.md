@@ -4384,14 +4384,20 @@ tombstoned one included.
   namespace that carries no removal entry, which a get names `readable: false` to a caller
   without a grant there. A document of another namespace's shadow, or one there that
   carries a removal, is one the list's scope cannot judge, so its edge leaves nothing out
-  (`document_links.replaced_targets_sql`). A get, a search page, a list row and a mark's
-  history name no replacer a label hides from the caller, not even as `readable: false`:
-  `links_read.serve` judges each replacer's newest row, a deleted one included, by the
-  label condition before anything else (`documents.label_hidden`) and leaves a hidden
-  one out with its edges, with no reach check and no titles read. It reads the replacers
-  as private work (`item_links_read.uncounted`), so the answer, `Server-Timing`, the
-  statement count and the ledger row are those of a document no hidden document
-  replaces. `knowledge.outline`, `knowledge.citations.check`
+  (`document_links.replaced_targets_sql`). `links_read.serve` names a replacer a label
+  hides from the caller nowhere, not even as `readable: false`, on a get, a search page, a
+  list row or a mark's history: it judges each replacer's newest row, a deleted one
+  included, by the label condition before anything else (`documents.label_hidden`) and
+  leaves a hidden one out with its edges, with no reach check and no titles read, while
+  the `replaced` close its write made stays on the mark, naming no replacer. The replacers
+  are read as private work (`item_links_read.uncounted`). The label check builds the scope
+  of a namespace that only a hidden replacer may bring in, and the read that finds whether
+  a replacer the caller cannot read is live (`links_read._live_apart`) builds that of a
+  namespace the caller cannot read: what those scopes note stays with them
+  (`namespace_labels.judged_apart`), so a hidden replacer changes no statement count,
+  `Server-Timing` figure or ledger row figure and adds no audit row, recorded check or
+  entry to the run's record, while a check that could not be verified still marks the
+  answer as the server's. `knowledge.outline`, `knowledge.citations.check`
   and a proposal's document source read the address as `knowledge.get` serves it: the
   outline through `source_claims.served_document`, the other two through
   `source_claims.served_document_heads`, which reads every address at once and judges each

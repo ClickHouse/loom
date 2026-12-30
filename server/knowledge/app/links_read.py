@@ -21,6 +21,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Literal, NamedTuple, cast
 
+from server.auth import namespace_labels
 from server.core import ch_params
 from server.core.error_summary import error_summary
 from server.knowledge.api.models_anchors import (
@@ -136,7 +137,7 @@ async def _nothing() -> list[LinkRow]:
     return []
 
 
-def _served(edge: LinkRow, readable: set[Address], titles: Mapping[Address, str]) -> ServedSource:
+def _served(edge: LinkRow, readable: set[Address], live: Mapping[Address, str]) -> ServedSource:
     state = rules.served_state(document_links.facts(edge))
     target = (edge["target_namespace"], edge["target_uri"])
     if state == "gone" or target not in readable:
@@ -147,7 +148,7 @@ def _served(edge: LinkRow, readable: set[Address], titles: Mapping[Address, str]
         namespace=target[0],
         source_uri=target[1],
         display=rules.display(*target, edge["namespace"]),
-        title=titles.get(target, ""),
+        title=live.get(target, ""),
         revision=int(edge["target_revision"]),
         revision_now=int(edge["target_revision_now"]) if state != "live" else 0,
     )
@@ -191,11 +192,11 @@ class _Replacers(NamedTuple):
     ones the reader reads and the live ones, each with its title."""
 
     hidden: frozenset[Address]
-    readable: set[Address]
-    live: dict[Address, str]
+    readable: frozenset[Address]
+    live: Mapping[Address, str]
 
 
-_NO_REPLACERS = _Replacers(frozenset(), set(), {})
+_NO_REPLACERS = _Replacers(frozenset(), frozenset(), {})
 
 
 async def serve(org: str, links: PageLinks) -> ServedLinks:
@@ -252,7 +253,16 @@ async def _replacers(org: str, pages: set[Address]) -> _Replacers:
     (`link_targets.readable_rows`) and the live ones, with their titles (`titles`). A
     hidden one runs no reach check and no titles read, and every statement counts in no
     part of the request (`item_links_read.uncounted`), since what each read costs follows
-    rows the reader may not read. Nothing is read for no page."""
+    rows the reader may not read. Nothing is read for no page.
+
+    The label check builds the label scope of each replacer's namespace, which only the
+    replacer's own edge may have brought into the request, so what those scopes note stays
+    with the check (`namespace_labels.judged_apart`): the shadows they let in, the platform
+    grants and the checks that admitted their builds, and the audience's marks. So does
+    what the reach checks note of a namespace with no replacer the withheld-copies read
+    keeps (`link_targets.readable_rows`), and what the read of whether the replacers the
+    reader may not read are live notes (`_live_apart`). The titles read of the replacers
+    the reader reads builds their namespaces' scopes again and notes them as any read does."""
     if not pages:
         return _NO_REPLACERS
     # Imported here: the item links read reaches this module through its imports.
@@ -263,23 +273,49 @@ async def _replacers(org: str, pages: set[Address]) -> _Replacers:
 
 async def _judged_replacers(org: str, pages: set[Address]) -> _Replacers:
     by_namespace = link_targets.by_namespace(pages)
-    found = await asyncio.gather(
-        *(documents.label_hidden(org, ns, uris) for ns, uris in by_namespace.items())
-    )
+    with namespace_labels.judged_apart():
+        hidden_uris = await asyncio.gather(
+            *(_label_hidden(org, ns, uris) for ns, uris in by_namespace.items())
+        )
     hidden = frozenset(
-        (ns, uri) for ns, uris in zip(by_namespace, found, strict=True) for uri in uris
+        (ns, uri) for ns, uris in zip(by_namespace, hidden_uris, strict=True) for uri in uris
     )
     shown = pages - hidden
     if not shown:
-        return _Replacers(hidden, set(), {})
-    readable, live = await asyncio.gather(
-        link_targets.readable_rows(org, shown), titles(org, sorted(shown))
+        return _Replacers(hidden, frozenset(), {})
+    readable = frozenset(await link_targets.readable_rows(org, shown))
+    titled, unread = await asyncio.gather(
+        _titles(org, readable), _live_apart(org, shown - readable)
     )
-    return _Replacers(hidden, readable, live)
+    return _Replacers(hidden, readable, {**unread, **titled})
+
+
+async def _titles(org: str, addresses: Collection[Address]) -> dict[Address, str]:
+    """`titles` of `addresses`; nothing is read for none."""
+    return await titles(org, sorted(addresses)) if addresses else {}
+
+
+async def _live_apart(org: str, addresses: Collection[Address]) -> dict[Address, str]:
+    """`titles` of `addresses`, replacers the reader may not read, of which only whether
+    each is live is served: the label scopes the read builds keep nothing on the request
+    (`namespace_labels.judged_apart`), as no row of their namespaces is served."""
+    if not addresses:
+        return {}
+    with namespace_labels.judged_apart():
+        return await titles(org, sorted(addresses))
+
+
+async def _label_hidden(org: str, namespace: str, uris: list[str]) -> set[str]:
+    """The addresses among `uris`, of `namespace`, whose newest row a label hides from the
+    reader (`documents.label_hidden`), a read per form field's worth of them."""
+    hidden: set[str] = set()
+    for part in ch_params.chunks(uris):
+        hidden |= await documents.label_hidden(org, namespace, part)
+    return hidden
 
 
 def _replaced_by(
-    naming: Sequence[LinkRow], readable: set[Address], live: Mapping[Address, str]
+    naming: Sequence[LinkRow], readable: Collection[Address], live: Mapping[Address, str]
 ) -> dict[Key, ServedReplacer]:
     """Each replaced document's replacer: of the live ones with a live edge, one the
     reader reads first, then the newest edge."""
@@ -297,7 +333,9 @@ def _replaced_by(
     return {t: _replacer(e, readable, live) for t, e in chosen.items()}
 
 
-def _replacer(edge: LinkRow, readable: set[Address], live: Mapping[Address, str]) -> ServedReplacer:
+def _replacer(
+    edge: LinkRow, readable: Collection[Address], live: Mapping[Address, str]
+) -> ServedReplacer:
     at = (edge["namespace"], edge["source_uri"])
     if at not in readable:
         return ServedReplacer(False)

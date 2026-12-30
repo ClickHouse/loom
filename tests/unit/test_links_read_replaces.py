@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core import ch_params
 from server.knowledge.app import copy_freshness, link_targets, links_read
 from server.knowledge.app.links_read import PageLinks
 from server.knowledge.domain import document_links as rules
@@ -225,6 +226,47 @@ async def test_a_failed_replacers_read_serves_none_and_says_so(
     monkeypatch.setattr(document_links, "naming", naming)
     assert await links_read.replacers(ORG, [OLD]) == {}
     assert degradations.current() == ["knowledge: links_unread (OSError)"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_label_check_of_the_replacers_serves_no_links_and_says_so(
+    world: dict[str, set[tuple[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a label check of the replacers that cannot read their rows serves the
+    page's links whole: a replacer it could not judge may be one a label hides."""
+    page = ("team", "kb/new.md")
+    world["readable"] = world["live"] = {page}
+
+    async def label_hidden(*_a: Any, **_k: Any) -> set[str]:
+        raise OSError("documents unread")
+
+    monkeypatch.setattr(documents, "label_hidden", label_hidden)
+    links = PageLinks({}, [_link(page, OLD, version=1)])
+    assert await links_read.serve_read(ORG, links) is links_read.LINKS_UNREAD
+    assert degradations.current() == ["knowledge: links_unread (OSError)"]
+
+
+@pytest.mark.asyncio
+async def test_the_label_check_of_the_replacers_sends_a_form_field_of_addresses_at_most(
+    world: dict[str, set[tuple[str, str]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the label check binds every replacer address of a namespace as one
+    parameter: past a form field's worth ClickHouse refuses it, and the read serves no
+    links."""
+    uris = [f"kb/replacers/{i:05d}-{'x' * 40}.md" for i in range(2_000)]
+    world["readable"] = world["live"] = {("team", u) for u in uris}
+    sent: list[tuple[str, list[str]]] = []
+
+    async def label_hidden(org: str, namespace: str, source_uris: Any, **_: Any) -> set[str]:
+        sent.append((namespace, list(source_uris)))
+        return set()
+
+    monkeypatch.setattr(documents, "label_hidden", label_hidden)
+    naming = [_link(("team", u), (NS, f"kb/old-{i}.md"), version=1) for i, u in enumerate(uris)]
+    served = await links_read.serve(ORG, PageLinks({}, naming))
+    assert len(served.replaced_by) == len(uris)
+    assert sent == [("team", part) for part in ch_params.chunks(sorted(uris))]
+    assert len(sent) > 1
 
 
 @pytest.mark.asyncio
