@@ -33,6 +33,7 @@ import {
 } from "../lib/doc-context.mjs";
 import { sectionFinder, textSha256 } from "../lib/doc-sections.mjs";
 import { READ_LOOKUP_TIMEOUT_MS, lookupFileContext, targetPath, targetPaths } from "../lib/file-context.mjs";
+import { realPath } from "../lib/loom-client.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 import { placeCache, seedCache } from "./seeded-cache.mjs";
@@ -206,7 +207,7 @@ function tokenSource() {
 /** A checkout of the `widgets` repository with FILE and the Markdown `markdown`
  *  names, and a home and tmp dir of its own. {dir, tmp, blob, commit, done}. */
 function sandbox({ markdown = ["docs/specs/auth.md"], more = [] } = {}) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-doc-ctx-")));
+  const dir = realPath(fs.mkdtempSync(path.join(os.tmpdir(), "loom-doc-ctx-")));
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-doc-ctx-tmp-")));
   const write = (rel, text) => {
     fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });

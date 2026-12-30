@@ -53,6 +53,7 @@ async def test_a_pushed_set_counts_the_documents_every_reader_may_read(
                 "source_uri": f"https://example.com/chat/{part}/{i}",
                 "content": f"Thread {part}-{i} of the release channel.",
                 "tags": ["archive:chat"],
+                "labels": [],  # content from outside Loom
             }
             for i in range(BATCH)
         ]

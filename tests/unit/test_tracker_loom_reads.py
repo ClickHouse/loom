@@ -241,6 +241,36 @@ def test_an_item_reach_admits_what_the_item_scope_admits() -> None:
     assert not standard.admits(naming.shadow_of("vault"), ref(1))
 
 
+async def test_a_labelled_item_s_link_is_an_edge_for_a_reader_of_its_label_set(world) -> None:
+    """An item stored in a read namespace's derived shadow is in reach through its target
+    (`ItemReach.admits`), and its label scope decides whether its links are edges, from
+    either end. Fails when a labelled item is no seed and its links no edges for a reader
+    of its set, or when they are edges for a reader of another set."""
+    from server.core import naming
+
+    shadow = naming.shadow_of("team")
+    world.doc(issue(8), ns=shadow, label_set_id=7)
+    world.doc(issue(12), ns=shadow, label_set_id=8)
+    world.link(issue(8), issue(8), issue(5), ns=shadow, relation="duplicate_of")
+    world.link(issue(12), issue(12), issue(5), ns=shadow, relation="duplicate_of")
+    world.link(issue(6), issue(6), issue(8), ns="team", relation="references")
+
+    world.shadows[shadow] = (7,)
+    reader = await _source().edges_from(tl.ORG, tl.NAMESPACE, [ref(5), ref(8)])
+    world.shadows[shadow] = (9,)
+    other = await _source().edges_from(tl.ORG, tl.NAMESPACE, [ref(5), ref(8)])
+
+    labelled = {
+        ("duplicate_of", ref(5), "in", "github_issue", ref(8)),
+        ("duplicate_of", ref(8), "out", "github_issue", ref(5)),
+        ("references", ref(8), "in", "github_issue", ref(6)),
+    }
+    assert labelled <= _view(reader)
+    assert not {e for e in _view(reader) if ref(12) in e}
+    assert not {e for e in _view(other) if ref(8) in e or ref(12) in e}
+    assert _view(other) == _view(reader) - labelled
+
+
 # --- an item's document: located, fetched ---------------------------------------------
 
 

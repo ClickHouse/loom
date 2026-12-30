@@ -241,6 +241,16 @@ def test_payment_and_identity_numbers_are_labelled_on_write(
             "trimmed": {},
             "summary": "Searched memory.",
         },
+        "applied": [
+            {
+                "field": "include_per_item",
+                "requested": None,
+                "served": {"items": "admitted", "rows": "own"},
+                "setting": None,
+                "reason": "left_out",
+                "left_out": 0,
+            }
+        ],
         "unchanged": False,
         "value": value,
         "memory_type": "semantic",

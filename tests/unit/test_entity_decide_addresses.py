@@ -65,14 +65,14 @@ def _ms(row: PairRow) -> int:
 
 
 class _Scope:
-    """The links read's scope: the namespaces its owners may be stored in, the mirrors it
-    reads and the namespace each mirrored source's copies show."""
+    """The links read's scope: the namespaces its label condition is taken over, the
+    mirrors it reads and the namespace each mirrored source's copies show."""
 
     def __init__(self) -> None:
         self.mirrors: tuple[str, ...] = ()
         self.plan = SimpleNamespace(sources={})
 
-    def owner_namespaces(self) -> list[str]:
+    def label_targets(self) -> list[str]:
         return sorted({"docs", NS, *self.mirrors})
 
 
@@ -234,19 +234,19 @@ class Desk:
             return self.scope
 
         async def mention_ends(
-            org: str, keys: Sequence[int], readable: Sequence[str], *, limit: int
+            org: str, keys: Sequence[int], targets: Sequence[str], *, limit: int
         ) -> tuple[list[entity_link_reads.MentionEnd], int]:
-            self.mention_reads.append((list(readable), limit))
-            rows = [m for m in self.mentions if m.end_key in keys and m.namespace in readable]
+            self.mention_reads.append((list(targets), limit))
+            rows = [m for m in self.mentions if m.end_key in keys and m.namespace in targets]
             return rows[:limit], len(rows[:limit])
 
         async def mention_examples(
-            org: str, keys: Sequence[int], readable: Sequence[str]
+            org: str, keys: Sequence[int], targets: Sequence[str]
         ) -> dict[int, list[entity_link_reads.MentionEnd]]:
             self.example_reads += 1
             out: dict[int, list[entity_link_reads.MentionEnd]] = {}
             for m in self.mentions:
-                if m.end_key in keys and m.namespace in readable:
+                if m.end_key in keys and m.namespace in targets:
                     out.setdefault(m.end_key, []).append(m)
             return {k: ends[:3] for k, ends in out.items()}
 

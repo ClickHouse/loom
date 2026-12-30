@@ -69,6 +69,15 @@ class Source:
         }
 
 
+def add_defer_wider_access(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--defer-wider-access",
+        action="store_true",
+        help="Leave turns with extra destination reader grants pending. Apply exits 3 "
+        "while turns remain. Keep the bundle and retry after correcting the grants",
+    )
+
+
 def add_merge_parser(isub: Any, run: Any) -> None:
     m = isub.add_parser(
         "merge",
@@ -144,6 +153,7 @@ def add_merge_parser(isub: Any, run: Any) -> None:
         "matching mirrored documents",
     )
     add_erasure_wait(m, requires="With --from-env. ")
+    add_defer_wider_access(m)
     m.add_argument(
         "--map",
         type=Path,
@@ -289,7 +299,13 @@ def run_merge(args: argparse.Namespace) -> int:
         bundle = _prepare(src, work, map_text, args.from_token_file)
     else:
         bundle = _prepared(src, work, map_text)
-    rc = _import(bundle, work / MAP, dry_run=args.dry_run, expect_plan=args.expect_plan)
+    rc = _import(
+        bundle,
+        work / MAP,
+        dry_run=args.dry_run,
+        expect_plan=args.expect_plan,
+        defer_wider_access=args.defer_wider_access,
+    )
     if rc == 0 and args.dry_run:
         held = "" if src.kind == "bundle" else f"the bundle waits in {work / BUNDLE}, and "
         print(f"{held}--apply writes this plan from it", file=sys.stderr)
@@ -443,10 +459,18 @@ def _token(path: Path) -> str:
     return token
 
 
-def _import(bundle: Path, map_file: Path, *, dry_run: bool, expect_plan: str) -> int:
+def _import(
+    bundle: Path, map_file: Path, *, dry_run: bool, expect_plan: str, defer_wider_access: bool
+) -> int:
     from server.cli.instance import cmd_import
 
-    args = argparse.Namespace(bundle=bundle, map=map_file, dry_run=dry_run, expect_plan=expect_plan)
+    args = argparse.Namespace(
+        bundle=bundle,
+        map=map_file,
+        dry_run=dry_run,
+        expect_plan=expect_plan,
+        defer_wider_access=defer_wider_access,
+    )
     return cmd_import(args)
 
 

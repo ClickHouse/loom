@@ -106,8 +106,8 @@ async def test_a_participant_confirms_and_a_person_not_on_the_list_is_told_why(
     assert seen["review_refusals"] == WRITER_ONLY
     # A participant who may not edit is told to send the decision to someone who can.
     send_the_link = (
-        "You attended this meeting, but fixing this decision needs write access to this"
-        " namespace. Send its link to someone who can edit there."
+        "You attended this meeting in calls, but fixing this decision needs write access to"
+        " this namespace. Send its link to someone who can edit there."
     )
     assert seen["review_refusal_text"] == {"correct": send_the_link, "reject": send_the_link}
     assert ANA not in str(seen)  # the list is matched, never served
@@ -190,13 +190,15 @@ async def test_a_name_on_the_attendee_list_never_matches(
     assert by_name["review_refusals"] == {"confirm": "not_participant", **WRITER_ONLY}, by_name
     assert by_name["caller_participant"] is False and by_name["review_actions"] == []
     assert by_name["review_refusal_text"]["confirm"].startswith(
-        "You have no verified email in Loom, so Loom can't find you on this meeting's"
-        " attendee list."
+        "You have no verified email in Loom, so Loom can't find you on the attendee list of"
+        " this meeting in calls."
     ), by_name["review_refusal_text"]
     by_email = await people.call(CY, "memory.get_by_id", memory_id=memory_id)
     assert by_email["review_refusals"] == {"confirm": "not_participant", **WRITER_ONLY}, by_email
     said = by_email["review_refusal_text"]["confirm"]
-    assert said.startswith(f"You aren't on this meeting's attendee list as {CY}."), said
+    assert said.startswith(f"You aren't on the attendee list of this meeting in calls as {CY}."), (
+        said
+    )
     assert ANA not in json.dumps(by_name) + json.dumps(by_email)
     refused = await people.post(
         CY_BY_NAME,
@@ -215,7 +217,7 @@ async def test_a_slack_threads_participant_confirms_and_others_read_the_chat_wor
     """Fails when a Slack thread's participant is not offered confirm or is not told to
     send the link of a decision they may not edit, when a reader who did not take part
     is, or when a refusal of a chat decision names a meeting, an attendee or a thread
-    instead of the Slack conversation."""
+    instead of the chat conversation and its source."""
     ns = "eng-chat"
     listed = await lineage.add_thread(org, ns, [Participant("Ana Ruiz", ANA, "U0ANA")])
     unlisted = await lineage.add_thread(org, ns, [Participant("Ben", "", "U0BEN")])
@@ -228,8 +230,8 @@ async def test_a_slack_threads_participant_confirms_and_others_read_the_chat_wor
     assert (seen["review_actions"], seen["caller_participant"]) == (["confirm"], True), seen
     assert seen["review_refusals"] == WRITER_ONLY, seen
     send_the_link = (
-        "You took part in this Slack conversation, but fixing this decision needs write"
-        " access to this namespace. Send its link to someone who can edit there."
+        "You took part in this chat conversation in slack, but fixing this decision needs"
+        " write access to this namespace. Send its link to someone who can edit there."
     )
     assert seen["review_refusal_text"] == {"correct": send_the_link, "reject": send_the_link}
     out = await people.call(
@@ -248,10 +250,10 @@ async def test_a_slack_threads_participant_confirms_and_others_read_the_chat_wor
         nameless
     )
     assert other["review_refusal_text"]["confirm"].startswith(
-        f"You aren't among the people of this Slack conversation as {CY}."
+        f"You aren't among the people of this chat conversation in slack as {CY}."
     ), other["review_refusal_text"]
     assert nameless["review_refusal_text"]["confirm"].startswith(
-        "Loom has no emails for the people of this Slack conversation, so only people"
+        "Loom has no emails for the people of this chat conversation in slack, so only people"
     ), nameless["review_refusal_text"]
     for read in (other, nameless):
         text = read["review_refusal_text"]

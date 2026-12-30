@@ -4861,7 +4861,9 @@ holds more than half of the pool. The gauges `loom.ch.pool.share_in_use` and `sh
 count the share per process, and a request's ledger row carries `out_ch_share_wait_ms`, its
 longest wait for a share slot, `out_ch_share_peak`, the most share slots it held at once,
 and `out_ch_refused`, its statements refused with `OVERLOADED`, best-effort ones included (a
-lower bound: the stream and heartbeat gates are not counted).
+lower bound: the stream and heartbeat gates are not counted). A held request's row leaves
+out `out_ch_refused`, which grows with its statements
+([held rows](../guides/debugging.md#1-capture-the-requests-ids)).
 
 Reads also carry per-traffic-class settings from `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`
 (`production`, `interactive`, `bench`, `background`): `priority`, `max_threads`, and for

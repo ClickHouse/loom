@@ -442,6 +442,7 @@ async def test_an_expired_records_aliases_go_from_both_alias_tables_up_to_its_cu
         store._LIVE_ALIASES,
         {"org": org, "ns": NS, "owners": [gone]},
         key=("org", "namespace", "owner_uri"),
-        # A granule in each of the two parts holding the owner's rows: assertion, tombstone.
-        granules_max=2,
+        # The owner's rows are in two parts, the assertion's and the tombstone's, and a key
+        # that falls at a mark takes the granule before it too.
+        granules_max=4,
     )

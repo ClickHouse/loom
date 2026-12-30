@@ -31,7 +31,8 @@ def test_liveness_is_decided_in_one_place() -> None:
     only the predicate names it. One more statement does: a restore's fill of the index
     table copies retired ingestions that no erasure stamped, which the liveness predicate
     cannot select. So do the reads of a document's revisions, for the same reason: a retired
-    ingestion is one of them unless an erasure stamped it. So does the select of the
+    ingestion is one of them unless an erasure stamped it. So do the reads of the cutover
+    copy, which carries those revisions to a content shard. So does the select of the
     postings view: it leaves out only a chunk an erasure stamped, so an ingestion
     retired later keeps its postings and a restore writes none. So do the coded copy's
     fill and the counts and samples of the chunks it copies: the copy holds a retired
@@ -47,6 +48,7 @@ def test_liveness_is_decided_in_one_place() -> None:
         "server/core/vectors/index/copy_fill.py",
         "server/core/vectors/index/domain.py",
         "server/knowledge/store/past_time.py",
+        "server/knowledge/store/content_cutover.py",
         "server/knowledge/domain/chunk_terms.py",
         "server/core/schema/prechecks.py",
     }

@@ -69,7 +69,8 @@ async def test_tune_drafts_from_the_rows_and_changes_nothing(
             assert r.status_code == 200, (op, r.text[:400])
             return r.json()
 
-        # Eight double-encoded invoices tagged `billing`, and two plain rows.
+        # Eight double-encoded invoices tagged `billing`, and two plain rows. Each waits for
+        # its verdict, which would else change a row's status after the first snapshot.
         for n in range(8):
             await post(
                 "memory.set",
@@ -78,6 +79,7 @@ async def test_tune_drafts_from_the_rows_and_changes_nothing(
                     "memory_key": f"billing/inv-{n}",
                     "value": json.dumps({"invoice": n, "total": 10 * n}),
                     "tags": ["billing"],
+                    "wait_for_verdict": True,
                 },
             )
         for n in range(2):
@@ -88,6 +90,7 @@ async def test_tune_drafts_from_the_rows_and_changes_nothing(
                     "memory_key": f"billing/note-{n}",
                     "value": f"Invoices go out on day {n + 1}.",
                     "tags": ["billing"],
+                    "wait_for_verdict": True,
                 },
             )
 
