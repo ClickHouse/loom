@@ -269,6 +269,34 @@ async def _destination_label(
     return await write_mod.rewritten_label(set_input, source), False
 
 
+async def _labelled(input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow) -> bool:
+    """The destination's write labelled (`_destination_label`), and for a move that keeps a
+    redirect its refusals at the old key (`_refuse_redirect_beside`). Returns whether the
+    source's lock refuses the deletion the move may make in place of the redirect, which
+    the caller raises before anything is stored."""
+    set_input._label, set_input._label_carried = await _destination_label(input, set_input, source)
+    # A kind row whose label narrows the source's is stored apart: memory.set refuses it
+    # first, 422 `record`.
+    return (
+        input.keep_redirect
+        and not set_input._kind_row
+        and await _refuse_redirect_beside(set_input, source)
+    )
+
+
+async def _labelled_for_move(
+    input: MemoryMoveInput, set_input: MemorySetInput, source: MemoryRow
+) -> None:
+    """The destination's write labelled for the move (`_labelled`), a refused label counted
+    as memory.set's."""
+    with write_mod.outcome_counted(set_input):
+        lock_refuses_deletion = await _labelled(input, set_input, source)
+    if lock_refuses_deletion:
+        # The source may be deleted with no redirect: its lock refuses that as it refuses
+        # a move without one, outside the write's outcomes.
+        _lock.assert_unlocked(source, "delete", op=MEMORY_MOVE)
+
+
 @dataclass(frozen=True, slots=True)
 class _EdgeMove:
     """What a move does with the watched edges of its keys: whether the destination
@@ -283,6 +311,20 @@ class _EdgeMove:
     edges_refreshed: tuple[CarriedEdge, ...] = ()
     old_edges_kept: bool = False
     rows_sharing_edges: int = 0
+
+
+def _trace_moved(set_input: MemorySetInput, source: MemoryRow, edges: _EdgeMove) -> None:
+    """The destination's `source_trace`: the lineage marker when it carries the source's
+    edges, and the set-aside prefix for a decision set aside at the new key."""
+    trace = set_input.source_trace
+    if edges.marked:
+        trace = move_trace(trace, str(source.memory_id), source.memory_key)
+    if _set_aside_decision(set_input):
+        # The destination sets the decision aside at the new key, so it carries the prefix
+        # that marks such a version (`SET_ASIDE_TRACE`).
+        trace = set_aside_trace(trace)
+    if trace != set_input.source_trace:
+        set_input._trace = trace
 
 
 async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
@@ -882,15 +924,7 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         await require_kinds_open()
     ch = get_client()
     edges = await _edge_move(source, input.to_key, ch)
-    trace = set_input.source_trace
-    if edges.marked:
-        trace = move_trace(trace, str(source.memory_id), source.memory_key)
-    if _set_aside_decision(set_input):
-        # The destination sets the decision aside at the new key, so it carries the prefix
-        # that marks such a version (`SET_ASIDE_TRACE`).
-        trace = set_aside_trace(trace)
-    if trace != set_input.source_trace:
-        set_input._trace = trace
+    _trace_moved(set_input, source, edges)
     # The row goes on applying where it did, whatever scope the same text has at the new key.
     set_input._states_scope = True
     # The row it renames: held to its width, and for a value to its readers.
@@ -903,21 +937,7 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     set_input._kind_row = labels.is_kind_row(set_input.memory_type, set_input.tags) or (
         input.keep_redirect and labels.is_kind_row(source.memory_type, source.tags)
     )
-    with write_mod.outcome_counted(set_input):  # a refused label is counted as memory.set's
-        set_input._label, set_input._label_carried = await _destination_label(
-            input, set_input, source
-        )
-        # A kind row whose label narrows the source's is stored apart: memory.set refuses
-        # it first, 422 `record`.
-        lock_refuses_deletion = (
-            input.keep_redirect
-            and not set_input._kind_row
-            and await _refuse_redirect_beside(set_input, source)
-        )
-    if lock_refuses_deletion:
-        # The source may be deleted with no redirect: its lock refuses that as it refuses
-        # a move without one, above, outside the write's outcomes.
-        _lock.assert_unlocked(source, "delete", op=MEMORY_MOVE)
+    await _labelled_for_move(input, set_input, source)
     if served_content_sha256(set_input.value) == served_content_sha256(source.value):
         # The text keeps the pin it had, whoever renames it.
         set_input._carried_pin = await app_provenance.carried_pin(source)
