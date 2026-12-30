@@ -170,7 +170,7 @@ def label_sets(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def _recorded(served: request_work.Served) -> set[str]:
     """What the run's record of `served` adds to a write's label beside its namespaces."""
-    entries, _ = await run_reads.label_entries(ORG, served)
+    entries, _ = await run_reads.label_entries(ORG, served, op="knowledge.get")
     return {f"{e.namespace}#{e.incarnation}" for e in entries}
 
 
