@@ -10,7 +10,8 @@ counts, their parameters, the answer and its coverage are those of a namespace w
 that key. A key whose hidden head does not decide, above a version the reader reads, is
 still named and listed. The heads the history holds no readable row of are read by the
 real statement (`store.heads_behind`). A read by key and `memory.history` beside a hidden
-version answer as without it too."""
+version answer as without it too, and a hidden version takes none of the places of the
+versions one read walks of a key."""
 
 from __future__ import annotations
 
@@ -911,3 +912,137 @@ def test_a_scope_with_nothing_to_leave_out_names_keys_with_the_plain_statement(
     )
     assert "admitted" not in sql and "temporal_anchor" not in sql
     assert "w_s" not in params
+
+
+# The first version stamp of a key with a long history, and the stamps between two of its
+# versions, so a hidden version fits between any two.
+_LONG_FROM, _STEP = record_bound_ns(_WRITTEN), 10
+_KEY_M = ("a", "-", "-", "m")
+
+
+def _long(count: int, *, first_holds: bool) -> tuple[str, ...]:
+    """`count` versions of `m` the reader reads, `_STEP` stamps apart, each stated to hold
+    from after the time asked, the lowest from its first write when `first_holds`."""
+    return tuple(
+        _values(
+            NS,
+            "m",
+            _SHARED,
+            version=_LONG_FROM + i * _STEP,
+            valid_at=None if first_holds and i == 0 else _LATER,
+        )
+        for i in range(count)
+    )
+
+
+# The versions of the cap whose lowest one decides about the time asked (`served_below`),
+# and one fewer, none of which decides (`one_short`).
+_CAP_SHAPES = {
+    "served_below": past_time.store.VERSIONS_PER_KEY,
+    "one_short": past_time.store.VERSIONS_PER_KEY - 1,
+}
+
+
+@pytest.mark.parametrize("shape", list(_CAP_SHAPES))
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_hidden_version_takes_no_place_among_the_versions_a_read_by_key_walks(
+    clickhouse: Any, way: str, shape: str
+) -> None:
+    """About a world time, a key whose readable versions all start after it but the
+    lowest (`served_below`, as many as one read walks) or every one (`one_short`, one
+    fewer), with a hidden version below the newest of them that starts after it too,
+    answers and sends the statements, with their parameters, as in the namespace without
+    the hidden version: with the lowest version, and with no version and no gap. Fails
+    when the versions one read walks count the hidden version: the lowest readable
+    version is left unread, so the key answers with no version and a `cut` gap, and a
+    key one short of the cap answers with that gap too."""
+    count = _CAP_SHAPES[shape]
+    readable = _long(count, first_holds=shape == "served_below")
+    hidden = _hidden(way, version=_LONG_FROM + (count - 1) * _STEP - _STEP // 2, valid_at=_LATER)
+    today = _values(NS, "m", _SHARED, at=_LATER)
+    with_hidden = await _read_key(
+        clickhouse, (*readable, hidden, today), (today, hidden), _ASKED, _ASKED
+    )
+    without = await _read_key(clickhouse, (*readable, today), (today,), _ASKED, _ASKED)
+    if shape == "served_below":
+        assert without[0][:2] == ("value", _LONG_FROM)
+    else:
+        assert without[0][0] == "no_recorded_assertion" and without[0][5] == []
+    assert with_hidden == without
+
+
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_list_counts_no_cut_for_a_hidden_version_among_a_keys_versions(
+    clickhouse: Any, way: str
+) -> None:
+    """About a world time, a list over a key one version short of what one read walks,
+    none of which starts by then, below a hidden version that starts after it too,
+    answers and counts, with the statements the request counts and their parameters, as
+    in the namespace without the hidden version: the key is not listed and no gap counts
+    it. Fails when the versions one read walks count the hidden version: the key's list
+    is full, so the page counts the key under `cut`."""
+    readable = _long(_CAP_SHAPES["one_short"], first_holds=False)
+    hidden = _hidden(way, version=_LONG_FROM + len(readable) * _STEP, valid_at=_LATER)
+    today = _values(NS, "m", _SHARED, at=_LATER)
+    runs = [
+        await _list(
+            clickhouse,
+            _setup(*_READABLE, *readable, *extra, today, heads=(*_READABLE, today, *extra)),
+            world_time=True,
+            limit=10,
+        )
+        for extra in ((hidden,), ())
+    ]
+    pages_without = runs[1][0]
+    assert _listed(pages_without) == ["a", "z"]
+    assert "cut" not in [g["reason"] for page, _ in pages_without for g in page["coverage"]["gaps"]]
+    assert runs[0] == runs[1]
+
+
+# A read of named versions: the versions of `m` the reader reads, and where the hidden one
+# sits among them. `between` puts it below the newest of one fewer than the cap, and the
+# read asks for the newest and the lowest; `above` puts it above the newest of the cap, and
+# the read asks for it and the newest.
+_NAMED_SHAPES = ("between", "above")
+
+
+@pytest.mark.parametrize("shape", _NAMED_SHAPES)
+@pytest.mark.parametrize("way", _HIDDEN)
+async def test_a_read_of_named_versions_sends_the_statements_of_a_namespace_without_a_hidden_one(
+    clickhouse: Any, way: str, shape: str
+) -> None:
+    """A read of named versions of a key with a hidden version among the versions at or
+    below the newest one asked sends the statements, with their parameters, and answers
+    each readable version asked as in the namespace without the hidden version. Fails
+    when whether the key's list is full, and whether a version asked is below its newest,
+    count the hidden version: the list of one fewer than the cap with the hidden version
+    reads as full, and the hidden version above the cap reads as its newest, so the read
+    reads the key a second time at the lower version asked."""
+    cap = past_time.store.VERSIONS_PER_KEY
+    count = cap - 1 if shape == "between" else cap
+    readable = _long(count, first_holds=False)
+    newest = _LONG_FROM + (count - 1) * _STEP
+    if shape == "between":
+        stamp = newest - _STEP // 2
+        asked = [(_KEY_M, newest), (_KEY_M, _LONG_FROM)]
+    else:
+        stamp = newest + _STEP
+        asked = [(_KEY_M, stamp), (_KEY_M, newest)]
+    hidden = _hidden(way, version=stamp)
+    today = _values(NS, "m", _SHARED, at=_LATER)
+
+    async def read(versions: tuple[str, ...], heads: tuple[str, ...]) -> Any:
+        ch = clickhouse(_setup(*versions, heads=heads))
+        with request_work.http_owner({}):
+            out = await past_time.read_versions(ORG, NS, asked, started_s=int(_NOW.timestamp()))
+        readable_asked = [target for target in asked if target[1] != stamp]
+        answers = [
+            (out.answers[t].verdict, out.answers[t].dropped, sorted(out.answers[t].gaps))
+            for t in readable_asked
+        ]
+        return answers, ch.counted()
+
+    with_hidden = await read((*readable, hidden, today), (today, hidden))
+    without = await read((*readable, today), (today,))
+    assert [verdict for verdict, _, _ in without[0]] == ["value"] * len(without[0])
+    assert with_hidden == without

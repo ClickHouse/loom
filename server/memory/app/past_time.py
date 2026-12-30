@@ -374,8 +374,9 @@ def judge(
     so a hidden version never gives its place to the version below it. Of rows that share
     a version, those `label` admits are walked first, so a hidden row of the version that
     decides gives its place to a readable one, as it would were it never written. The
-    fields of the answer, and the version a list judges a key the rule served nothing of
-    by (`newest`), are read from the versions `label` admits alone."""
+    fields of the answer, the version a list judges a key the rule served nothing of by
+    (`newest`), and whether the versions read may leave out one below them (`cut`) are
+    read from the versions `label` admits alone."""
     judged = sorted(
         ((r, label_scope.admits(r, label)) for r in rows),
         key=lambda pair: (pair[0].version, pair[1]),
@@ -401,14 +402,16 @@ def judge(
         return absent("retention_window", verdict="not_retained")
     if state == "pending" or bounds is None or head is None:
         return absent("pending", verdict="pending")
-    # A full page may leave versions below it unread: the answer can be cut.
-    truncated = len(rows) >= store.VERSIONS_PER_KEY
+    # A full page may leave versions below it unread: the answer can be cut. The page
+    # counts the versions the request may read (`store.versions_at`), so a hidden one
+    # neither fills it nor marks it cut.
+    truncated = len(readable) >= store.VERSIONS_PER_KEY
     # A version of an earlier life of the key that the window has removed. Within a
     # life `created_at` does not rise as the version falls, so when the window has
-    # removed the lowest version read it has removed every unread one below it, and
-    # the page is not cut. A restored snapshot can carry an older `created_at` at a
-    # newer version; the answer there is still `not_retained`, which serves nothing.
-    if truncated and aged_out(min(rows, key=lambda r: r.version).created_at, window, now):
+    # removed the lowest readable version read it has removed every unread one below
+    # it, and the page is not cut. A restored snapshot can carry an older `created_at`
+    # at a newer version; the answer there is still `not_retained`, which serves nothing.
+    if truncated and aged_out(min(readable, key=lambda r: r.version).created_at, window, now):
         truncated = False
     rows = [r for r in rows if not aged_out(r.created_at, window, now)]
     readable = [r for r in readable if not aged_out(r.created_at, window, now)]
@@ -877,8 +880,9 @@ def _holds(rows: Sequence[MemoryRow], label: LabelScope) -> bool:
     so, and a read with no time field takes the caller's own head only where the label
     scope admits it: an identity whose newest version under each name is one the request
     may not read holds nothing, whatever older version it may read, and a read by key
-    widens past it. `rows` are at most `store.VERSIONS_PER_KEY` of the newest versions
-    across the names, so a name whose newest version is below them counts for nothing."""
+    widens past it. `rows` are the newest `store.VERSIONS_PER_KEY` versions across the
+    names that the request may read, with the hidden ones above the lowest of them, so a
+    name whose newest version is below them counts for nothing."""
     newest: dict[str, MemoryRow] = {}
     for r in rows:
         if r.namespace not in newest or r.version > newest[r.namespace].version:
@@ -1267,13 +1271,14 @@ async def read_versions(
     one asked: a version a consolidation wrote below it hides the key under a user's
     erasure, as it does from a read by key. One statement reads them, the versions
     asked whole and every other with no text (`store.versions_naming`). A version asked
-    below the newest of a key's full list of `VERSIONS_PER_KEY` versions is read a
-    second time, at that version. A version the history no longer holds, and a key
-    those guards hide, answer as a version that never existed. A version of `guards`
-    is read for the guards of its key alone: it is judged as the others are, over the
-    key's versions at or below it, and its text is not read. `started_s` is when the
-    request began reading: an erasure unfinished then, or finished since, fences.
-    Nothing is written. A store, a ledger or a probe that fails fails the request."""
+    below the newest readable version of a key's full list of `VERSIONS_PER_KEY`
+    versions the request may read is read a second time, at that version. A version the
+    history no longer holds, and a key those guards hide, answer as a version that never
+    existed. A version of `guards` is read for the guards of its key alone: it is judged
+    as the others are, over the key's versions at or below it, and its text is not read.
+    `started_s` is when the request began reading: an erasure unfinished then, or
+    finished since, fences. Nothing is written. A store, a ledger or a probe that fails
+    fails the request."""
     now = utc_now()
     bare = set(guards) - set(asked)
     asked = list(dict.fromkeys([*asked, *guards]))
@@ -1294,13 +1299,16 @@ async def read_versions(
             else {}
         )
         # A key's list holds its newest `VERSIONS_PER_KEY` versions at or below
-        # `highest`. A version asked below the newest of a full list may have versions
-        # below it that the list left out, so the key is read again at that version:
-        # the fence then judges it over the versions a read by key at it holds.
+        # `highest` that the request may read, with the hidden ones above the lowest of
+        # them. A version asked below the newest readable one of a full list may have
+        # versions below it that the list left out, so the key is read again at that
+        # version: the fence then judges it over the versions a read by key at it holds.
+        # A hidden version neither fills a list nor stands above the version asked.
+        label = await label_scope.scope(org, [namespace])
         short: dict[int, set[KeyId]] = {}
         for key, version in asked:
-            held = versions.get(key, [])
-            if len(held) >= store.VERSIONS_PER_KEY and version < held[0].version:
+            readable = [r.version for r in versions.get(key, []) if label_scope.admits(r, label)]
+            if len(readable) >= store.VERSIONS_PER_KEY and version < max(readable):
                 short.setdefault(version, set()).add(key)
         for version, keys in short.items():
             # Every version asked of these keys is named again: one this read holds
@@ -1345,7 +1353,8 @@ _NARROW_LIST = "a prefix, an agent, a user or a session"
 _FURTHER_READ_GROWTH = 4
 # The most keys a page names in one statement, judges at once and walks at once: above
 # the first read of the largest page memory.list takes.
-# not a setting: bounds the versions one walk holds in this process (`VERSIONS_PER_KEY` a key)
+# not a setting: bounds the versions one walk holds in this process (`VERSIONS_PER_KEY` a
+# key that the request may read, with the hidden ones above the lowest of them)
 _READ_KEYS_MAX = 4096
 # The most keys one page judges and does not list: as many as the largest page lists.
 # A key the guards drop is not counted, so a dropped key moves no page's end.

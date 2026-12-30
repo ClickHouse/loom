@@ -1344,11 +1344,9 @@ The other labelled tables follow the same placement:
   the naming statement with `as_of` their start columns too, so the rows and bytes they
   add to `Server-Timing` still grow with hidden versions. Some keys whose deciding version
   is hidden are still named, read and then dropped: with `as_of`, a key whose head starts
-  after the world time and whose readable live version does not decide, which also answers
-  with a `cut` gap and counts toward the 1,000 keys a page judges without listing when its
-  256 newest counted versions are hidden and none of them decides. A key readable at the
-  bound whose every head today is hidden is named too, and the head check drops it. One
-  key the read lists is not named: a hidden version a restore wrote with a snapshot's
+  after the world time and whose readable live version does not decide. A key readable at
+  the bound whose every head today is hidden is named too, and the head check drops it.
+  One key the read lists is not named: a hidden version a restore wrote with a snapshot's
   older first write, the head at the bound, whose first write the retention window has
   passed but not that of a readable version below it. The read drops the restored version
   before the rule runs and serves the one below, while the statement judges the restored
@@ -1362,7 +1360,14 @@ The other labelled tables follow the same placement:
   (`past_time.bounds_and_heads`) and the identity a read by key widens to
   (`past_time.holders_at`) read the ones the condition leaves out too, since the guards
   judge the version that decides whatever the caller may read: the bytes read that
-  `Server-Timing` sums for such a key grow with its hidden versions by design. A read by
+  `Server-Timing` sums for such a key grow with its hidden versions by design. Their cap of
+  256 versions a key counts the versions the condition admits alone
+  (`past_time._versions_sql`): a key's versions are read down to its 256th readable one,
+  with every hidden version above it, so a hidden version neither takes the place of a
+  readable one nor fills the list. Whether a read is `cut`, and whether a read of named
+  versions reads a key again below a full list (`app.past_time.read_versions`), are judged
+  by the readable versions read alone. The rows such a statement returns, and the memory
+  it holds, grow with the hidden versions above that readable one. A read by
   key at a past time widens past the caller's own identity when that identity's newest
   version at the bound under each of the namespace's names is one the condition leaves out
   (`past_time._holds`), as `past_time.holders_at` judges every other identity and as a

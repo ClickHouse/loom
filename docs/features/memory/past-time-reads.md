@@ -173,23 +173,26 @@ does not read is listed at `none` with a reason and is not a gap.
 Naming them does not make an answer incomplete. A provider fallback named in `degraded`
 does: a search whose query could not be embedded lists `cut`.
 
-| Gap reason                | When it is listed                                                                                                                                                                           | What a caller does                                                      |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `before_retained_history` | The record time is older than the oldest version of the namespace the caller may read.                                                                                                      | Ask about a time at or after `retained_from`.                           |
-| `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left.                                                                                  | Nothing: the versions were removed with their keys.                     |
-| `not_recorded`            | History of this kind, or of an item in the answer, was never recorded: a document restored with no recorded delete time, a run's served item with no retained revision.                     | Treat the item as unknown for that time.                                |
-| `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                                                                                                          | Ask again once the [settle window](#consistency) has passed.            |
-| `cut`                     | No version one read counted decides, and the key holds at least as many versions at or below the record time as one read counts. On a search, candidates ran out or one leg answered alone. | Read the key by `version`, page `memory.history`, or narrow the search. |
-| `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                                                                                                                | Send `stated_dates_only` to leave them out.                             |
-| `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.                                                                                       | Read the key by its key.                                                |
-| `todays`                  | Today's state stands in for part of the content: a graph read, or a document's passages of an earlier ingestion.                                                                            | Read the answer as today's where `todays` and the kind's level say so.  |
+| Gap reason                | When it is listed                                                                                                                                                                                               | What a caller does                                                      |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `before_retained_history` | The record time is older than the oldest version of the namespace the caller may read.                                                                                                                          | Ask about a time at or after `retained_from`.                           |
+| `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left.                                                                                                      | Nothing: the versions were removed with their keys.                     |
+| `not_recorded`            | History of this kind, or of an item in the answer, was never recorded: a document restored with no recorded delete time, a run's served item with no retained revision.                                         | Treat the item as unknown for that time.                                |
+| `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                                                                                                                              | Ask again once the [settle window](#consistency) has passed.            |
+| `cut`                     | No version one read counted decides, and the key holds at least as many versions the caller may read at or below the record time as one read counts. On a search, candidates ran out or one leg answered alone. | Read the key by `version`, page `memory.history`, or narrow the search. |
+| `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                                                                                                                                    | Send `stated_dates_only` to leave them out.                             |
+| `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.                                                                                                           | Read the key by its key.                                                |
+| `todays`                  | Today's state stands in for part of the content: a graph read, or a document's passages of an earlier ingestion.                                                                                                | Read the answer as today's where `todays` and the kind's level say so.  |
 
 Every coverage sentence ends with the same two sentences: "Content removed on request
 or by a retention window is not returned. Access is checked as of now."
 
-One read counts a key's newest 256 versions at or below the record time. `cut` is listed
-for a key that holds at least that many, on a read by key and on a list alike, and only
-when none of the 256 decides it.
+One read counts a key's newest 256 versions at or below the record time that the
+caller may read, and reads with them every version it may not read above the lowest of
+them. `cut` is listed for a key that holds at least 256 versions the caller may read, on
+a read by key and on a list alike, and only when none of the versions read decides it. A
+version the caller may not read takes none of the 256 places, so it changes neither which
+version answers nor whether `cut` is listed.
 
 A gap of a list carries `count`, the number of the page's keys it applies to. A list
 counts a key under `below_precision` when the two rows differ in status, delete stamp
@@ -1149,14 +1152,14 @@ A past-time read is a caller-shaped read: each statement runs under the deployme
 ceilings for one request, and a read that passes one is refused with a 422, never
 answered in part ([configuration](../../reference/configuration.md)).
 
-| Limit                                               | Setting or bound                           | Default       |
-| --------------------------------------------------- | ------------------------------------------ | ------------- |
-| Rows one statement may read                         | `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`   | 500,000,000   |
-| Seconds one statement may run                       | `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`    | 30            |
-| Bytes of memory one statement may use               | `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`   | 4,000,000,000 |
-| Versions of one key the rule walks                  | the newest 256 at or below the record time | fixed         |
-| Keys one list page judges without listing them      | 1,000                                      | fixed         |
-| Rows with no version in the history one read counts | 1,000                                      | fixed         |
+| Limit                                               | Setting or bound                                               | Default       |
+| --------------------------------------------------- | -------------------------------------------------------------- | ------------- |
+| Rows one statement may read                         | `LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`                       | 500,000,000   |
+| Seconds one statement may run                       | `LOOM_CH_CALLER_SHAPED_MAX_EXECUTION_S`                        | 30            |
+| Bytes of memory one statement may use               | `LOOM_CH_CALLER_SHAPED_MAX_MEMORY_BYTES`                       | 4,000,000,000 |
+| Versions of one key the rule walks                  | the newest 256 the caller may read at or below the record time | fixed         |
+| Keys one list page judges without listing them      | 1,000                                                          | fixed         |
+| Rows with no version in the history one read counts | 1,000                                                          | fixed         |
 
 A setting of 0 leaves that ceiling to the ClickHouse profile of the user the reads run
 as.

@@ -201,7 +201,8 @@ def decide[R: HeldVersion](
     version at or below it is redacted. `first_write` is the key's first write, when the
     caller knows it. `settled` is false while a write may still land at or below K.
     `exact_version` asks for that one revision whatever came after it. `truncated`
-    says `rows` holds only the newest versions up to the caller's bound. `readable` holds
+    says `rows` holds only the newest versions up to the caller's bound: the caller
+    counts toward it the versions it may read alone. `readable` holds
     the rows of `rows` the caller may read, every one when None: a status is dated by the
     version below among those alone (`_status_dated`), and the start of a version is
     lifted to the end of a bounded correction's span only when the version below it among
