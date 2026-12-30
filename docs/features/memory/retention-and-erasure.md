@@ -548,13 +548,15 @@ While a `namespace` or `namespace_list` erasure is unfinished (a failed one unti
 recovery worker ends it), a write it may reach answers 503 `BACKEND_UNAVAILABLE`, retryable,
 and stores nothing: memory intake, and a document, a working-memory block, a context
 offload or a conversation turn, its vector or its save, written to a namespace the erasure
-names or to that
-namespace's derived shadow. Send it again once the erasure finishes (`erasure.status`). A
-queued `knowledge.ingest` job retries on its own. Under ClickHouse alone a write that read
-the ledger before the erasure was recorded can still land after the step that erases its
-table, as can a write of the previous build during an upgrade: the erasure's final census
-counts such a row, and the erasure does not complete while one is left. A `user_id`
-erasure holds back memory intake alone
+names or to that namespace's derived shadow. A `session` erasure holds back the turns of
+its own session, their vectors and their saves. Send the write again once the erasure
+finishes (`erasure.status`). A queued `knowledge.ingest` job runs again 30 seconds later
+on its own, its attempt not counted. A write that read the ledger before the erasure was
+recorded can still land after the step that erases its table: under ClickHouse any of
+them, and under Postgres a context offload, a turn or its vector, whose reads no lock
+orders with the step. So can a write of the previous build during an upgrade. The
+erasure's final census counts such a row, and the erasure does not complete while one is
+left. A `user_id` erasure holds back memory intake alone
 ([memory consent](../../architecture/memory-consent.md)).
 
 | `scope_type`     | `scope_value`                                                                  | Who may request it                               |

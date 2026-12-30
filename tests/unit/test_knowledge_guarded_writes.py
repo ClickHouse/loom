@@ -17,6 +17,7 @@ from server.core import pg
 from server.core.ch import sequential_reads_active
 from server.core.errors import ErasureUnfinished, ValidationError
 from server.core.store import governance_outbox
+from server.erasure.domain import stored_hold
 from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
     KnowledgeBulkAddInput,
@@ -32,7 +33,9 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
+from server.knowledge.store import erasure_hold
 from server.knowledge.store.pg_documents import HeadMoved
+from server.settings import settings
 from tests.unit.test_knowledge_delete_looks_again import URI, _upsert
 from tests.unit.test_knowledge_write_claims import _Claimed
 
@@ -471,6 +474,49 @@ def test_a_delete_an_unfinished_erasure_holds_writes_no_governance_record(
     held = store.documents[URI]
     assert (held.superseded_at, held.revision, held.content) == (None, 1, "first text")
     assert recorded == []
+
+
+class _OpenErasure:
+    """The ClickHouse ledger: an unfinished erasure of the namespace `n`."""
+
+    def __init__(self) -> None:
+        self.reads: list[dict[str, Any]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+        assert sql == stored_hold.CH_OPEN
+        self.reads.append(params)
+        return [{"scope_type": "namespace", "scope_value": "n"}]
+
+
+@pytest.mark.erasure_hold
+@pytest.mark.parametrize("bulk", [False, True])
+def test_under_a_clickhouse_outbox_a_delete_an_unfinished_erasure_holds_records_nothing(
+    monkeypatch: pytest.MonkeyPatch, store: _Claimed, bulk: bool
+) -> None:
+    """Fails when, under the ClickHouse authority, whose outbox writes a removal's record
+    before the removal runs, a delete that an unfinished erasure of the namespace holds
+    back writes that record: the removal removed nothing, and replaying the record would
+    delete a document the call kept. The ledger is read before the record."""
+    monkeypatch.setattr(settings, "document_object_store", "s3")  # a journal store
+    recorded: list[str] = []
+
+    async def insert_ch(rows: list[dict[str, Any]], **_: Any) -> None:
+        recorded.extend(r["kind"] for r in rows)
+
+    ledger = _OpenErasure()
+    monkeypatch.setattr(governance_outbox, "insert_ch", insert_ch)
+    monkeypatch.setattr(erasure_hold, "_default_client", lambda: ledger)
+    _erasure_holds_the_row(monkeypatch)
+    with pytest.raises(ErasureUnfinished, match="waits for an unfinished erasure"):
+        if bulk:
+            body = KnowledgeBulkDeleteInput(org="o", namespace="n", source_uris=[URI])
+            asyncio.run(kh.handle_knowledge_bulk_delete(body))
+        else:
+            _delete()
+    held = store.documents[URI]
+    assert (held.superseded_at, held.revision, held.content) == (None, 1, "first text")
+    assert recorded == []
+    assert [(r["org"], r["target"], r["sessions"]) for r in ledger.reads] == [("o", "n", False)]
 
 
 def test_a_write_an_unfinished_erasure_holds_deletes_the_chunks_it_put_in(

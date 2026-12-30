@@ -2211,7 +2211,7 @@ def test_a_publish_an_unfinished_erasure_holds_back_deletes_its_chunks_and_retri
     job = world.job(job_id)
     assert job is not None
     assert (job["state"], job["error_code"], job["attempts"]) == ("pending", "retrying", 0)
-    assert job["failure_class"] == "item" and job["next_attempt_at"] > _now()
+    assert job["failure_class"] == "dependency" and job["next_attempt_at"] > _now()
     assert job["error_message"].startswith("A document write waits")
     version = job["doc_version"]
     assert world.deleted == [("repo://retention.sql", version)]

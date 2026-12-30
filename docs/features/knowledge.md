@@ -13205,7 +13205,10 @@ print(status["state"], status["revision"], status["coverage"])
 
 A failed job records whose fault the failure was in its `failure_class`: `item` for the
 file's own (a refusal, a broken artifact, a text no extractor reads), `dependency` when
-the embedder, an extractor or a store did not answer. A dependency failure is checked
+the embedder, an extractor or a store did not answer, or when an unfinished erasure may
+reach the job's namespace: such a job deletes what it wrote and goes back to `pending`
+with its attempt refunded, `error_code` `retrying`, and its next try 30 seconds later
+(an erasure of the namespace deletes the job). A dependency failure is checked
 before it is charged: the worker asks the dependency once (the embedder with a probe,
 the extractor service that failed for its capabilities, ClickHouse, Postgres and the
 document bucket for a trivial answer, each but the embedder within 5 seconds), and while

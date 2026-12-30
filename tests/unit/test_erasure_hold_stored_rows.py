@@ -118,9 +118,10 @@ async def _erasures(ch: KeptCH, *rows: tuple[str, str, str, str, str, int]) -> N
 async def test_the_clickhouse_read_lists_what_may_reach_the_target_and_nothing_finished(
     tmp_path: Path,
 ) -> None:
-    """A namespace's own erasure, a list, an unknown scope and its sessions' erasures are
-    listed for a write under its shadow; a finished, an abandoned, another namespace's, a
-    user's, a speaker's and another org's are not."""
+    """A namespace's own erasure, a list, an unknown scope and, for a write that names
+    sessions, its sessions' erasures are listed for a write under its shadow; a finished,
+    an abandoned, another namespace's, a user's, a speaker's and another org's are not, nor
+    a session's for a write that names none."""
     ch = KeptCH(tmp_path, ddl("erasure_requests"))
     await _erasures(
         ch,
@@ -137,15 +138,37 @@ async def test_the_clickhouse_read_lists_what_may_reach_the_target_and_nothing_f
         ("11", ORG, "namespace", TARGET, "in_progress", 1),
         ("11", ORG, "namespace", TARGET, "completed", 2),
     )
-    rows = await ch.query_all(stored_hold.CH_OPEN, params=stored_hold.ch_params(ORG, SHADOW))
+    listed = [("namespace", TARGET), ("namespace_list", '["a", "team"]'), ("a_newer_scope", "x")]
+    params = stored_hold.ch_params(ORG, SHADOW, (THREAD,))
+    rows = await ch.query_all(stored_hold.CH_OPEN, params=params)
     assert sorted((r["scope_type"], r["scope_value"]) for r in rows) == sorted(
-        [
-            ("namespace", TARGET),
-            ("namespace_list", '["a", "team"]'),
-            ("a_newer_scope", "x"),
-            ("session", _session()),
-        ]
+        [*listed, ("session", _session())]
     )
+    rows = await ch.query_all(stored_hold.CH_OPEN, params=stored_hold.ch_params(ORG, SHADOW))
+    assert sorted((r["scope_type"], r["scope_value"]) for r in rows) == sorted(listed)
+
+
+# Fails when a write that names no session reads the session erasures of its namespace:
+# a full page of them would hold a document write no session scope reaches.
+@needs_clickhouse
+async def test_a_page_of_session_erasures_holds_no_write_that_names_no_session(
+    tmp_path: Path,
+) -> None:
+    ch = KeptCH(tmp_path, ddl("erasure_requests"))
+    sessions = [
+        (str(i), ORG, "session", _session(session_id=f"t{i}"), "in_progress", 1)
+        for i in range(1, stored_hold.ROWS + 1)
+    ]
+    await _erasures(ch, *sessions)
+    rows = await ch.query_all(stored_hold.CH_OPEN, params=stored_hold.ch_params(ORG, SHADOW))
+    assert rows == []
+    stored_hold.refuse_held(rows, SHADOW, what="A document write")
+    params = stored_hold.ch_params(ORG, SHADOW, ("t0",))
+    rows = await ch.query_all(stored_hold.CH_OPEN, params=params)
+    assert len(rows) == stored_hold.ROWS
+    with pytest.raises(ErasureUnfinished) as full:
+        stored_hold.refuse_held(rows, SHADOW, ("t0",), what="A conversation turn")
+    assert full.value.whole_namespace
 
 
 # --- documents ------------------------------------------------------------------------
@@ -402,7 +425,7 @@ async def test_under_postgres_a_context_offload_reads_the_postgres_ledger(
     monkeypatch.setattr(context_offload.offload_heads, "offload", offload)
     with pytest.raises(ErasureUnfinished):
         await context_offload.handle_context_offload(_offload())
-    assert read == [(ORG, TARGET, stored_hold.ROWS)] and written == []
+    assert read == [(ORG, TARGET, stored_hold.ROWS, False)] and written == []
 
 
 # --- conversation turns and vectors ---------------------------------------------------
@@ -527,7 +550,7 @@ async def test_under_postgres_a_turn_reads_the_postgres_ledger(
     ch = _TurnCH([])
     with pytest.raises(ErasureUnfinished):
         await conversations.append(_turn(SHADOW), ch=ch)  # type: ignore[arg-type]
-    assert read == [(ORG, TARGET, stored_hold.ROWS)]
+    assert read == [(ORG, TARGET, stored_hold.ROWS, True)]
     assert ch.inserts == [] and ch.ledger == []
 
 
@@ -571,6 +594,7 @@ class _ClaimConn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.statements.append(sql)
+        self.executed.append((sql, args))
         assert sql == stored_hold.PG_OPEN
         return [{"scope_type": t, "scope_value": v} for t, v in self.erasures]
 
@@ -620,6 +644,8 @@ async def test_a_save_s_claim_waits_for_an_unfinished_erasure_that_reaches_its_t
     ]
     assert order == sorted(order)
     assert (pg_conversation_states._HEADS_SHARED, (ORG, SHADOW)) in conn.executed
+    # The save names its thread: the read lists the namespace's session erasures too.
+    assert (stored_hold.PG_OPEN, (ORG, TARGET, stored_hold.ROWS, True)) in conn.executed
 
 
 class _PageConn:

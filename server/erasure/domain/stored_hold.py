@@ -14,8 +14,11 @@ nothing would. A user scope and a speaker scope hold none of these writes
 
 The read runs right before the write. Under the Postgres authority a document's head, a
 block and a save read it on the write's transaction, after the lock the erasure's step
-takes, so a write the read lets through commits before that step deletes. One text for
-each ledger, as `ledger_sql` holds the fence's.
+takes, so a write the read lets through commits before that step deletes. An offload, a
+turn and its vector read it on a pooled connection, which no lock orders with the step:
+one whose read came before the erasure was recorded can land after the step, as any write
+can on ClickHouse, and the residue census counts it. One text for each ledger, as
+`ledger_sql` holds the fence's.
 """
 
 from __future__ import annotations
@@ -34,15 +37,17 @@ ROWS = 100
 
 # The org's erasures that will still run (queued, in progress, or failed and not
 # abandoned) whose scope may name the target `target`: its namespace scope, its sessions'
-# scopes, and every other scope type but a user's and a speaker's, judged by the caller
-# (namespace lists). A session row past its 6 days is a straggler checkpoint
-# (`LIVE_SESSION_ROWS`). As memory intake's read (`refusals._CH_OPEN_ERASURES`), the org
-# and scope filters go in PREWHERE, so FINAL collapses the org's rows only.
+# scopes when the write names sessions (`sessions`, a conversation turn's thread; a write
+# with none is held by no session scope, and those rows would only fill the page), and
+# every other scope type but a user's and a speaker's, judged by the caller (namespace
+# lists). A session row past its 6 days is a straggler checkpoint (`LIVE_SESSION_ROWS`).
+# As memory intake's read (`refusals._CH_OPEN_ERASURES`), the org and scope filters go in
+# PREWHERE, so FINAL collapses the org's rows only.
 CH_OPEN = f"""SELECT scope_type, scope_value FROM loom.erasure_requests FINAL
 PREWHERE org = {{org:String}}
   AND (scope_type NOT IN ('namespace', 'session', 'speaker', 'user_id')
        OR (scope_type = 'namespace' AND scope_value = {{target:String}})
-       OR (scope_type = 'session'
+       OR ({{sessions:Bool}} AND scope_type = 'session'
            AND JSONExtractString(scope_value, 'namespace') = {{target:String}}))
 WHERE status IN ('queued', 'in_progress', 'failed')
   AND NOT startsWith(failure_reason, {{abandoned:String}})
@@ -50,29 +55,33 @@ WHERE status IN ('queued', 'in_progress', 'failed')
 LIMIT {{rows:UInt32}}"""
 
 # The same erasures on the Postgres ledger: not completed and not abandoned. A CASE, since
-# Postgres orders no AND/OR operands and only a session's value is JSON.
+# Postgres orders no AND/OR operands and only a session's value is JSON; its session arm
+# is read only when the write names sessions (`$4`).
 PG_OPEN = (
     "SELECT scope_type, scope_value FROM loom.erasure_ledger "
     "WHERE org = $1 AND completed_at IS NULL AND abandoned_at IS NULL "
     "AND CASE scope_type WHEN 'namespace' THEN scope_value = $2 "
-    "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $2 "
+    "WHEN 'session' THEN $4 AND scope_value::jsonb->>'namespace' = $2 "
     "WHEN 'user_id' THEN false WHEN 'speaker' THEN false ELSE true END LIMIT $3"
 )
 
 
-def ch_params(org: str, namespace: str) -> dict[str, Any]:
-    """What `CH_OPEN` binds for a write stored under `namespace`."""
+def ch_params(org: str, namespace: str, sessions: Collection[str] = ()) -> dict[str, Any]:
+    """What `CH_OPEN` binds for a write stored under `namespace` whose session ids are
+    `sessions`."""
     return {
         "org": org,
         "target": target_of(namespace),
+        "sessions": bool(sessions),
         "abandoned": ABANDONED_REASON_PREFIX,
         "rows": ROWS,
     }
 
 
-def pg_args(org: str, namespace: str) -> tuple[str, str, int]:
-    """What `PG_OPEN` binds for a write stored under `namespace`."""
-    return org, target_of(namespace), ROWS
+def pg_args(org: str, namespace: str, sessions: Collection[str] = ()) -> tuple[str, str, int, bool]:
+    """What `PG_OPEN` binds for a write stored under `namespace` whose session ids are
+    `sessions`."""
+    return org, target_of(namespace), ROWS, bool(sessions)
 
 
 def may_cover_stored(

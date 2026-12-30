@@ -81,7 +81,7 @@ from server.knowledge.domain.sources import (
     json_object,
     require_live_card_writer,
 )
-from server.knowledge.store import blobs, discussion_turns, held_items
+from server.knowledge.store import blobs, discussion_turns, erasure_hold, held_items
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
@@ -522,6 +522,11 @@ async def _claimed(
             return "suppressed"
         if moved_map is not None:
             moved_map = result.item.turn_map
+    # Read again right before the copy, under the claims: an erasure recorded during the
+    # originals' store or the claims' wait would otherwise find the copy where it went,
+    # outside its reach, should the move stop before it takes the copy back.
+    if copying and await _erasing(doc, arrived, dst, started):
+        return "erased"
     copy = (
         await _copy(doc, dst, there, originals, admission, turn_map=moved_map, label=label)
         if copying
@@ -847,8 +852,11 @@ async def _delete_source(doc: DocumentRow) -> bool:
     the Postgres authority, HeadMoved when a write took the source since); its tables go
     after the claims (`_forget_tables`). False when the tombstone is committed and still
     owed to ClickHouse. The source's side alone is a removal: the copy where it went is
-    the row a restore lacks."""
+    the row a restore lacks. An unfinished erasure that may reach the source's namespace
+    refuses before the removal's record (`ErasureUnfinished`): an outbox other than
+    Postgres's writes that record before the tombstone."""
     try:
+        await erasure_hold.hold(doc.org, doc.namespace, what="A move")
         async with governance_journal.removal(
             "knowledge.move.source",
             org=doc.org,

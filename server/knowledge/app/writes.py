@@ -14,8 +14,21 @@ import logging
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    asynccontextmanager,
+    nullcontext,
+)
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import islice
@@ -148,7 +161,7 @@ from server.knowledge.domain.text_owner import owned_outside_loom
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
-from server.knowledge.store import held_items
+from server.knowledge.store import erasure_hold, held_items
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved, HeadUnpublished
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.memory.app import labels as write_labels
@@ -3130,20 +3143,26 @@ STORE_REFUSALS: Final = (
 )
 
 
-def _removal(path: str, org: str, namespace: str, uris: list[str]) -> Any:
+@asynccontextmanager
+async def _removal(path: str, org: str, namespace: str, uris: list[str]) -> AsyncIterator[None]:
     """The governance removal of the sources at `uris`, named by their address hashes (a
     record per page of them), filed under `namespace`'s target, the name the caller asked
     for whichever name the documents are stored under; a Postgres-held head writes its
     records in the tombstone's commit, and a removal that writes before that commit, or
-    makes none, writes them first (`governance_journal.record_pending`)."""
-    return governance_journal.removal(
+    makes none, writes them first (`governance_journal.record_pending`). An unfinished
+    erasure that may reach the namespace refuses before the record (`ErasureUnfinished`):
+    an outbox other than Postgres's writes it before the block, and a tombstone the erasure
+    refused would leave the record of a removal that removed nothing."""
+    await erasure_hold.hold(org, namespace, what="A document delete")
+    async with governance_journal.removal(
         path,
         org=org,
         namespace=naming.target_of(namespace),
         body=governance_journal.paged("addresses", [address_sha256(u) for u in uris]),
         actor=writer_actor(),
         in_pg_commit=pg.enabled(),
-    )
+    ):
+        yield
 
 
 def _delete_answer(
