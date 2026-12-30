@@ -1480,27 +1480,28 @@ def _readable_shadows(
     return out
 
 
-def heads_admit_more(scope: LabelScope, name: str, *, table: str = "") -> bool:
+def heads_admit_more(scope: LabelScope, name: str) -> bool:
     """Whether a read of the live heads (`loom.memory`) stored under `name` lets in rows a
-    read of `table` under `scope` leaves out, each rendered as `namespaces_sql` renders it
-    for a read that asks for every row: the shadow term each render applies
-    (`_readable_shadows`) reads a set, a requested version or a set on the reader's own rows
-    alone that the other's does not. A table that names no writer renders `own` as `none`
-    and reads no requested version. False when `name` is no readable shadow of the scope's
-    targets. A read of `table` that adds the heads' rows (a shadow's records,
-    `memory.store.records._ACTIVE_HEAD_DECISION_RECORDS`) takes this, so it adds them
+    read of the records stored there leaves out under `scope`, each rendered as
+    `namespaces_sql` renders it for a read that asks for every row: the shadow term each
+    render applies (`_readable_shadows`) reads a set, a requested version or a set on the
+    reader's own rows alone that the other's does not. The records' render takes no table:
+    a record names no writer, so it renders `own` as `none`, and it reads no requested
+    version. False when `name` is no readable shadow of the scope's targets. A read of a
+    shadow's records that adds the heads' rows
+    (`memory.store.records._ACTIVE_HEAD_DECISION_RECORDS`) takes this, so it adds them
     exactly where the two renders differ."""
 
-    def term(of: str) -> _Shadow:
-        render = _render(scope, Rows.ADMITTED, "", of)
-        found = _readable_shadows(scope, [naming.target_of(name)], render.mode, render.owns, of)
+    def term(table: str) -> _Shadow:
+        render = _render(scope, Rows.ADMITTED, "", table)
+        found = _readable_shadows(scope, [naming.target_of(name)], render.mode, render.owns, table)
         return next((s for s in found if s.name == name), _Shadow(name, [], []))
 
-    heads, other = term("loom.memory"), term(table)
+    heads, records = term("loom.memory"), term("")
     return not (
-        set(heads.ids) <= set(other.ids)
-        and set(heads.own) <= set(other.own)
-        and set(heads.versions) <= set(other.versions)
+        set(heads.ids) <= set(records.ids)
+        and set(heads.own) <= set(records.own)
+        and set(heads.versions) <= set(records.versions)
     )
 
 

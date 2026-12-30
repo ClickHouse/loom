@@ -353,6 +353,26 @@ def test_a_kept_version_of_a_mined_decision_takes_its_lineage_from_the_target(
     assert [(i.memory_key, i.origin) for i in out.items] == [("d1", "meeting")] * 2
 
 
+def test_a_kept_version_beside_a_shared_row_the_caller_may_not_read_takes_no_lineage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shared row of the extractor's decision `d1` carries a removal the caller does
+    not hold, which the caller's kept version of it does not: a later revision of the
+    shared row adds its evidence's removals, and a kept version is never revised by it.
+    The caller is served the kept version and not the shared row. The kept version takes
+    none of the shared row's lineage, and the call answers and sends what it does when no
+    shared row is stored: the same items, statements and parameters. Fails when a kept
+    version reads its target's lineage whatever the shared row's reach, which serves the
+    meeting origin of a row the caller may not read and reads its edges."""
+    kept = (_row("d1", 1, namespace=_SHADOW, label=7, agent=EXTRACTOR_AGENT), _edge(1, "d1"))
+    shared = _row("d1", 1, agent=EXTRACTOR_AGENT, removed=(_REMOVED,))
+    hidden, ch_hidden = _run(monkeypatch, shared, *kept)
+    missing, ch_missing = _run(monkeypatch, *kept)
+    assert [(i.memory_key, i.origin) for i in hidden.items] == [("d1", None)]
+    assert hidden.model_dump(exclude={"computed_at"}) == missing.model_dump(exclude={"computed_at"})
+    assert [(s, p) for s, p, _ in ch_hidden.answers] == [(s, p) for s, p, _ in ch_missing.answers]
+
+
 def test_a_shared_row_with_no_record_of_its_own_takes_none_from_the_shadow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

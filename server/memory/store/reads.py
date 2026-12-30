@@ -1343,6 +1343,17 @@ async def _served_heads(
     return out
 
 
+async def served_live_ids(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str]:
+    """The memory id of the live head of each of `keys` the request may read
+    (`_served_heads`, with no version an open publication request lets in), by identity
+    key: for a read beside its rows that takes something of a row stored under another
+    name only while the request is served that row, as a kept version's trust read takes
+    its shared row's lineage. A key whose head is deleted, or one the request may not
+    read, is absent, as one with no head is."""
+    heads = await _served_heads(keys, ("memory_id", "tombstoned_at"))
+    return {k: str(h["memory_id"]) for k, h in heads.items() if h.get("tombstoned_at") is None}
+
+
 async def guidance_heads(
     keys: Sequence[IdentityKey], *, requested: bool = False
 ) -> dict[IdentityKey, dict[str, Any]]:

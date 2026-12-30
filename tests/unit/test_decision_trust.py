@@ -182,8 +182,9 @@ def _head(metadata: dict[str, Any], *, deleted: bool = False) -> HeadFacts:
 @pytest.fixture
 def reads(monkeypatch):
     """The page's reads, scripted: edges by key, item facts by address, the viewer check
-    and the document heads the fallback reads, each call counted, and the keys whose
-    versions are being stated again."""
+    and the document heads the fallback reads, each call counted, the keys whose
+    versions are being stated again, and the shared rows a kept version's lineage is read
+    beside (`shared`: identity key -> the memory id of its served live head)."""
     state = SimpleNamespace(
         edges={},
         facts={},
@@ -205,6 +206,9 @@ def reads(monkeypatch):
         pending={},
         rederiving={},
         rederiving_calls=0,
+        shared={},
+        shared_calls=[],
+        pending_calls=[],
     )
 
     async def edges_of_decisions(org, keys):
@@ -254,11 +258,16 @@ def reads(monkeypatch):
         }
 
     async def pending_of(org, ns, keys):
+        state.pending_calls.append((ns, sorted(keys)))
         return {k: list(v) for k, v in state.pending.items() if k in keys}
 
     async def pending_rederivations(org, keys, **kw):
         state.rederiving_calls += 1
         return {k: set(v) for k, v in state.rederiving.items() if k in keys}
+
+    async def served_live_ids(keys):
+        state.shared_calls.append(list(keys))
+        return {k: state.shared[k] for k in keys if k in state.shared}
 
     monkeypatch.setattr(discussion_reads.document_state, "head_facts", head_facts)
     monkeypatch.setattr(decision_trust.decision_reviews, "records_of", records_of)
@@ -270,6 +279,7 @@ def reads(monkeypatch):
     # The pending proposals the review actions show, which `pending` scripts by memory key.
     monkeypatch.setattr(decision_trust.decision_proposals, "pending_of", pending_of)
     monkeypatch.setattr(decision_trust.decision_rederivations, "pending_of", pending_rederivations)
+    monkeypatch.setattr(decision_trust, "served_live_ids", served_live_ids)
     return state
 
 
@@ -1676,6 +1686,165 @@ async def test_a_meeting_that_restates_a_chat_serves_its_quote_flags_alone(reads
     t = await _one(row)
     assert t.origin == "meeting"
     assert [(f.field, f.recording_file) for f in t.check_flags] == [("quote", 2)]
+
+
+# ------------------------------------------------------------------ a kept version's lineage
+
+
+def _kept(reads: Any, row: dict[str, Any], *, served: bool = True) -> dict[str, Any]:
+    """A person's kept version of the mined decision `row` in the derived shadow, with its
+    identity and id; with `served`, the caller is served `row`, the shared row beside it
+    (`reads.shared`)."""
+    from server.core.naming import shadow_of
+
+    if served:
+        reads.shared[(ORG, *_key(row))] = row["memory_id"]
+    return {**row, "namespace": shadow_of(NS)}
+
+
+@pytest.mark.asyncio
+async def test_a_kept_version_speaks_by_its_shared_rows_active_record(reads, records):
+    """The edges of the extractor's decision name its versions, and the caller's kept
+    version of it holds a record of its own in the shadow. The kept version takes the
+    shared row's lineage, which speaks by the shared row's active record: read under the
+    target (`_active_ids`), its edge's meeting quote speaks, not the chat that restated an
+    older version later. Fails when the active record is looked up by the kept version's
+    own key, whose record no edge names, so the newest said speaks."""
+    row = _row()
+    kept = _kept(reads, row)
+    records.by_ns = {
+        NS: [_people_record(row)],
+        kept["namespace"]: [_people_record(row)._replace(record_id="r-kept")],
+    }
+    current = _versioned(row, "r-beta-date", "changes")
+    restated = _versioned(row, "r-v1", "restates", said=LATER, origin="chat", uri="slack://c")
+    _with_edge(reads, row, restated, current)
+    t = await _one(kept)
+    assert (t.origin, t.quote.turn_id) == ("meeting", QUOTE.turn_id)
+    assert sorted(records.calls) == [(NS, ["beta-date"]), (kept["namespace"], ["beta-date"])]
+
+
+@pytest.mark.asyncio
+async def test_a_kept_version_counts_its_shared_rows_folded_sources(reads):
+    """`lineage_folded` of a kept version counts the folded sources of the shared row,
+    whose edges are stored under the target. Fails when they are read under the shadow's
+    name, which holds none."""
+    row = _row()
+    kept = _kept(reads, row)
+    first = replace(_edge(row), said_at=QUOTE.said_at, stance="states")
+    folded = replace(_edge(row, uri="zoom://n", quotes=()), said_at=LATER.said_at, stance="folded")
+    _with_edge(reads, row, folded, first)
+    assert (await _one(kept)).lineage_folded == 1
+
+
+@pytest.mark.asyncio
+async def test_a_kept_version_is_stated_again_with_its_shared_row(reads):
+    """A pending re-derivation of the extractor's decision is stored under the target's
+    key, so the kept version of it reads as being stated again. Fails when the kept
+    version's re-derivations are read under the shadow's name."""
+    row = _row()
+    kept = _kept(reads, row)
+    _with_edge(reads, row, _edge(row))
+    reads.rederiving[_key(row)] = {"v2"}
+    assert (await _one(kept, want=frozenset({"rederiving"}))).rederiving is True
+
+
+@pytest.mark.asyncio
+async def test_a_kept_versions_pending_proposal_is_read_under_its_target(reads):
+    """The extractor's placement stores a proposal under the decision's key in the target,
+    so the kept version's pending proposed revision is read there and found by that key.
+    Fails when it is read under the shadow's name, where its key matches no proposal."""
+    from server.memory.store.decision_proposals import Proposal
+
+    row = _row()
+    kept = _kept(reads, row)
+    proposal = Proposal(
+        key=_key(row),
+        proposal_id="p-1",
+        base_record_id="r-beta-date",
+        record_json="{}",
+        source_class="",
+        said_at=LATER.said_at,
+        doc_namespace=NS,
+        source_uri="slack://c",
+        doc_user_id="-",
+        quotes=(),
+        state="pending",
+        decided_by="",
+        decided_at=None,
+        created_at=SAID,
+        version=1,
+    )
+    reads.pending["beta-date"] = [proposal]
+    found = await decision_trust._proposal_round(ORG, [kept], timeout_s=None)
+    assert found == {kept["memory_id"]: proposal}
+    assert reads.pending_calls == [(NS, ["beta-date"])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared", ["hidden", "another_id", "unread"])
+async def test_a_kept_version_beside_no_served_shared_row_reads_none_of_its_lineage(
+    reads, monkeypatch: pytest.MonkeyPatch, shared: str
+):
+    """The caller is served the kept version but not the shared row beside it: one under
+    a removal the kept version does not carry, or a row of another id at the key, or a
+    head read that failed. The kept version takes no origin, quote, flag, re-derivation or
+    proposal of the shared key, and no read of its edges, versions, proposals or
+    re-derivations is made, as for a kept version beside no shared row; the failed read is
+    named in `degraded`. Fails when a kept version reads its target's lineage whatever the
+    shared row's reach."""
+    row = _row(cite=None)
+    kept = _kept(reads, row, served=shared == "another_id")
+    if shared == "another_id":
+        reads.shared[(ORG, *_key(row))] = "id-other"
+    scripted = decision_trust.served_live_ids
+    if shared == "unread":
+
+        async def failing(keys: Any) -> Any:
+            await scripted(keys)
+            raise RuntimeError("down")
+
+        monkeypatch.setattr(decision_trust, "served_live_ids", failing)
+    first = _versioned(row, "r-v1", "states", check_flags=(_flag(),))
+    _with_edge(reads, row, first)
+    reads.rederiving[_key(row)] = {"v2"}
+    with degradations.scoped() as noted:
+        got = await trust_fields(ORG, [kept])
+    assert got == {}
+    assert reads.shared_calls == [[(ORG, *_key(row))]]
+    assert (reads.edge_calls, reads.rederiving_calls, reads.proposal_calls) == (0, 0, [])
+    assert any("decision_trust: shared_rows_unread" in n for n in noted) == (shared == "unread")
+
+
+@pytest.mark.asyncio
+async def test_each_round_of_a_page_reads_within_the_whole_bound(monkeypatch: pytest.MonkeyPatch):
+    """A page that serves the shared decision and a person's kept version of it is read in
+    two calls (`_id_rounds`), side by side, each within the page's whole bound: the first
+    call's reads take most of it, and the second still answers its fields, so the page
+    takes one call's time. Fails when the calls run one after the other within one bound,
+    where the second has too little left and answers nothing. Time moves only while every
+    task waits."""
+    from server.core.naming import shadow_of
+
+    async def trust_fields(org: str, rows: Any, *, timeout_s: float | None = None, **_: Any):
+        await asyncio.sleep(0.7)
+        if timeout_s is not None and timeout_s < 0.7:
+            return {}
+        return {
+            r["memory_id"]: TrustFields(origin="meeting" if r["namespace"] == NS else "chat")
+            for r in rows
+        }
+
+    shared = {"namespace": NS, "memory_id": "id-1", "memory_type": "decision"}
+    kept = {**shared, "namespace": shadow_of(NS)}
+    entries = [_list_entry(k) for k in ("shared", "kept")]
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(decision_trust, "trust_fields", trust_fields)
+    monkeypatch.setattr(decision_trust.time, "monotonic", clock.monotonic)
+    with idle_time(asyncio.get_running_loop(), clock):
+        await apply_page_trust(ORG, list(zip(entries, [shared, kept], strict=True)), timeout_s=1.0)
+    assert [e.origin for e in entries] == ["meeting", "chat"]
+    assert clock.t == pytest.approx(1000.7), "the two calls ran side by side"
 
 
 # ------------------------------------------------------------------ the people fields

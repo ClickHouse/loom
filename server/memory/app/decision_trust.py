@@ -46,7 +46,7 @@ from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
 from server.core import request_work
 from server.core.datetimes import as_aware_utc
-from server.core.naming import is_mirror_name, target_of
+from server.core.naming import is_mirror_name, is_shadow, target_of
 from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app import discussion_reads, field_masking
 from server.knowledge.app.discussion_reads import ItemFacts
@@ -133,7 +133,7 @@ from server.memory.store import (
     decision_sources,
 )
 from server.memory.store.decision_proposals import Proposal
-from server.memory.store.reads import guidance_heads
+from server.memory.store.reads import guidance_heads, served_live_ids
 from server.memory.store.records import DecisionRecord, active_decision_records
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
@@ -641,10 +641,52 @@ def _lineage_key(row: Row) -> MemoryKey:
     proposals), its pending proposed revision and its re-derivation rows are stored under.
     The extractor mines into a namespace itself, never its derived shadow
     (`decision_extract._label`), so a person's kept version there reads them under the
-    shared row's key. Its people and its review records are read under the name it is
-    stored in, where they are written."""
+    shared row's key, while the request is served that row (`_lineage_served`). Its
+    people and its review records are read under the name it is stored in, where they are
+    written."""
     ns, agent, user_id, session_id, memory_key = _key(row)
     return (target_of(ns), agent, user_id, session_id, memory_key)
+
+
+class _Lineage(NamedTuple):
+    """What the reads of the mined decisions' lineage found (`_lineage_served`): the rows
+    whose lineage was read, their edges, the documents those cite, their pending proposed
+    revisions and the ids of those re-derived (None: unread)."""
+
+    rows: dict[str, Row]
+    edges: dict[MemoryKey, list[LineageEdge]]
+    docs: CitedDocs
+    proposals: dict[str, Proposal]
+    rederiving: frozenset[str] | None
+
+
+async def _lineage_served(
+    org: str, mined: Mapping[str, Row], *, timeout_s: float | None
+) -> dict[str, Row]:
+    """Those of `mined` (memory id -> row) whose lineage the trust read takes: each row
+    stored in its target, and a person's kept version in the derived shadow whose shared
+    row, the live head of its id at its identity in the target (`_lineage_key`), the
+    request is served. The lineage is the shared row's, and a later revision of that row
+    adds its evidence's removals, which a kept version, never revised by it, does not
+    carry: a kept version beside a shared row the request may not read takes none of it,
+    as one beside no shared row, and no read beside it depends on that row's edges. One
+    head read for the page's kept versions (`reads.served_live_ids`), none for a page
+    without one. A read that fails, or runs past `timeout_s`, takes no kept version's
+    lineage and names `decision_trust: shared_rows_unread` in `degraded`."""
+    kept = {mid: (org, *_lineage_key(r)) for mid, r in mined.items() if _stored_apart(r)}
+    if not kept:
+        return dict(mined)
+    try:
+        served = await _bounded(served_live_ids(sorted(set(kept.values()))), timeout_s)
+    except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
+        degradations.partial("decision_trust", "shared_rows_unread", e)
+        served = {}
+    return {mid: r for mid, r in mined.items() if mid not in kept or served.get(kept[mid]) == mid}
+
+
+def _stored_apart(row: Row) -> bool:
+    """Whether `row` is stored in a derived shadow, not in its target."""
+    return is_shadow(str(_field(row, "namespace")))
 
 
 def _mined_key(key: MemoryKey) -> bool:
@@ -1121,19 +1163,34 @@ async def trust_fields(
     with_facts = with_links or actions
     cited = _cited_uris(cites.values()) if actions or "quote" in wanted else {}
     people_wanted = bool(wanted & PEOPLE_WIRE)
-    # A page of recorded decisions reads their review records alone.
-    (edges, docs), reviews, records, proposals, rederiving = await asyncio.gather(
-        _read_round(
-            org,
-            mined,
-            cited,
-            page,
-            with_facts=with_facts,
-            for_emails=actions,
-            timeout_s=timeout_s,
+
+    async def lineage_round() -> _Lineage:
+        lineage = await _lineage_served(org, mined, timeout_s=timeout_s)
+        left = _left(deadline)
+        (edges, docs), proposals, rederiving = await asyncio.gather(
+            _read_round(
+                org,
+                lineage,
+                cited,
+                page,
+                with_facts=with_facts,
+                for_emails=actions,
+                timeout_s=left,
+            ),
+            _proposal_round(org, list(lineage.values()), timeout_s=left)
+            if actions and lineage
+            else skipped({}),
+            rederiving_of(org, lineage.values(), timeout_s=left)
+            if lineage and ("rederiving" in wanted or actions)
+            else skipped(frozenset[str]()),
         )
+        return _Lineage(lineage, edges, docs, proposals, rederiving)
+
+    # A page of recorded decisions reads their review records alone.
+    (lineage, edges, docs, proposals, rederiving), reviews, records = await asyncio.gather(
+        lineage_round()
         if mined
-        else skipped(({}, CitedDocs(set(), {}, set()))),
+        else skipped(_Lineage({}, {}, CitedDocs(set(), {}, set()), {}, frozenset())),
         _review_round(
             org, decisions, with_reviews=with_reviews, actions=actions, timeout_s=timeout_s
         )
@@ -1144,16 +1201,14 @@ async def trust_fields(
         )
         if people_wanted or actions
         else skipped(_Records({}, {}, {})),
-        _proposal_round(org, decisions, timeout_s=timeout_s) if actions else skipped({}),
-        rederiving_of(org, mined.values(), timeout_s=timeout_s)
-        if mined and ("rederiving" in wanted or actions)
-        else skipped(frozenset[str]()),
     )
     edges, versions = await _versions_round(
         org, edges, {**records.active, **(active or {})}, _left(deadline)
     )
     own = {
         mid: versions.edge(mid, _lineage_key(r), edges.get(_lineage_key(r), []))
+        if mid in lineage
+        else None
         for mid, r in mined.items()
     }
     # A row whose citation was not read is left out rather than read as a document.
@@ -2057,7 +2112,9 @@ async def _read_round(
     answers empty."""
     keys = sorted({_lineage_key(r) for r in mined.values()})
     edges, docs = await asyncio.gather(
-        _bounded(decision_sources.edges_of_decisions(org, keys), timeout_s),
+        _bounded(decision_sources.edges_of_decisions(org, keys), timeout_s)
+        if keys
+        else skipped({}),
         _bounded(
             cited_documents(org, cited, page, with_facts=with_facts, for_emails=for_emails),
             timeout_s,

@@ -2455,13 +2455,18 @@ live heads lets in that no record's own set does: the version an open publicatio
 names, by its content, and the reader's own row of a set read on those alone or of a set
 that carries items under `own`, by its writer, each matched to its record by writer and
 set. The read of the heads is added only under a mode where it lets in such a row
-(`label_scope.heads_admit_more`), and `conflicts.list` and `namespace.worklist`, which list
-no requested version, read the records with none. Under the Postgres authority a record is
-judged by its writer's memory head under the same rendering, and no record is stored in a
-shadow. A mined decision's lineage is read under its target: the extractor mines into a
-namespace, never its derived shadow, so a kept version takes its lineage edges, the
-versions they speak for, its pending proposed revision and its re-derivations from the
-shared row's key, and its people and review records from the name it is stored in. Search
+(`label_scope.heads_admit_more`), and `conflicts.list` and `namespace.worklist`, which read
+no trust field for a requested version, read the records with none. Under the Postgres
+authority a record is judged by its writer's memory head under the same rendering, and no
+record is stored in a shadow. A mined decision's lineage is read under its target: the
+extractor mines into a namespace, never its derived shadow, so a kept version takes its
+lineage edges, the versions they speak for, its pending proposed revision and its
+re-derivations from the shared row's key, and its people and review records from the name
+it is stored in. It takes them only while the request is served that shared row, the live
+head of its id at its identity in the target (`decision_trust._lineage_served`, one head
+read for a page's kept versions): a later revision of the shared row adds its evidence's
+removals, which the kept version does not carry, so a kept version beside a shared row the
+request may not read takes none of its lineage, as one beside no shared row. Search
 reads its guidance, review and taken-up checks and its date window this way too, and a
 fresh search drops a hit whose head it cannot read, as it drops one whose head is gone.
 The other readers of those heads read them under the condition as well: the marker check
