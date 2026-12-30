@@ -12,9 +12,11 @@ export function pendingKey(subject: string | undefined, org: string): string {
   return `loom_pending_v2_${encodeURIComponent(org)}/${encodeURIComponent(subject || "")}`;
 }
 
-/** One recorded request: `<namespace>::<role asked for>`. Each lookup appends its own
- *  `::notice::<id>` so an older tab cannot clear a later approval. */
-export const entry = (ns: string, role: string) => `${ns}::${role}`;
+/** Keep the namespace and role first for older dashboards. A second request for the
+ *  same role and a second lookup of its outcome each get a distinct marker. */
+const entry = (ns: string, role: string) => `${ns}::${role}`;
+export const markEntry = (ns: string, role: string, step: "request" | "notice") =>
+  `${entry(ns, role)}::${step}::${crypto.getRandomValues(new Uint32Array(3)).join("-")}`;
 export const namespaceOf = (e: string) => e.split("::")[0];
 
 /** The waiting list under `key`, or null where localStorage is blocked or the list unreadable. */
@@ -42,7 +44,10 @@ export function settleWaiting(
   const waiting = new Set([
     ...mine
       .filter((m) => (m.pending_role || m.status === "pending") && !changed.has(m.namespace))
-      .map((m) => entry(m.namespace, m.pending_role || m.role)),
+      .map((m) => {
+        const key = entry(m.namespace, m.pending_role || m.role);
+        return current.find((e) => e.startsWith(`${key}::request::`)) ?? key;
+      }),
     ...current.filter((e) => changed.has(namespaceOf(e))),
   ]);
   const ended = current

@@ -2,7 +2,7 @@
 // reads the waiting list at boot, and these load with the pages that offer them.
 import { cancelNamespaceRequest, joinNamespace, leaveNamespace } from "../api";
 import { useStore } from "./state";
-import { entry, namespaceOf, pendingKey } from "./waitingRequests";
+import { markEntry, namespaceOf, pendingKey } from "./waitingRequests";
 
 /** Edits the signed-in person's waiting list in `org`. localStorage may be blocked; the list
  *  only feeds a toast. */
@@ -33,7 +33,7 @@ export async function joinMembership(
   const out = await joinNamespace(org, ns, opts);
   if (out.status === "pending") {
     const asked = out.requested_role || out.role;
-    editWaiting(org, (entries) => [...without(entries, ns), entry(ns, asked)]);
+    editWaiting(org, (entries) => [...without(entries, ns), markEntry(ns, asked, "request")]);
   }
   return out;
 }

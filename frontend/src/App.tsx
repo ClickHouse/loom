@@ -47,7 +47,7 @@ import {
   takeSignInStarted,
   takeSsoAsk,
 } from "./lib/boot";
-import { entry, pendingKey, readWaiting, settleWaiting } from "./lib/waitingRequests";
+import { markEntry, pendingKey, readWaiting, settleWaiting } from "./lib/waitingRequests";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
 import { VIEW_LOADERS, preloadView } from "./views/registry";
@@ -589,7 +589,7 @@ export default function App() {
                   role: row.role,
                   kind: row.kind,
                   asked,
-                  key: `${entry(namespace, asked)}::notice::${crypto.getRandomValues(new Uint32Array(3)).join("-")}`,
+                  key: markEntry(namespace, asked, "notice"),
                 },
               ];
             });

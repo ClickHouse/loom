@@ -11,7 +11,7 @@
 import { joinMembership, withdrawRequest } from "./lib/membership";
 import { pendingKey } from "./lib/waitingRequests";
 import { act, cleanup, fireEvent, render, screen } from "./test/rtl";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { preloadView } = vi.hoisted(() => ({ preloadView: vi.fn() }));
 // The views load through the registry's loaders (App.tsx), so the mock keeps them.
@@ -118,6 +118,9 @@ async function until(cond: () => boolean, timeoutMs = 5000): Promise<void> {
   }
   await settle(1);
 }
+
+// A focused boot test can finish before the header's search module loads.
+afterAll(() => vi.dynamicImportSettled());
 
 describe("boot order", () => {
   beforeEach(() => {
@@ -490,7 +493,9 @@ describe("boot order", () => {
       }),
     );
     await settle(4);
-    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual([`${next}::writer`]);
+    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual([
+      expect.stringMatching(new RegExp(`^${next}::writer::request::.+`)),
+    ]);
     if (next === "lab") expect(screen.queryByText(/request on lab/)).toBeNull();
     else expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
   });
@@ -525,7 +530,9 @@ describe("boot order", () => {
     await act(async () => {
       await joinMembership(ORG, "lab", { role: "writer" });
     });
-    expect(localStorage.getItem(key)).toBe(JSON.stringify(["lab::writer"]));
+    expect(JSON.parse(localStorage.getItem(key) || "null")).toEqual([
+      expect.stringMatching(/^lab::writer::request::.+/),
+    ]);
     granted = true;
     invalidateShared();
     render(<App />);
@@ -552,48 +559,62 @@ describe("boot order", () => {
     expect(localStorage.getItem(key)).toBe("[]");
   });
 
-  it("keeps a request withdrawn or filed while it reads the membership list", async () => {
-    // lab was approved since the last visit; ops still waits.
-    localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(["lab::writer", "ops::writer"]));
-    const mineGate = deferred();
-    const read = vi.fn(async (input: RequestInfo | URL) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      const path = url
-        .replace(/^https?:\/\/[^/]+/, "")
-        .split("?")[0]
-        .replace("/v1/", "");
-      if (path === "whoami")
-        return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
-      if (path === "namespace.list_mine") return mineGate.promise;
-      if (path === "grants.list")
-        return json({
+  it.each([false, true])(
+    "keeps a request withdrawn or filed while it reads the membership list (same role again %s)",
+    async (again) => {
+      // The earlier request for beta has already ended when the new one is filed.
+      localStorage.setItem(
+        pendingKey("alice", ORG),
+        JSON.stringify(["lab::writer", "ops::writer", ...(again ? ["beta::writer"] : [])]),
+      );
+      const mineGate = deferred();
+      const read = vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const path = url
+          .replace(/^https?:\/\/[^/]+/, "")
+          .split("?")[0]
+          .replace("/v1/", "");
+        if (path === "whoami")
+          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+        if (path === "namespace.list_mine") return mineGate.promise;
+        if (path === "grants.list")
+          return json({
+            ...GENERIC,
+            rows: [{ subject: "alice", role: "writer", status: "active", granted_by: "ann", granted_at: "" }],
+          });
+        if (path === "namespace.cancel_request")
+          return json({ cancelled: true, namespace: "ops", cleared_role: null, cancelled_at: "" });
+        if (path === "namespace.join")
+          return json({
+            joined: false,
+            namespace: "beta",
+            role: "writer",
+            status: "pending",
+            requested_role: "writer",
+          });
+        return json(GENERIC);
+      });
+      vi.stubGlobal("fetch", read);
+      render(<App />);
+      // The deep link paints before the membership list answers.
+      await until(() => useStore.getState().identity !== null);
+      await act(async () => {
+        await withdrawRequest(ORG, "ops");
+        await joinMembership(ORG, "beta", { role: "writer" });
+      });
+      // The answer was read before both: ops waits there, and beta has no row.
+      mineGate.resolve(
+        json({
           ...GENERIC,
-          rows: [{ subject: "alice", role: "writer", status: "active", granted_by: "ann", granted_at: "" }],
-        });
-      if (path === "namespace.cancel_request")
-        return json({ cancelled: true, namespace: "ops", cleared_role: null, cancelled_at: "" });
-      if (path === "namespace.join")
-        return json({ joined: false, namespace: "beta", role: "writer", status: "pending", requested_role: "writer" });
-      return json(GENERIC);
-    });
-    vi.stubGlobal("fetch", read);
-    render(<App />);
-    // The deep link paints before the membership list answers.
-    await until(() => useStore.getState().identity !== null);
-    await act(async () => {
-      await withdrawRequest(ORG, "ops");
-      await joinMembership(ORG, "beta", { role: "writer" });
-    });
-    // The answer was read before both: ops waits there, and beta has no row.
-    mineGate.resolve(
-      json({
-        ...GENERIC,
-        rows: [...MINE, member("lab", "writer"), { ...member("ops", "viewer"), pending_role: "writer" }],
-      }),
-    );
-    expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
-    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual(["beta::writer"]);
-  });
+          rows: [...MINE, member("lab", "writer"), { ...member("ops", "viewer"), pending_role: "writer" }],
+        }),
+      );
+      expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+      expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual([
+        expect.stringMatching(/^beta::writer::request::.+/),
+      ]);
+    },
+  );
 
   it("keeps an edit another tab makes while whoami answers, after the membership read left", async () => {
     // lab was approved since the last visit; ops still waits.

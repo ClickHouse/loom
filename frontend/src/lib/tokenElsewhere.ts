@@ -1,6 +1,6 @@
 // Another tab's sign-in, sign-out or refused token, heard through the storage event. It
 // ships in the session card's chunk (which App fetches as it loads), not the shell's.
-import { ownsToken, signedOut, storedToken, type WhoAmI } from "../api";
+import { type MyNamespaceEntry, ownsToken, signedOut, storedToken, type WhoAmI } from "../api";
 import { canReadNamespace } from "./namespace";
 import { openedOrg } from "./openedOrg";
 import { hasOwnReach, readsOrg } from "./role";
@@ -20,7 +20,11 @@ export const retrySignInCheck = () => recheck?.run();
  *  with their identity and roles read again; anyone else gets a fresh page, so nothing the
  *  last person read stays on screen. `lost`: the token stored before, which a session that
  *  ends here takes its gate's reason from (the stored one is already gone or replaced). */
-export async function tokenChangedElsewhere(token: string | null, lost: string | null): Promise<void> {
+export function tokenChangedElsewhere(token: string | null, lost: string | null): Promise<void> {
+  return checkSignIn(token, lost, 0);
+}
+
+async function checkSignIn(token: string | null, lost: string | null, changes: number): Promise<void> {
   // Run late (this chunk loads after the page): a change since then decides instead, so
   // this one never clears a token stored after it.
   if (storedToken() !== token) return;
@@ -47,37 +51,60 @@ export async function tokenChangedElsewhere(token: string | null, lost: string |
   pauseMemberships(pending);
   s().setMyNamespaces(null);
   s().setWhoami(checking);
-  let now: WhoAmI;
-  try {
-    now = await whoamiWhenReady();
-  } catch {
-    if (pending() && storedToken() === token) {
-      const run = async () => {
-        if (pending() && storedToken() === token) await tokenChangedElsewhere(token, lost);
-      };
-      recheck = { run, timer: setTimeout(() => void run(), 30_000) };
-    }
-    return;
-  }
-  // Another change landed while whoami answered: that one decides.
-  if (!pending() || storedToken() !== token) return;
-  // A token the server refuses is nobody's: this session ended, and the page stays. One it
-  // accepts is checked against this page's person below.
+  const run = async () => {
+    const latest = storedToken();
+    if (pending() && latest) await tokenChangedElsewhere(latest, latest === token ? lost : token);
+  };
+  const retryLater = () => {
+    recheck = { run, timer: setTimeout(() => void run(), 30_000) };
+  };
+  // A password refresh can replace the token in this tab without a storage event.
+  const restart = () => {
+    const latest = storedToken();
+    if (latest) return checkSignIn(latest, latest === token ? lost : token, changes + 1);
+  };
+  // A series of short-lived tokens must not start an endless stream of requests.
+  if (changes > 1) return retryLater();
+  const now = await whoamiWhenReady().catch(() => null);
+  if (!pending()) return;
+  if (storedToken() !== token) return restart();
+  if (!now) return retryLater();
   if (!now.authenticated) {
     if (!s().sessionExpired) endSession(lost);
     return;
   }
-  // A platform admin may be working in another org in just this tab.
   const org = openedOrg(now) || now.org || "dev";
   const sameOrg = () => !s().identity || s().identity?.org === org;
   if (now.subject !== before.subject || (now.org ?? "") !== (before.org ?? "") || !sameOrg()) {
     reloadPage();
     return;
   }
+  // A wildcard role must not open the old link before namespace.get answers.
+  // On refusal let boot choose the landing namespace behind the no-access page.
+  const linked = s().identity?.namespace;
+  let reached: MyNamespaceEntry | null = null;
+  if (linked && readsOrg(now) && !canReadNamespace(linked, now.namespaces ?? [], null)) {
+    try {
+      const reach = await import("./ownReach");
+      if (!pending()) return;
+      if (storedToken() !== token) return restart();
+      reached = await reach.reachRow(org, linked);
+    } catch {
+      if (!pending()) return;
+      return storedToken() === token ? retryLater() : restart();
+    }
+    if (!pending()) return;
+    if (storedToken() !== token || !sameOrg() || s().identity?.namespace !== linked) return restart();
+    if (!reached) {
+      reloadPage();
+      return;
+    }
+  }
   s().setWhoami(now);
+  if (reached) s().addReachedNamespace(reached);
   s().setSessionExpired(false);
   sessionEndedNote();
-  const current = () => storedToken() === token && s().whoami === now && sameOrg() && !s().sessionExpired;
+  const current = () => s().whoami === now && sameOrg() && !s().sessionExpired;
   try {
     const request = sharedMine(org);
     const rows = await request;
@@ -85,17 +112,13 @@ export async function tokenChangedElsewhere(token: string | null, lost: string |
   } catch {
     /* The picker and the page can retry the membership read. */
   }
-  // Verification removed the old token's reach. Check the open link and
-  // the org list again under the replacement token.
-  if (current() && readsOrg(now)) {
+  if (!current()) return;
+  if (storedToken() !== token) return restart();
+  if (hasOwnReach(now)) {
     const reach = await import("./ownReach").catch(() => null);
     if (!reach || !current()) return;
-    const linked = s().identity?.namespace;
-    await Promise.all([
-      linked && !canReadNamespace(linked, now.namespaces ?? [], s().myNamespaces)
-        ? reach.reachAtBoot(org, linked, null)
-        : null,
-      hasOwnReach(now) ? reach.reachOrg(org) : null,
-    ]);
+    if (storedToken() !== token) return restart();
+    await reach.reachOrg(org);
+    if (current() && storedToken() !== token) return restart();
   }
 }

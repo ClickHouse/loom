@@ -6,7 +6,7 @@ import { useStore } from "./state";
 /** namespace.get's answer for `namespace` as a token row (`reachedNamespaces` in the store),
  *  marked as one list_mine did not answer (`added`); null when not found, deleted or refused
  *  (403/404); any other failure rejects. */
-async function reachRow(org: string, namespace: string): Promise<MyNamespaceEntry | null> {
+export async function reachRow(org: string, namespace: string): Promise<MyNamespaceEntry | null> {
   try {
     const info = await getNamespace({ org, namespace });
     if (!info?.active) return null;

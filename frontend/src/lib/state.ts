@@ -14,6 +14,7 @@ import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
 import type { ReviewWork } from "../api/reviewWork";
 import type { EarlierCheck } from "./earlierCheck";
+import { openedOrg } from "./openedOrg";
 import { invalidateOtherMemberships, invalidateReviewWork } from "./sharedReads";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
 import { hasOwnReach, readsOrg } from "./role";
@@ -899,7 +900,7 @@ export const useStore = create<AppState>((set, get) => ({
   setSessionExpired: (sessionExpired) => set({ sessionExpired }),
   setMyNamespaces: (rows) =>
     set((s) => {
-      invalidateOtherMemberships(rows);
+      invalidateOtherMemberships(s.identity?.org ?? openedOrg(s.whoami) ?? s.whoami?.org, rows);
       return { myNamespaces: rows && withReached(rows, s.reachedNamespaces) };
     }),
   // Once per namespace: a second boot (StrictMode's) asks namespace.get again. Neither

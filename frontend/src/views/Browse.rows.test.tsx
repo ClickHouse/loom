@@ -82,6 +82,7 @@ vi.mock("../api", async (importOriginal) => {
 });
 const mineRead = vi.hoisted(() => ({ fails: false }));
 vi.mock("../lib/sharedReads", () => ({
+  currentMine: () => true,
   sharedMine: () => (mineRead.fails ? Promise.reject(new Error("down")) : Promise.resolve(mine)),
   invalidateShared: () => {},
 }));

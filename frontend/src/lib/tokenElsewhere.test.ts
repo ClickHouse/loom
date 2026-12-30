@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "../test/rtl";
 import { useTrackerSources } from "../views/TrackerSources";
-import { getNamespace, listMine, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { getNamespace, listMine, type MyNamespaceEntry, storedToken, type WhoAmI } from "../api";
+import { reloadPage } from "./navigation";
 import { recoverMemberships } from "./recoverMemberships";
 import { whoamiWhenReady } from "./session";
 import { heldRole } from "./role";
-import { invalidateShared } from "./sharedReads";
+import { invalidateShared, sharedMine } from "./sharedReads";
 import { useStore } from "./state";
 import { retrySignInCheck, tokenChangedElsewhere } from "./tokenElsewhere";
 
@@ -13,7 +14,7 @@ import { retrySignInCheck, tokenChangedElsewhere } from "./tokenElsewhere";
 // though the membership read after it fails.
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
-  storedToken: () => "same-person",
+  storedToken: vi.fn((): string | null => "same-person"),
   ownsToken: () => true,
   listTrackerSources: vi.fn(async () => ({ sources: [], self_service: false })),
   getNamespace: vi.fn(async () => ({ ...row("linked", "jwt"), active: true })),
@@ -21,6 +22,10 @@ vi.mock("../api", async (importOriginal) => ({
   listMine: vi.fn(async () => {
     throw new Error("list_mine is down");
   }),
+}));
+vi.mock("./navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./navigation")>()),
+  reloadPage: vi.fn(),
 }));
 vi.mock("./session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session")>()),
@@ -40,6 +45,65 @@ const row = (namespace: string, role: MyNamespaceEntry["role"]): MyNamespaceEntr
 });
 
 describe("tokenChangedElsewhere", () => {
+  it.each(["identity", "failure", "automatic retry", "manual retry", "membership"])(
+    "verifies a session renewed during %s before restoring access",
+    async (when) => {
+      vi.useFakeTimers();
+      const saved = useStore.getState();
+      let token = "same-person";
+      const readToken = vi.mocked(storedToken).mockImplementation(() => token);
+      const previous = { authenticated: true, subject: "ada", org: "dev", roles: ["ADMIN"] };
+      const viewer = { ...previous, roles: ["USER"], ns_roles: { team: "viewer" } };
+      const checked: string[] = [];
+      const verify = vi.mocked(whoamiWhenReady).mockImplementation(async () => {
+        checked.push(token);
+        if (token === "renewed") return viewer;
+        if (when === "identity" || when === "failure") token = "renewed";
+        if (when !== "identity" && when !== "membership") throw new Error("down");
+        return previous;
+      });
+      const mine = vi
+        .mocked(listMine)
+        .mockClear()
+        .mockImplementation(async () => {
+          if (when === "membership" && token !== "renewed") {
+            token = "renewed";
+            return [row("team", "admin")];
+          }
+          return [row("team", "viewer")];
+        });
+      try {
+        useStore.setState({
+          identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+          whoami: previous,
+          myNamespaces: [row("team", "admin")],
+          sessionExpired: false,
+        });
+        await tokenChangedElsewhere(token, null);
+        if (when.endsWith("retry")) {
+          expect(useStore.getState().myNamespaces).toBeNull();
+          token = "renewed";
+          if (when === "manual retry") await retrySignInCheck();
+          else await vi.advanceTimersByTimeAsync(30_000);
+        }
+        expect(checked).toEqual(["same-person", "renewed"]);
+        expect(useStore.getState().whoami).toBe(viewer);
+        expect(useStore.getState().myNamespaces).toEqual([row("team", "viewer")]);
+        expect(mine).toHaveBeenCalledTimes(when === "membership" ? 2 : 1);
+        await expect(recoverMemberships("dev")).resolves.toEqual([row("team", "viewer")]);
+        expect(retrySignInCheck()).toBeUndefined();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+        verify.mockReset();
+        mine.mockReset();
+        readToken.mockReset();
+        invalidateShared();
+        useStore.setState(saved);
+      }
+    },
+  );
+
   it.each(["automatic", "manual"])("checks the org opened in this tab on %s retry", async (how) => {
     vi.useFakeTimers();
     const admin = { authenticated: true, subject: "ada", org: "home", roles: ["PLATFORM_ADMIN"] };
@@ -68,6 +132,136 @@ describe("tokenChangedElsewhere", () => {
       vi.useRealTimers();
       mine.mockReset();
       verify.mockReset();
+      invalidateShared();
+      useStore.setState(saved);
+    }
+  });
+
+  it.each(["denied", "unavailable", "changed link"])(
+    "withholds the replacement admin role until the link is checked (%s)",
+    async (result) => {
+      vi.useFakeTimers();
+      const saved = useStore.getState();
+      const admin = {
+        authenticated: true,
+        subject: "ada",
+        org: "dev",
+        roles: ["ADMIN"],
+        namespaces: ["*"],
+        reads_org: true,
+      };
+      const verify = vi.mocked(whoamiWhenReady).mockResolvedValue(admin);
+      const mine = vi.mocked(listMine).mockClear().mockResolvedValue([]);
+      const reload = vi.mocked(reloadPage).mockClear();
+      const seen: (string[] | undefined)[] = [];
+      const get = vi
+        .mocked(getNamespace)
+        .mockClear()
+        .mockImplementationOnce(async () => {
+          seen.push(useStore.getState().whoami?.roles);
+          if (result === "changed link")
+            useStore.getState().bootIdentity({ org: "dev", namespace: "next", agent: "loom-ui" }, null, "next");
+          if (result === "unavailable") throw new Error("offline");
+          return null;
+        });
+      try {
+        useStore.setState({
+          identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+          whoami: admin,
+          linkOpened: "team",
+          myNamespaces: [row("team", "admin")],
+          sessionExpired: false,
+        });
+        await tokenChangedElsewhere("same-person", null);
+        expect(seen).toEqual([undefined]);
+        if (result === "denied") {
+          expect(reload).toHaveBeenCalledOnce();
+          expect(useStore.getState().whoami?.roles).toBeUndefined();
+          expect(mine).not.toHaveBeenCalled();
+        } else {
+          if (result === "unavailable") {
+            expect(useStore.getState().whoami?.roles).toBeUndefined();
+            await retrySignInCheck();
+          }
+          const target = result === "unavailable" ? "team" : "next";
+          expect(reload).not.toHaveBeenCalled();
+          expect(get).toHaveBeenLastCalledWith({ org: "dev", namespace: target });
+          expect(useStore.getState().whoami).toBe(admin);
+          expect(useStore.getState().myNamespaces?.map((m) => m.namespace)).toEqual([target]);
+        }
+      } finally {
+        get.mockReset();
+        verify.mockReset();
+        mine.mockReset();
+        vi.useRealTimers();
+        invalidateShared();
+        useStore.setState(saved);
+      }
+    },
+  );
+
+  it("keeps a valid membership read in a different org when the picker refreshes", async () => {
+    const saved = useStore.getState();
+    const admin = { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] };
+    const repo = [row("code-app", "admin")];
+    const local = [row("team", "viewer")];
+    let answer!: (rows: MyNamespaceEntry[]) => void;
+    const waiting = new Promise<MyNamespaceEntry[]>((resolve) => {
+      answer = resolve;
+    });
+    const mine = vi.mocked(listMine).mockImplementation((org) => (org === "other" ? waiting : Promise.resolve(local)));
+    try {
+      useStore.setState({
+        identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+        whoami: admin,
+        myNamespaces: null,
+        sessionExpired: false,
+      });
+      const other = sharedMine("other");
+      await recoverMemberships("dev");
+      answer(repo);
+      await expect(other).resolves.toBe(repo);
+      expect(useStore.getState().myNamespaces).toBe(local);
+    } finally {
+      answer(repo);
+      mine.mockReset();
+      invalidateShared();
+      useStore.setState(saved);
+    }
+  });
+
+  it("limits repeated session renewals and can retry after they settle", async () => {
+    const saved = useStore.getState();
+    vi.useFakeTimers();
+    let token = "same-person";
+    const read = vi.mocked(storedToken).mockImplementation(() => token);
+    const who = { authenticated: true, subject: "ada", org: "dev", roles: ["USER"] };
+    let attempts = 0;
+    const verify = vi.mocked(whoamiWhenReady).mockImplementation(async () => {
+      if (++attempts <= 2) token = `changed-${attempts}`;
+      return who;
+    });
+    const mine = vi.mocked(listMine).mockClear().mockResolvedValue([]);
+    try {
+      useStore.setState({
+        identity: { org: "dev", namespace: "team", agent: "loom-ui" },
+        whoami: who,
+        sessionExpired: false,
+      });
+      await tokenChangedElsewhere(token, null);
+      expect(attempts).toBe(2);
+      expect(useStore.getState().whoami?.roles).toBeUndefined();
+      expect(mine).not.toHaveBeenCalled();
+      await retrySignInCheck();
+      expect(attempts).toBe(3);
+      expect(useStore.getState().whoami).toBe(who);
+      expect(mine).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      mine.mockReset();
+      verify.mockReset();
+      read.mockReset();
+      vi.useRealTimers();
       invalidateShared();
       useStore.setState(saved);
     }

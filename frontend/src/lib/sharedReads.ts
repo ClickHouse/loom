@@ -52,12 +52,10 @@ export function forgetShared(key: string): void {
   cache.delete(key);
 }
 
-/** A separate list can fill even an empty store. Keep only the request that
- *  produced the rows being stored so callers joining that request can finish. */
-export function invalidateOtherMemberships(rows: MineRows | null): void {
-  for (const [key, hit] of cache) {
-    if (key.startsWith("mine:") && hit.memberships !== rows) cache.delete(key);
-  }
+/** Keep callers waiting for this list and reads of other organizations. */
+export function invalidateOtherMemberships(org: string | undefined, rows: MineRows | null): void {
+  const key = `mine:${org}`;
+  if (cache.get(key)?.memberships !== rows) cache.delete(key);
 }
 
 /** A retry replaces an incomplete answer, but still joins a pending refresh. */
