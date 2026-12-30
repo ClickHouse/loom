@@ -52,18 +52,19 @@ much larger than `handler` points at the time before the handler: a busy event l
 (`loom.event_loop.lag_ms`), the body read or a gate's read. A large `provider` is the model
 calls (embedding, rerank, LLM), which count in `app` but not against the budget. A large
 `handler` with a small `provider`, `ch` and `pg` points at the local embedder's inference,
-which runs in Loom's process, at a Postgres connection outside the pool, such as a source
-write waiting for its source's lock, or at the request's private work, such as the
-`measures` reads of `cost.summary` or a read that fills a process cache of state past the
-caller's scope, such as an org's vector index state, when the request finds it expired
-([query attribution](../architecture/clickhouse.md#query-attribution)). A call over MCP
-gets no header, and a request that reads below the whole namespace (a token pinned to a
-user, or an `own_user` or `own_session`
+which runs in Loom's process, or at a Postgres connection outside the pool, such as a source
+write waiting for its source's lock. A call over MCP gets no header, and a request that
+reads below the whole namespace (a token pinned to a user, or an `own_user` or `own_session`
 [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) or is
 [marked](../architecture/live-broker.md#marked-requests) gets no `ch` or `pg` part. The
 ledger row of a request that reads the whole namespace, of an MCP call, of a narrowed
 request and of a marked one carries the same figures as `out_provider_wait_ms`,
-`out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
+`out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`. A large `handler`
+with a small `ch` can also be the request's private work, such as the measure and
+source-name reads of `cost.summary`, or a read that fills a process cache of state past the
+caller's scope, such as an org's vector index state, when the request finds it expired.
+Private work counts in no `ch` or `pg` part and no `out_ch_*` or `out_pg_*` figure ([query
+attribution](../architecture/clickhouse.md#query-attribution)).
 
 A request that Loom omits the database details for because of a live mirror, a cleared
 namespace, `audit.list` or `memory.delete_version` (above) is a held request, over HTTP and

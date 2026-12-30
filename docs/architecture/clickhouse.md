@@ -4731,13 +4731,13 @@ one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
 Private work inside a request (`diagnostics.private_work`), which counts in none of the
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
-tag alone under `ch.op_named` (`<op>` for an audit page's reads, a `cost.summary`
-measure's reads, a derived shadow's document heads read by address and the read that
-fills a process's cache of state past the caller's scope when the request finds it empty
-or expired, `ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse
-assigns one), and it records no span. Those caches hold what every caller of the process
-reads, so what a request counts does not depend on other namespaces' rows or on whether
-another request read first:
+tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure and
+source-name reads of `cost.summary` (`ch.gather_uncounted`), a derived shadow's document
+heads read by address and the read that fills a process's cache of state past the caller's
+scope when the request finds it empty or expired, `ch.uncounted_in_request`), it sends no
+`query_id` of Loom's (ClickHouse assigns one), and it records no span. Those caches hold
+what every caller of the process reads, so what a request counts does not depend on other
+namespaces' rows or on whether another request read first:
 
 - the fleet's processes and replicas: the lowest schema version every rollout gate reads,
   the egress and decision review gates, the replicas' starts a graph read checks
