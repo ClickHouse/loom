@@ -2350,24 +2350,57 @@ async def test_a_retype_away_from_a_decision_is_refused_while_its_redirect_would
     stores its redirect, a version of the decision with its type and tags, in the derived
     shadow beside the new row, apart from its record: the move is refused 422
     `label_too_wide`, cause `record`, nothing stored, counted `rejected` once. Without a
-    redirect the decision is deleted as `keep_redirect: false` deletes it, its record with
-    it, and the new row, no kind's, lands in the shadow."""
+    redirect the decision is deleted as `keep_redirect: false` deletes it, its record
+    retired at its tombstone's version, and the new row, no kind's, lands in the shadow."""
     _signed_in(monkeypatch, BOT)
     _run_read(monkeypatch, READ_S)
     await _set("Deploys freeze on Friday.", key=OLD, label=None, memory_type="decision")
     move = _move(value=REWRITTEN, memory_type="semantic", keep_redirect=keep_redirect)
     if not keep_redirect:
+        records: list[tuple[Any, ...]] = []
+
+        async def retire_records(
+            org: str, namespace: str, keys: list[str], *, schema: str, version: int, **_: Any
+        ) -> None:
+            records.append((org, namespace, keys, schema, version))
+
+        monkeypatch.setattr(mr, "tombstone_kind_records", retire_records)
         out = await mv.handle_memory_move(move)
         assert out.redirected is False
         dest = _live(store, NEW)
         assert list(dest) == [SHADOW]
         assert dest[SHADOW]["memory_type"] == "semantic"
         assert _live(store, OLD) == {}
+        (gone,) = [r for r in store.final().values() if r["memory_key"] == OLD]
+        assert gone["tombstoned_at"] is not None
+        schema = handlers.KINDS["decision"].schema
+        assert records == [(ORG, NS, [OLD], schema, gone["version"])]
         return
     counted = _outcomes(monkeypatch)
     before = list(store.versions)
     with pytest.raises(LabelTooWideError) as refused:
         await mv.handle_memory_move(move)
+    assert store.versions == before
+    assert counted == ["rejected"]
+    expected = labels.not_carried(write.KIND_ROW_LABEL_TEXT, ("s",), cause="record")
+    assert refused.value.to_detail() == expected.to_detail()
+
+
+async def test_a_row_tagged_a_decision_moved_without_its_tag_keeping_its_redirect_is_refused(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a semantic row tagged `decision`, moved with `tags` that drop the tag and
+    a value after a read of `s`, stores its redirect, a version of the row with its tags,
+    in the derived shadow beside the new row: the redirect is a decision's row stored
+    apart, so the move is refused 422 `label_too_wide`, cause `record`, nothing stored,
+    counted `rejected` once."""
+    _signed_in(monkeypatch, BOT)
+    _run_read(monkeypatch, READ_S)
+    await _set("Deploys freeze on Friday.", key=OLD, label=None, tags=("decision",))
+    counted = _outcomes(monkeypatch)
+    before = list(store.versions)
+    with pytest.raises(LabelTooWideError) as refused:
+        await mv.handle_memory_move(_move(value=REWRITTEN, tags=[]))
     assert store.versions == before
     assert counted == ["rejected"]
     expected = labels.not_carried(write.KIND_ROW_LABEL_TEXT, ("s",), cause="record")

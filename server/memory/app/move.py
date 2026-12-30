@@ -118,11 +118,7 @@ MEMORY_MOVE = "memory.move"
 class _VectorsNotRetired(Exception):
     """The redirect is stored, and the vectors of its narrowed row could be neither
     restamped nor retired (`_restamp_redirect`): the move writes what follows the redirect,
-    then fails with `error`."""
-
-    def __init__(self, error: Exception) -> None:
-        super().__init__(str(error))
-        self.error = error
+    then fails with the error this was raised from. It carries no text of its own."""
 
 
 def _refuse(status: int, code: str, message: str, **extra: Any) -> HTTPException:
@@ -730,9 +726,7 @@ async def _restamp_redirect(
             mine, status="duplicate", version=row["version"], ch=ch
         )
     except Exception as e:  # noqa: BLE001 — the move stands; narrowed vectors are retired
-        log.warning(
-            "%s: mirror restamp failed for %s (non-fatal): %s", MEMORY_MOVE, source.memory_key, e
-        )
+        log.warning("%s: mirror restamp failed for %s: %s", MEMORY_MOVE, source.memory_key, e)
         if not columns:
             return
         try:
@@ -748,7 +742,7 @@ async def _restamp_redirect(
                 ch=ch,
             )
         except Exception as retire_error:
-            raise _VectorsNotRetired(retire_error) from retire_error
+            raise _VectorsNotRetired from retire_error
 
 
 async def _redirect_apart(
@@ -913,7 +907,8 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         set_input._label, set_input._label_carried = await _destination_label(
             input, set_input, source
         )
-        # A kind row's label is never narrowed: memory.set refuses it first, 422 `record`.
+        # A kind row whose label narrows the source's is stored apart: memory.set refuses
+        # it first, 422 `record`.
         lock_refuses_deletion = (
             input.keep_redirect
             and not set_input._kind_row
@@ -970,7 +965,7 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
     if edges.removals:
         await _ops.link_edge(*edges.removals)
     if unretired is not None:
-        raise unretired.error
+        raise unretired.__cause__ or unretired
     return MemoryMoveOutput(
         from_key=input.from_key,
         to_key=input.to_key,

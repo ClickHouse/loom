@@ -28149,21 +28149,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the shadow included, is refused where its final label, joined with that of the
       version of the new key it is served, would store it in the shadow, by namespaces or
       by restricted documents' items alike (422 `label_too_wide`, cause `record`,
-      `MemorySetInput._kind_row`); so is a move that retypes such a row and keeps a
-      redirect, which keeps the row's type. N-1 stores such a row in the shadow, and N
-      reads it as before. Where the row the old key's redirect names, the destination or
-      the row a merge went into, is labelled more narrowly than the source, the redirect
-      takes that row's label columns (`move._redirect_source`): in the shadow, over the
-      identity's version there, a deleted one included, with the source's version under
-      the target tombstoned with `labels.SUPERSEDED_TRACE` in the same insert and no
-      webhook, so a reader of the source who does not read that row finds the old key
-      missing. Over a kept version of the old key in the shadow, a move whose own label
-      narrows the source is refused 422 `kept_beside_shared` or `row_key_held` before its
-      write; one that the version of the new key the caller is served narrows deletes the
-      source as a move without a redirect does, its tombstone naming the destination, and
-      answers `redirected: false`, and a `no_delete` source is refused 423 before the
-      write. Its receipt names the mover's writer rule, kind and declaration, the outcome
-      is counted in `loom.write.derived_from_mirror`, and the stored label's counters name
+      `MemorySetInput._kind_row`); so is a move that changes such a row's type or drops
+      its `decision` tag and keeps a redirect, which keeps the row's type and tags. N-1
+      stores such a row in the shadow, and N reads it as before. Where the row the old
+      key's redirect names, the destination or the row a merge went into, is labelled more
+      narrowly than the source, the redirect takes that row's label columns
+      (`move._redirect_source`): in the shadow, over the identity's version there, a
+      deleted one included, with the source's version under the target tombstoned with
+      `labels.SUPERSEDED_TRACE` in the same insert and no webhook, so a reader of the
+      source who does not read that row finds the old key missing. Over a kept version of
+      the old key in the shadow, a move whose own label narrows the source is refused 422
+      `kept_beside_shared` or `row_key_held` before its write; one that the version of the
+      new key the caller is served narrows deletes the source as a move without a redirect
+      does, its tombstone naming the destination, and answers `redirected: false`, and a
+      `no_delete` source is refused 423 before the write. Its receipt names the mover's
+      writer rule, kind and declaration, the outcome is counted in
+      `loom.write.derived_from_mirror`, and the stored label's counters name
       `memory.move`: an implicit declaration in `loom.write.label_declared_empty`, and a
       bot's label that left out what only its token run read in
       `loom.write.token_run_excluded`. A move without a `value` refused 503
