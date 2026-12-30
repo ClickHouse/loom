@@ -253,16 +253,18 @@ each reads rows past the caller's scope. Index memory reads every build unit of 
 the names of those that hold a graph. Storage reads the parts of every org on the replica,
 and the org's rows of each table whose sort key does not put `namespace` after `org`.
 Compute reads every statement of the window. The source names read every registration of
-the org, and the grouped read every membership of the org. Their statements count in no
-`ch` or `pg` part of `Server-Timing` and in no `out_ch_*` or `out_pg_*` figure of the
+the org, and the grouped read joins every membership of the org. Their statements count in
+no `ch` or `pg` part of `Server-Timing` and in no `out_ch_*` or `out_pg_*` figure of the
 call's ledger row. They carry `cost.summary` alone in `log_comment`, with no request id, so
 no summary's compute counts them. The call's `app` and `handler` times still include them.
-The ledger read stays counted: by `idp_group`, the read of the totals, which reads the same
-ledger rows without the memberships. The ledger tables are sorted by
-`(org, namespace, ...)`, so ClickHouse skips the granules that cannot hold a namespace of
-the scope, for a scope that lists namespaces and for an org admin's, which names the
-namespaces it leaves out. The granule at each end of a namespace's key range can also hold
-rows of the namespace next to it, and the read counts those rows.
+The ledger read stays counted; by `idp_group` that is the read of the totals, which reads
+the same ledger rows without the memberships. The ledger tables are sorted by
+`(org, namespace, ...)`, so ClickHouse skips the granules that hold no namespace a member's
+scope lists, and those that hold only namespaces an org admin's scope names among those it
+leaves out. The granule at each end of a namespace's key range can also hold rows of the namespace
+next to it, and the read counts those rows. An org admin's scope leaves out mirrors, code
+stores, derived shadows and the org layer by the form of their names, a term that skips no
+granule, so its read counts those namespaces' rows too.
 
 What the measures leave out:
 

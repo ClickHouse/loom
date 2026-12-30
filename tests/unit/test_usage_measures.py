@@ -894,9 +894,8 @@ def _same_whatever_team_b_holds(
     answer, work, timing, sent = busy
     assert work == (1, LEDGER_ROWS, 100 * LEDGER_ROWS, 0, 0.0)
     assert timing.endswith('ch;dur=1.0;desc="1 statement, 3 kB"'), timing
-    private = [s for s in sent if s == ("cost.summary", None)]
-    assert private and sorted(set(sent) - set(private)) == [("cost.summary req-1", "req-1")]
-    assert len(sent) == len(private) + 1
+    assert set(sent) == {("cost.summary req-1", "req-1"), ("cost.summary", None)}
+    assert sent.count(("cost.summary req-1", "req-1")) == 1
     return answer, timing, sent
 
 

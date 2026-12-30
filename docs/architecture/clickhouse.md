@@ -4727,9 +4727,9 @@ one run as the analyst, gets the hash alone. A new background loop calls
 Private work inside a request (`diagnostics.private_work`), which counts in none of the
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
 tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
-and grouped `idp_group` reads of `cost.summary` (`ch.gather_uncounted`) and a derived
-shadow's document heads read by address, `ch.uncounted_in_request`), it sends no `query_id`
-of Loom's (ClickHouse assigns one), and it records no span.
+and grouped `idp_group` reads of `cost.summary` and a derived shadow's document heads read
+by address, `ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse assigns
+one), and it records no span.
 A readiness check is the exception: its answer is cached for every probe and op, so its
 statements carry `readiness.<name>` and no request's `query_id`, also when an op such as
 `ops.incidents` evaluates it, and `cost.summary` counts them on no call.
