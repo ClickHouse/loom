@@ -1836,6 +1836,31 @@ def test_a_short_circuit_returns_the_selected_operand(
     _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
 
 
+@pytest.mark.parametrize("point", ["if verify:", "return ship_order"])
+@pytest.mark.parametrize(
+    "initial,test,expected",
+    [
+        ("flag is None", "flag is not None", ()),
+        ("True is not flag", "flag is True", ()),
+        ("flag is False", "False is not flag", ()),
+        ("not flag", "flag is not None", ()),
+        ("flag is not None", "not flag", ()),
+        ("flag is True", "not flag", _PAIR),
+        ("flag is None", "order.reversed is not None", _PAIR),
+        ("flag is True", "flag != True", _PAIR),
+        ("sample(flag) is None", "sample(flag) is not None", _PAIR),
+    ],
+)
+def test_truth_and_identity_can_test_the_same_input(
+    point: str, initial: str, test: str, expected: tuple[str, ...]
+) -> None:
+    setup = (
+        f"flag = order.active\n    enabled = {initial}\n    "
+        f"if {test}: enabled = True\n    if enabled: raise RuntimeError\n    "
+    )
+    _check_bindings(_SOURCE.replace(point, setup + point), expected=expected)
+
+
 def test_a_wrapper_can_pass_a_short_circuited_value_to_a_direct_exit() -> None:
     source = (
         _SOURCE.replace(

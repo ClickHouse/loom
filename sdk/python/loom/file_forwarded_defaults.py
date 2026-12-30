@@ -38,7 +38,10 @@ class _Runtime(NamedTuple):
         return not self.choices or self.source is not None
 
 
-_BOOLEANS = (False, True)
+# Truth and singleton identity distinguish five cases. Zero and one stand
+# for all other falsey and truthy values, never for equality comparisons.
+_IDENTITY_INPUTS = (None, False, True, 0, 1)
+_TRUTH_OUTCOMES = tuple(bool(item) for item in _IDENTITY_INPUTS)
 
 
 class Site(NamedTuple):
@@ -323,6 +326,8 @@ def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) 
 
 def _input(value: ast.expr, known: Mapping[str, object]) -> _Runtime:
     """A field belongs to its receiver's binding, even across a call."""
+    if isinstance(value, ast.Name) and isinstance(bound := known.get(value.id), _Runtime):
+        return bound
     if isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name):
         owner = known.get(value.value.id)
         if isinstance(owner, _Runtime) and not owner.choices:
@@ -334,7 +339,7 @@ def _condition(value: ast.expr, known: Mapping[str, object], depth: int = 0) -> 
     """Preserve the order of outcomes when an alias reverses a test."""
     kind = _runtime_expression(value, known, depth)
     if kind and not kind.choices:
-        return _Runtime(_BOOLEANS, kind.source)
+        return _Runtime(_TRUTH_OUTCOMES, kind.source)
     return kind
 
 
@@ -356,15 +361,17 @@ def _runtime_expression(
                 left, right = right, left
             if not isinstance(right, ast.Constant) or not _runtime_read(left, known):
                 return None
-            # User-defined equality can return an arbitrary value.
-            source = _literal(left, known)
-            if isinstance(source, _Runtime):
-                choices = tuple(_compare(item, op, right.value) for item in source.choices)
+            source = _input(left, known)
+            inputs = source.choices
+            identity = isinstance(op, (ast.Is, ast.IsNot))
+            if not inputs and identity and (right.value is None or isinstance(right.value, bool)):
+                inputs = _IDENTITY_INPUTS
+            if inputs:
+                choices = tuple(_compare(item, op, right.value) for item in inputs)
                 if None not in choices:
                     return _Runtime(choices, source.source)
-            if isinstance(op, (ast.Is, ast.IsNot)):
-                return _Runtime(_BOOLEANS, value)
-            return _Runtime((), value)
+            # User-defined equality can return an arbitrary value.
+            return _Runtime((False, True) if identity else (), value)
         case ast.BoolOp():
             selected = _short_circuit(value, known, depth)
             return selected if isinstance(selected, _Runtime) else None
