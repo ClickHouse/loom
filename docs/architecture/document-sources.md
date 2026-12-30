@@ -5226,9 +5226,9 @@ the pass, so a backlog longer than a pass still leaves the turn's listing and th
 sources their time. It reads the change list from the row's cursor a page at a time: a page
 asks each corpus the source reads (each shared drive item's, and the account's own for its
 other items) for its changes, 1,000 a request, and stops asking it once more than its even
-share of `knowledge_source_feed_changes_per_page` are in, so it holds at most that share and
-1,000 more for each corpus. Each changed file comes with its permissions where Drive gives
-them (it leaves them out for a shared drive's files and for a file the account may not
+share of `knowledge_source_feed_changes_per_page`, at least 1, are in: at most that share
+and 1,000 more for each corpus. Each changed file comes with its permissions where Drive
+gives them (it leaves them out for a shared drive's files and for a file the account may not
 share, whose list is read on its own then), and the turn has the namespace's writer write a
 head row for the copy's live content version with the new list's access group. A removed
 file's copy takes `unread`. A rate limit or a refused credential on a list read, a list read
