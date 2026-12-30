@@ -570,7 +570,8 @@ function SkillList() {
           )}
           {held.some((row) => row.open_draft && writable.some((n) => n !== row.namespace)) && (
             <p className="m-0">
-              For a draft, switch to the destination namespace and use Import a folder with the original files.
+              For a draft, use a browser that supports folder selection. Switch to the destination namespace and choose
+              Import a folder to upload the original files.
             </p>
           )}
         </div>

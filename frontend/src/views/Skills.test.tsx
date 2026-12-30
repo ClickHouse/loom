@@ -1086,7 +1086,9 @@ describe("Skills", () => {
     listed([{ ...TEAM[1], latest_revision: 3, open_draft: TEAM[0].open_draft }]);
     render(<Skills />);
     await pick("Namespace", "all_mine");
-    expect(await screen.findByText(/For a draft,.*Import a folder/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/For a draft, use a browser that supports folder selection\..*Import a folder/),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/Copy to namespace.*draft/)).toBeNull();
     listed([]);
     await pick("Namespace", "this");
