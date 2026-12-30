@@ -115,6 +115,21 @@ has no reader identity. A private turn requires the mapped user's exact
 directory handle so a user erasure reaches it. No access list or membership
 is installed from the bundle.
 
+With `--defer-wider-access`, the plan digest includes the affected
+version 9 turns by source namespace and row digest. Apply skips only
+those turns. An unexpected widening still stops the write. The importer
+withholds the completion receipt for that namespace and leaves the
+bundle available for retry. Other namespaces complete independently.
+
+An explicit namespace export can proceed during a disjoint namespace,
+namespace list or session erasure. The first ledger read records only
+completed request ids. The export checks the other requests against the
+requested names, then against the full selection including accounts,
+and again after the last read with the namespaces the memory labels name.
+A request that finished during the copy
+still counts. User, speaker, reserved and unknown scopes keep the
+org-wide check.
+
 The task row and the Keeper lease must agree on the inbox, id, fence and
 idle state for a task to enter the backlog. Every other eligible task
 requires owner review even when the destination trusts the poster. The
@@ -519,7 +534,12 @@ instead of replacing:
   for reissue. Completed session, namespace and user receipts and document
   removals keep their original evidence.
   For a rename, each pass derives a mapping from verified accounts, aliases,
-  linked sign-in addresses and verified participant addresses. It recomputes email, title and form
+  linked sign-in addresses and verified participant addresses. The pass
+  can also translate a pending alias, password contact or unverified
+  discussion address whose source identifier already appears in the
+  directory, address history, a suppression or a completed email receipt.
+  That match leaves ownership and verification unchanged. The pass
+  recomputes email, title and form
   hashes under the destination org and translates the person keys of
   participants, entity pairs and decision sources under the destination
   entity key. The pass checks the full participant key set against each

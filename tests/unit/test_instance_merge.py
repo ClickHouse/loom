@@ -231,7 +231,15 @@ class _Imports:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
 
-    def __call__(self, bundle: Path, map_file: Path, *, dry_run: bool, expect_plan: str) -> int:
+    def __call__(
+        self,
+        bundle: Path,
+        map_file: Path,
+        *,
+        dry_run: bool,
+        expect_plan: str,
+        defer_wider_access: bool,
+    ) -> int:
         self.calls.append(
             {"bundle": bundle, "map": map_file.read_text(), "dry_run": dry_run, "plan": expect_plan}
         )
@@ -265,6 +273,20 @@ def test_the_apply_writes_the_plan_of_the_bundle_the_dry_run_fetched(
     assert applied == {**dry, "dry_run": False, "plan": "0123456789abcdef"}
     assert not work.exists()  # the apply clears what the merge wrote
     assert bundle.is_dir()  # and leaves the operator's bundle where it was
+
+
+def test_a_partial_import_keeps_its_map_and_work_directory(tmp_path, imports, monkeypatch):
+    work = tmp_path / "work"
+    flags = ["--from-bundle", str(tmp_path), "--work", str(work), "--defer-wider-access"]
+    assert merge.run_merge(_parse(*flags)) == 0
+
+    def partial(bundle, map_file, **kwargs):
+        assert kwargs["defer_wider_access"] and not kwargs["dry_run"]
+        return 3
+
+    monkeypatch.setattr(merge, "_import", partial)
+    assert merge.run_merge(_parse(*flags, "--apply", "--expect-plan", "digest")) == 3
+    assert (work / merge.STATE).exists() and (work / merge.MAP).exists()
 
 
 def test_an_apply_without_its_dry_run_is_refused(tmp_path: Path, imports: _Imports) -> None:
@@ -732,6 +754,49 @@ def test_erasure_wait_reaches_only_the_source_export(tmp_path, monkeypatch):
         merge.source_of(_parse("--from-bundle", str(tmp_path), "--wait-for-erasures", "1"))
     with pytest.raises(SystemExit):
         _parse(*args, "--wait-for-erasures", "-1")
+
+
+@pytest.mark.asyncio
+async def test_a_selective_export_checks_erasures_against_its_actual_accounts(monkeypatch):
+    from server.cli import instance_export as export
+    from server.cli.instance_bundle import TransferRefused
+
+    rows = [dict(id="one", org="acme", scope_type="namespace", scope="west", state="queued")]
+
+    async def read(ch, orgs):
+        return rows
+
+    monkeypatch.setattr(export, "_erasures", read)
+    selected = {"acme": ["east"]}
+    seen = await export.refuse_unfinished_erasures(None, ["acme"], selected=selected)
+    await export.refuse_new_erasures(None, ["acme"], seen, selected=selected)
+    with pytest.raises(TransferRefused):
+        await export.refuse_new_erasures(None, ["acme"], seen, selected={"acme": ["east", "west"]})
+    for scope, value in [
+        ("namespace", "east"),
+        ("namespace", "east~derived"),
+        ("user_id", "other"),
+        ("namespace_list", '["east", "west"]'),
+        ("namespace_list", "[]"),
+        ("namespace_list", "unreadable"),
+        ("session", "{}"),
+        ("speaker", "{}"),
+        ("future", "west"),
+    ]:
+        rows[0].update(scope_type=scope, scope=value)
+        with pytest.raises(TransferRefused):
+            await export.refuse_unfinished_erasures(None, ["acme"], selected=selected)
+    for scope, value in [
+        ("namespace_list", '{"namespaces":["west"]}'),
+        ("session", '{"namespace":"west","session_id":"s"}'),
+    ]:
+        rows[0].update(scope_type=scope, scope=value)
+        await export.refuse_unfinished_erasures(None, ["acme"], selected=selected)
+        with pytest.raises(TransferRefused):
+            await export.refuse_unfinished_erasures(None, ["acme"])
+    rows.append(dict(id="two", org="acme", scope_type="namespace", scope="east", state="completed"))
+    with pytest.raises(TransferRefused):
+        await export.refuse_new_erasures(None, ["acme"], seen, selected=selected)
 
 
 @pytest.mark.asyncio
