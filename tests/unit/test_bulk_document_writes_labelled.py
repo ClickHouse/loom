@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core import ch, governance_journal, label_scope, naming
+from server.core import ch, governance_journal, label_scope, naming, pg
 from server.core.errors import DocumentLockedError, LegalHoldError
 from server.core.pg_lease import PublicationPending
 from server.core.store import governance_outbox
@@ -568,9 +568,13 @@ def shelf(monkeypatch: pytest.MonkeyPatch) -> Shelf:
         namespace = rows[0]["namespace"]
         if namespace == s.refuse_in:
             raise HeadMoved(rows[0]["source_uri"])
-        # As the store under the ClickHouse authority: a removal's record goes once the
-        # refusals passed, right before the first write.
-        await governance_journal.record_pending()
+        # As the store: a removal's record goes once the refusals passed, in the heads'
+        # commit under the Postgres authority (the namespace stands for its connection),
+        # right before the first write under the ClickHouse one.
+        if pg.enabled():
+            await governance_journal.commit_pending(namespace)
+        else:
+            await governance_journal.record_pending()
         s.inserted.append(namespace)
         for r in rows:
             key = (r["namespace"], r["source_uri"])
@@ -810,6 +814,40 @@ def test_a_bulk_delete_that_partly_succeeds_leaves_one_record_of_every_address(
     assert not shelf.live(SHADOW, URI) and shelf.live(NS, OTHER)
     [(record, before)] = records
     assert (record["kind"], record["namespace"], before) == ("knowledge.bulk_delete", NS, [])
+    assert json.loads(record["body"])["addresses"] == [address_sha256(URI), address_sha256(OTHER)]
+
+
+def test_under_postgres_a_partial_success_keeps_the_record_its_shadow_commit_carried(
+    shelf: Shelf, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The journal's removal under the Postgres authority, whose outbox is Postgres: the
+    shadow's head commit carries the record (`commit_pending`), and the target's commit
+    is refused (HeadMoved) before it writes. Fails when the record goes outside the
+    shadow's commit, is lost with the target's refusal, or names fewer addresses than the
+    call: the shadow document went, and a restore past the record must take it out
+    again."""
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "governance_journal_store", "")
+    monkeypatch.setattr(governance_journal, "removal", JOURNAL_REMOVAL)
+    records: list[tuple[dict[str, Any], Any]] = []  # each row, the commit that carried it
+
+    async def insert_pg(rows: list[dict[str, Any]], *, conn: Any) -> None:
+        records.extend((dict(r), conn) for r in rows)
+
+    monkeypatch.setattr(governance_outbox, "insert_pg", insert_pg)
+    shelf.put(_doc(SHADOW, URI), chunks=2)
+    shelf.put(_doc(NS, OTHER), chunks=3)
+    shelf.refuse_in = NS
+    _lacks_the_removal(monkeypatch, shadow_served=True)
+    with pytest.raises(HeadMoved):
+        _bulk_delete(URI, OTHER)
+    assert not shelf.live(SHADOW, URI) and shelf.live(NS, OTHER)
+    [(record, carried_by)] = records
+    assert (record["kind"], record["namespace"], carried_by) == (
+        "knowledge.bulk_delete",
+        NS,
+        SHADOW,
+    )
     assert json.loads(record["body"])["addresses"] == [address_sha256(URI), address_sha256(OTHER)]
 
 

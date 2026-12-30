@@ -5446,7 +5446,7 @@ async def _source_checks(
     code; the entries after it are dropped with no outcome. The org's documents limit
     refuses the whole call. Answers the entries to write, those held as drafts and the
     windows of each entry to write, aligned. A worker's batch has no label scope, so it
-    decides over each row as read (`b.seen` is `b.priors`)."""
+    decides over each row as read (`b.seen` holds every row of `b.priors`)."""
     input, priors, stamp = b.input, b.priors, b.stamp
     org, ns = input.org, input.namespace
     # Each check cuts the batch at an entry and drops every entry after it, so `kept` is
@@ -5814,18 +5814,18 @@ async def handle_knowledge_bulk_delete_op(
     namespace's rules, and counts that name's chunks; a document under the other name stays
     as it is, and is served next. An address where the caller is served no live document
     answers as a missing one: a document there the caller is not served is neither judged,
-    deleted nor counted, and the namespace's chunks at the address are not taken for
-    orphans when such a document under the namespace holds them. The namespace's legal
-    holds are checked before the claims on the namespace's heads, read through the
-    caller's label scope, so a hold on a document the caller is not served never refuses,
-    and again under the claims on the own source tags of each served shadow document. The
-    governance record names every address and is filed under the namespace. The served
-    shadow documents are deleted in a commit of their own, before the namespace's: a
-    refusal of the second leaves the first in place, so the call can partly succeed, and
-    a resend of it then deletes the namespace's document at an address whose shadow
-    document went, which `knowledge.delete` removes in its first call. A shadow commit
-    whose publication is owed (PublicationPending) still lets the namespace's pass run,
-    then is raised; a refused namespace pass answers its own refusal instead."""
+    deleted nor counted, and the namespace's chunks at the address are not taken for orphans
+    when such a document under the namespace holds them. The namespace's legal holds are
+    checked before the claims on the namespace's heads, read through the caller's label
+    scope (a hold reaches a document the caller is not served only by its address, as it
+    reaches a missing one), and again under the claims on the own source tags of each served
+    shadow document. The governance record names every address and is filed under the
+    namespace. The served shadow documents are deleted in a commit of their own, before the
+    namespace's: a refusal of the second leaves the first in place, so the call can partly
+    succeed, and a resend of it then deletes the namespace's document at an address whose
+    shadow document went, which `knowledge.delete` removes in its first call. A shadow
+    commit whose publication is owed (PublicationPending) still lets the namespace's pass
+    run, then is raised; a refused namespace pass answers its own refusal instead."""
     uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     org = input.org
     writer = writer_actor()

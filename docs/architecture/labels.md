@@ -4073,38 +4073,38 @@ tombstoned one included.
   resolve the two by the served one. `knowledge.delete` deletes the served document, then
   the other name's; with none served it removes the hidden ones and then runs as for a
   missing document, retiring the target's orphan chunks at the address unless a hidden
-  document there holds them. The target's legal holds cover the address under both
-  names: the delete checks them before its claim on the address and the target's head,
-  read through the request's label scope, so a head the caller is not served reads as
-  none and a hold on a hidden document never refuses; under the claim it checks them
-  again on the own source tags of a served shadow document, the one it deletes or one it
-  removes with the target's, since a removed one a hold kept would be served next. Its
-  governance records are filed under the target. A document removed unserved goes
-  unjudged and unannounced, and one a hold covers stays and is not named. A failure
-  removing a document the caller is not served is logged and leaves it, so the answer is
-  unchanged. A served document under the other name that stays fails the call, since it
-  would be served next: a hold placed since the check keeps it (423), as do holds that
-  cannot be read (503), a head that moved since its read or one ClickHouse does not hold
-  (409, [storage authority](storage-authority.md#knowledge-documents)) and a failure
-  removing it. `knowledge.bulk_delete` reads each address under the target and, when the
-  caller's scope reads it, the shadow, and deletes the served document under the name it
-  is stored under, judged by the target's rules. It leaves the other name's document as it
-  is, which is then served, and so the documents the caller is not served: an address where
-  the caller is served no live document answers as a missing one, judging, deleting and
-  counting nothing of a hidden document, and is read, checked for a head ClickHouse does
-  not hold and counted as a missing one is, its figures dropped; the target's chunks there
-  are no orphans when a hidden document holds them. It checks the target's legal holds as
-  `knowledge.delete` does, before its claims and again on the own source tags of each
-  served shadow document it deletes, and deletes the served shadow documents in a commit
-  of their own before the target's, so a refusal of the second leaves the first in place:
-  the call can partly succeed, and a resend of it then deletes the target's document at
-  an address whose shadow document went, which `knowledge.delete` removes in its first
-  call. A shadow commit whose publication is still owed lets the target's pass run, and
-  the call then answers 503 `PUBLICATION_PENDING`; a refused target pass answers its own
-  refusal instead, since a committed 503 would tell the caller the target's documents
-  went. Its governance record is filed under the target. The
-  in-process removals that call it (a privacy removal's tombstones, a source's retirement,
-  a released hold's deletes) delete the target's documents whatever a reader may see.
+  document there holds them. The target's legal holds cover the address under both names:
+  the delete checks them before its claim on the address and the target's head, read
+  through the request's label scope, so a head the caller is not served reads as none and
+  a hold reaches a hidden document only by its address, as it reaches a missing one; under
+  the claim it checks them again on the own source tags of a served shadow document, the
+  one it deletes or one it removes with the target's, since a removed one a hold kept
+  would be served next. Its governance records are filed under the target. A document
+  removed unserved goes unjudged and unannounced, and one a hold covers stays and is not
+  named. A failure removing a document the caller is not served is logged and leaves it,
+  so the answer is unchanged. A served document under the other name that stays fails the
+  call, since it would be served next: a hold placed since the check keeps it (423), as do
+  holds that cannot be read (503), a head that moved since its read or one ClickHouse does
+  not hold (409, [storage authority](storage-authority.md#knowledge-documents)) and a
+  failure removing it. `knowledge.bulk_delete` reads each address under the target and,
+  when the caller's scope reads it, the shadow, and deletes the served document under the
+  name it is stored under, judged by the target's rules. It leaves the other name's
+  document, which is then served, and every document the caller is not served: an address
+  where the caller is served no live document answers as a missing one, judging, deleting
+  and counting nothing of a hidden document, and is read, checked for a head ClickHouse
+  does not hold and counted as a missing one is, its figures dropped; the target's chunks
+  there are no orphans when a hidden document holds them. It checks the target's legal
+  holds as `knowledge.delete` does, before its claims and again on the own source tags of
+  each served shadow document it deletes, and deletes the served shadow documents in a
+  commit of their own before the target's, so a refusal of the second leaves the first in
+  place: the call can partly succeed, and a resend of it then deletes the target's
+  document at an address whose shadow document went, which `knowledge.delete` removes in
+  its first call. A shadow commit whose publication is still owed lets the target's pass
+  run, and the call then answers 503 `PUBLICATION_PENDING`; a refused target pass answers
+  its own refusal instead, since a committed 503 would tell the caller the target's
+  documents went. Its governance record is filed under the target. The in-process removals
+  that call it (a privacy removal's tombstones, a source's retirement, a released hold's
+  deletes) delete the target's documents whatever a reader may see.
   `knowledge.update_metadata` edits the served document under the name it is
   stored under, judged by the target's rules and held by the target's required suites, and
   answers a document the caller is not served, before the claim or under it, as missing; an
@@ -4169,9 +4169,9 @@ tombstoned one included.
   `row_key_held` or `kept_beside_shared`). A `knowledge.bulk_add` entry written by the
   batch path is written over a head under the target it is not served as a single write
   is, from one split of every entry's head, and its conflict, `unchanged` under `replace`,
-  refusal and inherited columns name no such head. Unlike a single write, the batch judges
-  no head stored since its read (`labels.over_other_side`): it writes only the target,
-  which holds no kept version, since a kept label stores apart. Under its claims it
+  refusal and inherited columns name no such head. The batch needs no
+  `labels.over_other_side` check under its claims: it writes plain entries into the target
+  alone, which holds no kept version, since a kept label stores apart. Under its claims it
   removes every such head it stores over at once, with one read of the target's holds,
   which keep each one they cover, and one commit of the others' tombstones; each row lands
   above what its address then holds, its revision numbered past it, so the entry answers
