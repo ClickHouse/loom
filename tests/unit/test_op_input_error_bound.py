@@ -318,10 +318,8 @@ _DEFAULTS_FIELDS = len(NamespaceRetrievalDefaults.model_fields)
 _DEFAULTS_KEYS = _DEFAULTS_FIELDS + UNKNOWN_KEYS_NAMED + 2
 # More unknown keys than a closed model names, on an object that holds no field.
 _UNKNOWN = _keyed(UNKNOWN_KEYS_NAMED + 2)
-# A source worker's commit with its required fields, and the most entries one of its
-# mailbox lists takes.
+# A source worker's commit with its required fields.
 _COMMIT = {"org": "o", "namespace": "n", "name": "s", "claim": "c", "seq": 1}
-_COMMIT_MAILBOXES = 500
 _REFUSED = [
     _Refused(
         "memory.set",
@@ -428,14 +426,14 @@ _REFUSED = [
     ),
     _Refused(
         "knowledge.source.worker.commit",
-        {**_COMMIT, "mailbox_evidence": [_UNKNOWN] * _COMMIT_MAILBOXES},
+        {**_COMMIT, "mailbox_evidence": [_UNKNOWN] * MAILBOXES_MAX},
         collection="mailbox_evidence",
         items={0},
         built=len(_UNKNOWN) + _required(KnowledgeSourceWorkerMailboxEvidence),
     ),
     _Refused(
         "knowledge.source.worker.commit",
-        {**_COMMIT, "mailbox_members": [_UNKNOWN] * _COMMIT_MAILBOXES},
+        {**_COMMIT, "mailbox_members": [_UNKNOWN] * MAILBOXES_MAX},
         collection="mailbox_members",
         items={0},
         built=len(_UNKNOWN) + _required(KnowledgeSourceWorkerMailboxMembers),
