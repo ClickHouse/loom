@@ -344,13 +344,60 @@ async def test_two_questions_can_identify_one_location_without_an_explicit_count
 
 
 @pytest.mark.parametrize("body", ["raise NotImplementedError", "pass", "return None"])
-async def test_declarations_alone_cannot_establish_an_implementation(body: str) -> None:
-    text = f"def skip_transfer(\n    invoice, account, credit, limit\n):\n    {body}\n"
+@pytest.mark.parametrize("prefix", ["", "_", "__"])
+async def test_declarations_alone_cannot_establish_an_implementation(
+    body: str, prefix: str
+) -> None:
+    text = (
+        f"def {prefix}skip_transfer(\n"
+        f"    invoice, {prefix}account, {prefix}credit, {prefix}limit\n):\n    {body}\n"
+    )
     index = _catalog(text=_LOCAL | {_OWNER: text}, linked=False)
     assert not index.shortlist(_REPORT, expected_commit=_HEAD)
+    alternate = _REPORT.replace("Why does the invoice skip", "Which invoice skips")
+    assert not index.shortlist(alternate, expected_commit=_HEAD)
 
     choice = await _choice(_QUERY)
-    sources = _SOURCES | {_OTHER: f"def restore_payment_balance(payment):\n    {body}\n"}
+    sources = _SOURCES | {_OTHER: f"def {prefix}restore_payment_balance(payment):\n    {body}\n"}
     assert not choice.candidate_lines(
         _QUERY, sources=_catalog(text=sources, linked=False), texts=sources, expected_commit=_HEAD
+    )
+
+
+async def test_a_visible_stub_cannot_anchor_a_comparison() -> None:
+    stub = "def submit(parcel, weight):\n    pass\n"
+    rows = [
+        dict(_row(_ORIGIN), body="1\tdef submit(parcel, weight):\n2\t    pass\n", end_line=2),
+        _row(_TARGET),
+    ]
+    sources = _SOURCES | {_ORIGIN: stub}
+    choice = await _choice(_QUERY, results=rows)
+    assert not choice.candidate_lines(
+        _QUERY, sources=_catalog(text=sources, linked=False), texts=sources, expected_commit=_HEAD
+    )
+
+
+async def test_a_scope_prefix_also_applies_after_questions_are_joined() -> None:
+    question = _REPORT.replace("Why does the invoice skip", "Which invoice skips")
+    index = _catalog(text=_LOCAL, linked=False)
+    deferred = index.catalog.defer_sources(
+        lambda *_: pytest.fail("an excluded file would be read"), expected_commit=_HEAD
+    )
+    assert deferred
+    for prefix in ("Ignoring the control module, ", "Leaving the control module out, "):
+        query = prefix + question.replace("Our", "our")
+        assert not deferred.shortlist(query, expected_commit=_HEAD)
+        assert not index.shortlist(query, expected_commit=_HEAD)
+
+
+async def test_an_observed_name_can_be_checked_in_the_winning_implementation() -> None:
+    query = _REPORT.replace("Our overdue invoice", "Our overdue invoice with overdue_balance set")
+    index = _catalog(
+        text=_LOCAL
+        | {_OWNER: _LOCAL[_OWNER].replace("invoice.balance", "invoice.overdue_balance")},
+        linked=False,
+    )
+    assert index.shortlist(query, expected_commit=_HEAD) == (_OWNER,)
+    assert not index.shortlist(
+        query.replace("overdue_balance", "old_balance"), expected_commit=_HEAD
     )

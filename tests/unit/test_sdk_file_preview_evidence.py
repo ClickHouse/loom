@@ -30,7 +30,10 @@ _QUERY = (
 )
 
 
-@pytest.mark.parametrize("operand", ["parcel.weight", "handling_charge"])
+@pytest.mark.parametrize(
+    "operand",
+    ["parcel.weight", "handling_charge", "`parcel.weight`", "weight / amount", "parcel.weight = 0"],
+)
 async def test_named_operands_can_still_describe_existing_preview_hits(operand: str) -> None:
     query = _QUERY.replace("the value", operand)
     choice = await _choice(query)

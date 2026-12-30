@@ -15,6 +15,7 @@ from loom import file_passage_links as connections
 from loom import file_passages as passages
 from loom.file_behaviors import _parser
 from loom.file_intent import coordinated_actions
+from loom.file_selection import _ordered_anchors
 
 if TYPE_CHECKING:
     from tree_sitter import Node, Parser
@@ -277,7 +278,7 @@ def build(
     catalog: FileCatalog, verified: Mapping[str, str], digest: _Digest
 ) -> tuple[tuple[Document, ...], connections.Links]:
     masks: dict[str, bytearray] = {}
-    headers: dict[str, set[int]] = {}
+    headers: dict[str, bytearray] = {}
     links = connections.build(
         catalog,
         verified,
@@ -367,7 +368,7 @@ def _layout(
 def _build(
     verified: Mapping[str, str],
     masks: dict[str, bytearray],
-    headers: dict[str, set[int]],
+    headers: dict[str, bytearray],
     digest: _Digest,
 ) -> tuple[Document, ...]:
     """Discard the temporary lexicon when source indexing finishes."""
@@ -415,7 +416,7 @@ def _build(
                 positions[lexicon[term]].append(len(code))
                 code.append(mask[start + i])
                 if declarations:
-                    header.append(start + i in declarations)
+                    header.append(declarations[start + i])
                 remaining -= 1
             start += len(line) + 1
             if n % passages.SECTION_LINES == 0:
@@ -460,6 +461,22 @@ def ranked(
     return passages.rank(docs, weights, code_only=code_only)
 
 
+def _body_word(doc: Document, index: int) -> bool:
+    return doc.layout.code[index] == 1 and not (doc.header and doc.header[index])
+
+
+def body_mentions(doc: Document, words: set[bytes]) -> bool:
+    return any(_body_word(doc, i) for word in words for i in doc.positions.get(word, ()))
+
+
+def observed_names(docs: tuple[Document, ...], context: str, digest: _Digest) -> bool:
+    """An identifier in a symptom must appear in the code the reader will inspect."""
+    return all(
+        any(body_mentions(doc, {digest("@" + name.lower())}) for doc in docs)
+        for name in _ordered_anchors(context)
+    )
+
+
 def in_body(doc: Document, hit: passages.Match, words: set[bytes], *, active: bool) -> bool:
     """A Python signature can match both questions even when the body is a stub."""
     terms = words & hit.code_terms
@@ -477,7 +494,7 @@ def in_body(doc: Document, hit: passages.Match, words: set[bytes], *, active: bo
             indexes = doc.positions.get(word, ())
             for pos in range(bisect_left(indexes, lo), bisect_left(indexes, hi)):
                 i = indexes[pos]
-                if doc.layout.code[i] == 1 and not doc.header[i]:
+                if _body_word(doc, i):
                     return True
     return False
 
@@ -499,7 +516,7 @@ def agreed_owner(docs: tuple[Document, ...], parts: tuple[str, str, str], digest
         return ""
     owner = code[0].path
     doc = next(d for d in docs if d.path == owner)
-    if doc.type_only:
+    if doc.type_only or not observed_names((doc,), context, digest):
         return ""
     # Common words can make a large utility file lead both questions.
     # Each action must contribute its own code term to a winning window.

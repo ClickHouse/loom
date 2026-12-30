@@ -27,10 +27,8 @@ def _leader(request: Assessment, part: str, other: str, observation: str) -> Mat
     # can stay in the comparison on the subject the question repeats.
     if lead.path not in request.preview:
         distinct -= terms.terms(observation, _digest)
-        doc = next(d for d in request.sources._passage_docs if d.path == lead.path)
-        if not terms.in_body(doc, lead, distinct, active=False):
-            return None
-    return lead if distinct & lead.code_terms else None
+    doc = next(d for d in request.sources._passage_docs if d.path == lead.path)
+    return lead if terms.in_body(doc, lead, distinct, active=False) else None
 
 
 def suggest(
@@ -62,6 +60,8 @@ def suggest(
         return ()
     by_path = {d.path: d for d in docs}
     if any(by_path[p].type_only for p in paths):
+        return ()
+    if not terms.observed_names((by_path[a.path], by_path[b.path]), observation, _digest):
         return ()
     overall = terms.ranked(docs, (query,), _digest, code_only=True)
     if len(overall) < 2 or {m.path for m in overall[:2]} != set(paths):

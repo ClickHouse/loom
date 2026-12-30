@@ -82,17 +82,20 @@ class _Regions:
     def __init__(self, text: str) -> None:
         self.mask = bytearray(b"\1") * len(text)
         self.starts = [0, *(m.end() for m in re.finditer("\n", text))]
-        self.headers: set[int] = set()
-        self._in_header = False
+        self.headers = bytearray()
+        self._header_start: int | None = None
 
     def signature(self, tok: tokenize.TokenInfo, depth: int) -> None:
         # Keep declaration names in the ranking, but separate from body evidence.
         if tok.string in ("def", "class"):
-            self._in_header = True
-        elif not depth and tok.string == ":":
-            self._in_header = False
-        elif self._in_header and tok.type == tokenize.NAME:
-            self.headers.add(self.starts[tok.start[0] - 1] + tok.start[1])
+            self._header_start = self.starts[tok.start[0] - 1] + tok.start[1]
+        elif self._header_start is not None and not depth and tok.string == ":":
+            if not self.headers:
+                self.headers = bytearray(len(self.mask))
+            # The word scanner skips leading underscores and can split a long name.
+            end = self.starts[tok.start[0] - 1] + tok.start[1]
+            self.headers[self._header_start : end] = b"\1" * (end - self._header_start)
+            self._header_start = None
 
     def exclude(self, tok: tokenize.TokenInfo, kind: int = 0) -> None:
         i, j = tok.start, tok.end
@@ -392,7 +395,7 @@ def build(
     *,
     terms: Callable[[str], set[bytes]],
     masks: dict[str, bytearray],
-    headers: dict[str, set[int]] | None = None,
+    headers: dict[str, bytearray] | None = None,
 ) -> Links:
     """Build only from the exact source strings accepted by the passage index."""
     if not covers(tuple(m.path for m in catalog._modules)):

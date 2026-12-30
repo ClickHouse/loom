@@ -220,7 +220,10 @@ def restricted_report(query: str) -> bool:
     context = query[: asks[0].start(1)].strip()
     return bool(
         _SEARCH_SCOPE.search(context)
-        or (len(asks) == 2 and (_limited(context) or _omits_scope(query)))
+        or (
+            len(asks) == 2
+            and (_limited(context) or _omits_scope(query) or _LIMITED_REPORT.search(query))
+        )
     )
 
 
@@ -326,7 +329,7 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         or not query.endswith("?")
         or not 1 <= len(query) <= 256
         or not query.isprintable()
-        or any(c in query for c in ("/", "\\", "=", "\x60"))
+        or (not preview_only and any(c in query for c in ("/", "\\", "=", "\x60")))
         or _OTHER_INTENT.search(query)
         or _OTHER_OWNER.search(query)
         or _ONE_LOCATION.search(query)
@@ -348,13 +351,12 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         or not _observed(report)
         # A named operand can guide excerpts inside an existing preview.
         # It cannot choose another file without an exact declaration check.
-        or (not preview_only and _ordered_anchors(query))
         or _OUTPUT_SCOPE.search(query)
         or _OUTPUT_COMMAND.search(context)
         or any(
             not _ask(part)
             or len(part.split()) < 3
-            or (not preview_only and _named_actor(part))
+            or (not preview_only and (_named_actor(part) or _ordered_anchors(part)))
             or _OUTPUT_REQUEST.search(part)
             or _DIRECTIVE.search(part)
             or _SCOPE.search(_scope_words(part))
