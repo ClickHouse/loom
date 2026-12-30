@@ -1977,24 +1977,28 @@ async def test_the_calls_removes_of_the_shadow_leave_a_head_written_since_the_pl
     """The call's apply of the shadow's removes: a key created after the instant and one
     whose version then the caller does not read, each with a head written since the plan
     under a label the caller does not read, and a key whose head is the one the plan read.
-    Fails when either of the first two is tombstoned, when the labels kept for the call's
-    audit row take that head's label, or when the answer does not count them as gone
-    already."""
+    Fails when either of the first two is tombstoned, when the labels the request notes
+    for the call's audit row (`request_work.row_labels`) take that head's label, or when
+    the answer does not count them as gone already."""
     from server.identity.api.models import NamespaceRollbackOutput
 
     world = _Applied(monkeypatch)
     plan = svc.RollbackPlan()
-    world.versions["out", 200] = _row(_SHADOW, "out", 200, "out then", _THEIRS)
     for key, head in (("born", 301), ("out", 301), ("kept", 300)):
         label = _THEIRS if head == 301 else _MINE
         world.heads[key] = _row(_SHADOW, key, head, f"{key} now", label)
         plan.remove.append(svc.RollbackAction("a", "-", "-", key, "remove", 300, 0))
-    applied = await world.apply(plan, apart=False)
+    try:
+        request_work.begin()
+        applied = await world.apply(plan, apart=False)
+        noted = request_work.row_labels() or {}
+    finally:
+        request_work._current.set(None)
     assert [(r["memory_key"], r["tombstoned_at"]) for r in world.inserted] == [
         ("kept", datetime(2026, 2, 1))
     ]
     assert (applied.removed, applied.remove_protected) == (1, 0)
-    assert [e["label_set_id"] for e in applied.labels or []] == [1]
+    assert {e["label_set_id"] for entries in noted.values() for e in entries} == {1}
     out = NamespaceRollbackOutput(
         dry_run=False, as_of=datetime(2026, 1, 3), version_at=0, reinstate=0, remove=3
     )

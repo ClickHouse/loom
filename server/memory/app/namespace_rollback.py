@@ -627,7 +627,6 @@ async def apply_rollback(
                 plan.remove[i : i + _INSERT_BATCH],
                 applied_at=applied_at,
                 applied=applied,
-                apart=apart,
                 stub=_stub,
                 ch=ch,
             )
@@ -662,19 +661,20 @@ async def _remove(
     *,
     applied_at: datetime,
     applied: Applied,
-    apart: bool,
     stub: Callable[..., dict[str, Any]],
     ch: Any,
 ) -> None:
-    """Each key of `part`, born after `as_of`, is tombstoned (`apply_rollback`), with its
-    `stub` embedding row when it is embedded. Of the shadow, a head other than the one the
-    plan read is left, as one gone already: it may carry a label the caller does not read,
-    which the tombstone would carry too."""
+    """Each key of `part` is tombstoned (`apply_rollback`), with its `stub` embedding row
+    when it is embedded: a key born after `as_of`, and of the shadow also one that goes out
+    of the caller's reads or, in the pass, one whose version then is a delete the caller
+    reads. Of the shadow, a head other than the one the plan read is left, as one gone
+    already: it may carry a label the caller does not read, which the tombstone would carry
+    too."""
     from server.memory.domain.memory_types import is_embedded
 
     leaves = await protection_gate.skipper(org, namespace, "delete", ch=ch)
     # Their live heads now, read current as the reinstated ones are; one gone is left.
-    unmoved = _planned(org, namespace, part, exact=apart or naming.is_shadow(namespace))
+    unmoved = _planned(org, namespace, part, exact=naming.is_shadow(namespace))
     heads = {
         k: head
         for k, head in (

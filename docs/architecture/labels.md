@@ -2448,14 +2448,16 @@ written could give the head's readers the delete and the version's readers the v
 Nor can the pass write the version then back after the call's tombstone: the head would
 again be one the caller does not read. So the key stays deleted to the readers of the
 version then until an administrator who reads it returns the key: a rollback to the same
-instant that names the key in `memory_keys`, so no other key is set back again, writes
-that version back, by the call when that administrator reads the deleted head too, else by
-its pass, as a key that comes into its reads. A reader of that version without the
-administrator role cannot run the rollback, and no other op writes that version back. That
-is the trade-off taken: what the caller is served stays independent of rows it does not
-read. A reader of both rows is listed every version, the delete included. A key no plan
-writes, protected or settled, takes no place in the bound the namespace and its shadow
-share either. The oldest version that bounds `as_of` is the oldest
+instant that names the key in `memory_keys` writes that version back, by the call when
+that administrator reads the deleted head too, else by its pass, as a key that comes into
+its reads. `memory_keys` matches by key alone, so that rollback also sets back the key
+under every other agent, user and session, in the namespace and its shadow, wherever it
+changed since the instant. A reader of that version without the administrator role cannot
+run the rollback, and no other op writes that version back. That is the trade-off taken:
+what the caller is served stays independent of rows it does not read. A reader of both rows
+is listed every version, the delete included. A key no plan writes, protected or settled,
+takes no place in the bound the namespace and its shadow share either. The oldest version
+that bounds `as_of` is the oldest
 of the namespace's own versions, read by its name alone, and of the shadow's versions the
 scope admits, each judged by its own label (`store.earliest_readable_version`). The reads
 that judge the shadow's rows pass over rows the caller does not read, so they run as private

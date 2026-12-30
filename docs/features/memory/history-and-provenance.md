@@ -1358,9 +1358,10 @@ version it was written over, and the rollback's audit row names who rolled back
   created since, and under the Postgres authority its audit rows would tell the two apart
   too. So the key stays deleted to the readers of that version until an administrator who
   reads it sends a rollback to the same `as_of` that names the key in `memory_keys`, which
-  writes that version back and sets no other key back again. A reader of that version
-  without the administrator role cannot run the rollback, and no other op writes that
-  version back.
+  writes that version back. `memory_keys` matches by key alone, so that rollback also sets
+  back the key under every other agent, user and session, in the namespace and its shadow,
+  wherever it changed since `as_of`. A reader of that version without the administrator
+  role cannot run the rollback, and no other op writes that version back.
 - In the shadow, the call deletes a key created after `as_of`, or one that goes out of
   the caller's reads, only over the live row it read: a live row written since, whatever
   its label, is left and counts under `skipped_already_gone`.
