@@ -30,6 +30,9 @@ OTHER_TYPES = {
     ("server/tracker/app/loom_gate.py", "_strong_extractors", "downgraded.pairs"): (
         "item_links_read.StrongOnly.pairs, the extractor versions whose links serve strong"
     ),
+    ("server/knowledge/app/decision_strata.py", "half", "m.pairs"): (
+        "decision_strata.Matching.pairs, each mined decision and the gold decision it pairs with"
+    ),
 }
 
 

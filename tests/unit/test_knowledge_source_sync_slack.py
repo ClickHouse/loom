@@ -116,6 +116,8 @@ class _Docs:
         self.deferred_reads = 0
         self.owed: list[str] = []
         self.owed_asked: list[tuple[str, str, str, int]] = []
+        # The org, the namespace and the number of addresses of each head read of the holds.
+        self.tags_asked: list[tuple[str, str, int]] = []
         self.calls: list[str] = []
         self.owed_error: Exception | None = None
         self.heads_error: Exception | None = None
@@ -329,6 +331,7 @@ def docs(world: _World, monkeypatch: pytest.MonkeyPatch, journal_path: Callable[
         return world.held  # what the gate read, unless a case answers another set
 
     async def _tags_of(org: str, ns: str, uris: list[str], **kw: Any) -> dict[str, Any]:
+        d.tags_asked.append((org, ns, len(uris)))
         return {u: (source_names_of(d.heads[u].tags), "") for u in uris if u in d.heads}
 
     # What the turn's reads of the holds by address ask.
@@ -2890,6 +2893,113 @@ def test_a_moved_day_a_hold_covers_at_its_purge_stays_queued(
     assert purge["uris"] == ["free-day"] and purge["removed_doc_ids"] == {"free-day": {"d2"}}
     assert list(purge["removed_at"]) == ["free-day"]
     assert list(t.purge_whole) == ["held-day"] and asked == [("acme", "b")]
+
+
+def _moved_days(
+    docs: _Docs, group: str, count: int, newest: float, *names: str
+) -> dict[str, list[Any]]:
+    """`count` queued moved days of one group, the first queued `newest` minutes ago and
+    each next one a second earlier, so the queued order is neither the address order nor
+    the state's; their stored heads tagged with the sources `names`."""
+    tags = tuple(f"source:{n}" for n in names)
+    queue: dict[str, list[Any]] = {}
+    for i in range(count):
+        uri = f"{group}{i:03d}"
+        docs.heads[uri] = document_state.HeadFacts(0, False, None, "-", f"d-{uri}", 1, {}, tags)
+        queue[uri] = [f"d-{uri}", _ago(newest + i / 60)]
+    return queue
+
+
+def test_the_whole_purge_sends_the_oldest_moved_days_no_hold_covers_at_its_read(
+    docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read beside the whole purge names every queued day the turn's own set does
+    not cover, in the source's org and the namespace the turn stores in, which here is
+    not the source's own. The call takes the oldest days no hold covers at that read, in
+    queued order; a day whose head another held source tags stays queued and takes none
+    of the call's places. The next due turn asks about the days kept again, and a turn
+    whose read keeps every day asked makes no call."""
+    held = HeldSet({"plans": (1,)}, {})
+    kept = _moved_days(docs, "kept", 100, 300, "eng-slack", "plans")
+    free = _moved_days(docs, "free", 5, 120, "eng-slack")
+    t = _purging(held=held, whole={u: list(e) for u, e in {**free, **kept}.items()})
+    t.ns = "b"
+    asked = _holds_now(monkeypatch, held)
+    asyncio.run(source_sync_slack._purge_queued(t))
+    (purge,) = docs.purges
+    assert purge["uris"] == list(reversed(free))
+    assert purge["removed_doc_ids"] == {u: {f"d-{u}"} for u in free}
+    assert list(purge["removed_at"]) == list(reversed(free))
+    # Naive UTC: the time the oldest day sent was queued at.
+    oldest_at = (T0 - timedelta(minutes=120, seconds=4)).replace(tzinfo=None)
+    assert purge["removed_at"]["free004"] == oldest_at
+    assert t.purge_whole == kept
+    assert asked == [("acme", "b")] and docs.tags_asked == [("acme", "b", 105)]
+    asyncio.run(source_sync_slack._purge_queued(t))
+    assert len(docs.purges) == 1 and t.purge_whole == kept
+    assert asked == [("acme", "b")] * 2 and docs.tags_asked[1:] == [("acme", "b", 100)]
+
+
+def test_a_full_queue_of_moved_days_costs_one_read_and_one_call_of_a_hundred(
+    docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full queue of moved days costs one read of the holds, one head read of the days
+    the turn's own set does not cover, and one purge call of the hundred oldest days no
+    hold covers at that read. The days the turn's own set covers are not asked about."""
+    own = _moved_days(docs, "own", 200, 600, "eng-slack")
+    kept = _moved_days(docs, "kept", 150, 480, "eng-slack", "plans")
+    # In queued order a kept day and a free day alternate, 0.6 s and 0.4 s apart.
+    free = _moved_days(docs, "free", 150, 479.99, "eng-slack")
+    held = HeldSet({"plans": (1,)}, {u: (2,) for u in own})
+    t = _purging(held=held, whole={u: list(e) for u, e in {**free, **kept, **own}.items()})
+    t.ns = "b"
+    asked = _holds_now(monkeypatch, held)
+    asyncio.run(source_sync_slack._purge_queued(t))
+    (purge,) = docs.purges
+    sent = list(reversed(free))[:100]
+    assert purge["uris"] == sent
+    assert purge["removed_doc_ids"] == {u: {f"d-{u}"} for u in sent}
+    assert list(purge["removed_at"]) == sent
+    assert t.purge_whole == {**own, **kept, **{u: free[u] for u in list(free)[:50]}}
+    assert asked == [("acme", "b")] and docs.tags_asked == [("acme", "b", 300)]
+
+
+def test_holds_unread_beside_the_whole_purge_keep_every_queued_day(
+    docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Holds that cannot be read beside the purge calls purge nothing and keep every
+    queued day and the entry of older versions; once they are read, each call sends what
+    no hold covers, the whole purge its hundred oldest days."""
+    days = _moved_days(docs, "day", 150, 300, "eng-slack")
+    t = _purging(below={"u1": [2, _ago(90)]}, whole={u: list(e) for u, e in days.items()})
+    t.ns = "b"
+    asked = _holds_now(monkeypatch, HoldsUnreadable("the holds did not answer"))
+    asyncio.run(source_sync_slack._purge_queued(t))
+    assert docs.purges == [] and asked == [("acme", "b")] * 2
+    assert list(t.purge_below) == ["u1"] and t.purge_whole == days
+    asked = _holds_now(monkeypatch, held_set_of([]))
+    asyncio.run(source_sync_slack._purge_queued(t))
+    assert [p["uris"] for p in docs.purges] == [["u1"], list(reversed(days))[:100]]
+    assert asked == [("acme", "b")] * 2  # one read by each purge call
+    assert t.purge_below == {} and t.purge_whole == {u: days[u] for u in list(days)[:50]}
+
+
+def test_a_queue_of_moved_days_younger_than_an_hour_reads_no_holds(
+    docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A queue of moved days that is not due reads no holds and makes no purge call; an
+    hour on it makes one read, in the source's org and the namespace the turn stores in,
+    and one call of its days."""
+    days = _moved_days(docs, "day", 3, 10, "eng-slack")
+    t = _purging(whole={u: list(e) for u, e in days.items()})
+    t.ns = "b"
+    asked = _holds_now(monkeypatch, held_set_of([]))
+    asyncio.run(source_sync_slack._purge_queued(t))
+    assert asked == [] and docs.purges == [] and t.purge_whole == days
+    t.now = T0 + timedelta(hours=1)
+    asyncio.run(source_sync_slack._purge_queued(t))
+    assert asked == [("acme", "b")] and [p["uris"] for p in docs.purges] == [list(reversed(days))]
+    assert t.purge_whole == {}
 
 
 def test_holds_unread_beside_a_purge_keep_both_queues_until_they_are_read(
