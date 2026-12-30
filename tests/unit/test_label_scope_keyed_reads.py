@@ -84,10 +84,11 @@ def _revision_heads(
     entries: tuple[str, ...] = (ENTRY,),
 ) -> RecordingCH:
     """ClickHouse holds a live head at URI, at `revision` and `text_bytes`, carrying
-    `entries`, and no source withholds it: what a read of heads without text, or of the
-    live versions alone, finds."""
+    `entries`, and no source withholds it: what a read of heads without text, of their
+    label columns, or of the live versions alone, finds."""
     head = {"source_uri": URI, "version": 3, "revision": revision, "text_bytes": text_bytes}
-    labels = {"source_uri": URI, "version": 3, "label_set_id": 0, "reach_removed": [*entries]}
+    labels = {"source_uri": URI, "version": 3, "revision": revision, "namespace": NS}
+    labels |= {"label_set_id": 0, "input_namespaces": [], "reach_removed": [*entries]}
     ch = RecordingCH().on("content.size AS text_bytes", [head | {"deleted": 0}])
     ch.on("reach_removed", [labels]).on("SELECT source_uri, version FROM", [head])
     ch.install(monkeypatch)

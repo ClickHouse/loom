@@ -70,10 +70,11 @@ async def restores_after(
     that keeps none writes it. `in_second` is counted across the namespace, so it holds
     only for a record the request is served (`audit_label.served_labels`): a restore of
     a document stored with a label counts for a reader whose label scope admits it.
-    `absent` and `unrecorded` hold whatever the label: each is read for a document the
-    request serves, which it leaves out or marks. `records` is the number of rows read,
-    the same on every row; above `RESTORES_BOUND` the read was cut. The table is ordered
-    by (org, namespace, event_type, ts)."""
+    `absent` and `unrecorded` hold whatever the label: each speaks for the ingestions
+    stored under its `namespace` at its address, which a read leaves out or marks only
+    when it would serve one. `records` is the number of rows read, the same on every
+    row; above `RESTORES_BOUND` the read was cut. The table is ordered by (org,
+    namespace, event_type, ts)."""
     names = label_scope.read_names(await label_scope.scope(org, [namespace]))
     rows = await (ch or _default_client()).query_all(
         """

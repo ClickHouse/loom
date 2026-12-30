@@ -1381,10 +1381,11 @@ async def _past_answer(input: KnowledgeGetInput, keep: frozenset[str] | None) ->
 
     output = await past_time.get_past(input)
     # Only the namespace's own document is read at a past time, stored under the namespace
-    # or its derived shadow: labelled and masked from where it is stored, before it is
-    # paged.
+    # or its derived shadow, before it is paged: labelled for the narrowest name a row it
+    # serves is stored under, its head's fields masked for the head's and each passage for
+    # its own (`DocumentPassage._stored_at`).
     stored = output._stored_in or input.namespace
-    await item_labels.label_answer(input.org, output, stored)
+    await item_labels.label_answer(input.org, output, output._labelled_in or stored)
     await field_masking.mask_document(input.org, output, (stored, input.source_uri))
     ignored: list[str] = []
     if input.links is not None:

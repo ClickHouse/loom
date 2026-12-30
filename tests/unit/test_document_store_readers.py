@@ -631,6 +631,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_claims.served_document": (
         "inner",
         "knowledge.app.document_reads._ordinary_get_row",
+        "knowledge.app.past_time._head",
     ),
     # a recheck reads the rows of the copies past their source's age, each in its mirror,
     # to ask their source about them

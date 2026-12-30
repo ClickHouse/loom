@@ -244,17 +244,23 @@ async def document_pair(org: str, namespace: str, source_uri: str) -> Pair[Docum
 
 
 async def served_document(
-    org: str, namespace: str, source_uri: str, *, include_superseded: bool = False
+    org: str,
+    namespace: str,
+    source_uri: str,
+    *,
+    include_superseded: bool = False,
+    own_write: bool = True,
 ) -> DocumentRow | None:
     """The document at `source_uri` the request is served under `namespace`'s target and
-    the target's derived shadow: of the head under each name, read as an own write is,
-    side by side, the newest the request's label scope of the target admits
-    (`label_scope.admits`), as `document_pair` serves it. The shadow is read only when the
-    scope may read a row there (`label_scope.reads_shadows`, a capped shadow included), as
-    a search or a listing reads it, since no other shadow row could be served.
-    `include_superseded` keeps a deleted head, as `documents.get_one` does, served only
-    when neither name holds a live document the scope admits: a delete's tombstone
-    outranks the live document under the other name by version."""
+    the target's derived shadow: of the head under each name, read side by side, the
+    newest the request's label scope of the target admits (`label_scope.admits`), as
+    `document_pair` serves it. The shadow is read only when the scope may read a row there
+    (`label_scope.reads_shadows`, a capped shadow included), as a search or a listing
+    reads it, since no other shadow row could be served. `include_superseded` keeps a
+    deleted head, as `documents.get_one` does, served only when neither name holds a live
+    document the scope admits: a delete's tombstone outranks the live document under the
+    other name by version. Each head is read as an own write is unless `own_write` is
+    False, for a read that holds its own consistency (`documents.get_one`)."""
     # served: hidden_text.served — knowledge.get serves the text of the row returned, which
     # the scope admits, through it (`document_reads._get_output`)
     target = naming.target_of(namespace)
@@ -262,7 +268,7 @@ async def served_document(
     found = await asyncio.gather(
         *(
             documents_repo.get_one(
-                org, name, source_uri, include_superseded=include_superseded, own_write=True
+                org, name, source_uri, include_superseded=include_superseded, own_write=own_write
             )
             for name in (target, *label_scope.reads_shadows(scope, [target]))
         )
