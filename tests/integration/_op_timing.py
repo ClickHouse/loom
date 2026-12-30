@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from tests.integration._resources import past_rate_limit
+from tests.integration._resources import past_admission_contention, past_rate_limit
 
 WARM_UP, MEASURED = 20, 200
 
@@ -29,7 +29,8 @@ async def timed_post(
     c: httpx.AsyncClient, tok: str, op: str, body: dict[str, Any]
 ) -> tuple[httpx.Response, float]:
     """POST /v1/<op> with `body`: the answer and its milliseconds. A call the op's rate
-    limit refuses is sent again after its wait, and only the send that was served is
+    limit refuses, or one refused because the step an earlier write left after its answer
+    landed under it, is sent again after its wait, and only the send that was served is
     timed, so the wait is never counted."""
     took_ms = 0.0
 
@@ -40,7 +41,7 @@ async def timed_post(
         took_ms = (time.perf_counter() - started) * 1000
         return r
 
-    r = await past_rate_limit(send)
+    r = await past_admission_contention(lambda: past_rate_limit(send))
     return r, took_ms
 
 
@@ -67,26 +68,27 @@ class Statement:
     tables: frozenset[str]  # system.query_log tables, such as "loom.session_briefs"
     query: str
     duration_ms: int = 0  # system.query_log query_duration_ms
+    steps: frozenset[str] = frozenset()  # the steps its tag names (`server.core.ch.step_tag`)
 
 
 def statements_by_call(
     ch_client: Any, op: str, request_ids: Sequence[str]
 ) -> dict[str, list[Statement]]:
-    """The finished statements each call ran, by request id. A statement digest may follow
-    the tag, so the request id is its second word."""
+    """The finished statements each call ran, by request id. A step's name or a statement
+    digest may follow the tag, so the request id is its second word."""
     ch_client.command("SYSTEM FLUSH LOGS query_log")
     rows = ch_client.query(
         "SELECT splitByChar(' ', log_comment)[2] AS request_id, query_kind, tables, query,"
-        " query_duration_ms"
+        " query_duration_ms, arraySlice(splitByChar(' ', log_comment), 3) AS steps"
         " FROM system.query_log"
         " WHERE event_date >= yesterday() AND type = 'QueryFinish'"
         " AND startsWith(log_comment, {prefix:String})",
         parameters={"prefix": f"{op} "},
     ).result_rows
     out: dict[str, list[Statement]] = {rid: [] for rid in request_ids}
-    for rid, kind, tables, query, ms in rows:
+    for rid, kind, tables, query, ms, steps in rows:
         if rid in out:
-            out[rid].append(Statement(kind, frozenset(tables), query, int(ms)))
+            out[rid].append(Statement(kind, frozenset(tables), query, int(ms), frozenset(steps)))
     return out
 
 

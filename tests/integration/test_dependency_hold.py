@@ -183,6 +183,7 @@ async def test_an_upstream_outage_holds_the_synced_source_until_a_sync_is_asked(
     from server.core.secrets_at_rest import seal
     from server.knowledge.app.source_sync import run_sync
     from server.knowledge.domain import failures
+    from server.knowledge.domain.sources import sync_of_state
 
     async def _token(account: Any) -> str:
         return "tok"
@@ -199,7 +200,9 @@ async def test_an_upstream_outage_holds_the_synced_source_until_a_sync_is_asked(
         assert (detail["status"], detail["error"]) == ("dependency_hold", "upstream unavailable")
         hold = detail["dependency_hold"]
         assert (hold["dependency"], hold["backoff_s"]) == ("upstream", failures.HOLD_FIRST_S)
-        assert detail["failed_counts"] == {"item": 0, "dependency": 0, "queued": 0}
+        # The stored state keeps the waits; a reader counts them.
+        no_item = {"item": 0, "dependency": 0, "queued": 0}
+        assert sync_of_state(detail)["failed_counts"] == no_item
         assert drive.refused == 1 and _documents(ch_client, org) == 0
 
         sent = drive.requests
@@ -210,7 +213,7 @@ async def test_an_upstream_outage_holds_the_synced_source_until_a_sync_is_asked(
         await run_sync(org=org, namespace=NS, only=name, full=True)  # a sync asked for
         detail = stored_detail(ch_client, org, NS, name)
         assert detail["status"] == "ok" and "dependency_hold" not in detail
-        assert detail["failed_counts"] == {"item": 0, "dependency": 0, "queued": 0}
+        assert sync_of_state(detail)["failed_counts"] == no_item
         assert _documents(ch_client, org) == 1
     finally:
         await drive.client.aclose()

@@ -165,23 +165,24 @@ def _ends(rows: Iterable[tuple[str, str, int]]) -> list[MentionEnd]:
 
 
 async def mention_ends(
-    org: str, keys: Sequence[int], readable: Sequence[str], *, limit: int
+    org: str, keys: Sequence[int], targets: Sequence[str], *, limit: int
 ) -> tuple[list[MentionEnd], int]:
-    """The items in the `readable` namespaces whose live `mentions` links name one of
-    `keys`, in the link table's key order, and how many rows the read served: at most
-    `limit`. The caller passes the namespaces its reader may read, bound into the read, so
-    a mention it cannot read never fills it."""
-    rows = await store.mention_ends(org, keys, readable, limit=limit)
+    """The items whose live `mentions` links name one of `keys`, as the request's label
+    condition over `targets` admits their links, in the link table's key order, and how
+    many rows the read served: at most `limit`. The caller passes the namespaces its
+    reader reads, whose readable shadows the condition adds (`LinkScope.label_targets`),
+    so a mention of a namespace or a label set it cannot read never fills the read."""
+    rows = await store.mention_ends(org, keys, targets, limit=limit)
     return _ends(rows), len(rows)
 
 
 async def mention_examples(
-    org: str, keys: Sequence[int], readable: Sequence[str]
+    org: str, keys: Sequence[int], targets: Sequence[str]
 ) -> dict[int, list[MentionEnd]]:
-    """Each of `keys` -> at most EXAMPLES_PER_KEY items in `readable` that mention it, read
-    as `mention_ends` reads, one arm per key so a key many items mention is read only to
-    its bound."""
-    rows = await store.mention_examples(org, keys, readable, per_key=EXAMPLES_PER_KEY)
+    """Each of `keys` -> at most EXAMPLES_PER_KEY items that mention it, read as
+    `mention_ends` reads, one arm per key so a key many items mention is read only to its
+    bound."""
+    rows = await store.mention_examples(org, keys, targets, per_key=EXAMPLES_PER_KEY)
     out: dict[int, list[MentionEnd]] = defaultdict(list)
     for end in _ends(rows):
         out[end.end_key].append(end)

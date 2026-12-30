@@ -600,7 +600,10 @@ class Served:
     there; the reply names their targets. `capped`: each of them whose statements judged
     its sets in SQL, with the entries the request holds, which every set served there is
     made of. `items`: each mirrored document served (`note_served_item`). `item_sets`: the
-    item set of each task or run line whose text is served (`note_served_item_set`)."""
+    item set of each task or run line whose text is served (`note_served_item_set`).
+    `aside`: the targets of rows a shared read noted beside the reply's own
+    (`note_served_aside`); the record takes them with their label columns, and they stay
+    out of `namespaces`, so a reply that noted no row keeps its fallback."""
 
     namespaces: set[str] = field(default_factory=set)
     unknown: bool = False
@@ -612,6 +615,7 @@ class Served:
     capped: dict[str, set[str]] = field(default_factory=dict)
     items: set[ItemRef] = field(default_factory=set)
     item_sets: set[int] = field(default_factory=set)
+    aside: set[str] = field(default_factory=set)
 
 
 # The running content read's served namespaces; None outside one. A note mutates the set and
@@ -664,10 +668,33 @@ def note_served_row(
     row adds the `<ns>#<inc>` of each of its removals, or without them a target row its
     target's fallback."""
     served = _served.get()
-    if served is None or not namespace:
-        return
+    if served is not None and namespace:
+        served.namespaces.add(naming.target_of(namespace))
+        _note_label(served, namespace, label_set_id, reach_removed)
+
+
+def note_served_aside(
+    namespace: str, *, label_set_id: int | None, reach_removed: Iterable[str] | None
+) -> None:
+    """Note one row a shared read serves, as `note_served_row` does, but beside the rows
+    the reply notes (`Served.aside`): the record takes its target, its label set and its
+    removals, and a reply that noted no row of its own still records every set its label
+    scopes admit (`run_reads`). For a read many replies make, whichever rows they note and
+    in whatever order: the note can only add to what the record takes."""
+    served = _served.get()
+    if served is not None and namespace:
+        served.aside.add(naming.target_of(namespace))
+        _note_label(served, namespace, label_set_id, reach_removed)
+
+
+def _note_label(
+    served: Served,
+    namespace: str,
+    label_set_id: int | None,
+    reach_removed: Iterable[str] | None,
+) -> None:
+    """What a served row's label columns add to `served` (`note_served_row`)."""
     shadow = naming.is_shadow(namespace)
-    served.namespaces.add(naming.target_of(namespace))
     if shadow:
         if label_set_id:
             served.label_sets.add((namespace, int(label_set_id)))

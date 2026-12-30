@@ -37,6 +37,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from server.auth import pg_sso_links
 from server.cli.instance_bundle import (
     ACTIVITY_VERSION,
+    MIRRORED_VERSION,
+    MIRRORED_VERSIONS,
     SECTIONS,
     Bundle,
     BundleError,
@@ -290,8 +292,13 @@ def build_plan(
     for r in rows:
         if not is_account(r) and r.get("owner_email"):
             add(r, "owner", r["owner_email"])
-    if bundle.manifest.get("version") == ACTIVITY_VERSION:
-        for turn in bundle.records("turns"):
+    if bundle.manifest.get("version") in (ACTIVITY_VERSION, *MIRRORED_VERSIONS):
+        sections = (
+            ("turns", "mirrored_turns")
+            if bundle.manifest["version"] in MIRRORED_VERSIONS
+            else ("turns",)
+        )
+        for turn in (t for section in sections for t in bundle.records(section)):
             if not is_anonymous_user(user := str(turn.get("user_id") or "")):
                 add(turn, "user", USER + user)
             if who := subject_of(str(turn.get("writer") or "")):
@@ -1839,7 +1846,7 @@ async def _backfill(run: _Run, d: NsDecision, rows: list[dict[str, Any]]) -> Non
                 "loom.memory_versions", missing, settings=committed_insert_settings()
             )
     await _verify_history(run.ch, rows, retry=False)
-    run.count(d, "memory_revisions", len(missing))
+    run.count(d, "revisions", len(missing))
 
 
 async def _merged_history(run: _Run) -> None:
@@ -2349,7 +2356,17 @@ def _content_lines(bundle: Bundle) -> list[str]:
             f"{bundle.rows('todos')} unclaimed task(s). The import opens separate threads "
             "and inboxes. Tasks follow the inbox owner, including posts from outside."
         )
-        if bundle.manifest.get("version") == ACTIVITY_VERSION:
+        if bundle.manifest.get("version") in MIRRORED_VERSIONS:
+            readers = (
+                "no additional reader grants"
+                if bundle.manifest["version"] == MIRRORED_VERSION
+                else "identical reader lists"
+            )
+            lines.append(
+                f"{bundle.rows('mirrored_turns')} restricted turn(s) require matching "
+                f"live documents and {readers}. Destination mirrors control future access."
+            )
+        if bundle.manifest.get("version") in (ACTIVITY_VERSION, *MIRRORED_VERSIONS):
             lines.append(
                 f"{bundle.rows('review_tasks')} task(s) land in triage for review. "
                 "No claim transfers. Check the source before accepting unfinished work."
@@ -2362,6 +2379,11 @@ def _content_lines(bundle: Bundle) -> list[str]:
 def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> list[str]:
     """The plan as the dry run prints it, and the transfer worker stores it."""
     lines = _content_lines(bundle)
+    for (org, ns), turns in sorted(p.deferred.items()):
+        lines.append(
+            f"  {org}/{ns}: defer {len(turns)} restricted turn(s) with wider access. "
+            "Keep the bundle and retry after correcting the destination grants."
+        )
     content = carried(bundle)
     owners = {
         (r["org"], r["namespace"]): str(r.get("owner_email") or "")
@@ -2597,7 +2619,9 @@ def check_source_version(source: Mapping[str, Any]) -> None:
         raise TransferRefused(why)
 
 
-async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
+async def plan_import(
+    ch: Any, bundle: Bundle, rules: MapFile, *, defer_wider_access: bool = False
+) -> Planned:
     """The plan of importing `bundle` by `rules`, checked against the target: the CLI's
     and the transfer worker's, which write it with `apply`."""
     check_source_version(bundle.manifest["source"])
@@ -2610,6 +2634,7 @@ async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
     targets, signs_in = await load_target(ch, orgs)
     # A scan of the bundle's sections, which holds no await: off the event loop.
     p = await in_thread(build_plan, bundle, rules, targets, signs_in)
+    p.defer_wider_access = defer_wider_access
     await check(ch, bundle, p, targets)
     if carries_activity(bundle.manifest):
         from server.cli import instance_activity
@@ -2691,7 +2716,7 @@ async def _apply(
         await instance_activity.transfer(run, dry=False)
     await _deletion_refusals(run)
     for d in todo:  # a row-only landing stays unfinished: a later bundle brings its content
-        if (d.source_org, d.source) in content:
+        if (d.source_org, d.source) in content and (d.source_org, d.source) not in p.deferred:
             await run.audit(DONE, d.target_org, d.target, run.key(d.source_org, d.source))
     await _reindex(sorted({d.target_org for d in todo}))
     return {

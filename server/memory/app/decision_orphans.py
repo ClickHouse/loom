@@ -186,12 +186,12 @@ def purge_audit_subject(
     inp: DecisionPurgeOrphanedInput, out: dict[str, object]
 ) -> dict[str, object]:
     """What a purge's audit row records: the count, whether it was capped, the keys
-    queued and the hash; no decision's id, key or text."""
+    queued and whether it was a dry run; no decision's id, key or text, nor the hash of
+    the ids."""
     return {
         "count": out["count"],
         "capped": out["capped"],
         "queued": out["queued"],
-        "preview_sha256": out["preview_sha256"],
         "dry_run": not inp.preview_sha256,
     }
 

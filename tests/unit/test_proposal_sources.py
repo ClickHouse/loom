@@ -76,11 +76,12 @@ def _every_source_exists(**answers: Answer) -> RecordingCH:
             lambda _sql, p: [
                 {
                     "source_uri": u,
+                    "namespace": p["ns"],
                     "version": 1,
-                    "content_sha256": "",
-                    "user_id": "-",
+                    "superseded_at": None,
                     "revision": 1,
-                    "deleted": 0,
+                    "label_set_id": 0,
+                    "input_namespaces": [],
                     "reach_removed": [],
                 }
                 for u in p["uris"]
@@ -344,6 +345,144 @@ async def test_a_copy_address_is_not_looked_up(ch: RecordingCH) -> None:
     assert ch.calls == []
 
 
+_LABELLED, _OTHER = 7, 8  # the labelled document's label set, and another set of the shadow
+
+
+def _shadow_scope(monkeypatch: pytest.MonkeyPatch, readable: int) -> None:
+    """A loader whose scope of a namespace reads the set `readable` of its derived shadow,
+    having loaded both sets there."""
+    from server.core import label_scope, naming
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = [naming.shadow_of(t) for t in targets or ()]
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows=dict.fromkeys(shadows, (readable,)),
+            loaded=dict.fromkeys(shadows, frozenset({_LABELLED, _OTHER})),
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+def _labelled_documents(held: bool) -> RecordingCH:
+    """A client whose documents, when `held`, are what a labelled write of `docs/1.md`
+    leaves: the document in the derived shadow of `n` under its set, and under `n` its
+    tombstone; none otherwise."""
+
+    def heads(_sql: str, p: dict[str, Any]) -> list[dict[str, Any]]:
+        if not held or "docs/1.md" not in p["uris"]:
+            return []
+        shadow = p["ns"] == "n~derived"
+        return [
+            {
+                "source_uri": "docs/1.md",
+                "namespace": p["ns"],
+                "version": 2 if shadow else 3,
+                "superseded_at": None if shadow else "2026-01-02 00:00:00",
+                "revision": 2 if shadow else 1,
+                "label_set_id": _LABELLED if shadow else 0,
+                "input_namespaces": ["finance"] if shadow else [],
+                "reach_removed": [],
+                # what a read of the namespace's own heads with their hash selects
+                "content_sha256": "",
+                "user_id": "-",
+                "deleted": 0 if shadow else 1,
+            }
+        ]
+
+    return RecordingCH().on(_DOCUMENTS, heads)
+
+
+async def test_a_labelled_document_stored_in_the_shadow_is_readable_to_its_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a document source is read in the namespace alone: a document a labelled
+    write stored in the derived shadow, which `knowledge.get` serves the caller, reads
+    `unavailable`. Its head is read under both names."""
+    _shadow_scope(monkeypatch, _LABELLED)
+    ch = _installed(monkeypatch, _labelled_documents(held=True))
+    trace = _trace("document", 1)
+    assert await _read([trace]) == [("document", ("docs/1.md",), "readable")]
+    assert [s.params["ns"] for s in ch.statements(_DOCUMENTS)] == ["n", "n~derived"]
+
+
+async def test_a_shadow_document_the_scope_does_not_admit_reads_as_an_absent_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A document stored in the shadow under a set the caller does not read is
+    `unavailable`, as an address that holds nothing is, with the same statements in the
+    same order."""
+    _shadow_scope(monkeypatch, _OTHER)
+    trace = _trace("document", 1)
+    absent = _installed(monkeypatch, _labelled_documents(held=False))
+    assert await _read([trace]) == [("document", (), "unavailable")]
+    hidden = _installed(monkeypatch, _labelled_documents(held=True))
+    assert await _read([trace]) == [("document", (), "unavailable")]
+    asked = [(s.sql, s.params) for s in absent.calls]
+    assert [(s.sql, s.params) for s in hidden.calls] == asked
+    assert [params["ns"] for _, params in asked] == ["n", "n~derived"]
+
+
+async def test_unreadable_label_state_reads_no_shadow_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While the namespace's label state cannot be read, the scope reads no shadow, as for
+    `knowledge.get`: a document stored there is `unavailable` and only the namespace is
+    read."""
+    from server.core import label_scope
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, shadows_unread=True)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    ch = _installed(monkeypatch, _labelled_documents(held=True))
+    assert await _read([_trace("document", 1)]) == [("document", (), "unavailable")]
+    assert [s.params["ns"] for s in ch.statements(_DOCUMENTS)] == ["n"]
+
+
+_PROPOSED = 9  # the label set of a labelled proposal, under the shadow of `n`
+
+
+async def test_a_proposals_reply_notes_its_document_sources_aside_and_takes_every_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `memory.proposals` notes the document a source names as a row of its
+    own: its proposals, read from the namespace's shadow too, and their memory sources
+    are noted by no read, and a reply that notes a row records the sets of the noted
+    rows alone (`run_reads`), so a write drawn from the page would carry no labelled
+    proposal's set. Fails too when the document is not noted at all. Noted beside the
+    reply's rows, the document's set is recorded whatever the reply notes, and the reply,
+    which notes no row, still takes every set its label scopes admit, the labelled
+    proposal's among them."""
+    from server.auth import namespace_labels
+    from server.core import label_scope, request_work
+    from server.memory.app import run_reads
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        # As the request's loader answers: the scope's readable sets noted on the read.
+        shadows = [f"{t}~derived" for t in targets or ()]
+        found = label_scope.LabelScope(
+            targets=targets,
+            shadows=dict.fromkeys(shadows, (_LABELLED, _PROPOSED)),
+            loaded=dict.fromkeys(shadows, frozenset({_LABELLED, _PROPOSED})),
+        )
+        namespace_labels._note_taken(found)
+        return found
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    _installed(monkeypatch, _labelled_documents(held=True))
+    with request_work.collect_served() as served:
+        out = await _listed(monkeypatch, [_trace("document", 1)])
+    [proposal] = out.proposals
+    assert proposal.source is not None
+    assert (proposal.source.kind, proposal.source.state) == ("document", "readable")
+    assert served.namespaces == set() and served.aside == {"n"}
+    assert served.label_sets == {("n~derived", _LABELLED)}
+    assert served.admitted["n~derived"] == {_LABELLED, _PROPOSED}
+    assert not run_reads._served_none(OPERATIONS_BY_NAME["memory.proposals"], out)
+
+
 async def test_long_references_are_bound_in_slices(
     ch: RecordingCH, reach_reads: list[list[str]]
 ) -> None:
@@ -415,6 +554,13 @@ async def _advice(
 ) -> list[tuple[str, list[str]]]:
     """The advice and the reason codes `memory.proposals` answers for one pending row a
     trace, each at the pass threshold."""
+    out = await _listed(monkeypatch, traces)
+    return [(p.advice, [r.code for r in p.advice_reasons]) for p in out.proposals]
+
+
+async def _listed(monkeypatch: pytest.MonkeyPatch, traces: list[str]) -> Any:
+    """What `memory.proposals` answers for one pending row a trace, each at the pass
+    threshold."""
 
     async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
         return ProposalPolicy(min_passes=2)
@@ -449,8 +595,7 @@ async def _advice(
     no_text_history(monkeypatch)
     monkeypatch.setattr(proposals_ops, "get_client", lambda: listing)
     monkeypatch.setattr(proposals_ops, "request_scope", lambda: WHOLE_NAMESPACE)
-    out = await proposals_ops.handle_memory_proposals(MemoryProposalsInput(org="o", namespace="n"))
-    return [(p.advice, [r.code for r in p.advice_reasons]) for p in out.proposals]
+    return await proposals_ops.handle_memory_proposals(MemoryProposalsInput(org="o", namespace="n"))
 
 
 _LIVE, _ERASED, _THEIRS_ONLY = "t-live", "t-erased", "t-theirs"

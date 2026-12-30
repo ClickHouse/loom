@@ -103,7 +103,7 @@ async def _stream(batches: Iterable[Batch]) -> AsyncIterator[Batch]:
         yield b
 
 
-# -- the replay -----------------------------------------------------------------------------
+# -- step 3: one namespace back -------------------------------------------------------------
 
 
 async def test_every_buckets_batches_go_in_by_when_they_were_logged() -> None:
@@ -437,7 +437,25 @@ async def test_the_live_document_count_is_moved_to_an_exact_read_of_the_heads(
     assert len(inserted) == 1
 
 
-# -- the leases ---------------------------------------------------------------------------
+# -- step 1: restoring, the leases and the state check ------------------------------------
+
+
+async def test_a_namespace_whose_row_is_gone_is_left_out_of_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept, gone = _entry(), dataclasses.replace(_entry(), namespace="gone")
+
+    @contextlib.asynccontextmanager
+    async def writing() -> AsyncIterator[object]:
+        yield object()
+
+    async def start_restore(_w: Any, e: Entry) -> Entry | None:
+        # Its org was deleted after the run read the shard's namespaces.
+        return None if e.namespace == "gone" else e
+
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "start_restore", start_restore)
+    assert await restore._start([kept, gone], _run()) == [kept]
 
 
 async def test_the_leases_of_buckets_a_change_of_count_added_are_taken_too(
@@ -487,7 +505,7 @@ def test_a_refused_namespace_whose_name_cannot_be_listed_is_named_by_its_ids() -
     )
 
 
-# -- a whole shard's target ---------------------------------------------------------------
+# -- a whole shard ------------------------------------------------------------------------
 
 LOST = Shard(5, "pooled", "", "old", "shard_5", "closed", 1 << 40)
 
@@ -932,24 +950,6 @@ async def test_a_lost_database_another_cell_serves_from_loses_only_this_cells_ro
     assert await restore.leftover(LOST) is None
 
 
-async def test_a_namespace_whose_row_is_gone_is_left_out_of_the_run(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    kept, gone = _entry(), dataclasses.replace(_entry(), namespace="gone")
-
-    @contextlib.asynccontextmanager
-    async def writing() -> AsyncIterator[object]:
-        yield object()
-
-    async def start_restore(_w: Any, e: Entry) -> Entry | None:
-        # Its org was deleted after the run read the shard's namespaces.
-        return None if e.namespace == "gone" else e
-
-    monkeypatch.setattr(content_directory, "writing", writing)
-    monkeypatch.setattr(content_directory, "start_restore", start_restore)
-    assert await restore._start([kept, gone], _run()) == [kept]
-
-
 # -- one org ------------------------------------------------------------------------------
 
 
@@ -1065,7 +1065,7 @@ async def test_the_runs_mark_the_shards_backups_skip_and_when_each_was_restored(
     assert found.ended == {8: AT, 3: AT + SECOND}
 
 
-# -- a restore's status ---------------------------------------------------------------------
+# -- a restore's status and the postings' presence read -------------------------------------
 
 
 class _Admin:

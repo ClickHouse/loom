@@ -276,6 +276,10 @@ def suggest(
     pair_first: bool = False,
 ) -> LinkedPair | tuple[tuple[str, tuple[int, ...]], ...]:
     query, sources, preview = request.query, request.sources, request.preview
+    if query.count("?") == 2:
+        from loom import file_question_candidates
+
+        return file_question_candidates.suggest(request, texts, openings)
     context, _, question = query.rpartition(". ")
     compound = len(list(passages._ASK.finditer(query))) > 1
     questions = file_linked_preview._questions(query) if compound else None

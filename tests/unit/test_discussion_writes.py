@@ -343,8 +343,10 @@ class Suppressed:
         async def emit_many(event: str, *, namespace: str, subjects: Any, **kw: Any) -> None:
             self.audits.append((namespace, list(subjects)))
 
-        async def record_waits(org: str, ns: str, *a: Any, **kw: Any) -> int:
-            self.waits.append((ns, kw))
+        async def record_waits(
+            org: str, ns: str, erasure_id: str, scope_type: str, held: Any, **kw: Any
+        ) -> int:
+            self.waits.append((ns, {**kw, "holds": held}))
             return 1
 
         monkeypatch.setattr(speaker_entries, "active_entries", active_entries)
@@ -413,7 +415,7 @@ async def test_an_ungated_write_drops_the_persons_turns_and_audits_them(
     assert s.held_sets == ["eng"] and s.hold_reads == [] and s.waits == []
 
 
-async def test_an_ungated_turn_reads_each_sources_suppressor_and_holds_once(
+async def test_an_ungated_turn_reads_the_suppressor_once_and_the_holds_at_each_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     s = Suppressed(monkeypatch)
@@ -422,36 +424,31 @@ async def test_an_ungated_turn_reads_each_sources_suppressor_and_holds_once(
             await discussion_writes.write_item(
                 SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
             )
-    assert s.entry_reads == 1 and s.held_sets == ["eng"] and len(s.stored) == 3
+    assert s.entry_reads == 1 and s.held_sets == ["eng"] * 3 and len(s.stored) == 3
     # The turn's reads end with it: the source's next turn reads the entries again.
     with discussion_writes.turn_reads():
         await discussion_writes.write_item(
             SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
         )
-    assert s.entry_reads == 2 and s.held_sets == ["eng", "eng"]
+    assert s.entry_reads == 2 and s.held_sets == ["eng"] * 4
 
 
-async def test_writes_a_turn_runs_at_once_read_the_suppressor_and_holds_once(
+async def test_writes_a_turn_runs_at_once_read_the_suppressor_once_and_the_holds_each(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the writes a turn runs at once (a worker copy turn's visits) each read
-    the keep-out list or the held set while the first read is still in flight."""
+    """The writes a turn runs at once (a worker copy turn's visits) read the keep-out
+    list once, the later ones waiting for the first read, and each reads the holds at its
+    own write."""
     from server.erasure.app import speaker_entries
-    from server.knowledge.app import legal_holds
 
     s = Suppressed(monkeypatch)
-    entries, held_set = speaker_entries.active_entries, legal_holds.held_set
+    entries = speaker_entries.active_entries
 
     async def slow_entries(org: str, ns: str) -> Any:
         await asyncio.sleep(0)  # the other writes start while this read is in flight
         return await entries(org, ns)
 
-    async def slow_held_set(org: str, ns: str) -> Any:
-        await asyncio.sleep(0)
-        return await held_set(org, ns)
-
     monkeypatch.setattr(speaker_entries, "active_entries", slow_entries)
-    monkeypatch.setattr(legal_holds, "held_set", slow_held_set)
     with discussion_writes.turn_reads():
         await asyncio.gather(
             *(
@@ -461,10 +458,25 @@ async def test_writes_a_turn_runs_at_once_read_the_suppressor_and_holds_once(
                 for _ in range(3)
             )
         )
-    assert s.entry_reads == 1 and s.held_sets == ["eng"] and len(s.stored) == 3
+    assert s.entry_reads == 1 and s.held_sets == ["eng"] * 3 and len(s.stored) == 3
 
 
-async def test_a_gated_write_uses_the_turns_suppressor_and_reads_no_hold_without_one(
+async def test_a_write_no_entry_hits_reads_no_hold(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.knowledge.app import source_gate
+    from tests.unit import speaker_world as sw
+
+    s = Suppressed(monkeypatch)
+    d = sw.meeting("zoom://m/2", [("Ben Ode", sw.DEMO)], (sw.BEN,))
+    meta = ItemMeta("rec2", d.source_uri, d.item_type, d.item_time, d.row.title)
+    item = DiscussionItem(meta, d.row.title, d.text, d.turn_map, {})
+    await discussion_writes.write_item(SPEAKER_SRC, F, item, ingested_format="transcript")
+    with source_gate.bound(_gate(SPEAKER_SRC, s.entry, {})):
+        await discussion_writes.write_item(SPEAKER_SRC, F, item, ingested_format="transcript")
+    assert s.stored == [d.text, d.text]
+    assert s.held_sets == [] and s.hold_reads == [] and s.audits == [] and s.waits == []
+
+
+async def test_a_gated_write_uses_the_turns_suppressor_and_reads_by_address_only_under_a_hold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.knowledge.app import source_gate
@@ -477,7 +489,55 @@ async def test_a_gated_write_uses_the_turns_suppressor_and_reads_no_hold_without
         )
     assert s.entry_reads == 0  # read once by open_gate, not per item
     assert sw.SHIP not in s.stored[0]
-    assert s.hold_reads == []
+    assert s.held_sets == ["eng"] and s.hold_reads == []
+
+
+@pytest.mark.parametrize(
+    "gate_read",
+    [{}, {"other://doc": (9,)}, {"zoom://m/1": (9,)}],
+    ids=["none", "another", "its_address"],
+)
+async def test_a_gated_write_reads_the_holds_at_its_write_whatever_set_its_gate_read(
+    monkeypatch: pytest.MonkeyPatch, gate_read: dict[str, tuple[int, ...]]
+) -> None:
+    """The namespace's holds name the source (hold 4) and the gate's set names nothing,
+    another document, or the item's address (hold 9): the write reads the holds itself,
+    stores the person's turns and records its wait row with hold 4 alone."""
+    from server.knowledge.app import source_gate
+    from tests.unit import speaker_world as sw
+
+    s = Suppressed(monkeypatch, sources={"calls": (4,)})
+    with source_gate.bound(_gate(SPEAKER_SRC, s.entry, gate_read)):
+        await discussion_writes.write_item(
+            SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+        )
+    assert sw.SHIP in s.stored[0]
+    assert s.held_sets == ["eng"] and s.hold_namespaces == ["eng"]
+    [(namespace, wait)] = s.waits
+    assert namespace == "eng" and wait["turns"] == {"zoom://m/1": 1}
+    assert wait["holds"] == {"zoom://m/1": (4,)}  # the hold the write's own read answers
+    assert s.audits == []
+
+
+async def test_a_gated_write_no_hold_covers_at_its_write_drops_the_turns_whatever_set_its_gate_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gate's set names the item's address and the namespace's holds name nothing:
+    the write reads the holds itself, stores the item without the person's turns and
+    records its audit row and no wait row."""
+    from server.knowledge.app import source_gate
+    from tests.unit import speaker_world as sw
+
+    s = Suppressed(monkeypatch)
+    with source_gate.bound(_gate(SPEAKER_SRC, s.entry, {"zoom://m/1": (4,)})):
+        await discussion_writes.write_item(
+            SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+        )
+    assert sw.SHIP not in s.stored[0] and sw.DEMO in s.stored[0]
+    assert s.held_sets == ["eng"] and s.hold_reads == [] and s.waits == []
+    [(namespace, [subject])] = s.audits
+    assert namespace == "eng" and subject["entry_id"] == s.entry.entry_id
+    assert subject["turns"] == 1
 
 
 async def test_a_held_write_stores_the_persons_turns_and_writes_a_wait_row(
@@ -486,8 +546,9 @@ async def test_a_held_write_stores_the_persons_turns_and_writes_a_wait_row(
     from server.knowledge.app import source_gate
     from tests.unit import speaker_world as sw
 
-    s = Suppressed(monkeypatch, holds=(4,))
-    with source_gate.bound(_gate(SPEAKER_SRC, s.entry, {"other://doc": (9,)})):
+    # The holds name another source, so the write asks which hold covers its address.
+    s = Suppressed(monkeypatch, holds=(4,), sources={"other": (4,)})
+    with source_gate.bound(_gate(SPEAKER_SRC, s.entry, {})):
         await discussion_writes.write_item(
             SPEAKER_SRC, {**F, "author": "Ana Ruiz"}, _ana_item(), ingested_format="transcript"
         )
@@ -547,6 +608,25 @@ async def test_unread_holds_fail_a_mirrored_write_that_drops_a_turn(
             MIRRORED_SRC, F, _ana_item(), ingested_format="transcript"
         )
     assert s.stored == [] and s.audits == []
+
+
+async def test_a_gated_write_an_entry_hits_stores_nothing_while_the_holds_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app import legal_holds, source_gate
+    from server.knowledge.domain.legal_holds import HoldsUnreadable
+
+    s = Suppressed(monkeypatch)
+
+    async def unread(org: str, ns: str) -> Any:
+        raise HoldsUnreadable("down")
+
+    monkeypatch.setattr(legal_holds, "held_set", unread)
+    with source_gate.bound(_gate(SPEAKER_SRC, s.entry, {})), pytest.raises(HoldsUnreadable):
+        await discussion_writes.write_item(
+            SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+        )
+    assert s.stored == [] and s.audits == [] and s.waits == []
 
 
 class OptOuts:

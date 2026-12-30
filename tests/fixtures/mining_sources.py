@@ -70,24 +70,29 @@ async def assign(
         [{"org": org, "namespace": home, "owner_email": WORKER, "tags": ["machine:fleet"]}],
     )
     await grant_rows(get_client(), [grant_row(org, home, WORKER, "admin")])
-    admin = str(mint_test_token(org=org, namespaces=[home], roles=["admin"], subject=HOST))
-    made = await post(
-        client,
-        admin,
-        "knowledge.source.worker_assign",
-        {
-            "org": org,
-            "namespace": home,
-            "name": name,
-            "worker_subject": WORKER,
-            "reader": reader,
-            "ref": f"{name}-1",
-            "generation": 1,
-            "profile_digest": DIGEST,
-            **READERS[reader],
-            **assignment,
-        },
+    admin = str(
+        mint_test_token(
+            org=org, namespaces=[home], roles=["admin"], subject=HOST, is_service_account=False
+        )
     )
+    body = {
+        "org": org,
+        "namespace": home,
+        "name": name,
+        "worker_subject": WORKER,
+        "upstream_rights": "none",
+        "reader": reader,
+        "ref": f"{name}-1",
+        "generation": 1,
+        "profile_digest": DIGEST,
+        **READERS[reader],
+        **assignment,
+    }
+    shown = await post(client, admin, "knowledge.source.worker_assign_preview", body)
+    assert shown.status_code == 200, shown.text[:300]
+    # The acknowledgement of its readers a mapped site's source needs.
+    ack = {"collection_wide_ack": shown.json()["ack_hash"]} if shown.json()["ack_hash"] else {}
+    made = await post(client, admin, "knowledge.source.worker_assign", {**body, **ack})
     assert made.status_code == 200, made.text[:300]
     worker = str(mint_test_token(org=org, namespaces=[home], roles=["writer"], subject=WORKER))
     return admin, worker
