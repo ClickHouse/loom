@@ -3,7 +3,8 @@ disclosure takes are refused alone, a disclosure publishes the row as it is, a r
 its person's personal collection has no target to publish to, a row the caller is not
 served answers as a missing id, a kept row whose value cannot be written back as it is is
 refused at its preview, a preview stores nothing, a confirm stores the set its record names
-before its write, a kept row's copy is a write of its key into the target, a copy the
+before its write, a kept row's copy is a write of its key into the target once the row's
+links to the turns stored beside it in the shadow are retired, a copy the
 target already states in another row records nothing, and a confirm sent again under its
 idempotency key reaches the handler again. Each refusal comes before anything is stored."""
 
@@ -24,6 +25,7 @@ from server.memory.api.models_labels import Disclosure, DisclosurePreview
 from server.memory.app import disclose_row, disclosure
 from server.memory.domain.labels import RevisedRow
 from server.memory.domain.provenance import class_from_trace
+from server.memory.store import apart_turns
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.memory_rows import memory_head
@@ -127,17 +129,21 @@ def test_a_row_not_served_drops_its_namespace(monkeypatch: pytest.MonkeyPatch) -
 @pytest.fixture
 def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     """The caller's own row kept in the target `t`'s shadow, every check of the disclosure
-    passed: each decision, each copy written (its namespace) and each record (the id it
-    names), with the copy's write answering `copied`."""
+    passed: each decision, each copy written (its namespace), each record (the id it
+    names) and each retirement of the row's links (with how many copies were written by
+    then), with the copy's write answering `copied`."""
     seen: dict[str, list[Any]] = {
         "decided": [],
         "stored": [],
         "written": [],
         "recorded": [],
         "closed": [],
+        "retired": [],
     }
     row = SimpleNamespace(
+        org="acme",
         namespace="t~derived",
+        memory_key="deploy-day",
         input_namespaces=["kb", f"user:{PERSON}#kept"],
         reach_removed=[],
         memory_id="m1",
@@ -184,11 +190,16 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     async def record(subject: Any, published: Any) -> None:
         seen["recorded"].append((published["memory_id"], subject.item_set_id))
 
+    async def retire(org: str, shadow: str, key: str, memory_id: str, **kw: Any) -> int:
+        seen["retired"].append((org, shadow, key, memory_id, len(seen["written"])))
+        return 0
+
     monkeypatch.setattr(disclose_row, "_read_row", read_row)
     monkeypatch.setattr(disclose_row, "gate_row", gate)
     monkeypatch.setattr(disclose_row.labels, "revised_row", revised)
     monkeypatch.setattr(disclose_row, "set_input_from_row", lambda r, **kw: SimpleNamespace(**kw))
     monkeypatch.setattr(disclose_row, "handle_memory_set", write)
+    monkeypatch.setattr(apart_turns, "retire_links", retire)
     monkeypatch.setattr(disclose_row.publish_requests, "close_on_disclosure", close_on_disclosure)
     monkeypatch.setattr(disclosure.labels, "request_person", lambda: PERSON)
     monkeypatch.setattr(disclosure, "decide", decide)
@@ -198,12 +209,14 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     return seen
 
 
-# Fails when a kept row's copy is not recorded under the id of the row it wrote, or its
-# record names a set stored after the write.
+# Fails when a kept row's copy is not recorded under the id of the row it wrote, its
+# record names a set stored after the write, or the row's links in the shadow are not
+# retired before the write.
 def test_a_kept_rows_copy_is_recorded(kept: dict[str, list[Any]]) -> None:
     out = _disclose(_input(**CONFIRM))
     assert out.updated and kept["written"] == ["t"] and kept["recorded"] == [("m2", 41)]
     assert kept["stored"] == [[]]
+    assert kept["retired"] == [("acme", "t~derived", "deploy-day", "m1", 0)]
     # The row's open requests to the target are published by the copy, once it is recorded.
     assert kept["closed"] == [("m1", "t", 1)]
 
@@ -223,7 +236,11 @@ def _published(monkeypatch: pytest.MonkeyPatch, target: str = "t", **cols: Any) 
         sent.append(copy)
         return SimpleNamespace(noop=False, merged_into_key="", _row={"memory_id": "m2"})
 
+    async def retire(*a: Any, **kw: Any) -> int:
+        return 0
+
     monkeypatch.setattr(disclose_row, "handle_memory_set", write)
+    monkeypatch.setattr(apart_turns, "retire_links", retire)
     assert asyncio.run(disclose_row._publish_copy(row, target, (P,))) == {"memory_id": "m2"}
     (copy,) = sent
     return copy

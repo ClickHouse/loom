@@ -496,7 +496,7 @@ async def _project_extraction(
     turns: _Turns,
     *,
     written: list[_BulkSetResult],
-    apart_links: list[tuple[str, str, str]],
+    apart_links: list[tuple[str, str, str, int]],
 ) -> int:
     """The projections of a pipeline write — evidence links, verbatim chunks,
     the session summary, user corrections — run together; returns the belief-source
@@ -1147,11 +1147,13 @@ async def _after_queued_windows(input: MemorySetFromMessagesInput) -> None:
 
 def _apart_links(
     written: Iterable[_BulkSetResult], apart: frozenset[str], user_id: str
-) -> list[tuple[str, str, str]]:
-    """`(memory_key, memory_id, user)` of each written row stored apart with a memory id,
-    linked by that id (`apart_links`); its user is its kept user, else `user_id`."""
+) -> list[tuple[str, str, str, int]]:
+    """`(memory_key, memory_id, user, version)` of each written row stored apart with a
+    memory id, linked by that id (`apart_links`); its user is its kept user, else
+    `user_id`, and its version the one the write answered, which a failed link's repair
+    links alone."""
     return [
-        (r.memory_key, r.memory_id, _kept_user(r.withheld) or user_id)
+        (r.memory_key, r.memory_id, _kept_user(r.withheld) or user_id, r.version)
         for r in written
         if r.memory_key in apart and r.memory_id
     ]

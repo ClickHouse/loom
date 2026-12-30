@@ -145,9 +145,11 @@ SENSITIVITY_FACTS = "sensitivity_facts_owed"
 # item is a demote, whose replay copies the live head's expiry, confidence and tags.
 EXPIRY_MIRROR = "memory_expiry_mirror"
 # The evidence links of rows a capture stored apart for their label, under the derived
-# shadow they are stored in: payload evidence_ids and memory_ids, the rows to link. Its own
-# name: an older build replays `memory_belief_sources` by linking every live row of the
-# failure's keys, another user's row of the same key included.
+# shadow they are stored in: payload evidence_ids, memory_ids, the rows to link, and
+# versions, each row's id to the version the capture stored, the one linked alone
+# (`_retry_belief_sources`). Its own name: an older build replays `memory_belief_sources`
+# by linking every live row of the failure's keys, another user's row of the same key
+# included.
 BELIEF_SOURCES_APART = "memory_belief_sources_apart"
 # The raw-turn chunks of a capture that stores its turns apart for their label, under the
 # derived shadow and the user its evidence rows are stored under: payload the label columns
@@ -844,7 +846,7 @@ async def _retry(failure: ProjectionFailureRow, *, ch: Any) -> ProjectionFailure
         if await under_erasure(failure.org, ch=ch):
             return _pending(failure)
         if failure.projection in ("memory_belief_sources", BELIEF_SOURCES_APART):
-            await _retry_belief_sources(failure, ch=ch)
+            reason = await _retry_belief_sources(failure, ch=ch)
         elif failure.projection in _CHUNKS:
             await _retry_memory_chunks(failure, ch=ch)
         elif failure.projection == "memory_chunk_sources":
@@ -1003,17 +1005,42 @@ async def scan_active_projection_failures(
     return [_row_from_ch(dict(row)) for row in rows]
 
 
+def _stored_versions(payload: Mapping[str, Any]) -> dict[str, int]:
+    """Each row's id to the version its capture stored, as `BELIEF_SOURCES_APART` records
+    them; empty for a payload that names none, as an older build records it, or that names
+    one unreadably."""
+    raw = payload.get("versions")
+    if not isinstance(raw, Mapping):
+        return {}
+    try:
+        return {str(mid): int(version) for mid, version in raw.items()}
+    except (TypeError, ValueError):
+        return {}
+
+
 async def _retry_belief_sources(
     failure: ProjectionFailureRow,
     *,
     ch: Any,
-) -> None:
+) -> str:
+    """The links of a failure's live rows to its evidence; '' once written, else the reason
+    the failure is given up. Rows stored apart are linked by the ids their failure names,
+    since another user's row of the same key in that namespace is not theirs to link, and
+    only at the version their capture stored: the turns were stored under that version's
+    label, and a later version may admit readers it did not, as a declassification's does.
+    A failure that names no version links nothing, and one whose row moved past it is
+    given up; a read that finds the row behind it raises, and the failure stays open."""
     evidence_ids = [str(eid) for eid in list(failure.payload.get("evidence_ids") or []) if str(eid)]
     if not evidence_ids or not failure.memory_keys:
         raise ValueError("memory_belief_sources retry requires memory_keys and evidence_ids")
+    stored: dict[str, int] | None = None
+    if failure.projection == BELIEF_SOURCES_APART:
+        stored = _stored_versions(failure.payload)
+        if not stored:
+            return "version_unrecorded"
     rows = await ch.query_all(
         """
-        SELECT memory_key, toString(memory_id) AS memory_id
+        SELECT memory_key, toString(memory_id) AS memory_id, version
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND namespace = {ns:String}
@@ -1028,18 +1055,16 @@ async def _retry_belief_sources(
             "keys": failure.memory_keys,
         },
     )
-    # Rows stored apart are linked by the ids their failure names: another user's row of
-    # the same key in that namespace is not theirs to link.
-    ids = (
-        {str(mid) for mid in failure.payload.get("memory_ids") or ()}
-        if failure.projection == BELIEF_SOURCES_APART
-        else None
-    )
-    links = [
-        (str(row["memory_key"]), str(row["memory_id"]))
-        for row in rows
-        if row.get("memory_id") and (ids is None or str(row["memory_id"]) in ids)
-    ]
+    live = [row for row in rows if row.get("memory_id")]
+    if stored is not None:
+        live = [row for row in live if str(row["memory_id"]) in stored]
+        if any(int(row["version"]) < stored[str(row["memory_id"])] for row in live):
+            raise ValueError("a row stored apart is not read at the version its capture stored")
+        moved = bool(live)
+        live = [row for row in live if int(row["version"]) == stored[str(row["memory_id"])]]
+        if moved and not live:
+            return "version_changed"
+    links = [(str(row["memory_key"]), str(row["memory_id"])) for row in live]
     if not links:
         raise ValueError("no live memories found for belief-source retry")
     from server.memory.app.evidence import link_belief_sources
@@ -1052,6 +1077,7 @@ async def _retry_belief_sources(
         support_type="extracted_from",
         ch=ch,
     )
+    return ""
 
 
 async def _retry_follow_rows(failure: ProjectionFailureRow, *, ch: Any) -> str:

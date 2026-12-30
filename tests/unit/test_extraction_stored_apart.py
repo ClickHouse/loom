@@ -93,7 +93,7 @@ class Linked:
 
     def __init__(self) -> None:
         self.keys: list[list[str]] = []
-        self.apart: list[list[tuple[str, str, str]]] = []
+        self.apart: list[list[tuple[str, str, str, int]]] = []
 
     async def __call__(self, _input: Any, keys: list[str], _ids: Any, **kw: Any) -> int:
         self.keys.append(list(keys))
@@ -107,7 +107,8 @@ async def test_a_fact_stored_apart_is_linked_by_id_and_parents_no_chunk(
     """Fails when a fact stored apart is linked to its evidence through the read by the
     call's identity, which does not find it in the target's derived shadow, or is a
     raw-turn chunk's parent, which every reader of the session reads; a result that stored
-    no row (version 0) is linked to nothing. Each link names the user its row is kept for."""
+    no row (version 0) is linked to nothing. Each link names the user its row is kept for
+    and the version the write stored."""
     from server.memory.app.extract import handler
 
     parents: list[list[str]] = []
@@ -130,8 +131,8 @@ async def test_a_fact_stored_apart_is_linked_by_id_and_parents_no_chunk(
     state = WorkflowState(
         written=[
             {"memory_key": "served", "memory_id": "m1", "version": 1},
-            {"memory_key": "kept", "memory_id": "m2", "version": 1, "withheld": KEPT_FOR_P},
-            {"memory_key": "labelled", "memory_id": "m3", "version": 1, "withheld": None},
+            {"memory_key": "kept", "memory_id": "m2", "version": 4, "withheld": KEPT_FOR_P},
+            {"memory_key": "labelled", "memory_id": "m3", "version": 5, "withheld": None},
             {"memory_key": "unchanged", "memory_id": "", "version": 0},
         ],
         apart=frozenset({"kept", "labelled", "unchanged"}),
@@ -139,7 +140,7 @@ async def test_a_fact_stored_apart_is_linked_by_id_and_parents_no_chunk(
     await project(request, [{"role": "user", "content": TEXT}], state, [], handler._Turns(request))
     assert parents == [["served"]]
     assert linked.keys == [["served"]]
-    assert linked.apart == [[("kept", "m2", "p1"), ("labelled", "m3", request.user_id)]]
+    assert linked.apart == [[("kept", "m2", "p1", 4), ("labelled", "m3", request.user_id, 5)]]
 
 
 async def test_a_fact_stored_apart_is_linked_under_the_namespace_it_is_stored_in(
@@ -167,7 +168,7 @@ async def test_a_fact_stored_apart_is_linked_under_the_namespace_it_is_stored_in
     monkeypatch.setattr(evidence, "link_belief_sources", link)
     call = SimpleNamespace(org="o", namespace="n", agent="a", user_id="x", session_id="s1")
     n = await ev._link_written_memories_to_evidence(
-        call, ["served"], ["e1"], apart_links=[("kept", "m2", "x")]
+        call, ["served"], ["e1"], apart_links=[("kept", "m2", "x", 1)]
     )
     kept = _kept("x")
     rows = {(kw["namespace"], key, mid) for kw in linked for key, mid in kw["memory_links"]}
@@ -182,7 +183,8 @@ async def test_a_failed_link_of_a_fact_stored_apart_is_recorded_for_repair_by_it
     failure is recorded, one is recorded under the target, whose retry reads the call's
     keys there, or under the call's user, which a user erasure of the row's person does not
     find; when it is recorded as `memory_belief_sources`, which an older build replays over
-    every row of its keys; or when that failure stops the links of the rows stored in the
+    every row of its keys; when it names not the version each row was stored at, which
+    the retry links alone; or when that failure stops the links of the rows stored in the
     target."""
     from types import SimpleNamespace
 
@@ -209,7 +211,7 @@ async def test_a_failed_link_of_a_fact_stored_apart_is_recorded_for_repair_by_it
     monkeypatch.setattr(evidence, "link_belief_sources", link)
     monkeypatch.setattr(ev, "record_input_projection_failure", record)
     call = SimpleNamespace(org="o", namespace="n", agent="a", user_id="-", session_id="s1")
-    apart = [("k1", "m2", "p1"), ("k2", "m3", "-"), ("k3", "m4", "p1")]
+    apart = [("k1", "m2", "p1", 6), ("k2", "m3", "-", 7), ("k3", "m4", "p1", 8)]
     n = await ev._link_written_memories_to_evidence(call, ["served"], ["e1"], apart_links=apart)
     assert (n, linked) == (1, ["n"])
     recorded = {
@@ -222,6 +224,7 @@ async def test_a_failed_link_of_a_fact_stored_apart_is_recorded_for_repair_by_it
     }
     assert {f["projection"] for f in failures} == {pf.BELIEF_SOURCES_APART}
     assert all(f["payload"]["evidence_ids"] == ["e1"] for f in failures)
+    assert [f["payload"]["versions"] for f in failures] == [{"m2": 6, "m4": 8}, {"m3": 7}]
 
 
 async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
@@ -230,7 +233,7 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
     """Fails when the repair of a failed link of rows stored apart links every live row of
     their keys in the derived shadow, or any row when the failure names no id: another
     user's row of the same key there would take this call's evidence. A
-    `memory_belief_sources` failure links every live row of its keys."""
+    `memory_belief_sources` failure links every live row of its keys, at any version."""
     import dataclasses
 
     from server.memory.app import evidence
@@ -240,8 +243,8 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
         async def query_all(self, _sql: str, *, params: dict[str, Any]) -> list[dict[str, str]]:
             assert (params["ns"], params["keys"]) == (shadow_of("n"), ["k1"])
             return [
-                {"memory_key": "k1", "memory_id": "m2"},
-                {"memory_key": "k1", "memory_id": "m9"},
+                {"memory_key": "k1", "memory_id": "m2", "version": 3},
+                {"memory_key": "k1", "memory_id": "m9", "version": 3},
             ]
 
     linked: list[list[tuple[str, str]]] = []
@@ -264,7 +267,12 @@ async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
         memory_keys=["k1"],
         error_type="RuntimeError",
         error_message="insert failed",
-        payload={"evidence_ids": ["e1"], "memory_ids": ["m2"], "user_id": "p1"},
+        payload={
+            "evidence_ids": ["e1"],
+            "memory_ids": ["m2"],
+            "versions": {"m2": 3},
+            "user_id": "p1",
+        },
     )
     no_ids = dataclasses.replace(apart, payload={"evidence_ids": ["e1"], "user_id": "p1"})
     by_keys = dataclasses.replace(no_ids, projection="memory_belief_sources")
@@ -343,7 +351,7 @@ async def test_a_record_stored_apart_gets_no_typed_record(
     assert turns == ([(shadow_of("n"), "p1")] if apart else [])
     if apart:
         assert projected == [] and linked.keys == [[]]
-        assert linked.apart == [[("rec1", "m1", "p1")]]
+        assert linked.apart == [[("rec1", "m1", "p1", 2)]]
         assert any("projection_skipped" in d for d in out.degraded)
     else:
         assert projected == [{"amount": 4.5}] and linked.keys == [["rec1"]]

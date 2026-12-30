@@ -156,7 +156,7 @@ async def _link_written_memories_to_evidence(
     evidence_refs_by_memory_key: dict[str, list[tuple[str, int, int]]] | None = None,
     evidence_scope_by_memory_key: dict[str, str] | None = None,
     known_links: Sequence[tuple[str, str]] = (),
-    apart_links: Sequence[tuple[str, str, str]] = (),
+    apart_links: Sequence[tuple[str, str, str, int]] = (),
 ) -> int:
     """Best-effort source links from written memories to evidence rows.
 
@@ -169,7 +169,7 @@ async def _link_written_memories_to_evidence(
     ``known_links`` are ``(memory_key, memory_id)`` pairs linked as they are: the
     memories this request adopted, which belong to another session, so the
     identity-scoped read below cannot find them. ``apart_links`` are the
-    ``(memory_key, memory_id, user_id)`` of the rows stored apart for their label
+    ``(memory_key, memory_id, user_id, version)`` of the rows stored apart for their label
     (`_link_apart`).
     """
 
@@ -192,35 +192,41 @@ async def _link_written_memories_to_evidence(
 async def _link_apart(
     ch: Any,
     input: Any,
-    apart_links: Sequence[tuple[str, str, str]],
+    apart_links: Sequence[tuple[str, str, str, int]],
     evidence_ids: list[str],
     scoped: dict[str, Any],
 ) -> int:
     """The links of the rows stored apart for their label, `(memory_key, memory_id,
-    user_id)`, keyed under the target's derived shadow (`labels.store_namespace`), as a user
-    erasure, its census and search key a row's links by the namespace the row is in. A
-    failed write is recorded for the repair loop (`BELIEF_SOURCES_APART`) under that shadow
-    and under each user the rows are stored under, naming their ids: a retry links those
-    rows alone, not another user's row of the same key, and that user's erasure finds the
-    record."""
+    user_id, version)`, keyed under the target's derived shadow (`labels.store_namespace`),
+    as a user erasure, its census and search key a row's links by the namespace the row is
+    in. A failed write is recorded for the repair loop (`BELIEF_SOURCES_APART`) under that
+    shadow and under each user the rows are stored under, naming their ids and the version
+    of each the write stored: a retry links those rows alone, not another user's row of the
+    same key, and only while each stands at that version, since the turns were stored under
+    its label and a later version may admit other readers (a declassification's); that
+    user's erasure finds the record."""
     if not apart_links:
         return 0
     shadow = shadow_of(input.namespace)
     try:
-        pairs = [(key, memory_id) for key, memory_id, _ in apart_links]
+        pairs = [(key, memory_id) for key, memory_id, _, _ in apart_links]
         return await _link_pairs(ch, input.org, shadow, pairs, evidence_ids, **scoped)
     except Exception as e:  # noqa: BLE001 — a projection; the write stands
         log.warning("memory_belief_sources link of rows stored apart failed (non-fatal): %s", e)
-        by_user: dict[str, list[tuple[str, str]]] = {}
-        for key, memory_id, user_id in apart_links:
-            by_user.setdefault(user_id, []).append((key, memory_id))
+        by_user: dict[str, list[tuple[str, str, int]]] = {}
+        for key, memory_id, user_id, version in apart_links:
+            by_user.setdefault(user_id, []).append((key, memory_id, version))
         for user_id, rows in by_user.items():
             await record_input_projection_failure(
                 input,
                 projection=BELIEF_SOURCES_APART,
                 error=e,
-                memory_keys=[key for key, _ in rows],
-                payload={"evidence_ids": evidence_ids, "memory_ids": [mid for _, mid in rows]},
+                memory_keys=[key for key, _, _ in rows],
+                payload={
+                    "evidence_ids": evidence_ids,
+                    "memory_ids": [mid for _, mid, _ in rows],
+                    "versions": {mid: version for _, mid, version in rows},
+                },
                 namespace=shadow,
                 user_id=user_id,
             )

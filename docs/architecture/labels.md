@@ -3007,8 +3007,14 @@ by the memory id its result names, under the derived shadow it is stored in, whe
 erasure (`user_key_pairs`), its census and search's evidence count key its links, and it
 is no source of the session digest and, for a typed record, no `memory_records` row. A
 failed link is recorded for the projection repair under that shadow and under the user the
-fact is stored under, naming its memory id, so the retry links that row alone and the
-user's erasure finds the record (`extract.evidence._link_apart`).
+fact is stored under, naming its memory id and the version the call stored, so the retry
+links that row alone and the user's erasure finds the record (`extract.evidence._link_apart`).
+The retry links the row only at that version (`projection_failures._retry_belief_sources`):
+the turns were stored under its label, and a later version, such as a declassification's,
+may admit readers that label did not. A row past that version is given up
+(`version_changed`), and so is a failure that names no version (`version_unrecorded`); a
+read that finds the row behind it, as ClickHouse trails the Postgres authority, leaves the
+failure open.
 
 What the call stores from its turns takes its facts' outcome (`extract.handler._turns`).
 It stores them apart only once every live process runs migration 507
@@ -4037,7 +4043,10 @@ such as a write that reads another namespace revising the row once it moved. A l
 turn of the target stays, and a person erasure still finds the turns through the retired
 links. A retirement that fails stops the confirm with the row unwritten; a row whose write
 is then refused because its head moved keeps no link to those turns. A disclosure of a
-labelled row, rewritten by the same writer, retires them too. A document
+labelled row, rewritten by the same writer, retires them too, and so does the copy of a
+kept row ([disclosure](#disclosure)). The repair of a capture's failed link links only the
+version the capture stored, so it never links a turn to the row's declassified version. A
+document
 that stays is stored again with its chunks relabelled, and the links, facet values and
 derivation record it owns are written again under its new label; one that moves goes as
 `knowledge.move` moves it, and a document a source sync owns refuses. The confirm lowers
@@ -4243,9 +4252,14 @@ The confirm then writes:
   target's webhooks are sent `memory.revised` when the key's version there is live or is
   the deletion the row's revision left unannounced, else `memory.written`;
 - a kept row: a copy into the target over `memory.set`'s path with neither its items nor
-  its kept entry, read by every reader of the target; the kept row stays as it was. A kept
-  row whose label also names namespaces is copied into the target's shadow under its own
-  name, where the copy is its next version. The copy declares the row's class where that
+  its kept entry, read by every reader of the target; the kept row stays as it was, less
+  its links to the turns stored beside it in the shadow. A kept row whose label also names
+  namespaces is copied into the target's shadow under its own name, where the copy is its
+  next version and would read the row's links. So before the copy is written, wherever it
+  goes, the row's links in the shadow to turns stored there are retired as a
+  declassification retires them ([declassify](#declassify)): those turns were read under
+  the kept label. A retirement that fails stops the confirm with no copy written. The copy
+  declares the row's class where that
   is `external`, `imported` or `derived`, and `imported` for a row that stores none, so
   text its publisher did not state stays marked. The copy of an `extracted` or `observed`
   row carries a trace prefix that implies the class and names nothing; any other copy

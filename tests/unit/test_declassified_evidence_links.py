@@ -6,9 +6,12 @@ under the same id read those links under a label that admits readers the turns' 
 not: the row left in the shadow with fewer namespaces, or moved to the target and then
 revised under another label. `memory.evidence`, `memory.ask`'s deep pass and search's
 source passages follow a memory's links by its id and judge a turn by the memory row
-alone, since `loom.memory_evidence` has no label column. A link to a turn of the target, a
-person erasure's read of the links and a failure to retire are checked too. Every
-statement runs on clickhouse-local."""
+alone, since `loom.memory_evidence` has no label column. A kept row's disclosure retires
+them too, before its copy is written (`disclose_row._publish_copy`), and the repair of a
+capture's failed link links the fact's version the capture stored, never a later one
+(`projection_failures._retry_belief_sources`). A link to a turn of the target, a person
+erasure's read of the links and a failure to retire are checked too. Every statement runs
+on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -16,14 +19,16 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.core import label_scope
-from server.core.label_scope import LabelScope
+from server.core.label_scope import ItemRef, LabelScope
 from server.memory.api.models_lifecycle import MemoryEvidenceInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
-from server.memory.app import declassify_places, evidence_reads
+from server.memory.app import declassify_places, disclose_row, evidence, evidence_reads
+from server.memory.app import projection_failures as pf
 from server.memory.app.deep_evidence import fetch_raw_evidence
 from server.memory.app.search import payload
 from server.memory.domain.labels import LabelSet
@@ -31,6 +36,7 @@ from server.memory.store import apart_turns
 from server.memory.store.declassify import Selected
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.memory_rows import memory_head
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -276,3 +282,187 @@ async def test_links_that_cannot_be_retired_leave_the_row_unwritten(
             "o", NS, _selected(), _label("hr#0"), lambda: done.append("landed")
         )
     assert done == []
+
+
+def _kept_row() -> Any:
+    """Alice's kept row in the shadow, the fact of `_world` under the captured label: `hr`
+    and her kept entry."""
+    return memory_head(
+        org="o",
+        namespace=SHADOW,
+        agent="a",
+        user_id="alice",
+        memory_key="fact",
+        memory_type="semantic",
+        memory_id=FACT,
+        version=1,
+        value="v",
+        source_class="extracted",
+        input_namespaces=["hr#0", "user:alice#kept"],
+        label_set_id=CAPTURED,
+    )
+
+
+def _publisher(monkeypatch: pytest.MonkeyPatch, ch: Any, sent: list[Any]) -> None:
+    """The kept-row publisher over `ch`, the copy's write recorded in `sent` in place of
+    memory.set's."""
+
+    async def write(copy: Any, *, op: str, retry_what: str) -> Any:
+        sent.append(copy)
+        return SimpleNamespace(noop=False, merged_into_key="", _row={"memory_id": FACT})
+
+    monkeypatch.setattr(disclose_row, "get_client", lambda: ch)
+    monkeypatch.setattr(disclose_row, "handle_memory_set", write)
+
+
+async def test_a_kept_rows_copy_serves_no_turn_its_kept_label_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Alice discloses her kept row, whose label also names `hr`: the copy is the row's
+    next version in the shadow, under `hr` without her kept entry, which a reader of `hr`
+    reads. Fails when the row's links to the turn its capture stored apart stay live, which
+    that reader then opens through the copy."""
+    ch = _world(tmp_path)
+    sent: list[Any] = []
+    _publisher(monkeypatch, ch, sent)
+    item = ItemRef("kb-docs", "https://wiki.example.com/p")
+    assert await disclose_row._publish_copy(_kept_row(), NS, (item,)) == {"memory_id": FACT}
+    (copy,) = sent
+    assert (copy.namespace, copy._label.entries, copy._disclosed) == (NS, ("hr#0",), (item,))
+    await ch.execute(_memory(SHADOW, 2, HR_ONLY))
+    _reads(monkeypatch, HR_ONLY)
+    assert await _served(monkeypatch, ch) == _KEPT
+
+
+async def test_links_that_cannot_be_retired_leave_the_copy_unwritten(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails closed: a retirement that fails stops the disclosure before the copy's write."""
+    sent: list[Any] = []
+    _publisher(monkeypatch, object(), sent)
+
+    async def refused(*a: Any, **kw: Any) -> int:
+        raise RuntimeError("the backend is unavailable")
+
+    monkeypatch.setattr(apart_turns, "retire_links", refused)
+    item = ItemRef("kb-docs", "https://wiki.example.com/p")
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await disclose_row._publish_copy(_kept_row(), NS, (item,))
+    assert sent == []
+
+
+# A later capture's turn stored beside the fact in the shadow, whose link failed.
+TURN_LATE = "00000000-0000-0000-0000-0000000000e3"
+LINKED_AT = datetime(2024, 10, 2, 8, 0, 0)
+
+
+def _failed_link(**payload: Any) -> pf.ProjectionFailureRow:
+    """The failure a capture recorded when its link of the fact it stored apart failed
+    (`extract.evidence._link_apart`), its payload `payload` beside the turn and the id."""
+    return pf.ProjectionFailureRow(
+        failure_id="00000000-0000-0000-0000-0000000000c1",
+        org="o",
+        namespace=SHADOW,
+        agent="a",
+        projection=pf.BELIEF_SOURCES_APART,
+        source_operation="memory.set_from_messages",
+        source_resource_id="r",
+        memory_keys=["fact"],
+        error_type="RuntimeError",
+        error_message="insert failed",
+        payload={"evidence_ids": [TURN_LATE], "memory_ids": [FACT], "user_id": "alice", **payload},
+    )
+
+
+async def _retried(
+    monkeypatch: pytest.MonkeyPatch, ch: KeptCH, failure: pf.ProjectionFailureRow
+) -> tuple[pf.ProjectionFailureRetryResult, list[dict[str, Any]]]:
+    """The repair's retry of `failure` over `ch`, and the links of the late turn after it."""
+    monkeypatch.setattr(
+        "server.memory.store.conflict_resolver.under_erasure", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(evidence, "naive_utc_now", lambda: LINKED_AT)
+    await ch.execute(_turn(SHADOW, TURN_LATE, "the later turn"))
+    result = await pf._retry(failure, ch=ch)
+    links = await ch.query_all(
+        "SELECT org, namespace, memory_key, toString(memory_id) AS memory_id,"
+        " toString(evidence_id) AS evidence_id, support_type, char_start, char_end,"
+        " created_at, tombstoned_at FROM loom.memory_belief_sources"
+        f" WHERE evidence_id = '{TURN_LATE}'",
+        {},
+    )
+    return result, links
+
+
+async def test_a_failed_link_is_retried_onto_the_version_its_capture_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fact stands at the version the capture stored: the retry links it to the turn,
+    whose link reads back as written."""
+    ch = _world(tmp_path)
+    result, links = await _retried(monkeypatch, ch, _failed_link(versions={FACT: 1}))
+    assert (result.retried, result.resolved, result.abandoned, result.error) == (
+        True,
+        True,
+        False,
+        "",
+    )
+    assert links == [
+        {
+            "org": "o",
+            "namespace": SHADOW,
+            "memory_key": "fact",
+            "memory_id": FACT,
+            "evidence_id": TURN_LATE,
+            "support_type": "extracted_from",
+            "char_start": 0,
+            "char_end": 0,
+            "created_at": LINKED_AT,
+            "tombstoned_at": None,
+        }
+    ]
+
+
+async def test_a_failed_link_retried_after_a_declassification_links_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`legal` is dropped after the capture's link failed, so the fact's live version is
+    the one under `hr` alone. Fails when the retry links that version to the turn, read
+    under the label the capture stored, which a reader of `hr` then opens; the failure is
+    given up, since no retry finds the stored version live again."""
+    ch = _world(tmp_path)
+    _writer(monkeypatch, ch, [])
+    await declassify_places.place("o", NS, _selected(), _label("hr#0"), lambda: None)
+    await ch.execute(_memory(SHADOW, 2, HR_ONLY))
+    result, links = await _retried(monkeypatch, ch, _failed_link(versions={FACT: 1}))
+    assert (result.resolved, result.abandoned, result.reason) == (False, True, "version_changed")
+    assert links == []
+    _reads(monkeypatch, HR_ONLY)
+    assert await _served(monkeypatch, ch) == _KEPT
+
+
+async def test_a_failed_link_recorded_without_its_version_links_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails closed for a failure an older build recorded, which names no version: which
+    version the turn was stored beside is unknown, so the retry links none and gives the
+    failure up."""
+    ch = _world(tmp_path)
+    result, links = await _retried(monkeypatch, ch, _failed_link())
+    assert (result.resolved, result.abandoned, result.reason) == (
+        False,
+        True,
+        "version_unrecorded",
+    )
+    assert links == []
+
+
+async def test_a_failed_link_waits_for_the_version_its_capture_stored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that trails the capture's write, as ClickHouse trails the Postgres authority,
+    finds an older version: the retry links nothing and the failure stays open."""
+    ch = _world(tmp_path)
+    result, links = await _retried(monkeypatch, ch, _failed_link(versions={FACT: 2}))
+    assert (result.retried, result.resolved, result.abandoned) == (True, False, False)
+    assert result.error and links == []
