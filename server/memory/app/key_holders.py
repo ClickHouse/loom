@@ -314,7 +314,7 @@ async def trace_hits_read(
 
 async def _shared_copies(org: str, namespace: str, keys: Collection[str]) -> set[str]:
     """Of `keys`, those at which `namespace` holds a live shared copy the request reads
-    (`shared.live_copies`, under the Postgres authority each live head's). A copy carries
+    (`shared.live_keys`, under the Postgres authority each live head's). A copy carries
     no label and lies under no user or session, so every read scope of the namespace
     reads it but one narrowed to a user or a session, which reads none, as a read of
     shared copies at a past time answers it; a scope that does not resolve reads none
@@ -327,7 +327,7 @@ async def _shared_copies(org: str, namespace: str, keys: Collection[str]) -> set
         reads = False
     if not reads:
         return set()
-    return set(await shared_store.live_copies(org, namespace, sorted(keys)))
+    return await shared_store.live_keys(org, namespace, sorted(keys))
 
 
 async def names_served(org: str, namespace: str) -> bool:

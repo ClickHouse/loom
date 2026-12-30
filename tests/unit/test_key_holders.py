@@ -503,13 +503,13 @@ def test_a_hit_that_names_no_row_is_served_at_a_shared_copy_only_while_every_row
     async def load(org: str, targets: Any) -> LabelScope:
         return LabelScope(targets=(NS,))
 
-    async def live_copies(org: str, namespace: str, keys: list[str]) -> dict[str, Any]:
+    async def live_keys(org: str, namespace: str, keys: list[str]) -> set[str]:
         asked.append(keys)
-        return {"k": {"memory_key": "k"}} if copy and namespace == NS else {}
+        return {"k"} if copy and namespace == NS else set()
 
     _judged_by_name(monkeypatch, whole)
     monkeypatch.setattr(label_scope, "_loader", load)
-    monkeypatch.setattr(shared, "live_copies", live_copies)
+    monkeypatch.setattr(shared, "live_keys", live_keys)
     scope = ReadFilters("own_user", "u1", None) if narrowed else WHOLE_NAMESPACE
     monkeypatch.setattr(key_holders, "request_scope", lambda: scope)
     hit = TraceHit("k")
@@ -805,7 +805,7 @@ def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
     """The shadow's live label sets, read past the scope's copy when a hit is judged by its
     name (`namespace_labels.live_set_ids`), its rows of any other set
     (`shadow_holds_other_sets`), and the namespace's live shared copies at the keys judged
-    (`shared.live_copies`): none, as no test here stores a set or a copy."""
+    (`shared.live_keys`): none, as no test here stores a set or a copy."""
     from server.auth import namespace_labels
     from server.memory import store
     from server.memory.store import shared
@@ -816,9 +816,9 @@ def _shadow_holds_no_label_set(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_other_sets(*_a: object, **_kw: object) -> bool:
         return False
 
-    async def no_copies(*_a: object, **_kw: object) -> dict[str, dict[str, object]]:
-        return {}
+    async def no_copies(*_a: object, **_kw: object) -> set[str]:
+        return set()
 
     monkeypatch.setattr(namespace_labels, "live_set_ids", live_set_ids)
     monkeypatch.setattr(store, "shadow_holds_other_sets", no_other_sets)
-    monkeypatch.setattr(shared, "live_copies", no_copies)
+    monkeypatch.setattr(shared, "live_keys", no_copies)

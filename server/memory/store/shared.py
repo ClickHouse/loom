@@ -473,6 +473,25 @@ async def live_copies(
     return {r["memory_key"]: r for r in rows}
 
 
+async def live_keys(
+    org: str, namespace: str, keys: Sequence[str], *, ch: _Reads | None = None
+) -> set[str]:
+    """Those of `keys` at which `namespace` holds a live shared row, reading no content:
+    under the Postgres authority those whose head is live (`pg_shared.live_keys`)."""
+    if not keys:
+        return set()
+    if pg.enabled():
+        return await pg_shared.live_keys(org, namespace, keys)
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT memory_key FROM loom.shared FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND memory_key IN {keys:Array(String)}"
+        " AND tombstoned_at IS NULL",
+        params={"org": org, "ns": namespace, "keys": list(keys)},
+    )
+    return {str(r["memory_key"]) for r in rows}
+
+
 async def shared_values(
     org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, tuple[str, int]]:
