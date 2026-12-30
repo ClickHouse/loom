@@ -30,8 +30,7 @@ import time
 from typing import Any
 
 from server.core import label_scope, pg
-from server.core.ch import caller_shaped, get_client, op_named, sequential_reads
-from server.core.diagnostics import private_work
+from server.core.ch import caller_shaped, get_client, sequential_reads, uncounted_in_request
 from server.core.ifc import copied_class
 from server.core.past_time import (
     KIND_LEVELS,
@@ -149,26 +148,22 @@ async def _history_start(
     """Whether the time asked is before the namespace's record history, and with
     `past_time_retained_from` where that history starts. `held` says the answer serves
     a record: the time asked is then inside the history, and without the setting no
-    statement is sent. Otherwise one statement, run as private work, reads the oldest
-    version of the namespace's records that `label` admits, the records of the fenced users
-    left out. A fence over the whole namespace answers as a history that holds nothing.
-    Under the Postgres authority a scope that leaves out a removal first waits at the
-    namespace's delivery barrier for memory rows, or answers 503 PROJECTION_BEHIND."""
+    statement is sent. Otherwise one statement, uncounted in a request
+    (`uncounted_in_request`), reads the oldest version of the namespace's records that
+    `label` admits, the records of the fenced users left out. A fence over the whole
+    namespace answers as a history that holds nothing. Under the Postgres authority a
+    scope that leaves out a removal first waits at the namespace's delivery barrier for
+    memory rows, or answers 503 PROJECTION_BEHIND."""
     dated = settings.past_time_retained_from
     if fence.whole or (held and not dated):
         return HistoryStart()
     if pg.enabled() and judges_writers(label, namespace):
         from server.memory.app.search import pg_validation
 
-        # The statement judges records by ClickHouse's copy of their writers' memory rows,
-        # which trails their commits: it waits until ClickHouse holds every row the
-        # namespace committed, and refuses while a delivery owing one is parked, as a
-        # proposal list does, so no removal a writer's row took leaves its record counted.
+        # ClickHouse's copy of the writers' rows trails their commits.
         await pg_validation.admit_review_rows(org, [namespace])
-    # The statement reads past the versions of records the caller may not read, so it
-    # runs as private work: its work counts in no `Server-Timing`, and it carries the op
-    # alone as its `log_comment` (`op_named`), so the operator still finds it under the op.
-    with private_work(logs_after=True), op_named():
+    # The statement reads past the versions of records the caller may not read.
+    with uncounted_in_request():
         oldest = await record_history_start(org, namespace, label, sorted(fence.users))
     start = HistoryStart.of(oldest, record_ns)
     return start if dated else HistoryStart(after_asked=start.after_asked)
