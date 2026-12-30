@@ -27937,6 +27937,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_temporal_diff.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1095. **A copy rule's run with nobody present reads its source as the rule's owner reads it
+      now** (no migration, no setting; no wire field added or removed; no stored row
+      changes shape). On N, a run with nobody present reads its candidates, and its write
+      reads each source again, in the owner's label scope
+      (`copy_rule_standing.owner_scope`): a row whose removal lapsed is a candidate only
+      where the gate admits the owner to the removed namespace, and no row that carries a
+      removal is one while the org's removals are unread. A requested run reads in the
+      requester's label scope too, and under the Postgres memory authority a newer head
+      the scope leaves out is no candidate. The owner's standing also asks viewer on each
+      namespace the source's default label names, so such a rule's run is refused with
+      `owner_lost_access` when the owner lacks one. The `memory.copy_rule.run` audit row
+      of every call carries the label of each candidate that carries a removal. While both
+      builds serve, the worker on an N-1 leader reads the source in the plain filter, a
+      requested run on an N-1 replica reads it in the requester's label scope alone, and
+      an audit row N-1 writes carries no candidate's label, so a run N-1 makes can propose
+      a row that N leaves out; its copy keeps each removal the row carries on both builds
+      (`labels.label_for_copy`), so the copy is served to no reader the removal leaves
+      out. Every run follows the rule once every process runs N. The change
+      stores nothing, no operator step is needed and a rollback needs none.
+      `tests/unit/test_copy_rule_unattended.py`, `tests/unit/test_copy_rule_standing.py`
+      and `tests/unit/test_copy_rule_preview.py` check N's side; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

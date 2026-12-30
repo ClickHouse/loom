@@ -1,10 +1,12 @@
-"""Whether a copy rule may run with nobody present.
+"""Whether a copy rule may run with nobody present, and what it reads of its source.
 
 A consent to a schedule outlives the request that gave it, and a run with nobody
 present has no token. What is left of the owner's authority is the owner's grants, the
 revocation list and the directory, so `standing` decides the owner's reach of both
 namespaces from those alone, by the caller's own check a request takes
-(`authz.claims_reach`). It reads no token and no request state, and keeps no answer.
+(`authz.claims_reach`), and `owner_scope` what the owner reads of the source's rows by
+the removals they carry. Neither reads a token or request state, and neither keeps an
+answer.
 """
 
 from __future__ import annotations
@@ -16,12 +18,13 @@ from typing import Literal
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import aliases, authz, login, revocation
+from server.auth import aliases, authz, login, namespace_labels, revocation
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.jwt import AuthorizationClaims
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import LoomServerError
+from server.core.label_scope import LabelScope
 from server.operations.base import Role
 from server.settings import settings
 
@@ -46,7 +49,9 @@ async def standing(
     - `owner_revoked`: the owner, under any verified spelling, is revoked outright or
       cut off after the consent, or is deactivated in the directory.
     - `owner_lost_access`: the owner's grants, read past every cache, give less than
-      viewer on the source or writer on the destination.
+      viewer on the source or writer on the destination, or than viewer on a namespace
+      the source's default label names: the gate admits no reader to the source without
+      those, so the owner does not read it.
     - `ok`."""
     if not settings.auth_actually_required():
         return "unverified"
@@ -73,15 +78,7 @@ async def _decided(
         if await directory().is_restricted(org, namespace):
             return "restricted"
     issued_at = int(as_aware_utc(consented_at).timestamp())
-    # No namespace and no role: nothing a token carries admits these claims.
-    claims = AuthorizationClaims(
-        subject=owner,
-        org=org,
-        namespaces=(),
-        roles=(),
-        is_service_account=False,
-        issued_at=issued_at,
-    )
+    claims = _claims(org, owner, issued_at)
     # The revocations are read under these spellings, so a read that may have left one
     # out is a failed read.
     with aliases.whole_ties():
@@ -94,16 +91,52 @@ async def _decided(
         return "owner_revoked"
     # Past this process's cache: the grant read asks for the owner's spellings again.
     aliases.invalidate(org, spellings)
-    # The owner is an account: its grants are read under the subjects the gate reads an
-    # account's by, which leave a row under `public` to the public principal.
-    kept = [
-        dataclasses.replace(claims, subject=subject)
-        for subject in await aliases.account_grant_subjects(org, owner, tied=spellings)
-    ]
+    kept = await _kept(org, owner, claims, tied=spellings)
+    # The gate's label step: no reader reads the source without every namespace its
+    # default label names, whose own default labels are not applied in turn.
+    labels = sorted(await namespace_labels.default_label(org, source))
+    wanted = [(source, Role.VIEWER), (destination, Role.WRITER)]
     with own_write_reads():
-        for namespace, role in ((source, Role.VIEWER), (destination, Role.WRITER)):
+        for namespace, role in [*wanted, *((label, Role.VIEWER) for label in labels)]:
             reaches = [await authz.claims_reach(k, org, namespace, role) for k in kept]
             if not any(reaches):
                 # None of them reaches it: unverified where a read one needed failed.
                 return "unverified" if None in reaches else "owner_lost_access"
     return "ok"
+
+
+async def owner_scope(org: str, owner: str, source: str, consented_at: datetime) -> LabelScope:
+    """What `owner`, the owner of a rule whose standing is `ok`, reads now of the rows of
+    `source` itself by the removals they carry (`namespace_labels.principal_scope`), under
+    the claims `standing` reads the owner's grants by: a row whose removal lapsed is read
+    only where the gate admits the owner to the removed namespace, and none that carries
+    one while the org's removals are unread. A run with nobody present reads its
+    candidates in it, so it copies no row its owner does not read. A read that fails
+    raises."""
+    claims = _claims(org, owner, int(as_aware_utc(consented_at).timestamp()))
+    with own_write_reads():
+        return await namespace_labels.principal_scope(org, source, await _kept(org, owner, claims))
+
+
+def _claims(org: str, owner: str, issued_at: int) -> AuthorizationClaims:
+    """The claims the owner's grants are read by: the owner's subject and org, issued at
+    `issued_at`, the consent's unix second. No namespace and no role: nothing a token
+    carries admits them."""
+    return AuthorizationClaims(
+        subject=owner,
+        org=org,
+        namespaces=(),
+        roles=(),
+        is_service_account=False,
+        issued_at=issued_at,
+    )
+
+
+async def _kept(
+    org: str, owner: str, claims: AuthorizationClaims, *, tied: list[str] | None = None
+) -> list[AuthorizationClaims]:
+    """`claims` under each subject the gate reads the grants of `owner`, an account, by
+    (`aliases.account_grant_subjects`, with its spellings `tied` where the caller read
+    them), which leave a row under `public` to the public principal."""
+    subjects = await aliases.account_grant_subjects(org, owner, tied=tied)
+    return [dataclasses.replace(claims, subject=subject) for subject in subjects]

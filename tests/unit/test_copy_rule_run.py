@@ -25,6 +25,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
@@ -570,6 +571,7 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
                 origin="copy_rule:runbooks@3",
                 selects=lambda src: "runbook" in src.tags,
                 scope=WHOLE_NAMESPACE,
+                source_label=LabelScope(targets=(SOURCE,)),
                 actor="human:alice",
                 audit_actor="sa:scheduler",
                 trigger="request",

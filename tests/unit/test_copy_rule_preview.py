@@ -396,6 +396,49 @@ async def _serves_set_7(org: str, targets: Any) -> label_scope.LabelScope:
     )
 
 
+@needs_clickhouse
+async def test_the_audit_row_carries_the_label_of_each_source_row_it_counts_that_carries_a_removal(
+    preview: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit row counts the candidates its caller reads, and another reader of the
+    source may not read each of them: one whose removal lapsed for that reader. So the row
+    carries the label of each source row it counts that carries a removal, and is served
+    only to a reader whose label scope admits every one, as the row of a read of that
+    memory would be. Fails when the row counts such a row and carries no label of it."""
+    from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
+
+    removal = "finance#0:default_label"
+    preview.ch = LocalCH(
+        *_setup(_source("a/new")),
+        _labelled("c/removal", SOURCE, "reach_removed", f"['{removal}']"),
+    )
+    monkeypatch.setattr(label_scope, "_loader", _serves_set_7)
+    out = await run()
+    subject = op.audit_subject(
+        MemoryCopyRuleRunInput(org=ORG, namespace=TEAM, rule_id="runbooks"),
+        out.model_dump(mode="json"),
+    )
+    assert (subject["matched"], subject[audit_label.FIELD]) == (
+        2,
+        [
+            {
+                "namespace": SOURCE,
+                "input_namespaces": [],
+                "label_set_id": 0,
+                "reach_removed": [removal],
+            }
+        ],
+    )
+    stored = json.dumps(subject)
+    assert await audit_label.served(ORG, [stored]) == [True]
+
+    async def finance_lapsed(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={SOURCE: (removal,)})
+
+    monkeypatch.setattr(label_scope, "_loader", finance_lapsed)
+    assert await audit_label.served(ORG, [stored]) == [False]
+
+
 def _labelled_copy(key: str, label_set_id: int, **over: Any) -> str:
     """An INSERT of the destination's copy of the source memory at `key`, stored in the
     destination's shadow under label set `label_set_id`."""
@@ -806,6 +849,26 @@ async def test_a_newer_head_is_evaluated_while_it_still_matches(
         ("edited", "writer", "-"): ("refused", "sensitive"),
     }
     assert out.matched == 2
+
+
+async def test_a_newer_head_the_caller_does_not_read_is_no_candidate(
+    stubbed: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority a newer head that carries a removal that lapsed for the
+    caller is judged as the caller reads it, as a missing row: no answer names it. Fails
+    when the head is kept on the conditions alone."""
+    from server.memory.store import lifecycle
+
+    stubbed.read = [_memory("kept"), _memory("lapsed")]
+    heads = [stubbed.read[0], _memory("lapsed", version=2, reach_removed=("r9#0:default_label",))]
+
+    async def authority_heads(rows: list[Any]) -> list[Any]:
+        return heads
+
+    monkeypatch.setattr(lifecycle, "authority_heads", authority_heads)
+    monkeypatch.setattr(label_scope, "_loader", _serves_set_7)
+    out = await run()
+    assert (_rows(out), out.matched) == ({("kept", "writer", "-"): ("would_apply", "")}, 1)
 
 
 async def test_the_audit_row_records_counts_and_no_memory(stubbed: Any) -> None:

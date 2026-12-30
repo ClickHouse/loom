@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.auth import aliases, authz, fail_closed, login, revocation, scim
+from server.auth import aliases, authz, fail_closed, login, namespace_labels, revocation, scim
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthorizationClaims
 from server.core.errors import BackendUnavailableError, IdentityIncompleteError
@@ -316,6 +316,30 @@ async def test_a_read_that_may_leave_an_account_out_is_unverified(
 async def test_viewer_on_the_destination_is_not_enough(
     world: Any, grants: dict[str, str], expected: str
 ) -> None:
+    world.grants = grants
+    assert await answer() == expected
+
+
+@pytest.mark.parametrize(
+    ("grants", "expected"),
+    [
+        ({SOURCE: "viewer", TEAM: "writer"}, "owner_lost_access"),
+        ({SOURCE: "viewer", TEAM: "writer", "finance": "viewer"}, "ok"),
+    ],
+    ids=["label_not_read", "label_read"],
+)
+async def test_an_owner_who_does_not_read_the_sources_default_label_lost_access(
+    world: Any, monkeypatch: pytest.MonkeyPatch, grants: dict[str, str], expected: str
+) -> None:
+    """The gate admits a reader to a namespace with a default label only when it reads every
+    namespace the label names. A run with nobody present reads the source as its owner
+    would: an owner with no grant on `finance`, which the source's default label names,
+    does not read the source. Fails when standing takes the grant on the source alone."""
+
+    async def default_label(org: str, namespace: str) -> frozenset[str]:
+        return frozenset({"finance"}) if namespace == SOURCE else frozenset()
+
+    monkeypatch.setattr(namespace_labels, "default_label", default_label)
     world.grants = grants
     assert await answer() == expected
 

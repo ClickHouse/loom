@@ -841,7 +841,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         request_work.platform_access_held() as admitted,
         _items_memo_apart() if apart else nullcontext(),
     ):
-        found = await _scope(auth, org, targets, await _removals(org))
+        found = await _scope(_gate(auth, org), org, targets, await _removals(org))
         if targets is not None:
             found = await _with_shadows(org, found)
         if loads is not None and apart:
@@ -952,16 +952,44 @@ async def _removals(org: str) -> tuple[Removal, ...] | None:
     return removals
 
 
+async def principal_scope(
+    org: str, target: str, principals: Sequence[AuthorizationClaims]
+) -> LabelScope:
+    """What a principal that no request carries reads of `target`'s own rows, its grants
+    read under each of `principals` (a copy rule's owner in a run with nobody present,
+    `copy_rule_standing.owner_scope`): the rows of `target` less each one that carries an
+    entry whose rule lapsed and whose namespace the gate admits none of them to now
+    (`_gate_reads`), at the incarnation the entry names, and, while the org's removals
+    are unread, every row that carries one. An answer the gate could not verify holds
+    nothing. It holds no shadow's label set, so it reads no shadow row."""
+
+    async def reads(namespace: str) -> bool | None:
+        verdicts = [await _gate_reads(p, org, namespace) for p in principals]
+        return True if True in verdicts else None if None in verdicts else False
+
+    return await _scope(reads, org, (target,), await _removals(org))
+
+
+def _gate(auth: AuthInfo, org: str) -> Callable[[str], Awaitable[bool | None]]:
+    """`_gate_reads` of the request's principal `auth` in `org`, by namespace."""
+
+    async def reads(namespace: str) -> bool | None:
+        return await _gate_reads(auth, org, namespace)
+
+    return reads
+
+
 async def _scope(
-    auth: AuthInfo,
+    reads: Callable[[str], Awaitable[bool | None]],
     org: str,
     targets: tuple[str, ...] | None,
     removals: tuple[Removal, ...] | None,
 ) -> LabelScope:
     """The scope over `targets` under the org's `removals` (None: they could not be read,
     or the org holds more than `label_removals_max`). An entry whose rule lapsed is held
-    only by a caller the gate admits to its namespace now (`_gate_reads`), at the
-    incarnation the entry names; an answer the gate could not verify holds nothing."""
+    only by a reader the gate admits to its namespace now (`reads`, asked once a
+    namespace), at the incarnation the entry names; an answer the gate could not verify
+    holds nothing."""
     from server.auth.fail_closed import note_answered_unverified
 
     if removals is None:
@@ -985,7 +1013,7 @@ async def _scope(
                 continue
             if r.incarnation == facts.incarnations.get(r.namespace, 0):
                 if r.namespace not in readable:
-                    verdict = await _gate_reads(auth, org, r.namespace)
+                    verdict = await reads(r.namespace)
                     if verdict is None:
                         # A row hidden because the grant could not be read is the server's.
                         note_answered_unverified()
@@ -998,15 +1026,16 @@ async def _scope(
     return LabelScope(targets=targets, unheld=unheld)
 
 
-async def _gate_reads(auth: AuthInfo, org: str, namespace: str) -> bool | None:
-    """Whether the gate admits `auth`, the request's principal, to `namespace` at viewer,
-    as `authz.row_reach` admits without the working rule: its caller's own check, the
-    request's audience, then the namespace's default label. None where the caller's own
-    check refused unverified, or the caller's reach of a label namespace could not be
-    verified and its own check refused none; False for any other refusal. Nothing is noted
-    withheld: a namespace a read only holds an entry for is no namespace the read left
-    out."""
+async def _gate_reads(auth: AuthorizationClaims, org: str, namespace: str) -> bool | None:
+    """Whether the gate admits `auth`, the request's principal or one a reader names
+    (`principal_scope`), to `namespace` at viewer, as `authz.row_reach` admits without the
+    working rule: its own check, the request's audience, then the namespace's default
+    label. None where the own check refused unverified, or the reach of a label namespace
+    could not be verified and the own check refused none; False for any other refusal.
+    Nothing is noted withheld: a namespace a read only holds an entry for is no namespace
+    the read left out."""
     from server.auth import authz
+    from server.auth.jwt import AuthInfo
     from server.operations.base import Role
 
     reads = await _caller_reads(auth, org, namespace)
@@ -1018,7 +1047,8 @@ async def _gate_reads(auth: AuthInfo, org: str, namespace: str) -> bool | None:
     holding = await _holding(auth, org, labels) if labels else "yes"
     if holding != "yes":
         return None if holding == "unverified" else False
-    authz.note_admitted(auth, org, namespace, Role.VIEWER)
+    if isinstance(auth, AuthInfo):
+        authz.note_admitted(auth, org, namespace, Role.VIEWER)
     return True
 
 
@@ -1722,7 +1752,7 @@ async def scope_with_items(
     )
     try:
         with code_entries_once(), label_scope.counting_items(), narrowed:
-            removals = await _scope(auth, org, names, await _removals(org))
+            removals = await _scope(_gate(auth, org), org, names, await _removals(org))
             return await _with_shadows(org, removals, check_items=True)
     except Exception as e:  # noqa: BLE001 — an unread grant counts no row
         log.warning("label scope of org %s unread: %s", log_value(org), error_summary(e))

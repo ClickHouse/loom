@@ -80,13 +80,21 @@ destination namespace). `memory.copy_to`, `memory.cross_promote` and a copy rule
 a labelled row: they compute a label of their own for the copy ([lapsed
 removals](#lapsed-removals)).
 
-A copy rule's candidates are the source's own rows, read in the call's label scope: a row
-whose removal lapsed for the caller is no candidate, as for a missing row, so a preview
-never names it. A row of the source's shadow is never one, since a rule never copies it, so
-an owner's run and the worker's scheduled run, which has no caller and reads no shadow,
-count the same rows toward the bound of 1,000 candidates. A run's write reads its source
-again: a read that finds another row under the key than the one evaluated, such as a newer
-row of the shadow at the same identity, is `refused`, reason `changed`.
+A copy rule's candidates are the source's own rows, read in the run's label scope. A
+preview and an owner's run read in the caller's: a row whose removal lapsed for the caller
+is no candidate, as for a missing row, so a preview never names it. A run with nobody
+present reads in its owner's (`copy_rule_standing.owner_scope`, through
+`namespace_labels.principal_scope`): a row whose removal lapsed is a candidate only where
+`_gate_reads` admits one of the owner's kept claims to the removed namespace now, and while
+the org's removals are unread no row that carries one is, so the run copies no row its
+owner does not read. A run a service account requests reads in the requester's label scope
+too. Under the Postgres memory authority a newer head the scope does not admit is no
+candidate either. A row of the source's shadow is never one, since a rule never copies it.
+The `memory.copy_rule.run` row of every call carries the entry of each candidate that
+carries a removal ([audit rows](#audit-rows-of-labelled-rows)), since it counts that row. A
+run's write reads its source again in the run's label scope: a read that finds no row
+there, or another row under the key than the one evaluated, such as a newer row of the
+shadow at the same identity, is `refused`, reason `changed`.
 `memory.move_to_team` refuses a note stored in the home's derived shadow that the caller is
 served, where its read of the home alone would answer it as missing; one the caller is not
 served answers as missing. A row whose only label column is `derived_from_run` is copied
@@ -522,14 +530,18 @@ forked or moved out of a namespace with a default label into another one
 `knowledge.move` refuse such a source with 422 `VALIDATION_FAILED`, reason
 `source_labelled`. A copy computes its own label, which carries the source's default label
 ([lapsed removals](#lapsed-removals)): `memory.copy_to`, `memory.cross_promote` and a copy
-rule copy out of such a namespace, and a copy rule from one stands as any other
+rule copy out of such a namespace, and a copy rule from one stands only while its owner
+holds viewer on each namespace the label names, as the gate asks of any reader of it
 ([copy rules](copy-rules.md#the-owners-standing)). One that stays in the namespace stays
 behind its label and is made. With auth off nothing is refused.
 
 `authz.claims_reach` does not take the label step. The step asks it of the request's
 caller for each namespace a label names; `namespace_labels._gate_reads` asks it of a
-lapsed removal entry's namespace and then applies the label step itself; a copy rule asks
-it of its owner's kept claims ([copy rules](copy-rules.md#the-owners-standing)). An org
+lapsed removal entry's namespace and then applies the label step itself; a copy rule's
+standing asks it of its owner's kept claims for the source, the destination and each
+namespace the source's default label names, and a run with nobody present reads its source
+through `_gate_reads` of those claims (`namespace_labels.principal_scope`)
+([copy rules](copy-rules.md#the-owners-standing)). An org
 admin's erasure takes the label step: its org-wide view admits a namespace only where
 `namespace_labels.admits` does (`handlers._refuse_hidden_namespace`), and a speaker
 erasure's own check refuses one whose default label the admin does not hold

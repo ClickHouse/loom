@@ -19,8 +19,9 @@ under a claim on the rule.
 
 Two callers run a rule. Its owner, signed in, runs the revision they previewed. A
 service account that writes the destination asks for a run of a rule whose schedule is
-live (`copy_rule_unattended.run_unattended`): the run is made on the owner's standing,
-and the account's own reach of the source decides only what the answer shows it.
+live (`copy_rule_unattended.run_unattended`): the run is made on the owner's standing
+and reads only the source rows both the owner and the account read, and the account's
+own reach of the source decides what the answer shows it.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import request_id_var
 from server.core.principals import subject_in
@@ -589,8 +591,9 @@ async def _run_on_request(
 ) -> MemoryCopyRuleRunOutput:
     """The run a service account asks for, of a rule whose owner consented to a
     schedule. The account is what started the run and no authority for it: the run
-    reads and proposes on the owner's standing (`run_unattended`), and is refused
-    unless the rule's schedule is live and due. A run that was made answers 200
+    proposes on the owner's standing (`run_unattended`) and reads only the source rows
+    the owner's label scope and the account's both admit, and is refused unless the
+    rule's schedule is live and due. A run that was made answers 200
     whatever it was recorded as. The account's own reach of the source decides what the
     answer shows: without it the source's counts, the reason and every row but the
     proposals written are withheld (`_withheld`)."""
@@ -673,18 +676,29 @@ async def evaluated(
     trigger: str,
     now: datetime,
     ch: Any,
+    owner: LabelScope | None = None,
 ) -> Evaluated:
     """The one evaluation every preview and run of the rule `stored` makes, and, unless
     `dry_run`, its proposals: the answer whole, as the request is served it and as its
     audit row keeps it (`Evaluated`). A run's caller holds the rule's claim. The caller
-    names who the run is for: the source is read in `scope`, each proposal is stored
-    under `actor`, and each proposal's audit row is written under `audit_actor` with
-    `trigger`. The request's label scope decides what the caller is answered of the
-    destination."""
+    names who the run is for: the source is read in `scope` and the request's label scope,
+    and for a run with nobody present in `owner` too, what the rule's owner reads of the
+    source (`copy_rule_standing.owner_scope`); each proposal is stored under `actor`, and
+    each proposal's audit row is written under `audit_actor` with `trigger`. The request's
+    label scope decides what the caller is answered of the destination."""
     org, namespace = str(stored["org"]), str(stored["namespace"])
     rule_id, source = str(stored["rule_id"]), str(stored["from_namespace"])
     judged = await _evaluate(
-        org, namespace, rule_id, source, conditions, dry_run=dry_run, scope=scope, now=now, ch=ch
+        org,
+        namespace,
+        rule_id,
+        source,
+        conditions,
+        dry_run=dry_run,
+        scope=scope,
+        owner=owner,
+        now=now,
+        ch=ch,
     )
     # Each outcome the evaluation judged, with the copy that decided it: the copy that
     # answers for the candidate, but for a new match and a deferral. An excluded candidate
@@ -711,6 +725,7 @@ async def evaluated(
                     and team_contribution.routed_to(src, namespace, rule_id)
                 ),
                 scope=scope,
+                source_label=judged.label,
                 actor=actor,
                 audit_actor=audit_actor,
                 trigger=trigger,
@@ -742,12 +757,16 @@ async def evaluated(
                 read.append(decider)
     field = audit_label.FIELD
     served = _answer(stored, judged, shown, dry_run=dry_run, pending=judged.pending)
+    # Every answer counts each candidate, which a reader of the source whose label scope
+    # leaves it out does not read: the label of each one that carries a removal rides
+    # the audit row.
+    sources = judged.rows
     return Evaluated(
         whole=_answer(stored, judged, outcomes, dry_run=dry_run, pending=judged.shared),
         served=served,
         told=served.model_copy(update={"pending": judged.shared}),
-        labels=audit_label.subject_field(*counted, *judged.stopped_labels)[field],
-        told_labels=audit_label.subject_field(*read, *judged.stopped_labels)[field],
+        labels=audit_label.subject_field(*sources, *counted, *judged.stopped_labels)[field],
+        told_labels=audit_label.subject_field(*sources, *read, *judged.stopped_labels)[field],
         replaced=sum(
             1
             for outcome in outcomes
@@ -904,6 +923,9 @@ class _Evaluation(NamedTuple):
     stopped_labels: list[dict[str, Any]]
     # The ids of the undecided proposals `shared` counts.
     shared_ids: frozenset[str]
+    # The label scope the source's own rows were read in, which a write reads its source
+    # again in.
+    label: LabelScope
 
 
 async def _evaluate(
@@ -915,18 +937,30 @@ async def _evaluate(
     *,
     dry_run: bool,
     scope: ReadFilters,
+    owner: LabelScope | None,
     now: datetime,
     ch: Any,
 ) -> _Evaluation:
-    """The one evaluation a preview and a run share, reading the source in `scope`. A
-    run that would cover only a part of what the rule selects is refused before the
-    destination is read. A rule that holds `served_to` is refused before any statement
-    while read receipts are off, and otherwise keeps the candidates whose current
-    content enough readers besides the writer were served (`_served`)."""
+    """The one evaluation a preview and a run share, reading the source's own rows in
+    `scope` and the request's label scope, and in `owner` too for a run with nobody
+    present: a row either label scope leaves out is no candidate. A run that would cover
+    only a part of what the rule selects is refused before the destination is read. A
+    rule that holds `served_to` is refused before any statement while read receipts are
+    off, and otherwise keeps the candidates whose current content enough readers besides
+    the writer were served (`_served`)."""
     _refuse_without_receipts(conditions)
+    # A row of the source's derived shadow is never a candidate: a rule never copies it.
+    label = label_scope.without_shadows(await label_scope.scope(org, [source]))
+    if owner is not None:
+        label = label_scope.with_removals_of(label, owner)
 
     def still(_: Any, head: Any) -> bool:
-        return head.tombstoned_at is None and matches(conditions, head, now)
+        # The authority's newer head is judged as the row it replaces was read.
+        return (
+            head.tombstoned_at is None
+            and matches(conditions, head, now)
+            and label_scope.admits(head, label)
+        )
 
     # Under the Postgres authority ClickHouse holds what both namespaces committed, the
     # destination's shadow included, where a labelled copy is stored, or the call fails:
@@ -941,6 +975,7 @@ async def _evaluate(
             rule_id=rule_id,
             now=now,
             scope=scope,
+            label=label,
             limit=MAX_CANDIDATES + 1,
             ch=ch,
         )
@@ -994,6 +1029,7 @@ async def _evaluate(
         deciding=deciding,
         stopped_labels=mine["stopped_labels"] if stopped else [],
         shared_ids=mine["shared_ids"],
+        label=label,
     )
 
 

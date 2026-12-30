@@ -19,9 +19,9 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz
+from server.auth import authz, namespace_labels
 from server.auth.fail_closed import answered_unverified
-from server.core import request_work
+from server.core import grant_cache, label_scope, request_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -29,10 +29,11 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.label_scope import Primitives, Removal
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunInput
 from server.memory.api.ops_copy_rules import memory_copy_rule_run as op
-from server.memory.app import copy_ops, copy_rule_unattended, copy_rules
+from server.memory.app import copy_ops, copy_rule_standing, copy_rule_unattended, copy_rules
 from server.memory.app.copy_rule_unattended import run_unattended
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.copy_rules import (
@@ -42,9 +43,24 @@ from server.memory.domain.copy_rules import (
     RUN_SUBJECT_WITHHELD,
 )
 from server.memory.domain.labels import LabelSet
+from server.memory.store.copy_rules import candidates as read_candidates
 from server.settings import settings
+from tests.unit.clickhouse_local import LocalCH
 from tests.unit.principals import ORG, acting_as, principal
-from tests.unit.test_copy_rule_preview import H1, NOW, SOURCE, TEAM, _memory, _rule, mid, run
+from tests.unit.test_copy_rule_preview import (
+    H1,
+    NOW,
+    SOURCE,
+    TEAM,
+    _labelled,
+    _memory,
+    _rule,
+    _setup,
+    _source,
+    mid,
+    needs_clickhouse,
+    run,
+)
 from tests.unit.test_copy_rule_preview import preview as preview
 from tests.unit.test_copy_rule_preview import stubbed as stubbed
 
@@ -71,9 +87,9 @@ def _scheduled(**over: Any) -> dict[str, Any]:
 
 @pytest.fixture
 def world(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """A scheduled rule that is due, an owner whose standing is `world.standing`, a run
-    store that keeps every inserted row in `world.runs`, and a `copy_one` that records
-    its call and answers `applied`. `world.order` holds the claim and the reads of the
+    """A scheduled rule that is due, an owner whose standing is `world.standing` and who
+    reads every row of the source, a run store that keeps every inserted row in
+    `world.runs`, and a `copy_one` that records its call and answers `applied`. `world.order` holds the claim and the reads of the
     two stores in the order they were made."""
     stubbed.rules["runbooks"] = _scheduled()
     stubbed.runs, stubbed.standing, stubbed.asked_standing = [], "ok", []
@@ -102,6 +118,10 @@ def world(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         stubbed.asked_standing.append(asked)
         return str(stubbed.standing)
 
+    async def owner_scope(org: str, owner: str, source: str, consented_at: Any) -> Any:
+        # The owner reads every row of the source: `labels` installs the real one.
+        return label_scope.LabelScope(targets=(source,))
+
     @asynccontextmanager
     async def holding(name: str, **named: Any) -> Any:
         stubbed.order.append("claim")
@@ -120,6 +140,7 @@ def world(stubbed: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(copy_rule_unattended.run_repo, "insert", insert)
     monkeypatch.setattr(copy_rule_unattended.run_repo, "next_run_version", next_run_version)
     monkeypatch.setattr(copy_rule_unattended, "standing", standing)
+    monkeypatch.setattr(copy_rule_unattended, "owner_scope", owner_scope)
     monkeypatch.setattr(copy_rule_unattended, "get_client", lambda: stubbed.ch)
     monkeypatch.setattr(copy_rules.leases, "holding", holding)
     monkeypatch.setattr(copy_rules, "copy_one", copy_one)
@@ -1112,3 +1133,197 @@ async def test_the_owners_run_of_a_scheduled_rule_is_its_last_run(
     bob = principal("admin", subject="bob", namespaces=(TEAM, SOURCE), service_account=False)
     with pytest.raises(AuthInsufficientError, match="only its owner runs a copy rule"):
         await run(bob, dry_run=False, revision=3)
+
+
+# ---------------------------------------------------------------- what a run reads of the source
+
+# A removal the source's rows carry whose rule lapsed: the source's default label left
+# `r9`, so only a reader the gate admits to `r9` holds it.
+LAPSED = Removal(SOURCE, "r9", 0, "default_label")
+# A removal whose rule still holds: the source's default label names `q`.
+STANDING = Removal(SOURCE, "q", 0, "default_label")
+
+
+@pytest.fixture
+def labels(world: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The label scope's loader installed as the server installs it, over the org's
+    removals `LAPSED` and `STANDING` (`world.removals`; None: their read fails), with the
+    gate admitting to `r9` the subjects in `world.r9_readers` and no shadow holding a
+    label set. Neither the owner nor the requester reads `r9` until a test says so."""
+    world.removals, world.r9_readers = (LAPSED, STANDING), set()
+
+    async def load(org: str) -> tuple[Removal, ...]:
+        if world.removals is None:
+            raise ConnectionError("the removals read failed")
+        return tuple(world.removals)
+
+    async def primitives(org: str, names: Any) -> Primitives:
+        return Primitives(default_label={SOURCE: ("q",)})
+
+    async def gate_reads(auth: Any, org: str, namespace: str) -> bool | None:
+        return namespace == "r9" and auth.subject in world.r9_readers
+
+    async def no_sets(org: str, shadows: Any) -> dict[str, Any]:
+        return {}
+
+    async def emit(*event: str, **named: Any) -> str:
+        if event == ("memory.copy_rule.run",):
+            world.audits.append(named["subject"])
+        return ""
+
+    world.audits = []
+    grant_cache.clear()
+    monkeypatch.setattr("server.observability.audit.emit", emit)
+    monkeypatch.setattr(namespace_labels, "_unread_at", {})
+    monkeypatch.setattr(namespace_labels, "_load_removals", load)
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    monkeypatch.setattr(namespace_labels, "_gate_reads", gate_reads)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", no_sets)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr(copy_rule_unattended, "owner_scope", copy_rule_standing.owner_scope)
+    yield world
+    grant_cache.clear()
+
+
+def _source_table(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The candidates read on clickhouse-local over three source rows: one that carries no
+    removal, one that carries `LAPSED` and one that carries `STANDING`."""
+    monkeypatch.setattr(copy_rules.repo, "candidates", read_candidates)
+    world.ch = LocalCH(
+        *_setup(_source("a/plain")),
+        _labelled("f/lapsed", SOURCE, "reach_removed", f"['{LAPSED.entry}']"),
+        _labelled("g/standing", SOURCE, "reach_removed", f"['{STANDING.entry}']"),
+    )
+
+
+async def scheduled(world: Any) -> Any:
+    return await run_unattended(
+        world.rules["runbooks"], trigger="schedule", requester="process:copy-rule-runs", now=NOW
+    )
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("owner_reads", [False, True], ids=["owner_does_not_read", "owner_reads"])
+async def test_a_scheduled_run_copies_no_row_whose_removal_lapsed_for_its_owner(
+    labels: Any, monkeypatch: pytest.MonkeyPatch, owner_reads: bool
+) -> None:
+    """The worker's run has no request, and it reads the source as the rule's owner reads
+    it now: a row whose removal lapsed is copied only when the owner reads the removed
+    namespace. A row whose removal still holds is read by every reader of the source.
+    Fails when a run with no request reads the plain filter, which copies a row its owner
+    may not read."""
+    _source_table(labels, monkeypatch)
+    if owner_reads:
+        labels.r9_readers.add("alice")
+    done = await scheduled(labels)
+    copied = ["a/plain", "f/lapsed", "g/standing"] if owner_reads else ["a/plain", "g/standing"]
+    assert (done.state, done.outcome, labels.written) == ("recorded", "ran", copied)
+    assert (done.output.matched, done.output.applied) == (len(copied), len(copied))
+    # Its audit row carries the label of each source row it counts that carries a removal.
+    entries = [LAPSED.entry, STANDING.entry] if owner_reads else [STANDING.entry]
+    [subject] = labels.audits
+    assert subject["row_labels"] == [
+        {"namespace": SOURCE, "input_namespaces": [], "label_set_id": 0, "reach_removed": [e]}
+        for e in entries
+    ]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("readers", "copied"),
+    [
+        ({"sa:scheduler"}, ["a/plain", "g/standing"]),
+        ({"alice"}, ["a/plain", "g/standing"]),
+        ({"alice", "sa:scheduler"}, ["a/plain", "f/lapsed", "g/standing"]),
+    ],
+    ids=["requester_alone", "owner_alone", "both"],
+)
+async def test_a_requested_run_copies_only_the_rows_its_owner_and_its_requester_read(
+    labels: Any, monkeypatch: pytest.MonkeyPatch, readers: set[str], copied: list[str]
+) -> None:
+    """A service account's run is made on the owner's standing, so it copies no row the
+    owner does not read, whatever the account reads; and its answer is the account's, so
+    it reads no row the account does not read either. Fails when the run copies a row by
+    the requester's label scope alone."""
+    _source_table(labels, monkeypatch)
+    labels.r9_readers.update(readers)
+    out = await requested()
+    assert (out.applied, labels.written) == (len(copied), copied)
+
+
+@needs_clickhouse
+async def test_a_run_with_nobody_present_copies_no_row_that_carries_a_removal_while_the_removals_are_unread(
+    labels: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the org's removals unread, a request reads no row that carries one, whether
+    its rule still holds or not; so does a run with no request. Fails when the worker's
+    run copies such a row."""
+    _source_table(labels, monkeypatch)
+    labels.removals = None
+    labels.r9_readers.add("alice")
+    done = await scheduled(labels)
+    assert (done.outcome, labels.written) == ("ran", ["a/plain"])
+
+
+async def test_a_newer_head_that_carries_a_removal_its_owner_does_not_read_is_no_candidate(
+    labels: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority the head replaces the row ClickHouse holds. A newer
+    head that carries a lapsed removal the owner does not hold is judged as the owner
+    reads it, as missing, whatever the conditions say. Fails when the head is kept on the
+    conditions alone."""
+    from server.memory.store import lifecycle
+
+    labels.read = [_memory("a"), _memory("f")]
+    heads = [labels.read[0], _memory("f", version=2, reach_removed=(LAPSED.entry,))]
+
+    async def authority_heads(rows: list[Any]) -> list[Any]:
+        return heads
+
+    monkeypatch.setattr(lifecycle, "authority_heads", authority_heads)
+    done = await scheduled(labels)
+    assert (done.output.matched, labels.written) == (1, ["a"])
+
+
+async def test_a_source_that_carries_a_removal_its_owner_does_not_read_is_refused_at_its_write(
+    labels: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The write reads the source again: one that carries a lapsed removal the owner does
+    not hold is `refused` with `changed`, as a row the owner does not read, and nothing is
+    written. Fails when the write takes the row on the request's label scope alone, which
+    a run with no request reads as the plain filter."""
+    import server.memory.store as memory_repo
+
+    labels.read = [_memory("f")]
+    inserted: list[Any] = []
+
+    async def get_by_key(identity: Any, key: str, **named: Any) -> Any:
+        return _memory(key, reach_removed=(LAPSED.entry,))
+
+    async def heads(keys: list[Any], **_: Any) -> dict[Any, Any]:
+        return {}
+
+    async def insert(rows: list[Any], read: list[Any], **_: Any) -> int:
+        inserted.append(rows[0])
+        return 0
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def unlabelled(*_: Any, **__: Any) -> LabelSet:
+        return LabelSet((), (), "person", "person")
+
+    monkeypatch.setattr(memory_repo, "get_by_key", get_by_key)
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
+    monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", nothing)
+    monkeypatch.setattr("server.memory.app.embed_queue.queue_written", nothing)
+    monkeypatch.setattr("server.memory.app.labels.label_for_copy", unlabelled)
+    monkeypatch.setattr(copy_rules, "copy_one", copy_ops.copy_one)
+    done = await scheduled(labels)
+    assert (done.output.applied, done.output.refused, done.output.reasons) == (
+        0,
+        1,
+        {"changed": 1},
+    )
+    assert inserted == []

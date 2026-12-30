@@ -104,6 +104,7 @@ def _judged(n: int) -> Any:
         stopped=0,
         stopped_rows=[],
         truncated=False,
+        label=None,
     )
 
 

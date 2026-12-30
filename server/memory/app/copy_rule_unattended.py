@@ -1,15 +1,16 @@
 """A copy rule's run with nobody signed in.
 
 A rule's owner consents to a schedule for one revision. `run_unattended` makes one run
-of such a rule on that consent: it reads the source as a member with the owner's grants
-reads it and writes each new match as a proposal under the owner's name, for another
-administrator of the destination to decide. What asked for the run, a service account
-or the schedule, is named on the audit rows and is no authority for it: the run copies
-what the rule selects at the consented revision and nothing a caller names.
+of such a rule on that consent: it reads the source as the owner reads it now, in the
+owner's label scope (`copy_rule_standing.owner_scope`), and writes each new match as a
+proposal under the owner's name, for another administrator of the destination to decide.
+What asked for the run, a service account or the schedule, is named on the audit rows
+and is no authority for it: the run copies what the rule selects at the consented
+revision and nothing a caller names.
 
-The function reads no token. A requested run reads the request's label scope, of the
+The function reads no token. A requested run also reads the request's label scope, of the
 source for its candidates and of the destination for what it answers; a scheduled run has
-no request and reads the plain filter. Whoever asks, the bound counts every undecided copy
+no request and reads the owner's alone. Whoever asks, the bound counts every undecided copy
 of the rule, and the run record counts the undecided copies every reader reads and the
 proposals the run wrote, a proposal written over one of those once. What is left of the
 owner's authority is checked at every run (`copy_rule_standing.standing`), and a run that
@@ -36,7 +37,7 @@ from server.core.principals import actor_for
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_copy_rules import MemoryCopyRuleRunOutput
 from server.memory.app import copy_rules
-from server.memory.app.copy_rule_standing import standing
+from server.memory.app.copy_rule_standing import owner_scope, standing
 from server.memory.domain.copy_rules import (
     RUN_EVENT,
     UNATTENDED_TRIGGERS,
@@ -190,11 +191,20 @@ async def _made(
         return _nothing(stored), "refused", verdict
     conditions = CopyRuleConditions.model_validate(body)
     try:
+        # What the owner reads of the source now: no row of it is copied that the owner
+        # does not read, whoever asked for the run.
+        owner_reads = await owner_scope(
+            str(stored["org"]),
+            owner,
+            str(stored["from_namespace"]),
+            stored["schedule_consented_at"],
+        )
         made = await copy_rules.evaluated(
             stored,
             conditions,
             dry_run=False,
             scope=WHOLE_NAMESPACE,
+            owner=owner_reads,
             # The proposal names who authorized the copy, so the review that decides it
             # is never the owner's own.
             actor=actor_for(owner, is_service_account=False),
