@@ -242,7 +242,7 @@ for (const width of [1280, 375]) {
   });
 }
 
-test("a writer can keep project lessons private on the first visit to a team", async ({ page }) => {
+async function visitNewTeam(page: Page, path: string) {
   const personal = "personal-lee";
   const mine = [row(personal, "memory", "admin"), { ...row("team-notes", "memory", "writer"), is_new: true }];
   await installApi(page, { mine, claims: mine.map((r) => r.namespace) });
@@ -253,20 +253,61 @@ test("a writer can keep project lessons private on the first visit to a team", a
   await page.route("**/v1/memory.copy_rule.list", (route) =>
     route.fulfill({ json: { rules: [], unattended_runs_enabled: true, project_rule_id: "" } }),
   );
-  const saves: string[] = [];
-  page.on("request", (req) => {
-    if (req.url().endsWith("/memory.copy_rule.set")) saves.push(req.url());
-  });
-  await page.goto("/memories");
+  await page.goto(path);
   await page.getByRole("button", { name: /^Namespace: / }).click();
   await page
     .getByRole("dialog", { name: "Namespaces" })
     .getByRole("button", { name: /team-notes/ })
     .click();
+}
+
+test("a writer can keep project lessons private on the first visit to a team", async ({ page }) => {
+  const saves: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().endsWith("/memory.copy_rule.set")) saves.push(req.url());
+  });
+  await visitNewTeam(page, "/memories");
   const dialog = page.getByRole("dialog", { name: "Share future project lessons with team-notes?" });
   await expect(dialog.getByRole("button", { name: "Enable automatic sharing" })).toBeVisible();
   expect(await violations(page)).toEqual([]);
   await dialog.getByRole("button", { name: "Keep private" }).click();
   await expect(dialog).toBeHidden();
   expect(saves).toEqual([]);
+});
+
+test("on Copy rules the first visit offers one sharing choice and then Pause", async ({ page }) => {
+  const saved: { rule_id: string; enabled: boolean }[] = [];
+  await visitNewTeam(page, "/copy-rules");
+  await page.route("**/v1/memory.copy_rule.set", (route) => {
+    const rule = route.request().postDataJSON();
+    saved.push(rule);
+    const schedule = rule.enabled ? { live: true, every_hours: 1, revision: 1, consented_at: "" } : null;
+    return route.fulfill({
+      json: {
+        revised: !rule.enabled,
+        rule: {
+          ...rule,
+          revision: 1,
+          readable: true,
+          owner: "e2e@example.com",
+          created_at: "",
+          updated_at: "",
+          schedule,
+        },
+      },
+    });
+  });
+  await page.route("**/v1/memory.copy_rule.run", (route) =>
+    route.fulfill({
+      json: { revision: 1, from_namespace: "personal-lee", matched: 0, dry_run: true, truncated: false },
+    }),
+  );
+  const enable = page.getByRole("button", { name: "Enable automatic sharing" });
+  await expect(enable).toHaveCount(1);
+  await expect(page.getByRole("dialog", { name: /Share future project lessons/ })).toHaveCount(0);
+  await enable.click();
+  await expect(page.getByRole("button", { name: "Pause sharing" })).toBeVisible();
+  await expect(enable).toHaveCount(0);
+  expect(saved.map((r) => r.enabled)).toEqual([false, true]);
+  expect(saved[0].rule_id).toBe(saved[1].rule_id);
 });

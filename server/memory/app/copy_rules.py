@@ -119,6 +119,8 @@ COPY_RULES_MIGRATION = 134  # tests/unit/test_copy_rule_ops.py ties it to the fi
 # The migration that made loom.memory_copy_rule_runs: a build below it has no erasure
 # step for a run row, so a writer of the table checks `fleet_at` with it first.
 COPY_RULE_RUNS_MIGRATION = 161  # tests/unit/test_copy_rule_ops.py ties it to the file
+# Earlier workers can send a project lesson through another team's generic rule.
+PROJECT_ROUTING_MIGRATION = 531
 
 
 _BUSY = "another change to this namespace's copy rules is being saved; retry shortly"
@@ -216,7 +218,11 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
     owner = _rule_person(input.org)
     if not owner:
         raise AuthInsufficientError("a person saves a copy rule")
-    if not await fleet_at(get_client(), COPY_RULES_MIGRATION):
+    project = input.enabled and any(
+        tag.startswith("project-team:") for tag in input.conditions.tags_all
+    )
+    floor = PROJECT_ROUTING_MIGRATION if project else COPY_RULES_MIGRATION
+    if not await fleet_at(get_client(), floor):
         raise OverloadedError(
             "not every replica serves copy rules yet; retry once the rollout is done",
             retry_after_s=30,
@@ -439,7 +445,7 @@ async def _project_rule_id(org: str, team: str, rules: list[CopyRule]) -> str:
         return ""
     owner = person_behind(current_auth(), org)
     mine = [rule for rule in active if owner and rule.owner == owner]
-    if len(mine) != 1:
+    if len(mine) != 1 or not await fleet_at(get_client(), PROJECT_ROUTING_MIGRATION):
         return ""
     rule = mine[0]
     if (

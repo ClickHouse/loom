@@ -393,6 +393,7 @@ export function NamespacePickerList({
     onClose();
     if (
       identity &&
+      useStore.getState().view !== "copy-rules" &&
       picked?.is_new &&
       picked.kind === "memory" &&
       picked.status !== "pending" &&

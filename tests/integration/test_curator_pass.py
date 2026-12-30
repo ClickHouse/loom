@@ -1772,7 +1772,7 @@ async def _next_pass(org: _Org, namespace: str) -> dict[str, Any]:
     tick of a later cadence would. Returns the questions its row holds."""
     newest = (await org.passes(namespace))[-1]
     started_s = pass_started_s(newest["run_id"]) + 1
-    await worker._recorded_pass(org.org, namespace, "assist", started_s, True)
+    await worker._recorded_pass(org.org, namespace, "assist", started_s, True, offset=0)
     row = (await org.passes(namespace))[-1]
     assert row["run_id"] == pass_run_id(started_s)
     return dict(row["metadata"]["questions"])
@@ -1968,8 +1968,8 @@ async def test_two_passes_at_once_draft_a_report_once(
     started_s = int(time.time())
 
     await asyncio.gather(
-        worker._recorded_pass(org.org, team, "assist", started_s, True),
-        worker._recorded_pass(org.org, team, "assist", started_s + 1, True),
+        worker._recorded_pass(org.org, team, "assist", started_s, True, offset=0),
+        worker._recorded_pass(org.org, team, "assist", started_s + 1, True, offset=0),
     )
 
     ((cid, status, *_),) = _report_drafts(ch_client, org, team)

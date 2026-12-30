@@ -118,7 +118,7 @@ def rules(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def read_live(ch: Any, *, all_deployments: bool) -> list[dict[str, Any]]:
         assert all_deployments
         return [
-            {"schema_version": copy_rules.COPY_RULES_MIGRATION},
+            {"schema_version": copy_rules.PROJECT_ROUTING_MIGRATION},
             {"schema_version": state.schema},
         ]
 
@@ -966,6 +966,13 @@ async def test_the_readers_read_answers_every_pair_a_form_field_at_a_time() -> N
     assert read == {pair: frozenset({f"reader-{pair[1][-4:]}"}) for pair in pairs}
 
 
+def test_project_routing_gate_names_its_migration_file() -> None:
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    assert (
+        migrations / f"{copy_rules.PROJECT_ROUTING_MIGRATION:03d}_project_lesson_routing_gate.sql"
+    ).is_file()
+
+
 async def test_project_route_needs_one_live_personal_rule(
     rules: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -994,13 +1001,20 @@ async def test_project_route_needs_one_live_personal_rule(
         await save(ALICE, name, conditions=conditions)
         if char == "a":
             assert await route(ALICE) == ""
+            rules.schema = copy_rules.PROJECT_ROUTING_MIGRATION - 1
+            with pytest.raises(OverloadedError):
+                await save(ALICE, name, conditions=conditions, enabled=True)
+            rules.schema = copy_rules.PROJECT_ROUTING_MIGRATION
         await save(
             ALICE, name, conditions=conditions, enabled=True, schedule_hours=1, schedule_revision=1
         )
         assert await route(ALICE) == (name if char == "a" else "")
         assert await route(BOB) == ""
         assert await route(ROBOT) == ""
+    rules.schema = copy_rules.PROJECT_ROUTING_MIGRATION - 1
     await save(ALICE, name, conditions=conditions, enabled=False)
+    assert await route(ALICE) == ""
+    rules.schema = copy_rules.PROJECT_ROUTING_MIGRATION
     assert await route(ALICE) == "project-" + "a" * 32
     rules.unread.add(SOURCE)
     assert await route(ALICE) == ""
