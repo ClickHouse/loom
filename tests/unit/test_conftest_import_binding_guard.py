@@ -235,6 +235,8 @@ def test_the_op_registry_is_imported_before_the_first_function_scoped_fixture(
     result = pytester.runpytest_subprocess(
         "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
     )
+    # The inner conftest's own check ends the run with no summary line to read outcomes from.
+    result.stderr.no_fnmatch_line("*an import above loads the op registry*")
     result.assert_outcomes(passed=1)
 
 
