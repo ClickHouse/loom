@@ -209,6 +209,7 @@ def test_a_lead_injects_nothing_when_the_repository_names_no_entry() -> None:
         ("where are the lockfiles", "package-lock.json"),
         ("how do I use src/string.spec.ts", "src/string.spec.ts"),
         ("how do I use src/widget.spec.jsx", "src/widget.spec.jsx"),
+        ("explain src/widget.spec.jsx.", "src/widget.spec.jsx"),
         ("explain src/check.bench.mjs", "src/check.bench.mjs"),
         ("describe src/widget.spec.cjs", "src/widget.spec.cjs"),
         ("why did go.sum change?", "go.sum"),

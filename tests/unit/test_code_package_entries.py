@@ -53,3 +53,17 @@ def test_workspace_name_does_not_hide_the_repository_package() -> None:
     ]
     groups = ordered_lead_groups(manifests, preferred="widget")
     assert [path for path, _ in groups] == ["packages/widget/package.json"]
+
+
+def test_documentation_and_ci_packages_do_not_lead_a_tour() -> None:
+    manifests = [
+        (f"{directory}/package.json", '{"main":"./src/index.ts"}')
+        for directory in (
+            "apps/widget-docs",
+            "packages/widget-documentation",
+            "ci",
+            "packages/core",
+        )
+    ]
+    groups = ordered_lead_groups(manifests, preferred="widget")
+    assert [path for path, _ in groups] == ["packages/core/package.json"]

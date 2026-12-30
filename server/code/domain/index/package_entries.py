@@ -103,9 +103,19 @@ def _candidates(path: str, data: dict[str, Any]) -> list[str]:
     return list(candidates)[:_MAX_CANDIDATES]
 
 
-_PERIPHERAL_PKG = re.compile(
-    r"(?:^|/)(?:bench|benchmarks|docs|documentation|website|tests?|__tests__|examples?)(?:/|$)"
+_CI_PATH_RE = re.compile(r"(?:^|/)(?:\.github/(?:workflows|actions)|ci)(?:/|$)")
+_DOCS_TREE_RE = re.compile(
+    r"(?:^|/)(?:docs|doc|documentation|website)(?:/|$)"
+    r"|(?:^|/)(?:packages|apps)/[^/]*(?:docs|documentation)[^/]*(?:/|$)"
 )
+_PERIPHERAL_PKG = re.compile(
+    r"(?:^|/)(?:bench|benchmarks|tests?|__tests__|__mocks__|fuzzers|examples?)(?:/|$)"
+)
+
+
+def is_ci_or_docs_path(path: str) -> bool:
+    """A tour skips the same workflow and documentation trees that prose search demotes."""
+    return bool(_CI_PATH_RE.search(path) or _DOCS_TREE_RE.search(path))
 
 
 def ordered_lead_groups(
@@ -119,7 +129,7 @@ def ordered_lead_groups(
     groups = [
         (path, cands)
         for path, cands in grouped_entry_candidates(manifests)
-        if cands and not _PERIPHERAL_PKG.search(path)
+        if cands and not _PERIPHERAL_PKG.search(path) and not is_ci_or_docs_path(path)
     ]
     if not preferred:
         root = next((text for path, text in manifests if path == "package.json"), "")

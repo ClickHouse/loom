@@ -20,6 +20,7 @@ from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.idents import embedded_idents
+from server.code.domain.index.package_entries import is_ci_or_docs_path
 from server.code.domain.index.test_conventions import TS_TEST_VARIANT, in_type_test_dir
 from server.code.domain.search_scope import glob_to_re2, split_globs
 from server.code.domain.units import CodeUnit
@@ -105,11 +106,6 @@ def _noise_path(path: str, *, prose: bool = False) -> bool:
 _LOCKFILE_RE = re.compile(
     r"(?:^|/)(?:package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|"
     r"bun\.lockb?|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|go\.sum)$"
-)
-_CI_PATH_RE = re.compile(r"(?:^|/)(?:\.github/(?:workflows|actions)|ci)(?:/|$)")
-_DOCS_TREE_RE = re.compile(
-    r"(?:^|/)(?:docs|doc|documentation|website)(?:/|$)"
-    r"|(?:^|/)(?:packages|apps)/[^/]*(?:docs|documentation)[^/]*(?:/|$)"
 )
 _LOCK_PENALTY = 0.1
 _AUX_PENALTY = 0.25
@@ -359,7 +355,7 @@ def _implementation_factor(
     """Lift an entry file or a named definition once, even when both match."""
     if _LOCKFILE_RE.search(unit.path):
         return _LOCK_PENALTY
-    if _CI_PATH_RE.search(unit.path) or _DOCS_TREE_RE.search(unit.path):
+    if is_ci_or_docs_path(unit.path):
         return _ORIENT_AUX if orient else _AUX_PENALTY
     if unit.symbol and unit.symbol.rsplit("::", 1)[-1].lstrip("_~").lower() in keywords:
         return 1.0 + _SYMBOL_LIFT
@@ -530,7 +526,7 @@ _FILE_MENTION_RE = re.compile(
     r"(?:^|[\s\"'`(])((?:[\w./-]*/)?[\w.-]+\."
     r"(?:h|hpp|cpp|cc|cxx|inl|ipp|py|sql|sh|go|rs|ts|tsx|mts|cts|js|jsx|mjs|cjs|"
     r"java|kt|kts|scala|sc|cs|swift|php|md|xml|yaml|yml|json|lock|lockb|sum))"
-    r"(?::\d+)?(?=$|[\s\"'`),;:?!])",
+    r"(?::\d+)?(?=\.?(?:$|[\s\"'`),;:?!]))",
     re.I,
 )
 
