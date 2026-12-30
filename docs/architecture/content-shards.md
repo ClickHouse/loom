@@ -1073,17 +1073,18 @@ times its scale, and the chunk's `hidden` flag and passage (`vector_codes.rescor
 candidate whose vector is gone has no answer. After each round, a least-squares line of the
 rescored int8 scores on their code scores gives the best unrescored candidate's estimate:
 the line at its code score plus `content_rescore_margin` times the line's residual standard
-deviation. Rescoring stops once that estimate is below the 10th rescored score
-(`vector_lists.rescoring_done`), or at `content_rescore_limit` candidates. The best
-unrescored code score is the union's next one, or the bound of a shard whose returned
-candidates are all rescored, where that is higher. The margin is in deviations, so a code
-score is never compared with an int8 score. A shard's bound counts every row its statement
-returned, those of a namespace the search does not serve too, though only the served ones
-are candidates. Before a round, a shard whose returned candidates are all rescored and whose
-bound reaches the code score of the last candidate the round would take is asked once for
-its rows below the last one it returned, a candidate statement of the vector leg alone
-(`vector_leg.rescore_rounds`). Past the stage's cut-off no round starts and no shard is
-asked for more.
+deviation. Rescoring stops once the rounds have sent the search's fusion depth and that
+estimate is below the 10th rescored score (`vector_lists.rescoring_done`), or once they have
+sent `content_rescore_limit` candidates. A candidate counts once sent, answered or not, so a
+shard that never answers does not keep the rounds going. The best unrescored code score is
+the union's next one, or the bound of a shard whose returned candidates are all rescored,
+where that is higher. The margin is in deviations, so a code score is never compared with an
+int8 score. A shard's bound counts every row its statement returned, those of a namespace
+the search does not serve too, though only the served ones are candidates. Before a round, a
+shard whose returned candidates are all rescored and whose bound reaches the code score of
+the last candidate the round would take is asked once for its rows below the last one it
+returned, a candidate statement of the vector leg alone (`vector_leg.rescore_rounds`). Past
+the stage's cut-off no round starts and no shard is asked for more.
 
 The leg and the rescoring carry the query's vector and words in their text, so both run with
 `LOG_TEXT_CUT`: the query log keeps neither.
@@ -1299,9 +1300,13 @@ the ranges read, are completed from `chunk_terms`: one keyed statement a shard h
 scores each over every query term. A content version names one version of one document, so
 the statement reads by the key's lead, each candidate's content version, the rows of each
 candidate's document, and keeps its chunk's by namespace, chunk and posting key. The two
-legs are fused by reciprocal rank over each one's best `knowledge_content_fusion_depth`,
-with the cell's weights and `search_fusion_rrf_k`, equal scores by key: another rescoring
-round never lengthens the fused list.
+legs are fused by reciprocal rank over each one's best `knowledge_content_fusion_depth`, or
+over as many as main's search fuses for the page when that is more (three times the page, at
+least 20: `search_legs.fused_rows`), with the cell's weights and `search_fusion_rrf_k`,
+equal scores by key. Each leg fuses at most what it holds: the vector leg's rounds send at
+least that depth to rescoring, up to `content_rescore_limit`, and another rescoring round
+never lengthens the fused list; the lexical leg holds its C completed candidates, so a page
+of more than a third of C fuses at most C of that leg.
 
 The page is the fused order's first passing candidates. One round sends a statement to each
 shard holding one of the fused top `limit` or of the `content_page_margin` after them: it
