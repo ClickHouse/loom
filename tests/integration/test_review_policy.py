@@ -132,6 +132,9 @@ class _Space:
         return str(self.call("namespace.get", {}, "alice", base=base)["review_policy"])
 
     def set(self, key: str, value: Any, who: str, **more: Any) -> httpx.Response:
+        # The examples are new text written outside Loom.
+        if who == "bot":
+            more.setdefault("labels", [])
         return self.post(
             "memory.set", {"agent": AGENT, "memory_key": key, "value": value, **more}, who
         )

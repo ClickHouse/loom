@@ -948,6 +948,7 @@ async def test_a_served_hit_is_recorded_once_its_receipt_lands(agent: Any, ch_cl
         "backup_window",
         "the nightly backup of the orders cluster runs at 02:00 UTC",
         memory_type="semantic",
+        labels=[],
     )
 
     async def served() -> Any:
