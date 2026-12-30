@@ -384,10 +384,13 @@ async def _not_linked(
     stored under a relation `skip` names. Every candidate is read before any link, in two
     reads: the documents of the namespaces searched (`_candidate_pages`), then the
     mirrored copies a search shows the reader (`_shown_copies`), so a search past the
-    candidates one filter reads refuses at the cost of those reads alone. Their links are
-    read a page of whole candidates at a time, and more than `limit` candidates holding
-    one refuse rather than leave out part of them. When the finding records cannot be
-    read, a link with a finding at an end or owned by one counts for neither filter
+    candidates one filter reads refuses at the cost of those reads alone. The documents
+    are then checked a page at a time (`_readable`), and the links of the candidates
+    kept are read a page of whole candidates at a time, so neither a counted statement
+    nor where a page of links ends follows a document the request withholds, which the
+    first read keeps. More than `limit` candidates holding a link refuse rather than
+    leave out part of them. When the finding records cannot be read, a link with a
+    finding at an end or owned by one counts for neither filter
     (`findings.resolve_records`), nor, when the decisions cannot be read, one with a
     decision at an end (`decision_ends.resolve`)."""
     searched, mirrors = candidates
@@ -398,13 +401,10 @@ async def _not_linked(
     pages = await _candidate_pages(scope.org, searched, exclude)
     room = WITNESS_PAGES_MAX * WITNESS_CANDIDATES - sum(len(rows) for rows in pages)
     copies = await _shown_copies(scope, mirrors, exclude, room)
-    holding: set[Address] = set()
-    for rows in pages:
-        holding |= await _holding(scope, rows, pairs, skip, terms, nl.direction)
-        if len(holding) > limit:
-            raise _past_holders(limit)
     # The copies are those their check kept: their links are read with no second check.
-    for part in batched(copies, WITNESS_CANDIDATES):
+    kept = [row for rows in pages for row in await _readable(scope, rows)] + copies
+    holding: set[Address] = set()
+    for part in batched(kept, WITNESS_CANDIDATES):
         holding |= await _linked(scope, part, pairs, skip, terms, nl.direction)
         if len(holding) > limit:
             raise _past_holders(limit)
@@ -428,8 +428,8 @@ async def _holding_among(
     stored under a relation `skip` names."""
     heads = await item_links_read.head_rows(scope.org, among)
     terms = item_links_read.authority_terms(scope, nl.authority)
-    held = await _holding(scope, list(heads.values()), pairs, skip, terms, nl.direction)
-    return tuple(sorted(held))
+    readable = await _readable(scope, list(heads.values()))
+    return tuple(sorted(await _linked(scope, readable, pairs, skip, terms, nl.direction)))
 
 
 async def _candidate_pages(
@@ -437,14 +437,25 @@ async def _candidate_pages(
 ) -> list[list[dict[str, Any]]]:
     """Every candidate of `candidates`, the documents of the namespaces searched, in key
     order, less the copies `exclude` leaves out, WITNESS_CANDIDATES a page. One past
-    WITNESS_PAGES_MAX pages refuses, read by a page of one."""
+    WITNESS_PAGES_MAX pages refuses, read by a page of one. The statements count in no
+    part of the request's work (`item_links_read.uncounted`): `exclude` leaves out only
+    the copies past the bound, so the other documents the request withholds (a copy whose
+    stamps could not be read, a document of a native source withheld) stay in, and the
+    statements' rows and bytes, and how many pages they take, follow documents the caller
+    cannot read."""
     pages: list[list[dict[str, Any]]] = []
     after: Address = ("", "")
     for page in range(WITNESS_PAGES_MAX + 1):
         past = page == WITNESS_PAGES_MAX
         with caller_shaped(narrow=NARROW):
-            rows = await store.witness_candidates(
-                org, candidates, after=after, n=1 if past else WITNESS_CANDIDATES, exclude=exclude
+            rows = await item_links_read.uncounted(
+                store.witness_candidates(
+                    org,
+                    candidates,
+                    after=after,
+                    n=1 if past else WITNESS_CANDIDATES,
+                    exclude=exclude,
+                )
             )
         if rows and past:
             raise _past_candidates()
@@ -525,19 +536,13 @@ async def _shown_copies(
         after = _address(rows[-1])
 
 
-async def _holding(
-    scope: LinkScope,
-    rows: Sequence[Mapping[str, Any]],
-    pairs: Sequence[tuple[str, str]],
-    skip: Sequence[str],
-    terms: AuthorityTerms,
-    direction: Direction,
-) -> set[Address]:
-    """The candidates of `rows` the reader may read that hold a visible link of `pairs`,
-    none stored under a relation `skip` names."""
-    readable = await item_links_read.visible(scope.org, scope, rows)
-    shown = [row for row in rows if _address(row) in readable]
-    return await _linked(scope, shown, pairs, skip, terms, direction)
+async def _readable(scope: LinkScope, rows: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Those of `rows`, documents a read found, the reader may read, in order. The check
+    counts in no part of the request's work (`item_links_read.uncounted`): whether it
+    checks a namespace and reads its withheld copies follows the rows it is given, which
+    may be documents the request withholds."""
+    readable = await item_links_read.uncounted(item_links_read.visible(scope.org, scope, rows))
+    return [row for row in rows if _address(row) in readable]
 
 
 async def _linked(

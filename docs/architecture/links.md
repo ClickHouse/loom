@@ -2096,8 +2096,11 @@ keeps no document.
   time in key order (`witness_candidates`). The first reads the live documents of the
   namespaces searched, under the label scope, the withhold bound of unverified copies
   (`copy_freshness.withheld`) and the filters a document row answers as its chunks do. A
-  copy whose stamps could not be read stays a candidate, since a leg that reads them
-  later may serve it. The source filter's homes (`documents.source_homes_term`, the legs'
+  copy whose stamps could not be read, or a document of a native source withheld, stays a
+  candidate, since a leg that reads the withhold later may serve it. Its rows, and how
+  many pages they take, thus follow documents the reader cannot read, so its statements
+  count in no part of the request's work (`item_links_read.uncounted`), as a links
+  read's do. The source filter's homes (`documents.source_homes_term`, the legs'
   term), the tag filter and the URI prefixes are exact; a date bound passes a document
   dated by its write time, and one of the kinds an unset `date` compares by creation
   whose creation time passes, and a creation bound passes one that records no creation
@@ -2115,12 +2118,16 @@ keeps no document.
   else the read class timeout); a page that would start past it refuses with the same
   reason. No mirror is read where the plan binds no such source, failed or could not be
   read, and a plan that fails while a mirror is read leaves every mirrored copy out. Then
-  each page's candidates the reader may read seed one `node_links` call with `want` 0,
-  which stops a candidate at its first whole link, each keyed as a links read keys an
-  item (`with_keys`), the copies the second read kept with no second check; seeds that
-  share an address key (two copies of one address) are read in separate calls
-  (`disjoint`), since a call gives a key's rows to one seed. More holders than
-  `knowledge_links_traverse_max_nodes` refuses.
+  each page of the first read is checked as a links read checks the rows it found
+  (`item_links_read.visible`), uncounted too, since whether a check asks the reach of a
+  namespace and reads its withheld copies follows the rows it is given. The candidates
+  the checks kept, then the copies the second read kept, with no second check, seed one
+  `node_links` call with `want` 0 for each 1,000 of them, so where a page of links ends
+  follows no candidate a check dropped. A call stops a candidate at its first whole link,
+  each keyed as a links read keys an item (`with_keys`, whose alias read of the
+  candidates kept counts as the request's); seeds that share an address key (two copies
+  of one address) are read in separate calls (`disjoint`), since a call gives a key's
+  rows to one seed. More holders than `knowledge_links_traverse_max_nodes` refuses.
 
 A labelled document is a candidate where the label scope reads it, and a link counts for
 either filter only as a links read serves it: a link that a document of a set the reader
@@ -2163,7 +2170,8 @@ the call's arguments, so it compiles them again for the parked refs of the names
 own documents it reads, and compiles nothing when it holds none: `linked_to` as the
 search compiles it, and `not_linked` over the documents of those refs alone, in their
 namespaces whatever the source filter selects now, with no candidate read and no bound,
-since the page's first answer kept those documents under the bounds. A labelled
+since the page's first answer kept those documents under the bounds; their check counts
+in no part of the request's work, as the first page's does. A labelled
 document's ref names the derived shadow that stores it, and its links are judged under the
 reader's label scope of its target, as the search judged them: once the reader lost its
 set, it holds no link and its links count for nothing, and the page leaves out and reads

@@ -6,7 +6,7 @@ the narrowing to send rather than filter part of what it names."""
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,7 +16,9 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.auth import authz
 from server.auth.fanout import Split
+from server.auth.jwt import AuthInfo
 from server.core import diagnostics, label_scope, request_work
 from server.core.errors import ValidationError
 from server.core.field_classes import EVERY, MASKED, Declaration
@@ -26,11 +28,13 @@ from server.identity.domain.relations import AttributeDef, RelationDef
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_links import LinkedTo, NotLinked
 from server.knowledge.app import (
+    copy_freshness,
     field_masking,
     findings,
     item_links_read,
     knowledge_search,
     link_filters,
+    link_targets,
 )
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.item_links_read import EVERY_EXTRACTOR, StrongOnly
@@ -49,13 +53,18 @@ from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.item_links import LINEAGE_ASSERTER, RowPosition, board_asserter
 from server.knowledge.domain.kinds.github_boards import BoardId, board_address
 from server.knowledge.store import field_classes as classes_store
+from server.knowledge.store import item_links as link_store
 from server.knowledge.store.item_links import CandidateFilter
 from server.memory.app import decision_ends, records
 from server.memory.app.decision_ends import resolve as RESOLVE_DECISIONS
 from server.observability import degradations
+from server.observability.event_args import request_work_columns
+from server.operations.base import Role
 from server.settings import settings
+from server.transport.http import server_timing_header
 from tests.fixtures.links.link_world import ORG, LinkWorld
 from tests.unit._field_class_world import classed_world
+from tests.unit.principals import acting_as
 from tests.unit.test_findings_read import Records
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1087,6 +1096,151 @@ async def test_a_search_called_directly_refuses_before_it_reads(
     assert world.pages == []
 
 
+# --- what not_linked counts in the request ---------------------------------------------
+
+OPS = "ops"
+WIKI = "source:wiki"
+_OPERATOR = AuthInfo(
+    subject="sa:operator",
+    org="operators",
+    namespaces=("*",),
+    roles=(Role.PLATFORM_ADMIN,),
+    is_service_account=True,
+)
+# The reader's check of the rows a read found, before a world stands in for it.
+_READABLE_ROWS = link_targets.readable_rows
+
+
+@dataclass(frozen=True)
+class Counted:
+    """What one `not_linked` search leaves: its answer, the request's `Server-Timing` and
+    ledger row figures, and the namespaces whose withheld copies the check read."""
+
+    answer: tuple[tuple[str, str], ...]
+    timing: str
+    ledger: dict[str, str]
+    withheld_reads: list[str]
+
+
+def _counted(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> Callable[[], Awaitable[Counted]]:
+    """`not_linked` of NO_FIX over `pub` and OPS by an operator whom platform grants
+    admit on both, and what it leaves. Each read notes one statement of the request: a
+    candidate page (a row read for each candidate it returns), an alias read, the gate's
+    check (`check_authorized`) and the read of a namespace's withheld copies, which leaves
+    out the documents of `world.withheld`."""
+    world.reach.add(OPS)
+    reads: list[str] = []
+
+    def statement(rows: int = 1) -> None:
+        request_work.note_ch_summary(
+            {"read_rows": rows, "read_bytes": 4096 * rows, "elapsed_ns": 10**6}
+        )
+
+    async def claims(auth: Any, role: Role, org: str, namespace: str, **_: Any) -> bool:
+        statement()
+        return True
+
+    async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
+        statement()
+        reads.append(namespace)
+        return [u for u in uris if (namespace, u) not in world.withheld]
+
+    candidates, aliases = world.witness_candidates, world.owned_alias_addresses
+
+    async def witness_candidates(org: str, f: CandidateFilter, **kw: Any) -> list[dict[str, Any]]:
+        rows = await candidates(org, f, **kw)
+        statement(len(rows))
+        return rows
+
+    async def owned_alias_addresses(org: str, owners: Any, **kw: Any) -> Any:
+        statement()
+        return await aliases(org, owners, **kw)
+
+    monkeypatch.setattr(link_targets, "readable_rows", _READABLE_ROWS)
+    monkeypatch.setattr(authz, "_check_authorized_claims", claims)
+    monkeypatch.setattr(copy_freshness, "served", served)
+    monkeypatch.setattr(link_store, "witness_candidates", witness_candidates)
+    monkeypatch.setattr(link_store, "owned_alias_addresses", owned_alias_addresses)
+
+    async def run() -> Counted:
+        reads.clear()
+        with acting_as(_OPERATOR), request_work.http_owner({}):
+            bag = request_work.begin()
+            answer = await unlinked(namespaces=("pub", OPS))
+            return Counted(
+                answer,
+                server_timing_header(9, 8, narrowed=False),
+                request_work_columns(bag),
+                sorted(set(reads)),
+            )
+
+    return run
+
+
+def _withholding(world: FilterWorld, kind: str, ns: str) -> tuple[str, tuple[str, ...]]:
+    """The address and tags of a document of `ns` the request withholds and the candidate
+    read keeps, `world.held` set to withhold it: a copy where the stamps could not be
+    read, or a document of a native source withheld there."""
+    if kind == "unread":
+        world.held = Withheld(unread=frozenset({ns}))
+        return assigned_uri(SID, "doc-1"), ()
+    world.held = Withheld(org=ORG, tagged=frozenset({(ns, WIKI)}))
+    return "wiki/b.md", (WIKI,)
+
+
+@pytest.mark.parametrize("kind", ["unread", "native"])
+async def test_a_candidate_the_request_withholds_counts_in_no_figure(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Fails when a document the request withholds, which the candidate read keeps, moves
+    the request's `Server-Timing` or ledger row: a copy of OPS whose stamps could not be
+    read, or a document of a native source withheld there. The candidate read would count
+    its row, and its check alone would run the gate's check of OPS and the read of OPS's
+    withheld copies as counted statements, which a world without it leaves alone. The
+    check still runs, and the answer is the same."""
+    run = _counted(world, monkeypatch)
+    world.doc(ISSUE)
+    world.doc(FIX)
+    world.link(FIX, FIX, ISSUE, relation="fixes")
+    uri, tags = _withholding(world, kind, OPS)
+    without = await run()
+    world.doc(uri, ns=OPS, tags=tags)
+    world.withheld.add((OPS, uri))
+
+    got = await run()
+
+    assert got.answer == without.answer == (("pub", ISSUE),)
+    assert got.withheld_reads == [OPS, "pub"] and without.withheld_reads == ["pub"]
+    assert (got.timing, got.ledger) == (without.timing, without.ledger)
+
+
+async def test_the_links_of_the_candidates_kept_are_read_by_pages_of_those_kept(
+    world: FilterWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a candidate the request withholds moves where the candidates kept are
+    cut into pages for their links: with pages of two, `pub/a.md` and `pub/c.md` fill one
+    page alone, and with a withheld `pub/b.md` between them two. Their links read page by
+    page would send an alias read for each, one more than a world without it sends."""
+    monkeypatch.setattr(link_filters, "WITNESS_CANDIDATES", 2)
+    run = _counted(world, monkeypatch)
+    for uri in ("a.md", "c.md"):
+        world.doc(uri)
+    world.reach.add("team")
+    world.doc(FIX, ns="team")
+    world.link(FIX, FIX, "a.md", ns="team", relation="fixes")
+    world.held = Withheld(org=ORG, tagged=frozenset({("pub", WIKI)}))
+    without = await run()
+    world.doc("b.md", tags=(WIKI,))
+    world.withheld.add(("pub", "b.md"))
+
+    got = await run()
+
+    assert got.answer == without.answer == (("pub", "a.md"),)
+    assert (got.timing, got.ledger) == (without.timing, without.ledger)
+
+
 # --- not_linked over a mirror's copies ---------------------------------------------------
 
 MIRROR = "acl-1"
@@ -1303,11 +1457,12 @@ async def test_an_observed_copy_that_holds_a_link_is_left_out_though_it_stores_n
     assert await unlinked() == (copy,)
 
 
-async def test_the_read_of_mirrored_copies_is_private_work_and_the_read_of_the_namespaces_is_not(
+async def test_the_read_of_mirrored_copies_is_private_work_and_the_read_of_the_namespaces_is_uncounted(
     world: FilterWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A mirror's copies are read as private work, as a mirror leg of search reads them, and
-    the documents of the namespaces searched are not: fails when either read runs as the
+    """A mirror's copies are read as private work, as a mirror leg of search reads them,
+    and the documents of the namespaces searched uncounted in a request, as written
+    outside one, where no caller's figures are kept: fails when either read runs as the
     other does."""
     world.doc(ISSUE)
     _mirrored(world, "drive/notes")
@@ -1321,8 +1476,14 @@ async def test_the_read_of_mirrored_copies_is_private_work_and_the_read_of_the_n
     monkeypatch.setattr(link_filters.store, "witness_candidates", witness_candidates)
 
     await unlinked()
+    outside = private[:]
+    private.clear()
+    with request_work.http_owner({}):
+        request_work.begin()
+        await unlinked()
 
-    assert private == [((), False), ((f"source-id:{SID}",), True)]
+    assert outside == [((), False), ((f"source-id:{SID}",), True)]
+    assert private == [((), True), ((f"source-id:{SID}",), True)]
 
 
 async def test_a_source_filter_that_keeps_no_mirrored_source_reads_no_mirror(

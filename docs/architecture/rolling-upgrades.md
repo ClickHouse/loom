@@ -29191,6 +29191,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_bisect_causes.py` and `tests/unit/test_code_closing.py` check N's
       side; the mixed-version gate does not check this rule.
 
+1126. **A `not_linked` filter counts no candidate read of the namespaces searched and no
+      check of it, and reads the links of the candidates kept by pages of those kept**
+      (no migration, no setting, no wire field; no stored row changes shape;
+      `link_filters._candidate_pages`, `link_filters._readable`). The filter's read of
+      the documents of the namespaces searched leaves out only the copies past the
+      withhold bound, so the documents the request withholds otherwise, a copy whose
+      stamps could not be read and a document of a native source withheld, are among its
+      rows. Inside an HTTP request, N runs that read's statements and the check of each
+      of its pages (`item_links_read.visible`) as private work
+      (`item_links_read.uncounted`), and reads the links of the candidates the checks
+      kept, then of the mirrored copies kept, 1,000 of them a page; N-1 counts the read
+      and the checks in the request, and reads the links of each page's kept candidates
+      apart. So on N-1 alone a withheld document adds its row to the read's figures, can
+      take one more page, runs the gate's check of its namespace and the read of its
+      withheld copies as counted statements, and can split the alias reads of the
+      candidates kept. A later page of a filtered search checks the documents it serves
+      again uncounted on N and counted on N-1. `search.query` and `knowledge.search` with
+      `not_linked` take this. While both serve, a request's figures follow the build that
+      served it; its answer is the same on both. A rollback needs no step.
+      `tests/unit/test_link_filters.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
