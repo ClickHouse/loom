@@ -664,17 +664,8 @@ async def delete_shared_embeddings_by_user(
     key alone would reach another namespace's shared row of the same spelling.
     """
     ch = ch or _default_client()
-    found: set[tuple[str, str]] = set()
-    for params in await _promoted_slices(org, user_id, ch=ch):
-        rows = await ch.query_all(
-            "SELECT DISTINCT namespace, memory_key FROM loom.shared FINAL "
-            f"WHERE org = {{org:String}} AND {_PROMOTED_FROM}",
-            params={"org": org, **params},
-        )
-        found.update((str(r["namespace"]), str(r["memory_key"])) for r in rows)
-    pairs = sorted(found)
     total = 0
-    for part in chunks(pairs):
+    for part in chunks(await _copy_pairs(org, user_id, ch=ch)):
         total += await delete_scoped(
             "loom.memory_embeddings",
             org=org,
@@ -688,6 +679,30 @@ async def delete_shared_embeddings_by_user(
             "loom.memory_embeddings", org, scope_where="scope = 'shared' AND ", ch=ch
         )
     return total
+
+
+async def _copy_pairs(org: str, user_id: str, *, ch: _CHClient) -> list[tuple[str, str]]:
+    """The (namespace, memory_key) of the shared copies `_PROMOTED_FROM` matches, sorted."""
+    found: set[tuple[str, str]] = set()
+    for params in await _promoted_slices(org, user_id, ch=ch):
+        rows = await ch.query_all(
+            "SELECT DISTINCT namespace, memory_key FROM loom.shared FINAL "
+            f"WHERE org = {{org:String}} AND {_PROMOTED_FROM}",
+            params={"org": org, **params},
+        )
+        found.update((str(r["namespace"]), str(r["memory_key"])) for r in rows)
+    return sorted(found)
+
+
+async def user_copy_keys(org: str, user_id: str, *, ch: _CHClient) -> list[str]:
+    """The keys of the shared copies `delete_shared_by_user` deletes, the key a window
+    lists a copy under: those of the copies ClickHouse holds and, under Postgres, of the
+    heads the saga's Postgres pages removed (`_shared_erased`). Read as a decision: these
+    keys alone select the answers the step deletes, and no census counts an answer by them."""
+    with decision_reads():
+        keys = {key for _, key in await _copy_pairs(org, user_id, ch=ch)}
+        keys.update(key for _, key, _ in (await _shared_erased(org))[0])
+    return sorted(keys)
 
 
 async def delete_memory_by_namespace(

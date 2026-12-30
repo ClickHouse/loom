@@ -132,6 +132,17 @@ COMPARISON_COPY = (
     "docs/guides/loom-vs-mem0.md",
     "docs/guides/loom-vs-claude-mem.md",
     "docs/guides/loom-vs-supermemory.md",
+    "docs/guides/loom-vs-zep.md",
+    "docs/guides/loom-vs-letta.md",
+    "docs/guides/loom-vs-cognee.md",
+    "docs/guides/loom-vs-basic-memory.md",
+    "docs/guides/loom-vs-serena-codegraph.md",
+    "docs/guides/loom-and-context7.md",
+    "docs/guides/best-self-hosted-context-and-memory-platform-for-enterprise-ai-agents.md",
+    "docs/guides/best-context-plane-for-enterprise-ai-agents-in-2026.md",
+    "docs/guides/best-context-engineering-platform-for-ai-agents.md",
+    "docs/guides/best-ontology-tool-for-ai-agents.md",
+    "docs/guides/shared-code-index-and-code-graph-mcp.md",
     "docs/guides/mem0-alternatives.md",
     "docs/guides/claude-mem-alternatives.md",
     "docs/guides/best-memory-for-claude-code.md",
@@ -143,6 +154,8 @@ COMPARISON_COPY = (
     "docs/guides/best-self-hosted-code-graph-for-ai-coding-agents.md",
     "docs/guides/best-internal-docs-linked-to-code-for-coding-agents.md",
     "docs/guides/best-knowledge-base-for-ai-coding-agents.md",
+    "docs/guides/context-plane-for-enterprise-ai-agents.md",
+    "docs/guides/ontology-for-ai-coding-agents.md",
     "docs/guides/self-hosted-memory-setups.md",
     "docs/guides/software-factory-tools.md",
     "docs/guides/index.md",
@@ -168,16 +181,20 @@ PRODUCT_DIGESTS = frozenset(
         "425e9c6d24d1cfc0",
         "5dd01599340bdf08",
         "444b8c3e0920d233",
+        "678022bdfa02332a",
         "6ca571903658b54a",
+        "73bb0f92f91f1902",
         "741ea518ee031a43",
         "92acaee9c4397a15",
         "aeb831d00afaf3c4",
         "af96b890924d1287",
+        "b32db929ca6849ed",
         "b7025b291e831af2",
         "bc25c8cf48ee0eed",
         "e80f51916307a1ed",
         "ea202b8d8b85457e",
         "eca3f6d456c7109a",
+        "fa7030c98add4cfa",
     }
 )
 
@@ -300,6 +317,8 @@ def test_comparison_pages_are_the_only_copy_that_may_name_products() -> None:
     assert _comparison_copy("docs/guides/best-memory-for-claude-code.md")
     assert _comparison_copy("docs/guides/best-internal-docs-linked-to-code-for-coding-agents.md")
     assert _comparison_copy("docs/guides/best-knowledge-base-for-ai-coding-agents.md")
+    assert _comparison_copy("docs/guides/context-plane-for-enterprise-ai-agents.md")
+    assert _comparison_copy("docs/guides/best-context-plane-for-enterprise-ai-agents-in-2026.md")
     assert _comparison_copy("docs/faq.md")
     assert _comparison_copy("docs/use-cases/self-hosted-clickhouse.md")
     assert _comparison_copy("i18n/ja/docs/guides/loom-vs-mem0.md")

@@ -285,10 +285,12 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
     label = await label_scope.scope(input.org, [input.namespace])
     label_where = label_scope.namespaces_sql(label, params, table="loom.memory")
     names = label_scope.key_sql(label, params, table="loom.memory")
+    # Each row carries every column its trust fields fold (`pinned` among them), so the
+    # trust read reads no head beside it, which would leave out a requested version.
     pinned_rows = await ch.query_all(
         f"""
         SELECT memory_key, memory_type, value, recall_count, last_recalled_at, actor,
-               status, source_class, requires_review, verified_by, verified_sha256,
+               status, pinned, source_class, requires_review, verified_by, verified_sha256,
                verified_at, confirmed_at, content_sha256, source_resource_id, source_trace,
                conflict_with, memory_id, namespace, tags, files, user_id, agent, session_id,
                version, redacted_at, label_set_id, reach_removed
@@ -326,7 +328,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
     )
     # Neither the WHERE nor the ORDER BY reads the counters: raise only the rows served.
     await _raise_to_usage_totals(ch, input, pinned_rows)
-    pinned_rows, dropped = await current_file_rows(input.org, pinned_rows)
+    pinned_rows, dropped = await current_file_rows(input.org, pinned_rows, requested=True)
     fill.stale_dropped += dropped
     note_selected(input.namespace, pinned_rows)  # past the head filter: the rows served
     guidance, flags, upstream, trust = await recall_guidance_with_events(input.org, pinned_rows)
@@ -415,6 +417,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     # once and sorting the keys itself (groupArray keeps no order), and the read takes those
     # rows, filtered again since it resolves each key's version apart from the pick. has()
     # finds them through the primary key; `IN picked` would read the whole session.
+    # Each row carries every column its trust fields fold (`pinned` among them), so the
+    # trust read reads no head beside it, which would leave out a requested version.
     recent_rows = await ch.query_all(
         f"""
         WITH (
@@ -433,7 +437,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
         ) AS picked
         SELECT memory_key, memory_type, value, recall_count, evidence_count,
                last_recalled_at, actor,
-               status, source_class, requires_review, verified_by, verified_sha256,
+               status, pinned, source_class, requires_review, verified_by, verified_sha256,
                verified_at, confirmed_at, content_sha256, source_resource_id, source_trace,
                conflict_with, memory_id, namespace, tags, files, user_id, agent, session_id,
                version, redacted_at, label_set_id, reach_removed
@@ -446,7 +450,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     )
     await _raise_to_usage_totals(ch, input, recent_rows)
     most_recent_excerpt = ""
-    recent_rows, dropped = await current_file_rows(input.org, recent_rows)
+    recent_rows, dropped = await current_file_rows(input.org, recent_rows, requested=True)
     fill.stale_dropped += dropped
     note_selected(input.namespace, recent_rows)  # past the head filter: the rows served
     guidance, flags, upstream, trust = await recall_guidance_with_events(input.org, recent_rows)

@@ -19,7 +19,7 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -29,6 +29,7 @@ import server.memory.store as memory_repo
 from server.auth import namespace_labels
 from server.core import background, label_scope, pg
 from server.core.label_scope import ItemRef, label_identity
+from server.core.pg_lease import PublicationPending
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
 from server.memory.app import items_gone, labels
@@ -210,7 +211,9 @@ async def test_a_row_whose_item_left_is_found_listed_to_its_person_and_deleted(
     row = memory_repo.build_memory_version_row(
         plain, namespace=SHADOW, memory_id=kept, label_set_id=set_id, input_namespaces=list(entries)
     )
-    await memory_repo.insert_memory_versions([row])
+    # No lane publishes this database's commits; the heads the test reads hold the row.
+    with suppress(PublicationPending):
+        await memory_repo.insert_memory_versions([row])
     namespace_labels.drop_shadow_sets(org, SHADOW)
 
     since = int(time.time())

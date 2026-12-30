@@ -39,6 +39,7 @@ def ver(ref: upstream.RowRef, minutes: float, sha: str, **kw: Any) -> Version:
         content_sha256=sha,
         actor="human:a",
         memory_type=kw.pop("memory_type", "decision"),
+        namespace=ref.namespace,
         **kw,
     )
 
@@ -54,7 +55,8 @@ class Store:
     def __init__(self) -> None:
         self.versions = {NS: [WRITTEN, STOOD, REVISED], OTHER: [WRITTEN]}
         self.heads: dict[Any, tuple[str, int]] = {}
-        self.hidden: set[Any] = set()  # identities whose head the label scope leaves out
+        # (name, identity) of each head the label scope leaves out
+        self.hidden: set[Any] = set()
         self.texts: dict[int, str] = {}
         self.live: dict[str, Successor] = {"s1": SUCCESSOR}
         self.edges: list[Edge] = []
@@ -191,7 +193,7 @@ async def test_a_history_the_reader_may_not_read_is_not_answered(
 ) -> None:
     """Fails when a mark says what a decision hidden from its reader was about: the list of
     replaced decisions is one for every reader of the namespace."""
-    store.hidden = {hidden[1:]}
+    store.hidden = {(hidden.namespace, hidden[1:])}
     assert await _still() is None
 
 

@@ -192,7 +192,10 @@ async def test_another_namespace_neither_reads_a_held_value_nor_shares_its_held_
 
 @pytest.mark.asyncio
 async def test_a_sync_turn_masks_a_value_in_a_synced_document_and_counts_it(
-    control_plane_url: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+    control_plane_url: str,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    mint_test_token: Any,
 ) -> None:
     from server.clients import gdrive
     from server.core.secrets_at_rest import seal
@@ -217,8 +220,7 @@ async def test_a_sync_turn_masks_a_value_in_a_synced_document_and_counts_it(
     finally:
         await client.aclose()
     assert result.changed == 1, result.errors
-    tok = os.environ.get("LOOM_API_KEY")
-    headers = {"Authorization": f"Bearer {tok}"} if tok else {}
+    headers = {"Authorization": f"Bearer {mint_test_token(org=org)}"}
     async with httpx.AsyncClient(base_url=control_plane_url, headers=headers, timeout=30) as c:
         listed = await c.post("/v1/knowledge.source.list", json={"org": org, "namespace": ns})
         found = await c.post(

@@ -22,6 +22,7 @@ import pytest
 
 from server.code.app import bisect_causes
 from server.code.app.bisect_facts import _CUT, _DEADLINE
+from server.core import naming, request_work
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationDef
 from server.knowledge.app import item_links_read
@@ -209,6 +210,28 @@ async def test_a_link_whose_owner_the_caller_cannot_read_names_nothing(
     got = await causes(tracker)
 
     assert got == bisect_causes.IssueCauses() and tracker.reads == []
+
+
+async def test_a_cause_a_labelled_document_names_notes_its_row_on_the_run_s_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a cause served from a labelled document's link notes no row on the run's
+    record of the caller's reads: the bisect names pull request 77 the culprit on that
+    document's word, and a write drawn from the answer carries no label. A labelled link
+    whose pull request the tracker does not answer serves nothing and is noted nowhere."""
+    shadow = naming.shadow_of("pub")
+    names, unanswered = 7, 8  # the label sets of two documents, both readable
+    w = LinkWorld(shadows={shadow: (names, unanswered)})
+    for doc, label, n in (("docs/x.md", names, 77), ("docs/y.md", unanswered, 79)):
+        w.doc(doc, ns=shadow, label_set_id=label)
+        w.link(doc, ISSUE, pr(n), ns=shadow, relation="caused_by", asserter=BLOCK)
+    w.install_cause_read(monkeypatch)
+
+    with request_work.collect_served() as served:
+        got = await causes(Tracker(77))
+
+    assert (got.strong, got.leads) == ([77], [])
+    assert served.label_sets == {(shadow, names)}
 
 
 async def test_a_busy_cause_reads_whole_in_pages_each_past_the_last(

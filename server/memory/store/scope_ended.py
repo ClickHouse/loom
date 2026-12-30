@@ -126,7 +126,9 @@ async def scoped_lines(
     `scope`, those of its newest rows first, at most `SCOPED_LINES_LIMIT`."""
     params: dict[str, Any] = {"org": org}
     sql = _SCOPED_LINES_SQL.replace("{scope}", scope_and(scope, params))
-    sql = await label_scope.filled(sql, params, org=org, targets=[ns])
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[ns], table="loom.memory", requested=False
+    )
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         ScopedLine(
@@ -182,7 +184,9 @@ async def own_scoped_rows(
     repository `repo` (10 hex digits; '' = any)."""
     params: dict[str, Any] = {"org": org, "actors": list(actors), "repo_tag": f"repo:{repo}"}
     sql = _OWN_SCOPED_SQL.replace("{scope}", scope_and(scope, params))
-    sql = await label_scope.filled(sql, params, org=org, targets=[ns])
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[ns], table="loom.memory", requested=False
+    )
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [
         OwnScopedRow(

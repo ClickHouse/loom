@@ -244,7 +244,7 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
         assert str(refused.value).startswith(f"the bundle's manifest.json names {quoted(org)}: ")
     for other, says in (
         # an older build's bundle, whose refusals name no org
-        ({"version": 3}, "^the bundle is version 3; this build reads 4, 5 and 6$"),
+        ({"version": 3}, "^the bundle is version 3; this build reads 4, 5, 6, 7, 8 and 9$"),
         ({"version": 3, "source": None}, "^the bundle is version 3;"),
         ({"format": "x"}, "^the bundle is not a loom-instance-bundle$"),
     ):
@@ -546,7 +546,10 @@ def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land() -> None:
         assert {ln.split()[1] for ln in lines_shown if "self-join" in ln} == joins, policy
 
 
-def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(
+    tmp_path: Path, mirrored: bool
+) -> None:
     """`pack` writes a bundle as one tar, which `unpack` reads back into the same bundle, its
     files 0600; so does a tar `tar -C <bundle> -cf` made, on macOS with its AppleDouble
     members. A member that is no file of a bundle (another name, a link, a path out of the
@@ -556,10 +559,18 @@ def test_a_bundle_travels_as_one_tar_and_unpacks_only_its_own_files(tmp_path: Pa
 
     from server.cli.instance_bundle import pack, unpack
 
-    w = BundleWriter(tmp_path / "b")
+    w = BundleWriter(tmp_path / "b", with_activity=mirrored, with_mirrored_turns=mirrored)
+    if mirrored:
+        for section in ("turns", "todos", "review_tasks", "mirrored_turns"):
+            with w.section(section) as sink:
+                sink.write({"id": "1"})
     sha = w.original(b"# Runbook\n")
     _finish(w, {"source": {"deployment_id": SOURCE}})
     written = Bundle.open(tmp_path / "b")
+    if mirrored:
+        written.manifest["sections"]["mirrored_turns"]["rows"] = 0
+        with pytest.raises(BundleError, match="row count"):
+            next(written.records("mirrored_turns"))
     packed = io.BytesIO()
     pack(tmp_path / "b", packed)
     by_tar = io.BytesIO()
@@ -651,7 +662,9 @@ def test_a_bundle_holding_a_lone_surrogate_is_refused(tmp_path: Path) -> None:
     bytes no UTF-8 holds: a record or a manifest holding either refuses the bundle, and an
     escaped pair is its character."""
     bundle = Bundle(
-        tmp_path, {"version": VERSION, "sections": {"memories": {"file": "memories.jsonl.gz"}}}, ""
+        tmp_path,
+        {"version": VERSION, "sections": {"memories": {"rows": 2, "file": "memories.jsonl.gz"}}},
+        "",
     )
     for lone in ("\\ud800", "\\uDC00"):
         with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
@@ -690,7 +703,9 @@ def test_a_record_past_its_bound_or_not_an_object_refuses_the_bundle(
 
     monkeypatch.setattr(instance_bundle, "_RECORD_MAX", 16)
     bundle = Bundle(
-        tmp_path, {"version": VERSION, "sections": {"memories": {"file": "memories.jsonl.gz"}}}, ""
+        tmp_path,
+        {"version": VERSION, "sections": {"memories": {"rows": 2, "file": "memories.jsonl.gz"}}},
+        "",
     )
     for body, why in (
         ('{"k": "ok"}\n{"k": "past the bound"}\n', "holds a record past 16 bytes"),
@@ -759,7 +774,9 @@ async def test_a_coroutine_reading_a_section_lets_the_event_loop_run(tmp_path: P
     with gzip.open(tmp_path / "memories.jsonl.gz", "wt") as fh:
         fh.writelines(json.dumps({"i": i}) + "\n" for i in range(20))
     bundle = Bundle(
-        tmp_path, {"version": VERSION, "sections": {"memories": {"file": "memories.jsonl.gz"}}}, ""
+        tmp_path,
+        {"version": VERSION, "sections": {"memories": {"rows": 20, "file": "memories.jsonl.gz"}}},
+        "",
     )
     ticks = 0
 
@@ -3668,14 +3685,18 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
         monkeypatch.setattr(imp, name, fake)
     monkeypatch.setattr(imp, "build_plan", lambda *_: plan)
     monkeypatch.setattr(imp, "plan_lines", lambda *_: ["plan d1"])
-    stale = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d0")
+    stale = argparse.Namespace(
+        bundle="b", map=None, defer_wider_access=False, dry_run=False, expect_plan="d0"
+    )
     assert instance.cmd_import(stale) == 2 and accepted == []  # `apply` would raise
     assert loaded == [["a", "b"]]
     # Outside the run the value is refused as too long to check, without the regex run.
     assert asyncio.run(blacklist_guard.find_match(org="t", namespace="n", value=over))
     said = capsys.readouterr()
     assert said.out == "plan d1\n" and "--expect-plan 'd0' is not this plan (d1)" in said.err
-    args = argparse.Namespace(bundle="b", map=None, dry_run=False, expect_plan="d1")
+    args = argparse.Namespace(
+        bundle="b", map=None, defer_wider_access=False, dry_run=False, expect_plan="d1"
+    )
     with pytest.raises(SystemExit, match="ab12.*the import stopped part way; run it again"):
         instance.cmd_import(args)
 
@@ -3689,14 +3710,16 @@ def test_the_import_command_names_the_bundle_whose_record_it_refuses(
     from server.cli import _ch, instance
     from server.cli import instance_import as imp
 
-    async def refused(*_: Any) -> Any:
+    async def refused(*_: Any, **__: Any) -> Any:
         raise BundleError("section 'memories' holds a record that is not a JSON object")
 
     monkeypatch.setattr(Bundle, "open", lambda _: SimpleNamespace(manifest={}))
     monkeypatch.setattr(_ch, "run_connected", lambda run, orgs: asyncio.run(run(None)))
     monkeypatch.setattr(org_quota, "load_once", _no_org_limits)  # no limit to read
     monkeypatch.setattr(imp, "plan_import", refused)
-    args = argparse.Namespace(bundle="b", map=None, dry_run=True, expect_plan="")
+    args = argparse.Namespace(
+        bundle="b", map=None, defer_wider_access=False, dry_run=True, expect_plan=""
+    )
     said = "^b: section 'memories' holds a record that is not a JSON object$"
     with pytest.raises(SystemExit, match=said):
         instance.cmd_import(args)
@@ -3707,7 +3730,9 @@ def test_the_import_command_names_the_bundle_it_could_not_open(tmp_path: Path) -
 
     from server.cli import instance
 
-    args = argparse.Namespace(bundle=tmp_path, map=None, dry_run=True, expect_plan="")
+    args = argparse.Namespace(
+        bundle=tmp_path, map=None, defer_wider_access=False, dry_run=True, expect_plan=""
+    )
     said = f"^{re.escape(str(tmp_path))}: the bundle has no manifest.json: "
     with pytest.raises(SystemExit, match=said):
         instance.cmd_import(args)
@@ -4143,12 +4168,43 @@ def test_activity_sections_are_required_and_history_is_independent(
         _finish(w, meta)
     with w.section("todos"):
         pass
+    with w.section("review_tasks"):
+        pass
     _finish(w, meta)
     bundle = Bundle.open(w.out)
     assert bundle.manifest["version"] == ACTIVITY_VERSION
     assert carries_history(bundle.manifest) is history
     assert bundle.rows("turns") == 1
     assert bundle.rows("todos") == 0
+    assert bundle.rows("review_tasks") == 0
+
+
+def test_saved_activity_requires_a_mapped_user() -> None:
+    from server.cli import instance_activity as activity
+
+    d = NsDecision("acme", "n", "acme", "west", "merge")
+    row = {
+        "agent": "a",
+        "thread_id": "thread",
+        "msg_id": "msg",
+        "role": "user",
+        "content": "hello",
+        "ts": AT,
+        "tokens": 1,
+        "writer": "human:reader",
+        "user_id": "person",
+        "is_saved": True,
+        "saved_at": AT,
+    }
+    turn = activity._turn("s", d, row, user="mapped")
+    assert turn.user_id == "mapped"
+    assert activity._turn("s", d, row, user="x" * 256).user_id == "x" * 256
+    with pytest.raises(TransferRefused, match="256"):
+        activity._turn("s", d, row, user="x" * 257)
+    with pytest.raises(BundleError, match="saved"):
+        activity._turn("s", d, row, user="-")
+    with pytest.raises(BundleError, match="saved"):
+        activity._turn("s", d, {**row, "saved_at": None}, user="mapped")
 
 
 def test_activity_replays_in_separate_threads_and_inboxes_without_source_permissions() -> None:

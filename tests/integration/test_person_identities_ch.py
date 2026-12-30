@@ -127,7 +127,7 @@ async def _chat_thread(org: str) -> str:
         for n, member in enumerate(people)
     ]
     return await _speakers.rendered_thread(
-        _speakers.source(org, NS, "chat", "slack"),
+        replace(_speakers.source(org, NS, "chat", "slack"), identity_stream=True),
         messages,
         people,
         team="T0123ABCD",
@@ -150,7 +150,8 @@ async def _tracker_issue(org: str) -> str:
     """An issue the first tracker author opened and the second answered, built and written
     as the tracker's sync writes one; its address."""
     src = _speakers.source(org, NS, "tracker", "linear")
-    src = replace(src, items=[{"type": "workspace", "include": ["issues"]}])
+    issues = [{"type": "workspace", "include": ["issues"]}]
+    src = replace(src, items=issues, identity_stream=True)
     opener, other = (
         {"id": a["store_id"], "displayName": a["name"], "app": False}
         for a in FIXTURE["tracker_authors"]

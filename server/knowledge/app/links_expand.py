@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from server.auth import reach
-from server.core import request_work
+from server.core import naming, request_work
 from server.core.background import bounded_gather
 from server.core.ch import plain_reads, query_tag
 from server.core.diagnostics import private_work
@@ -179,11 +179,18 @@ def following(
 
 def _hit_at(hit: Any, namespace: str) -> HitAt:
     """The item a hit names: a search model of a mirrored copy knows where the copy is
-    stored; any other hit only the namespace and address it shows (none: no link names
-    it)."""
+    stored, and so does a hit of a labelled document, which names the derived shadow
+    that stores it until the reply presents its target: it is placed there and shown,
+    as its fetch is, in the target. Any other hit knows only the namespace and address
+    it shows (none: no link names it)."""
     if isinstance(hit, _SearchHit):
-        return HitAt(hit.namespace, hit.source_uri, hit._stored_at)
-    return HitAt(str(hit.get("namespace") or namespace), str(hit.get("source_uri") or ""))
+        ns, uri, stored = hit.namespace, hit.source_uri, hit._stored_at
+    else:
+        ns, uri = str(hit.get("namespace") or namespace), str(hit.get("source_uri") or "")
+        stored = None
+    if naming.is_shadow(ns):
+        return HitAt(naming.target_of(ns), uri, stored or (ns, uri))
+    return HitAt(ns, uri, stored)
 
 
 def _privately() -> AbstractContextManager[None]:

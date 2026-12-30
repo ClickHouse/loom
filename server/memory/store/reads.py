@@ -676,6 +676,7 @@ async def live_heads(
     strong: bool,
     ch: _CHClient | None = None,
     own_actor: str = "",
+    label: LabelScope | None = None,
 ) -> list[IdHead]:
     """The head of each key of `org` whose newest row carries one of `ids`, deleted,
     rejected and redacted heads included: a namespace that holds an id under two keys
@@ -685,9 +686,11 @@ async def live_heads(
     A head the request's label scope leaves out is absent, unless `own_actor`, a write's
     writer, wrote it in a derived shadow (`label_scope.OWN_ACTOR_COLUMNS`):
     - `namespaces` given: the heads in these and their readable shadows, the same names
-      under either authority, judged by the request's scope of them; an empty list reads
-      none. On ClickHouse the namespaces go a form field a statement, and each head is
-      judged after its version is resolved (`label_scope.admits`).
+      under either authority, judged by the request's scope of them, or by `label`, a
+      scope of them no wider than the request's, when given; an empty list reads none. On
+      ClickHouse the namespaces go a form field a statement, and each head is judged
+      after its version is resolved (`label_scope.admits`); Postgres binds the scope in
+      its statement (`label_scope.pg_namespaces`), and its heads carry no label column.
     - None: the heads of every namespace of `org` under the request's org-wide scope.
       While that scope leaves rows out, the heads carry their label columns and each is
       judged by its own namespace's scope (`_readable`). An org-wide read serves no shadow
@@ -703,7 +706,8 @@ async def live_heads(
             continue
     if not wanted or (namespaces is not None and not namespaces):
         return []
-    label = await label_scope.scope(org, namespaces)
+    if label is None:
+        label = await label_scope.scope(org, namespaces)
     if pg.enabled():
         heads = await pg_memory.live_heads(org, sorted(wanted), label, own_actor=own_actor)
         if label.targets is not None:
@@ -974,6 +978,47 @@ async def heads_by_ids(
     served = {given: head for given, head in heads.items() if label_scope.admits(head, label)}
     for head in served.values():
         audit_label.note(head)
+    return served
+
+
+async def served_heads_by_ids(
+    org: str,
+    namespace: str,
+    memory_ids: Sequence[str],
+    label: LabelScope,
+    *,
+    strong: bool,
+    ch: _CHClient | None = None,
+) -> dict[str, MemoryRow]:
+    """The live head of each of `memory_ids` (dashed UUIDs, at most `LIVE_HEADS_IDS_MAX`)
+    under `namespace` or its derived shadow that `label`, a scope of `namespace` no wider
+    than the request's, admits, keyed by the id: the newest of an id held under both names,
+    each under the name it is stored in, where a write settles it. `strong` reads with
+    sequential consistency, for a write that acts on the heads.
+
+    The heads are found in one statement under `label` (`live_heads`), and only those it
+    admits are read whole, under their names (`heads_by_ids_for_write`), so a head the
+    caller may not read costs no statement of its own: the statements depend on the heads
+    served alone. Each head served is noted for the request's audit rows that name it
+    (`audit_label.note`). An id held under two keys of one name answers with that name's
+    newest head of it, as a write by id lands on it: a newer one `label` leaves out leaves
+    the id out."""
+    heads = await live_heads(org, memory_ids, [namespace], strong=strong, ch=ch, label=label)
+    by_name: dict[str, set[str]] = {}
+    for head in heads:
+        if head.tombstoned_at is None:
+            by_name.setdefault(head.namespace, set()).add(head.memory_id)
+    served: dict[str, MemoryRow] = {}
+    for name, ids in sorted(by_name.items()):
+        rows = await heads_by_ids_for_write(org, name, sorted(ids), ch=ch, strong=strong)
+        for mid, row in rows.items():
+            # Judged again: the head may have moved since it was found.
+            if label_scope.admits(row, label, table="loom.memory") and (
+                mid not in served or row.version > served[mid].version
+            ):
+                served[mid] = row
+    for row in served.values():
+        audit_label.note(row)
     return served
 
 
@@ -1267,23 +1312,60 @@ async def _head_columns(
     )
 
 
-async def guidance_heads(
-    keys: Sequence[IdentityKey], *, label: LabelScope | None = None
+async def _served_heads(
+    keys: Sequence[IdentityKey], columns: tuple[str, ...], *, requested: bool = False
 ) -> dict[IdentityKey, dict[str, Any]]:
-    """Current guidance metadata. The heads Postgres serves also carry the procedure
-    lifecycle fields; from ClickHouse a reader that decides a procedure's guidance reads
-    them apart (`procedure_fields`). With `label`, the request's label scope, a head it
-    leaves out is not read: a reader that found its rows under that scope reads their heads
-    under it too, so a version written since under a set the request lacks lends nothing."""
+    """`columns` of each head of `keys` the request may read, by identity key: those the
+    request's label condition keeps over the targets of the keys' stored namespaces
+    (`label_scope.where_stored`), on `loom.memory`'s rules (the sets read on the request's
+    own rows alone included). With `requested` False, no version an open publication
+    request lets in, which no read beside the rows an answer serves reads; True for a
+    reader whose rows were read with them, so a requested version it served keeps its
+    head. One statement for each org the keys name, and none for no key."""
+    out: dict[IdentityKey, dict[str, Any]] = {}
+    for org, of_org in groupby(sorted(set(keys)), key=itemgetter(0)):
+        part = list(of_org)
+        if pg.enabled():
+            out |= await pg_memory.guidance_heads_in(org, part, columns, requested=requested)
+            continue
+        params: dict[str, Any] = {}
+        where = await label_scope.where_stored(
+            params,
+            org=org,
+            stored=[k[1] for k in part],
+            table="loom.memory",
+            requested=requested,
+        )
+        rows = await _head_columns(part, ", ".join(columns), where, params)
+        out |= {identity_key(r): r for r in rows}
+    return out
+
+
+async def guidance_heads(
+    keys: Sequence[IdentityKey], *, requested: bool = False
+) -> dict[IdentityKey, dict[str, Any]]:
+    """Current guidance metadata of the heads of `keys` the request may read
+    (`_served_heads`): a reader that found its rows under the request's label condition
+    reads their heads under it too, so a version written since under a set the request
+    does not read lends no field, and its key answers as one with no head, in the same
+    statement. The heads Postgres serves also carry the procedure lifecycle fields; from
+    ClickHouse a reader that decides a procedure's guidance reads them apart
+    (`procedure_fields`). A reader that tests each head's label columns itself reads
+    `judged_heads`. `requested` as in `_served_heads`: True for a reader whose rows let in
+    the versions an open publication request names (`for_file.current_file_rows`)."""
+    return await _served_heads(keys, _GUIDANCE_COLUMNS, requested=requested)
+
+
+async def judged_heads(keys: Sequence[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+    """`guidance_heads` of every head of `keys`, whatever the request may read: for a
+    reader that tests each head's label columns itself (`label_scope.admits`) and serves
+    none the test leaves out, as a parked search page's label test does
+    (`guidance._label_denied`)."""
     if not keys:
         return {}
     if pg.enabled():
-        if label is None:
-            return await pg_memory.guidance_heads(keys, _GUIDANCE_COLUMNS)
-        return await pg_memory.guidance_heads_in(keys, _GUIDANCE_COLUMNS, label)
-    params: dict[str, Any] = {}
-    where = "" if label is None else label_scope.namespaces_sql(label, params)
-    rows = await _head_columns(keys, ", ".join(_GUIDANCE_COLUMNS), where, params)
+        return await pg_memory.guidance_heads(keys, _GUIDANCE_COLUMNS)
+    rows = await _head_columns(keys, ", ".join(_GUIDANCE_COLUMNS))
     return {identity_key(r): r for r in rows}
 
 
@@ -1312,15 +1394,10 @@ _DATE_COLUMNS = ("valid_at", "created_at")
 async def row_dates(
     keys: Sequence[IdentityKey],
 ) -> dict[IdentityKey, tuple[datetime | None, datetime | None]]:
-    """Each head's (valid_at, created_at) by identity key, read as `guidance_heads` reads
-    the head; a key with no row is absent."""
-    if not keys:
-        return {}
-    if pg.enabled():
-        heads = await pg_memory.guidance_heads(keys, _DATE_COLUMNS)
-        return {k: (h.get("valid_at"), h.get("created_at")) for k, h in heads.items()}
-    rows = await _head_columns(keys, ", ".join(_DATE_COLUMNS))
-    return {identity_key(r): (r["valid_at"], r["created_at"]) for r in rows}
+    """Each head's (valid_at, created_at) by identity key, of the heads `guidance_heads`
+    reads; a key with no head the request may read is absent."""
+    heads = await _served_heads(keys, _DATE_COLUMNS)
+    return {k: (h.get("valid_at"), h.get("created_at")) for k, h in heads.items()}
 
 
 async def clickhouse_head_versions(
@@ -1643,9 +1720,11 @@ def _current(r: dict[str, Any], now: datetime) -> bool:
     )
 
 
-def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
+def _kind_head(r: dict[str, Any]) -> record_kinds.KindHead:
+    """A row read at a namespace's keys, under the namespace it is stored in, a derived
+    shadow's with its label set: a read that serves it notes both for its run's record."""
     return record_kinds.KindHead(
-        namespace=namespace,
+        namespace=str(r["namespace"]),
         agent=str(r["agent"]),
         user_id=str(r["user_id"]),
         session_id=str(r["session_id"]),
@@ -1661,6 +1740,7 @@ def _kind_head(namespace: str, r: dict[str, Any]) -> record_kinds.KindHead:
         text=claim_text(str(r["head_value"]))[:KIND_HEAD_TEXT_CHARS],
         reach_removed=tuple(r.get("reach_removed") or ()),
         source_class=str(r["source_class"]),
+        label_set_id=int(r.get("label_set_id") or 0),
     )
 
 
@@ -1676,9 +1756,10 @@ async def kind_heads(
 ) -> list[record_kinds.KindHead]:
     """The live, served rows at `keys` inside `scope`, of every identity, with their type,
     tags, writer, creation time, removal entries, class and the first 400 characters of
-    their value. With `held`, every row there that holds its value instead (`VALUE_STATUSES`: a
-    duplicate or a proposal too), expired or past its validity or not, as a worklist
-    ranking lists them.
+    their value, each under the namespace it is stored in, a derived shadow's row with its
+    label set, which a read that serves it notes for its run's record. With `held`, every
+    row there that holds its value instead (`VALUE_STATUSES`: a duplicate or a proposal
+    too), expired or past its validity or not, as a worklist ranking lists them.
     At most `KIND_HEADS_PER_KEY` rows a key, by (agent, user_id, session_id); the row of
     the identity `first` names leads its key, so the cut never drops it. A row the
     namespace's label scope leaves out is not read; a write that derives what it sets from
@@ -1783,7 +1864,7 @@ async def _kind_heads(
     if served:
         for r in rows:
             audit_label.note({**r, "org": org})
-    return [_kind_head(namespace, r) for r in rows]
+    return [_kind_head(r) for r in rows]
 
 
 # not settings: a user's experiment keys read in one namespace, and the namespaces read
@@ -2280,6 +2361,74 @@ async def label_heads_by_keys(
             columns=", ".join(_LABEL_HEAD_COLUMNS),
         )
         return await _located(ch or _default_client(), body, params, memory_keys, strong=True)
+
+
+# The key, version and label columns of each head of the cited keys in a derived shadow,
+# under every identity the request reads and under any label.
+_CITED_ROWS_SQL = """
+        SELECT DISTINCT namespace, memory_key, version, label_set_id, input_namespaces,
+               reach_removed
+        FROM loom.memory FINAL
+        WHERE org = {org:String}
+          AND namespace = {shadow:String}
+          AND memory_key IN {keys:Array(String)}
+          AND tombstoned_at IS NULL
+          AND label_set_id != 0
+          /*scope*/
+        LIMIT {lim:UInt32}
+    """
+# The cited heads' rows one write's label reads in one shadow. More raise: a row left out
+# could be a head whose label the write must carry.
+_CITED_ROWS_MAX = 20_000  # not a setting: a scale bound
+
+
+async def label_rows_by_keys(
+    org: str,
+    shadow: str,
+    memory_keys: list[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The distinct key, version and label columns (`namespace`, `memory_key`, `version`,
+    `label_set_id`, `input_namespaces`, `reach_removed`) of the heads of `memory_keys` in
+    the derived shadow `shadow`, under any identity `scope` reads and under any label: the
+    cited heads whose sets a write's label checks, and whose removals decide whether it
+    reads them (`namespace_labels.citing`), and by key and version whether a head was
+    stored since. Located with sequential consistency in a decision statement, as
+    `label_heads_by_keys` locates the heads; under the Postgres authority from the
+    authority's heads. Raises `RuntimeError` past `_CITED_ROWS_MAX` rows, which the write
+    refuses as unread."""
+    if not memory_keys:
+        return []
+    with query_step_tag("cited_label_rows"), decision_reads():
+        if pg.enabled():
+            return await pg_memory.cited_label_rows(
+                org, shadow, memory_keys, scope=scope, cap=_CITED_ROWS_MAX
+            )
+        params: dict[str, Any] = {
+            "org": org,
+            "shadow": shadow,
+            "keys": memory_keys,
+            "lim": _CITED_ROWS_MAX + 1,
+        }
+        sql = _CITED_ROWS_SQL.replace("/*scope*/", scope_and(scope, params))
+        if read_your_writes_enabled():
+            sql = _sequential(sql)
+        rows = await (ch or _default_client()).query_all(sql, params=params)
+    if len(rows) > _CITED_ROWS_MAX:
+        raise RuntimeError(f"the cited keys hold more than {_CITED_ROWS_MAX} heads in a shadow")
+    return [
+        {
+            "namespace": str(r["namespace"]),
+            "memory_key": str(r["memory_key"]),
+            "version": int(r["version"]),
+            "label_set_id": int(r["label_set_id"]),
+            "input_namespaces": [str(e) for e in r["input_namespaces"] or ()],
+            "reach_removed": [str(e) for e in r["reach_removed"] or ()],
+        }
+        for r in rows
+    ]
 
 
 def _keys_locate(
@@ -2790,11 +2939,11 @@ async def find_related_by_entities(
     expired rows answers (`get_by_key` with `include_expired=False`, `WILDCARD_KEY_ORDER`),
     under the same label condition: that of `loom.memory`, which reads the sets the caller
     reads on its own rows alone and the versions a publication request lets in. The scan
-    and the head read for trust fields (`guidance_heads(label=)`) test `LabelScope.shadows`
-    alone, and the excerpt fetch names only the shadows those sets reach (`key_sql`), so a
-    row the caller reads only on its own rows or through a publication request is no
-    match; the three change together, since a match the scan let in that the fetch does
-    not name gets no excerpt and drops.
+    tests `LabelScope.shadows` alone, and the excerpt fetch names only the shadows those
+    sets reach (`key_sql`), so a row the caller reads only on its own rows or through a
+    publication request is no match; the two change together, since a match the scan let
+    in that the fetch does not name gets no excerpt and drops. A matched decision's head
+    is read for its trust fields under the request's condition (`guidance_heads`).
     """
     ch = ch or _default_client()
     label = await label_scope.scope(identity.org, [identity.namespace])

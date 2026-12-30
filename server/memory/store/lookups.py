@@ -137,7 +137,9 @@ async def find_by_identifier(
     # fact leg's terms (`user_session_bounds`). TTL drop mirrors the main leg too.
     ident_where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(
+            params, org=org, targets=[namespace], table="loom.memory_embeddings"
+        ),
         "scope = {scope:String}",
         "tombstoned_at IS NULL",
         "embedding_dim > 0",
@@ -530,7 +532,9 @@ async def find_chunks_by_identifier(
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     for i, v in enumerate(ids):
         params[f"id{i}"] = v
-    condition, names = await label_scope.terms(params, org=org, targets=[namespace])
+    condition, names = await label_scope.terms(
+        params, org=org, targets=[namespace], table="loom.memory_chunks"
+    )
     where = ["tombstoned_at IS NULL", "embedding_dim > 0"]
     if scope == "private" and agent not in ("*", "-"):
         where.append("agent = {agent:String}")
@@ -618,7 +622,8 @@ async def find_chunks_by_session_date(
     label = await label_scope.scope(org, [namespace])
     # The session digests hold no label column: they take the namespace names alone, and
     # the chunks they date take the whole condition.
-    digests = f"org = {{org:String}} AND {label_scope.key_sql(label, params)}"
+    names = label_scope.key_sql(label, params, table="loom.memory_chunks")
+    digests = f"org = {{org:String}} AND {names}"
     chunk_terms = ["c.tombstoned_at IS NULL", "c.embedding_dim > 0"]
     if scope == "private" and agent not in ("*", "-"):
         chunk_terms.append("c.agent = {agent:String}")
@@ -626,14 +631,14 @@ async def find_chunks_by_session_date(
     chunk_terms.extend(user_session_bounds(user_id, session_id, session_ids, params, alias="c"))
     where = [
         "c.org = {org:String}",
-        label_scope.namespaces_sql(label, params, alias="c"),
+        label_scope.namespaces_sql(label, params, alias="c", table="loom.memory_chunks"),
         *chunk_terms,
         "toDate(ss.session_date) BETWEEN toDate({d0:String}) AND toDate({d1:String})",
     ]
     # The subquery runs before FINAL: the chunks' names alone, and no digest's date.
     chunk_where = [
         "c.org = {org:String}",
-        label_scope.key_sql(label, params, alias="c"),
+        label_scope.key_sql(label, params, alias="c", table="loom.memory_chunks"),
         *chunk_terms,
     ]
     qv = [float(x) for x in (query_embedding or []) if isinstance(x, (int, float))]
@@ -741,7 +746,9 @@ async def find_by_key_facet(
         params[f"fx{i}"] = f"_{f}"
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(
+            params, org=org, targets=[namespace], table="loom.memory_embeddings"
+        ),
         "scope = {scope:String}",
         "tombstoned_at IS NULL",
         "embedding_dim > 0",
@@ -839,7 +846,9 @@ async def find_by_key_prefix(
         params[f"px{i}"] = f"{normalize_key_prefix(pf)}_"
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(
+            params, org=org, targets=[namespace], table="loom.memory_embeddings"
+        ),
         "scope = {scope:String}",
         "tombstoned_at IS NULL",
         "embedding_dim > 0",
@@ -945,7 +954,9 @@ async def find_by_content_terms(
     )
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=org, targets=[namespace]),
+        await label_scope.where(
+            params, org=org, targets=[namespace], table="loom.memory_embeddings"
+        ),
         "scope = {scope:String}",
         "tombstoned_at IS NULL",
         "embedding_dim > 0",

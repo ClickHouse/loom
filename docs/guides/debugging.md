@@ -55,9 +55,23 @@ which runs in Loom's process, or at a Postgres connection outside the pool, such
 write waiting for its source's lock. A call over MCP gets no header, and a request that
 reads below the whole namespace (a token pinned to a user, or an `own_user` or `own_session`
 [read scope](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace)) or is
-[marked](../architecture/live-broker.md#marked-requests) gets no `ch` or `pg` part; every
-request's ledger row carries the same figures as `out_provider_wait_ms`, `out_ch_*`,
-`out_pg_statements` and `out_pg_elapsed_ms`.
+[marked](../architecture/live-broker.md#marked-requests) gets no `ch` or `pg` part. The
+ledger row of a request that reads the whole namespace, of an MCP call, of a narrowed
+request and of a marked one carries the same figures as `out_provider_wait_ms`,
+`out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
+
+A request that Loom omits the database details for because of a live mirror, a cleared
+namespace or `audit.list` (above) is a held request, over HTTP and MCP alike. Its ledger
+row leaves out the statement figures: it has no `out_ch_statements`, `out_ch_read_rows`,
+`out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`,
+`out_pg_elapsed_ms` or `out_pg_wait_ms`. Each refused statement and each connection
+checkout adds to the last two, so they grow with the statements. An admin of the namespace
+reads that row through `erasure.export`, and its bytes read would count rows its caller
+may not be admitted to. `latency_ms`, `out_provider_wait_ms`, the stage timings
+(`out_stage_ms`), `out_ch_share_wait_ms` and `out_ch_share_peak` stay. An operator finds a
+held request's statements in `system.query_log` by its request id
+([below](#2-join-the-request-across-systems)). An absent entry reads as not recorded,
+never as 0.
 
 ## 2. Join the request across systems
 

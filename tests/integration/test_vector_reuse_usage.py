@@ -21,7 +21,7 @@ import httpx
 import pytest
 
 from tests.integration._resources import unique_org
-from tests.integration._sources import CONFIG, put_source
+from tests.integration._sources import ATTESTED, CONFIG, put_source
 from tests.unit.embedder_tokens import TokenEmbedder
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -174,8 +174,9 @@ async def test_a_sync_books_its_embedding_spend_and_an_unchanged_resync_none(
             "credential_enc": seal("knowledge_sources.credential", KEY),
             "created_by": "ana@example.com",
             "active": True,
-            # The decisions pass would spend tokens of its own on the documents.
-            "options_json": json.dumps({"mine_decisions": False}),
+            # The decisions pass would spend tokens of its own on the documents. A Drive
+            # source is rolling unless attested, and a rolling one reuses no vector.
+            "options_json": json.dumps({"mine_decisions": False, "kind_options": ATTESTED}),
         },
     )
     token = mint_test_token(org=org, namespaces=[NS])

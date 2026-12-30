@@ -76,7 +76,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, cast,
 from urllib.parse import urlencode
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
-from server.auth.namespace_labels import LabelStateUnavailable
+from server.auth.namespace_labels import LabelSetsPastBound, LabelStateUnavailable
 from server.core import (
     audit_label,
     grant_cache,
@@ -88,6 +88,7 @@ from server.core import (
     request_work,
 )
 from server.core.background import bounded_gather, gather_or_cancel
+from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
     RUN_INCOMPLETE_NEXT_STEP,
@@ -638,6 +639,8 @@ async def _read_label(
         raise ValidationError(DECLARES_DERIVATION_TEXT, reason="declares_derivation_required")
     try:
         ev, facts, found = await _evidence(ctx, p, declared, items=per_item)
+    except LabelSetsPastBound:
+        raise  # the same write meets it again: no derivation is pending
     except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     if found.cited and not per_item:
@@ -1776,26 +1779,34 @@ async def kept_user(ctx: WriteContext | None, label: LabelSet | None, user_id: s
     return None if handle.lower() == user_id.lower() else handle
 
 
+def over_other_side(pair: Pair[Any], head: Any, *, kept: bool) -> bool:
+    """Whether a keyed write's row, a kept one when `kept`, would land on the live `head`
+    of `pair` under its name and identity, one row key, and rewrite a version it does not
+    revise: a kept row over the shared version, and any row over a kept version other
+    than the request's own (`pair.kept`), or over its own one when the row is not kept
+    and the request is served, or compared against, the shared version (`pair.served`).
+    A request's own kept version takes its kept revision and the labelled one of a
+    request served it. A deleted `head` is none: a memory row's deletion is its
+    `tombstoned_at`, a document's its `superseded_at`."""
+    if head is None or any(
+        rules.column(head, deleted) is not None for deleted in ("tombstoned_at", "superseded_at")
+    ):
+        return False
+    if pair.kept_version(head):
+        return not (head is pair.kept and (kept or head is pair.served))
+    return kept
+
+
 def refuse_over_other_side(
     pair: Pair[Any], head: Any, label: LabelSet | None, *, document: bool = False
 ) -> None:
-    """Refuse a keyed write whose row would land on the live `head` under its name and
-    identity, one row key, when that would rewrite a version it does not revise: a kept
-    row over the shared version, and any row over a kept version other than the request's
-    own (`pair.kept`), or over its own one when its row is not kept and the request is
-    served, or compared against, the shared version (`pair.served`). A request's own kept
-    version takes its kept revision and the labelled one of a request served it. Nothing
-    is stored, and each version stays as it was. The refusal is 422 `kept_beside_shared`,
-    or `row_key_held` when the request does not read `head` (`Pair.admitted`): that one
-    confirms a version it does not read holds the row key, and names nothing else of it.
-    `document` words it for a document's address."""
-    if head is None or rules.column(head, "tombstoned_at") is not None:
-        return
-    kept = is_kept(label)
-    if pair.kept_version(head):
-        if head is pair.kept and (kept or head is pair.served):
-            return
-    elif not kept:
+    """Refuse a keyed write of `label` whose row would rewrite the live `head`, a version
+    it does not revise (`over_other_side`). Nothing is stored, and each version stays as
+    it was. The refusal is 422 `kept_beside_shared`, or `row_key_held` when the request
+    does not read `head` (`Pair.admitted`): that one confirms a version it does not read
+    holds the row key, and names nothing else of it. `document` words it for a
+    document's address."""
+    if not over_other_side(pair, head, kept=is_kept(label)):
         return
     if not pair.admitted((head,)):
         text = DOCUMENT_ROW_KEY_HELD_TEXT if document else ROW_KEY_HELD_TEXT
@@ -2249,24 +2260,70 @@ async def _cited_items(org: str, rows: Sequence[Mapping[str, Any]]) -> tuple[Ite
     return tuple(sorted(found))
 
 
+async def _cited_rows(org: str, namespace: str, keys: list[str]) -> list[dict[str, Any]]:
+    """The key, version and label columns of the live heads at `keys` in `namespace`'s
+    derived shadow, under any identity the request's scope reads and under any label
+    (`memory_repo.label_rows_by_keys`), read as private work: a hidden head there must add
+    to no count the writer is served. No rows for a reserved namespace, which has no
+    shadow. Raises what the read raises, past its bound of rows too."""
+    if naming.is_reserved_name(namespace):
+        return []
+    import server.memory.store as memory_repo
+
+    with private_work():
+        return await memory_repo.label_rows_by_keys(
+            org, naming.shadow_of(namespace), keys, scope=request_scope()
+        )
+
+
+def _heads(rows: Iterable[Mapping[str, Any]]) -> set[tuple[Any, ...]]:
+    """`rows` by key, version and label columns, as two reads of them compare."""
+    return {
+        (
+            r["memory_key"],
+            r["version"],
+            r["label_set_id"],
+            tuple(r["input_namespaces"]),
+            tuple(r["reach_removed"]),
+        )
+        for r in rows
+    }
+
+
 async def _items(
     org: str, kind: str, namespace: str, keys: list[str]
 ) -> Sequence[Mapping[str, Any]]:
     """The items at `keys` of one namespace as the writer reads them, by their namespace
-    and label columns; none when it may not read the namespace. Raises
-    `LabelStateUnavailable` when its reach on the namespace could not be verified or the
-    items could not be read: an item it may have read is never left out of the label."""
+    and label columns; none when it may not read the namespace. A memory is read under
+    the scope that checks the items of the label sets its heads carry in the namespace's
+    derived shadow alone, those its loaded copy lacks read by id
+    (`namespace_labels.citing`), as a document is (`document_reads.readable_heads`): the
+    key, version and label columns of the heads there are read each time, as private
+    work, and once more after the heads, so a head stored between the two reads refuses
+    the write rather than read as missing under a scope that did not check its set.
+    Raises `LabelStateUnavailable` when its reach on the namespace could not be verified,
+    when that scope could not be read whole, when the items could not be read, or when a
+    cited head changed so, and `LabelSetsPastBound` when cited sets whose entries the
+    writer holds are past a bound of that scope: an item it may have read is never left
+    out of the label."""
     if not await _reaches(org, namespace):
         return ()
     try:
         if kind == "memory":
             import server.memory.store as memory_repo
 
+            cited = await _cited_rows(org, namespace, keys)
             # The keys under any agent, user and session the request's own scope reads.
             identity = memory_repo.Identity(
                 org=org, namespace=namespace, agent="*", user_id="*", session_id="*"
             )
-            return await memory_repo.label_heads_by_keys(identity, keys, scope=request_scope())
+            async with namespace_labels.citing(org, namespace, cited):
+                heads = await memory_repo.label_heads_by_keys(identity, keys, scope=request_scope())
+            # A head stored there since may carry a set the scope did not check, or another
+            # head's set under removals of its own.
+            if not _heads(await _cited_rows(org, namespace, keys)) <= _heads(cited):
+                raise LabelStateUnavailable("A memory the write cites changed as it was read.")
+            return heads
         from server.knowledge.app import document_reads
 
         return await document_reads.readable_heads(org, namespace, keys)

@@ -206,7 +206,7 @@ class Volume:
 NO_VOLUME = Volume()
 
 
-def _vol_user(tag: str, u: int) -> str:
+def vol_user(tag: str, u: int) -> str:
     return f"user-{tag}-{u}"
 
 
@@ -242,7 +242,7 @@ def _seed_volume(
                 {
                     **base,
                     "agent": agent,
-                    "user_id": _vol_user(tag, u),
+                    "user_id": vol_user(tag, u),
                     "entries": entries[start : start + 500],
                 },
             )
@@ -571,10 +571,10 @@ def _verify_volume(
     agent, per_user = n["agent"], int(vol["per_user"])
     short = []
     for u in range(int(vol["users"])):
-        ident = {**base, "agent": agent, "user_id": _vol_user(tag, u)}
+        ident = {**base, "agent": agent, "user_id": vol_user(tag, u)}
         got = _try(api, "memory.list", {**ident, "prefix": f"vol-{tag}-{u}-", "count_only": True})
         if _find(got, "total") != per_user:
-            short.append(f"{_vol_user(tag, u)}: {_find(got, 'total')}")
+            short.append(f"{vol_user(tag, u)}: {_find(got, 'total')}")
         for j in {0, per_user - 1}:
             one = _try(api, "memory.get", {**ident, "memory_key": _vol_key(tag, u, j)})
             if _vol_value(tag, ns, u, j) not in _text(one):
