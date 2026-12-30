@@ -127,18 +127,42 @@ _DECISIONS_BY_PEOPLE_SQL = (
 """
 )
 
+
+def _credited_rows(ids: str) -> str:
+    """The live rows of `ids` (the right side of an `IN`) that the request's label condition
+    admits (`/*label*/`), each by the namespace it is stored in. The ledger names a credit
+    by the namespace and memory id it was recorded under and holds no label column, so a
+    credit counts for the row stored under that name alone: one under labels the request
+    does not hold, such as a person's kept version, which keeps the shared version's id
+    under the shadow, adds nothing to a row the request reads. The ids bound the read
+    through the memory_id skip index."""
+    return f"""
+        SELECT DISTINCT namespace, memory_id
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND /*label*/ AND tombstoned_at IS NULL
+          AND memory_id IN {ids}"""
+
+
 # `AS id`, not `AS memory_id`: a same-name alias shadows the column the GROUP BY reads.
 # Every recall, use and evidence event writes a total with no harm, which cannot change
-# the sum: only the totals that hold a report or a retraction are grouped.
-_HARMED_SQL = """
-    SELECT toString(memory_id) AS id, sum(harm_count) AS harm
-    FROM loom.memory_usage_totals
-    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-      AND harm_count != 0
-    GROUP BY memory_id
+# the sum: only the totals that hold a report or a retraction are grouped, and only for the
+# live rows the request reads (`_credited_rows`), so a row it does not read is neither
+# listed nor counted toward the cap.
+_HARMED_SQL = f"""
+    SELECT toString(u.memory_id) AS id, sum(u.harm_count) AS harm
+    FROM loom.memory_usage_totals AS u
+    INNER JOIN ({
+    _credited_rows('''(
+        SELECT memory_id FROM loom.memory_usage_totals
+        WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND harm_count != 0)''')
+}
+    ) AS m ON u.namespace = m.namespace AND u.memory_id = m.memory_id
+    WHERE u.org = {{org:String}} AND u.namespace IN {{nss:Array(String)}}
+      AND u.harm_count != 0
+    GROUP BY u.memory_id
     HAVING harm > 0
-    ORDER BY harm DESC, memory_id
-    LIMIT {lim:UInt32}
+    ORDER BY harm DESC, u.memory_id
+    LIMIT {{lim:UInt32}}
 """
 
 # A run counts once for each key it relied on, as `memory.proposals` counts graded runs.
@@ -254,30 +278,40 @@ _SERVED_DAYS_OF_SQL = """
 """
 
 # The totals hold one row a memory, so the probe is bounded by the namespace's memories
-# and not by its events.
-_USAGE_LABELLED_SQL = """
+# and not by its events. It finds a `used` label of a live row the request reads
+# (`_credited_rows`) alone.
+_USAGE_LABELLED_SQL = f"""
     SELECT 1 AS labelled
-    FROM loom.memory_usage_totals
-    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-      AND used_count != 0
+    FROM loom.memory_usage_totals AS u
+    INNER JOIN ({
+    _credited_rows('''(
+        SELECT memory_id FROM loom.memory_usage_totals
+        WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND used_count != 0)''')
+}
+    ) AS m ON u.namespace = m.namespace AND u.memory_id = m.memory_id
+    WHERE u.org = {{org:String}} AND u.namespace IN {{nss:Array(String)}}
+      AND u.used_count != 0
     LIMIT 1
 """
 
-# The credits of a labelled memory are recorded under the namespace's derived shadow, and
-# by an earlier build under its own name, so each read below takes both names.
-# A range of the sort key (org, namespace, memory_id, ts) for each name and id; the time bound keeps
-# the read from the whole history of a pin, inside what a usage retention keeps (at least
-# 31 days). A retracted label subtracts its count.
-_USED_SQL = """
-    SELECT toString(memory_id) AS id, sum(event_count) AS used
-    FROM loom.memory_usage_events
-    WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-      AND memory_id IN {ids:Array(UUID)}
-      AND ts >= now() - toIntervalDay({days:UInt32})
-      AND event_type = 'used'
-    GROUP BY memory_id
+# The credits of a labelled memory are recorded under the namespace's derived shadow, so
+# the read takes both names, and counts a credit for the live row the request reads under
+# the name it was recorded under (`_credited_rows`).
+# A range of the sort key (org, namespace, memory_id, ts) for each name and id; the time
+# bound keeps the read from the whole history of a pin, inside what a usage retention keeps
+# (at least 31 days). A retracted label subtracts its count.
+_USED_SQL = f"""
+    SELECT toString(e.memory_id) AS id, sum(e.event_count) AS used
+    FROM loom.memory_usage_events AS e
+    INNER JOIN ({_credited_rows("{ids:Array(UUID)}")}
+    ) AS m ON e.namespace = m.namespace AND e.memory_id = m.memory_id
+    WHERE e.org = {{org:String}} AND e.namespace IN {{nss:Array(String)}}
+      AND e.memory_id IN {{ids:Array(UUID)}}
+      AND e.ts >= now() - toIntervalDay({{days:UInt32}})
+      AND e.event_type = 'used'
+    GROUP BY e.memory_id
     HAVING used > 0
-    LIMIT {lim:UInt32}
+    LIMIT {{lim:UInt32}}
 """
 
 
@@ -373,10 +407,11 @@ async def harmed(
     org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's memory ids with a harm report left after
-    retractions, most reports first: each with its `id` and `harm` count."""
-    return await (ch or _default_client()).query_all(
-        _HARMED_SQL, params={"org": org, "nss": key_names(namespace), "lim": int(limit)}
-    )
+    retractions, most reports first, of the live rows the request reads: each with its `id`
+    and `harm` count."""
+    params: dict[str, Any] = {"org": org, "nss": key_names(namespace), "lim": int(limit)}
+    sql = await _credits_filled(_HARMED_SQL, params, org, namespace)
+    return await (ch or _default_client()).query_all(sql, params=params)
 
 
 async def failed_keys(
@@ -648,11 +683,11 @@ async def served_days_of(
 
 
 async def usage_labelled(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
-    """Whether any memory of the namespace has a `used` label: false where no caller
-    labels what it used."""
-    row = await (ch or _default_client()).query_one(
-        _USAGE_LABELLED_SQL, params={"org": org, "nss": key_names(namespace)}
-    )
+    """Whether any live memory of the namespace the request reads has a `used` label: false
+    where no caller labels what it used."""
+    params: dict[str, Any] = {"org": org, "nss": key_names(namespace)}
+    sql = await _credits_filled(_USAGE_LABELLED_SQL, params, org, namespace)
+    row = await (ch or _default_client()).query_one(sql, params=params)
     return row is not None
 
 
@@ -665,22 +700,28 @@ async def used_since(
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
     """The `used` labels each of `ids` got in the last `days` days, retractions
-    subtracted: an id with none left has no entry."""
+    subtracted, counted for its live rows the request reads: an id with none left has no
+    entry."""
     if not ids:
         return {}
-    rows = await query_all_sliced(
-        ch or _default_client(),
-        _USED_SQL,
-        {
-            "org": org,
-            "nss": key_names(namespace),
-            "ids": sorted(set(ids)),
-            "days": int(days),
-            "lim": len(ids),
-        },
-        "ids",
-    )
+    params: dict[str, Any] = {
+        "org": org,
+        "nss": key_names(namespace),
+        "ids": sorted(set(ids)),
+        "days": int(days),
+        "lim": len(ids),
+    }
+    sql = await _credits_filled(_USED_SQL, params, org, namespace)
+    rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
     return {str(r["id"]): int(r["used"]) for r in rows}
+
+
+async def _credits_filled(sql: str, params: dict[str, Any], org: str, namespace: str) -> str:
+    """`sql` with the request's label condition over `namespace` at `/*label*/`, rendered
+    for `loom.memory` and with no version an open publication request lets in: a count
+    reports on the rows the request reads, as any reader of them reads them."""
+    label = label_scope.without_requested(await label_scope.scope(org, [namespace]))
+    return label_scope.fill(sql, label, params, table="loom.memory")
 
 
 # ---- the scheduled pass ---------------------------------------------------------------

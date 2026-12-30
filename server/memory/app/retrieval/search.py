@@ -95,8 +95,10 @@ def _split_gathered(
 async def _read_holds(
     ch: _CHClient, q: SearchQuery, rows: Sequence[dict[str, Any]]
 ) -> dict[HoldKey, Hold]:
-    """The rows' holds; none when the ClickHouse pool has no slot free for the read, or it
-    fails or takes longer than `HOLDS_WAIT_S`, so every row is boosted and decays."""
+    """The rows' holds, each with the memory the row holds; none when the ClickHouse pool
+    has no slot free for the read, or it fails or takes longer than `HOLDS_WAIT_S`, so no
+    row proves a fold of its own memory and every row keeps its write-time base, boosted
+    and decaying."""
     if not pool_has_room(1):
         degradations.partial("memory.search", "reinforcement_unread", "no free ClickHouse slot")
         return {}

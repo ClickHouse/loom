@@ -2285,11 +2285,16 @@ async def test_the_usage_probe_reads_the_totals_table() -> None:
     (probe, probe_params), (window, window_params) = ch.sent
     assert "loom.memory_usage_totals" in probe and "memory_usage_events" not in probe
     assert "used_count != 0" in probe and "LIMIT 1" in probe
-    assert probe_params == {"org": ORG, "nss": [NS, f"{NS}~derived"]}
+    # Both count only for the live rows the request reads, under its label condition.
+    assert "FROM loom.memory FINAL" in probe and "FROM loom.memory FINAL" in window
+    assert {k: probe_params[k] for k in ("org", "nss")} == {
+        "org": ORG,
+        "nss": [NS, f"{NS}~derived"],
+    }
     assert "FROM loom.memory_usage_events" in window
     assert "ts >= now() - toIntervalDay({days:UInt32})" in window
     assert "memory_id IN {ids:Array(UUID)}" in window and "LIMIT" in window
-    assert window_params == {
+    assert {k: window_params[k] for k in ("org", "nss", "ids", "days", "lim")} == {
         "org": ORG,
         "nss": [NS, f"{NS}~derived"],
         "ids": [_id(1)],
@@ -3773,7 +3778,13 @@ async def test_the_queue_counts_pending_filed_and_decided_from_the_rows() -> Non
 @needs_clickhouse
 async def test_harm_reports_are_read_most_first_and_a_retracted_one_is_not_read() -> None:
     ch = LocalCH(
+        *MEMORY,
         ddl("memory_usage_totals"),
+        *(_fact(n, f"k{n}") for n in range(1, 5)),
+        _fact(5, "k5", ns="other"),
+        # A report of a memory the namespace no longer holds live is not read.
+        _fact(6, "k6", deleted=True),
+        _usage(6, 4),
         _usage(1, 1),
         _usage(1, 2),
         _usage(2, 5),
@@ -4018,8 +4029,11 @@ USAGE = (ddl("memory_usage_events"), ddl("memory_usage_totals"), view("memory_us
 
 @needs_clickhouse
 async def test_used_labels_are_read_inside_the_window_and_the_probe_reads_any() -> None:
+    facts = (*(_fact(n, f"k{n}") for n in range(1, 5)), _fact(5, "k5", ns="other"))
     ch = LocalCH(
+        *MEMORY,
         *USAGE,
+        *facts,
         _event(1, "used", 2, 1),
         _event(1, "used", 1, 29),
         # Labelled before the window only.
@@ -4036,7 +4050,9 @@ async def test_used_labels_are_read_inside_the_window_and_the_probe_reads_any() 
     assert await store.used_since(ORG, NS, ids[1:], days=30, ch=ch) == {}
     # Row 2's old label still says that somebody labels usage here.
     assert await store.usage_labelled(ORG, NS, ch=ch) is True
-    quiet = LocalCH(*USAGE, _event(3, "recall", 9, 1), _event(5, "used", 3, 1, ns="other"))
+    quiet = LocalCH(
+        *MEMORY, *USAGE, *facts, _event(3, "recall", 9, 1), _event(5, "used", 3, 1, ns="other")
+    )
     assert await store.usage_labelled(ORG, NS, ch=quiet) is False
 
 

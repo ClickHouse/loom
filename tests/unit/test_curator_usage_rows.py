@@ -1,0 +1,158 @@
+"""The curator's usage reads count a credit for a live row the request reads, by the name
+the credit was recorded under (`curator._credited_rows`), on clickhouse-local.
+
+A person's kept version keeps the shared row's memory id in the namespace's derived shadow,
+beside the shared row in the namespace, and its credits are recorded under the shadow. A
+reader who reads the shared row and not the kept version, nor another row of the shadow
+under a set it does not hold, is answered as if those rows were missing: their harm reports
+neither list nor count, their `used` labels neither label the namespace nor count for the
+shared row's pin. The person, who reads both copies of the id, counts both."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import replace
+
+import pytest
+
+from server.core import label_scope
+from server.core.label_scope import LabelScope
+from server.memory.store import curator
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.test_search_requested_versions import (
+    KEPT_SET,
+    NS,
+    ORG,
+    SHADOW,
+    SHARED_SET,
+    _credit,
+    _memory_row,
+)
+
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed"),
+]
+
+# The one memory id of the shared row and the person's kept version of it.
+X = "00000000-0000-0000-0000-0000000000c3"
+# A row of the shadow under the set every reader of the namespace reads.
+Y = "00000000-0000-0000-0000-0000000000d4"
+# A row of the shadow under a set no reader here holds.
+Z = "00000000-0000-0000-0000-0000000000e5"
+HIDDEN_SET = 13
+KEPT = (label_scope.kept_entry("pat"),)
+
+SHARED = _memory_row(NS, "-", X, 0, "a" * 64, "shared", pinned=1)
+KEPT_COPY = _memory_row(SHADOW, "-", X, KEPT_SET, "b" * 64, "kept", entries=KEPT, pinned=1)
+LABELLED = _memory_row(SHADOW, "-", Y, SHARED_SET, "c" * 64, "labelled", key="k2")
+HIDDEN = _memory_row(SHADOW, "-", Z, HIDDEN_SET, "d" * 64, "hidden", key="k3")
+TABLES = (ddl("memory"), ddl("memory_usage_events"), ddl("memory_usage_totals"))
+
+
+def _total(memory_id: str, column: str, count: int, namespace: str = NS) -> str:
+    """A usage totals row of `memory_id` under `namespace`, as the totals view folds a
+    credit."""
+    return (
+        f"INSERT INTO loom.memory_usage_totals (org, namespace, memory_id, {column}) "
+        f"VALUES ('{ORG}', '{namespace}', '{memory_id}', {count})"
+    )
+
+
+def _scoped(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> None:
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return replace(scope, targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+
+
+@pytest.fixture
+def reader(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A reader of the namespace and of the shadow's shared set: the shared row and the
+    labelled row, neither the kept version nor the hidden row."""
+    _scoped(
+        monkeypatch,
+        LabelScope(
+            targets=(NS,),
+            org=ORG,
+            shadows={SHADOW: (SHARED_SET,)},
+            kept={SHADOW: frozenset({KEPT_SET})},
+        ),
+    )
+    yield
+
+
+@pytest.fixture
+def person(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The kept version's person, who reads the shared row and the kept version."""
+    _scoped(
+        monkeypatch,
+        LabelScope(
+            targets=(NS,),
+            org=ORG,
+            shadows={SHADOW: (KEPT_SET,)},
+            kept={SHADOW: frozenset({KEPT_SET})},
+        ),
+    )
+    yield
+
+
+async def _harmed(*rows: str) -> list[dict[str, object]]:
+    return await curator.harmed(ORG, NS, limit=10, ch=LocalCH(*TABLES, *rows))
+
+
+HARM = (
+    _total(X, "harm_count", 1),
+    _total(X, "harm_count", 4, SHADOW),
+    _total(Z, "harm_count", 3, SHADOW),
+)
+
+
+async def test_a_harm_report_counts_for_the_rows_the_reader_reads(reader: None) -> None:
+    """Fails when the kept version's harm, recorded under the shadow, is summed onto the
+    shared row's id, and when a row the reader does not read is listed: the read summed
+    the totals by id under both names whatever the reader read (`[X: 5, Z: 3]`)."""
+    served = await _harmed(SHARED, KEPT_COPY, HIDDEN, *HARM)
+    missing = await _harmed(SHARED, *HARM)
+    assert served == missing == [{"id": X, "harm": 1}]
+
+
+async def test_the_person_counts_the_harm_of_both_copies_of_the_id(person: None) -> None:
+    assert await _harmed(SHARED, KEPT_COPY, HIDDEN, *HARM) == [{"id": X, "harm": 5}]
+
+
+async def test_a_labelled_rows_harm_counts_under_its_own_name_alone(reader: None) -> None:
+    """A credit counts for the row stored under the name it was recorded under: one under
+    the namespace's name, where no row holds the id, counts for no row of the shadow."""
+    harm = (_total(Y, "harm_count", 2), _total(Y, "harm_count", 1, SHADOW))
+    assert await _harmed(SHARED, LABELLED, *harm) == [{"id": Y, "harm": 1}]
+
+
+async def test_only_a_label_of_a_row_the_reader_reads_labels_the_namespace(
+    reader: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `used` label of a row the reader does not read, the hidden row's or the
+    kept version's, says that callers label what they use here: the probe read the totals
+    of both names whatever the reader read (`True`)."""
+    hidden = (_total(Z, "used_count", 1, SHADOW), _total(X, "used_count", 2, SHADOW))
+    stored = LocalCH(*TABLES, SHARED, KEPT_COPY, HIDDEN, *hidden)
+    assert await curator.usage_labelled(ORG, NS, ch=stored) is False
+    own = LocalCH(*TABLES, SHARED, KEPT_COPY, HIDDEN, *hidden, _total(X, "used_count", 1))
+    assert await curator.usage_labelled(ORG, NS, ch=own) is True
+
+
+USED = (_credit(X, "used", 1), _credit(X, "used", 4, SHADOW))
+
+
+async def test_a_pins_used_labels_are_its_own_copys(reader: None) -> None:
+    """Fails when the kept version's `used` labels count for the shared row's pin, which
+    they share an id with: the read summed both names' labels by id (`{X: 5}`)."""
+    served = LocalCH(*TABLES, SHARED, KEPT_COPY, *USED)
+    missing = LocalCH(*TABLES, SHARED, USED[0])
+    assert await curator.used_since(ORG, NS, [X], days=30, ch=served) == {X: 1}
+    assert await curator.used_since(ORG, NS, [X], days=30, ch=missing) == {X: 1}
+
+
+async def test_the_persons_pin_counts_the_labels_of_both_copies(person: None) -> None:
+    stored = LocalCH(*TABLES, SHARED, KEPT_COPY, *USED)
+    assert await curator.used_since(ORG, NS, [X], days=30, ch=stored) == {X: 5}

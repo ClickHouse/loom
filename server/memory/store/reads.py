@@ -1414,10 +1414,13 @@ HoldKey = tuple[str, str, str, str, str]
 
 
 class Hold(NamedTuple):
-    """What keeps a memory's rank from moving with its use or its age."""
+    """What keeps a memory's rank from moving with its use or its age, and the memory a
+    row's newest version is: a fold counts for the row only when it was written for that
+    memory (`reinforcement.apply_folded_reinforcement`)."""
 
     pinned: bool
     held: bool  # under a lock in force, or attested at its current text
+    memory_id: str = ""
 
 
 def hold_key(row: Mapping[str, Any]) -> HoldKey:
@@ -1434,17 +1437,19 @@ async def fetch_holds(
     *,
     ch: _Reads,
 ) -> dict[HoldKey, Hold]:
-    """The hold of the newest version of each row of `idents`, each in the namespace it is
-    stored in among `label`'s names on `loom.memory` (a shadow whose sets are read on the
-    reader's own rows alone included, as the fact leg reads it), read by the table's sort
-    key without FINAL. A row of the target and one of its shadow under the same identity
-    are two rows: a version the reader's labels hide answers for its own row alone."""
+    """The hold and the memory id of the newest version of each row of `idents`, each in
+    the namespace it is stored in among `label`'s names on `loom.memory` (a shadow whose
+    sets are read on the reader's own rows alone included, as the fact leg reads it), read
+    by the table's sort key without FINAL. A row of the target and one of its shadow under
+    the same identity are two rows: a version the reader's labels hide answers for its own
+    row alone."""
     params: dict[str, Any] = {"org": org, "idents": sorted(set(idents))}
     rows = await query_all_sliced(
         ch,
         f"""
         SELECT namespace, agent, user_id, session_id, memory_key,
-               argMax((pinned, {locked_predicate()} OR {attested_sql()}), version) AS hold
+               argMax((pinned, {locked_predicate()} OR {attested_sql()}), version) AS hold,
+               toString(argMax(memory_id, version)) AS mid
         FROM loom.memory
         WHERE org = {{org:String}} AND {label_scope.key_sql(label, params, table="loom.memory")}
           AND (namespace, agent, user_id, session_id, memory_key)
@@ -1454,7 +1459,7 @@ async def fetch_holds(
         params,
         "idents",
     )
-    return {hold_key(r): Hold(*map(bool, r["hold"])) for r in rows}
+    return {hold_key(r): Hold(bool(r["hold"][0]), bool(r["hold"][1]), str(r["mid"])) for r in rows}
 
 
 async def key_heads_across_sessions(

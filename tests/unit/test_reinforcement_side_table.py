@@ -16,6 +16,7 @@ import pytest
 
 from server.memory.app import reinforcement as R
 from server.memory.app.retrieval import vector_search
+from server.memory.store.reads import Hold, hold_key
 from server.settings import settings
 from tests.unit.schema_ddl import column_names
 from tests.unit.test_memory_search_service import StubCH, _q
@@ -92,9 +93,11 @@ def _row(
     key: str, *, base: int = 1, rank: float = 0.8, sql_boost: float = 0.0, agent: str = "bot"
 ) -> dict[str, Any]:
     return {
+        "namespace": "n",
         "memory_key": key,
         "agent": agent,
         "user_id": "-",
+        "session_id": "-",
         "rank_score": rank,
         "reinforcement_sql": sql_boost,
         "reinforcement_base": base,
@@ -112,7 +115,10 @@ def test_apply_takes_the_greater_of_the_fold_and_the_write_time_base() -> None:
         ("bot", "-", "c"): R.Folded(3, datetime(2026, 8, 1), MID),
         ("other", "-", "b"): R.Folded(9, now, MID),  # a different agent's row: not this one
     }
-    n = R.apply_folded_reinforcement(rows, folded, weight=0.15, half_life_days=90.0, now=now)
+    holds = {hold_key(r): Hold(pinned=False, held=False, memory_id=MID) for r in rows}
+    n = R.apply_folded_reinforcement(
+        rows, folded, weight=0.15, half_life_days=90.0, holds=holds, now=now
+    )
     # c (count 50) leads, a (count 6) next, b (count 1, never reinforced) is the pool's zero
     assert (
         rows[2]["reinforcement_sql"] > rows[0]["reinforcement_sql"] > rows[1]["reinforcement_sql"]
@@ -158,6 +164,20 @@ async def test_fact_leg_selects_the_fold_identity_and_reads_the_side_table_after
                 "memory_key": "b",
                 "reinforcement_count": 6,
                 "last_reinforced_at": datetime.now(UTC).replace(tzinfo=None),
+                "mid": MID,
+            },
+        ]
+    )
+    ch.query_all_returns.append(
+        [  # the holds read: b holds the memory the fold was written for
+            {
+                "namespace": "",
+                "agent": "bot",
+                "user_id": "-",
+                "session_id": "",
+                "memory_key": "b",
+                "hold": (False, False),
+                "mid": MID,
             },
         ]
     )

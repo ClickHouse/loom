@@ -2111,8 +2111,11 @@ and shared duplicate selection by phrase completion.
    reciprocal rank instead. Reinforcement is read from `memory_reinforcement` after the
    fetch, and is not read at all for a query that takes no priors
    (`personalization="none"`, or `semantic` mode). The rows' pins, locks and
-   attestations are read beside it when the pool has a free slot, for at most 0.25 s;
-   without them every row is boosted and decays, and `degraded` names
+   attestations, and the memory each row holds, are read beside it when the pool has a
+   free slot, for at most 0.25 s. A row takes a folded count only when the fold wrote it
+   for the memory the row holds: the table keeps one row an agent, user and key, with no
+   session, so a copy of the key in another session lends none. Without the holds every
+   row keeps its write-time base, boosted and decaying, and `degraded` names
    `reinforcement_unread`. A configured reranker reorders the pool and fails open:
    identifier-pinned rows keep their slots and are not sent to it, and a changed order
    hands out the pool's own scores in the new order.

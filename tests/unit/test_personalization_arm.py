@@ -49,6 +49,7 @@ def _row(**kw) -> dict[str, Any]:
         category_boost_sql=0.0,
         prior_group_sql=0.25,
         hold=(0, 0),
+        mid="",
     )
     base.update(kw)
     return base

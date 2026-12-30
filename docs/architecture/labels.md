@@ -898,7 +898,17 @@ row in its shadow, and only for the hits the legs' condition admitted. So do the
 rank or explain a hit: the pin, lock or attestation that holds its boost
 (`reads.fetch_holds`, the newest version of the row in the namespace it is stored in, never
 a row of the same identity under the other name) and its `entity_via`
-(`output._fill_entity_via`). A procedure's key vector comes from the newest row of its key
+(`output._fill_entity_via`). The holds read names the memory each hit holds, and the hit
+takes a usage fold's count only when the fold wrote it for that memory
+(`reinforcement._own_fold`): `loom.memory_reinforcement` holds one row an agent, user and
+key of a namespace, with no session and no label column, the values of the memory the fold
+wrote last, so a copy in another session or under labels the reader does not hold never
+lends a hit its count, and a hit whose hold was not read keeps its write-time base. The
+fact leg reads the folded rows of the requested namespace, so a row of its shadow takes
+none, a kept version included, which keeps the shared row's id. The score order of
+`memory.list` and of the stack's recent section joins each row to the folded row of its
+own name and memory id (`usage_counters.folded_join`), so a kept version and the shared
+row never take each other's score. A procedure's key vector comes from the newest row of its key
 that holds one and that the whole condition admits within the request's read scope, named
 by the target (`procedure._load_key_embeddings`). Under the Postgres authority the chunk
 leg reads a chunk's parent head in the namespace the chunk is stored in
@@ -918,8 +928,11 @@ reads of a row's usage totals by id (`memory.get`, `memory.list`, the stack, the
 answer, `memory.proposals`, team promotion, the namespace worklist), the check that a report sent again labels
 nothing twice and the quarantine's count take the same rule, and `memory.health` and the
 owner report take it as SQL over the live rows they list (`usage_counters.EARLIER_NAME`).
-The curator's harm and use reads count a memory id's credits under both names, so a kept
-version's credit counts there for the id it shares with the shared row. A retraction
+The curator's harm and use reads (`curator.harmed`, `curator.usage_labelled`,
+`curator.used_since`) count a credit for the live row the request reads under the name the
+credit was recorded under (`curator._credited_rows`), with no version an open publication
+request lets in: a kept version's credit, or a hidden row's, neither lists an id, counts
+toward the read's bound nor decides whether the namespace labels usage. A retraction
 reads the namespace's labels under both names and cancels each under the name it was
 recorded under.
 A `bodies="source"`

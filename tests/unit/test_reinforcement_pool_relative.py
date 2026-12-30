@@ -48,10 +48,18 @@ def _rows():
 def test_ranks_within_the_pool_and_never_exceeds_the_weight() -> None:
     rows, now = _rows()
     folded = {
-        ("a", "-", "generic"): Folded(1000, now, ""),
-        ("a", "-", "specific"): Folded(30, now, ""),
+        ("a", "-", "generic"): Folded(1000, now, "memory-generic"),
+        ("a", "-", "specific"): Folded(30, now, "memory-specific"),
     }
-    changed = apply_folded_reinforcement(rows, folded, weight=0.15, half_life_days=90, now=now)
+    holds = {
+        hold_key(r): Hold(pinned=False, held=False, memory_id=f"memory-{r['memory_key']}")
+        for r in rows
+    }
+    for r in rows:
+        r["reinforcement_base"] = 1
+    changed = apply_folded_reinforcement(
+        rows, folded, weight=0.15, half_life_days=90, holds=holds, now=now
+    )
     assert changed == 3
     g, s, f = (r["reinforcement_sql"] for r in rows)
     assert g > s > f and g <= 0.15 and abs(g + s + f) < 1e-9
