@@ -5541,8 +5541,8 @@ async def _store_bulk_under_claim(
     claims, which the caller holds: each source's head read again; every entry judged
     again over its head (`_judged`, first, as before the claims), a rebuild too; the plan
     of one that moved made again over it, and the entry settled again over it
-    (`_settle_entry`), a rebuild that no longer settles `unchanged` there refusing the
-    batch (HeadMoved: its text was not embedded), as does an entry to store whose new
+    (`_settle_moved_entries`), a rebuild that no longer settles `unchanged` there refusing
+    the batch (HeadMoved: its text was not embedded), as does an entry to store whose new
     plan gives the sync's authorship or takes it away (`_keyed_alike`: its chunks were
     keyed for the first plan's author); the entries judged drafts stored as
     drafts (`_hold_drafts`), a rebuild among them with the live text and its links, and
@@ -5550,10 +5550,11 @@ async def _store_bulk_under_claim(
     `rules_changed`, having no embedding; then one insert of every
     chunk and one of every document row, each over its head (`_insert_bulk`), and the
     effects of the committed entries and of every entry not judged a draft that settles
-    `unchanged` with `derived_from` or `replaces`, which their `published` and `unchanged`
-    outcomes answer. Answers the entries committed. The entries of a commit not yet
-    published answer `published` with their effects run (`_beside`), and its refusal,
-    which `b.unpublished` keeps, is raised with the entries stored.
+    `unchanged` with `derived_from` or `replaces` (`_committed_effects`), which their
+    `published` and `unchanged` outcomes answer. Answers the entries committed. The
+    entries of a commit not yet published answer `published` with their effects run
+    (`_beside`), and its refusal, which `b.unpublished` keeps, is raised with the entries
+    stored.
 
     Each entry decides over its head as the caller is served it (`_seen_all` under
     `b.scope`), as a single write does (`commit_text`): over a head the caller is not
@@ -5602,31 +5603,7 @@ async def _store_bulk_under_claim(
             b.outcomes.pop(e.source_uri, None)
         writing = writing[:n]
         every = [e for e, _ in writing] + rebuilding + held
-    moved = [e for e in every if e.source_uri in heads.moved and e.source_uri not in judged.refused]
-    # The plans the embedded entries' chunks were keyed for, before the claims.
-    keyed_for = {e.source_uri: b.plans[e.source_uri] for e, _ in writing}
-    for entry in moved:  # the source's locks refuse the batch here, as before the claims
-        uri = entry.source_uri
-        b.plans[uri] = _plan(
-            seen.get(uri), entry, b.stamp, kind=b.writer_kind, past=heads.rows[uri]
-        )
-    same = (
-        await _unchanged(org, ns, moved, seen, b.embedder.model_name, b.stamp, b.writer_kind)
-        if b.input.replace
-        else set()
-    )
-    unembedded = {e.source_uri for e in rebuilding}
-    for entry in moved:
-        uri = entry.source_uri
-        head = seen.get(uri)
-        if settled := _settle_entry(b.input.replace, entry, head, same, b.stamp, b.writer_kind):
-            b.outcomes[uri] = _entry_settled(uri, settled)
-        elif uri in unembedded or (
-            uri in keyed_for
-            and uri not in judged.drafts
-            and not _keyed_alike(keyed_for[uri], b.plans[uri])
-        ):
-            raise HeadMoved(uri)
+    await _settle_moved_entries(b, writing, rebuilding, every, judged, heads, seen)
     # The heads the entries to store go over are removed before any draft is stored, so
     # holds that cannot be read or an unfinished erasure refuse the call with none stored.
     storing = [
@@ -5691,6 +5668,69 @@ async def _store_bulk_under_claim(
         stored, committed = await _insert_answered(b, stored, carried, over, values, row)
     if committed is None:
         return stored
+    not_drafts = [e for e in every if e.source_uri not in judged.drafts]
+    return await _committed_effects(b, stored, committed, not_drafts, seen)
+
+
+async def _settle_moved_entries(
+    b: _Bulk,
+    writing: Sequence[tuple[_KnowledgeBulkEntry, _Embedded]],
+    rebuilding: Sequence[_KnowledgeBulkEntry],
+    every: Sequence[_KnowledgeBulkEntry],
+    judged: _Judged,
+    heads: source_claims.Heads,
+    seen: Mapping[str, DocumentRow],
+) -> None:
+    """Under the claims (`_store_bulk_under_claim`): each of `every` whose head moved since
+    its read and that `judged` did not refuse, planned again over that head as the call is
+    served it (`seen`) and settled again over it (`_settle_entry`), its outcome kept in
+    `b.outcomes`. A rebuild that no longer settles refuses the batch (HeadMoved: its text
+    was not embedded), as does an entry to store, not judged a draft, whose new plan gives
+    the sync's authorship or takes it away (`_keyed_alike`: its chunks were keyed for the
+    first plan's author). The source's locks refuse the batch here, as before the
+    claims."""
+    org, ns = b.input.org, b.input.namespace
+    moved = [e for e in every if e.source_uri in heads.moved and e.source_uri not in judged.refused]
+    # The plans the embedded entries' chunks were keyed for, before the claims.
+    keyed_for = {e.source_uri: b.plans[e.source_uri] for e, _ in writing}
+    for entry in moved:
+        uri = entry.source_uri
+        b.plans[uri] = _plan(
+            seen.get(uri), entry, b.stamp, kind=b.writer_kind, past=heads.rows[uri]
+        )
+    same = (
+        await _unchanged(org, ns, moved, seen, b.embedder.model_name, b.stamp, b.writer_kind)
+        if b.input.replace
+        else set()
+    )
+    unembedded = {e.source_uri for e in rebuilding}
+    for entry in moved:
+        uri = entry.source_uri
+        head = seen.get(uri)
+        if settled := _settle_entry(b.input.replace, entry, head, same, b.stamp, b.writer_kind):
+            b.outcomes[uri] = _entry_settled(uri, settled)
+        elif uri in unembedded or (
+            uri in keyed_for
+            and uri not in judged.drafts
+            and not _keyed_alike(keyed_for[uri], b.plans[uri])
+        ):
+            raise HeadMoved(uri)
+
+
+async def _committed_effects(
+    b: _Bulk,
+    stored: list[_BulkStored],
+    committed: Sequence[_BulkStored],
+    not_drafts: Sequence[_KnowledgeBulkEntry],
+    seen: Mapping[str, DocumentRow],
+) -> list[_BulkStored]:
+    """After the batch's commit (`_store_bulk_under_claim`): the extraction marks of the
+    `committed` entries counted (`hidden_reads.count_marked`), and the effects of those
+    entries and of each of `not_drafts`, the entries not judged drafts, that rebuilds its
+    links (`_rebuilds_entry`; a draft's links apply only at its publish) run over their
+    heads as the call is served them (`seen`); their `published` and `unchanged` outcomes
+    answer them. Answers `stored`, raising the refusal of a commit not yet published
+    (`b.unpublished`) once its effects ran (`_beside`)."""
     for s in committed:
         if (marks := b.hidden(s.entry.source_uri)) is not None:
             head = seen.get(s.entry.source_uri)
@@ -5706,10 +5746,10 @@ async def _store_bulk_under_claim(
         )
         for s in committed
     ]
-    rebuilt = [  # a draft's links apply only at its publish
+    rebuilt = [
         _rebuilt(b, e.source_uri, seen.get(e.source_uri))
-        for e in every
-        if e.source_uri not in judged.drafts and _rebuilds_entry(b, e.source_uri)
+        for e in not_drafts
+        if _rebuilds_entry(b, e.source_uri)
     ]
     ctxs = published + rebuilt
     effects = document_effects.after_publish_many(ctxs)
