@@ -189,21 +189,47 @@ class _ExitReads(NamedTuple):
                 self.include(value)
 
 
-def _runtime_expression(value: ast.expr, known: Mapping[str, object]) -> bool:
-    """A conditional expression can discard the only runtime operand."""
-    live = False
-    for node in ast.walk(value):
-        if isinstance(node, ast.IfExp):
-            return False
-        # Short-circuiting can settle truth without establishing which operand is returned.
-        if isinstance(node, ast.BoolOp) and (
-            _truth(node, known) is not None
-            or any(isinstance(known.get(_name(part)), ast.expr) for part in node.values)
-        ):
-            return False
-        if isinstance(node, ast.Name) and not (isinstance(value, ast.Call) and node is value.func):
-            live |= node.id not in known
-    return live
+def _runtime_read(value: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool:
+    """Limit reads to a name, a field or a simple operation on runtime inputs."""
+    if depth > 3:
+        return False
+    match value:
+        case ast.Name(name) | ast.Attribute(ast.Name(name), _):
+            return name not in known
+        case ast.Call(ast.Attribute(ast.Name(name), _), [], []):
+            return name not in known
+        case ast.Call(ast.Name() | ast.Attribute(ast.Name(), _), args, []):
+            return bool(args) and all(_runtime_read(arg, known, depth + 1) for arg in args)
+        case ast.Subscript(ast.Call() as call, ast.Constant()):
+            return _runtime_read(call, known, depth + 1)
+    return False
+
+
+def _runtime_expression(value: ast.expr, known: Mapping[str, object], depth: int = 0) -> bool:
+    """An unresolved exit needs a runtime choice, even through a local assignment."""
+    if depth > 8:
+        return False
+    match value:
+        case ast.UnaryOp(ast.Not(), operand):
+            return _runtime_expression(operand, known, depth + 1)
+        case ast.Compare(left, [ast.Eq() | ast.NotEq() | ast.Is() | ast.IsNot()], [right]):
+            if isinstance(left, ast.Constant):
+                left, right = right, left
+            return isinstance(right, ast.Constant) and _runtime_read(left, known)
+        case ast.BoolOp(op, parts):
+            decisive = isinstance(op, ast.Or)
+            live = []
+            for part in parts:
+                result = _truth(part, known)
+                if result is decisive:
+                    return False
+                if result is None:
+                    live.append(part)
+            if len(live) == 1:
+                return _runtime_expression(live[0], known, depth + 1)
+            # A fallback between data reads is possible. Predicates can contradict each other.
+            return bool(live) and all(_runtime_read(part, known) for part in live)
+    return _runtime_read(value, known)
 
 
 def _blocked(
@@ -244,8 +270,7 @@ def _blocked(
         if left or right:
             # An earlier exit on the same field could explain the failure.
             earlier.include(step.test)
-            names = {node.id for node in ast.walk(step.test) if isinstance(node, ast.Name)}
-            if names <= known.keys() or any(isinstance(known.get(n), ast.expr) for n in names):
+            if not _runtime_expression(step.test, known):
                 return True
             known.clear()
             known.update(no if left else yes)

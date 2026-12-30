@@ -1784,3 +1784,34 @@ def test_a_module_can_replace_its_own_constructor(
     assignment: str, expected: tuple[str, ...]
 ) -> None:
     _check_bindings(_SOURCE, receiver=_RECEIVER + "\n" + assignment + "\n", expected=expected)
+
+
+@pytest.mark.parametrize("wrapper", [False, True])
+@pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize(
+    "test,expected",
+    [
+        ("(strict and order.active) is False", ()),
+        ("False == (strict and order.active)", ()),
+        ("strict in (False,) or order.active", ()),
+        ("order.active or strict not in (True,)", ()),
+        ("(0 if order.active else strict) == 0", ()),
+        ("order.active or not order.active", ()),
+        ("order.active == order.active", ()),
+        ("strict or order.active", _PAIR),
+        ("not strict and order.active", _PAIR),
+        ("order.active is False", _PAIR),
+        ("strict is True or order.active == 1", _PAIR),
+    ],
+)
+def test_an_exit_needs_an_independent_runtime_condition(
+    wrapper: bool, local: bool, test: str, expected: tuple[str, ...]
+) -> None:
+    flag, point = (
+        ("verify=True", "return ship_order") if wrapper else ("verify=False", "if verify:")
+    )
+    condition = f"enabled = {test}\n    if enabled" if local else f"if {test}"
+    source = _SOURCE.replace(flag, f"{flag}, strict=False").replace(
+        point, f"{condition}: raise RuntimeError\n    {point}"
+    )
+    _check_bindings(source, expected=expected)
