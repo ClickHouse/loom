@@ -1800,7 +1800,8 @@ async def check_copy(
     """The checks `copy_records` runs before it writes, alone, for a caller that copies the
     records last: OverloadedError while ClickHouse lacks a record of the source's key the
     authority holds, CopyRefused while the target holds another active record at
-    `to_key`."""
+    `to_key`, and HTTPException 404 (`SCHEMA_NOT_FOUND`) when the source's key holds a
+    record and the target namespace holds no active decision schema."""
     await _copy_read(
         org, memory_key, from_namespace=from_namespace, to_namespace=to_namespace, to_key=to_key
     )

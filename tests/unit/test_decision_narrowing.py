@@ -3127,36 +3127,65 @@ async def _seen(*_a: Any) -> tuple[int, int]:
     return (3, 1)
 
 
-@pytest.mark.parametrize("lookup", [False, True], ids=["its own key", "the key the lookup chose"])
+@pytest.mark.parametrize(
+    ("lookup", "both", "left"),
+    [(False, False, ""), (False, True, ""), (True, False, ""), (True, False, "busy")],
+    ids=[
+        "its own key",
+        "its own key and the key beside",
+        "the key the lookup chose",
+        "the key the lookup chose, its purge not confirmed",
+    ],
+)
 async def test_no_part_is_copied_onto_another_decisions_edges_alone(
-    monkeypatch: pytest.MonkeyPatch, mirror: _Mirror, lookup: bool
+    monkeypatch: pytest.MonkeyPatch, mirror: _Mirror, lookup: bool, both: bool, left: str
 ) -> None:
     """The part's key holds no record and serves no row, but another decision's live edge
     at the part's document: what a removal whose rows went leaves until its edges are
-    written `deleted`. Fails when the key is taken for an empty one and the part copied
-    there: the copy's edge would share that edge's sort key at the document both cite, and
-    under FINAL one would hide the other. The part goes beside it; at the key the lookup
-    chose, which has no beside, the fork is `busy` and writes nothing."""
+    written `deleted`, which nothing else removes. Fails when the key is taken for an empty
+    one and the part copied over that edge, whose sort key the copy's edge would share at
+    the document both cite, so under FINAL one would hide the other; or when the fork stays
+    `busy` there for good. The part goes beside such a key. A key it is copied to that
+    holds such an edge (the key the lookup chose, or the key beside when that holds one
+    too) is purged whole first, under the lease of the edge's memory id, and the part is
+    copied there once the purge is confirmed; `busy`, with nothing written, until then."""
     read, part, under, _after = _scoped_part()
     item = f"drive/a#{SOURCE_ID}"
     beside = disambiguated(under, item_scope(COLLECTION, MIRROR, item, item))
-    at = beside if lookup else under
-    mirror.edges.append(
-        dataclasses.replace(
-            _edge("drive/a", "o1"), key=extractor_key(MIRROR, at), memory_id="m-other"
+    edged = [beside] if lookup else [under, beside] if both else [under]
+    for at in edged:
+        mirror.edges.append(
+            dataclasses.replace(
+                _edge("drive/a", "o1"), key=extractor_key(MIRROR, at), memory_id="m-other"
+            )
         )
-    )
+    asked: list[tuple[str, str, list[str]]] = []
+
+    async def purge_left(_org: str, namespace: str, key: str, ids: Any, **_k: Any) -> str:
+        asked.append((namespace, key, sorted(ids)))
+        if not left:
+            mirror.edges = [e for e in mirror.edges if e.key != extractor_key(MIRROR, key)]
+        return left
+
+    monkeypatch.setattr(dn.decision_moves, "purge_left", purge_left)
     if lookup:
 
         async def chose(_org: str, key: str, scope: Any) -> tuple[str, None]:
             return disambiguated(key, scope), None
 
         monkeypatch.setattr(dn, "recorded_key", chose)
-        assert await dn._fork(CHANGE, read, part, HELD) == ("busy", "")
-        assert mirror.records == {}
+    purged = [(MIRROR, beside, ["m-other"])] if lookup or both else []
+    if left:
+        assert await dn._fork(CHANGE, read, part, HELD) == (left, "")
+        assert asked == purged and mirror.records == {}
         return
     assert await dn._fork(CHANGE, read, part, HELD) == ("", beside)
+    assert asked == purged
     assert {r.memory_key for r in mirror.records.values()} == {beside}
+    assert [e.memory_id for e in mirror.edges if e.key == extractor_key(MIRROR, beside)] != []
+    assert "m-other" not in {
+        e.memory_id for e in mirror.edges if e.key == extractor_key(MIRROR, beside)
+    }
 
 
 @pytest.mark.parametrize("keeper", ["b", None], ids=["the new part keeps the id", "none does"])

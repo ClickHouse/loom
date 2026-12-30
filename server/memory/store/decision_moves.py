@@ -15,8 +15,10 @@ the stored one in its filter, and is counted first: a copy whose insert wrote fe
 than the count is named, and the move stops before the source is purged. Each copy is keyed:
 the `ReplacingMergeTree` tables keep one row a key and version, so a repeat lands on the
 rows it wrote, and the review records, a plain `MergeTree`, are copied only where the target
-holds no review of that id. The edges are copied last, in one statement, so a target that
-holds the decision's edges holds every other copied row too."""
+holds no review of that id. The edges are copied after every other keyed row, in one
+statement, and before the records, which a move copies last: a target that holds the
+decision's edges holds every copied row but the records, and one that holds its records
+too holds the whole copy."""
 
 from __future__ import annotations
 

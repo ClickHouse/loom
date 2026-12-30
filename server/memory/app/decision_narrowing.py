@@ -700,16 +700,24 @@ async def _fork(
     the collection holds it: `busy` while any of it is there. Nor is a first copy written
     at a key a decision's link names, or while those links cannot be read
     (`decision_lineage_links.key_named`), as a purge there confirmed with a holder's set
-    not sent leaves one: `busy`, as at a key that holds only another decision's edges
-    (`_edged`). Nothing is written over a decision the mirror mined (`_mined`):
-    `refused`. ('', the key), or (why, '')."""
+    not sent leaves one: `busy`. A key that holds only another decision's edges
+    (`_edged`) is purged whole first (`_clear_edged`), and the part is copied there once
+    that purge is confirmed and no link names the key: `busy` until then. Nothing is
+    written over a decision the mirror mined (`_mined`): `refused`. ('', the key), or
+    (why, '')."""
     wanted = _wanted(part, held)
     if wanted is None:
         return "changed", ""
     if target is None:
         target = await _target(change, read, part, wanted)
-    if _move_left(target, held) or _edged(target):
+    if _move_left(target, held):
         return "busy", ""
+    if _edged(target):
+        if left := await _clear_edged(change, target):
+            return left, ""
+        target = await _read_target(change.org, change.mirror, target.key)
+        if _edged(target):
+            return "busy", ""
     if (target.copies and target.head is None) or _mined(change, read, part, target):
         return "refused", ""
     if target.head is not None and _whole(part, wanted, target):
@@ -721,6 +729,21 @@ async def _fork(
         return "busy", ""
     left = await _copy_part(change, read, part, wanted, target)
     return (left, "") if left else ("", target.key)
+
+
+async def _clear_edged(change: _Change, target: _Target) -> str:
+    """Purge whole the mirror's key of `target`, which holds no record and serves no row
+    but holds another decision's live or kept edges (`_edged`), with whatever history of
+    theirs is there, as a keeper move purges the key it moves to (`_keeper_key`): under
+    the review lease of every memory id those versions and edges carry, while the key
+    holds no head, each link to the key dropped (`decision_moves.purge_left`). Nothing
+    else removes such edges: a removal not confirmed, or an edge a document's new copy
+    repointed after a removal confirmed, leaves them. '' once the purge is confirmed and
+    no link names the key; `busy` until then, or `refused` for a row of theirs that
+    stands there, a tombstone too."""
+    ids = (await _ids_at(change, [target.key])).get(target.key, set())
+    ids |= {str(e.memory_id) for e in target.edges.values() if e.state in SUPPORTING_STATES}
+    return await decision_moves.purge_left(change.org, change.mirror, target.key, ids)
 
 
 def _whole(part: Part, wanted: Sequence[KindRecord], target: _Target) -> bool:
@@ -1124,15 +1147,9 @@ async def _rows_at(change: _Change, read: _Read, keys: Collection[str], own: _Ow
     org, mirror = change.org, change.mirror
     at = sorted(set(keys))
     ids, recs = await asyncio.gather(
-        purge_store.incarnations(org, mirror, at),
+        _ids_at(change, at),
         purge_store.record_ids(org, mirror, at),
     )
-    if pg.enabled():
-        for agent, user_id, session_id, k, _, memory_id in await pg_memory.identities_at_keys(
-            org, mirror, at
-        ):
-            if (agent, user_id, session_id) == purge_store.EXTRACTOR:
-                ids.setdefault(k, set()).add(memory_id)
     with decision_reads(), own_write_reads():
         edges = await decision_sources.edges_of_decisions(
             org, [extractor_key(mirror, k) for k in at]
@@ -1150,6 +1167,21 @@ async def _rows_at(change: _Change, read: _Read, keys: Collection[str], own: _Ow
         if (theirs := every[k] - mine) or recs.get(k, set()) - ours:
             other[k] = theirs
     return _AtKeys(held, other, mine, every)
+
+
+async def _ids_at(change: _Change, at: Sequence[str]) -> dict[str, set[str]]:
+    """The memory ids the mirror's versions at each of `at` carry, in any version or state
+    (`purge_store.incarnations`), and under Postgres those of the extractor's heads the
+    authority holds there, which ClickHouse may not hold yet."""
+    org, mirror = change.org, change.mirror
+    ids = await purge_store.incarnations(org, mirror, at)
+    if pg.enabled():
+        for agent, user_id, session_id, k, _, memory_id in await pg_memory.identities_at_keys(
+            org, mirror, at
+        ):
+            if (agent, user_id, session_id) == purge_store.EXTRACTOR:
+                ids.setdefault(k, set()).add(memory_id)
+    return ids
 
 
 async def _remove_moved(change: _Change, read: _Read, keys: Collection[str], found: _AtKeys) -> str:

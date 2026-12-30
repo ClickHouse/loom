@@ -68,7 +68,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 from fastapi import HTTPException
 
@@ -255,7 +255,10 @@ MOVE_TABLES: Final[Mapping[str, tuple[MoveClass, str]]] = {
     ),
     "loom.decision_reviews": ("copied", "review records, by memory id, each once"),
     "loom.memory": ("copied", "every version, by insert_memory_versions"),
-    "loom.decision_sources": ("copied", "every edge, its scope set as the records', last"),
+    "loom.decision_sources": (
+        "copied",
+        "every edge, its scope set as the records', after every row but the records",
+    ),
 }
 
 # The record keys a widening sets: a decision of the whole collection names no list
@@ -879,7 +882,7 @@ async def _copied_head(
     """Whether `head`, the target's newest row at the key a move of the source's decision
     `memory_key` (whose head is under `memory_id`) wrote, is a row the move copied: under a
     memory id the source's key held, its head's or an earlier incarnation's, which a copy
-    stopped partway leaves newest (`_copy_versions` copies the versions oldest first), at
+    stopped partway leaves newest (`_write_target` copies the versions oldest first), at
     a version the source holds of the key. A copy keeps both and every other write draws
     them afresh. Versions are each store's own stamps, so no order between the two stores'
     says which write came last."""
@@ -938,15 +941,24 @@ async def _remove_strays(
         return _Strays(set(memory_keys))
 
 
-async def _copy_versions(
+class _Versions(NamedTuple):
+    """What a move copies of a decision's memory versions (`_versions_to_copy`): the copy of
+    each version the target lacks, oldest first; the source's newest version; and the
+    memory ids its versions held."""
+
+    rows: list[dict[str, Any]]
+    version: int
+    ids: set[str]
+
+
+async def _versions_to_copy(
     org: str, head: MemoryRow, *, from_store: str, to_store: str, to_key: str
-) -> tuple[int, set[str]]:
+) -> _Versions:
     """Every memory version of the decision `head` heads that the target lacks at `to_key`,
-    oldest first, one insert each through the authority's own path, each as stored: its
-    memory id, version, trace and expiry reason kept, a writer's own edit
-    (`memory.update_by_id`) among them. The newest version of the source, and the memory
-    ids its versions held. OverloadedError while the Postgres authority's journal holds a
-    version of the key ClickHouse, which the versions are read from, does not hold yet."""
+    oldest first, as its copy: its memory id, version, trace and expiry reason kept, a
+    writer's own edit (`memory.update_by_id`) among them. Read before anything is written:
+    OverloadedError while the Postgres authority's journal holds a version of the key
+    ClickHouse, which the versions are read from, does not hold yet."""
     memory_key = head.memory_key
     with decision_reads(), own_write_reads():
         versions = await store.memory_versions(org, from_store, memory_key)
@@ -960,17 +972,18 @@ async def _copy_versions(
     )
     ids = {str(r.memory_id) for r in own} | {str(head.memory_id)}
     await require_delivered(org, from_store, memory_key, ids, versions)
-    for row in own:
-        if int(row.version) not in there:
-            copy = build_memory_version_row(
-                row,
-                namespace=to_store,
-                memory_key=to_key,
-                source_trace=row.source_trace,
-                expire_reason=row.expire_reason,
-            )
-            await insert_memory_versions([copy])
-    return max((int(r.version) for r in own), default=0), ids
+    copies = [
+        build_memory_version_row(
+            row,
+            namespace=to_store,
+            memory_key=to_key,
+            source_trace=row.source_trace,
+            expire_reason=row.expire_reason,
+        )
+        for row in own
+        if int(row.version) not in there
+    ]
+    return _Versions(copies, max((int(r.version) for r in own), default=0), ids)
 
 
 async def require_delivered(
@@ -1116,8 +1129,10 @@ async def _write_target(
     them holds none at the target: an older build takes records stating a part's versions
     at their times for its own copy of that part, and would purge the collection's
     decision onto it (rolling-upgrade rule 1101). Their checks run first
-    (`records.check_copy`), so a target another decision's active record holds is refused
-    before anything is written. Refused when the target's head `there` at `to_key` is
+    (`records.check_copy`), as the versions' reads and the authority's delivery check do
+    (`_versions_to_copy`), so a target another decision's active record holds is refused,
+    and a version the journal has not delivered answers `busy`, before anything is
+    written. Refused when the target's head `there` at `to_key` is
     another decision, or, where the target holds no head yet, when its blacklist refuses
     this one; `busy` where the target holds no head yet but a history of the key, a history
     left by a removed copy whose delete still runs, which the version copy would take for
@@ -1139,15 +1154,18 @@ async def _write_target(
             org, memory_key, from_namespace=from_store, to_namespace=to_store, to_key=to_key
         )
         links = await decision_lineage_links.scope_links(org, from_store, memory_key)
+        versions = await _versions_to_copy(
+            org, head, from_store=from_store, to_store=to_store, to_key=to_key
+        )
     except records.CopyRefused:
         return _Copied("refused")
     except Exception as e:  # noqa: BLE001 — one decision's move must not stop the others
         log.warning("decision %s/%s not copied: %s", from_store, memory_key, e)
         return _Copied("busy" if isinstance(e, OverloadedError) else "failed")
     try:
-        version, ids = await _copy_versions(
-            org, head, from_store=from_store, to_store=to_store, to_key=to_key
-        )
+        # One insert each, through the authority's own path.
+        for copy in versions.rows:
+            await insert_memory_versions([copy])
         await _copy_search(org, memory_key, from_store=from_store, to_store=to_store, to_key=to_key)
         await _copy_proposals(
             org,
@@ -1161,7 +1179,7 @@ async def _write_target(
         await _copy_keyed(
             org,
             memory_key,
-            ids,
+            versions.ids,
             from_store=from_store,
             to_store=to_store,
             to_key=to_key,
@@ -1182,7 +1200,7 @@ async def _write_target(
     except Exception as e:  # noqa: BLE001 — one decision's move must not stop the others
         log.warning("decision %s/%s not copied: %s", from_store, memory_key, e)
         return _Copied("failed", wrote=True)
-    return _Copied(version=version, links=links, wrote=True)
+    return _Copied(version=versions.version, links=links, wrote=True)
 
 
 async def _link(
@@ -1414,16 +1432,20 @@ async def _finish_gone(
     """The moves of `memory_keys`, keys with no row left at the source: one whose copy
     landed at the target (the target holds a live or kept edge at the key it moves to
     (`_at`) under a memory id the source's edges of the key name, its head under one of
-    those ids, and records, which a move writes last) had its purge sent and not
-    confirmed, and only that purge is finished; any other is `gone`, a head there under
-    another id included, which is no copy of the move's and keeps its key: the decision's
-    edges there alone are written `deleted` (`_edges_deleted`), as a removal finds them
-    where another write took the key, and the key is `purging` until they are. A copy
-    writes its head before its edges, and both before its records, so edges with no head
-    at the target, or a head and edges with no record, are what a move stopped before its
-    records or a removal of a copy left unconfirmed, whose source is gone since: that copy
-    is removed, at the head's version where it has one, and the key is `purging` until
-    the removal is confirmed."""
+    those ids, and records, which a move writes last, unless the source's key holds no
+    record in any version, as a decision with none, whose move copies none) had its purge
+    sent and not confirmed, and only that purge is finished; any other is `gone`, a head
+    there under another id included, which is no copy of the move's and keeps its key:
+    the decision's edges there alone are written `deleted` (`_edges_deleted`), as a
+    removal finds them where another write took the key, and the key is `purging` until
+    they are. A copy writes its head before its edges, and both before its records, so
+    edges with no head at the target, or a head and edges with no record where the source
+    still holds records, are what a move stopped before its records or a removal of a copy
+    left unconfirmed, whose source is gone since: that copy is removed, at the head's
+    version where it has one, and the key is `purging` until the removal is confirmed. A
+    copy whose source's records a purge took with its rows is kept and its move finished:
+    nothing tells it from a decision with no record, and a copy is never deleted on a
+    guess."""
     if not memory_keys:
         return {}
     at = {k: _at(renamed, k) for k in memory_keys}
@@ -1436,10 +1458,13 @@ async def _finish_gone(
         if at[k] in heads and str(heads[at[k]].memory_id) in ids
     }
     recorded: dict[str, set[str]] = {}
+    sourced: dict[str, set[str]] = {}
     if copied:
         with decision_reads(), own_write_reads():
             recorded = await purge_store.record_ids(org, to_store, [at[k] for k in copied])
-    landed = {k: head for k, head in copied.items() if at[k] in recorded}
+            if unrecorded := [k for k in copied if at[k] not in recorded]:
+                sourced = await purge_store.record_ids(org, from_store, unrecorded)
+    landed = {k: head for k, head in copied.items() if at[k] in recorded or k not in sourced}
     out = dict.fromkeys(memory_keys, "gone")
     if taken := {k: ids for k, ids in edged.items() if at[k] in heads and k not in copied}:
         with decision_reads(), own_write_reads():
