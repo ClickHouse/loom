@@ -2832,8 +2832,9 @@ names.
   writer does not. The answer carries the card, and the items, `include`, `config` and
   `recording_links` of a shared source; for a connected, crawl or worker source, whose
   details are its owner's, operator's or worker's, those stay empty. On a request
-  narrowed to an audience the answer carries the card as `knowledge.source.inspect`
-  answers it to a reader who is no namespace admin, with no advice
+  narrowed to an audience the card leaves out what goes to a namespace admin, as
+  `knowledge.source.inspect` does for any other reader: the item maps, the owner webhook
+  and `card_lint`, so no advice
   ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)).
 - `knowledge.source.add` of a shared source can start with a card. A connected or crawl
   add answers `card_after_add`: set its card with `knowledge.source.update` once it is

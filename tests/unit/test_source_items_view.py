@@ -315,7 +315,9 @@ async def test_an_update_narrowed_to_an_audience_shows_the_channels_a_reader_is_
     """An update shows the admin who sent it a channel waiting for its notice by name,
     the follow item and the offers of a propose item. On a request narrowed to an
     audience its view is the one a list answers a reader who is no admin: the waiting
-    channel, the follow item and each offer are left out."""
+    channel, the follow item and each offer are left out, and its probe and mining hint
+    speak of the channels that view shows. An audience that names the person read as
+    narrows nothing: the admin's view, and every channel."""
     items = [
         {"type": "channel", "id": SECRET, "read_from": CONFIRMED_AT},
         {"type": "follow", "include": ["seeded-*"]},
@@ -331,10 +333,16 @@ async def test_an_update_narrowed_to_an_audience_shows_the_channels_a_reader_is_
     with reach.bound(audience):
         narrowed = await source_items_view.update_view(attested, channels)
         assert narrowed == await _view(attested, channels=channels)
+        assert source_items_view.audience_channels(channels, narrowed) == CHANNELS
     assert (narrowed.visibility[WAITING], narrowed.shows_follow_names) == ("hidden", False)
     assert source_items_view.apply_items(items, narrowed) == [items[0]]
     shown = source_items_view.apply_channels(channels, narrowed)
     assert [c.id for c in shown] == [SECRET, QUIET]
+
+    person = reach.Audience("user", name="u1", sent="user:u1")
+    with reach.bound(reach.Reach(org=ORG, person="u1", audience=person)):
+        assert await source_items_view.update_view(attested, channels) == alone
+        assert source_items_view.audience_channels(channels, narrowed) == channels
 
     proposing = KnowledgeSource(
         ORG, NS, "chat", "slack", SID, items=[{"type": "propose", "include": ["seeded-*"]}]

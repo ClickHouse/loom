@@ -311,6 +311,7 @@ def test_an_update_answers_the_admin_who_sent_it_as_list_shows_an_admin(
     out = asyncio.run(app.handle_knowledge_source_update(added))
     assert out.added == [{"type": "channel", "id": OTHER_SECRET}]
     assert [i for i in out.items if i["id"] == OTHER_SECRET] == out.added
+    assert [(c.id, c.name) for c in out.probe.channels] == [(OTHER_SECRET, "secret-two")]
     # A channel the call removes is shown as its item was: this one by its id alone.
     removed = _update(remove_items=[{"type": "channel", "id": OTHER_SECRET}])
     out = asyncio.run(app.handle_knowledge_source_update(removed))
@@ -442,6 +443,39 @@ def test_a_confirmation_on_a_mirrored_source_narrowed_to_an_audience_marks_its_r
     assert out.confirmed == [CONFIRMED] and marked is True
     assert (out.channels, out.items) == ([], [])
     assert subject == {"org": ORG, "namespace": NS, "name": "eng-slack"}
+
+
+def test_an_update_narrowed_to_an_audience_names_and_counts_the_channels_its_view_shows(
+    world: _World, seen: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An update of a mirrored source of private channels narrowed to an audience names in
+    its probe, and counts for its mining hint, the channels its view shows: a channel it
+    adds, whose copies admit no reader yet, is stored and is in neither `added` nor the
+    probe, and turning mining on answers no hint while the channels that wait for their
+    notice are none of them."""
+
+    async def read_by(org: str, audience: reach.Audience) -> frozenset[str]:
+        return frozenset({NS})
+
+    # The gate asks whether the audience reads the namespace.
+    monkeypatch.setattr(reach, "_namespaces", read_by)
+    _added(world, MEMBERS, mine_decisions=False)
+    world.slack.channel(OTHER_SECRET, "secret-two", private=True)
+    audience = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
+
+    async def narrowed(body: Any) -> Any:
+        with reach.bound(audience):
+            return await app.handle_knowledge_source_update(body)
+
+    added = _update(add_items=[{"type": "channel", "id": OTHER_SECRET}], members_notified=True)
+    out = asyncio.run(narrowed(added))
+    assert [i["id"] for i in _stored(world).items] == [SECRET, OTHER_SECRET]
+    assert (out.added, out.probe.channels) == ([], [])
+
+    out = asyncio.run(narrowed(_update(mine_decisions=True)))
+    entries = json.loads(world.store.states[_stored(world).source_id]["detail"])["slack_channels"]
+    assert {entries[cid]["mining_notice"] for cid in (SECRET, OTHER_SECRET)} == {"pending"}
+    assert (out.channels, out.hint) == ([], "")
 
 
 def test_a_mirror_state_that_cannot_be_read_fails_no_answer_and_is_named(

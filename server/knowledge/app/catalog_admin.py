@@ -830,8 +830,9 @@ async def update_card(
 ) -> KnowledgeSourceUpdateOutput:
     """`knowledge.source.update` with card fields, of a source of any kind: checked,
     linted, then written as one row under the namespace's sources lease. The answer shows
-    the card, the contract and the mailboxes as a list and an inspect show them to the
-    caller."""
+    the card, the contract and the mailboxes; on a request narrowed to an audience it
+    leaves out the item maps, the owner webhook, `card_lint` with its advice and the
+    mailboxes, and shows the contract as to any reader."""
     # Each imports this module, `source_controls` through `sources`.
     from server.knowledge.app.source_controls import is_admin
     from server.knowledge.app.sources import card_update_registration, sources_lease

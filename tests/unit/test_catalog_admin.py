@@ -582,10 +582,11 @@ async def test_a_card_update_answers_a_shared_sources_registration_alone(
 async def test_a_card_update_narrowed_to_an_audience_answers_the_card_a_reader_is_shown(
     world: CardWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A card update answers the card as a list and an inspect show it to the caller: to
-    a namespace admin with the findings, the item maps and the owner webhook, and on a
-    request narrowed to an audience, or with an admin verdict that cannot be verified, as
-    to a reader who is no admin. Each update writes its row."""
+    """A card update answers a namespace admin the card with the findings, the item maps
+    and the owner webhook. On a request narrowed to an audience, or with an admin verdict
+    that cannot be verified, it leaves them out, as an inspect does for a reader who is
+    no admin; an audience that names the person read as narrows nothing. Each update
+    writes its row."""
     world.store(
         NS,
         "team-chat",
@@ -623,6 +624,12 @@ async def test_a_card_update_narrowed_to_an_audience_answers_the_card_a_reader_i
     assert shown(narrowed) == dict.fromkeys(admins_alone)
     assert shown(narrowed) == shown(read.summaries["team-chat"])
 
+    # An audience that names the person read as narrows nothing: the admin's card.
+    person = reach.Audience("user", name="u1", sent="user:u1")
+    with reach.bound(reach.Reach(org=ORG, person="u1", audience=person)):
+        own = (await catalog_admin.update_card(source, update(tags=["team:u"]))).card
+    assert own is not None and own.card_lint and shown(own) == shown(alone)
+
     async def unverified(org: str, namespace: str, role: Any) -> None:
         return None
 
@@ -631,6 +638,24 @@ async def test_a_card_update_narrowed_to_an_audience_answers_the_card_a_reader_i
     assert world.written()[-1]["tags"] == ["team:c"]
     assert unknown is not None and unknown.tags == ["team:c"]
     assert shown(unknown) == dict.fromkeys(admins_alone)
+
+
+async def test_a_card_update_whose_admin_verdict_cannot_be_read_writes_nothing(
+    world: CardWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A card update reads the verdict that picks the view of its answer before it asks
+    the fleet and before its write: an update whose verdict read fails raises that
+    failure, having asked the fleet nothing and written no row."""
+    source = world.sources["team-chat"]
+    before = (world.written(), list(world.fleet_asked))
+
+    async def unread(org: str, namespace: str, role: Any) -> bool:
+        raise BackendUnavailableError("the grants were not read")
+
+    monkeypatch.setattr(authz, "row_reach", unread)
+    with pytest.raises(BackendUnavailableError, match="the grants were not read"):
+        await catalog_admin.update_card(source, update(tags=["team:d"]))
+    assert (world.written(), world.fleet_asked) == before
 
 
 async def test_an_update_keeps_what_it_does_not_send(world: CardWorld) -> None:
