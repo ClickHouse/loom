@@ -1139,7 +1139,7 @@ async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
     derived copy of it (see `memory_repo.redaction` for the columns).
 
     Refuses the live head — the caller must memory.delete first, so this
-    audit-time op scrubs no live text. The key's operands stored with no version
+    audit-time op scrubs no live text. The key's operands stored with no row named
     go with any redaction of it, those its live head stated among them
     (`redaction.derived_fact_scrub`). A lock on the memory's key, or
     on a profile key built from it, refuses the whole redact.
@@ -1391,12 +1391,12 @@ async def _scrub_version(
         cache_rows += await memory_repo.delete_llm_response_cache_by_key(org, key, namespace=ns)
         cache_rows += await memory_repo.delete_code_answers_by_key(org, key, namespace=ns)
         precedent_rows += await memory_repo.delete_ask_precedents_by_key(org, key, namespace=ns)
-    # The operands the scrubbed versions stated, by the version each fact was written
-    # from, and the key's facts that name no version. A profile key holds none: the
-    # profile worker writes its versions, and only `memory.bulk_set` writes facts. The
-    # last purge: it reads every fact of the namespace, and when it fails no copy of the
-    # text is left behind it.
-    await memory_repo.purge_derived_facts(at_key, version, max(copies, default=version))
+    # The operands the scrubbed versions stated, by the memory id and the version each
+    # fact was written from, and the key's facts that name no row. A profile key holds
+    # none: the profile worker writes its versions, and only `memory.bulk_set` writes
+    # facts. The last purge: it reads every fact of the namespace, and when it fails no
+    # copy of the text is left behind it.
+    await memory_repo.purge_derived_facts(at_key, memory_id, version, max(copies, default=version))
     # Receivers hear of each version scrubbed, the later copies on the key included,
     # and of the newest one of each profile key built from the memory.
     await webhooks.announce(

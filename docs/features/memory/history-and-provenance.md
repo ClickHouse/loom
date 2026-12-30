@@ -1190,7 +1190,7 @@ personal detail that leaked into an earlier version.
 | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.memory`, `loom.memory_versions`                                 | `value` becomes `"[REDACTED]"`; `value_json`, `evidence`, `rejection_reason`, `entities` and `concepts` are cleared, and a set-aside note (its `set-aside-note:` tag) is dropped while every other tag stays.              |
 | `loom.memory_embeddings`, `loom.memory_chunks`                        | Rows whose excerpt or chunk hash is not the live head's are deleted; the live head's rows stay.                                                                                                                            |
-| `loom.derived_facts`                                                  | The operands a `memory.bulk_set` entry stated beside a redacted version (its `derived` list) are deleted, by the memory `version` each one carries, and those stored with no version; the key's other operands stay.       |
+| `loom.derived_facts`                                                  | The operands a `memory.bulk_set` entry stated beside a redacted version (its `derived` list) are deleted, by the `memory_id` and `version` each one carries, and those stored with neither; the key's other operands stay. |
 | The user's profile versions built from the memory                     | Every version whose trace names the memory is scrubbed the same way, the live head included, with its key's derived rows.                                                                                                  |
 | `loom.shared`, a copy promoted from the key                           | Every version whose `value` is the redacted text becomes `"[REDACTED]"`, and its search rows are deleted. A live copy stays promoted until an admin demotes it.                                                            |
 | The typed record of a decision, requirement, hypothesis or experiment | The record its record op wrote with a redacted version is deleted from `loom.memory_records`, `loom.memory_record_versions`, `loom.memory_record_fields` and `loom.memory_record_conflicts`. The live head's record stays. |
@@ -1215,9 +1215,11 @@ row.
 
 An operand counts in a search's count or sum while its key holds a live memory, whichever
 version stated it, so a redaction deletes the operands of the version it names and of the
-later versions that copy its text. None is rebuilt. An operand stored with no version, as a
-server one release behind writes it, is deleted with any redaction of its key, one the live
-head stated included, since nothing says which version it came from: state it again with
+later versions that copy its text, matched by the `memory_id` and the version each operand
+carries. None is rebuilt, and the operands of every other version stay, those stated under
+another `memory_id` of the key included. An operand stored with neither, as a server one
+release behind writes it, is deleted with any redaction of its key, one the live head
+stated included, since nothing says which version it came from: state it again with
 `memory.bulk_set`. A version that an earlier build redacted keeps its operands
 ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)) until the redaction
 is made again: a repeat of `memory.redact` on the same `(memory_id, version)` deletes them.

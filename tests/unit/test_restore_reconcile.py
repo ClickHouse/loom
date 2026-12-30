@@ -1786,8 +1786,9 @@ def test_a_redaction_run_again_on_a_restored_head_records_then_scrubs_inside_mem
     assert identity == ("org-a", "team", "a1", "ci", "s1")
     path = (governance_journal.REMOVAL_PATHS["memory.redact"].tables, True)
     assert scrub == ("scrub", path) and item == ("item", path)
-    # The operands go last, at the scrubbed key, for the version through its last copy.
-    assert facts == ("facts", path, (("org-a", "team", "a1", "ci", "s1", "k"), 7, 9))
+    # The operands go last, at the scrubbed key, for the memory's version through its
+    # last copy.
+    assert facts == ("facts", path, (("org-a", "team", "a1", "ci", "s1", "k"), "m1", 7, 9))
     assert governance_journal.bypasses() == []
 
 

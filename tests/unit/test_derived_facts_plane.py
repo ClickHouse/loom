@@ -11,8 +11,8 @@ Covers:
     gate), aggregate result shaping, empty→None.
   * write_derived_facts (write leg) — per-occurrence row build:
     category canonicalization, subject default, numeric coercion, occurred_at
-    fallback, the per-memory cap, the empty-derived no-op, and the version of the
-    memory row each fact was written from.
+    fallback, the per-memory cap, the empty-derived no-op, and the id and version of
+    the memory row each fact was written from.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import pytest
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
 from server.memory.app import retrieval as ms
 from server.memory.domain.search_parsing import expand_predicate_class
+from server.memory.store import ZERO_UUID
 from server.memory.store.sql import probationary_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl, migration
 
@@ -239,6 +240,10 @@ async def test_aggregate_predicate_in_list_is_the_given_verbs_and_the_class() ->
 # Write leg — write_derived_facts
 # ----------------------------------------------------------------------
 
+# The ids of two memory rows the entries of a write wrote.
+_ROW_ID = "00000000-0000-0000-0000-0000000000e1"
+_OTHER_ROW_ID = "00000000-0000-0000-0000-0000000000e2"
+
 
 class _InsertCH:
     """Captures insert(table, rows, settings)."""
@@ -301,29 +306,33 @@ async def test_write_canonicalizes_category_and_predicate() -> None:
 
 
 @pytest.mark.asyncio
-async def test_write_stamps_each_fact_with_the_version_its_entry_wrote() -> None:
-    """Each fact carries the version of the memory row its entry wrote, which a redaction
-    of that version deletes it by. An entry's facts share its version, and a result that
-    names no version stamps 0."""
+async def test_write_stamps_each_fact_with_the_row_its_entry_wrote() -> None:
+    """Each fact carries the memory id and the version of the memory row its entry wrote,
+    which a redaction of that version deletes it by. An entry's facts share its pair, and
+    a result that names no row (no id, no version or neither) stamps the zero id and 0."""
     from server.memory.app.triple_projections import write_derived_facts
 
     operands = [{"predicate": "buy", "object": o} for o in ("bike", "helmet")]
     inp = _input_with_derived(operands)
-    inp.entries.append(_BulkSetEntry(memory_key="k2", value="v", derived=operands[:1]))
-    inp.entries.append(_BulkSetEntry(memory_key="k3", value="v", derived=operands[:1]))
+    for key in ("k2", "k3", "k4", "k5"):
+        inp.entries.append(_BulkSetEntry(memory_key=key, value="v", derived=operands[:1]))
     results = [
-        _BulkSetResult(memory_key="k1", version=11),
-        _BulkSetResult(memory_key="k2", version=12),
+        _BulkSetResult(memory_key="k1", version=11, memory_id=_ROW_ID),
+        _BulkSetResult(memory_key="k2", version=12, memory_id=_OTHER_ROW_ID),
         _BulkSetResult(memory_key="k3", version=0),
+        _BulkSetResult(memory_key="k4", version=0, memory_id=_ROW_ID),
+        _BulkSetResult(memory_key="k5", version=13),
     ]
     ch = _InsertCH()
     await write_derived_facts(inp, results, ch=ch)
     [(_table, rows, _settings)] = ch.inserts
-    assert [(r["memory_key"], r["object"], r["version"]) for r in rows] == [
-        ("k1", "bike", 11),
-        ("k1", "helmet", 11),
-        ("k2", "bike", 12),
-        ("k3", "bike", 0),
+    assert [(r["memory_key"], r["object"], r["memory_id"], r["version"]) for r in rows] == [
+        ("k1", "bike", _ROW_ID, 11),
+        ("k1", "helmet", _ROW_ID, 11),
+        ("k2", "bike", _OTHER_ROW_ID, 12),
+        ("k3", "bike", ZERO_UUID, 0),
+        ("k4", "bike", ZERO_UUID, 0),
+        ("k5", "bike", ZERO_UUID, 0),
     ]
 
 
@@ -332,9 +341,9 @@ async def test_write_stamps_each_fact_with_the_version_its_entry_wrote() -> None
 async def test_a_written_fact_reads_back_with_every_column(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The row the writer inserts is stored whole in `loom.derived_facts`, under the
-    version of its memory row. Fails when the insert names a column the table lacks or
-    leaves one of the table's columns to its default."""
+    """The row the writer inserts is stored whole in `loom.derived_facts`, under the id
+    and the version of its memory row. Fails when the insert names a column the table
+    lacks or leaves one of the table's columns to its default."""
     from server.memory.app import triple_projections
 
     monkeypatch.setattr(triple_projections, "naive_utc_now", lambda: datetime(2024, 3, 4, 5, 6, 7))
@@ -351,7 +360,7 @@ async def test_a_written_fact_reads_back_with_every_column(
     inp = _input_with_derived([operand])
     inp.entries[0] = inp.entries[0].model_copy(update={"confidence": 0.5})
     await triple_projections.write_derived_facts(
-        inp, [_BulkSetResult(memory_key="k1", version=7)], ch=ch
+        inp, [_BulkSetResult(memory_key="k1", version=7, memory_id=_ROW_ID)], ch=ch
     )
     [stored] = await ch.query_all(
         "SELECT * REPLACE (toUInt32(version) AS version) FROM loom.derived_facts"
@@ -372,6 +381,7 @@ async def test_a_written_fact_reads_back_with_every_column(
         "session_id": "s1",
         "confidence": 0.5,
         "created_at": datetime(2024, 3, 4, 5, 6, 7),
+        "memory_id": _ROW_ID,
         "version": 7,
     }
 

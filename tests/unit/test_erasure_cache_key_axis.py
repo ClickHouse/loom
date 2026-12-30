@@ -422,8 +422,9 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     counted_in: list[str] = []  # the namespace whose rows each delete counts
     facts: list[tuple[Any, ...]] = []
 
-    async def _facts(key, version, last, *, ch=None):
-        facts.append((key, version, last, len(deleted)))  # with the deletes made before it
+    async def _facts(key, memory_id, version, last, *, ch=None):
+        # with the deletes made before it
+        facts.append((key, memory_id, version, last, len(deleted)))
 
     async def _cache(org, key, *, namespace, ch=None):
         deleted.append(("cache", org, key))
@@ -518,10 +519,11 @@ async def test_redact_handler_reports_the_cache_and_precedent_rows_it_deleted(mo
     # transaction to recheck.
     key = ("o", "n", "a", "u", "s", "user_employer")
     assert redacted == [(key, inp.memory_id, 7, (_MEMORY, 9))]
-    # The operands stated beside the version and its copy go too: the run the scrub took.
-    # They go after the three deletes of what quotes the key, the last of the text's
-    # copies, so a purge of the operands that fails leaves no copy of the text behind it.
-    assert facts == [(key, 7, 12, 3)]
+    # The operands stated beside the version and its copy go too: the memory and the run
+    # the scrub took. They go after the three deletes of what quotes the key, the last of
+    # the text's copies, so a purge of the operands that fails leaves no copy of the text
+    # behind it.
+    assert facts == [(key, inp.memory_id, 7, 12, 3)]
     assert traced == [(key, inp.memory_id, 12, 12)]  # the copy's trace, for a plan item
     assert announced == [("memory.redacted", 7), ("memory.redacted", 12)]
     # The stamp that bounds the search-row purge is taken before the head is read.

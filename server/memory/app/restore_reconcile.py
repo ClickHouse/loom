@@ -139,7 +139,7 @@ async def replay_redaction(entry: Mapping[str, Any], restored: Restored) -> str:
             await corrections.redact_item(org, target.namespace, *published, target.content_sha256)
         # The operands the head and its copies stated. A redaction a build one release
         # behind made left them in ClickHouse, and `memory.redact` refuses this head.
-        await memory_repo.purge_derived_facts(key, version, max(copies, default=version))
+        await memory_repo.purge_derived_facts(key, memory_id, version, max(copies, default=version))
     return "redacted"
 
 

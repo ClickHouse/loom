@@ -46,7 +46,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.domain import triples_follow_rows as tfr
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.graph_quality import is_single_valued_relation
-from server.memory.store import entity_type_rows
+from server.memory.store import ZERO_UUID, entity_type_rows
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -614,10 +614,12 @@ async def write_derived_facts(
     ONE row per occurrence — never deduped/summed at write time — so
     cross-session SUM / COUNT / max-min(occurred_at) stay correct at read
     time. Mirrors write_entity_triples: shared canonicalizer, names as written,
-    fail-open, async insert. Empty `derived` produces zero rows. Each row carries the
-    version of the memory row its entry wrote (`_BulkSetResult.version`; 0 for a result
-    that names none), by which a redaction of that version deletes it
-    (`redaction.derived_fact_scrub`).
+    fail-open, async insert. Empty `derived` produces zero rows. Each row carries the id
+    and the version of the memory row its entry wrote (`_BulkSetResult.memory_id` and
+    `version`), by which a redaction of that version deletes it
+    (`redaction.derived_fact_scrub`). A result names a memory row only with both an id
+    and a version above 0: the facts of any other result carry the zero id and 0, and a
+    redaction of any version of their key deletes them.
     """
     from server.memory.app.extract import MAX_DERIVED_PER_FACT
     from server.memory.domain.graph_quality import canonical_entity_text
@@ -634,6 +636,10 @@ async def write_derived_facts(
         if not derived:
             continue
         _conf = float(getattr(entry, "confidence", 1.0) or 1.0)
+        # The row the entry wrote, or no row: never one half of the pair.
+        memory_id, version = ZERO_UUID, 0
+        if result.memory_id and result.version > 0:
+            memory_id, version = result.memory_id, result.version
         kept = 0
         for d in derived:
             if kept >= _MAX_DERIVED_PER_MEMORY:
@@ -674,7 +680,8 @@ async def write_derived_facts(
                     "session_id": input.session_id or "",
                     "confidence": _conf,
                     "created_at": now,
-                    "version": result.version,
+                    "memory_id": memory_id,
+                    "version": version,
                 }
             )
             kept += 1

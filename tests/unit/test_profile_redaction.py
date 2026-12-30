@@ -84,7 +84,7 @@ _PROFILE_TABLES = (
     *SHARED,
     # the memory index state a purge request writes
     ddl("memory_vector_state"),
-    # the facts a redaction counts at the key, with the version their migration adds
+    # the facts a redaction counts at the key, with the columns their migration adds
     ddl("derived_facts"),
     *migration("533_derived_facts_version.sql"),
 )

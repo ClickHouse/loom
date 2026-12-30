@@ -2126,8 +2126,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         for s in scrubs:  # the recorder counts no rows, so the purges are sent here
             await ch.execute(s.update_sql(), params=s.params)
     await R.set_chunk_count(ORG, NS, AGENT, "u1", "k1", ch=ch)
-    # The operands stated beside a redacted run of versions: the count, then the delete.
-    facts = R.derived_fact_scrub(key, 1, 2)
+    # The operands stated beside a memory's redacted run of versions: the count, then the
+    # delete.
+    facts = R.derived_fact_scrub(key, _UUID, 1, 2)
     await R.run_scrubs([facts], apply=False, ch=ch)
     await ch.execute(facts.update_sql(), params=facts.params)
     # A redacted kind version's records: the two reads, then each purge and its count. The

@@ -36,12 +36,12 @@ the text of a version, and what this module scrubs:
     relinked yet) may hold `suggestion`, a rewrite of that value's text; it is
     blanked. The links made from the live head's value keep theirs.
   loom.derived_facts, the operands a `memory.bulk_set` entry states beside a version's
-    value (`derived`), each stamped with the version of the memory row it was written
-    from. The facts of the key stamped with a redacted version are deleted, and those
-    stamped 0, whose writer named no version: such a fact goes with any redaction of
-    its key, one written from the live head too, and its writer states it again.
-    Nothing is rebuilt, since no column tells a stated operand from an extracted one
-    (`derived_fact_scrub`).
+    value (`derived`), each stamped with the id and the version of the memory row it was
+    written from. The facts of the key stamped with the redacted memory's id and a
+    redacted version are deleted, and those stamped 0, whose writer named no row: such
+    a fact goes with any redaction of its key, one written from the live head too, and
+    its writer states it again. Nothing is rebuilt, since no column tells a stated
+    operand from an extracted one (`derived_fact_scrub`).
   loom.shared and loom.shared_versions, a copy promoted from the key: every version
     whose `value` is the redacted text is scrubbed in both tables and the key's search
     rows (scope 'shared') below the next shared version after the copy, or all of them
@@ -885,24 +885,24 @@ async def key_derivative_scrubs(
     ]
 
 
-def derived_fact_scrub(key: IdentityKey, version: int, last: int) -> Scrub:
-    """The purge of the derived facts the redacted versions of `key` stated: the rows of
-    `loom.derived_facts` at the key stamped with a version from `version`, the one the
-    redaction names, through `last`, the last later copy of its text (the run
-    `_REDACTED_ROWS` binds), and those stamped 0, whose writer named no version. A fact
-    of any other version of the key stays, the live head's among them. A fact carries no
-    memory id, so the run is taken at the key: a version another memory id holds inside
-    it loses its facts too. The table sorts by (org, namespace, subject, predicate,
-    category), so the count and the delete each read every row of the namespace in the
-    columns they name; the delete is sent only when the count finds a fact
-    (`run_scrubs`)."""
+def derived_fact_scrub(key: IdentityKey, memory_id: str, version: int, last: int) -> Scrub:
+    """The purge of the derived facts the redacted versions of `memory_id` on `key`
+    stated: the rows of `loom.derived_facts` at the key stamped with the memory id and a
+    version from `version`, the one the redaction names, through `last`, the last later
+    copy of its text (the rows `_REDACTED_ROWS` binds on the key), and those stamped 0,
+    whose writer named no row. A fact of any other version of the key stays: the live
+    head's, and one of a version another memory id of the key holds inside the run. The
+    table sorts by (org, namespace, subject, predicate, category), so the count and the
+    delete each read every row of the namespace in the columns they name; the delete is
+    sent only when the count finds a fact (`run_scrubs`)."""
     org, namespace, agent, user_id, session_id, memory_key = key
     return Scrub(
         "loom.derived_facts",
         _FACTS_PURGE,
         "org = {org:String} AND namespace = {ns:String} AND agent = {a:String} "
         "AND user_id = {u:String} AND session_id = {s:String} AND memory_key = {k:String} "
-        "AND (version = 0 OR (version >= {v:UInt64} AND version <= {last:UInt64}))",
+        "AND (version = 0 OR (memory_id = {mid:UUID} "
+        "AND version >= {v:UInt64} AND version <= {last:UInt64}))",
         {
             "org": org,
             "ns": namespace,
@@ -910,6 +910,7 @@ def derived_fact_scrub(key: IdentityKey, version: int, last: int) -> Scrub:
             "u": user_id,
             "s": session_id,
             "k": memory_key,
+            "mid": memory_id,
             "v": version,
             "last": last,
         },
@@ -917,16 +918,16 @@ def derived_fact_scrub(key: IdentityKey, version: int, last: int) -> Scrub:
 
 
 async def purge_derived_facts(
-    key: IdentityKey, version: int, last: int, *, ch: _CHClient | None = None
+    key: IdentityKey, memory_id: str, version: int, last: int, *, ch: _CHClient | None = None
 ) -> None:
-    """Delete the derived facts of the versions `version` through `last` of `key` and
-    those of the key that name no version (`derived_fact_scrub`). The count that decides
-    whether the delete runs reads sequentially, so it sees a fact another replica has
-    stored. It sees no fact still in the insert buffer: `write_derived_facts` does not
-    wait for its rows to reach the table, so a fact of a version redacted before they do
-    lands after the purge and stays until the redaction is made again."""
+    """Delete the derived facts of the versions `version` through `last` of `memory_id`
+    on `key` and those of the key that name no row (`derived_fact_scrub`). The count that
+    decides whether the delete runs reads sequentially, so it sees a fact another replica
+    has stored. It sees no fact still in the insert buffer: `write_derived_facts` does
+    not wait for its rows to reach the table, so a fact of a version redacted before they
+    do lands after the purge and stays until the redaction is made again."""
     with sequential_reads():
-        await run_scrubs([derived_fact_scrub(key, version, last)], apply=True, ch=ch)
+        await run_scrubs([derived_fact_scrub(key, memory_id, version, last)], apply=True, ch=ch)
 
 
 class SharedCopy(NamedTuple):
