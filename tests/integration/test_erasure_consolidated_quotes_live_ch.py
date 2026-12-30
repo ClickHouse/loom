@@ -6,7 +6,8 @@ so do the answers that quoted it. In-process against a live ClickHouse; skips wi
 LOOM_CH_HOST. A `namespace` erasure sent to the server deletes the precedents asked in
 the namespace and those whose window names a memory row of it, and moves the org's
 write mark. A `user_id` erasure sent to the server deletes the cached answers and the
-precedents that list a record of the user under the record's own key."""
+precedents that list a record of the user under the record's own key. A row step of a
+`user_id` erasure stamps its rows before it reads their keys."""
 
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_memory as memory_steps
-from server.erasure.store.predicates import UID
+from server.erasure.store.predicates import UID, USER_HIT_KEYS
 from server.memory.store.rows import build_embedding_row
 from tests.integration._resources import past_rate_limit, unique_org
 
@@ -43,9 +44,9 @@ _SCHEMA_ID = "33333333-3333-4333-8333-333333333333"
 _RECORD_IDS = ("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222")
 
 
-async def _run(name: str, step: Any, org: str, ch: Any) -> None:
+async def _run(name: str, step: Any, org: str, ch: Any) -> int:
     with erasure_mutations.step_scope(name):
-        await step(org, "alice", ch=ch)
+        return int(await step(org, "alice", ch=ch))
 
 
 @pytest.fixture
@@ -361,3 +362,102 @@ async def test_a_user_erasure_deletes_the_cached_answers_and_precedents_that_lis
     assert _column(ch_client, org, records) == ["u2"]
     assert _column(ch_client, org, cache) == [f"{org}-u2"]
     assert _column(ch_client, org, prec) == ["of u2"]
+
+
+def _served(ch_client: Any, org: str, name: str, user_id: str) -> list[str]:
+    """The keys of the rows of `user_id` a leg of `memory.ask` reads in the first table
+    of the step `name`: the newest version of each row, unless it is stamped."""
+    table, key, _ = USER_HIT_KEYS[name][0]
+    live = f"SELECT {key} FROM {table} FINAL WHERE org = {{org:String}} AND tombstoned_at IS NULL"
+    return _column(ch_client, org, f"{live} AND user_id = '{user_id}'")
+
+
+@pytest.mark.parametrize(
+    "name, step, bare",
+    [
+        # its rows go with a lightweight delete
+        (
+            "memory_chunks.tombstone",
+            graph_steps.delete_memory_chunks_and_answers_by_user,
+            "delete_memory_chunks_by_user",
+        ),
+        # its rows go with an `ALTER … DELETE`
+        (
+            "records.tombstone",
+            graph_steps.delete_records_and_answers_by_user,
+            "delete_records_by_user",
+        ),
+    ],
+    ids=["chunks", "records"],
+)
+async def test_a_row_step_ended_after_its_rows_delete_and_run_again_leaves_no_answer_that_lists_a_row(
+    ch_client, ch, monkeypatch: pytest.MonkeyPatch, name: str, step: Any, bare: str
+) -> None:
+    """The step on the live tables, each mutation awaited by its state, ended behind its
+    rows delete and run again. Between the first delete of the answers and the rows
+    delete a leg's read of alice's rows runs, and a cached answer and a precedent are
+    stored that list each key it finds. Fails when the two answer tables then hold more
+    than bob's pair, when a row of alice is left, or when a row of bob is stamped or
+    deleted."""
+    org = unique_org("erstamp")
+    mine, theirs = _RECORD_IDS
+    ch_client.insert(
+        "loom.memory_chunks",
+        [
+            [org, "a", "ci", user, session, 3, "x", digit * 64, [0.0] * 3072]
+            for user, session, digit in (("alice", "s1", "1"), ("bob", "s2", "2"))
+        ],
+        column_names=["org", "namespace", "agent", "user_id", "session_id", "chunk_index"]
+        + ["content", "content_sha256", "embedding"],
+    )
+    ch_client.insert(
+        "loom.memory_records",
+        [
+            [mine, org, "a", _SCHEMA_ID, "plans", "alice"],
+            [theirs, org, "a", _SCHEMA_ID, "plans", "bob"],
+        ],
+        column_names=["record_id", "org", "namespace", "schema_id", "schema_name", "user_id"],
+    )
+    listed = {user: _served(ch_client, org, name, user) for user in ("alice", "bob")}
+    assert all(len(keys) == 1 for keys in listed.values()), listed
+    cache_cols = ["model", "key", "org", "namespace", "stage", "text", "window_keys"]
+    prec_cols = ["org", "namespace", "precedent_key", "question", "answer", "window_keys"]
+
+    def store(marker: str, keys: list[str]) -> None:
+        """A cached answer and a precedent that list `keys`."""
+        ch_client.insert(
+            "loom.llm_response_cache",
+            [["m", f"{org}-{marker}", org, "a", "ask_synthesize", "x", keys]],
+            column_names=cache_cols,
+        )
+        ch_client.insert(
+            "loom.memory_ask_precedents",
+            [[org, "a", marker[0] * 64, f"of {marker}", "x", keys]],
+            column_names=prec_cols,
+        )
+
+    for user, keys in listed.items():
+        store(user, keys)
+    rows = getattr(graph_steps, bare)
+
+    async def read_then_deleted(org_: str, user_id: str, *, ch: Any) -> int:
+        if found := _served(ch_client, org_, name, user_id):
+            store("late", found)
+        await rows(org_, user_id, ch=ch)
+        raise RuntimeError("ended")
+
+    with erasure_mutations.saga_scope(f"erasure-{org}"):
+        with monkeypatch.context() as replaced:
+            replaced.setattr(graph_steps, bare, read_then_deleted)
+            with pytest.raises(RuntimeError, match="ended"):
+                await _run(name, step, org, ch)
+        assert await _run(name, step, org, ch) == 0
+    cache = "SELECT key FROM loom.llm_response_cache WHERE org = {org:String}"
+    prec = "SELECT question FROM loom.memory_ask_precedents WHERE org = {org:String}"
+    assert _column(ch_client, org, cache) == [f"{org}-bob"]
+    assert _column(ch_client, org, prec) == ["of bob"]
+    # every stored row of the step's table, stamped or not
+    table = USER_HIT_KEYS[name][0][0]
+    stored = f"SELECT user_id FROM {table} WHERE org = {{org:String}}"
+    assert _column(ch_client, org, stored) == ["bob"]
+    assert _served(ch_client, org, name, "bob") == listed["bob"]

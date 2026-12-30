@@ -5,6 +5,8 @@ on:
     paths:
       - integrations/dify/**
       - sdk/python/**
+      - scripts/__init__.py
+      - scripts/gates/__init__.py
       - scripts/gates/dify*
       - tests/__init__.py
       - tests/_loop_state.py
@@ -28,6 +30,8 @@ on:
     paths:
       - integrations/dify/**
       - sdk/python/**
+      - scripts/__init__.py
+      - scripts/gates/__init__.py
       - scripts/gates/dify*
       - tests/__init__.py
       - tests/_loop_state.py

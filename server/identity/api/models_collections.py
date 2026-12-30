@@ -394,12 +394,13 @@ class CollectionDeleteOutput(BaseModel):
     deleted: bool  # False when it was already deleted
     erasure_id: str = Field(
         default="",
-        description="The erasure of what the collection held; `erasure.status` follows it.",
+        description="The erasure of what the collection held; `erasure.status` follows it. An "
+        "error met after it was recorded names it in `detail.erasure_id`.",
     )
     erasure_status: str = Field(
         default="",
         description="That erasure's outcome: `completed`, `failed` while the recovery "
         "worker retries it, or `in_progress` while another run of it is still at work or "
-        "when the call stopped it a minute before its write deadline, for the recovery "
-        "worker to resume once its row is stale.",
+        "when the call stopped it a minute before its write deadline or could not write its "
+        "row, for the recovery worker to resume once its row is stale.",
     )

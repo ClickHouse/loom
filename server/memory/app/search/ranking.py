@@ -19,7 +19,12 @@ from server.memory.app.search.scoring import (
     _effective_arm_boosts,
     _record_rerank_trail,
 )
-from server.memory.domain.search_sql import EMBEDDINGS
+from server.memory.domain.search_sql import (
+    EMBEDDINGS,
+    agent_filter,
+    agent_or_shared_predicate,
+    user_session_bounds,
+)
 from server.memory.domain.search_types import RANK_SCORE_PRE_RERANK, hit_sort_key
 from server.observability import degradations
 from server.settings import settings
@@ -31,7 +36,11 @@ async def _apply_mention_boost(ctx: SearchContext) -> None:
     """After global fusion, hits whose entities the rest of the pool also mentions move up by a
     capped amount, at the request's `mention_boost` weight (unset = off). The legs do not
     select `entities`, so the pool's keys are point-read once from memory_embeddings (as
-    structural support does for the final hits); a failed read leaves the pool untouched."""
+    structural support does for the final hits), among the rows the read may reach: the
+    agent's own rows and the shared rows when the read names an agent, as the additive
+    legs read them, inside the read's user, session and session set
+    (`user_session_bounds`) and its run. A row of a pooled key outside them gives a hit
+    no entity. A failed read leaves the pool untouched."""
     weight = _mention_boost_weight(ctx.input)
     if weight <= 0.0 or not ctx.all_hits:
         return
@@ -40,17 +49,28 @@ async def _apply_mention_boost(ctx: SearchContext) -> None:
     entities_by_key: dict[str, list[str]] = {}
     missing = [h.memory_key for h in ctx.all_hits if not getattr(h, "entities", None)]
     if missing:
-        params: dict[str, Any] = {"org": ctx.input.org, "keys": missing}
+        input = ctx.input
+        params: dict[str, Any] = {"org": input.org, "keys": missing}
         try:
             names = await label_scope.where(
-                params, org=ctx.input.org, targets=reached_namespaces(ctx), table=EMBEDDINGS
+                params, org=input.org, targets=reached_namespaces(ctx), table=EMBEDDINGS
             )
+            bounds = user_session_bounds(
+                input.user_id, input.session_id, input.session_ids, params, alias=""
+            )
+            if agent := agent_filter(input.agent):
+                bounds.append(agent_or_shared_predicate(""))
+                params["agent"] = agent
+            if input.run_id:
+                bounds.append("run_id = {run_id:String}")
+                params["run_id"] = str(input.run_id)
+            reach = "".join(f" AND {bound}" for bound in bounds)
             _rows = await get_client().query_all(
                 f"""
                 SELECT memory_key, any(entities) AS entities
                 FROM loom.memory_embeddings FINAL
                 WHERE org = {{org:String}} AND {names}
-                  AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
+                  AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{reach}
                 GROUP BY memory_key
                 """,
                 params,

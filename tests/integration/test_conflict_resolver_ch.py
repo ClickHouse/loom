@@ -1989,6 +1989,54 @@ async def test_a_retirement_owes_its_follow_until_the_follow_lands(
         assert retry.resolved, retry
 
 
+@pytest.mark.parametrize("verdict", ["update", "contradiction", "unrelated"])
+async def test_a_low_confidence_comparison_explains_both_flags_and_keeps_them(
+    ch, wired, monkeypatch, verdict: str
+) -> None:
+    from server.memory.api.models_conflicts import ConflictsListInput
+    from server.memory.app import after_write, conflicts
+    from server.memory.app.conflicts_ops import handle_conflicts_list
+    from server.memory.workers.conflict_resolver import run_pass
+
+    org, llm = wired
+    _policy(monkeypatch, "manual_review")
+    for key in ("first_city", "other_city"):
+        monkeypatch.setitem(_SCRIPT, key, (verdict, 0.42))
+    await _pair(ch, org, "first_city", "other_city", 211, gap=False)
+    seed = await _rows(ch, org)
+    assert (
+        await conflicts.mark_peers_conflicted(
+            org=org,
+            namespace=NS,
+            new_memory_id=seed["other_city"]["id"],
+            peer_ids=[seed["first_city"]["id"]],
+        )
+        == "conflict"
+    )
+    await after_write.drain()
+    before = await _rows(ch, org)
+    result = await run_pass()
+    assert result["errored"] == 0 and result["skipped_no_action"] > 0
+    assert await _rows(ch, org) == before
+    assert await _marks(ch, org) == {"first_city": 2, "other_city": 2}
+
+    queue = await handle_conflicts_list(ConflictsListInput(org=org, namespace=NS, fresh=True))
+    hashes = {r.memory_id: r.content_sha256 for r in queue.rows}
+    assert set(hashes) == {r["id"] for r in before.values()} and all(hashes.values())
+    events = await _audit(ch, org, "memory.conflict_resolver")
+    assert len(events) == len(llm.calls) > 0
+    for event in events:
+        (pair,) = event["pairs"]
+        assert {event["memory_id"], pair["peer_id"]} == set(hashes)
+        assert pair["action"] == "nothing" and pair["reason"] == "low_confidence"
+        assert pair["verdict"] == verdict and pair["confidence"] == 0.42
+        assert pair["memory_sha256"] == event["content_sha256"] == hashes[event["memory_id"]]
+        assert pair["peer_sha256"] == hashes[pair["peer_id"]]
+    assert not await _audit(ch, org, "memory.auto_supersede")
+    assert (await run_pass())["judged"] == 0
+    assert len(llm.calls) == len(events)
+
+
 async def test_a_flagged_pair_is_judged_once_from_both_sides(ch, wired, monkeypatch) -> None:
     from server.memory.workers.conflict_resolver import run_pass
 
