@@ -187,26 +187,29 @@ document write whose chunks went in before the refusal deletes them, as it does 
 erasure removed the document it was built from. An ingestion job deletes its chunk version
 and its tables and goes back to `pending` for a fixed 30 seconds, its attempt given back,
 and a source sync file waits with the reason `erasure_unfinished`, of class `dependency`
-as the job's is (`failures.ERASURE_WAIT`). A document delete, a bulk delete and a move's
-removal of its source read the ledger before the removal begins, since a delete that
-retires chunks before its tombstone records first; the document store reads it again
-before it writes the record (`governance_journal.removal` with `at_store_write`), so a
-tombstone it refuses records no removal under either outbox, and the move takes its copy
-back. A ClickHouse working-memory delete reads the ledger before it records the removal,
-since its outbox writes the record before the tombstone. A Postgres working-memory delete
-writes no text, so no erasure holds it. A move also reads the ledger of both namespaces
-under its
+as the job's is (`failures.ERASURE_WAIT`). The document store reads the ledger right
+before it writes a removal's record (`governance_journal.removal` with `at_store_write`),
+so a tombstone it refuses records no removal under either outbox, and a move whose
+source's tombstone it refuses takes back a copy it wrote. A document delete and a bulk
+delete also read the ledger before the removal begins: when they retire a deleted source's
+leftover chunks or a rowless source's orphans, their record goes first, and a delete with
+no tombstone gets no read from the store. An erasure recorded between a bulk delete's
+early read and the store's still refuses its tombstones and leaves that record, which
+names every address of the call, as a legal hold placed since the call's check does. A
+ClickHouse working-memory delete reads the ledger before it records the removal, since its
+outbox writes the record before the tombstone. A Postgres working-memory delete writes no
+text, so no erasure holds it. A move also reads the ledger of both namespaces under its
 claims right before it copies, so an erasure recorded since its first read finds no copy
 where the document goes. A copy or a source delete the hold refuses after that read (an
-erasure recorded since, or a full page of 100) takes the copy back, and the move answers
-the document `erased`, as its own reads do; those reads list every erasure that may reach
-either namespace, with no page. The refusal names the erasure's scope, not a store that is
-down: a background writer leaves that namespace, or that thread, for later and goes on
-with the rest. The embedding repair and an ingestion job read the ledger before they
-embed, so a held turn or document spends no call. A namespace's document mirrors are
-written only by turns of its sources, which the erasure's `knowledge_sources.retire` step
-retires and waits out before any step that deletes a document, so a mirror's write reads
-no owner.
+erasure recorded since, or a full page of 100) takes back a copy it wrote, and the move
+answers the document `erased`, as its own reads do; those reads list every erasure that
+may reach either namespace, with no page. The refusal names the erasure's scope, not a
+store that is down: a background writer leaves that namespace, or that thread, for later
+and goes on with the rest. The embedding repair and an ingestion job read the ledger
+before they embed, so a held turn or document spends no call. A namespace's document
+mirrors are written only by turns of its sources, which the erasure's
+`knowledge_sources.retire` step retires and waits out before any step that deletes a
+document, so a mirror's write reads no owner.
 
 Under the Postgres authority a document's head, a block and a save read the ledger on the
 write's transaction after a lock the erasure's step takes alone: the namespace's document

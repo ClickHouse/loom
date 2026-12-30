@@ -8,22 +8,32 @@ no person confirmed, and to a writer an open decision whose owner left, which on
 newest mark first (docs/features/tasks-and-decisions.md, "Review queue").
 
 A narrow key page orders, filters, counts and pages one row per decision
-(`server/memory/store/review_queue.py`): S-Q1 judges "waits for a person" by the
-attestation `verified_by` projects, S-Q2 lists the decisions with a reject record. Then one
-round of keyed reads fetches what the page's rows show, and the review records, decision
+(`server/memory/store/review_queue.py`): S-Q1 judges "waits for a person" by the attestation
+`verified_by` projects, S-Q2 lists the decisions with a reject record. Then one round of
+keyed reads fetches what the page's rows show (the review records after the heads where the
+request reads a derived shadow, `_heads_and_records`), and the review records, decision
 records, proposals and owners decide again: a row they find waiting for none of the kinds
-the page listed it for, or whose head moved, is dropped, and so is one whose speaking
-edge, which it is served by, falls outside the filters the page applied to the edge it
-lists it by, so a page can be short and `total` is an upper bound. A row's kinds are every
-one its reads find, whatever the filter. The records and the heads are what a row's state
-and actions are judged on, so a failed read of either fails the request; a failed read of
-the items' facts, of the caller's roles, of the turns around a quote or of the memory
-versions that name who confirmed a `returned` version serves the rows without what it
-decides, named in `degraded`.
+the page listed it for, or whose head moved, is dropped, and so is one whose speaking edge,
+which it is served by, falls outside the filters the page applied to the edge it lists it
+by, so a page can be short and `total` is an upper bound. A row's kinds are every one its
+reads find, whatever the filter. The records and the heads are what a row's state and
+actions are judged on, so a failed read of either fails the request; a failed read of the
+items' facts, of the caller's roles, of the turns around a quote or of the memory versions
+that name who confirmed a `returned` version serves the rows without what it decides, named
+in `degraded`.
 
 A decision whose remaining sources are stating a version again after a privacy removal
 leaves every view and count but its `memory_key` filter, which lists it with every review
 action refused (`rederiving`) until that ends.
+
+A decision is listed, counted and served by its shared version, the one `decision.review`
+acts on: a person's kept version, which keeps the decision's id beside it in the
+namespace's derived shadow and is its person's own, is never one
+(`store.sql.SHARED_ROW_SQL`, `heads_by_ids` with `shared`). A decision a labelled write
+stored in the derived shadow is offered neither correct nor accept, which decision.review
+refuses for want of a live record, and never waits under `owner_inactive`, since
+decision.review corrects no decision stored there (`RowFacts.stored_apart`,
+`decision_owners.open_owned_sql`).
 
 A collection's per-item decisions, which live in its mirror, are listed with its own: a leg
 of at most `decision_mirror.leg_size(limit)` rows of the mirror is read by the same key
@@ -64,6 +74,7 @@ from typing import Any, Final, NamedTuple, cast
 
 from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
+from server.core import label_scope
 from server.core.cursor_envelope import filters_digest
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import as_aware_utc, utc_now
@@ -75,6 +86,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
+from server.core.naming import is_shadow
 from server.knowledge.api.models_discussion import LowConfidenceSpan
 from server.knowledge.app import discussion_reads, field_masking
 from server.knowledge.app.discussion_reads import ItemFacts
@@ -795,29 +807,28 @@ async def _waiting_rows(
     namespace: str,
     per_item: _PerItem | None = None,
 ) -> list[QueueRow]:
-    """The served rows of a waiting page of `namespace`: one round of keyed reads, the
-    rows whose reads still find a kind the page listed them for, each with every kind they
-    find whatever kind the page listed it for (`returned` from the narrowings' rows that
-    stated their active records again), then the turns around their quotes and the
-    documents of their proposed revisions. The page selected and counted its rows by the
-    edge it lists them by; a row is served by the edge that speaks for it, so `origin`,
-    `has_check_flags` and `participant_mine` are judged again on that edge, and a row that
-    edge leaves out is dropped, as a settled one is. With `per_item`, `namespace` is the
-    collection's mirror: the grants are read on the collection, an owner its item's list
-    no longer admits is served as a name alone, the kinds that name an owner are found
-    only for a row the caller reviews, and a row serves the words of the item it governs
-    from alone (`_Kept.words_of`)."""
+    """The served rows of a waiting page of `namespace`: one round of keyed reads (the review
+    records after the heads where a derived shadow is read, `_heads_and_records`), the rows
+    whose reads still find a kind the page listed them for, each with every kind they find
+    whatever kind the page listed it for (`returned` from the narrowings' rows that stated their
+    active records again), then the turns around their quotes and the documents of their
+    proposed revisions. The page selected and counted its rows by the edge it lists them by; a
+    row is served by the edge that speaks for it, so `origin`, `has_check_flags` and
+    `participant_mine` are judged again on that edge, and a row that edge leaves out is dropped,
+    as a settled one is. With `per_item`, `namespace` is the collection's mirror: the grants are
+    read on the collection, an owner its item's list no longer admits is served as a name alone,
+    the kinds that name an owner are found only for a row the caller reviews, and a row serves
+    the words of the item it governs from alone (`_Kept.words_of`)."""
     org, ns = input.org, namespace
     cited = _cited(keys)
     mids = [k.memory_id for k in keys]
     names = [k.memory_key for k in keys]
     mined_keys = [extractor_key(ns, key) for key in names]
-    (edges, heads, parts, read), (docs, grants, pending, restated) = await asyncio.gather(
+    (edges, (heads, read), parts), (docs, grants, pending, restated) = await asyncio.gather(
         asyncio.gather(
             decision_sources.edges_of_decisions(org, mined_keys),
-            heads_by_ids(org, ns, mids),
+            _heads_and_records(org, ns, mids),
             _statement_parts(org, ns, names),
-            decision_reviews.records_of(org, [(ns, mid) for mid in mids]),
         ),
         asyncio.gather(
             _documents(org, ns, cited),
@@ -983,7 +994,9 @@ async def _owners_served(
 
 def _proposal_of(head: MemoryRow, pending: Mapping[str, list[Proposal]]) -> Proposal | None:
     """The decision's own pending proposed revision, the latest said; None without one."""
-    key = (head.namespace, head.agent, head.user_id, head.session_id, head.memory_key)
+    key = decision_proposals.stored_key(
+        (head.namespace, head.agent, head.user_id, head.session_id, head.memory_key)
+    )
     return next((p for p in pending.get(head.memory_key, []) if p.key == key), None)
 
 
@@ -1091,13 +1104,13 @@ async def _marked_rows(
     last the items their speaking edges quote that their citations do not name."""
     org, ns = input.org, input.namespace
     mids = [m.memory_id for m in marks]
-    heads, read = await asyncio.gather(
-        heads_by_ids(org, ns, mids), decision_reviews.records_of(org, [(ns, mid) for mid in mids])
-    )
+    heads, read = await _heads_and_records(org, ns, mids)
     kept: list[_Kept] = []
     for m in marks:
         head = heads.get(m.memory_id)
-        row = _fold(head, read) if head is not None and head.status == "rejected" else None
+        if head is None or head.status != "rejected":
+            continue
+        row = _fold(head, read)
         if row is not None and standing_reject(row.records) is not None:
             kept.append(row)
     mined = [r for r in kept if is_mined(r.head)]
@@ -1125,6 +1138,44 @@ async def _marked_rows(
     speaking = [r.edge for r in shown if r.edge is not None]
     quoted = await speaking_documents(org, speaking, cited, docs, {ns}, for_emails=True)
     return await _served(input, caller, ids, shown, quoted, parts, grants, {}, namespace=ns)
+
+
+async def _heads_and_records(
+    org: str, namespace: str, mids: Sequence[str]
+) -> tuple[dict[str, MemoryRow], decision_reviews.RecordsRead]:
+    """The heads of `mids` the request reads of `namespace`, and their review records
+    (`_stored_records`): read beside the heads when the request reads no derived shadow of
+    the namespace (`label_scope.read_names`, the names the heads read takes), where every
+    head is the namespace's own and folds every record of its id, and after them otherwise,
+    since a head stored in a shadow folds the records of its version alone."""
+    names = label_scope.read_names(await label_scope.scope(org, [namespace]))
+    if not any(map(is_shadow, names)):
+        pairs = [(namespace, mid) for mid in mids]
+        return await asyncio.gather(
+            heads_by_ids(org, namespace, mids, shared=True),
+            decision_reviews.records_of(org, pairs),
+        )
+    heads = await heads_by_ids(org, namespace, mids, shared=True)
+    return heads, await _stored_records(org, heads)
+
+
+async def _stored_records(org: str, heads: Mapping[str, MemoryRow]) -> decision_reviews.RecordsRead:
+    """The review records of each of `heads` under the name it is stored in (`head.namespace`):
+    decision.review records a review there, and the trust fields and the cascade read it
+    there. A head stored in the derived shadow folds only the records made on its version or
+    on one of its versions the request's label scope admits (`decision_reviews.records_of`'s
+    `apart`), as decision.review and the trust read fold them."""
+    if not heads:
+        return decision_reviews.RecordsRead({}, frozenset())
+    apart = [
+        decision_reviews.Apart(
+            h.namespace, h.agent, h.user_id, h.session_id, h.memory_key, mid, int(h.version or 0)
+        )
+        for mid, h in heads.items()
+        if is_shadow(h.namespace)
+    ]
+    pairs = [(h.namespace, mid) for mid, h in heads.items()]
+    return await decision_reviews.records_of(org, pairs, apart=apart)
 
 
 def _active(namespace: str, parts: Mapping[_Writer, _Parts]) -> dict[MemoryKey, str]:
@@ -1392,7 +1443,7 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         confirmation=r.confirmation,
         check_flags=ctx.trust[mid].check_flags,
         memory_id=mid,
-        namespace=head.namespace,
+        namespace=label_scope.present(head.namespace),
         memory_key=head.memory_key,
         # The row's class and, where the record its text is read from stores one, that too.
         source_class=read_class(parts.source_class, head),

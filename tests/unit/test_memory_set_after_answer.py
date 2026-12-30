@@ -1028,7 +1028,7 @@ def _stored_beside_a_peer(monkeypatch, ch: Any) -> Any:
         return row
 
     async def query_all(sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
-        if "SELECT DISTINCT agent, user_id, session_id, memory_key" in sql:
+        if "SELECT DISTINCT namespace, agent, user_id, session_id, memory_key" in sql:
             return [row for row in ch.heads.values() if row["memory_id"] in params["ids"]]
         if "FROM loom.memory_embeddings FINAL" in sql:
             newest = {identity_key(d): d for d in sorted(_documents(ch), key=_version)}

@@ -21,7 +21,7 @@ from server.memory.app import restore as restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import update as update_mod
 from server.memory.store import EMBEDDING_PERSISTED_COLS, MemoryRow
-from tests.unit.memory_store import pair_read_from
+from tests.unit.memory_store import pair_read_from, stub_key_heads
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
@@ -201,6 +201,7 @@ async def test_restore_mirrors_every_embedding_column(
         return existing
 
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    heads_read = stub_key_heads(monkeypatch)
 
     out = await restore_mod.handle_memory_restore(
         MemoryRestoreInput(
@@ -211,6 +212,7 @@ async def test_restore_mirrors_every_embedding_column(
         )
     )
     assert out.restored is True
+    assert heads_read == [("personal", "user_dog_name")]
 
     emb_rows = ch.rows_for("loom.memory_embeddings")
     assert len(emb_rows) == 1

@@ -1308,6 +1308,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
+| `LOOM_CONTENT_SHARD_TARGET_BYTES` | `int` | `3675000000000` | live | Bytes a content shard is registered to hold when `loom content shard add` names no `--target-bytes`: placement weighs the bytes it stores against them (docs/architecture/content-directory.md#placement-at-creation). The default, 10^9 chunks at 3,675 B a chunk, is an estimate, not yet measured on a shard. |
+| `LOOM_CONTENT_SHARD_CHUNKS` | `int` | `1000000000` | live | Chunks a content shard holds: an org whose chunks pass a tenth of them while it has chunks on pooled shards is reported for dedicated shards by `loom content status`, and by `loom doctor` while it has none (docs/architecture/content-directory.md#dedicated-shards). The default is an estimate, not yet measured on a shard. |
 | `LOOM_CONTENT_MODEL_SWITCHES` | `int` | `4` |  | Content namespaces of the cell that change embedding model at once (docs/architecture/content-shards.md#a-change-of-model): each holds both models' vectors and codes on its shards until its switch ends. |
 | `LOOM_CONTENT_WRITER_LEASE_TTL_SECONDS` | `int` | `30` |  | Seconds a content writer's lease lives past its last renewal (docs/architecture/content-writers.md#leases): a holder renews every sixth of it, counts itself lost past half of it, and a take after a holder's loss waits it plus the send bound before its first insert. |
 | `LOOM_CONTENT_WRITER_BATCH_SECONDS` | `float` | `10.0` | live | Seconds from a content writer's first queued change to the batch that writes it; a synchronous write is a batch of its own at once (docs/architecture/content-writers.md#where-writers-run). |

@@ -10,7 +10,7 @@ import time
 from collections.abc import Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
@@ -119,6 +119,20 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 MEMORY_SET = "memory.set"
+# A kind's row refused a label stored apart (`_set_fetch_existing`): its typed record is
+# stored in the namespace, and a redaction pairs a record with the namespace's versions.
+_KIND_ROW_APART: Final = (
+    labels.KIND_ROW_STORED + " This write's row would be stored under a label, its own or "
+    "that of the version of the key it replaces, that {what}. Nothing was written. Write "
+    "the key from a call that reads none of it and is served no labelled version of the "
+    "key, or save the content with memory.set under another type."
+)
+KIND_ROW_LABEL_TEXT: Final = _KIND_ROW_APART.replace(
+    "{what}", "names namespaces or a person not every reader there reads: {names}"
+)
+KIND_ROW_ITEMS_TEXT: Final = _KIND_ROW_APART.replace(
+    "{what}", "carries per-item content not every reader there reads"
+)
 
 
 # Leaf module (no internal imports) shared with memory.app.retrieval to
@@ -337,7 +351,9 @@ def _pinned_dry_run_output(
 async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.set over the wire: the write's label is computed first (`handle_memory_set`
     with `labelled`), and the earlier notes near it are listed (`older_notes`). A write
-    sent with `disclosure` is a disclosure (`_disclosed_set`)."""
+    sent with `disclosure` is a disclosure (`_disclosed_set`). A write of a kind's type, or
+    tagged a decision, is refused a label stored apart (`MemorySetInput._kind_row`)."""
+    input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
     if input.disclosure is not None:
         return await _disclosed_set(input, input.disclosure)
     disclosure.refuse_hash_alone(input.preview_sha256)
@@ -557,6 +573,10 @@ async def _set_resolve_type(input: MemorySetInput) -> tuple[MemorySetInput, str,
                     )
                 if classified:
                     input = input.model_copy(update={"memory_type": classified})
+                    # A namespace may register a kind's type, so the classified type
+                    # decides whether the row is a kind's: only a caller's write asks for
+                    # classify, and its flag is computed from its type.
+                    input._kind_row = labels.is_kind_row(classified, input.tags)
         except customer.HOLDS:
             raise  # a refusal or an unread switch, not a classifier fault
         except Exception as e:  # noqa: BLE001 — classify failure keeps the caller-supplied type
@@ -675,6 +695,9 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     ctx = _write_context(input, input._audited_as) if input._label is not None else None
     stored = await _label_over(input, ctx, input._label, pair.served)
     heads, pair, asked, stored = await _kept_beside(input, ctx, heads, pair, stored)
+    if input._kind_row and stored is not None and stored.stored_apart:
+        text = KIND_ROW_LABEL_TEXT if stored.names else KIND_ROW_ITEMS_TEXT
+        raise labels.not_carried(text, stored.names, cause="record")
     stored_in = _stored_in(input, stored)
     head = next((h for h in heads if h.namespace == stored_in), None)
     labels.refuse_over_other_side(pair, head, stored)
@@ -1427,6 +1450,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     input, resolved_memory_type, retyped_from = await _set_resolve_type(input)
     _cfg_task, head, holder, pair, stored_label, asked = await _set_fetch_existing(input, ch)
+    kind_judged = labels.is_kind_row(input.memory_type, input.tags)
     existing = pair.served
     input, holder = await _over_note(input, existing, holder, ch)
     if existing is None and not input.dry_run:
@@ -1452,9 +1476,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     # so is a type memory.search leaves out: the answer says so once per line, a dry run
     # included, by the type the classify hook resolved or a held row keeps, so the agent can
     # fix its side.
-    advice = value_shape_advisories(input.value, resolved_memory_type)
-    if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(resolved_memory_type):
-        advice.append(unsearchable)
+    advice = _shape_advice(input.value, resolved_memory_type)
     if _pin_refusal is not None:
         _pin_refusal.advisories = [*_pin_refusal.advisories, *advice]
         return _pin_refusal
@@ -1467,6 +1489,8 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     if held and existing is not None:
         input = _as_held(input, existing)
+    if not input._kind_row and not kind_judged:
+        _judge_kind_again(input, stored_label)
     expires_at = await _set_expiry(input, existing, _cfg_task, resolved_memory_type, held=held)
 
     w = _SetWrite(
@@ -1498,12 +1522,38 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         if w.inserted:  # whether a follow-up failed or not
             await _after_stored(w)
     _answer_stored(out, w, pin_step)
+    _answer_advice(out, review, advice, input.namespace)
+    return out
+
+
+def _answer_advice(out: MemorySetOutput, review: str, advice: list[str], namespace: str) -> None:
+    """What the answer advises: the review rule's advisory first when the row waits for
+    review, the value's `advice` last, and a proposal's `next` when it has none."""
     if review and _waits_for_review(out):
         out.advisories = [review_policy.set_advisory(review), *out.advisories]
     out.advisories = [*out.advisories, *advice]
     if out.status == "proposed" and not out.next:
-        out.next = proposal_next_hint(input.namespace)
-    return out
+        out.next = proposal_next_hint(namespace)
+
+
+def _shape_advice(value: Any, memory_type: str) -> list[str]:
+    """The advisories of a value stored as given (base64, double-encoded, over the cap) and
+    of a type memory.search leaves out, once per line, by the type the write resolved."""
+    advice = value_shape_advisories(value, memory_type)
+    if unsearchable := NOT_SEARCHABLE_ADVISORIES.get(memory_type):
+        advice.append(unsearchable)
+    return advice
+
+
+def _judge_kind_again(input: MemorySetInput, stored_label: Any) -> None:
+    """A held restatement takes the head's type, after `_set_fetch_existing` judged the
+    write by its own: a caller's write it makes a kind's row is judged again, and refused
+    when its label stores it apart. A write of a kind's type was judged there, or is an
+    in-process copy of a stored row."""
+    input._kind_row = labels.is_kind_row(input.memory_type, input.tags)
+    if input._kind_row and stored_label is not None and stored_label.stored_apart:
+        text = KIND_ROW_LABEL_TEXT if stored_label.names else KIND_ROW_ITEMS_TEXT
+        raise labels.not_carried(text, stored_label.names, cause="record")
 
 
 def _answer_stored(out: MemorySetOutput, w: _SetWrite, pin_step: str) -> None:

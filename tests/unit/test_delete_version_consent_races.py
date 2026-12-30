@@ -69,6 +69,8 @@ def store(monkeypatch):
     monkeypatch.setattr(store, "record_delete_check", AsyncMock())
     monkeypatch.setattr(store, "fetch_version_rows", AsyncMock(return_value=[_head()]))
     monkeypatch.setattr(store, "get_by_key", AsyncMock(return_value=_head()))
+    # The recovery's head read (`handlers._strong_head`).
+    monkeypatch.setattr(store, "get_by_key_for_write", AsyncMock(return_value=_head()))
     monkeypatch.setattr(handlers, "_after_checked", AsyncMock(return_value=([], [])))
     return store
 
@@ -81,7 +83,7 @@ async def test_a_known_pre_send_race_returns_changed_without_refusing_the_old_va
     current = _head("second", 10 if same_version else 11)
     if same_version:
         store.fetch_version_rows.return_value = [current]
-    store.get_by_key.side_effect = [_head(), current]
+    store.get_by_key_for_write.return_value = current
     monkeypatch.setattr(
         handlers,
         "_write_tombstone_row",
@@ -133,7 +135,7 @@ async def test_a_refused_copy_back_runs_the_check_once_more_without_the_history_
 
 @pytest.mark.asyncio
 async def test_recovery_rechecks_a_second_known_pre_send_race(store, monkeypatch):
-    store.get_by_key.side_effect = [_head(), _head("second", 11)]
+    store.get_by_key_for_write.side_effect = [_head(), _head("second", 11)]
     monkeypatch.setattr(
         handlers,
         "_write_tombstone_row",

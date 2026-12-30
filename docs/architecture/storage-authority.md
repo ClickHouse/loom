@@ -444,11 +444,11 @@ its journal row by `(org, namespace, seq, committed_at)` (`pg_memory._POINTED`):
 claim, a parked head and a republish join on it. A read by range (an admission's gap,
 `memory.history`, a redaction's reach) takes the newest copy of each seq, since a drop's
 carry-forward copies a row under its seq into the current hour. The history reads
-(`history_target`, `status_before`, `revisions_at`, the moved-source refusal) read the
-journal, then ClickHouse's `memory_versions` for what the journal no longer holds, as do
-`memory.history`'s held versions (`pg_memory.held_revisions`). A version the journal lacks
-was taken by a drop only when it is at or below its key's head and below the lowest revision
-of the key that the journal holds above its namespace's floor
+(`history_target`, `status_before`, `status_at_version`, `revisions_at`, the moved-source
+refusal) read the journal, then ClickHouse's `memory_versions` for what the journal no
+longer holds, as do `memory.history`'s held versions (`pg_memory.held_revisions`). A version
+the journal lacks was taken by a drop only when it is at or below its key's head and below
+the lowest revision of the key that the journal holds above its namespace's floor
 (`pg_memory._dropped_through`): a key's versions rise one commit at a time, a write over a
 deleted memory included, which takes a new id. Any other is a commit a failover lost, which
 history leaves out and a rollback does not serve. The journal is read by memory id, so
