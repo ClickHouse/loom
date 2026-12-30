@@ -1438,7 +1438,8 @@ def _removal(path: str, row: Any, body: dict[str, Any]) -> Any:
     """The governance removal of `row`'s key on `path`, filed under the identity of `row`
     (a stored row, or the identity a key was looked up under) and its target, the name the
     caller asked for whichever name the key's versions are stored under; a Postgres-held
-    head writes its record in the tombstone's commit."""
+    head writes its record in the tombstone's commit, and on ClickHouse it goes before the
+    block."""
     return governance_journal.removal(
         path,
         org=row.org,
@@ -1448,7 +1449,7 @@ def _removal(path: str, row: Any, body: dict[str, Any]) -> Any:
         agent=row.agent,
         user_id=row.user_id,
         session_id=row.session_id,
-        in_pg_commit=pg.enabled(),
+        at_store_write=pg.enabled(),
     )
 
 
@@ -2849,7 +2850,7 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
         agent=scope_agent,
         user_id=scope_user,
         session_id="*",
-        in_pg_commit=pg.enabled(),
+        at_store_write=pg.enabled(),
     ):
         counts = await memory_repo.bulk_tombstone_scope(
             org=input.org,
