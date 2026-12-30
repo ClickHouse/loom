@@ -16,7 +16,7 @@ from server.core.hashing import hash_text
 from server.core.key_range import after_key_params, after_key_sql, upto_key_params, upto_key_sql
 from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
+from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.delete_marks import (
     AMEND_TRACE,
     CASCADE_TRACE,
@@ -29,7 +29,6 @@ from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 from server.memory.domain.protection import protected_sql
 from server.memory.domain.rollback import Page
 from server.memory.store import pg_memory
-from server.memory.store.past_time import fenced_and
 from server.memory.store.rows import (
     MEMORY_PERSISTED_COLS,
     Identity,
@@ -1054,39 +1053,30 @@ async def earliest_version_in_namespace(
     org: str,
     namespace: str,
     *,
-    scope: ReadFilters = WHOLE_NAMESPACE,
-    fenced_users: Sequence[str] = (),
     retention_days: int | None = None,
     now_s: int = 0,
-    own_rows: bool = False,
     ch: _CHClient | None = None,
 ) -> int:
-    """Oldest version stamp the history holds for a namespace, inside `scope`; 0 when
-    none. A rollback earlier than this would tombstone every key, so the handler
-    refuses it, and passes the retention window in force (`retention_days`, tested at
-    the epoch second `now_s`): a version past it is not read, as the plan reads none,
-    so the answer is the same before and after a merge removes the row. A read of the
-    past reports the stamp as the start of retained history, and leaves out what the
-    fence of `fenced_users` drops (`fenced_and`): the users an erasure's fence holds,
-    lowercased. A fact of the namespace's whole history, which a rollback acts on: it is
-    read by the namespace's names alone, whatever version a reader may see. With
-    `own_rows`, of the namespace's own rows alone, none of its derived shadow's: a rollback
-    reads the shadow's oldest version by the versions its caller reads
-    (`earliest_readable_version`)."""
+    """Oldest version stamp the history holds of the rows stored under the name
+    `namespace`; 0 when none. A rollback earlier than this would tombstone every key, so
+    the handler refuses it, and passes the retention window in force (`retention_days`,
+    tested at the epoch second `now_s`): a version past it is not read, as the plan reads
+    none, so the answer is the same before and after a merge removes the row. One name's
+    history, read by that name alone with no label condition: the rollback asks it for
+    the namespace's own rows, and reads its derived shadow's by the versions its caller
+    reads (`earliest_readable_version`). A read of the past dates its history from the
+    versions the caller reads (`past_time.oldest_version`)."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org}
-    where = scope_and(scope, params) + fenced_and(fenced_users, params)
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    where = ""
     if retention_days:
-        where += RETAINED_SQL
+        where = RETAINED_SQL
         params |= {"days": int(retention_days), "now_s": int(now_s)}
     sql = f"""
         SELECT min(version) AS v FROM loom.memory_versions
-        WHERE org = {{org:String}} AND /*key*/{where}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}{where}
         """
-    read = await label_scope.scope(org, [namespace])
-    if own_rows:
-        read = label_scope.without_shadows(read)
-    row = await ch.query_one(label_scope.fill(sql, read, params), params=params)
+    row = await ch.query_one(sql, params=params)
     return int((row or {}).get("v") or 0)
 
 

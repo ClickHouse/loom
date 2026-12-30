@@ -136,14 +136,10 @@ class _World:
                 r.version for (ns, _), r in rows if ns in names and (not readable or self._reads(r))
             ]
 
-        async def _earliest(
-            org: str, namespace: str, *, own_rows: bool = False, **_k: object
-        ) -> int:
-            # As the statement's names: the namespace, and without `own_rows` each shadow of
-            # it the caller reads a set of, every row of it.
+        async def _earliest(org: str, namespace: str, **_k: object) -> int:
+            # As the statement's name: the rows stored under it alone.
             note("earliest", namespace)
-            names = [namespace] if own_rows or not self.scope.shadows else [namespace, _SHADOW]
-            return min(versions(*names), default=0)
+            return min(versions(namespace), default=0)
 
         async def _earliest_read(org: str, namespace: str, **_k: object) -> int:
             note("earliest", _SHADOW)

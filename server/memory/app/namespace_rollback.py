@@ -86,7 +86,7 @@ async def earliest_version(
     with _history_reads():
         found = [
             await store.earliest_version_in_namespace(
-                org, namespace, retention_days=retention_days, now_s=now_s, own_rows=True, ch=ch
+                org, namespace, retention_days=retention_days, now_s=now_s, ch=ch
             )
         ]
         with _unseen():

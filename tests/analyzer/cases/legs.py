@@ -736,7 +736,7 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of a read of memory at another time, whole-namespace and narrowed."""
     from server.identity.domain.read_scope import ReadFilters
-    from server.memory.store import history, past_time, refusals
+    from server.memory.store import past_time, refusals
 
     scope = (
         ReadFilters(scope="own_session", user_id="u1", session_id="s1")
@@ -783,9 +783,10 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await past_time.key_of_id(ORG, NS, "00000000-0000-0000-0000-000000000001", scope=scope, ch=ch)
     await past_time.namespaces_of_id(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
-    await past_time.before_retained_history(ORG, NS, record_ns, scope=scope, ch=ch)
+    held = label_for([NS])
+    await past_time.before_retained_history(ORG, NS, record_ns, label=held, scope=scope, ch=ch)
     await _past_time_search(ch, scope, record_ns, narrowed=c["narrowed"])
-    await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
+    await past_time.oldest_version(ORG, NS, label=held, scope=scope, ch=ch)
     # the text of the first ranked shared copies the history serves
     await past_time.shared_rows(ORG, NS, [("k1", 3), ("k2", 1)], 5, ch=ch)
     # the versions the shared copies hold of the keys a run was served, and the current
@@ -823,9 +824,9 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.change_counts(changed, scope=scope, ch=ch)
     fenced = changed.fenced_users
     await past_time.before_retained_history(
-        ORG, NS, record_ns, scope=scope, fenced_users=fenced, ch=ch
+        ORG, NS, record_ns, label=held, scope=scope, fenced_users=fenced, ch=ch
     )
-    await history.earliest_version_in_namespace(ORG, NS, scope=scope, fenced_users=fenced, ch=ch)
+    await past_time.oldest_version(ORG, NS, label=held, scope=scope, fenced_users=fenced, ch=ch)
     # a list's keys: the first page of a whole namespace by its head at the record time,
     # and a later page of one identity under a prefix, for a world time
     head = past_time.HeadFilters(
