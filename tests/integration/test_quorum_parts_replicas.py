@@ -167,8 +167,8 @@ class _OnCopy(ExternalCHClient):
 
     table = ""
 
-    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> Any:
-        return await super().query_all(sql, {**params, "tables": [self.table.split(".")[1]]}, **kw)
+    async def query_one(self, sql: str, params: Any = None) -> Any:
+        return await super().query_one(sql, {**params, "name": self.table.split(".")[1]})
 
     async def execute(self, sql: str, params: Any = None, **kw: Any) -> int:
         return await super().execute(sql.replace(org_scope.NAMESPACES, self.table), params, **kw)

@@ -4039,15 +4039,16 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
   statement that started less than 130 s before it.
 
 - **An org's rows of `loom.namespaces`** leave by `ALTER TABLE … DROP PARTITION` at the
-  org's deletion (`org_scope.delete_orgs`) where the table is replicated and partitioned
-  by org, as the ClickHouse authority's migrations make it. The partition holds no other
+  org's deletion (`org_scope.delete_orgs`) where the table is replicated and its partition
+  key is `org` itself, as the ClickHouse authority's migrations make it. The partition holds no other
   org's rows. A delete there could leave Keeper naming a part the table no longer has, and
   the table's sequentially consistent reads failing with code 289
   (`server/core/schema/quorum_parts.py` says why); a drop takes the name out. Before 26.12
   ClickHouse does that only after its wait for the replicas, so a wait that fails would
   leave the name, and the drop is sent with `alter_sync = 0`. The deletion sends one drop
-  an org, each in its share of the pass's time. Drops the time ran out on are sent again
-  at the next pass, and a refused one counts as a round. Any other engine or partition key
+  an org, each in its share of the pass's time, the client's retries included. One that
+  does not end holds its own org alone and is sent again at the next pass
+  ([the rounds it counts](cells.md#deleting-an-org)). Any other engine or partition key
   takes the mutation.
 
 - **The coded copy** (`chunk_ivf`) loses its rows by lightweight deletes beside the

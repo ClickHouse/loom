@@ -210,12 +210,6 @@ def test_only_a_replicated_table_not_partitioned_by_org_is_asked_about() -> None
         "run_reads",
         "security_canaries",
     ]
-    by_org = run(
-        setup,
-        step.BY_ORG_SQL.replace("system.tables", "loom.tables"),
-        {"db": "loom", "tables": list(step.TABLES)},
-    )
-    assert [r["name"] for r in by_org] == ["label_sets", "namespaces"]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

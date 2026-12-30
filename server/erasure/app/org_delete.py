@@ -499,29 +499,37 @@ class _Failed(NamedTuple):
     then: str
 
 
+# The orgs a table held at their step, each with the failures that count a round for it.
+_Held = dict[str, list[_Failed]]
+
+
+def _unread(logs: _Logs) -> _Held:
+    return {org: [_Failed(logs.why, _LOGS_FIRST)] if logs.why else [] for org in logs.unread}
+
+
 async def _counted(
-    batch: list[Deletion], logs: _Logs, failed: _Failed | None = None
+    batch: list[Deletion], held: _Held, failed: _Failed | None = None
 ) -> list[Deletion]:
-    """The orgs of `batch` whose batch logs were counted, which go on. Every other stays at
-    its step, with a round counted and saved for the count's failure or for `failed`, a
-    delete's of the same pass; with neither, other work took the pass's time and it counts
-    none."""
-    causes = [*([failed] if failed else []), *([(logs.why, _LOGS_FIRST)] if logs.why else [])]
-    why = "; ".join(cause for cause, _ in causes)
+    """The orgs of `batch` not in `held`, which go on. Every other stays at its step, with a
+    round counted and saved for its own failures and for `failed`, a delete's of the same
+    pass; with none, other work took the pass's time and it counts none."""
     for record in batch:
-        if why and record.org in logs.unread:
-            then = "; ".join(advice for _, advice in causes)
-            _another_round(record, {"failed": why}, why, then=then)
+        causes = [*([failed] if failed else []), *held.get(record.org, [])]
+        if record.org in held and causes:
+            why = "; ".join(c.why for c in causes)
+            _another_round(record, {"failed": why}, why, then="; ".join(c.then for c in causes))
             await store.save(record)
-    return [r for r in batch if r.org not in logs.unread]
+    return [r for r in batch if r.org not in held]
 
 
 async def _delete_tables(
     work: _Pass, orgs: list[str], ids: dict[int, str]
-) -> tuple[bool, _Failed | None, _Logs]:
+) -> tuple[bool, _Failed | None, _Held]:
     """The delete of each table that holds rows of `orgs`, the batch logs by the content
-    ids `ids`: whether every one is done, why one failed, and the batch logs' count."""
+    ids `ids`: whether every one is done but for the orgs held, why one failed, and the orgs
+    whose partition drop or batch logs hold them alone."""
     finished, logs = True, _Logs({})
+    kept: _Held = {}
     failed: _Failed | None = None
     for table, engine in (await org_scope.org_tables()).items():
         if work.left_s() <= 0:
@@ -547,16 +555,12 @@ async def _delete_tables(
                 await org_scope.delete_batch_logs(found, wait_s=wait_s)
             else:
                 await org_scope.delete_orgs(table, engine, sorted(held), wait_s=wait_s)
-        except org_scope.DropsUnfinished as e:
+        except org_scope.DropsLeft as e:
             log.warning("org_delete: %s", e)
-            finished = False  # nothing keeps running: the next pass sends the drops again
-            # With less than half of the pass's budget, other work took the time.
-            if not e.dropped and wait_s > work.budget_s / 2:
-                failed = _Failed(f"no partition drop on {table} ended in its time", _DROP_FIRST)
-        except org_scope.DropFailed as e:
-            log.error("org_delete: %s", e)
-            finished = False
-            failed = _Failed(f"a partition drop on {table} failed", _DROP_FIRST)
+            # With less than half of the pass's budget, other work took a cut drop's time.
+            cut = [_DROP_CUT] if wait_s > work.budget_s / 2 else []
+            rounds = {"cut": cut, "refused": [_DROP_REFUSED], "later": []}
+            kept = {org: rounds[end] for org, end in e.left.items()}
         except MutationStillRunning:
             finished = False  # the next pass finds it still running, and waits
         except MutationFailed as e:
@@ -569,7 +573,9 @@ async def _delete_tables(
             # ClickHouse refused the DELETE or did not answer it in time: either holds the
             # orgs with rows there.
             logs = _logs_failed(held, e, "delete")
-    return finished, failed, logs
+    for org, failures in _unread(logs).items():
+        kept[org] = kept.get(org, []) + failures
+    return finished, failed, kept
 
 
 async def _delete(work: _Pass) -> int:
@@ -577,15 +583,16 @@ async def _delete(work: _Pass) -> int:
     each of them (`org_scope.delete_orgs`), then, while a pre-copy exists, each org's removal
     from it in its share of the pass's time. An org stays at this step with no round counted
     when that share runs out or every long Postgres session of this process is in use, and with
-    one when the removal fails or the marker or the batch logs cannot be read. Returns the
-    number of orgs due past ORGS_PER_DELETE, which wait for the next pass."""
+    one when the removal fails or the marker or the batch logs cannot be read. A
+    partition drop that did not end holds its own org alone. Returns the number of orgs due past
+    ORGS_PER_DELETE, which wait for the next pass."""
     due = work.due(DELETE)
     batch, waiting = due[:ORGS_PER_DELETE], len(due) - min(len(due), ORGS_PER_DELETE)
     if not batch:
         return waiting
     orgs = [r.org for r in batch]
-    finished, failed, logs = await _delete_tables(work, orgs, _content_ids(batch))
-    batch = await _counted(batch, logs, failed)
+    finished, failed, held = await _delete_tables(work, orgs, _content_ids(batch))
+    batch = await _counted(batch, held, failed)
     if not batch:
         return waiting
     if finished:
@@ -730,7 +737,7 @@ async def _count(work: _Pass) -> None:
                 held = await org_scope.count_orgs(table, orgs)
             for org, n in held.items():
                 left[org][table] = n
-    batch = await _counted(batch, logs)
+    batch = await _counted(batch, _unread(logs))
     if not batch:
         return
     # A pass reading a replica the delete had not reached may have copied some back.
@@ -771,10 +778,16 @@ _CLEAR_FIRST = (
     "loom.org_delete), then `loom org erase` runs it again"
 )
 
-# A partition drop leaves no mutation behind.
-_DROP_FIRST = (
-    "fix the cause of the partition drop's failure first (the line before this one gives it), "
-    "then `loom org erase` runs it again"
+# A partition drop leaves no mutation to kill.
+_DROP_REFUSED = _Failed(
+    f"ClickHouse refused its partition drop on {org_scope.NAMESPACES}",
+    f"fix the cause that the org_delete line naming {org_scope.NAMESPACES} gives, then "
+    "`loom org erase` runs it again",
+)
+_DROP_CUT = _Failed(
+    f"its partition drop on {org_scope.NAMESPACES} did not end in its time",
+    "check Keeper's health and the table's rows in system.replication_queue (the org_delete "
+    f"line naming {org_scope.NAMESPACES} gives its error), then `loom org erase` runs it again",
 )
 
 

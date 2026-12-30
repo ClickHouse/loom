@@ -13,27 +13,28 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.auth import local_orgs, org_claims, tenancy
 from server.core import authority_copy, instances, org_registry, pg, rmt_carry
-from server.core.ch import statement_timeout_var
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
     OrgNameRetiredError,
     OrgRegistryRequiredError,
+    OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
 from server.core.paths import MIGRATIONS_DIR
-from server.core.schema import quorum_parts
 from server.erasure.app import org_delete, org_delete_content
 from server.erasure.store import org_deletions, org_scope
 from server.erasure.store.mutations import MutationFailed, MutationStillRunning
@@ -47,9 +48,11 @@ from server.operations.base import Role
 from server.router.org_routes import OrgRoutes
 from server.settings import settings
 from tests.unit._pg_tables import migrated_sql
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.principals import acting_as, principal
 from tests.unit.schema_ddl import columns, tables
+from tests.unit.test_ch_replica_bound_retry import _client
 from tests.unit.test_org_suspension import _Reads, _Suspending, _Table
 from tests.unit.test_org_suspension import local as local
 from tests.unit.test_org_suspension import router_directory as router_directory
@@ -1916,20 +1919,29 @@ async def test_the_job_reaches_the_batch_logs_under_the_postgres_authority_alone
     assert org_scope.BATCH_LOGS in await org_scope.org_tables(ch=ch)
 
 
-@pytest.mark.parametrize("by_org", [True, False])
+@pytest.mark.parametrize(
+    ("engine", "key", "drops"),
+    [
+        ("ReplicatedReplacingMergeTree", "org", True),
+        ("ReplicatedReplacingMergeTree", "org, namespace", False),
+        ("ReplicatedReplacingMergeTree", "cityHash64(org) % 16", False),
+        ("ReplicatedReplacingMergeTree", "", False),
+        ("SharedReplacingMergeTree", "org", False),
+    ],
+)
 async def test_the_registry_loses_an_orgs_partition_only_where_it_has_one_for_each(
-    monkeypatch: pytest.MonkeyPatch, by_org: bool
+    monkeypatch: pytest.MonkeyPatch, engine: str, key: str, drops: bool
 ) -> None:
     """Fails when a replicated registry partitioned by org is emptied by a mutation, after
     which every sequentially consistent read of it answers code 289, or when another
-    registry loses a partition, which holds every org's rows."""
+    registry loses a partition, which may hold other orgs' rows."""
     sent: list[tuple[str, dict[str, Any]]] = []
     mutated: list[str] = []
 
     class _Ch:
-        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            assert sql == quorum_parts.BY_ORG_SQL and params["tables"] == ["namespaces"]
-            return [{"name": "namespaces"}] if by_org else []
+        async def query_one(self, _sql: str, params: Any = None) -> dict[str, Any]:
+            assert params["name"] == "namespaces"
+            return {"partition_key": key}
 
         async def execute(self, sql: str, params: Any = None) -> None:
             sent.append((sql, params))
@@ -1939,8 +1951,8 @@ async def test_the_registry_loses_an_orgs_partition_only_where_it_has_one_for_ea
 
     monkeypatch.setattr(org_scope, "run_mutation", _mutation)
     ch: Any = _Ch()
-    await _DELETE_ORGS("loom.namespaces", "any", ["acme", "beta"], wait_s=5, ch=ch)
-    if by_org:
+    await _DELETE_ORGS("loom.namespaces", engine, ["acme", "beta"], wait_s=5, ch=ch)
+    if drops:
         assert [p for _, p in sent] == [{"org": "acme"}, {"org": "beta"}] and mutated == []
         assert all("DROP PARTITION {org:String}" in sql for sql, _ in sent)
         # A wait for the replicas that fails would leave the part's name in Keeper.
@@ -1949,85 +1961,133 @@ async def test_the_registry_loses_an_orgs_partition_only_where_it_has_one_for_ea
         assert sent == [] and mutated == ["loom.namespaces"]
 
 
-_DROP_REFUSED = RuntimeError("Code: 242. DB::Exception: Table is in readonly mode")
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("key", "one_an_org"),
+    [("org", True), ("(org, namespace)", False), ("cityHash64(org) % 16", False)],
+)
+async def test_the_partition_key_is_read_as_clickhouse_prints_it(
+    tmp_path: Path, key: str, one_an_org: bool
+) -> None:
+    ch: Any = KeptCH(
+        tmp_path,
+        "CREATE TABLE loom.namespaces (org LowCardinality(String), namespace String) "
+        f"ENGINE = MergeTree PARTITION BY {key} ORDER BY (org, namespace)",
+    )
+    assert await org_scope._one_partition_an_org(ch) is one_an_org
+
+
+_REPLICATED = "ReplicatedReplacingMergeTree"
+_DROP_REFUSED = DatabaseError("Code: 497. DB::Exception: loom: Not enough privileges")
 _DROP_CUT = BackendTimeoutError("ClickHouse ddl statement exceeded 5 s")
+_DROP_BUSY = OverloadedError("every ClickHouse connection of this process is busy")
 
 
 class _Registry:
-    """A replicated registry partitioned by org, whose drop of beta's partition raises."""
+    """A replicated registry partitioned by org, whose drop of beta's partition runs `fail`."""
 
-    def __init__(self, chs: _Tables, error: Exception) -> None:
-        self.chs, self.error = chs, error
-        self.bounds: list[float] = []
+    def __init__(self, chs: _Tables, fail: Callable[[], Awaitable[Any]]) -> None:
+        self.chs, self.fail = chs, fail
+        self.sent: list[str] = []
 
-    async def query_all(self, _sql: str, _params: Any = None) -> list[dict[str, Any]]:
-        return [{"name": "namespaces"}]
+    async def query_one(self, _sql: str, _params: Any = None, **_: Any) -> dict[str, Any]:
+        return {"partition_key": "org"}
 
     async def execute(self, _sql: str, params: Any = None) -> None:
-        self.bounds.append(statement_timeout_var.get())
+        self.sent.append(params["org"])
         if params["org"] == "beta":
-            raise self.error
+            await self.fail()
         self.chs.rows["loom.namespaces"].pop(params["org"])
 
 
+def _raising(error: Exception) -> Callable[[], Awaitable[Any]]:
+    async def fail() -> None:
+        raise error
+
+    return fail
+
+
+async def _hanging() -> None:
+    await asyncio.sleep(60)
+
+
+async def _retried() -> None:
+    """A drop on a replica that lost Keeper, which the client sends again on two more
+    connections: 2.1 s in all."""
+
+    async def attempt() -> None:
+        await asyncio.sleep(0.7)
+        raise DatabaseError("Code: 242. DB::Exception: Table is in readonly mode")
+
+    await _client()._with_retry("execute", attempt, cls="ddl")
+
+
 @pytest.mark.parametrize(
-    "error",
-    [_DROP_CUT, RuntimeError("Code: 159. DB::Exception: Timeout exceeded")],
-    ids=["the client's bound", "the server's bound"],
+    ("fail", "end", "why"),
+    [
+        (_hanging, "cut", "did not end in the 1 s"),
+        (_retried, "cut", "did not end in the 1 s"),
+        (_raising(_DROP_CUT), "cut", "exceeded 5 s"),
+        (_raising(DatabaseError("Code: 159. DB::Exception: Timeout exceeded")), "cut", "159"),
+        (_raising(_DROP_BUSY), "later", "connection of this process is busy"),
+        (_raising(_DROP_REFUSED), "refused", "Not enough privileges"),
+    ],
+    ids=["hangs", "retried", "the client's bound", "the server's bound", "503", "refused"],
 )
-async def test_a_partition_drop_that_hangs_holds_no_org_after_it(error: Exception) -> None:
-    """Fails when the orgs after one whose drop hangs wait for it, when that drop may take
-    the whole pass, or when the error does not say how far the drops came and which org is
-    left."""
+async def test_a_partition_drop_that_fails_holds_its_own_org_alone(
+    monkeypatch: pytest.MonkeyPatch, fail: Callable[[], Awaitable[Any]], end: str, why: str
+) -> None:
+    """Fails when an org after one whose drop fails keeps its partition or is named as left,
+    when the client's retries run past the drop's share, or when a passing failure reads as
+    a refusal."""
+    monkeypatch.setattr(org_scope, "_DROP_S", 0.0)
     chs = _Tables(["loom.namespaces"])
     chs.rows["loom.namespaces"] = {"acme": 1, "beta": 1, "gamma": 1}
-    registry = _Registry(chs, error)
-    ch: Any = registry
-    orgs = ["acme", "beta", "gamma"]
-    with pytest.raises(org_scope.DropsUnfinished, match="2 of 3 .* org 'beta'") as stopped:
-        await _DELETE_ORGS("loom.namespaces", "any", orgs, wait_s=300, ch=ch)
-    assert stopped.value.dropped == 2 and chs.rows["loom.namespaces"] == {"beta": 1}
-    first, second, last = registry.bounds
-    assert 99 < first <= 100 and 149 < second <= 150 and 299 < last <= 300
-    with pytest.raises(org_scope.DropsUnfinished, match="0 of 1 .* org 'gamma'"):
-        await _DELETE_ORGS("loom.namespaces", "any", ["gamma"], wait_s=0, ch=ch)
-    assert len(registry.bounds) == 3  # no time left: not sent
+    ch: Any = _Registry(chs, fail)
+    started = time.monotonic()
+    with pytest.raises(org_scope.DropsLeft, match=f"2 of 3 .* org 'beta': .*{why}") as stopped:
+        await _DELETE_ORGS(
+            "loom.namespaces", _REPLICATED, ["acme", "beta", "gamma"], wait_s=3, ch=ch
+        )
+    assert time.monotonic() - started < 1.9
+    assert stopped.value.left == {"beta": end}
+    assert chs.rows["loom.namespaces"] == {"beta": 1}
 
 
-async def test_a_refused_partition_drop_names_its_org() -> None:
-    chs = _Tables(["loom.namespaces"])
-    chs.rows["loom.namespaces"] = {"acme": 1, "beta": 1}
-    ch: Any = _Registry(chs, _DROP_REFUSED)
-    with pytest.raises(org_scope.DropFailed, match="org 'beta' was refused, 1 of 2 .*readonly"):
-        await _DELETE_ORGS("loom.namespaces", "any", ["acme", "beta"], wait_s=5, ch=ch)
+async def test_no_partition_drop_is_sent_once_the_time_is_out() -> None:
+    ch: Any = _Registry(_Tables([]), _hanging)
+    with pytest.raises(org_scope.DropsLeft, match="0 of 2 .* org 'acme'") as stopped:
+        await _DELETE_ORGS("loom.namespaces", _REPLICATED, ["acme", "beta"], wait_s=0, ch=ch)
+    assert stopped.value.left == {"acme": "later", "beta": "later"} and ch.sent == []
 
 
 @pytest.mark.parametrize(
-    ("error", "after_s", "left", "logged"),
+    ("error", "rounds", "step", "advice"),
     [
-        # The first pass dropped the other two, so it counts no round.
-        (_DROP_CUT, (4200, 4300, 4400, 4500), {"beta": 1}, "1 partition drops ended"),
-        (_DROP_REFUSED, (4200, 4300, 4400), {"beta": 1, "gamma": 1}, "readonly"),
+        (_DROP_CUT, 3, "stuck", "system.replication_queue"),
+        (_DROP_REFUSED, 3, "stuck", "fix the cause that the org_delete line naming"),
+        (_DROP_BUSY, 0, "delete", ""),
     ],
-    ids=["out of time", "refused"],
+    ids=["out of time", "refused", "503"],
 )
-async def test_a_partition_drop_that_never_ends_reads_stuck_and_holds_no_other_table(
+async def test_a_partition_drop_that_fails_at_every_pass_counts_rounds_for_its_org_alone(
     job: tuple[_Store, _Tables],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     error: Exception,
-    after_s: tuple[float, ...],
-    left: dict[str, int],
-    logged: str,
+    rounds: int,
+    step: str,
+    advice: str,
 ) -> None:
-    """Fails when a drop that fails partway through the orgs ends the pass before the tables
-    after it, when one that fails on every pass counts no round, so the org never reads
-    stuck, or when the log names no cause or sends the operator after a mutation."""
+    """Fails when an org whose partition is gone waits for the one whose drop fails or reads
+    stuck with it, when that one never reads stuck or does for a passing failure, when the
+    tables after the registry keep their rows, or when the log names no cause or sends the
+    operator after a mutation."""
     store, chs = job
-    registry: Any = _Registry(chs, error)
+    registry: Any = _Registry(chs, _raising(error))
 
     async def tables() -> dict[str, str]:
-        return {"loom.namespaces": "ReplicatedReplacingMergeTree", "loom.tasks": "MergeTree"}
+        return {"loom.namespaces": _REPLICATED, "loom.tasks": "MergeTree"}
 
     async def delete(table: str, engine: str, orgs: list[str], *, wait_s: float) -> None:
         if table == "loom.namespaces":
@@ -2040,16 +2100,21 @@ async def test_a_partition_drop_that_never_ends_reads_stuck_and_holds_no_other_t
     orgs = ("acme", "beta", "gamma")
     store.states = dict.fromkeys(orgs, "deleting")
     chs.rows = {"loom.namespaces": dict.fromkeys(orgs, 1), "loom.tasks": dict.fromkeys(orgs, 1)}
-    await _passes(store, 0, *after_s[:-1])
-    beta = store.records["beta"]
-    assert (beta.rounds, beta.step) == (2, "delete")
-    await _passes(store, after_s[-1])
-    assert chs.rows == {"loom.namespaces": left, "loom.tasks": {}}
-    beta = store.records["beta"]
-    assert (beta.rounds, beta.step) == (3, "stuck")
-    assert logged in caplog.text and "org 'beta'" in caplog.text
-    (stuck,) = [r.getMessage() for r in caplog.records if "org 'beta' is stuck" in r.getMessage()]
-    assert "partition drop" in stuck and "loom org erase" in stuck and "KILL" not in stuck
+
+    def steps() -> dict[str, tuple[str, int]]:
+        return {org: (store.records[org].step, store.records[org].rounds) for org in orgs}
+
+    await _passes(store, 0, 4200)
+    assert chs.rows == {"loom.namespaces": {"beta": 1}, "loom.tasks": {}}
+    first = min(rounds, 1)
+    assert steps() == {"acme": ("count", 0), "beta": ("delete", first), "gamma": ("count", 0)}
+    await _passes(store, 4300, 4400)
+    assert steps() == {"acme": ("done", 0), "beta": (step, rounds), "gamma": ("done", 0)}
+    lines = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len([m for m in lines if "loom.namespaces: " in m and "org 'beta': " in m]) == 3
+    stuck = [m for m in lines if "is stuck" in m]
+    assert len(stuck) == (step == "stuck")
+    assert all(advice in m and "loom org erase" in m and "KILL" not in m for m in stuck)
 
 
 async def test_partition_drops_with_little_of_the_pass_left_count_no_round(
@@ -2059,13 +2124,13 @@ async def test_partition_drops_with_little_of_the_pass_left_count_no_round(
     store, _chs = job
 
     async def tables() -> dict[str, str]:
-        return {"loom.namespaces": "ReplicatedReplacingMergeTree"}
+        return {"loom.namespaces": _REPLICATED}
 
     async def held(_table: str, orgs: list[str]) -> dict[str, int]:
         return dict.fromkeys(orgs, 1)
 
     async def delete(*_: Any, **__: Any) -> None:
-        raise org_scope.DropsUnfinished("0 of 1 partition drops ended", 0)
+        raise org_scope.DropsLeft("0 of 1 partition drops ended", {"acme": "cut"})
 
     monkeypatch.setattr(org_scope, "org_tables", tables)
     monkeypatch.setattr(org_scope, "count_orgs", held)

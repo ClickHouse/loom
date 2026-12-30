@@ -2906,9 +2906,13 @@ another org.
   a deletion still in its stop wait to that wait. A delete still failing is found again by
   every org that reaches its table, so clear it first: fix its cause, or end it with
   `KILL MUTATION` on the table's mutation whose command names `loom.org_delete`. A partition
-  drop of `loom.namespaces` leaves no mutation: fix the cause the log names. A pass in which
-  no drop ended, though they had more than half of its budget, counts as a round too. One org's
-  failed erase step holds up no other org. The calls a deleting or deleted org's clients
+  drop of `loom.namespaces` leaves no mutation to kill, and one that fails holds its own org
+  alone. It counts a round when ClickHouse refused it, or when its time ran out in a pass
+  that had more than half of its budget for the drops; one ClickHouse could not take at that
+  moment is sent again and counts none. The worker's `org_delete` line naming
+  `loom.namespaces` gives the cause of each. For a drop whose time ran out, check Keeper's
+  health and the table's rows in `system.replication_queue`. One org's failed erase step
+  holds up no other org. The calls a deleting or deleted org's clients
   still send are refused, and their request rows name no org, so the count does not find
   them. A count that found nothing keeps in the record each store it counted, at 0, and
   when: the receipt answers them.
