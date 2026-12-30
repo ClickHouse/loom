@@ -2283,27 +2283,32 @@ async def citing(
     over: under removals past `label_removals_max` a head is judged by the namespaces, named
     by the shadow's loaded sets or the cited sets read by id, that the gate admits, so a
     build over fewer sets admits no more heads. That is at most one build more while the
-    removals are read, and at most one more for each cited set past their bound. Each build
-    over cited sets keeps the platform grants that admitted its checks in a set it drops
-    (`request_work.platform_access_held`), and the scope the block yields is the last, taken
-    again from the memo: its grants leave their `namespace.platform_access` rows, with those
-    of the first build, whose checks of the loaded sets and the removals every build makes.
-    It holds no set, and reads no namespace, only a hidden head names, so a cited head the
-    writer may not read leaves none. The block notes on the request what a read under that
-    scope notes as let in (`_note_admitted`). Raises `LabelStateUnavailable` when the scope
-    may leave out a cited row another read of the writer serves: the label sets, a grant one
-    names, an item's check or load, the removals or the gate check that holds a lapsed
-    removal went unread or unverified (`shadows_unread`, `items_unchecked`,
-    `removals_unverified`, or a check `fail_closed` heard), or a cited set the loaded copy
-    lacks could not be read by its id. Raises `LabelSetsPastBound` when a cited set whose
-    entries the writer holds was left out past a bound, which the same write meets again:
-    the cited sets carry more item rows than one read loads, or more sets that carry items
-    than one shadow's check takes (`items_past_bound`). A cited set the writer lacks refuses
-    nothing, and removals past `label_removals_max` hide their rows from every read, so they
-    refuse nothing either. A refusal can still depend on a cited head the writer may not
-    read: the read by id of its set when the loaded copy lacks it, and, for a set whose
-    entries the writer holds that carries items, the set's item load and check and the
-    bounds they count toward, which decide whether the head is hidden."""
+    removals are read, and at most one more for each cited set under removals past
+    `label_removals_max`. Each build over cited sets keeps the platform grants that admitted
+    its checks in a set it drops (`request_work.platform_access_held`), and the scope the
+    block yields is the last, taken again from the memo: its grants leave their
+    `namespace.platform_access` rows, with those of the first build, whose checks of the
+    loaded sets and the removals every build makes. It holds what a citation without a
+    hidden head holds: no set read by id, and no set with items, that only a hidden head
+    carries, so a cited head the writer may not read leaves nothing a missing one does not.
+    The block notes on the request what a read under that scope notes as let in
+    (`_note_admitted`). Raises `LabelStateUnavailable` when the scope may leave out a cited
+    row another read of the writer serves: the label sets, a grant one names, an item's
+    check or load, the removals or the gate check that holds a lapsed removal went unread or
+    unverified (`shadows_unread`, `items_unchecked`, `removals_unverified`, or a check
+    `fail_closed` heard), or a cited set the loaded copy lacks could not be read by its id.
+    Raises `LabelSetsPastBound` when a cited set whose entries the writer holds was left out
+    past a bound, which the same write meets again: the cited sets carry more item rows than
+    one read loads, or more sets that carry items than one shadow's check takes
+    (`items_past_bound`). A cited set the writer lacks refuses nothing, and removals past
+    `label_removals_max` hide their rows from every read, so they refuse nothing either. A
+    refusal can still depend on a cited head the writer may not read: the read by id of its
+    set when the loaded copy lacks it; a gate check of a namespace its set names, or the
+    read of whom the writer reads as (`_person_context`, `_reader_handle`), that cannot
+    verify, which leaves the scope `shadows_unread` even where another namespace already
+    hides the head; and, for a set whose entries the writer holds that carries items, the
+    set's item load and check and the bounds they count toward, which decide whether the
+    head is hidden."""
     shadow = naming.shadow_of(namespace) if cited else ""
     scopes: dict[_ScopeKey, LabelScope] = {}
     gates = GateChecks()
@@ -2319,10 +2324,7 @@ async def citing(
         read = ids
         with request_work.platform_access_held(), _citing_sets(shadow, read, unloaded):
             scope = await _cited_scope(org, namespace)
-        # Built again over the sets of the cited heads the scope admits until those hold:
-        # under removals past `label_removals_max` the namespaces the sets read name decide
-        # which heads' removals the writer holds, so fewer sets admit no more heads, and
-        # the scope holds no set, and no namespace, only a hidden head carries.
+        # Built again over the sets of the cited heads the scope admits until those hold.
         while (admitted := _admitted_sets(cited, scope)) != read:
             read = admitted
             with request_work.platform_access_held(), _citing_sets(shadow, read, unloaded):
