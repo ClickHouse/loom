@@ -720,6 +720,7 @@ async def _rows(
                     else ""
                 ),
                 memory_type=str(r.get("memory_type") or ""),
+                requested_only=bool(r.get("requested_only")),
             )
         )
     return totals, items, open_conflicts
@@ -934,8 +935,16 @@ async def waiting(
     )
     # Every served read of the window of a row the caller may read, of any key: what a
     # row's served count is a share of, and what tells an unserved list from a namespace
-    # that records nothing.
-    served_total = 0 if count_only else await served.read_sum(org, namespace, since, scope=scope)
+    # that records nothing. It reads the rows apart from the ranking, within 2 s; past that
+    # the answer names no total.
+    served_total: int | None = 0
+    if not count_only:
+        try:
+            served_total = await served.read_sum(org, namespace, since, scope=scope)
+        except Exception as e:  # noqa: BLE001 — the served total never fails the worklist
+            log.warning("worklist served total could not be read: %s", type(e).__name__)
+            degradations.partial("namespace.worklist", "served_total_unread", e)
+            served_total = None
     runs_evidence, items = await _with_runs(org, namespace, since, items)
     for k in listers:
         read[k.kind] = await _entries(

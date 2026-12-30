@@ -3979,12 +3979,16 @@ function under `server/` that calls `pair_of` without either.
   `namespace.worklist` lists each stored version that waits, so it can list both too, and
   every read beside its ranking keys an item by the name its row is stored in
   (`Listed.namespace`): its trust fields (`decision_trust.apply_page_trust` reads a page
-  whose id is served under two names in one call per name), its kind state (the head of
-  its whole identity under that name, `reads.kind_state_heads`), its served reads (the
-  ledger's reads of the copies of its key stored under that name, `served.by_key_sql`
-  with `by_name`) and its changed evidence (the curator's citing rows by name and id).
-  `served_total` sums the reads of the rows of the namespace and its shadow the caller
-  may read (`served.read_sum`), so a row under a removal the caller lacks adds nothing.
+  whose id is served under two names in one call per name, and reads the active decision
+  records of a shadow's name under the condition of its target,
+  `label_scope.scope_of_stored`, so a hidden record at the item's identity lends it no
+  people field), its kind state (the head of its whole identity under that name,
+  `reads.kind_state_heads`), its served reads (the ledger's reads of the copies of its
+  key stored under that name, `served.by_key_sql` with `by_name`) and its changed
+  evidence (the curator's citing rows by name and id). `served_total` sums the reads of
+  the rows of the namespace and its shadow the caller may read (`served.read_sum`), so a
+  row under a removal the caller lacks adds nothing; a sum not read within its two
+  seconds answers null, named in `degraded`.
 - **Write.** `Pair.others` never returns a kept-side version. A kept write tombstones
   nothing; a write served the shared version supersedes the other shared versions as
   above and leaves the kept version live and unchanged.
@@ -4587,9 +4591,10 @@ lessons, the memory heads a hit's code links and the out-of-date marks are read 
 (`label_scope.without_requested`). The worklist's stale verifications, duplicates and
 changed evidence, and `memory.dedup_list`, report on the namespace's rows too, and list no
 requested version; nor do the worklist's reads beside its ranking (its served reads, kind
-states and trust fields), so a requested version its review kinds list takes none of
-them. The triples are read once per request (`namespace_labels.requested_rows`), and
-each open request is checked again against the holder's grants, lists and sources before
+states and trust fields): a requested version its review kinds list counts none of its
+reads and is left out of the kind-state and trust reads, so it carries no kind state and
+no trust field, and adds no degraded note. The triples are read once per request
+(`namespace_labels.requested_rows`), and each open request is checked again against the holder's grants, lists and sources before
 it admits anyone (`publish_requests.still_holds`), so a holder who loses one of them stops
 reading the row while the request stays open. A caller named in no request issues no
 statement for them: the org's open requests by holder are one value of the grant cache

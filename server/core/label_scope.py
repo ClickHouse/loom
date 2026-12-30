@@ -2384,6 +2384,17 @@ async def where(
     )
 
 
+async def scope_of_stored(org: str, name: str) -> LabelScope:
+    """The current request's scope for a read keyed by `name`, the name a served row is
+    stored under: its target's scope (`naming.target_of`), over that target's derived
+    shadow alone when `name` is the shadow's (`shadows_alone`). A scope built for a
+    shadow's own name holds none of its label sets, since the loader reads none for a
+    reserved name, and admits every row of it, as `where_stored` notes."""
+    target = naming.target_of(name)
+    current = await scope(org, [target])
+    return shadows_alone(current) if target != name else current
+
+
 async def where_stored(
     params: dict[str, Any],
     *,

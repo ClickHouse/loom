@@ -563,23 +563,31 @@ _WRITER_HIDDEN = (
 )
 
 
-async def _hidden(org: str, namespace: str, args: list[Any]) -> str:
+async def _hidden(org: str, namespace: str, args: list[Any], *, stored: bool = False) -> str:
     """The term that holds for a head (`r`) of `namespace` the request may not read, its
     values appended to `args`. Its record is a typed copy of its writer's memory row at the
     key, so it is hidden when that row's head carries a removal the request's label scope
     leaves out (`label_scope.pg_namespaces`), whatever label it was published with. ''
-    when the scope leaves out no row of the namespace."""
-    scope = await label_scope.scope(org, [namespace])
+    when the scope leaves out no row of the namespace. With `stored`, `namespace` is the
+    name the rows a read serves are stored under, and a derived shadow's heads are judged
+    under its target's scope (`label_scope.scope_of_stored`); without it a scope built
+    for a shadow's own name leaves out none of its heads."""
+    scope = await (
+        label_scope.scope_of_stored(org, namespace)
+        if stored
+        else label_scope.scope(org, [namespace])
+    )
     if not scope.narrows:
         return ""
     admits = label_scope.pg_namespaces(scope, label_scope.binder(args), alias="m")
     return _WRITER_HIDDEN.format(admits=admits)
 
 
-async def _served(org: str, namespace: str, args: list[Any]) -> str:
+async def _served(org: str, namespace: str, args: list[Any], *, stored: bool = False) -> str:
     """The term that keeps a read of `namespace`'s heads (`r`) to those the request may
-    read (`_hidden`), its values appended to `args`; '' when it reads them all."""
-    hidden = await _hidden(org, namespace, args)
+    read (`_hidden`, with `stored`), its values appended to `args`; '' when it reads them
+    all."""
+    hidden = await _hidden(org, namespace, args, stored=stored)
     return f" AND NOT {hidden}" if hidden else ""
 
 
@@ -1225,16 +1233,23 @@ async def any_head(org: str, namespace: str, schema_name: str) -> bool:
 
 
 async def kind_heads(
-    org: str, namespace: str, schema_name: str, keys: Sequence[str], *, tag: str
+    org: str,
+    namespace: str,
+    schema_name: str,
+    keys: Sequence[str],
+    *,
+    tag: str,
+    stored: bool = False,
 ) -> list[dict[str, Any]]:
-    """The heads of `keys` the request may read (`_served`), each with its version and
-    whether its writer's live row of the schema's kind carries `tag` (`proposed`)."""
+    """The heads of `keys` the request may read (`_served`, with `stored`), each with its
+    version and whether its writer's live row of the schema's kind carries `tag`
+    (`proposed`)."""
     keys = _storable_only(keys)
     if not keys or not _storable(org, namespace, schema_name):
         return []
     tagged = _HEAD_WRITER_LIVE.format(kind="$3", also=" AND m.row->'tags' ? $5")
     args: list[Any] = [org, namespace, schema_name, keys, tag]
-    served = await _served(org, namespace, args)
+    served = await _served(org, namespace, args, stored=stored)
     rows = await pg.fetch(
         "SELECT r.memory_key, r.record_id::text AS rid, r.record_json, r.valid_at, "
         "r.created_at, r.identity_agent, r.user_id, r.session_id, r.source_class, r.version, "

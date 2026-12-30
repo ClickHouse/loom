@@ -81,11 +81,15 @@ def _statement(
             for name in evidence
         )
     unrequested_label = label_scope.without_requested(label)
+    # A row the caller reads only through an open publication request, which the reads
+    # beside this one take no field for.
+    requested_only = "0"
     if label.requested:
         # Bound under a prefix of its own beside the whole condition's `ls` names.
         unrequested = label_scope.namespaces_sql(
             unrequested_label, params, prefix="lw", table="loom.memory"
         )
+        requested_only = f"NOT ({unrequested})"
         for kind in UNREQUESTED_KINDS:
             if kind in predicates:
                 predicates[kind] = f"({predicates[kind]}) AND {unrequested}"
@@ -108,14 +112,14 @@ def _statement(
            w.source_class AS source_class, w.sensitivity AS sensitivity,
            w.updated_at AS updated_at,
            w.verified_by AS verified_by, w.verified_at AS verified_at,
-           w.confirmed_at AS confirmed_at,
+           w.confirmed_at AS confirmed_at, w.requested_only AS requested_only,
            ifNull(s.served, 0) AS served_count, ifNull(s.agents, 0) AS served_agents,
            if(s.served > 0, s.last_at, NULL) AS last_served_at,
            count() OVER (PARTITION BY w.kind) AS total
     FROM (
         SELECT memory_id, memory_key, namespace, agent, user_id, session_id, version,
                redacted_at, memory_type, source_class, sensitivity, updated_at, verified_by,
-               verified_at, confirmed_at,
+               verified_at, confirmed_at, {requested_only} AS requested_only,
                arrayJoin(arrayFilter(k -> k != '', [{kinds}])) AS kind
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL
@@ -145,8 +149,9 @@ async def ranked(
     `lifecycle.served_rows` reads: the identity tuple, `version` and `redacted_at`. Its
     `namespace` is the one the row is stored in, a labelled row's derived shadow, where the
     Postgres authority holds its head and every read beside this one keys it; the reply
-    names the target. `scope` bounds both reads of `loom.memory`: the waiting rows and the
-    copies whose served reads are summed.
+    names the target. `requested_only` marks a version the caller reads only through an
+    open publication request, which a review kind lists. `scope` bounds both reads of
+    `loom.memory`: the waiting rows and the copies whose served reads are summed.
     `evidence_rows` are the rows of the changed-evidence kind, each as (the name it is
     stored under, its id), or ('', its id) for every stored row of the id; with none, the
     kind has no row. They are bound in lists that each fit one form field. `visible_to` is

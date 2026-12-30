@@ -512,12 +512,12 @@ export interface NamespaceWorklist {
   /** The kinds that were not read for the caller, in the fixed order. */
   not_listed?: WorklistNotListed[];
   unknown_kinds?: string[];
-  /** False when the namespace recorded no served read in the window: every count is 0 and
-   *  the order is by last write. */
+  /** False when no served read of a row the caller may read is recorded in the window:
+   *  every count is 0 and the order is by last write. */
   served_recorded: boolean;
   served_covers: string;
-  /** Every served read the namespace recorded in the window, of any key. A server a
-   *  release behind sends none of the fields below. */
+  /** Every served read in the window of the rows the caller may read, of any key; null
+   *  when it could not be summed. A server a release behind sends none of the fields below. */
   served_total?: number | null;
   /** Whether the items' run numbers could be read: `recorded`, `not_recorded` or
    *  `unavailable`. */

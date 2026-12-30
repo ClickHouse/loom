@@ -751,18 +751,27 @@ def _by_namespace(keys: Iterable[MemoryKey]) -> dict[str, list[str]]:
 
 
 async def _active_ids(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, str]:
-    """key -> the id of its writer's active decision record, one read per namespace."""
+    """key -> the id of its writer's active decision record, one read per name the keys
+    are stored under, as `_records_round` reads them."""
     if not keys:
         return {}
     by_ns = _by_namespace(keys)
     found = await asyncio.gather(
-        *(active_decision_records(org, ns, names) for ns, names in by_ns.items())
+        *(active_decision_records(org, ns, names, stored=True) for ns, names in by_ns.items())
     )
     return {
         (ns, *rec.identity, rec.memory_key): rec.record_id
         for ns, records in zip(by_ns, found, strict=True)
-        for rec in records
+        for rec in _own_last(ns, records)
     }
+
+
+def _own_last(ns: str, records: Sequence[DecisionRecord]) -> list[DecisionRecord]:
+    """`records` read for rows stored under `ns`, those stored under `ns` itself last, so a
+    fold keyed by writer and key keeps them: a read of a target's records takes in the
+    readable ones of its derived shadow, where a person's kept version keeps the shared
+    row's identity."""
+    return sorted(records, key=lambda rec: rec.namespace == ns)
 
 
 async def _proposal_ids(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey, frozenset[str]]:
@@ -1411,8 +1420,11 @@ async def _records_round(
     """The active record of each decision, its writer's: its id, the version a mined
     decision's sources speak by (`own_edge`), and its people fields as `read_people` serves
     them, with `with_addresses` their addresses for the reader (one lookup for the page,
-    `served_addresses`): one record read per namespace, side by side, then the address
-    lookup, all within `timeout_s`. A decision whose record was not found is absent. A
+    `served_addresses`): one record read per name the decisions are stored under, side by
+    side, then the address lookup, all within `timeout_s`. A derived shadow's records are
+    read under its target's label scope (`active_decision_records` with `stored`), and a
+    target's own record is kept over a readable shadow record at the same writer and key
+    (`_own_last`). A decision whose record was not found is absent. A
     record read that fails, or runs past its bound, finds none and names `decision_trust:
     people_unread` in `degraded`; an address lookup that does serves no address
     (`decision_people: person_unread`). A per-item decision, read in a mirror, serves as
@@ -1428,7 +1440,9 @@ async def _records_round(
         found = await asyncio.gather(
             *(
                 _bounded(
-                    active_decision_records(org, ns, sorted({w[3] for w in by_ns[ns]})),
+                    active_decision_records(
+                        org, ns, sorted({w[3] for w in by_ns[ns]}), stored=True
+                    ),
                     timeout_s,
                 )
                 for ns in names
@@ -1441,7 +1455,7 @@ async def _records_round(
     held: dict[str, ActiveRecord] = {}
     mirrored: dict[str, dict[str, ActiveRecord]] = {}
     for ns, records in zip(names, found, strict=True):
-        for rec in records:
+        for rec in _own_last(ns, records):
             mid = by_ns[ns].get((*rec.identity, rec.memory_key))
             if mid is not None:
                 active[(ns, *rec.identity, rec.memory_key)] = rec.record_id

@@ -81,6 +81,24 @@ def test_the_key_counts_every_live_row_and_a_narrowed_reader_its_own(ch: KeptCH)
     assert _by_agent(ch, OWN_U1) == [("mine", 1)]
 
 
+def test_the_worklists_served_total_sums_the_rows_inside_the_read_scope(ch: KeptCH) -> None:
+    """Two reads landed on u2's copy of `k` and one on u1's: the worklist's served total
+    (`served.read_sum`) of a namespace-wide reader sums all three, and a reader narrowed
+    to u1's rows sums u1's alone. Fails when the total ignores the read scope, which tells
+    a narrowed reader how often rows outside it were read."""
+    _record(ch, "wide")
+    _record(ch, "wide")
+    _record(ch, "mine", OWN_U1)
+    since = naive_utc_now().date() - timedelta(days=30)
+
+    def total(scope: ReadFilters) -> int:
+        return asyncio.run(served.read_sum("o", "n", since, scope=scope, ch=ch))  # type: ignore[arg-type]
+
+    assert total(WHOLE_NAMESPACE) == 3
+    assert total(OWN_U1) == 1
+    assert total(ReadFilters(scope="own_user", user_id="u3", session_id=None)) == 0
+
+
 S1 = "00000000-0000-0000-0000-0000000000b1"
 S2 = "00000000-0000-0000-0000-0000000000b2"
 S3 = "00000000-0000-0000-0000-0000000000b3"
@@ -196,14 +214,14 @@ def test_a_labelled_rows_breakdown_counts_only_the_copies_its_labels_admit(
     assert _labelled_by_agent(labelled, shadow_of("n")) == [("own", 1), ("readable", 2)]
 
 
-def test_a_target_rows_breakdown_counts_its_readable_shadow_copy_as_the_worklist_does(
+def test_a_target_rows_breakdown_counts_its_readable_shadow_copy_and_the_worklist_each_name(
     labelled: KeptCH,
 ) -> None:
     """Fails when memory.get of the target's own row leaves out the reads of the key's
-    readable shadow copy, which the worklist's served order counts on the shadow's rows
-    (`by_key_sql`), or either counts the reads of a hidden copy, the kept version that
-    shares the target row's id among them. The worklist counts each name's copies apart:
-    the target's row its own read, the shadow's readable copy its two."""
+    readable shadow copy, or counts the reads of a hidden copy, the kept version that
+    shares the target row's id among them; or when the worklist's served order
+    (`by_key_sql` with `by_name`) does not count each name's copies apart: the target's
+    row its own read alone, the shadow's readable copy its two."""
     assert _labelled_by_agent(labelled, "n") == [("own", 1), ("readable", 2)]
     assert _worklist_served(labelled) == [("n", 1, 1), (shadow_of("n"), 2, 1)]
 

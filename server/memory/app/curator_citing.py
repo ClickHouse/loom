@@ -23,7 +23,9 @@ be read among them: the caller decides what to show.
 The reads report on the namespace's rows, so they read no version an open publication
 request lets in. A fact is judged by the citations of the row stored under its own name,
 and its finding names that name: a person's kept version in the derived shadow shares the
-shared row's id, and each is judged on its own references.
+shared row's id, and each is judged on its own references. A decision's kept edge is a
+finding of its id alone, beside any finding of one of its stored rows, since every stored
+row of the id rests on it.
 """
 
 from __future__ import annotations
@@ -91,12 +93,15 @@ async def stale_citing(org: str, namespace: str, cap: int) -> tuple[list[CitingF
                 # A fact is listed once, for its first reference that is stale.
                 findings.append(CitingFinding(memory_id, code, codes.document_ref(key), stored))
                 break
-    listed = {f.memory_id for f in findings}
+    # A kept edge marks every stored row of its id, beside any finding of one of them: a
+    # person's kept version can cite a changed document while the shared row beside it
+    # rests on the edge alone.
+    edged: set[str] = set()
     kept = await decision_sources.kept_edges(org, namespace, cap + 1)
     cut = cut or len(kept) > cap
     for edge in kept[:cap]:
-        if edge.memory_id not in listed:
-            listed.add(edge.memory_id)
+        if edge.memory_id not in edged:
+            edged.add(edge.memory_id)
             ref = (
                 codes.document_ref(edge.source_uri)
                 if edge.doc_namespace == namespace

@@ -3,11 +3,13 @@ clickhouse-local against the real tables.
 
 A labelled row is stored in its target's derived shadow (`naming.shadow_of`), and a
 person's kept version there shares the shared row's identity and memory id. Each listed
-item takes the trust fields, the kind state and the served reads of its own stored row:
-a kept version and the shared one beside it each answer their own, and a row the caller
-may not read (another person's kept version, a target row under a removal the caller
-does not hold, a version only an open publication request lets in) is not listed and
-moves no other item's field, no count and no statement.
+item takes the trust fields (the people of the record stored beside its row among them),
+the kind state and the served reads of its own stored row: a kept version and the shared
+one beside it each answer their own, and a row the caller may not read (another person's
+kept version, a target row under a removal the caller does not hold, a record of a set
+the caller does not read) is not listed and moves no other item's field, no count and no
+statement. A version only an open publication request lets in is listed by a review kind
+alone, and takes no trust field and no kind state.
 
 The world: `d1` and `h1` each hold a shared row in `n` and the caller's kept version in
 the shadow under set 7, with the same id. `d2` holds a shared row beside a version of set
@@ -20,6 +22,7 @@ namespace's rows.
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import replace
 from typing import Any
 
@@ -33,6 +36,7 @@ from server.identity.app import namespace_worklist
 from server.memory.app import decision_trust
 from server.memory.app import worklist as worklist_app
 from server.memory.domain.worklist import KINDS, Caller
+from server.observability import degradations
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH, ddl
 
@@ -68,17 +72,33 @@ def _row(
     memory_type: str = "decision",
     tags: list[str] | None = None,
     removed: tuple[str, ...] = (),
+    status: str = "active",
 ) -> str:
     """A live row of `key` with the id `_id(n)`, stored in `namespace` under the label set
-    `label`, whose verification names content it no longer holds: a stale verification."""
+    `label`, whose verification names content it no longer holds: a stale verification
+    while it is active."""
     entries = "['r1#0']" if label else "[]"
     return (
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_id, memory_type, value, version, status, content_sha256, verified_by, "
         "verified_sha256, label_set_id, input_namespaces, reach_removed, tags, updated_at) "
         f"VALUES ('o', '{namespace}', '{agent}', '-', '-', '{key}', '{_id(n)}', "
-        f"'{memory_type}', 'v', 1, 'active', '{_SHA}', 'human:ben', '{_OLD}', {label}, "
+        f"'{memory_type}', 'v', 1, '{status}', '{_SHA}', 'human:ben', '{_OLD}', {label}, "
         f"{entries}, {list(removed)!r}, {tags or []!r}, '2026-01-01 00:00:00')"
+    )
+
+
+def _record(n: int, key: str, maker: str, *, namespace: str = "n", label: int = 0) -> str:
+    """The active decision record `_id(n)` of `key` by `bot`, the writer of every row,
+    naming `maker` as the decision maker, stored in `namespace` under the label set
+    `label`."""
+    entries = "['r1#0']" if label else "[]"
+    people = json.dumps({"decision_maker": maker, "decision_maker_basis": "asserted"})
+    return (
+        "INSERT INTO loom.memory_records (record_id, org, namespace, schema_id, schema_name, "
+        "memory_key, identity_agent, record_json, label_set_id, input_namespaces) VALUES "
+        f"('{_id(n)}', 'o', '{namespace}', '{_id(0)}', 'decision', '{key}', 'bot', "
+        f"'{people}', {label}, {entries})"
     )
 
 
@@ -180,12 +200,20 @@ def trust(monkeypatch: pytest.MonkeyPatch) -> _Trust:
     return fake
 
 
-def _run(monkeypatch: pytest.MonkeyPatch, *rows: str) -> tuple[NamespaceWorklistOutput, RecordedCH]:
-    """The worklist of `n`'s stale verifications over the tables holding `rows`, with every
+def _run(
+    monkeypatch: pytest.MonkeyPatch, *rows: str, kind: str = "stale_verification"
+) -> tuple[NamespaceWorklistOutput, RecordedCH]:
+    """The worklist of `n`'s rows of `kind` over the tables holding `rows`, with every
     statement it sent."""
-    ch = RecordedCH(ddl("memory"), ddl("memory_served_daily"), ddl("memory_usage_totals"), *rows)
+    ch = RecordedCH(
+        ddl("memory"),
+        ddl("memory_served_daily"),
+        ddl("memory_usage_totals"),
+        ddl("memory_records"),
+        *rows,
+    )
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
-    inp = NamespaceWorklistInput(org="o", namespace="n", kinds=["stale_verification"])
+    inp = NamespaceWorklistInput(org="o", namespace="n", kinds=[kind])
     return asyncio.run(namespace_worklist.handle_namespace_worklist(inp)), ch
 
 
@@ -273,6 +301,118 @@ def test_a_row_the_caller_may_not_read_changes_no_item_count_or_statement(
     assert trust.calls == calls_without
 
 
+def test_each_decision_serves_the_people_of_the_record_stored_beside_its_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shared `d1` and the caller's kept version of it share an identity, and each has
+    an active record beside it: `ann` under `n`, `kim` in the shadow under set 7, which
+    the caller reads. Each item serves the people of the record stored under its own name.
+    Fails when the shared row's record read, which takes in the readable records of the
+    shadow, lets the kept version's record stand for the shared row's."""
+    out, _ = _run(
+        monkeypatch,
+        _row("d1", 1),
+        _row("d1", 1, namespace=_SHADOW, label=7),
+        _record(21, "d1", "ann"),
+        _record(22, "d1", "kim", namespace=_SHADOW, label=7),
+    )
+    makers = sorted(i.decision_maker or "" for i in out.items if i.memory_key == "d1")
+    assert makers == ["ann", "kim"]
+
+
+def test_a_hidden_record_in_the_shadow_serves_no_people(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller's kept version of `d1` in the shadow has no record of a set the caller
+    reads; the only active record at its identity there is of set 8, which the caller
+    does not read. The kept version serves no people, and the shared row its own. Fails
+    when the shadow's records are read under a scope built for the shadow's own name,
+    which admits every row of it, so the hidden record's decision maker is served."""
+    out, _ = _run(
+        monkeypatch,
+        _row("d1", 1),
+        _row("d1", 1, namespace=_SHADOW, label=7),
+        _record(21, "d1", "ann"),
+        _record(23, "d1", "mallory", namespace=_SHADOW, label=8),
+    )
+    makers = sorted(i.decision_maker or "" for i in out.items if i.memory_key == "d1")
+    assert makers == ["", "ann"]
+
+
+def test_a_postgres_record_read_of_a_shadow_judges_its_heads_under_the_targets_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the decision trust read of a row stored in the shadow
+    reads the shadow's record heads, and leaves out a head whose writer's memory head
+    there is of a set the caller does not read: it judges each under the target's label
+    scope, which reads set 7 of the shadow alone. A read with no request behind it (a
+    worker) passes no `stored` and keeps every head. Fails when the read of the shadow's
+    name judges its heads under a scope built for that name, which leaves out none."""
+    from server.core import pg
+    from server.memory.store import records
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    asyncio.run(records.active_decision_records("o", _SHADOW, ["d1"], stored=True))
+    asyncio.run(records.active_decision_records("o", _SHADOW, ["d1"]))
+    (judged, judged_args), (every, every_args) = sent
+    # The judged read admits a writer head of the shadow by its set, 7 alone.
+    assert "AND NOT EXISTS (SELECT 1 FROM loom.memory_current m" in judged
+    assert "label_set_id" in judged and [7] in judged_args
+    # The other admits every head of the shadow by its name.
+    assert "label_set_id" not in every and [_SHADOW] in every_args
+
+
+def test_a_requested_decision_takes_no_trust_field_and_no_degraded_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decision proposal only an open publication request lets the caller read waits
+    under `proposal`, as the Review queue counts it. The reads beside the ranking report
+    on the namespace's rows, so the page's trust read leaves it out: it carries no trust
+    field, and the answer no degraded note. Fails when the trust read takes it in, where
+    the head read, which reads no requested version, finds none and the answer names
+    `decision_trust: review_records_unread`."""
+    with degradations.scoped():
+        out, _ = _run(
+            monkeypatch,
+            _row("d2", 4, namespace=_SHADOW, label=9, status="proposed"),
+            _record(24, "d2", "mallory", namespace=_SHADOW, label=9),
+            kind="proposal",
+        )
+        noted = degradations.current()
+    (item,) = out.items
+    assert (item.memory_key, item.memory_id) == ("d2", _id(4))
+    fields = decision_trust.declared_trust_fields(type(item))
+    assert fields and {f: getattr(item, f) for f in fields} == {
+        f: type(item).model_fields[f].default for f in fields
+    }
+    assert noted == []
+
+
+def test_a_served_total_that_cannot_be_read_answers_none(
+    monkeypatch: pytest.MonkeyPatch, trust: _Trust
+) -> None:
+    """The served total is read apart from the ranking within its own 2 seconds. When it
+    fails the worklist still answers: `served_total` is None, `degraded` names it, and
+    `served_recorded` says whether a listed item was served. Fails when the failure fails
+    the worklist."""
+
+    async def timed_out(*_: Any, **__: Any) -> int:
+        raise TimeoutError("TIMEOUT_EXCEEDED")
+
+    monkeypatch.setattr(worklist_app.served, "read_sum", timed_out)
+    with degradations.scoped():
+        out, _ = _run(monkeypatch, *_VISIBLE)
+        noted = degradations.current()
+    assert out.served_total is None and out.served_recorded is True
+    assert [n.split(" (")[0] for n in noted] == ["namespace.worklist: served_total_unread"]
+    assert sum(i.served_count for i in out.items) == 8
+
+
 # The hash the cited document's head stores now, and the one a stale citation names.
 _CURRENT, _STALE = "e" * 64, "f" * 64
 
@@ -340,6 +480,46 @@ def test_a_changed_citation_marks_the_stored_row_that_cites_it_and_no_other(
         ("f11", "derived", "source_changed")
     ]
     assert {k.kind: k.total for k in out.kinds}["evidence_changed"] == 1
+
+
+def test_a_kept_edge_marks_every_stored_row_of_its_id(
+    monkeypatch: pytest.MonkeyPatch, trust: _Trust
+) -> None:
+    """The caller's kept version of `f11` cites an older text of `doc1`, and the shared
+    `f11` beside it, with the same id, cites it as it is now but has a kept lineage edge:
+    its document is gone. Both wait under `evidence_changed`, the kept version as
+    `source_changed` and the shared row as `source_gone`. Fails when the edge's finding is
+    dropped because a stored row of its id already has one, which leaves the shared row
+    out."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app.document_state import HeadState
+    from server.memory.app import curator_citing
+
+    async def heads(org: str, namespace: str, keys: Any) -> dict[str, HeadState]:
+        return {"doc1": HeadState(1, _CURRENT, False)}
+
+    async def kept_edges(org: str, namespace: str, limit: int, **_: Any) -> list[Any]:
+        return [SimpleNamespace(memory_id=_id(11), source_uri="doc0", doc_namespace="n")]
+
+    monkeypatch.setattr(worklist_app, "stale_citing", curator_citing.stale_citing)
+    monkeypatch.setattr(curator_citing, "head_states", heads)
+    monkeypatch.setattr(curator_citing.decision_sources, "kept_edges", kept_edges)
+    ch = RecordedCH(
+        ddl("memory"),
+        ddl("memory_served_daily"),
+        ddl("memory_usage_totals"),
+        ddl("documents"),
+        _fact(11, _CURRENT),
+        _fact(11, _STALE, namespace=_SHADOW, label=7),
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    inp = NamespaceWorklistInput(org="o", namespace="n", kinds=["evidence_changed"])
+    out = asyncio.run(namespace_worklist.handle_namespace_worklist(inp))
+    assert sorted((i.memory_key, i.source_class, i.state) for i in out.items) == [
+        ("f11", "agent", "source_gone"),
+        ("f11", "derived", "source_changed"),
+    ]
 
 
 def _requested_also(row: RequestedRow) -> Any:

@@ -682,8 +682,13 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
         for a in links
     ]
     listed += [_Listed(str(r["id"]), codes.SOURCE_CHANGED) for r in tagged]
-    by_tag = {str(r["id"]) for r in tagged}
-    listed += [_Listed(f.memory_id, f.code, ref=f.ref) for f in citing if f.memory_id not in by_tag]
+    # Each id once: the tag's first, then its first citing finding, of whichever stored
+    # row of the id or of a decision's kept edge.
+    seen = {str(r["id"]) for r in tagged}
+    for f in citing:
+        if f.memory_id not in seen:
+            seen.add(f.memory_id)
+            listed.append(_Listed(f.memory_id, f.code, ref=f.ref))
     return _Section(tuple(listed[:limit]), citing_unavailable=citing_unavailable)
 
 

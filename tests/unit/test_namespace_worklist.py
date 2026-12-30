@@ -4122,12 +4122,11 @@ def test_the_window_is_bound_as_a_utc_day_and_the_usage_read_names_the_listed_id
     assert out.window_days == 7
 
 
-@pytest.mark.parametrize("failing", [RANKING, USAGE, SERVED_SUM])
+@pytest.mark.parametrize("failing", [RANKING, USAGE])
 def test_a_failed_statement_fails_the_call(
     monkeypatch: pytest.MonkeyPatch, failing: str, disputed: _DisputeRead
 ) -> None:
-    """Fails when a failed ranking, usage or served sum is answered: a served sum that
-    failed would read as no read recorded."""
+    """Fails when a failed ranking or usage read is answered."""
 
     def boom(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         raise RuntimeError(f"statement failed: {failing}")
@@ -4142,6 +4141,32 @@ def test_a_failed_statement_fails_the_call(
     # The call failed before the run read and before any lister read.
     assert ch.statements(RUNS) == []
     assert disputed.sequential == []
+
+
+@pytest.mark.parametrize("served", [0, 3])
+def test_a_failed_served_sum_answers_no_total(
+    monkeypatch: pytest.MonkeyPatch, served: int, disputed: _DisputeRead
+) -> None:
+    """The served total is read apart from the ranking. When that read fails the call
+    answers with no total, `degraded` names it, and `served_recorded` says whether a
+    listed item was served, which the ranking counted: never a total of 0, which reads as
+    no read recorded of any row. Fails when the failure fails the call or answers 0."""
+
+    def boom(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise RuntimeError("statement failed")
+
+    ch = RecordingCH()
+    ch.on(RANKING, [_row("conflict", 1, served=served)])
+    ch.on(USAGE, [])
+    ch.on(RUNS, [])
+    ch.on(SERVED_SUM, boom)
+    ch.install(monkeypatch)
+    with degradations.scoped():
+        out = _run()
+        noted = degradations.current()
+    assert (out.served_total, out.served_recorded) == (None, served > 0)
+    assert [i.served_count for i in out.items] == [served]
+    assert [n.split(" (")[0] for n in noted] == ["namespace.worklist: served_total_unread"]
 
 
 def test_a_row_the_authority_no_longer_serves_is_dropped_and_stays_in_total(

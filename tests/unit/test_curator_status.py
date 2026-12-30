@@ -3122,8 +3122,9 @@ async def test_a_decision_kept_after_its_document_left_is_listed_source_gone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a decision whose lineage edge is kept is not listed `source_gone`
-    under its document, named with its namespace when that is another, or when a fact
-    already listed for its citation is listed twice."""
+    under its document, named with its namespace when that is another, or when the edge
+    of a fact already listed for a stored row's citation is dropped: the edge is a finding
+    of the id alone (namespace ''), since every stored row of the id rests on it."""
     _store(
         monkeypatch,
         citing=[_cites(3, ("docs/deleted", _sha(3)), version=7)],
@@ -3132,14 +3133,50 @@ async def test_a_decision_kept_after_its_document_left_is_listed_source_gone(
             _kept(_id(8), "meetings/standup.md"),
             _kept(_id(3), "docs/deleted"),
             _kept(_id(9), "design/cache.md", doc_namespace="design-docs"),
+            # A second edge of one id adds no second finding.
+            _kept(_id(8), "meetings/retro.md"),
         ],
     )
     findings, cut = await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP)
     assert cut is False
-    assert [(f.memory_id, f.code, f.ref) for f in findings] == [
-        (_id(3), "source_gone", "document:docs/deleted"),
-        (_id(8), "source_gone", "document:meetings/standup.md"),
-        (_id(9), "source_gone", "knowledge:design-docs/design/cache.md"),
+    assert [(f.memory_id, f.code, f.ref, f.namespace) for f in findings] == [
+        (_id(3), "source_gone", "document:docs/deleted", NS),
+        (_id(8), "source_gone", "document:meetings/standup.md", ""),
+        (_id(3), "source_gone", "document:docs/deleted", ""),
+        (_id(9), "source_gone", "knowledge:design-docs/design/cache.md", ""),
+    ]
+
+
+async def test_a_fact_whose_stored_rows_each_have_a_finding_is_listed_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person's kept version in the derived shadow shares the shared row's id: both
+    cite a changed document, and the id has a kept lineage edge too. The citing read
+    answers a finding for each stored row and one for the edge, so the worklist marks
+    every stored row of the id; the section lists the fact once, for its first finding.
+    Fails when the edge is dropped beside a stored row's finding, or when the section
+    lists the id once for each finding."""
+    live = [_row(3, "c")]
+    kept_version = _cites(3, ("docs/changed", _sha(2)), version=8) | {
+        "namespace": naming.shadow_of(NS)
+    }
+    _store(
+        monkeypatch,
+        rows=live,
+        citing=[_cites(3, ("docs/changed", _sha(2)), version=9), kept_version],
+        heads={"docs/changed": HeadState(3, _sha(9), False)},
+        kept=[_kept(_id(3), "docs/gone")],
+    )
+    findings, _cut = await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP)
+    assert [(f.memory_id, f.code, f.namespace) for f in findings] == [
+        (_id(3), "source_changed", NS),
+        (_id(3), "source_changed", naming.shadow_of(NS)),
+        (_id(3), "source_gone", ""),
+    ]
+    stale = (await _status(sections=["stale"])).stale
+    assert stale is not None
+    assert [(i.memory_key, i.code, i.ref) for i in stale.items] == [
+        ("c", "source_changed", "document:docs/changed")
     ]
 
 

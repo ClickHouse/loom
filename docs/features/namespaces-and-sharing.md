@@ -2818,9 +2818,12 @@ false`, `memory.ask` with `reinforce: false`), benchmark runs and reads that nam
 an agent nor a consumer; the answer says so in `served_covers`. A read returns a proposal
 only when it asks for proposals (`include_proposed`), so a proposal's count is 0 until
 such a read returns it, or a read returns a fact another identity wrote under its key.
-`served_recorded: false` says the namespace recorded no served read in the window: every
-count is 0 and the order is by last write. `used_count` and `harm_count` are the row's
-own all-time totals.
+`served_recorded: false` says no served read of a row the caller may read inside its read
+scope is recorded in the window: every count is 0 and the order is by last write.
+`served_total` is read apart from the ranking, within 2 seconds; when it cannot be read it
+is null, the response's `degraded` list names `namespace.worklist: served_total_unread`,
+and `served_recorded` says whether a listed item was served. `used_count` and
+`harm_count` are the row's own all-time totals.
 
 ```bash
 loom worklist --namespace <ns>                             # each waiting kind's total, reason and settling role

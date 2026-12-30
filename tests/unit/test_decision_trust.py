@@ -233,7 +233,7 @@ def reads(monkeypatch):
     async def guidance_heads(keys):
         return {k: state.head_rows[k] for k in keys if k in state.head_rows}
 
-    async def active_decision_records(org, ns, keys):
+    async def active_decision_records(org, ns, keys, **_kw):
         return [r for r in state.active if r.memory_key in keys]
 
     async def ids_of(org, ns, keys):
