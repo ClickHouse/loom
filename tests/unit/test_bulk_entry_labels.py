@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.core import idempotency
+from server.core import idempotency, pg
 from server.core.errors import (
     PER_ITEM_OVER_KEPT_LIMIT_TEXT,
     BackendUnavailableError,
@@ -343,20 +343,32 @@ class _KeyRow:
     key's row under the Postgres authority: each commit marks it `committed`, a 200 is
     stored, and a repeat gets the stored answer, else what was committed, else runs.
     `pending` and `late` say how a write (its memory key, or "batch") ends once committed:
-    not yet published, with its answer known or not, or in the error of a later step."""
+    not yet published, with its answer known or not, or in the error of a later step. `lost`
+    names the writes whose commit's answer is lost, and whether each landed. `held` names the
+    keys the batch refuses."""
 
     def __init__(self, calls: Calls, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.committed: dict[str, idempotency.CommittedRow] = {}
+        self.noted: list[idempotency.CommittedRow] = []
+        self.landed: list[str] = []
         self.stored: Any = None
         self.pending: dict[str, bool] = {}
         self.late: dict[str, Exception] = {}
+        self.lost: dict[str, bool] = {}
+        self.held: set[str] = set()
         batch, alone = bulk_set.handle_memory_bulk_set, write.handle_memory_set
 
         def commit(name: str, keys: list[str], answer: Any) -> Any:
-            idempotency.note_committed(
-                {"memory_key": k, "memory_id": f"id-{k}", "version": 7 + len(self.committed)}
+            rows = [
+                {"memory_key": k, "memory_id": f"id-{k}", "version": 7 + len(self.noted)}
                 for k in keys
-            )
+            ]
+            if self.lost.get(name, True):
+                self.landed += keys
+            if name in self.lost:
+                error = pg.PostgresUnavailableError("gone", outcome_unknown=True)
+                idempotency.note_committed(rows, lost=error)
+                raise error
+            idempotency.note_committed(rows)
             if name in self.late:
                 raise self.late[name]
             if name not in self.pending:
@@ -365,7 +377,11 @@ class _KeyRow:
 
         async def batch_commits(body: Any, **options: Any) -> Any:
             out = await batch(body, **options)
-            return commit("batch", [e.memory_key for e in body.entries], out)
+            for r in out.written:
+                if r.memory_key in self.held:
+                    r.version, r.conflict_verdict = 0, "pinned"
+            body._answer[:] = [lambda: out]
+            return commit("batch", [r.memory_key for r in out.written if r.version], out)
 
         async def alone_commits(body: Any, **options: Any) -> Any:
             return commit(body.memory_key, [body.memory_key], await alone(body, **options))
@@ -376,9 +392,10 @@ class _KeyRow:
     async def send(self, body: MemoryBulkSetInput) -> dict[str, Any]:
         if self.stored is not None:
             return self.stored
-        if self.committed:
-            return {"written": list(self.committed), "idempotent_replay": "committed"}
-        idempotency._committed.set(self.committed)  # as `check_owned` claims the key
+        if self.landed:
+            return {"written": list(self.landed), "idempotent_replay": "committed"}
+        self.noted = []
+        idempotency._committed.set(self.noted)  # as `check_owned` claims the key
         self.stored = (await bulk_labels.handle_memory_bulk_set_op(body)).model_dump()
         return self.stored
 
@@ -471,29 +488,107 @@ async def test_a_batch_a_later_step_failed_writes_the_labelled_entries_first(
     calls: Calls, monkeypatch: pytest.MonkeyPatch, fails: bool
 ) -> None:
     """Fails when the error of a step after the batch's commit leaves the labelled entries
-    unwritten, or one that a 5xx left out unnamed: the resend answers the committed rows
-    alone, which are all of them only when each labelled entry is in."""
+    unwritten, or ends the call though an entry was not stored: the resend answers the
+    committed rows alone."""
     calls.raises = {"down": BackendUnavailableError("down")} if fails else {}
     key = _KeyRow(calls, monkeypatch)
-    key.late = {"batch": BackendUnavailableError("graph")}
+    key.late, key.held = {"batch": BackendUnavailableError("graph")}, {"held"}
     out = await key.call(
         _input(
             {"memory_key": "plain", "value": "0"},
             {"memory_key": "kept", "value": "1", "labels": ["r1"]},
             {"memory_key": "down", "value": "2", "labels": ["r1"]},
+            {"memory_key": "held", "value": "3"},
         )
     )
-    if fails:
-        assert out["code"] == "PUBLICATION_PENDING"
-        assert out["refused_entries"] == [
-            {"index": 2, "key": "down", "reason": "BACKEND_UNAVAILABLE"}
-        ]
-        assert list(key.committed) == ["plain", "kept"]
+    assert [(r["memory_key"], r["conflict_verdict"]) for r in out["written"]] == [
+        ("plain", ""),
+        ("kept", ""),
+        ("down", "write_refused" if fails else ""),
+        ("held", "pinned"),
+    ]
+    late = "stored; a step after the write failed: BACKEND_UNAVAILABLE"
+    assert out["written"][0]["version"] and out["written"][0]["next"] == late
+
+
+@pytest.mark.parametrize("pending", ["batch", "labelled"])
+@pytest.mark.parametrize("known", [True, False])
+async def test_the_refusal_names_every_entry_not_stored(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, pending: str, known: bool
+) -> None:
+    """Fails when the list leaves out an entry that a 5xx, a 4xx, its label or the batch
+    refused: the caller sends what the list names, and loses the rest."""
+    calls.raises = {
+        "down": BackendUnavailableError("down"),
+        "quota": HTTPException(429, {"code": "QUOTA_EXCEEDED", "message": "over"}),
+    }
+    key = _KeyRow(calls, monkeypatch)
+    key.pending, key.held = {pending: known}, {"held"}
+    detail = await key.call(
+        _input(
+            {"memory_key": "plain", "value": "0"},
+            {"memory_key": "labelled", "value": "1", "labels": ["r1"]},
+            {"memory_key": "down", "value": "2", "labels": ["r1"]},
+            {"memory_key": "quota", "value": "3", "labels": ["r1"]},
+            {"memory_key": "unlabelled", "value": "4", "labels": ["refused"]},
+            {"memory_key": "held", "value": "5"},
+        )
+    )
+    assert detail.get("code") == "PUBLICATION_PENDING"
+    assert detail["refused_entries"] == [
+        {"index": 2, "key": "down", "reason": "BACKEND_UNAVAILABLE"},
+        {"index": 3, "key": "quota", "reason": "QUOTA_EXCEEDED"},
+        {"index": 4, "key": "unlabelled", "reason": "derivation_required"},
+        {"index": 5, "key": "held", "reason": "pinned"},
+    ]
+
+
+@pytest.mark.parametrize("lost", ["batch", "labelled"])
+@pytest.mark.parametrize("landed", [True, False])
+async def test_an_entry_whose_commits_answer_was_lost_is_named_as_unknown(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, lost: str, landed: bool
+) -> None:
+    """Fails when an entry that may be stored is answered as not stored, or as stored."""
+    key = _KeyRow(calls, monkeypatch)
+    key.lost, key.pending = {lost: landed}, {"kept": True}
+    body = _input(
+        {"memory_key": "plain", "value": "0"},
+        {"memory_key": "labelled", "value": "1", "labels": ["r1"]},
+        {"memory_key": "labelled", "value": "2", "labels": ["r1"]},
+        {"memory_key": "kept", "value": "3", "labels": ["r1"]},
+    )
+    detail = await key.call(body)
+    refused = [(r["index"], r["reason"]) for r in detail["refused_entries"]]
+    if lost == "batch":
+        assert refused == [(0, "outcome_unknown")]
+    else:  # the later entry of the key is not tried
+        assert refused == [(1, "outcome_unknown"), (2, "POSTGRES_UNAVAILABLE")]
+        assert [b.value for b in calls.alone] == ["1", "3"]
+    key.landed, key.pending = [], {}
+    first = (await key.call(body))["written"][0 if lost == "batch" else 1]
+    assert (first["version"], first["conflict_verdict"]) == (0, "write_refused")
+    assert "may be stored; read its key" in first["next"]
+
+
+@pytest.mark.parametrize("lost", ["batch", "labelled"])
+@pytest.mark.parametrize("landed", [True, False])
+async def test_the_one_commit_of_a_call_whose_answer_was_lost_is_settled_by_a_resend(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, lost: str, landed: bool
+) -> None:
+    """Fails when a call with nothing else to name answers the entry as unknown: the resend
+    under the key answers the commit that landed, and runs the call when none did."""
+    key = _KeyRow(calls, monkeypatch)
+    key.lost = {lost: landed}
+    entry = {"memory_key": "plain" if lost == "batch" else lost, "value": "0"}
+    body = _input(entry | ({} if lost == "batch" else {"labels": ["r1"]}))
+    with pytest.raises(pg.PostgresUnavailableError):
+        await key.send(body)
+    key.lost = {}
+    out = await key.send(body)
+    if landed:
+        assert out == {"written": [entry["memory_key"]], "idempotent_replay": "committed"}
     else:
-        assert out == {
-            "written": ["plain", "kept", "down"],
-            "idempotent_replay": "committed",
-        }
+        assert out["written"][0]["version"]
 
 
 async def test_a_follow_up_of_a_published_batch_that_fails_leaves_no_labelled_entry_out(
@@ -514,15 +609,16 @@ async def test_a_follow_up_of_a_published_batch_that_fails_leaves_no_labelled_en
     monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", BULK_SET)
     monkeypatch.setattr(bulk_set, "_bulk_insert", committed)
     monkeypatch.setattr(bulk_set, "_bulk_follow_ups", follow_ups)
-    idempotency._committed.set({})
-    with pytest.raises(BackendUnavailableError, match="graph"):
-        await bulk_labels.handle_memory_bulk_set_op(
-            _input(
-                {"memory_key": "plain", "value": "Deploys run on Friday"},
-                {"memory_key": "labelled", "value": "1", "labels": ["r1"]},
-            )
+    idempotency._committed.set([])
+    out = await bulk_labels.handle_memory_bulk_set_op(
+        _input(
+            {"memory_key": "plain", "value": "Deploys run on Friday"},
+            {"memory_key": "labelled", "value": "1", "labels": ["r1"]},
         )
-    assert list(idempotency.committed()) == ["plain"]
+    )
+    assert [r.memory_key for r in idempotency.committed()] == ["plain"]
+    assert out.written[0].version == idempotency.committed()[0].version
+    assert out.written[0].next.endswith("a step after the write failed: BACKEND_UNAVAILABLE")
     assert [b.memory_key for b in calls.alone] == ["labelled"]
 
 

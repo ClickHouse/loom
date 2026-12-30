@@ -150,13 +150,15 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   error after others were stored. With an idempotency key, under the Postgres authority, the
   call then still answers 200: that entry has `version: 0`, `conflict_verdict` is
   `write_refused` and `next` holds the error's code, as for the later entries of its key.
-  Send those again under another key, since the same key answers the first call. Without a
-  key the call answers the error, and sending it again runs it again.
+  Send those again under another key, since the same key answers the first call. When `next`
+  says that the entry may be stored, read its key first. Without a key the call answers the
+  error, and sending it again runs it again.
 - A 503 `PUBLICATION_PENDING` with `committed: true` from `memory.bulk_set` or
   `memory.import` says the rows are stored and follow shortly, so the call is not sent
-  again. `refused_entries` lists entries that were not stored, each with its `index`, `key`
-  and `reason`. Send only those again, once the reason is dealt with. Without that list the
-  call does not know what it stored, so read the keys
+  again. `refused_entries` lists every entry that was not stored, each with its `index`,
+  `key` and `reason`. Send only those again, once the reason is dealt with. An entry with the
+  reason `outcome_unknown` may be stored, so read its key first. Without that list, which
+  only `memory.import` leaves out, the call does not know what it stored: read the keys
   ([the write path](../../architecture/storage-authority.md#publication)).
 - An entry whose text a
   [required regression suite](../../architecture/regression-suites.md#a-batch-write) holds

@@ -2207,6 +2207,7 @@ async def _bulk_phases(
             await _bulk_mark_same_key(ch, input, state)
             _intra_pairs = await _bulk_intra_batch_pairs(ch, input, state, review_locks)
 
+        input._answer[:] = [functools.partial(_bulk_output, input, state, plan, _bulk_work)]
         try:
             await _bulk_insert(ch, state)
         except ChecksRequiredError as e:

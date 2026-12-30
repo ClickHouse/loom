@@ -221,6 +221,17 @@ def _alone(version: int = 2, **fields: Any) -> Any:
     )
 
 
+def _unfinished(*keys: str) -> Any:
+    """The batch path when a follow-up fails after a commit not yet published: the refusal
+    knows no result, and the batch's input carries what makes its answer."""
+
+    async def batch(input: Any, **_: Any) -> Any:
+        input._answer[:] = [lambda: _rows(*keys)]
+        raise PublicationPending
+
+    return batch
+
+
 PLAIN = {"memory_key": "plain", "value": "one"}
 LABELLED = {"memory_key": "labelled", "value": "two", "labels": ["r1"]}
 LATER = {"memory_key": "labelled", "value": "three", "labels": ["r1"]}
@@ -254,26 +265,28 @@ async def test_an_entry_that_was_never_stored_is_not_answered_as_committed(
     answer: Any,
 ) -> None:
     """The refusal forbids a retry, which is what stores the entry: its own error is raised."""
-    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", AsyncMock(side_effect=_pending(answer)))
+    batch = _unfinished("plain") if answer is None else AsyncMock(side_effect=_pending(answer))
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch)
     calls.raises["labelled"] = RuntimeError("down")
     with pytest.raises(RuntimeError, match="down"):
         await bulk_labels.write_labelled(_input(PLAIN, LABELLED), op="memory.bulk_set")
 
 
 @pytest.mark.parametrize("lost", ["batch", "alone"])
-async def test_a_refusal_that_does_not_know_its_result_is_raised_after_every_entry(
+async def test_a_refusal_that_does_not_know_its_result_stops_no_entry(
     monkeypatch: pytest.MonkeyPatch,
     calls: Any,  # noqa: F811
     lost: str,
 ) -> None:
-    batch = AsyncMock(
-        side_effect=PublicationPending() if lost == "batch" else None, return_value=_rows("plain")
-    )
+    batch = _unfinished("plain") if lost == "batch" else AsyncMock(return_value=_rows("plain"))
     monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", batch)
     if lost == "alone":
         calls.raises["labelled"] = PublicationPending()
-    with pytest.raises(PublicationPending):
-        await bulk_labels.write_labelled(_input(PLAIN, LABELLED, LATER), op="memory.bulk_set")
+    wrote = await bulk_labels.write_labelled(_input(PLAIN, LABELLED, LATER), op="memory.bulk_set")
+    assert wrote.unpublished is not None and wrote.unpublished.answer is None
+    assert not any(r.conflict_verdict for r in wrote.out.written)
+    with pytest.raises(PublicationPending):  # an extraction's and an import's later steps
+        bulk_labels.raise_unknown(wrote.unpublished)
     assert [b.value for b in calls.alone] == ["two", "three"]
 
 
@@ -472,16 +485,16 @@ async def test_the_refusal_names_the_entries_that_were_refused(
     assert "another writer" not in str(detail) and "m-9" not in str(detail)
 
 
-async def test_a_refusal_that_does_not_know_its_result_names_no_entry(
+async def test_a_refusal_that_does_not_know_its_result_names_the_refused_entry(
     monkeypatch: pytest.MonkeyPatch,
     calls: Any,  # noqa: F811
 ) -> None:
-    monkeypatch.setattr(
-        bulk_set, "handle_memory_bulk_set", AsyncMock(side_effect=PublicationPending())
-    )
+    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", _unfinished("plain"))
     with pytest.raises(PublicationPending) as told:
         await bulk_labels.handle_memory_bulk_set_op(_input(PLAIN, REFUSED))
-    assert "refused_entries" not in told.value.to_detail()
+    assert told.value.to_detail()["refused_entries"] == [
+        {"index": 1, "key": "refused", "reason": "derivation_required"}
+    ]
 
 
 async def test_an_imports_refusal_names_the_items_that_were_refused(

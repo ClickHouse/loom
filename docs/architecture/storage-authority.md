@@ -1366,26 +1366,32 @@ committed rows, a repeat is refused with 409 `head_unpublished`.
 A `memory.bulk_set` call with an idempotency key does not run again once it has committed a
 row, published or not: a repeat answers what was committed ([idempotency](#idempotency)). The
 commit notes its rows on the request (`idempotency.committed`), and once there is one the
-call answers no 5xx for an entry written alone:
+call answers no 5xx for an entry, but its result:
 
 - An entry that failed before its commit, and the later ones of its key, which the call did
   not try, are `write_refused` with the code of the 5xx, in the results or, beside a write
   not yet published, in `refused_entries`. The caller sends those again under another key.
 - An entry whose row is in and that failed in a later step is answered with the version and
   id of that row, `next` naming the code.
-- When a later step of the batch itself fails, the entries written alone are written first.
-  The call then answers that error, whose repeat answers every committed row, or, when one of
-  those entries failed, `PUBLICATION_PENDING` naming it.
+- When a later step of the batch itself fails, its entries are answered in the same way and
+  what the batch refused as ever, and the entries written alone are still written.
+- An entry whose commit's answer was lost may be stored. It is `write_refused`, `next` says
+  so, and its `reason` in `refused_entries` is `outcome_unknown`: the caller reads the key
+  before it sends the entry again. When that commit is the call's only one and holds every
+  entry not known to be stored, the call answers `POSTGRES_UNAVAILABLE` instead: a repeat
+  answers the commit if it landed, and runs the call if it did not.
 
-The refusal of these three ops lists in `refused_entries` the entries the call did not store
-and the delivery will not bring, empty for none: each entry's `index` in the request, its
-`key` as sent (`memory_key`, `source_uri`, or the import's derived key) and the `reason`, one
-word: the verdict it has in a 200 answer (`conflict` for a document whose `expected_revision`
-is not live), or for a write refused with another error that error's `reason` where the server
-chose it, else its code (`labels.refusal_word`). The caller sends those again on their own
-once it has dealt with the reason. The list holds no message, which can name what another
-writer stored, and no reason a person wrote (a lock's). When the call does not know what it
-stored, the list is absent, or holds only the entries that failed with a 5xx.
+The refusal of these three ops lists in `refused_entries` every entry the call did not store,
+or cannot say it stored, and the delivery will not bring, empty for none: each entry's
+`index` in the request, its `key` as sent (`memory_key`, `source_uri`, or the import's
+derived key) and the `reason`, one word: the verdict it has in a 200 answer (`conflict` for a
+document whose `expected_revision` is not live), or for a write refused with another error
+that error's `reason` where the server chose it, else its code (`labels.refusal_word`). The
+caller sends those again on their own once it has dealt with the reason. The list holds no
+message, which can name what another writer stored, and no reason a person wrote (a lock's).
+`memory.bulk_set` answers the list in full also when a step after the commit failed.
+`memory.import` leaves it out then: the caller reads the keys, and a repeat of the import
+runs again.
 
 The answer can take long. Each write not yet published waits up to
 `LOOM_PG_PUBLISH_LEASE_SECONDS` (5) from its commit, and up to 200 entries are written alone,

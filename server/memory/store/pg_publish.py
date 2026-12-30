@@ -188,6 +188,10 @@ async def commit(
                 "the namespace's rules changed while the write was checked"
             ) from None
         raise
+    except pg.PostgresUnavailableError as e:
+        if key is not None and pg.may_have_committed(e):
+            idempotency.note_committed(rows, lost=e)
+        raise
     request_work.note_accepted()
     if key is not None:
         idempotency.note_committed(committed.rows)

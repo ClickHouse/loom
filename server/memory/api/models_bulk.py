@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import operator
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -225,6 +226,9 @@ class MemoryBulkSetInput(_Identity, PerItemInput, AudienceInput, PerItemOutcomeF
     # key, which the capture's proposal names as the rows it replaces. Set once per
     # extraction, so every admission pass of the batch reads the same map.
     _replaces: dict[str, list[str]] = PrivateAttr(default_factory=dict)
+    # Not a wire field: once the batch goes to its commit, what makes its answer (one item),
+    # for a caller that must name what it refused though a step after the commit fails.
+    _answer: list[Callable[[], MemoryBulkSetOutput]] = PrivateAttr(default_factory=list)
     # Not a wire field: set by the extraction pipeline, whose tags say in full where a fact
     # applies. An entry that repeats a scoped row's text and names no scope then applies
     # everywhere, where a caller's keeps the row's scope.
@@ -606,7 +610,8 @@ REJECTED_BEFORE = "rejected_before"
 # The verdict of an entry written alone for its label whose write refused it with a code
 # the batch answers for the whole call (a quota, a char limit, an invalid field), or failed
 # with a 5xx a repeat under the call's idempotency key would not write
-# (`bulk_labels._write_keys`): `next` names the code and why.
+# (`bulk_labels._write_keys`): `next` names the code and why. Also of an entry of such a call
+# whose commit's answer was lost, which may be stored: `next` says so.
 WRITE_REFUSED = "write_refused"
 # The verdicts of an entry refused outright (version 0): the message produced no row,
 # so nothing it carries attaches to the stored one. A restatement of the stored value

@@ -40,7 +40,7 @@ from server.memory.api.models_import import (
     _MemoryImportTotals,
 )
 from server.memory.app import labels
-from server.memory.app.bulk_labels import write_labelled
+from server.memory.app.bulk_labels import raise_unknown, write_labelled
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.import_keys import import_key
 from server.memory.domain.labels import LabelSet
@@ -260,6 +260,7 @@ async def _write(
         # A long item is found by the passages past its excerpt too, as a memory.set value is.
         chunk_long_values=True,
     )
+    raise_unknown(unpublished)
     proposed = set(bulk.proposed)
     for i, result in zip(pending, bulk.written, strict=True):
         key = keys[i]

@@ -22,19 +22,20 @@ written alone fails the call once the batch and every other key's writes have en
 later entries of its key unwritten, which a retry restates. A repeat of a
 `memory.bulk_set` call under its idempotency key would not, once the call has committed a
 row (`idempotency.committed`): it answers what was committed. So such a call answers those
-entries `write_refused` in place of the 5xx (`_write_keys`). A write that is committed but
-not yet published (`PublicationPending`) stops no other: the call answers that refusal,
-which forbids a retry, only once every entry is settled and none failed. An extraction's
-entry written alone keeps the batch's scope and extracted marks; an extraction no per-item read
-attributes goes whole to the batch path unless a key of it holds a version in the shadow
-or one hidden from the writer.
+entries `write_refused` in place of the 5xx (`_write_keys`), and an entry whose commit's
+answer was lost, which may be stored, with the reason `outcome_unknown`. A write that is
+committed but not yet published (`PublicationPending`) stops no other: the call answers
+that refusal, which forbids a retry, only once every entry is settled. An extraction's
+entry written alone keeps the batch's scope and extracted marks; an extraction no per-item
+read attributes goes whole to the batch path unless a key of it holds a version in the
+shadow or one hidden from the writer.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from typing import Any, Final, NamedTuple, NoReturn, TypeGuard
+from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 from pydantic import ValidationError as InvalidBody
@@ -81,6 +82,9 @@ log = logging.getLogger(__name__)
 MEMORY_BULK_SET: Final = "memory.bulk_set"
 MEMORY_SET_FROM_MESSAGES: Final = "memory.set_from_messages"
 
+# In one word, why an entry that may be stored is not answered as stored.
+OUTCOME_UNKNOWN: Final = "outcome_unknown"
+
 # The verdict of an entry written alone that its write refused, by the refusal's code; any
 # other 4xx answers `WRITE_REFUSED`.
 _VERDICT_OF_CODE: Final[dict[str, str]] = {
@@ -113,7 +117,9 @@ _ENTRY_FIELDS: Final[set[str]] = set(MemorySetInput.model_fields) & set(_BulkSet
 class Labelled(NamedTuple):
     """What `write_labelled` came to: its answer, each entry's label (None for one its label
     refused), and the refusal its caller raises once all that follows the write is done, for a
-    write committed but not yet published."""
+    write committed but not yet published. When that refusal has no `answer`, a step after a
+    commit failed: `out` still answers each entry a refusal left out, and what it says of a
+    stored one is not whole."""
 
     out: MemoryBulkSetOutput
     found: list[LabelSet | None]
@@ -122,7 +128,7 @@ class Labelled(NamedTuple):
 
 async def handle_memory_bulk_set_op(input: MemoryBulkSetInput) -> MemoryBulkSetOutput:
     """memory.bulk_set over the wire: each entry labelled on its own. The refusal of a write
-    not yet published names the entries that were refused."""
+    not yet published names every entry that was not stored, or may not be."""
     wrote = await write_labelled(input, op=MEMORY_BULK_SET)
     if wrote.unpublished is not None:
         raise wrote.unpublished.naming(
@@ -150,6 +156,7 @@ async def write_extracted(
         batch, unpublished = await _write_batch(input)
         return _known(batch, unpublished), frozenset(), unpublished
     wrote = await write_labelled(input, op=MEMORY_SET_FROM_MESSAGES, pairs=pairs)
+    raise_unknown(wrote.unpublished)
     apart = frozenset(
         e.memory_key
         for e, label in zip(input.entries, wrote.found, strict=True)
@@ -189,8 +196,7 @@ async def write_labelled(
     entry refused before a write counts `rejected` on `loom.memory.writes`, as memory.set
     counts the refusal of its label; the batch path and a write alone count their own.
     A write committed but not yet published leaves the other entries to be written, and its
-    refusal is returned; one whose own follow-up failed, so that its results are not known,
-    is raised once they are."""
+    refusal is returned, that of one whose own follow-up failed before any other's."""
     with labels.one_call():
         ctx = labels.WriteContext.current(
             input.org,
@@ -242,7 +248,7 @@ async def write_labelled(
             input.entries[i]._label = _label(found[i])
         writes = {i: (body, _label(found[i])) for i, body in bodies.items()}
         out, unpublished = await _write_plain(
-            ctx, input, plain, writes, dry_run=dry_run, reinforce=reinforce, **batch
+            input, plain, dry_run=dry_run, reinforce=reinforce, **batch
         )
         for i, r in zip(plain, out.written, strict=True):
             # A batch entry stored a row when it answers a version, but on a dry run.
@@ -259,7 +265,7 @@ async def write_labelled(
             )
         _merge_lists(out, listed, keys)
         if not dry_run:  # a dry run is no write
-            counted = len(plain) + sum(not isinstance(done[i], _BulkSetResult) for i in bodies)
+            counted = len(plain) + sum(_counted(done[i]) for i in bodies)
             for _ in range(len(found) - counted):
                 count_write("rejected")
         if any(e.entity_types is not None for e in input.entries):
@@ -274,33 +280,85 @@ async def write_labelled(
             e.labels is not None and isinstance(f, LabelSet)
             for e, f in zip(input.entries, found, strict=True)
         )
+        _raise_lone_lost(out)
         labelled = [f if isinstance(f, LabelSet) else None for f in found]
-        return Labelled(out, labelled, unpublished or late)
+        return Labelled(out, labelled, _first_pending(unpublished, *late))
+
+
+def _first_pending(*refusals: PublicationPending | None) -> PublicationPending | None:
+    """The refusal a call answers: one that does not know its results before any other."""
+    pending = [e for e in refusals if e is not None]
+    return min(pending, key=lambda e: e.answer is not None, default=None)
+
+
+def raise_unknown(refusal: PublicationPending | None) -> None:
+    """Raise a refusal that does not know its results (`Labelled`), for a caller whose next
+    steps need them."""
+    if refusal is not None and refusal.answer is None:
+        raise refusal
+
+
+def _raise_lone_lost(out: MemoryBulkSetOutput) -> None:
+    """Raise the error that lost the answer of the call's one commit, when that commit holds
+    every entry the call left out: a repeat then answers it if it landed, and runs the call
+    if not. Beside any other entry not stored, a repeat would lose that one."""
+    rows = idempotency.committed()
+    errors = {id(r.lost): r.lost for r in rows}
+    lost = rows[0].lost if len(errors) == 1 else None
+    left_out = {r._refusal_word for r in out.written if is_refused(r)}
+    if lost is not None and left_out == {OUTCOME_UNKNOWN}:
+        raise lost
 
 
 async def _write_plain(
-    ctx: labels.WriteContext,
-    input: MemoryBulkSetInput,
-    plain: list[int],
-    alone: Mapping[int, tuple[MemorySetInput, LabelSet]],
-    **options: Any,
+    input: MemoryBulkSetInput, plain: list[int], **options: Any
 ) -> tuple[MemoryBulkSetOutput, PublicationPending | None]:
-    """`_write_batch` of the entries at `plain`, none for an empty list. When the batch is
-    committed and its results are not known, the entries written `alone` are written before
-    its error is raised (`_write_then_raise`)."""
+    """`_write_batch` of the entries at `plain`, none for an empty list. A batch that fails
+    in a step after its commit still answers what it stored and refused, when it is not yet
+    published or a repeat of the request would answer the commit (`idempotency.committed`)
+    and so leave out what the batch refused and every entry still to be written; one whose
+    commit's answer was lost answers its rows as unknown."""
     if not plain:
         return MemoryBulkSetOutput(written=[]), None
     batch = input.model_copy(update={"entries": [input.entries[i] for i in plain]})
+    batch._answer = []
     try:
         out, unpublished = await _write_batch(batch, **options)
     except Exception as e:
-        if not idempotency.committed():
+        rows = idempotency.committed()
+        if not rows:
             raise
-        await _write_then_raise(ctx, alone, e)
-    if out is None:
-        assert unpublished is not None  # `_write_batch` answers one or the other
-        await _write_then_raise(ctx, alone, unpublished)
-    return out, unpublished
+        out, unpublished = batch._answer[0](), None
+        if any(r.lost for r in rows):
+            _answer_lost(out)
+        else:
+            code = labels.refused_detail(_failure(e))["code"]
+            for r in out.written:
+                if r.version:
+                    r.next = " ".join(filter(None, [r.next, _late_step(code)]))
+    return out or batch._answer[0](), unpublished
+
+
+def _answer_lost(out: MemoryBulkSetOutput) -> None:
+    """Answer the entries `out` says are stored as unknown: their commit's answer was lost."""
+    out.written = [_lost_result(r.memory_key) if r.version else r for r in out.written]
+    out.proposed, out.duplicates, out.conflicted, out.retyped = [], [], [], []
+
+
+def _lost_result(memory_key: str) -> _BulkSetResult:
+    result = _BulkSetResult(
+        memory_key=memory_key,
+        version=0,
+        conflict_verdict=WRITE_REFUSED,
+        next="POSTGRES_UNAVAILABLE: the commit's answer was lost, so the entry may be stored; "
+        "read its key before sending it again",
+    )
+    result._refusal_word = OUTCOME_UNKNOWN
+    return result
+
+
+def _late_step(code: str) -> str:
+    return f"stored; a step after the write failed: {code}"
 
 
 async def _write_batch(
@@ -417,19 +475,18 @@ type _Done = _BulkSetResult | MemorySetOutput | HTTPException | LoomServerError
 async def _write_keys(
     ctx: labels.WriteContext,
     labelled: Mapping[int, tuple[MemorySetInput, LabelSet]],
-) -> tuple[dict[int, _Done], PublicationPending | None]:
+) -> tuple[dict[int, _Done], list[PublicationPending]]:
     """What each write alone of `labelled` (entry index -> its body and label) came to
-    (`_write_alone`), and the refusal of one committed but not yet published: the entries of
-    one key one after another in request order, so the later one is written over the earlier,
-    and `labels.ALONE_AT_ONCE` keys at once. A 5xx fails the call once every other key's
-    writes have ended; the later entries of its key are not written. A refusal of an
-    unpublished write that does not know its result fails the call after every entry, unless
-    a 5xx does: a caller told not to repeat the call must have all of it written.
+    (`_write_alone`), and the refusals of those committed but not yet published: the entries
+    of one key one after another in request order, so the later one is written over the
+    earlier, and `labels.ALONE_AT_ONCE` keys at once. A 5xx fails the call once every other
+    key's writes have ended; the later entries of its key are not written.
 
     Once the request has committed a row under its idempotency key, in this call's batch
     too, a repeat runs nothing (`idempotency.committed`), so a 5xx does not fail the call:
-    an entry whose own row is in comes to that row (`_stored_past`), any other, and the later
-    ones of its key, to the error, which the caller answers on each or the refusal names."""
+    an entry whose own row is in comes to that row (`_stored_past`), one whose commit's
+    answer was lost to `_lost_result`, and any other, with the later ones of its key, to the
+    error."""
     by_key: dict[str, list[int]] = {}
     for i, (body, _) in labelled.items():
         by_key.setdefault(body.memory_key, []).append(i)
@@ -441,19 +498,29 @@ async def _write_keys(
     async def one_key(indices: list[int]) -> None:
         for n, i in enumerate(indices):
             key = labelled[i][0].memory_key
-            before = idempotency.committed().get(key)
+            before = len(idempotency.committed())
+            error: Exception | None = None
             try:
-                done[i] = await _write_alone(ctx, *labelled[i])
+                done[i] = got = await _write_alone(ctx, *labelled[i])
+                error = got if isinstance(got, HTTPException | LoomServerError) else None
             except PublicationPending as e:
                 unpublished.append(e)
-                if e.answer is not None:
-                    done[i] = e.answer
+                done[i] = e.answer or _stored_past(key, _row_since(before, key), e)
             except Exception as e:  # noqa: BLE001 — raised below, or answered on its entries
-                row = idempotency.committed().get(key)
-                if row is not None and row != before:
-                    done[i] = _stored_past(key, row, e)
+                error = failed[i] = e
+            if error is None:
+                continue
+            if row := _row_since(before, key):
+                failed.pop(i, None)
+                if row.lost is None:
+                    done[i] = _stored_past(key, row, error)
                     continue
-                failed.update(dict.fromkeys(indices[n:], e))
+                update = labels.reply_fields(labelled[i][1], stored=False)
+                done[i] = _lost_result(key).model_copy(update=update)
+                failed.update(dict.fromkeys(indices[n + 1 :], error))
+                return
+            if i in failed:
+                failed.update(dict.fromkeys(indices[n:], error))
                 return
 
     keys = list(by_key.values())
@@ -467,51 +534,17 @@ async def _write_keys(
         if not idempotency.committed():
             raise failed[min(failed)]
         done.update({i: _failure(e) for i, e in failed.items()})
-    for e in unpublished:
-        if e.answer is None:
-            raise _naming_failed(e, labelled, done)
-    return done, next(iter(unpublished), None)
+    return done, unpublished
 
 
-async def _write_then_raise(
-    ctx: labels.WriteContext,
-    labelled: Mapping[int, tuple[MemorySetInput, LabelSet]],
-    error: Exception,
-) -> NoReturn:
-    """`error`, which ended a batch that is committed with its results not known, raised once
-    the entries written alone are written (`_write_keys`). A repeat answers every row
-    committed by then, so an error of a step after a published commit is raised as it is,
-    unless one of those entries failed: the refusal then names it, as a repeat would not."""
-    done, _ = await _write_keys(ctx, labelled)
-    if isinstance(error, PublicationPending):
-        raise _naming_failed(error, labelled, done)
-    if any(map(_is_failure, done.values())):
-        raise _naming_failed(PublicationPending.after(error), labelled, done) from error
-    raise error
+def _counted(done: _Done) -> bool:
+    """Whether the write alone counted its own outcome: not for a label refused before it."""
+    return not isinstance(done, _BulkSetResult) or done._refusal_word == OUTCOME_UNKNOWN
 
 
-def _naming_failed(
-    refusal: PublicationPending,
-    labelled: Mapping[int, tuple[MemorySetInput, LabelSet]],
-    done: Mapping[int, _Done],
-) -> PublicationPending:
-    """`refusal` naming the entries of `labelled` that a 5xx left unwritten, when there are."""
-    failed = [
-        (i, labelled[i][0].memory_key, labels.refused_detail(d))
-        for i, d in sorted(done.items())
-        if _is_failure(d)
-    ]
-    if not failed:
-        return refusal
-    return refusal.naming(
-        (i, key, labels.refusal_word(str(no["code"]), str(no.get("reason", ""))))
-        for i, key, no in failed
-    )
-
-
-def _is_failure(done: _Done) -> TypeGuard[HTTPException | LoomServerError]:
-    """Whether a write alone came to a 5xx with no row of its own stored."""
-    return isinstance(done, HTTPException | LoomServerError) and done.status_code >= 500
+def _row_since(before: int, key: str) -> idempotency.CommittedRow | None:
+    """The row of `key` the request committed, or may have, past its first `before` rows."""
+    return next((r for r in idempotency.committed()[before:] if r.memory_key == key), None)
 
 
 def _failure(e: Exception) -> HTTPException | LoomServerError:
@@ -524,16 +557,17 @@ def _failure(e: Exception) -> HTTPException | LoomServerError:
     return HTTPException(500, {"code": "INTERNAL_ERROR", "message": "internal error"})
 
 
-def _stored_past(key: str, row: idempotency.CommittedRow, e: Exception) -> MemorySetOutput:
-    """The answer of a write alone whose `row` is in and that failed with `e` after it, as a
-    repeat of the call answers the row: its verdict and what followed it are not known."""
-    code = labels.refused_detail(_failure(e))["code"]
+def _stored_past(key: str, row: idempotency.CommittedRow | None, e: Exception) -> MemorySetOutput:
+    """The answer of a write alone that is committed and failed with `e` after it: its `row`,
+    as a repeat of the call answers it (None: not noted, under no key). Its verdict and what
+    followed it are not known."""
+    code = str(labels.refused_detail(_failure(e))["code"])
     return MemorySetOutput(
-        version=row.version,
-        memory_id=row.memory_id,
+        version=row.version if row is not None else 0,
+        memory_id=row.memory_id if row is not None else "",
         memory_key=key,
-        status=row.status,
-        next=f"stored; a step after the write failed: {code}",
+        status=row.status if row is not None else "",
+        next=_late_step(code),
     )
 
 

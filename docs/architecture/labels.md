@@ -1536,9 +1536,11 @@ declaration: each entry sends its own.
   a row, since a retry under that key answers what was committed and writes nothing: it
   answers an entry that failed before its commit, and the later ones of its key, as
   `write_refused`, with the code of the 5xx in `next`, to be sent again under another
-  key. A write alone that is committed but not yet published stops no other entry: the
-  call answers its `PUBLICATION_PENDING` once all are written, with the entries refused
-  in `refused_entries` ([the write path](storage-authority.md#publication)).
+  key, and one whose commit's answer was lost as `write_refused` too, with `next` saying
+  that it may be stored. A write alone that is committed but not yet published stops no
+  other entry: the call answers its `PUBLICATION_PENDING` once all are written, with the
+  entries refused in `refused_entries`
+  ([the write path](storage-authority.md#publication)).
 - **Answered.** Each result carries `label_checked` and `input_namespaces`, empty where
   the entry stored no row, and each op answers `labels_applied`, how many entries sent
   `labels` and had their label computed from them (an entry then refused for its write or
