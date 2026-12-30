@@ -1003,6 +1003,7 @@ async def test_usage_counts_fall_back_when_the_totals_read_fails(monkeypatch):
         "revoked",
         "conflict",
         "sensitive",
+        "telemetry",
         "contact",
         "no consent",
         "stale",
@@ -1078,6 +1079,7 @@ async def test_publish_identical_contributions_only_under_both_rules(
     changes = {
         "conflict": {"conflict_with": ["id-fact"]},
         "sensitive": {"sensitivity": "high"},
+        "telemetry": {"tags": [*tags, "telemetry:session"]},
         "contact": {"entities": ["person@example.com"]},
         "no consent": {"tags": tags[:2]},
         "missing source": {"cross_promoted_from_namespace": ""},

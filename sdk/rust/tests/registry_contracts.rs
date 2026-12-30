@@ -11367,6 +11367,11 @@ fn memory_copy_rule_list() {
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "memory.copy_rule.list:unattended_runs_enabled"
     );
+    assert_eq!(
+        encoded["project_rule_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.copy_rule.list:project_rule_id"
+    );
 }
 #[test]
 fn memory_copy_rule_delete() {

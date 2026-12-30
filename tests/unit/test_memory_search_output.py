@@ -152,6 +152,8 @@ async def test_an_answer_by_key_uses_the_full_fact_when_a_chunk_outscores_it(
     tags = (ELSEWHERE if elsewhere else HERE, "speaker:riley", "about:other")
     _hold(world, **{key: tags, "accounts/local": (HERE,)})
     fact, local = world.hits_by_ns["ns"]
+    # the row and its chunk are stored in the namespace, as the legs read them
+    fact = replace(fact, row_namespace="ns")
     chunk = replace(
         fact,
         source="chunk",
@@ -168,7 +170,7 @@ async def test_an_answer_by_key_uses_the_full_fact_when_a_chunk_outscores_it(
         hits.append(replace(fact, status="active", rank_score=0.08, distance=0.92))
     world.hits_by_ns["ns"] = fold_set_chunks(
         hits,
-        {ChunkId("a", "-", key, 0, chunk.chunk_sha256): parent},
+        {ChunkId("a", "-", key, 0, chunk.chunk_sha256, "ns"): parent},
     )
 
     async def read(*_: Any) -> list[dict[str, Any]]:
@@ -3148,6 +3150,7 @@ async def test_a_ranked_page_checks_the_whole_value_that_supplied_a_chunk(
         status="",
         content_sha256="",
         chunk_sha256=sha,
+        row_namespace="ns",
     )
     q = SearchQuery(
         org="o",
@@ -3446,11 +3449,12 @@ async def test_a_cut_checks_the_fact_behind_the_served_passage(
             status="",
             content_sha256="",
             chunk_sha256=sha,
+            row_namespace="ns",
         )
         [fact] = fold_set_chunks(
             [part],
             {
-                ChunkId("a", "-", "second", index, sha): SetChunkRow(
+                ChunkId("a", "-", "second", index, sha, "ns"): SetChunkRow(
                     ("a", "-", "-"), version, (HERE,), "asserted", False
                 )
             },
