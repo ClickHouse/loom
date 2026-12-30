@@ -256,12 +256,17 @@ async def scope_over(org: str, namespaces: Iterable[str]) -> LinkScope:
 
 
 async def _scope_of(org: str, read: list[str], skipped: int) -> LinkScope:
-    """The scope over `read` (sorted): the mirrored sources it is admitted to, their
-    mirrors, its label scope and the extractor versions whose rows it may serve strong
-    (`link_audits.downgrade_for` over its owner namespaces)."""
+    """The scope over `read`: the mirrored sources it is admitted to, their mirrors, its
+    label scope and the extractor versions whose rows it may serve strong
+    (`link_audits.downgrade_for` over its owner namespaces). A derived shadow among
+    `read`, the namespace a labelled item a search or a read served is stored in until
+    the reply presents its target, is read as that target: the label scope then judges
+    each of its rows, which as a namespace of its own it would keep whatever set they
+    carry."""
     # Imported here: the audit reads links through this module.
     from server.knowledge.app import link_audits
 
+    read = sorted({naming.target_of(ns) for ns in read})
     plan = await source_access.prepare(org, read)
     labels = await label_scope.scope(org, read)
     mirrors = tuple(sorted({mirror for mirror, _ in plan.sources}))
@@ -418,15 +423,18 @@ def stored_pairs(
 
 
 def _seed_candidates(scope: LinkScope, item: Address) -> list[Address]:
-    """Where an item a call names may be stored: its namespace's own document, then the
-    copy each admitted source registered in that namespace holds."""
+    """Where an item a call names may be stored: its namespace's own document, then its
+    readable shadow's, then the copy each admitted source registered in that namespace
+    holds, the order `knowledge.get` of its address reads them in."""
     namespace, uri = item
+    shadow = naming.shadow_of(namespace)
+    shadows = [(shadow, uri)] if shadow in scope.labels.shadows else []
     copies = [
         (mirror, uri + mirror_uri_suffix(sid))
         for (mirror, sid), registered in sorted(scope.plan.sources.items())
         if registered == namespace
     ]
-    return [item, *copies]
+    return [item, *shadows, *copies]
 
 
 async def seed_refs(
@@ -602,11 +610,33 @@ def _named(scope: LinkScope, alias: Mapping[str, Any]) -> list[Address]:
     return [(ns, uri) for uri in _copies(scope, ns, str(alias["canonical_address"]))]
 
 
+def _homes(scope: LinkScope, namespaces: Iterable[str]) -> list[str]:
+    """Where an item of each of `namespaces` may be stored, each once, in order, as
+    `knowledge.get` of an address reads them: the namespace's target (a shadow's, any
+    other name itself), then the target's derived shadow where it is the name given or
+    the reader's label scope reads one. So a labelled document's link finds a document of
+    the namespace it is shown in, and a link toward a labelled document's address finds
+    it."""
+    out: dict[str, None] = {}
+    for ns in namespaces:
+        target = naming.target_of(ns)
+        shadow = naming.shadow_of(target)
+        out[target] = None
+        if ns == shadow or shadow in scope.labels.shadows:
+            out[shadow] = None
+    return list(out)
+
+
 def _stored_in(scope: LinkScope, address: str, namespaces: Iterable[str]) -> list[Address]:
-    """Where an item may be stored by `address` in each of `namespaces`: each stored
-    form of it, in a mirror the copy of each admitted source."""
+    """Where an item may be stored by `address` in each of `namespaces` (`_homes`): each
+    stored form of it, in a mirror the copy of each admitted source."""
     forms = document_addresses(address) or [address]
-    return [(ns, uri) for ns in namespaces for form in forms for uri in _copies(scope, ns, form)]
+    return [
+        (ns, uri)
+        for ns in _homes(scope, namespaces)
+        for form in forms
+        for uri in _copies(scope, ns, form)
+    ]
 
 
 def _forms(
@@ -679,6 +709,12 @@ def _address(row: HeadRow) -> Address:
     return (str(row["namespace"]), str(row["source_uri"]))
 
 
+def _reached(row: HeadRow) -> Address:
+    """The address whose reach decides whether the reader reaches a head row: a derived
+    shadow's row's in its target."""
+    return (naming.target_of(str(row["namespace"])), str(row["source_uri"]))
+
+
 async def visible(
     org: str,
     scope: LinkScope,
@@ -690,13 +726,16 @@ async def visible(
     """The head rows the reader may read, by `(namespace, source_uri)`: a live owner, a
     live end, or a deleted end in an ordinary namespace it reads. An ordinary row needs
     the caller's reach (`link_targets.readable`) and its label scope's admission, and
-    maps to None; a mirrored copy needs the plan's check of its access list, which admits
-    nothing when the plan could not be read, and maps to its admission, the proof an
-    answer that serves the copy retains. A copy the caller did not name is kept only
-    where search and listing show it to the reader (`ReadPlan.discoverable`); with
-    `named`, the rows are items the caller names by address, and a copy among them needs
-    the read check alone, as a read by address does. The plan confirms the copies kept
-    and asks no source about another. A deleted copy is never read."""
+    maps to None: a derived shadow's row is reached through its target, the namespace a
+    grant names and a reply shows (the gate refuses every caller a shadow), and the label
+    scope alone judges the row itself. A mirrored copy needs the plan's check of its
+    access list, which admits nothing when the plan could not be read, and maps to its
+    admission, the proof an answer that serves the copy retains. A copy the caller did
+    not name is kept only where search and listing show it to the reader
+    (`ReadPlan.discoverable`); with `named`, the rows are items the caller names by
+    address, and a copy among them needs the read check alone, as a read by address does.
+    The plan confirms the copies kept and asks no source about another. A deleted copy is
+    never read."""
     rows = [r for r in owners if _live(r)] + [
         r for r in ends if _live(r) or r["namespace"] not in scope.mirrors
     ]
@@ -704,11 +743,11 @@ async def visible(
     copies = [_address(r) for r in rows if r["namespace"] in scope.mirrors]
     out: dict[Address, Admitted | None] = {}
     if ordinary:
-        reach = await link_targets.readable(org, {_address(r) for r in ordinary})
+        reach = await link_targets.readable(org, {_reached(r) for r in ordinary})
         out |= {
             _address(r): None
             for r in ordinary
-            if _address(r) in reach and label_scope.admits(r, scope.labels)
+            if _reached(r) in reach and label_scope.admits(r, scope.labels)
         }
     for part in batched(copies, _CHECK_BATCH):
         candidates = [{"namespace": ns, "source_uri": uri} for ns, uri in part]

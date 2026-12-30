@@ -1479,8 +1479,11 @@ alone), the fan-out cut at `knowledge_search_max_namespaces`, whose remainder th
 counts in `namespaces_unread_count`, and the namespaces of the items a read of several
 names, each authorized already. To these it adds the mirrors of the sources the caller
 is admitted to (`source_access.prepare`) and its label scope (`label_scope.scope`). A
-link row is read only when its owner namespace is one of them. `prepare` binds no mirror
-when the request's per-item scope serves no item (`include_per_item` `false` or `"own"`,
+derived shadow handed to the scope, as a search hit or a served record names the shadow
+that stores a labelled item until the reply presents its target, is read as that target,
+so the label scope judges each of the shadow's rows. A link row is read only when its
+owner namespace is one of them. `prepare` binds no mirror when the request's per-item
+scope serves no item (`include_per_item` `false` or `"own"`,
 [which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content))
 or the request names an audience that narrows it
 ([reading for an audience](sharing.md#reading-for-an-audience)), so such a read reads no
@@ -1548,8 +1551,12 @@ it resolves on the next read, with no job:
 - the candidates are where the alias names the item, then each stored form of the
   address in the namespace of each item asserting that link that the reader may read,
   by namespace and address, then in the seed's; in a mirror each form is read as the
-  copy of each admitted source. An item the reader cannot read never decides where an
-  end is found, so it never makes a readable link appear;
+  copy of each admitted source. Each namespace is read as `knowledge.get` of an address
+  there reads it: a shadow's target, then that target's derived shadow where the
+  reader's label scope reads one (`_homes`), so a link a labelled document asserts finds
+  the documents of the namespace it is shown in, and a link toward a labelled document's
+  address finds it. An item the reader cannot read never decides where an end is found,
+  so it never makes a readable link appear;
 - one head read per namespace answers the candidates, the aliases' owners and the new
   link owners together; the first live head the reader may read wins, else a deleted one
   (`gone`), else the row is dropped, as one that names nothing. A move names the end's
@@ -1578,7 +1585,11 @@ namespaces are bound whole.
 
 A head is readable when the caller reaches its namespace and the address is not a copy
 withheld from reads (`link_targets.readable`) and its label scope admits the row
-(`label_scope.admits`); a mirrored copy needs its access list to admit the caller now
+(`label_scope.admits`). A labelled document's row is reached through its target, since
+the gate refuses every caller a derived shadow, and the label scope alone judges its
+label set: a link that ends at a document of a set the reader lacks resolves to nothing
+for that reader, as one that names nothing, and a link such a document asserts is
+dropped with its owner. A mirrored copy needs its access list to admit the caller now
 (`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
 copy is never read. A mirrored copy the caller did not name is readable, as the other end
 of a link or as the item that asserts a link or an alias, only where search and listing
@@ -1777,11 +1788,13 @@ under `linked` once the answer is ranked, trimmed and cut
 coverage leg `links_expand`; `item_links_read.expand` reads the links.
 
 - **Where each hit is stored.** A `knowledge.search` hit of a mirrored copy knows the
-  copy's mirror and suffixed address. Any other hit shows only its namespace and
-  address, and its item is the first of the namespace's own document, its readable
-  shadow's and each admitted source's copy that has a live head the reader may read,
-  the order `knowledge.get` of that address reads them in. The first of those of every
-  hit is read first, in one head read per namespace, and the rest only of a hit it
+  copy's mirror and suffixed address. A hit of a labelled document names the derived
+  shadow that stores it until the reply presents its target, so it is placed at that
+  document and shown, its relations resolved, in the target. Any other hit shows only its
+  namespace and address, and its item is the first of the namespace's own document, its
+  readable shadow's and each admitted source's copy that has a live head the reader may
+  read, the order `knowledge.get` of that address reads them in. The first of those of
+  every hit is read first, in one head read per namespace, and the rest only of a hit it
   leaves unplaced, so a hit whose own document the reader may read reads no mirror. A
   known copy is checked as well, so every seed is an item the reader may read, whatever
   the search served at its address. A hit stored nowhere carries nothing.
@@ -1947,7 +1960,8 @@ the documents the filter keeps. Both read links as a links read does, under the 
 scope and the one authority rule, through `node_links`; a filter sent and not compiled
 keeps no document.
 
-- `linked_to` seeds `node_links` with the item at its address in its namespace
+- `linked_to` seeds `node_links` with the item at its address in its namespace, its
+  readable shadow's or a copy, as `knowledge.get` of the address reads them
   (`seed_refs`), or, at a board's address (`github_boards.board_at`), with the board
   (`board_seed`), and `want` `knowledge_links_traverse_max_nodes`; a degree past it
   refuses. A board is no item: its seed is keyed by its address alone, owns no alias
@@ -2000,6 +2014,13 @@ keeps no document.
   share an address key (two copies of one address) are read in separate calls
   (`disjoint`), since a call gives a key's rows to one seed. More holders than
   `knowledge_links_traverse_max_nodes` refuses.
+
+A labelled document is a candidate where the label scope reads it, and a link counts for
+either filter only as a links read serves it: a link that a document of a set the reader
+lacks asserts, or one that ends at such a document, counts for neither, as a link that
+names nothing. `not_linked` keeps the document that holds it and `linked_to` reaches
+nothing by it, so what either filter leaves out or keeps names no document the reader
+cannot read.
 
 A filter reads mirrored copies under the plan of its own links read (`scope_for`), and a
 `linked_to` item in a namespace outside that scope under a second one, not under the

@@ -773,11 +773,6 @@ def _shadowed(world: LinkWorld, monkeypatch: pytest.MonkeyPatch, *, shadow: bool
         world.doc(P, ns=SHADOW, title="P, derived")
         world.doc("docs/s.md", ns=SHADOW)
         world.link(P, P, "docs/s.md", ns=SHADOW)
-    readable = world.readable
-
-    async def reach(org: str, targets: Any, **_: Any) -> set[tuple[str, str]]:
-        targets = set(targets)
-        return await readable(org, targets) | {t for t in targets if t[0] == SHADOW}
 
     async def scope(org: str, targets: Any) -> LabelScope:
         shadows = {SHADOW: (0,)} if shadow else {}
@@ -785,7 +780,6 @@ def _shadowed(world: LinkWorld, monkeypatch: pytest.MonkeyPatch, *, shadow: bool
             targets=tuple(sorted(targets or ())), unheld={"pub": (REMOVAL,)}, shadows=shadows
         )
 
-    monkeypatch.setattr(item_links_read.link_targets, "readable", reach)
     monkeypatch.setattr(item_links_read.label_scope, "scope", scope)
 
 
@@ -807,6 +801,34 @@ async def test_a_hit_expands_the_item_its_reader_may_read_at_its_address(
 
     assert _others(served) == (["docs/s.md"] if shadow else [])
     assert "linked_cut" not in served
+
+
+X, H = "docs/x.md", "docs/h.md"
+OPEN, HIDDEN = 7, 8  # the reader may read the first label set, not the second
+
+
+@pytest.mark.parametrize("op", ["knowledge.search", "search.query"])
+async def test_a_hit_drawn_from_a_shadow_expands_its_item_under_the_reader_s_labels(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """A search draws a labelled document from its target's shadow, and its hit names the
+    shadow until the reply presents the target. Fails when the hit is refused by reach on
+    the shadow, which carries no linked item; or when the shadow joins the read's scope as
+    a namespace of its own, whose rows the label scope then keeps whatever set they carry:
+    the hit carries the link to a document of a set the reader lacks, and the link that
+    document asserts."""
+    world.shadows[SHADOW] = (OPEN,)
+    world.doc(Q)
+    world.doc(X, ns=SHADOW, label_set_id=OPEN)
+    world.doc(H, ns=SHADOW, label_set_id=HIDDEN)
+    world.link(X, X, Q, ns=SHADOW)
+    world.link(X, X, H, ns=SHADOW)
+    world.link(H, H, X, ns=SHADOW, relation="mentions")
+
+    linked = await _linked(monkeypatch, op, X, SHADOW)
+
+    assert [(i["edge"]["from"], i["edge"]["to"]) for i in linked] == [(X, Q)]
+    assert [i["node"]["namespace"] for i in linked] == ["pub"]
 
 
 # --- a field class hidden from the request ------------------------------------------------

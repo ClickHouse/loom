@@ -17,7 +17,7 @@ import pydantic
 import pytest
 
 from server.auth.fanout import Split
-from server.core import diagnostics
+from server.core import diagnostics, label_scope
 from server.core.errors import ValidationError
 from server.core.field_classes import EVERY, MASKED, Declaration
 from server.core.tag_sql import TagFilter
@@ -141,8 +141,10 @@ class FilterWorld(LinkWorld):
         left_out: Withheld = exclude.__self__  # the read applies its `sql`
         self.candidate_reads.append((f, after, n))
         rows = []
+        # under the reader's label scope over the namespaces read, as `label_scope.where`
+        scope = self.label_scope(f.namespaces)
         for (ns, uri), head in sorted(self.heads.items()):
-            if ns not in f.namespaces or head.deleted or (ns, uri) <= after:
+            if head.deleted or (ns, uri) <= after or not label_scope.admits(head.row(), scope):
                 continue
             if left_out.hides_address(ns, uri, tags=head.tags):
                 continue
@@ -164,7 +166,7 @@ class FilterWorld(LinkWorld):
                     "namespace": ns,
                     "source_uri": uri,
                     "tags": list(head.tags),
-                    "label_set_id": 0,
+                    "label_set_id": head.label_set_id,
                     "reach_removed": list(head.reach_removed),
                 }
             )
@@ -600,6 +602,47 @@ async def test_a_fix_the_reader_cannot_read_is_no_fix(world: FilterWorld) -> Non
     world.reach.add("restricted")
     assert await unlinked() == (("pub", ISSUE),)
     assert await linked(address=ISSUE) == (("restricted", FIX),)
+
+
+SHADOW = "pub~derived"
+LABELLED, HIDDEN_DOC, NOTE = "docs/x.md", "docs/h.md", "docs/n.md"
+OPEN, HIDDEN = 7, 8  # the reader may read the first label set, not the second
+EVERY_FIX = {"relations": ["fixes"], "direction": "both"}
+
+
+async def test_labelled_documents_count_for_both_filters_under_the_reader_s_labels(
+    world: FilterWorld,
+) -> None:
+    """Fails when a labelled document, which its target's shadow stores, is refused by
+    reach on the shadow: no candidate it is, and no link it asserts, counts for either
+    filter, so `not_linked` serves the documents it should leave out. A link that ends at
+    or is asserted by a document of a set the reader lacks counts for neither filter, as a
+    link that names nothing: `not_linked` keeps the document that holds it, and
+    `linked_to` reaches nothing by it, so what either leaves out names no hidden document.
+    A reader of that set counts it."""
+    world.shadows[SHADOW] = (OPEN,)
+    for uri in (ISSUE, FIX, NOTE):
+        world.doc(uri)
+    world.doc(LABELLED, ns=SHADOW, label_set_id=OPEN)
+    world.doc(HIDDEN_DOC, ns=SHADOW, label_set_id=HIDDEN)
+    world.link(LABELLED, LABELLED, ISSUE, ns=SHADOW, relation="fixes")
+    world.link(FIX, FIX, HIDDEN_DOC, relation="fixes")
+    world.link(HIDDEN_DOC, HIDDEN_DOC, NOTE, ns=SHADOW, relation="fixes")
+
+    assert await unlinked(not_linked=EVERY_FIX) == (("pub", ISSUE), (SHADOW, LABELLED))
+    assert await linked(address=ISSUE) == ((SHADOW, LABELLED),)
+    assert await linked(address=LABELLED) == (("pub", ISSUE),)
+    for unread in (FIX, NOTE, HIDDEN_DOC):
+        assert await linked(address=unread) == ()
+    world.shadows[SHADOW] = (OPEN, HIDDEN)
+    assert await unlinked(not_linked=EVERY_FIX) == (
+        ("pub", FIX),
+        ("pub", NOTE),
+        ("pub", ISSUE),
+        (SHADOW, HIDDEN_DOC),
+        (SHADOW, LABELLED),
+    )
+    assert await linked(address=FIX) == ((SHADOW, HIDDEN_DOC),)
 
 
 async def test_a_link_counts_while_the_reader_reads_its_asserter(world: FilterWorld) -> None:
