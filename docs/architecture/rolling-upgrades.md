@@ -29507,9 +29507,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       accounts, `grants._person_of`), a reader's contact rows
       (`reader_identity.resolve_reader` and `resolve_readers`) and the mail guard's person
       stores (`mail_guard.facts_for`). Under ClickHouse-only those reads take in every
-      account, alias or link of the org, and a grant fold's statement the namespace's
-      grants too. Their statements count in no `ch` or `pg` part of `Server-Timing` and in
-      none of the ledger row's statement figures, and carry the op alone in `log_comment`
+      account or alias of the org, a grant fold's statement the namespace's grants too,
+      and each that checks a verified email or joins a link every org's SSO links:
+      `loom.sso_links` sorts by `email` first, so its `org` filter prunes nothing. Their
+      statements count in no `ch` or `pg` part of `Server-Timing` and in none of the
+      ledger row's statement figures, and carry the op alone in `log_comment`
       (`ch.op_named`), so `cost.summary`'s compute CPU leaves them out. N-1 counts every
       one of those reads in the request. While both serve, a request's figures and its
       compute CPU include them or not by the build that served it; the answers and the

@@ -188,8 +188,9 @@ _ROWS_MAX: Final = 128
 # verified alias `aliases` matches, a row of its person with no password and no link; at
 # most `limit` rows. The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its
 # last branch. It takes in every account of the org, `loom.namespaces` being sorted by
-# `(org, namespace)`, and every linked `loom.sso_links` row of it, so it is private work
-# inside a request (`resolve_reader`).
+# `(org, namespace)`, and every org's SSO links: `loom.sso_links` sorts by `email` first, so
+# its `org` filter prunes nothing. So it is private work inside a request
+# (`resolve_reader`), and the request counts none of it.
 _CONTACT_ROWS_SQL: Final = """
 SELECT * FROM (
     SELECT n.namespace AS namespace, n.owner_email AS owner_email,
@@ -260,9 +261,10 @@ async def resolve_reader(org: str, subject: str, *, ch: Any = None) -> ReaderIde
     their person (`alias_rows.admitted`, a second statement only when an alias is found); a
     pending alias proves nothing. The person is the canonical subject, which an alias's
     address names too. Under Postgres from the registry's, the links' and the aliases'
-    heads. Every read is private work inside a request: the contact rows take in every
-    account and link of the org (`_CONTACT_ROWS_SQL`), as the subject's canonical handle
-    and the aliases' admission take in every account (`aliases._rows`)."""
+    heads. Every read is private work inside a request, which counts none of it: the
+    contact rows take in every account of the org and every org's SSO links
+    (`_CONTACT_ROWS_SQL`), as the subject's canonical handle and the aliases' admission
+    take in every account (`aliases._rows`)."""
     from server.auth import alias_rows
     from server.auth.aliases import canonical_subject
     from server.core.ch import get_client, own_write_reads, uncounted_in_request

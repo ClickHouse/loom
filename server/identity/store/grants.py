@@ -435,10 +435,11 @@ ORDER BY granted_at DESC, subject DESC
 # one holder: the claim check, under the org's alias lease, refuses an address another
 # person holds (`alias_rows.judge`), and `{held}` maps each address to one handle.
 # `grants.list`, its member count and `grants.resolve` fold by this one map. It reads every
-# account and every linked SSO link of the org, `loom.namespaces` being sorted by
-# `(org, namespace)` and `loom.sso_links` by `(email, org, namespace)`, so a statement that
-# folds by it is private work inside a request (`ch.uncounted_in_request`), as the account
-# registry's other reads for one subject are (`server.auth.aliases._rows`).
+# account of the org, `loom.namespaces` being sorted by `(org, namespace)`, and through its
+# verified-email check every org's SSO links: `loom.sso_links` sorts by `email` first, so
+# its `org` filter prunes nothing. So a statement that folds by it is private work inside a
+# request (`ch.uncounted_in_request`), which counts none of it, as the account registry's
+# other reads for one subject are (`server.auth.aliases._rows`).
 _PERSON_OF = """
             SELECT spelling, min(via_alias) AS alias_only,
                    alias_only = 1 AND length(spelling) != lengthUTF8(spelling) AS stranded,
@@ -579,8 +580,8 @@ async def people_page(
     address beyond ASCII that only a verified alias ties, which the gate reads for nobody,
     is listed in `also`, and a person with no other row is listed by it.
 
-    Under ClickHouse-only the page is one statement that folds by every account and every
-    linked SSO link of the org (`_PERSON_OF`), so inside a request it is private work and
+    Under ClickHouse-only the page is one statement that folds by every account of the org
+    and every org's SSO links (`_PERSON_OF`), so inside a request it is private work and
     the request counts none of it; a failure still raises.
     """
     ch = ch or _default_client()
@@ -633,7 +634,8 @@ async def covering(
     one no such row covers, are left out. One decision statement under ClickHouse-only,
     read past a grant another replica just wrote, as the caller's next grant write follows
     the answer, and private work inside a request, as it folds by every account of the org
-    (`_PERSON_OF`); raises when the grants or the directory cannot be read."""
+    and every org's SSO links (`_PERSON_OF`); raises when the grants or the directory
+    cannot be read."""
     if not spellings:
         return {}
     if pg.enabled():

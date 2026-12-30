@@ -1,9 +1,9 @@
 """The reads that take in every account or alias of an org run as private work inside a
 request. Under ClickHouse-only `loom.namespaces` is sorted by `(org, namespace)`,
 `loom.person_aliases` by `(org, person, address)` and `loom.sso_links` by `(email, org,
-namespace)`, so a read of the accounts that hold an address, of the aliases at an
-address, or of an org's links takes in every such row of the org, and a read of one
-person's aliases the rest of their granules. Those reads are the grant folds of
+namespace)`, so a read of the accounts that hold an address, or of the aliases at an
+address, takes in every such row of the org, a read of an org's links every org's links,
+and a read of one person's aliases the rest of their granules. Those reads are the grant folds of
 `grants.list`, `grants.resolve` and a namespace's member count (the statement that folds
 each granted spelling onto its person), a reader's contact rows
 (`reader_identity.resolve_reader(s)`), the mail guard's person stores
@@ -274,9 +274,9 @@ async def test_a_readers_contact_rows_count_no_work_on_the_request(
     answer: Any,
 ) -> None:
     """Fails when the contact rows of a reader count on the request: under ClickHouse-only
-    the statement reads every account of the org, by handle or address, and every linked
-    `loom.sso_links` row of it, and a connected account, a consent, a source registration,
-    an access explanation, an item check and a mirrored read each resolve a reader."""
+    the statement reads every account of the org, by handle or address, and every org's SSO
+    links, and a connected account, a consent, a source registration, an access
+    explanation, an item check and a mirrored read each resolve a reader."""
     alone, crowded = await _apart(monkeypatch, worlds, read)
     assert crowded.answer == answer
     assert crowded.comments and set(crowded.comments) == {OP}

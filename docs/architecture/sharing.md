@@ -1272,18 +1272,20 @@ path, and of whose an address is, do too:
   the spellings a join, an inheriting service account's creator or a revocation reaches,
   the alias holders a grant listing folds, and the alias claim check, among others. Under
   ClickHouse-only a read of the accounts or aliases at an address reads every account of
-  the org, or every alias, and a read of one person's aliases the rest of their granules;
+  the org, or every alias, and a read of one person's aliases the rest of their granules.
+  A read that checks a verified email (`VERIFIED_EMAIL_SQL`) also reads every org's SSO
+  links: `loom.sso_links` sorts by `email` first, so its `org` filter prunes nothing;
 - the statement that folds each spelling granted on a namespace, or asked about, onto its
   person (`_PERSON_OF` in `server.identity.store.grants`): the page of `grants.list`, a
   namespace's member count and the read of `grants.resolve`. Under ClickHouse-only it
-  reads every account and every linked SSO link of the org beside the namespace's grants,
+  reads every account of the org and every org's SSO links beside the namespace's grants,
   so the request counts none of it, the grant rows included; under the Postgres authority
   the read of the spellings' accounts (`grants._person_of`) is private and the grant rows
   stay counted;
 - a reader's contact rows (`reader_identity.resolve_reader` and `resolve_readers`), for a
   connected account, a consent, a source registration, an access explanation, an item
   check and a mirrored read, among others. Under ClickHouse-only they read every account
-  of the org and every linked `loom.sso_links` row of it;
+  of the org and every org's SSO links;
 - the mail guard's person stores (`mail_guard.facts_for`), which a mail source's
   assignment, its preview and a `knowledge.source.update` with mail fields read: each
   holds other people's addresses;
