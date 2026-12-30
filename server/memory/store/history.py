@@ -1112,6 +1112,6 @@ async def earliest_readable_version(
         """
     scope = await label_scope.scope(org, [namespace])
     readable = label_scope.shadows_alone(label_scope.without_requested(scope))
-    sql = label_scope.fill(sql, readable, params, table="loom.memory")
+    sql = label_scope.fill(sql, readable, params, table="loom.memory_versions")
     row = await ch.query_one(sql, params=params)
     return int((row or {}).get("v") or 0)
