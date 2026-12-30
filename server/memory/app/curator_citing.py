@@ -31,6 +31,7 @@ from server.memory.domain.grounding import CITED
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
 from server.memory.store import decision_sources
+from server.memory.store.rows import KeyInNamespace, key_in_namespace
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +41,8 @@ class CitingFinding:
     memory_id: str
     code: str
     ref: str
+    at_key: KeyInNamespace | None = None
+    version: int | None = None
 
 
 def _definition_state(version: int, head: HeadState | None) -> str:
@@ -72,7 +75,15 @@ async def stale_citing(org: str, namespace: str, cap: int) -> tuple[list[CitingF
             key = str(row["source_resource_id"])
             code = _definition_state(int(row["version"]), heads.get(key))
             if code:
-                findings.append(CitingFinding(memory_id, code, codes.document_ref(key)))
+                findings.append(
+                    CitingFinding(
+                        memory_id,
+                        code,
+                        codes.document_ref(key),
+                        key_in_namespace(row),
+                        int(row["version"]),
+                    )
+                )
             continue
         for key, doc_sha256 in cited.get(memory_id, ()):
             head = heads.get(key)
@@ -80,7 +91,15 @@ async def stale_citing(org: str, namespace: str, cap: int) -> tuple[list[CitingF
             code = codes.citation_state(doc_sha256, live)
             if code:
                 # A fact is listed once, for its first reference that is stale.
-                findings.append(CitingFinding(memory_id, code, codes.document_ref(key)))
+                findings.append(
+                    CitingFinding(
+                        memory_id,
+                        code,
+                        codes.document_ref(key),
+                        key_in_namespace(row),
+                        int(row["version"]),
+                    )
+                )
                 break
     listed = {f.memory_id for f in findings}
     kept = await decision_sources.kept_edges(org, namespace, cap + 1)
@@ -93,5 +112,5 @@ async def stale_citing(org: str, namespace: str, cap: int) -> tuple[list[CitingF
                 if edge.doc_namespace == namespace
                 else codes.cited_document_ref(edge.doc_namespace, edge.source_uri)
             )
-            findings.append(CitingFinding(edge.memory_id, codes.SOURCE_GONE, ref))
+            findings.append(CitingFinding(edge.memory_id, codes.SOURCE_GONE, ref, edge.key[1:]))
     return findings, cut

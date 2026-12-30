@@ -188,7 +188,7 @@ _SHOWN_CHARS_SQL = """
 # namespace's facts and not with its documents; any version of a definition names a
 # key, which only widens the lookup. No value and no `evidence` is read under FINAL.
 _CITING_ROWS_SQL = (
-    "SELECT toString(memory_id) AS id, version, grounding, memory_type, source_resource_id "
+    f"SELECT {_ROW}, version, grounding, memory_type, source_resource_id "
     f"{_LIVE} AND user_id = '-' AND session_id = '-' "
     "AND (grounding = 'cited' OR (memory_type = 'definition' AND source_resource_id != '' "
     "AND source_resource_id IN (SELECT source_uri FROM loom.documents "
@@ -464,10 +464,10 @@ async def rows_tagged(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace's live rows carrying `tag` whose status is one of
-    `statuses`, the last written first: each with its `id` and full key."""
+    `statuses`, the last written first: each with its `id`, version and full key."""
     params: dict[str, Any] = {"org": org, "statuses": list(statuses), "tag": tag, "lim": int(limit)}
     sql = await label_scope.filled(
-        f"SELECT {_ROW} {_LIVE} AND has(tags, {{tag:String}}) "
+        f"SELECT {_ROW}, version {_LIVE} AND has(tags, {{tag:String}}) "
         "ORDER BY version DESC, memory_key LIMIT {lim:UInt32}",
         params,
         org=org,

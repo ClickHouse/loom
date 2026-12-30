@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import calendar
 import logging
-from collections import Counter
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict, dataclass, field
@@ -980,14 +979,6 @@ async def _reviewable_peers(
         raise PeerBehind()
     # Even an empty selection belongs to the scope that produced it. A
     # metadata edit can widen that scope without changing the write hash.
-    # The verdict and the write name each side by ID. A restore can leave
-    # several keys with one ID, even the ID of the row being judged.
-    counts = Counter(str(p["memory_id"]) for p in cluster.peers)
-    peers = [
-        p
-        for p in peers
-        if str(p["memory_id"]) != str(row.memory_id) and counts[str(p["memory_id"])] == 1
-    ]
     return await _still_unprotected(org, row, peers)
 
 
@@ -1073,7 +1064,7 @@ async def resolve_row(
     flagged = frozenset(str(x) for x in row.conflict_with)
     # The queued vector can predate a type correction that kept the text.
     cluster = await queue.cluster_peers(
-        dict(q, memory_type=row.memory_type),
+        dict(q, memory_type=row.memory_type, memory_id=str(row.memory_id)),
         floor=float(settings.memory_conflict_resolver_min_similarity),
         limit=int(settings.memory_conflict_resolver_max_peers),
         prefer=flagged,

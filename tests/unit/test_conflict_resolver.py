@@ -6620,27 +6620,23 @@ async def test_a_flag_against_a_row_no_longer_live_is_cleared_with_its_audit(
     assert row_env.stamped == ["office_city"]
 
 
-@pytest.mark.parametrize("same_as_target", [True, False])
-async def test_a_prompt_never_compares_two_keys_that_share_an_id(
-    row_env: NS, same_as_target: bool
-) -> None:
-    """Neither side of an ID-addressed verdict can stand for two keys."""
-    if same_as_target:
-        row_env.peers = [row_env.peers[0] | {"memory_id": "m1"}]
+@pytest.mark.parametrize("case", ["target", "same_key", "flags", "undecided"])
+async def test_an_ambiguous_peer_is_excluded_before_ranking(case: str) -> None:
+    key = "office_city" if case == "same_key" else "first"
+    rows = [_peer_row("m2", "s2", "valid", "Paris")]
+    near = [_near("s2", "valid", 0.3), _near("s3", key, 0.1)]
+    if case == "target":
+        rows.append(_peer_row("m1", "s3", key, "London"))
     else:
-        row_env.peers.append(row_env.peers[0] | {"memory_key": "other"})
-    await _resolve()
-    assert row_env.llm_calls == 0
-    assert not row_env.acted
-
-
-async def test_an_ambiguous_peer_does_not_displace_a_distinct_peer(row_env: NS) -> None:
-    row_env.peers += [
-        _peer_row("m3", "s2", key, '"Same id"') | {"similarity": 0.9} for key in ("one", "two")
-    ]
-    await _resolve()
-    assert row_env.llm_calls == 1 and len(row_env.notes) == 1
-    assert [(row, peer) for _, row, peer in row_env.acted] == [("m1", "m2")]
+        near.append(_near("s4", "other", 0.2))
+        rows.append(_peer_row("m3", "s3", key, "London"))
+        rows.append(_peer_row("m3", "s4", "other", "Rome") | {"undecided": case == "undecided"})
+    flagged = frozenset({"m2", "m3"}) if case == "flags" else frozenset()
+    cluster = await queue.cluster_peers(
+        _q(memory_id="m1"), floor=0.6, limit=2, prefer=flagged, ch=_ClusterCH(near, rows)
+    )
+    assert [p["memory_id"] for p in cluster.peers] == ["m2"]
+    assert not cluster.flags_left
 
 
 async def test_a_restored_copy_cannot_replace_the_queued_row_before_the_prompt(

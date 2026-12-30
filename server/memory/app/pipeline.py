@@ -1600,6 +1600,7 @@ async def _adopt_one(
                 memory_id,
                 str(fact.get("value") or ""),
                 at_key=key_in_namespace(head),
+                if_match_version=head.version,
                 if_match_sha256=row_content_sha256(head),
                 if_match_files=[str(f) for f in head.files or []],
                 tags=memory_stage.adopted_tags(head.tags, roles),

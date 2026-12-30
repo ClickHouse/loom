@@ -380,7 +380,9 @@ async def revise_fetched_row(
 
     refuse_wildcard_row(existing.namespace)
     with _value_carried(False):
-        return await _update_live_row(input, existing, get_client(), op=op, same_head=True)
+        return await _update_live_row(
+            input, existing, get_client(), op=op, if_match_version=existing.version
+        )
 
 
 @contextmanager
@@ -404,13 +406,15 @@ async def revise_as_pipeline(
     at_key: KeyInNamespace,
     if_match_sha256: str,
     if_match_files: Sequence[str],
+    if_match_version: int | None = None,
     files: Sequence[str] | None = None,
     tags: Sequence[str] | None = None,
     owed_ok: bool = False,
 ) -> MemoryUpdateByIdOutput:
     """Revise the writer and key a Loom pipeline read in this namespace.
     The pipeline has no caller to authorize. Its inputs must still match the head's
-    hash and files, or the write fails with 409 PRECONDITION_FAILED. It keeps the
+    hash, files and any version supplied, or the write fails with 409 PRECONDITION_FAILED.
+    An adoption supplies the version because it replaces the row's tags. It keeps the
     row's cap and replaces `files` and `tags` when supplied. The write requires an
     active head that nobody stands behind (`_refuse_stood_behind`). It changes only
     this row and retires no other row at the same key. It fails with 409 if it would
@@ -447,6 +451,7 @@ async def revise_as_pipeline(
         get_client(),
         op="memory.update_by_id",
         pipeline=True,
+        if_match_version=if_match_version,
         if_match_files=if_match_files,
         files=files,
         owed_ok=owed_ok,
@@ -1118,15 +1123,15 @@ async def _update_live_row(
     if_match_files: Sequence[str] = (),
     files: Sequence[str] | None = None,
     owed_ok: bool = False,
-    same_head: bool = False,
+    if_match_version: int | None = None,
     own_actor: str = "",
     relabel: Mapping[str, Any] | None = None,
 ) -> MemoryUpdateByIdOutput:
     """A conditional update re-reads the head under the key's write lock, and a
     pipeline's (always conditional) is refused there over a head it may not revise, or
-    whose `files` are not `if_match_files`. With `same_head` the update is conditional on
-    `existing`'s version: a revision since, of the tags alone included (which keeps the
-    content hash), refuses it. `owed_ok`: as `revise_as_pipeline`'s; `relabel`: as
+    whose `files` are not `if_match_files`. With `if_match_version` a revision since
+    the caller's read refuses the update, even a change to tags alone that keeps
+    the content hash. `owed_ok`: as `revise_as_pipeline`'s; `relabel`: as
     `_write_revision`'s. A resend of a keyed memory.update or memory.update_by_id answers
     the revision its key recorded (`_replayed_revision`), before any precondition that
     revision has since moved."""
@@ -1134,7 +1139,7 @@ async def _update_live_row(
         replayed = await _replayed_revision(existing, bound, op=op)
         if replayed is not None:
             return replayed
-    if not (input.if_match_sha256 or same_head):
+    if not input.if_match_sha256 and if_match_version is None:
         with review_policy.known():
             return await _write_revision(
                 input, existing, ch, op=op, pipeline=pipeline, relabel=relabel
@@ -1161,7 +1166,7 @@ async def _update_live_row(
         )
         if head is None or head.namespace != existing.namespace:
             return MemoryUpdateByIdOutput(updated=False)
-        if same_head and head.version != existing.version:
+        if if_match_version is not None and head.version != if_match_version:
             raise PreconditionFailedError(
                 "the memory changed since it was read",
                 # A refusal leaves no audit row, so it carries no hash of a `high` row.

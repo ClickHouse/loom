@@ -788,6 +788,26 @@ async def test_a_pipelines_revision_is_refused_over_a_head_held_or_retired_since
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("under_lock", [True, False])
+async def test_an_adoption_cannot_replace_an_intervening_tag_edit(
+    wired, pipeline, monkeypatch, under_lock: bool
+) -> None:
+    row = _row(**_ACTIVE, tags=["decision:proposed"])
+    ch, calls = wired(ConflictResult(verdict="clear", peers=[]), row=row)
+    changed = _row(**_ACTIVE, tags=["verified"], version=row.version + 1)
+    reads = iter([row if under_lock else changed, changed])
+
+    async def get_by_id(memory_id: str, **_: Any) -> MemoryRow:
+        return next(reads)
+
+    monkeypatch.setattr("server.memory.store.get_by_id", get_by_id)
+    with pytest.raises(PreconditionFailedError):
+        await _revise_as_pipeline(row, tags=["decision:adopted"], if_match_version=row.version)
+    assert ch.inserts == [] and calls.check == [] and calls.embedding_rows == []
+    assert pipeline == []
+
+
+@pytest.mark.asyncio
 async def test_a_pipelines_revision_is_refused_over_a_head_whose_files_changed(
     wired, pipeline, monkeypatch
 ) -> None:

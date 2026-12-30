@@ -133,6 +133,7 @@ class _Listed:
     sessions: int | None = None
     # A restored copy with the same ID cannot answer for a different writer or key.
     at_key: KeyInNamespace | None = None
+    version: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +156,7 @@ class _Pin:
 
     memory_id: str
     tokens: int
+    version: int
 
 
 # The calls a process computes at once; a call past them waits its turn. A call that
@@ -702,14 +704,26 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
             str(a["memory_id"]),
             codes.STALE_LINK,
             ref=codes.link_ref(str(a["path"]), str(a["qualified_name"])),
+            at_key=key_in_namespace(a),
+            version=int(a["version"]),
         )
         for a in links
     ]
     listed += [
-        _Listed(str(r["id"]), codes.SOURCE_CHANGED, at_key=key_in_namespace(r)) for r in tagged
+        _Listed(
+            str(r["id"]),
+            codes.SOURCE_CHANGED,
+            at_key=key_in_namespace(r),
+            version=int(r["version"]),
+        )
+        for r in tagged
     ]
     by_tag = {str(r["id"]) for r in tagged}
-    listed += [_Listed(f.memory_id, f.code, ref=f.ref) for f in citing if f.memory_id not in by_tag]
+    listed += [
+        _Listed(f.memory_id, f.code, ref=f.ref, at_key=f.at_key, version=f.version)
+        for f in citing
+        if f.memory_id not in by_tag
+    ]
     return _Section(tuple(listed[:limit]), citing_unavailable=citing_unavailable)
 
 
@@ -749,7 +763,7 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     counted = None if broad is None else await _counted_rows(org, ns, broad, cap)
     days = {str(s["id"]): int(s["days"]) for s in served}
     by_row = counted or {}
-    wide = [i for i, (readers, _) in by_row.items() if readers >= codes.PIN_MIN_READERS]
+    wide = [i for i, (readers, _, _) in by_row.items() if readers >= codes.PIN_MIN_READERS]
     candidates = await store.unpinned_ids(org, ns, sorted({*days, *wide}), statuses=SERVED_STATUSES)
     # A fact that qualifies by its readers alone was served on fewer days than the day
     # rule reads, or on none the log holds.
@@ -758,9 +772,16 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
     )
     listed = []
     for i in candidates:
-        readers, sessions = by_row.get(i, (None, None))
+        readers, sessions, at_key = by_row.get(i, (None, None, None))
         listed.append(
-            _Listed(i, codes.SERVED_OFTEN, count=days.get(i, 0), readers=readers, sessions=sessions)
+            _Listed(
+                i,
+                codes.SERVED_OFTEN,
+                count=days.get(i, 0),
+                readers=readers,
+                sessions=sessions,
+                at_key=at_key,
+            )
         )
     listed.sort(key=lambda f: (-f.count, -(f.readers or 0), f.memory_id))
     return _Section(
@@ -794,7 +815,7 @@ async def _broad_keys(org: str, ns: str, cap: int) -> dict[str, tuple[int, int]]
 
 async def _counted_rows(
     org: str, ns: str, broad: Mapping[str, tuple[int, int]], cap: int
-) -> dict[str, tuple[int, int]] | None:
+) -> dict[str, tuple[int, int, KeyInNamespace]] | None:
     """The readers and sessions of each served row whose key `broad` counts, by memory
     id. A receipt names a key, and every identity that holds the key holds a fact under
     it: only a key one live row holds is that row's. None when more than `cap` rows sit
@@ -804,7 +825,7 @@ async def _counted_rows(
         return None
     holders = Counter(str(r["memory_key"]) for r in rows)
     return {
-        str(r["id"]): broad[str(r["memory_key"])]
+        str(r["id"]): (*broad[str(r["memory_key"])], key_in_namespace(r))
         for r in rows
         if holders[str(r["memory_key"])] == 1
     }
@@ -834,8 +855,11 @@ async def _pins(org: str, ns: str, rows: list[dict[str, Any]]) -> list[_Pin]:
     the order given. A pin revised after it was listed can have no row left at the
     version listed; it is left out, since its text was not measured."""
     chars = await store.shown_chars(org, ns, rows)
-    ids = [str(r["id"]) for r in rows]
-    return [_Pin(i, tokens_of(chars[i])) for i in ids if i in chars]
+    return [
+        _Pin(str(r["id"]), tokens_of(chars[str(r["id"])]), int(r["version"]))
+        for r in rows
+        if str(r["id"]) in chars
+    ]
 
 
 def _guide_shown(guide: NamespaceGuideGetOutput) -> str:
@@ -879,10 +903,17 @@ async def _unpin(org: str, ns: str, pins: list[_Pin] | None, limit: int) -> _Sec
     used = await store.used_since(
         org, ns, [p.memory_id for p in pins], days=codes.UNPIN_UNUSED_DAYS
     )
-    listed = [_Listed(p.memory_id, codes.UNUSED_PIN) for p in pins if p.memory_id not in used]
+    listed = [
+        _Listed(p.memory_id, codes.UNUSED_PIN, version=p.version)
+        for p in pins
+        if p.memory_id not in used
+    ]
     kept = [(p.memory_id, p.tokens, used[p.memory_id]) for p in pins if p.memory_id in used]
+    versions = {p.memory_id: p.version for p in pins}
     listed += [
-        _Listed(memory_id, codes.OVER_BUDGET_PIN, count=used[memory_id])
+        _Listed(
+            memory_id, codes.OVER_BUDGET_PIN, count=used[memory_id], version=versions[memory_id]
+        )
         for memory_id in codes.over_budget(kept)
     ]
     return _Section(tuple(listed[:limit]))
@@ -899,7 +930,11 @@ def _findings(
     items = []
     for f in section.listed:
         revision = revisions.get(f.memory_id)
-        if revision is None or (f.at_key is not None and key_in_namespace(revision) != f.at_key):
+        if (
+            revision is None
+            or (f.at_key is not None and key_in_namespace(revision) != f.at_key)
+            or (f.version is not None and int(revision["version"]) != f.version)
+        ):
             continue
         items.append(
             CuratorFinding(

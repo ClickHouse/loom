@@ -269,6 +269,7 @@ async def test_a_users_decision_adopts_its_writers_idea(monkeypatch: pytest.Monk
     assert revision["tags"] == memory_stage.adopted_tags(IDEA.tags, ["user"])
     assert "decision:proposed" not in revision["tags"]
     assert revision["owed_ok"] is True
+    assert revision["if_match_version"] == IDEA.version
     assert revision["if_match_files"] == []
     assert state.adopted == 1 and world.written == []
     assert state.adopted_links == [(IDEA.memory_key, str(IDEA.memory_id), ACCEPT)]

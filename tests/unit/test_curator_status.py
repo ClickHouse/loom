@@ -154,6 +154,7 @@ def _row(n: int, key: str, status: str = "active", sha: str | None = None) -> di
     cited with."""
     return {
         "id": _id(n),
+        "version": 1,
         "memory_key": key,
         "agent": "writer",
         "user_id": "-",
@@ -168,6 +169,7 @@ def _revision(row: dict[str, Any]) -> dict[str, Any]:
     holds its key, and the hash a read serves for it."""
     return {
         "memory_id": row["id"],
+        "version": row["version"],
         "memory_key": row["memory_key"],
         "agent": "writer",
         "user_id": row.get("user_id", "-"),
@@ -716,7 +718,17 @@ def _store(
         org: str, ns: str, *, statuses: tuple[str, ...], limit: int, **_: Any
     ) -> list[dict[str, Any]]:
         assert statuses == ("active", "conflicted")
-        return [{k: v for k, v in r.items() if k != "refs"} for r in (citing or [])][:limit]
+        matched = {r["id"]: r for r in live if r["user_id"] == r["session_id"] == "-"}
+        return [
+            {
+                **matched.get(
+                    r["id"],
+                    {"agent": "writer", "user_id": "-", "session_id": "-", "memory_key": "source"},
+                ),
+                **{k: v for k, v in r.items() if k != "refs"},
+            }
+            for r in (citing or [])
+        ][:limit]
 
     async def cited_evidence(
         org: str, ns: str, rows: list[dict[str, Any]], **_: Any
@@ -799,7 +811,7 @@ def _correction_reads(
 
 
 def _link(n: int, key: str, path: str, symbol: str = "") -> dict[str, Any]:
-    return {"memory_id": _id(n), "memory_key": key, "path": path, "qualified_name": symbol}
+    return {**_row(n, key), "memory_id": _id(n), "path": path, "qualified_name": symbol}
 
 
 def _cites(n: int, *refs: tuple[str, str], version: int = 1) -> dict[str, Any]:
@@ -2120,6 +2132,36 @@ async def test_a_day_candidate_with_no_receipt_has_null_readers(
     assert _pinnable(pin) == [("a", 4, None, None), ("b", 3, 1, 0)]
 
 
+async def test_curator_keeps_each_action_on_the_source_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored name and a shadow can even share the ID and the entire writer key."""
+    tagged = _row(1, "tag")
+    _store(
+        monkeypatch,
+        rows=[
+            tagged | {"version": 2},
+            _row(2, "code") | {"version": 2},
+            _row(3, "definition") | {"version": 2, "user_id": "other"},
+            _row(4, "popular"),
+            _row(4, "other"),
+            _row(5, "once-pinned") | {"version": 2},
+            _row(6, "kept"),
+        ],
+        tagged=[tagged],
+        links=[_link(2, "code", "app.py"), _link(6, "kept", "main.py")],
+        citing=[_defined_from(3, "docs/note", 1)],
+        heads={"docs/note": HeadState(5, _sha(3), False)},
+        broad=[("popular", 9, 9)],
+        pinned=[(5, 40)],
+        used={},
+    )
+    out = await _status(sections=["stale", "pin", "unpin"])
+    assert out.pin is not None and not out.pin.items
+    assert out.unpin is not None and not out.unpin.items
+    assert out.stale is not None and [i.memory_key for i in out.stale.items] == ["kept"]
+
+
 async def test_a_breadth_candidate_takes_its_days_from_the_served_log(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3178,7 +3220,12 @@ async def test_a_decision_kept_after_its_document_left_is_listed_source_gone(
 
 def _kept(memory_id: str, source_uri: str, doc_namespace: str = NS) -> SimpleNamespace:
     """A kept lineage edge as `kept_edges` reads it, of the fields the citing check reads."""
-    return SimpleNamespace(memory_id=memory_id, source_uri=source_uri, doc_namespace=doc_namespace)
+    return SimpleNamespace(
+        memory_id=memory_id,
+        source_uri=source_uri,
+        doc_namespace=doc_namespace,
+        key=(NS, "writer", "-", "-", "decision"),
+    )
 
 
 async def test_kept_edges_past_the_cap_cut_the_citing_list(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3245,7 +3292,12 @@ async def test_a_namespace_with_no_citing_fact_reads_no_evidence_and_no_head(
 async def test_a_fact_tagged_and_citing_is_listed_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a fact the tag lists as `source_changed` is listed a second time for
     its cited document, or the citing facts are not after the two existing kinds."""
-    live = [_row(1, "a"), _row(2, "b"), _row(3, "c"), _row(4, "d")]
+    live = [
+        _row(1, "a"),
+        _row(2, "b") | {"version": 9},
+        _row(3, "c") | {"version": 8},
+        _row(4, "d") | {"version": 7},
+    ]
     _store(
         monkeypatch,
         rows=live,
@@ -3313,8 +3365,10 @@ async def test_past_the_scan_cap_no_citing_fact_is_listed_and_the_section_says_s
     locate asks for more than one row over the cap, or when the two existing kinds lose
     their items."""
     monkeypatch.setattr(store, "SCAN_CAP", 2)
-    live = [_row(n, key) for n, key in enumerate("abcde", start=1)]
-    citing = [_cites(n, ("docs/gone", _sha(n)), version=9 - n) for n in (3, 4, 5)]
+    live = [
+        _row(n, key) | {"version": 9 - n if n >= 3 else 1} for n, key in enumerate("abcde", start=1)
+    ]
+    citing = [_cites(n, ("docs/gone", _sha(n)), version=live[n - 1]["version"]) for n in (3, 4, 5)]
     _store(
         monkeypatch, rows=live, links=[_link(1, "a", "src/app.py")], tagged=[live[1]], citing=citing
     )
@@ -3884,7 +3938,7 @@ async def test_rows_are_read_by_key_and_tag_inside_the_namespace_and_the_statuse
     assert len(await store.rows_by_key(ORG, NS, wanted, statuses=accepted, limit=1, ch=ch)) == 1
     assert await store.rows_by_key(ORG, NS, [], statuses=accepted, limit=10, ch=ch) == []
     tagged = await store.rows_tagged(ORG, NS, "source-changed", statuses=served, limit=10, ch=ch)
-    assert all(set(r) == row_fields for r in tagged)
+    assert all(set(r) == row_fields | {"version"} for r in tagged)
     assert [(r["id"], r["memory_key"]) for r in tagged] == [(_id(3), "b"), (_id(1), "a")]
     newest = await store.rows_tagged(ORG, NS, "source-changed", statuses=served, limit=1, ch=ch)
     assert [r["memory_key"] for r in newest] == ["b"]
