@@ -59,6 +59,8 @@ def _inp(**kw: Any) -> SimpleNamespace:
         "namespace": "ns",
         "agent": "*",
         "run_id": "",
+        "session_id": None,
+        "session_ids": [],
         "tags": [],
         "tags_soft": False,
         "tags_every": False,
@@ -582,9 +584,14 @@ def _made_from_set_chunk(row_tags: tuple[str, ...]) -> _MemorySearchHit:
         source="chunk",
         parent_memory_key="k",
         identity=("a", "u", "memory.set:k"),
+        row_namespace="ns",
         chunk_sha256="sha",
     )
-    rows = {ChunkId("a", "u", "k", 0, "sha"): SetChunkRow(("a", "u", "s1"), 3, row_tags, "", False)}
+    rows = {
+        ChunkId("a", "u", "k", 0, "sha", "ns"): SetChunkRow(
+            ("a", "u", "s1"), 3, row_tags, "", False
+        )
+    }
     (made,) = fold_set_chunks([chunk], rows)
     return _stamp_row_fields(made, _hit("k"))
 
@@ -757,6 +764,8 @@ async def test_the_observation_and_date_difference_read_only_the_kept_rows() -> 
         namespace="ns",
         agent="bot",
         user_id="u",
+        session_id=None,
+        session_ids=[],
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["employer"],
@@ -768,6 +777,8 @@ async def test_the_observation_and_date_difference_read_only_the_kept_rows() -> 
         namespace="ns",
         agent="bot",
         user_id="u",
+        session_id=None,
+        session_ids=[],
         operand_vec=[0.1],
         embedding_model="m",
         tag_filter=WHOLE,
@@ -780,6 +791,8 @@ async def test_the_observation_and_date_difference_read_only_the_kept_rows() -> 
         namespace="ns",
         agent="bot",
         user_id="u",
+        session_id=None,
+        session_ids=[],
         operand_vec=[0.1],
         embedding_model="m",
     )

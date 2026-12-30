@@ -148,6 +148,9 @@ class MemoryCopyRuleListOutput(BaseModel):
     # False while this deployment refuses scheduled and requested runs of copy rules
     # (`LOOM_COPY_RULE_RUNS_ENABLED`); consents are stored either way.
     unattended_runs_enabled: bool = True
+    # The caller's one active project sharing rule. Empty when absent, paused,
+    # ambiguous or outside the caller's access.
+    project_rule_id: str = ""
 
 
 class MemoryCopyRuleDeleteInput(BaseModel):

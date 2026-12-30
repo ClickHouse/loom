@@ -46,6 +46,8 @@ async def test_empty_entity_filter_returns_empty() -> None:
         namespace="ns",
         agent="bot",
         user_id="u",
+        session_id=None,
+        session_ids=[],
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=[],
@@ -73,6 +75,8 @@ async def test_returns_observation_hit_with_current_and_as_of() -> None:
         namespace="ns",
         agent="bot",
         user_id="u",
+        session_id=None,
+        session_ids=[],
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["employer"],
@@ -100,6 +104,8 @@ async def test_sql_uses_row_number_window_latest_dated() -> None:
         namespace="ns",
         agent="bot",
         user_id="u",
+        session_id=None,
+        session_ids=[],
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["employer"],
@@ -114,6 +120,49 @@ async def test_sql_uses_row_number_window_latest_dated() -> None:
 
 
 @pytest.mark.asyncio
+async def test_sql_keeps_to_the_reads_user_session_and_session_set() -> None:
+    """The value comes from a row inside the read's user and session bounds: the statement
+    tests the row's user, session and session set against the read's, and a read that
+    names none of them reads every session of the rows written for no user."""
+    ch = StubCH(returns=[])
+    await fetch_current_state_observation(
+        ch,
+        org="o",
+        namespace="ns",
+        agent="bot",
+        user_id="u",
+        session_id="s1",
+        session_ids=["s1", "s2"],
+        query_vec=[0.1],
+        embedding_model="m",
+        entity_filter=["employer"],
+    )
+    sql, params = ch.calls[0]
+    assert "user_id = {user_id:String}" in sql and params["user_id"] == "u"
+    assert "session_id = {session_id:String}" in sql and params["session_id"] == "s1"
+    assert "session_id IN {session_ids:Array(String)}" in sql
+    assert params["session_ids"] == ["s1", "s2"]
+
+    unbounded = StubCH(returns=[])
+    await fetch_current_state_observation(
+        unbounded,
+        org="o",
+        namespace="ns",
+        agent="bot",
+        user_id=None,
+        session_id=None,
+        session_ids=[],
+        query_vec=[0.1],
+        embedding_model="m",
+        entity_filter=["employer"],
+    )
+    sql, params = unbounded.calls[0]
+    assert "user_id = {user_id:String}" in sql and params["user_id"] == "-"
+    assert "session_id =" not in sql and "session_id IN" not in sql
+    assert "session_id" not in params and "session_ids" not in params
+
+
+@pytest.mark.asyncio
 async def test_fail_open_empty_on_ch_error() -> None:
     ch = StubCH(raise_on_query=True)
     hits = await fetch_current_state_observation(
@@ -122,6 +171,8 @@ async def test_fail_open_empty_on_ch_error() -> None:
         namespace="ns",
         agent="bot",
         user_id="u",
+        session_id=None,
+        session_ids=[],
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["employer"],
@@ -138,6 +189,8 @@ async def test_no_dated_row_returns_empty() -> None:
         namespace="ns",
         agent="bot",
         user_id="u",
+        session_id=None,
+        session_ids=[],
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["employer"],
@@ -164,6 +217,8 @@ async def test_undated_event_omits_as_of_label() -> None:
         namespace="ns",
         agent="bot",
         user_id="u",
+        session_id=None,
+        session_ids=[],
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["city"],
@@ -212,6 +267,8 @@ async def test_an_observation_names_the_copied_class_of_its_row_and_its_attestat
         namespace="ns",
         agent="bot",
         user_id="u",
+        session_id=None,
+        session_ids=[],
         query_vec=[0.1],
         embedding_model="m",
         entity_filter=["vendor"],
@@ -260,6 +317,8 @@ async def test_the_quoted_row_of_a_derived_shadow_goes_to_the_runs_record() -> N
             namespace="ns",
             agent="bot",
             user_id="u",
+            session_id=None,
+            session_ids=[],
             query_vec=[0.1],
             embedding_model="m",
             entity_filter=["acme"],

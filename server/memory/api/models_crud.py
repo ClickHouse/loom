@@ -910,6 +910,10 @@ class MemorySetInput(
     # Not on the wire: the label `memory.set` computed for the write before it ran, which
     # its audit row records; None for an in-process caller that computes none.
     _label: LabelSet | None = PrivateAttr(default=None)
+    # Not on the wire: `_label` is a stored row's label the write carries as it is
+    # (memory.move's source's), whose outcome over a version that carries items is kept
+    # as it was, or the write refused (`labels.with_revised_items`).
+    _label_carried: bool = PrivateAttr(default=False)
     # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for
     # an entry of a bulk write that reinforces nothing (memory.import) written alone.
     _reinforce: bool = PrivateAttr(default=True)

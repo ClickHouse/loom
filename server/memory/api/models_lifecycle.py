@@ -574,7 +574,11 @@ class MemoryProvenanceOutput(AudienceEcho):
     written_at: str = ""
     # Caller-supplied pointer to the primary cited source (file/doc/URL).
     source_resource_id: str = ""
-    # Authored "derived_from"/etc. edges (memory.link) touching this memory.
+    # The newest 50 authored links (memory.link) into or out of this key that the caller is
+    # served. None goes to a key whose rows its label scope hides; a token bound below the
+    # namespace is listed only those whose other end a live row inside its read scope
+    # holds, whatever its status, or that name a session digest it is served. Empty, with
+    # `degraded` naming `links_unread`, when the links could not all be judged.
     links: list[MemoryProvenanceLink] = Field(default_factory=list)
     # The namespace a copy wrote this key from (`memory.copy_to`, `memory.cross_promote`,
     # a copy rule's run). Later writes to the key keep it, so it is the key's history,

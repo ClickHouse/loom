@@ -432,6 +432,13 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         embedding_model=MODEL,
         entity_filter=["nate"],
     )
+    # The observation and the date difference of a read bounded to a user are bounded to
+    # a session and a session set here too.
+    sessions: dict[str, Any] = (
+        {"session_id": "s1", "session_ids": ["s1", "s2"]}
+        if c["user_id"]
+        else {"session_id": None, "session_ids": []}
+    )
     await fetch_current_state_observation(
         ch,
         org=ORG,
@@ -442,6 +449,7 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         embedding_model=MODEL,
         entity_filter=["nate"],
         tag_filter=_SUMMARY_TAGS if c["tag_filter"] else None,
+        **sessions,
     )
     await fetch_temporal_diff(
         ch,
@@ -455,6 +463,7 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         to_observation=c["observed"],
         run_id="run-1" if c["user_id"] else "",
         tag_filter=_SUMMARY_TAGS if c["tag_filter"] else None,
+        **sessions,
     )
 
 
@@ -692,6 +701,9 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # An erased user's experiment keys by namespace (the user erasure's `kinds.recompute`).
     await reads.experiment_keys_of_user(ORG, "u1", ch=ch)
     await upstream_reads.ladder_versions(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
+    # `memory.chain`'s ladder, each name's list apart with its label columns, and beside it
+    # the oldest version of each row the scope admits.
+    await upstream_reads.ladder_versions_by_name(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
     await operator_edges.edges_into(ORG, NS, ["k1"], ch=ch)
     await operator_edges.window_end(ORG, NS, after="", rows=100_000, ch=ch)
     await operator_edges.counted_edge_window(ORG, NS, after="", end="k9", ch=ch)
@@ -1044,22 +1056,33 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     # memory.export_evidence's reads of the rows its links and chunks name, by key and by a
     # chunk's writer and parent key
     await M.hidden_keys(ORG, NS, ["k1", "k2"], ch=ch)
+    # memory.provenance's read of the link ends a live row inside one user's read scope holds
+    one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    await M.keys_held_in_scope(ORG, NS, ["k1", "k2"], scope=one_user, ch=ch)
     parents = [M.WriterKey(AGENT, "-", "k1"), M.WriterKey(AGENT, "u1", "k2")]
     await M.withheld_writer_keys(ORG, NS, parents, ch=ch)
     # the check of the session digests the links of an export page or of memory.backlinks
     # name: the latest digest of each session
-    await link_ends.withheld_digests(ORG, NS, ["summary:s1", "summary:s2"])
+    await link_ends.withheld_digests(ORG, NS, ["summary:s1", "summary:s2"], scope=WHOLE_NAMESPACE)
+    # and, inside its read scope, those of memory.provenance for a request bound to one user
+    await link_ends.withheld_digests(ORG, NS, ["summary:s1"], scope=one_user)
     # memory.backlinks' links into and out of a key: a first page, and one past a cursor
     for direction in ("in", "out"):
         for after in (None, ("2026-01-01 00:00:00", "k2", "supports")):
             await operator_edges.key_links(
                 ORG, NS, "k1", direction=direction, limit=10, after=after, ch=ch
             )
+    # memory.provenance's author rows of the links touching a key: a first page, and one
+    # past a cursor
+    for row_at in (None, ("2026-01-01 00:00:00", "k1", "k2", "supports", "u")):
+        await operator_edges.touching_rows(ORG, NS, "k1", limit=10, after=row_at, ch=ch)
     row = {"agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k", "version": 1}
     await M.versions_above(ORG, NS, [row], ch=ch)
     await M.copy_hashes(ORG, NS, [(AGENT, "-", "-", "k", 1), (AGENT, "-", "-", "k", 2)], ch=ch)
     # memory.search's guidance heads, then the procedure fields of its procedural heads
     await reads.guidance_heads([(ORG, NS, AGENT, "-", "-", "k")])
+    # a parked search page's label test: every head, whatever the request may read
+    await reads.judged_heads([(ORG, NS, AGENT, "-", "-", "k")])
     await shared.guidance_heads(ORG, [(NS, "k")])
     await reads.procedure_fields({(ORG, NS, AGENT, "-", "-", "k"): 1})
     # memory.search's date window: the served rows' dates, read before the cut
@@ -1425,6 +1448,7 @@ _LINK_ROWS = rows_by_substring(
         "loom.memory_belief_sources": [
             {
                 "name": [NS, "a", "u", "-", "k1"],
+                "namespace": NS,
                 "evidence_id": "00000000-0000-0000-0000-000000000003",
             }
         ]

@@ -1224,6 +1224,10 @@ _UNREAD_HELPER_CALLS = Counter(
         # from the census: tables of a content shard's database, none of which carries a
         # projection.
         ("server/erasure/app/content_masking.py", "mask_shard", "mask"): 1,
+        # The retired-version purge's one delete on each table its caller passes
+        # (`content_passes.RETIRED_TABLES`): tables of a content shard's database, none of
+        # which carries a projection.
+        ("server/erasure/store/content_passes.py", "purge", "mask_sql"): 1,
         # An index spec's state table, an attribute: `loom.memory_vector_state` or
         # `loom.chunk_vector_state`.
         (

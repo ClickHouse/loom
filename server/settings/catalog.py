@@ -815,11 +815,13 @@ class AuthSettings(BaseModel):
     workload_exchanges_per_agent: int = Field(default=300, ge=1)
 
     # Browser self-signup: "off" (endpoint 404s) or "open" (/v1/auth/self-signup claims
-    # the requested namespace as a password account and starts its sign-in session).
+    # the requested namespace as a password account and starts its sign-in session). An org
+    # admin's invitation link admits a sign-up in its org either way.
     # A non-loopback bind refuses "open" unless identity_provider is "trust-network",
     # allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up).
     self_signup: Literal["off", "open"] = "off"
-    # Default org for self-signed tokens.
+    # Default org for self-signed tokens, and the only org a sign-up without an org admin's
+    # invitation link makes accounts in.
     self_signup_org: str = "dev"
     # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
     # email, and the verified link creates the org with an owner claim. Off: its routes
@@ -1255,8 +1257,10 @@ class ClickHouseSettings(BaseModel):
     # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
     # document vector index's graphs before a search reads them. A content search kills a
     # hedge's losing statement on every replica of its content warehouse's cluster of this
-    # name. A server without it answers for itself; '' reads only the connected server. A
-    # ClickHouse of more than one replica sets it to the cluster that holds
+    # name, and an org deletion reads every replica's cache of a dedicated warehouse it
+    # drops there, waiting on a service that does not know the name rather than read one
+    # replica. A server without it answers for itself; '' reads only the connected server.
+    # A ClickHouse of more than one replica sets it to the cluster that holds
     # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
     # server each read reaches, and a cluster with a replica that does not answer leaves
     # every graph cold.
@@ -3155,7 +3159,8 @@ class ErasureSettings(BaseModel):
     # rows wait for merges, and no erasure receipt gets `storage_clear_at`.
     erasure_reclaim_enabled: bool = True
     # Hours from the start of one compaction pass to the start of the next; each pass
-    # applies the deleted mask of every table with masked parts.
+    # applies the deleted mask of every table with masked parts. Content shards take
+    # `content_compaction_interval_hours`.
     erasure_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1)
     # Seconds one erasure step waits for its mutation (submitted with
     # mutations_sync=0, polled in system.mutations); past it the saga fails
@@ -4097,6 +4102,31 @@ class KnowledgeSettings(BaseModel):
     # (docs/architecture/content-shards.md#access-groups). Read at each run; the default is
     # an estimate.
     content_compaction_group_page: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=1_000_000)
+    # Seconds one pass of the retired-version purge on content shards may run
+    # (docs/architecture/content-shards.md#the-retired-version-purge); a shard it does not
+    # reach, or leaves midway, is purged again at the worker's next look.
+    content_retired_purge_pass_seconds: int = Field(default=3600, ge=600, le=86_400)
+    # Hours between the starts of the compaction passes on content shards, and within which
+    # a pass rewrites a shard's masked rows out of its parts
+    # (docs/architecture/content-shards.md#the-compaction-bound): a shard of an org whose
+    # PB of source ÷ `content_compaction_pb_a_day` days is longer takes that bound, up to
+    # 720 hours. Read at each look.
+    content_compaction_interval_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=720)
+    # The PB of source whose plaintext parts the compaction pass rewrites in a day: an org
+    # past it takes a bound of its PB ÷ this many days, so no org rewrites more each day.
+    content_compaction_pb_a_day: Annotated[int, LIVE] = Field(default=12, ge=1, le=10_000)
+    # Content shard bytes a PB of source takes, which turn an org's metered stored bytes
+    # into PB of source: 3,675 B a chunk at 4.1×10^10 chunks a PB (an estimate).
+    content_source_pb_bytes: Annotated[int, LIVE] = Field(
+        default=150_675_000_000_000, ge=1_000_000_000
+    )
+    # Days between space passes of a content shard, each of which rewrites the `segments`
+    # partitions whose masked share passed `content_space_pass_masked_share`: sealed rows
+    # whose key is gone are unreadable, so only their space waits for this pass.
+    content_space_pass_days: Annotated[int, LIVE] = Field(default=30, ge=1, le=365)
+    # The share of a `segments` partition's rows a delete masked past which the space pass
+    # rewrites it. The default is an estimate.
+    content_space_pass_masked_share: Annotated[float, LIVE] = Field(default=0.2, gt=0, le=1)
     # The object store prefix the shards of content warehouses that no ClickHouse Cloud
     # service backs up are backed up to (docs/architecture/content-shards.md#backups), as
     # ClickHouse's S3() takes it: https://<bucket>.s3.<region>.amazonaws.com/<prefix>, or
@@ -4827,8 +4857,11 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_feed_listing_max_age_seconds: Annotated[int, LIVE] = Field(
         default=604_800, ge=3600
     )
-    # Changes one read of such a source's permission feed takes before their copies' lists
-    # are written and the feed moves past them; a turn reads on while its time lasts.
+    # One read of such a source's permission feed takes changes from each corpus the source
+    # reads (Drive: each shared drive item's, and the account's own for its other items), up
+    # to 1,000 a request, until more than an even share of this many are in: at most that
+    # share and 1,000 more from each corpus. Their copies' lists are then written and the
+    # feed moves past them; a turn reads on while its time lasts.
     knowledge_source_feed_changes_per_page: Annotated[int, LIVE] = Field(default=1000, ge=10)
     # Most seconds a source assigned to a worker with mirrored access may trust a copy's
     # access list after the worker read it. A larger permission_lag_bound_s is refused,
@@ -6322,10 +6355,9 @@ class MemorySettings(BaseModel):
     memory_code_links_mirror_changed_files: int = Field(default=5000, ge=1, le=20000)
 
     # ---- curator ----
-    # The deployment's switch for the curator's scheduled pass, which records what
-    # curator.status counts in each namespace whose curator mode is not `off`. Off, no
-    # namespace's mode runs a pass.
-    curator_enabled: bool = False
+    # Scheduled Curator passes. `findings` runs model-free reviews only. True also permits
+    # namespaces in `assist` mode to run and call a model. False stops all passes.
+    curator_enabled: bool | Literal["findings"] = "findings"
     # Seconds between two passes of one namespace (at least 3600). The worker checks every
     # 300 s which namespaces are due.
     curator_cadence_seconds: Annotated[int, LIVE] = Field(default=86400, ge=3600)

@@ -2802,9 +2802,9 @@ in a handler's ask to the ones the call's ledger row is filed under, but for a d
 conversation: no exposure row carries it, so the session is then `-`. For user and session
 it is bound to the label without the white space around it, `-` when nothing is left, which
 is the label the exposure rows carry; an empty agent is bound to `-` too. A marked call's
-exposure rows name none of what it read in a mirror, and it may file none, so the leaf's
-statement also reads whether the trace holds a marked call in the window under either
-label, the one the call's exposure rows carry or the ledger
+exposure rows name none of what it read in a mirror, and a call that served no other
+key files none, so the leaf's statement also reads whether the trace holds a marked call
+in the window under either label, the one the call's exposure rows carry or the ledger
 row's, and in a handler's ask under the ledger row's and the label the leaf counts under:
 that label, without the white space around it for a leaf keyed by user or session, and `-`
 where it is empty or nothing is left; where it does the leaf is unknown, and an enforcing
@@ -3327,8 +3327,16 @@ the dashboard's `cl` and `ck: person`. Its refresh token is bound to the OAuth c
 the session at `/oauth/revoke` on sign-out, and the sign-in writes `auth.password_signin`,
 or `auth.signin_denied` (`provider: password`, the refusal's reason) when the issue refuses
 the person.
-The dashboard keeps the refresh token with the id of its session, and refreshes only a
-token of that session, once a quarter of the access token's life is left or after a 401,
+
+The dashboard encrypts the access token and its refresh token together with AES-GCM.
+Each write uses a fresh random IV. Local storage holds the encrypted pair and IndexedDB
+holds the browser's non-exportable key. A copy of local storage alone cannot restore the
+session. Code running on the dashboard's origin can use the key. Without Web Crypto or
+key storage, the tokens stay in the tab's memory and a reload requires sign-in.
+A tab that opens a session saved by an older dashboard checks the refresh token's
+session id against the access token before saving the pair.
+
+The dashboard refreshes a session once a quarter of the access token's life is left or after a 401,
 and never for a call sent as the page closes. Since a refresh token spent twice ends its
 session, one tab of the browser refreshes at a time: under a Web Lock, or, where the browser
 has none (a page served over plain HTTP from another host), under a turn kept in local

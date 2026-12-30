@@ -4007,17 +4007,18 @@ the public fallback. No reranking provider receives the provisional pools.
   since a decision row is a memory every reader of the namespace reads and a dataset is
   read by `knowledge.query` without the check.
 - **A request that touches a mirror is marked.** Nothing a marked request writes outside
-  the mirror depends on what the mirror holds, except as exception 2 allows: no cache
-  shared across readers (the repository-docs listing cache, `memory.ask`'s precedents,
-  the provider response and embedding caches) is read or written with text a mirror leg
-  gave, and no field or row of its `agent_events`, trace, exposure, metric or span
-  records, of recall credit (it writes none to `loom.memory_usage_events`), nor a
-  generation's captured text, depends on the mirror. Every request that runs a mirror
-  leg is marked, whether or not anything was admitted, since marking on admission would
-  tell existence. A count of the copies a call's per-item scope leaves out reads the
-  mirror and is no mirror leg: it serves no copy, counts only copies the caller's own
-  check admits, runs as private work, and its number reaches the answer's `applied`
-  entry alone, so it leaves the request unmarked whatever the mirror holds
+  the mirror depends on what the mirror holds, except as exception 2 and the costs
+  below allow: no cache shared across readers (the repository-docs listing cache,
+  `memory.ask`'s precedents, the provider response and embedding caches) is read or
+  written with text a mirror leg gave, and no field or row of its `agent_events`,
+  trace, exposure, metric or span records, of recall credit (no mirror read writes
+  to `loom.memory_usage_events`), nor a generation's captured text, depends on the
+  mirror. Every request that runs a mirror leg is marked, whether or not anything
+  was admitted, since marking on admission would tell existence. A count of the
+  copies a call's per-item scope leaves out reads the mirror and is no mirror leg:
+  it serves no copy, counts only copies the caller's own check admits, runs as
+  private work, and its number reaches the answer's `applied` entry alone, so it
+  leaves the request unmarked whatever the mirror holds
   ([which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)).
   Nor is the check of a row's per-item entries for a request that answers with no row
   another writer drew from a copy (`include_per_item: "own"` or `false`, the scope a
@@ -4034,8 +4035,18 @@ the public fallback. No reranking provider receives the provisional pools.
     included;
   - every marked knowledge read drops out of `cost.summary` by `user_id`, `operation`
     and `agent`;
-  - a marked request writes no recall credit or exposure row, so the usage signals
-    (`recall_count`, `last_recalled_at`, the usage totals) leave out every marked read;
+  - what a marked request read in a mirror is credited no recall, so the usage signals
+    (`recall_count`, `last_recalled_at`, the usage totals) leave it out, while the other
+    memory rows its searches served are credited as an unmarked search's are;
+  - a `memory.ask` whose knowledge read marks the request (it runs a mirror leg, or its
+    plan could not be read) writes no `used_cited` credit and no `contradicted` event,
+    for its namespace's own rows too, and runs no deferred consistency judge;
+  - a marked request's exposure rows name none of what it read in a mirror: they hold
+    the other keys it served, and a request that served no other key files none. A
+    `memory.list` page that folds per-item decisions in holds at most `limit` rows
+    across the collection and its mirror, so which of the collection's rows its exposure
+    row names, and the `acted` credits the usage fold derives from that row, depend on
+    the decisions it folds in;
   - a marked request, and a call made inside one, records no
     [knowledge-gap miss](knowledge-gaps.md#recording-misses), so the gaps of a namespace
     with an active mirrored source form from the `memory.search` calls a caller invokes;
@@ -4235,7 +4246,8 @@ History predicates cannot use a marked call's outcome or projected arguments. A
 potentially matching marked event in a rule's identity, operation and time scope makes
 that leaf unknown before success or argument filters run. This includes an unresolved
 argument reference and a negated condition. Breadth rules check marked participation
-because marked reads write no exposure row: a leaf keyed by `actor` under the same
+because a marked read's exposure rows name none of what it read in a mirror, and a
+read that served no other key files none: a leaf keyed by `actor` under the same
 principal pin, and a leaf keyed by agent, user or session under the label the judged
 call's exposure rows carry and the label its ledger row is filed under. The compiler
 reads coarse participation and the ordinary aggregate in one statement. Protected
@@ -5211,30 +5223,33 @@ observation stays a listing within the bound, as for any source.
 
 Each mirror turn of a feed source drains the feed first, for at most half of what is left of
 the pass, so a backlog longer than a pass still leaves the turn's listing and the other
-sources their time. It reads the change list from the row's cursor, a page of
-`knowledge_source_feed_changes_per_page` changes at a time, with each changed file's
-permissions where Drive gives them (it leaves them out for a shared drive's files and for a
-file the account may not share, whose list is read on its own then), and has the namespace's
-writer write a head row for the copy's live content version with the new list's access
-group. A removed file's copy takes `unread`. A rate limit or a refused credential on a list
-read, a list read that gets no answer, or one answered with a 5xx while the feed is drained
-to within half of `knowledge_source_acl_stale_seconds` leaves its page unapplied and ends
-the drain, and the next turn reads the page again. No answer is the store's state, not the
-file's, so it ends the page at its first read whatever the feed's age: a stalled permissions
-endpoint costs a turn one read's timeout. Past half the bound a 5xx is asked once more after
-the pace; a second one, like a list the store refuses (a 4xx, a redirect, a body that is not
-JSON), leaves the copy with no list (`unread`, or a connected source's owner alone) until a
-later read of its list, counted in the turn's note: a file whose read keeps answering a 5xx
-holds the page back only until the feed is half the bound behind, not until the source's
-evidence lapses. Only once the writer acknowledged every head row of a page (the batch's
-head insert landed and its lease was still held) does one statement move the row's cursor
-and drained time past it. A batch whose outcome is unknown, or one a writer refused, leaves
-both where they were, and the next turn reads the page again, so the feed never counts a
-revocation as drained before its head row is written. A read of the change list ends with
-its drained time at the read's start only when every corpus answered its end; a read cut at
-the page bound moves the cursor alone. A refused token, a shared drive the account no longer
-sees, or a cursor that lacks a token of a corpus the source reads now records a gap in the
-statement that finds it.
+sources their time. It reads the change list from the row's cursor a page at a time: a page
+asks each corpus the source reads (each shared drive item's, and the account's own for its
+other items) for its changes, 1,000 a request, and stops asking it once more than its even
+share of `knowledge_source_feed_changes_per_page` are in, so it holds at most that share and
+1,000 more for each corpus. Each changed file comes with its permissions where Drive gives
+them (it leaves them out for a shared drive's files and for a file the account may not
+share, whose list is read on its own then), and the turn has the namespace's writer write a
+head row for the copy's live content version with the new list's access group. A removed
+file's copy takes `unread`. A rate limit or a refused credential on a list read, a list read
+that gets no answer, or one answered with a 5xx while the feed is drained to within half of
+`knowledge_source_acl_stale_seconds` leaves its page unapplied and ends the drain, and the
+next turn reads the page again. No answer is the store's state, not the file's, so it ends
+the page at its first read whatever the feed's age: a stalled permissions endpoint costs a
+turn one read's timeout. Past half the bound a 5xx is asked once more after the pace; a
+second one, like a list the store refuses (a 4xx, a redirect, a body that is not JSON),
+leaves the copy with no list (`unread`, or a connected source's owner alone) until a later
+read of its list, counted in the turn's note: a file whose read keeps answering a 5xx holds
+the page back only until the feed is half the bound behind, not until the source's evidence
+lapses. Only once the writer acknowledged every head row of a page (the batch's head insert
+landed and its lease was still held) does one statement move the row's cursor and drained
+time past it. A batch whose outcome is unknown, or one a writer refused, leaves both where
+they were, and the next turn reads the page again, so the feed never counts a revocation as
+drained before its head row is written. A read of the change list ends with its drained time
+at the read's start only when every corpus answered its end; a read cut at the page bound
+moves the cursor alone. A refused token, a shared drive the account no longer sees, or a
+cursor that lacks a token of a corpus the source reads now records a gap in the statement
+that finds it.
 
 The turn's list reads are the permissions listing. Every turn takes a fresh cursor of the
 feed before its list reads, so a change made while they run is drained after them. A cycle
@@ -6201,7 +6216,9 @@ record: a day that keeps other messages is rewritten without it and its older ve
 are purged the same way; a day whose messages all moved is retired through `sync.retire`
 and queued in `slack_purge_whole`, purged whole an hour later (`removed_doc_ids` the
 retired head, `vectors="window"`). Each queue holds at most 500 entries and a turn purges
-at most 100.
+at most 100 of each, oldest first; of the moved days, the 100 oldest that neither the
+legal holds the turn read at its start nor one at its read beside the call covers
+([older versions and originals](legal-holds.md#older-versions-and-originals)).
 
 Slack can stop returning a channel's older history, under the workspace's plan or
 message retention settings, and then answers a thread below that limit as not found. So

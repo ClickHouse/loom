@@ -1,9 +1,10 @@
 """The content directory (server/core/content_directory.py) and its shards' `placement` rows
 (server/core/content_placement.py), without stores: the cache's fence, the shard choice and
 the registry's refusals, the ids and writer buckets, the reader's rule on a `placement` row,
-a move's or a restore's target check, the routing to a warehouse's writer and search
-services, and the censuses that keep the directory's tables classified and written by one
-module and pin the role each caller of a shard resolves.
+a move's or a restore's target check, the name a restore's refusal and a cutover's mismatch
+give a namespace, the routing to a warehouse's writer and search services, and the censuses
+that keep the directory's tables classified and written by one module and pin the role each
+caller of a shard resolves.
 tests/integration/test_content_directory_pg.py runs the same rules on Postgres and
 ClickHouse."""
 
@@ -19,6 +20,7 @@ from typing import Any
 import pytest
 
 from server.core import content_directory, content_placement, grant_cache, naming
+from server.core.cell import ORG_MAX_BYTES
 from server.core.content_directory import (
     KIND,
     Entry,
@@ -815,14 +817,70 @@ def test_the_target_check() -> None:
             content_placement.check_target(entry, found, cell=0)
 
 
+# -- the name a refusal gives a namespace --------------------------------------------------
+
+
+class _LockedRow:
+    """A transaction's connection that answers the locked read of a namespace's row."""
+
+    def __init__(self, row: Mapping[str, Any] | None) -> None:
+        self.row = row
+
+    async def fetchrow(self, sql: str, *_args: Any) -> Mapping[str, Any] | None:
+        assert "FOR UPDATE" in sql
+        return self.row
+
+
+@pytest.mark.parametrize(
+    ("org", "named"),
+    [
+        ("acme", "'acme/team'"),
+        # The longest org name a cell records: its pair is past the bound on a listed name.
+        ("o" * ORG_MAX_BYTES, "(name not shown) with (org_id, ns_id) (7, 11)"),
+    ],
+)
+async def test_a_restores_refusals_name_the_namespace_by_its_quoted_name_or_its_ids(
+    org: str, named: str
+) -> None:
+    """A restore refuses a namespace a move or a drop runs on, and one deleted while it was
+    restored. Each text names it as one quoted name or, where the pair cannot be listed,
+    by its directory row's ids, which tell it from every other namespace."""
+    entry = _entry(org, state="restoring")
+    dropping = content_directory.Writing(_LockedRow({"state": "dropping"}))
+    with pytest.raises(ShardRefused) as refused:
+        await content_directory.start_restore(dropping, entry)
+    assert str(refused.value) == f"namespace {named} is dropping: retry after it"
+    deleted = content_directory.Writing(_LockedRow(None))
+    with pytest.raises(ShardRefused) as refused:
+        await content_directory.end_restore(deleted, entry, 2)
+    assert str(refused.value) == (
+        f"namespace {named} was deleted while it was restored: run the restore again"
+    )
+
+
+def test_a_cutover_mismatch_names_its_namespace_as_a_restores_refusal_does() -> None:
+    """The cutover copy stops at a namespace whose model is no cut of a served one, and its
+    text names the namespace by its quoted name or, where that cannot be listed, its ids."""
+    from server.knowledge.app import content_cutover
+
+    for org, named in (
+        ("acme", "'acme/team'"),
+        ("o" * ORG_MAX_BYTES, "(name not shown) with (org_id, ns_id) (7, 11)"),
+    ):
+        with pytest.raises(content_cutover.CutoverMismatch) as refused:
+            content_cutover._models(_entry(org, models=("no-cut",)))
+        assert str(refused.value) == f"{named}: no-cut is no cut of a model"
+
+
 # -- the censuses -------------------------------------------------------------------------
 
 
 def test_the_directory_tables_hold_no_memory_content_and_say_why() -> None:
     for table in TABLES:
         assert len(PG_NO_MEMORY_CONTENT[table]) >= 20, table
-    # Org deletion keeps the org-keyed ones while the org's shard rows remain.
-    assert set(TABLES[:3]) <= set(org_scope.PG_ORG_KEPT)
+    # Org deletion deletes the org-keyed ones by `forget_org`, once its shard rows are gone.
+    assert set(TABLES[:3]) <= set(org_scope.PG_ORG_CONTENT)
+    assert not set(TABLES) & {b.table for b in org_scope.PG_ORG_BATCHES}
 
 
 _WRITE = re.compile(
@@ -855,6 +913,10 @@ CALLER_ROLES = {
     ("server/core/content_placement.py", "_found"): "search",
     ("server/core/schema/content_migrate.py", "apply_shard"): "writer",
     ("server/erasure/app/content_compaction.py", "compact_shard"): "writer",
+    ("server/erasure/app/content_compaction.py", "_bounds"): "writer",
+    ("server/erasure/app/content_retired_purge.py", "purge_shard"): "writer",
+    ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
+    ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
     ("server/knowledge/app/content_backups.py", "back_up"): "writer",
     ("server/knowledge/app/content_cutover.py", "cutover_namespace"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
@@ -867,7 +929,7 @@ CALLER_ROLES = {
     ("server/knowledge/app/shard_reads.py", "_held_keys"): "search",
     ("server/knowledge/app/content_search.py", "held_on"): "search",
     ("server/knowledge/store/shard_segments.py", "_held"): "search",
-    ("server/knowledge/app/content_erasure.py", "_mark_dropping"): "writer",
+    ("server/knowledge/app/content_erasure.py", "mark_dropping"): "writer",
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
     ("server/knowledge/app/content_recount.py", "_unembedded_marks"): "writer",
     ("server/knowledge/app/content_metering.py", "meter_shard"): "writer",
@@ -925,6 +987,10 @@ RAW_CLIENTS = {
     ("server/core/content_directory.py", "search_client"),
     # A warehouse's writer service, before a restore names a shard on it.
     ("server/core/content_directory.py", "warehouse_client"),
+    # A service by its endpoint: an org deletion drops the caches of a dedicated
+    # warehouse's every service (`service_clients`), and the doctor asks whether one still
+    # answers.
+    ("server/core/content_directory.py", "endpoint_client"),
     ("server/core/schema/content_migrate.py", "apply_at"),
     ("server/core/schema/content_migrate.py", "apply_shard"),
     ("server/knowledge/app/content_search.py", "_fresh_client"),
