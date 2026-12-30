@@ -29205,8 +29205,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       scope before it reads the sample, whether or not one is stored; N-1 takes it only
       for a stored sample. N-1 counts all of those statements in the request, so a sample
       or link the caller may not read, on the walk or in the label counts, or a label of
-      a stored sample it may not read, moves the request's figures on N-1 alone. While
-      both serve, a call's figures and compute CPU follow the build that served it; its
+      a stored sample it may not read, moves those figures on N-1 alone. While both
+      serve, a call's figures and compute CPU follow the build that served it; its
       answer, the version-wide counts included, the samples it stores and the draw's
       positions are the same on both. A rollback needs no step.
       `tests/unit/test_link_audits_app.py` checks N's side; the mixed-version gate does

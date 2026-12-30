@@ -506,8 +506,7 @@ async def handle_knowledge_links_audit(
         elif input.action == "label":
             await _label(src, spec, input, audit)
         # Read over every stored sample of the version, those the caller may not read too.
-        counts = store.label_counts(*audit)
-        correct, incorrect, unlabelled = await item_links_read.uncounted(counts)
+        correct, incorrect, unlabelled = await item_links_read.uncounted(store.label_counts(*audit))
     floor = settings.knowledge_extractor_precision_floor
     min_labels = settings.knowledge_extractor_audit_min_labels
     s = serving_of(spec.origin, correct, incorrect, floor=floor, min_labels=min_labels)
@@ -762,13 +761,9 @@ async def _picked(cut: _Cut, tag: str, count: int) -> list[_Shown]:
     live links (`_draw`), then those whose match is gone. The walk reads every sample of
     the version and every link its draw examines, owners and ends the caller may not read
     among them, before its checks drop them, and where those fall decides how many
-    batches and rounds it reads. So `_sample` runs it as private work
-    (`item_links_read.uncounted`), as `_label` runs its read and check of the sample and
-    the handler its read of the version's label counts: none of their statements, the
-    samples the walk stores included, counts in the request's `Server-Timing` or ledger
-    row, which a sample or link the caller may not read leaves alone; only the request's
-    time grows with them. The answer's counts are the version's and count such a sample.
-    A check inside that could not verify still marks the answer the server's."""
+    batches and rounds it reads, so `_sample` runs it as private work
+    (`item_links_read.uncounted`). A check inside that could not verify still marks the
+    answer the server's."""
     src, ce = cut.src, cut.ce
     rows = await store.samples(src.org, src.namespace, src.name, ce.id, ce.version)
     active = [r for r in rows if not r["removed"]]

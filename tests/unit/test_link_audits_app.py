@@ -34,7 +34,7 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -1044,7 +1044,9 @@ def _counting(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
         _statement(int(found is not None))
         return found
 
-    async def counted_heads(org: str, ns: str, uris: list[str], cols: Any, **kw: Any) -> dict:
+    async def counted_heads(
+        org: str, ns: str, uris: list[str], cols: Any, **kw: Any
+    ) -> dict[str, dict[str, Any]]:
         _statement(len(uris))
         return await head_columns(org, ns, uris, cols, **kw)
 
@@ -1052,7 +1054,9 @@ def _counting(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
         _statement(len(uris))
         return await get_many(org, ns, uris)
 
-    async def counted_readable(org: str, targets: Iterable[tuple[str, str]]) -> set:
+    async def counted_readable(
+        org: str, targets: Iterable[tuple[str, str]]
+    ) -> set[tuple[str, str]]:
         wanted = set(targets)
         _statement(len(wanted))  # the gate's checks and the withheld copies' read
         return await readable(org, wanted)
@@ -1104,16 +1108,16 @@ def _fresh(world: World) -> None:
 
 
 def _with_unreadable(
-    world: World, how: str, *, hidden: bool, retired: bool = True
+    world: World, how: str, control: Literal["hidden", "retired", "absent"]
 ) -> KnowledgeLinksAuditInput:
-    """A world where the caller reads OPS-1's link to OPS-7 and, when `hidden`, a sample or
+    """A world where the caller reads OPS-1's link to OPS-7 and, under `hidden`, a sample or
     link it cannot read lies beside it: a waiting sample whose owner carries a removal the
     caller does not hold (`owner`), a waiting sample whose other end it cannot read
     (`end`), or a live link of the version whose owner carries that removal, which a draw
-    examines in the round that keeps OPS-1's (`drawn`). Without `hidden`, that waiting
-    sample is stored retired, which the walk and the unlabelled count pass over, so the
-    version holds as many rows either way; or, without `retired` too, not stored. The
-    call a sample takes there."""
+    examines in the round that keeps OPS-1's (`drawn`). Under `retired` that waiting sample
+    is stored retired, which the walk and the unlabelled count pass over, so the version
+    holds as many rows either way; under `absent` it is not stored. A draw's world under
+    either holds no such link. The call a sample takes there."""
     _fresh(world)
     world.docs = {u: _doc(u, f"Ticket {u[-1]}", "Blocked by OPS-7.") for u in (A, B, C)}
     world.docs[TARGET] = _doc(TARGET, "Root", "x")
@@ -1124,6 +1128,7 @@ def _with_unreadable(
     readable = _link(A, sample_id="00000000000000a1")
     if how == "drawn":
         world.starts = [A, B]
+        hidden = control == "hidden"
         world.candidates = [readable, *([_link(B, sample_id="00000000000000b1")] * hidden)]
         return _input(action="sample", count=2)
     unread = _link(B, sample_id="00000000000000b1")
@@ -1131,8 +1136,10 @@ def _with_unreadable(
         unread = _link(C, HIDDEN_END, sample_id="00000000000000c1")
     world.rows[readable["sample_id"]] = _stored(readable, 4, span)
     stored = _stored(unread, 4, span)
-    if hidden or retired:
-        world.rows[unread["sample_id"]] = stored if hidden else store.retired_row(stored)
+    if control == "hidden":
+        world.rows[unread["sample_id"]] = stored
+    elif control == "retired":
+        world.rows[unread["sample_id"]] = store.retired_row(stored)
     return _input(action="sample", count=1)
 
 
@@ -1151,17 +1158,19 @@ async def test_a_sample_the_caller_cannot_read_moves_no_figure_of_the_request(
     the waiting sample the caller cannot read."""
     _counting(world, monkeypatch)
 
-    without = await _figures(world, _with_unreadable(world, how, hidden=False))
-    absent = await _figures(world, _with_unreadable(world, how, hidden=False, retired=False))
-    got = await _figures(world, _with_unreadable(world, how, hidden=True))
+    without = await _figures(world, _with_unreadable(world, how, "retired"))
+    got = await _figures(world, _with_unreadable(world, how, "hidden"))
 
     assert [s.sample_id for s in got.answer.samples] == ["00000000000000a1"]
-    assert got.answer.samples == without.answer.samples == absent.answer.samples
+    assert got.answer.samples == without.answer.samples
     assert (got.timing, got.ledger) == (without.timing, without.ledger)
-    assert (got.timing, got.ledger) == (absent.timing, absent.ledger)
     # The source's read.
     assert got.ledger["out_ch_statements"] == "1"
     if how != "drawn":
+        # A draw's world without the link is the retired one: it stores no sample beside it.
+        absent = await _figures(world, _with_unreadable(world, how, "absent"))
+        assert absent.answer.samples == got.answer.samples
+        assert (got.timing, got.ledger) == (absent.timing, absent.ledger)
         assert (got.answer.unlabelled, without.answer.unlabelled) == (2, 1)
 
 
@@ -1177,7 +1186,7 @@ async def test_a_batch_of_samples_the_caller_cannot_read_moves_no_figure_of_the_
     span = (len("Ticket 1\n\nBlocked by "), len("Ticket 1\n\nBlocked by OPS-7"))
 
     async def walk(hidden: bool) -> _Figures:
-        _with_unreadable(world, "owner", hidden=hidden)
+        _with_unreadable(world, "owner", "hidden" if hidden else "retired")
         world.rows["00000000000000c1"] = _stored(_link(C, sample_id="00000000000000c1"), 4, span)
         return await _figures(world, _input(action="sample", count=2))
 
@@ -1860,7 +1869,7 @@ async def test_a_label_of_a_sample_the_caller_cannot_read_leaves_the_figures_of_
         return await scope_for(org, namespace, **kw)
 
     monkeypatch.setattr(item_links_read, "scope_for", counted_scope)
-    _with_unreadable(world, how, hidden=True)
+    _with_unreadable(world, how, "hidden")
     unread = "00000000000000b1" if how == "owner" else "00000000000000c1"
     label = {"action": "label", "label": "correct"}
 
