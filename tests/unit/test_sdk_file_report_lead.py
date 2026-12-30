@@ -230,6 +230,46 @@ def test_nested_statements_keep_the_returned_field(suite: str) -> None:
     assert file_passage_terms._python_results(_PATH, {_PATH: text}, {}) == {line: (line, None)}
 
 
+@pytest.mark.parametrize("declaration", ["balance", "balance: int"])
+@pytest.mark.parametrize(
+    "other",
+    [
+        "log.balance = account.credit",
+        "log([balance for balance in account.credits])",
+        "log(lambda balance: balance)",
+        "balance: int",
+    ],
+)
+def test_unrelated_writes_leave_the_returned_local_unambiguous(
+    declaration: str, other: str
+) -> None:
+    text = reports._LOCAL[reports._OWNER].replace("balance =", declaration + " =")
+    text = text.replace("return balance", f"{other}\n    return balance")
+    files = reports._LOCAL | {reports._OWNER: text}
+    index = linked._catalog(text=files, linked=False)
+    lazy = index.catalog.defer_sources(lambda *_: files, expected_commit=linked._HEAD)
+    assert lazy
+    for source in (index, lazy):
+        assert source.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD) == (reports._OWNER,)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "log([(balance := x) for x in account.credits])",
+        "log(lambda value=(balance := account.credit): value)",
+        "balance: int = account.credit",
+        "del balance",
+    ],
+)
+def test_a_write_to_the_returned_local_blocks_the_suggestion(other: str) -> None:
+    text = reports._LOCAL[reports._OWNER].replace("balance =", "balance: int =")
+    text = text.replace("return balance", f"{other}\n    return balance")
+    files = reports._LOCAL | {reports._OWNER: text}
+    index = linked._catalog(text=files, linked=False)
+    assert not index.shortlist(_BALANCE_QUERY, expected_commit=linked._HEAD)
+
+
 @pytest.mark.parametrize("result", ["return invoice.balance", "yield balance", "return total"])
 def test_the_return_can_use_a_member_or_a_local_value(result: str) -> None:
     text = reports._LOCAL[reports._OWNER].replace("return balance", result)

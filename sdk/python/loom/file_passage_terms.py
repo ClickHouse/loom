@@ -500,13 +500,15 @@ def _python_results(
             if step.lineno != step.end_lineno:
                 continue
             match step:
-                case ast.Assign([ast.Name(name)], ast.Attribute(ast.Name(owner), field)):
+                case ast.Assign(
+                    [ast.Name(name)], ast.Attribute(ast.Name(owner), field)
+                ) | ast.AnnAssign(ast.Name(name), _, ast.Attribute(ast.Name(owner), field)):
                     assigned[name] = step.lineno - 1, f"{owner}.{field}"
                 case ast.Return(ast.Name(name)) | ast.Expr(ast.Yield(ast.Name(name))) if (
                     name in assigned
                 ):
                     if counts is None:
-                        counts = _bindings(fn)
+                        counts = _bindings(fn, namespace_only=True)
                         # A nested nonlocal write belongs to this scope even
                         # though the nested function's own locals do not.
                         for decl in ast.walk(fn):
