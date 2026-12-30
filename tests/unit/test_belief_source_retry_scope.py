@@ -292,9 +292,9 @@ async def _record_capture(monkeypatch: pytest.MonkeyPatch, request: Any) -> None
             LLMResult(text="", tokens_in=0, tokens_out=0, provider="p", model="m"),
         )
 
-    async def extracted(_bulk: Any, **_k: Any) -> tuple[MemoryBulkSetOutput, frozenset[str]]:
+    async def extracted(_bulk: Any, **_k: Any) -> tuple[MemoryBulkSetOutput, frozenset[str], None]:
         row = _BulkSetResult(memory_key="k1", version=2, memory_id=MINE)
-        return MemoryBulkSetOutput(written=[row]), frozenset()
+        return MemoryBulkSetOutput(written=[row]), frozenset(), None
 
     async def inline(*_a: Any, **_k: Any) -> bool:
         return True

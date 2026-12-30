@@ -1032,7 +1032,7 @@ async def _collapse(
     """`memory.dedup_collapse` of 'n' over `rows` and the canonical every duplicate names,
     dry and then not, under a label scope that reads `_READ_SET` in the shadow: both
     answers, each restamped document's (namespace, agent, key, model), sorted, and the dry
-    pass's counted ClickHouse work (statements, rows, bytes), what `Server-Timing` shows."""
+    pass's counted statements, rows and bytes (`Server-Timing` and the ledger row)."""
     from server.core import label_scope, pg, request_work
     from server.core.label_scope import LabelScope
     from server.memory import store as memory_repo
@@ -1179,18 +1179,19 @@ async def test_a_hidden_document_at_the_key_changes_no_counted_work(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The mirror reads take every live document at a duplicate's key, those of a version
-    the caller does not read included, so they run as private work: the pass's
-    `Server-Timing` statements, rows and bytes, and its answer, are the same with and
-    without such a document at the key."""
+    the caller does not read included, so they run as private work: the pass's counted
+    statements, rows and bytes (`Server-Timing` and the ledger row), and its answer, are the
+    same with and without such a document at the key."""
     duplicate = (
         _memory(_SHADOW, "k", "duplicate", label_set_id=_READ_SET, **_DUP),
         _document(_SHADOW, "k", _READ_SET),
     )
     hidden = _document(_SHADOW, "k", _HIDDEN_SET, model="old")
-    without = await _collapse(monkeypatch, *duplicate)
-    beside = await _collapse(monkeypatch, *duplicate, hidden)
-    assert beside[3] == without[3]
-    assert beside[0] == without[0] and beside[2] == without[2] == [(_SHADOW, "a", "k", "m")]
+    dry_without, _, restamped_without, work_without = await _collapse(monkeypatch, *duplicate)
+    dry_beside, _, restamped_beside, work_beside = await _collapse(monkeypatch, *duplicate, hidden)
+    assert work_beside == work_without
+    assert dry_beside == dry_without
+    assert restamped_beside == restamped_without == [(_SHADOW, "a", "k", "m")]
 
 
 def test_collapse_is_a_writer_op_hidden_from_mcp() -> None:

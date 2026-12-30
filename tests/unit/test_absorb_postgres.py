@@ -529,6 +529,10 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
     monkeypatch.setattr(ia._Landing, "_track_orgs", lambda self, done, committed, say: None)
     # The check of the source before the commit and the landing has a case of its own.
     monkeypatch.setattr(ia._Landing, "refuse_taken_meanwhile", lambda self: None)
+    checked_orgs: list[list[str]] = []
+    monkeypatch.setattr(
+        ia._Landing, "_refuse_new_erasures", lambda self: checked_orgs.append(self.source_orgs)
+    )
     monkeypatch.setattr(absorb_objects, "here", lambda: None)
     monkeypatch.setattr(cc, "absorb_all", lambda a: seen.append(a) or cc.AbsorbReport())
     monkeypatch.setattr(
@@ -547,6 +551,7 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
     request = ia.Request(clickhouse="http://source:8123", live=True, dry_run=False)
     lines: list[str] = []
     landing.run(request, {}, {}, lines.append, lambda: False)
+    assert checked_orgs == ([] if postgres else [["globex"]])
     # The SLI roll-up first, in a pass while the source serves too.
     sli, a = seen
     assert sli == ("sli", ("team_telemetry", "loom_telemetry"))

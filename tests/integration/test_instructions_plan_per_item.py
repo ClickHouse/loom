@@ -13,7 +13,7 @@ the other is named restricted to x.
 
 Two more keys go the same way: one bot w keeps for x, named to x only when the plan is for
 x, and one whose line the sent file holds, revised in run w0 so its version under `eng` is
-deleted (`labels.SUPERSEDED_TRACE`) and the next one stored in the shadow under `P`'s
+deleted (`SUPERSEDED_TRACE`) and the next one stored in the shadow under `P`'s
 label. That line stays as the file holds it, for every caller alike, until x discloses the
 shadow version from the dashboard (`memory.update_by_id`, `disclosure_world`), which stores
 it again without its items: every caller's plan then rewrites the line from it, as for any
@@ -28,8 +28,8 @@ from typing import Any
 import pytest
 
 from server.core.label_scope import label_identity
-from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.instruction_lines import marker_for
+from server.memory.domain.labels import SUPERSEDED_TRACE
 from tests.integration.disclosure_world import (  # noqa: F401 — fixture reuse
     Disclosing,
     disclosing,

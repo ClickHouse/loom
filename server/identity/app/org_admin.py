@@ -30,15 +30,15 @@ def caller(org: str) -> str:
 
 
 def own_authority(org: str) -> None:
-    """Refuse a caller that may not change who is or becomes an org admin of `org`, or how
-    the org's people sign in (`org.admin.*`, `org.sso.set|delete`, `org.issuers.set|delete`,
-    `org.domain.add|verify|remove`, `org.scim.issue|revoke`): only an org admin of `org` on a
-    token its principal uses itself (`authz.org_reach`) may. A scoped, delegated or
-    impersonated token, or a third-party client's session, keeps org_admin for the org's
-    other ops, but through these it could make the org admins of its next sign-in. A
-    platform admin passes no step of these ops: in an open org it makes an account org
-    admin with `org.update` (`add_org_admin`), which then signs in. With auth off there is
-    no caller to check."""
+    """Refuse a caller that may not change who is or becomes an org admin of `org`, who
+    belongs to it or how its people sign in (`org.admin.*`, `org.sso.set|delete`,
+    `org.issuers.set|delete`, `org.domain.add|verify|remove`, `org.scim.issue|revoke`,
+    `person.remove`): only an org admin of `org` on a token its principal uses itself
+    (`authz.org_reach`) may. A scoped, delegated or impersonated token, or a third-party
+    client's session, keeps org_admin for the org's other ops, but through these it could
+    make the org admins of its next sign-in. A platform admin passes no step of these ops:
+    in an open org it makes an account org admin with `org.update` (`add_org_admin`), which
+    then signs in. With auth off there is no caller to check."""
     from server.auth import authz
     from server.auth.context import current_auth
     from server.settings import settings
@@ -48,8 +48,8 @@ def own_authority(org: str) -> None:
         return
     if auth is None or not authz.org_reach(auth, org):
         raise AuthInsufficientError(
-            f"changing who administers org {quoted_name(org)}, or how its people sign in, needs "
-            "an org admin of it signed in itself"
+            f"changing who administers org {quoted_name(org)}, who belongs to it or how "
+            "its people sign in needs an org admin of it signed in itself"
         )
 
 

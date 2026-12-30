@@ -1,6 +1,6 @@
 """`loom code backfill` embeds with the fake embedder only under `--allow-fake-embedder`,
-whichever flag asks for the vectors: `--embed` embeds each file as it indexes, and
-`--phase embed` fills the stored stubs. The fake's vectors rank by character overlap, so
+whether `--embed` fills the vectors in the same run or `--phase embed` fills the stored
+stubs later. The fake's vectors rank by character overlap, so
 both spellings refuse and exit 2 before the run embeds anything, each with the remedy
 that works for it: the embed phase fills only the stubs indexed under the embedder that
 is set."""
@@ -80,11 +80,10 @@ def test_allow_fake_embedder_lets_either_spelling_embed_with_it(
     plan, phases = _world(monkeypatch, tmp_path, FakeNGramEmbedder(dim=8))
     assert _backfill(allow_fake_embedder=True, **spelling) == 0
     assert "refusing" not in capsys.readouterr().err
+    assert phases == [("acme", "code-x")]
     if spelling.get("phase") == "embed":
-        assert phases == [("acme", "code-x")]
         assert plan["batches"] == []
     else:
-        assert phases == []
         assert len(plan["batches"]) == 4
 
 

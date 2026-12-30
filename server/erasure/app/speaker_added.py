@@ -252,7 +252,8 @@ async def _reads(
 def note_unchecked() -> None:
     """The answer's `degraded` note that a grant deciding whether the caller reads or may
     erase an added row could not be read: its key answered `missing`, its row left out,
-    or its row labelled `not_erased_outside`."""
+    its row labelled `not_erased_outside`, or the page a call lists was not judged whole
+    before the call recorded a row."""
     degradations.partial("erasure", "added_rows_unchecked", "a grant could not be read")
 
 
@@ -712,7 +713,9 @@ async def left_out_shown(org: str, preview_id: str, tokens: Sequence[str]) -> li
     """Of the leave-outs a completed erasure carries (`NS/key` tokens), those whose row
     the record of `preview_id` holds and the current caller's listing shows (`_listed`'s
     rule: `_shown`, and no head a read withholds from the caller now): another caller
-    continuing the same record may have added a row this one does not read."""
+    continuing the same record may have added a row this one does not read. It names
+    addresses alone, never a title, a line or a text, so it asks for no field class: a
+    head is read only to leave out a row a read withholds from the caller."""
     by_ns: dict[str, list[str]] = defaultdict(list)
     for t in tokens:
         ns, key = ar.parse_token(t)
@@ -799,21 +802,42 @@ async def listing(org: str, preview_id: str, record: PersonRecord, cursor: str |
     the cursor is sealed (`seal_handle`), so the row it stops at reaches the caller in no
     readable part of the answer, not even as a position. The hash still covers every
     recorded row."""
+    page, more = await _listed_page(org, preview_id, cursor)
+    out = await _listed(org, record, page)
+    nxt = None
+    if more:
+        ns, key, _v = page[-1]
+        nxt = seal_handle(_LIST_CURSOR, json.dumps([*_cursor_scope(org, preview_id), [ns, key]]))
+    return Listing(rows=out, next_cursor=nxt)
+
+
+async def _listed_page(org: str, preview_id: str, cursor: str | None) -> tuple[list[Row], bool]:
+    """The recorded rows a listing from `cursor` reads, the next ADDED_LISTED of the
+    record (`recorded_page`), and whether more follow; ValidationError for a cursor this
+    op did not issue for this preview."""
     after: speaker_items.After = None
     if cursor:
         [at] = _opened(_LIST_CURSOR, _cursor_scope(org, preview_id), cursor, 1)
         after = _position(at)
-    page = await speaker_items.items_page(
-        org, preview_id, speaker_items.PREVIEW_ADDED, after, ar.ADDED_LISTED + 1
-    )
-    more = len(page) > ar.ADDED_LISTED
-    page = page[: ar.ADDED_LISTED]
-    out = await _listed(org, record, [(ns, k, json.loads(v or "{}")) for _t, ns, k, v in page])
-    nxt = None
-    if more:
-        _kind, ns, key, _v = page[-1]
-        nxt = seal_handle(_LIST_CURSOR, json.dumps([*_cursor_scope(org, preview_id), [ns, key]]))
-    return Listing(rows=out, next_cursor=nxt)
+    page = await recorded_page(org, preview_id, after, ar.ADDED_LISTED + 1)
+    return page[: ar.ADDED_LISTED], len(page) > ar.ADDED_LISTED
+
+
+async def refuse_listed(org: str, preview_id: str, cursor: str | None) -> None:
+    """Refuse a call that adds rows as its listing from `cursor` would, before it records
+    one, so the refusal leaves the record and its hash as they were: 422 for a cursor
+    this op did not issue, and 403 `field_class_not_granted` or 503
+    `field_classes_unavailable` (`refuse_hidden_classes`) for a field class hidden from
+    the request in the namespace of a document the caller is shown (`_shown`) on the
+    page as recorded so far. Every row recorded before the call that its listing shows
+    is on that page: a row the call adds moves recorded rows off the page's end, never
+    onto it, and each document the call records is in a namespace `Resolver.add` asks
+    for. No row past the page is judged, and no head or text is read: a call whose rows
+    move a document of such a namespace off the page is refused here though its own
+    listing would not show it, as a call that only lists from the same cursor is."""
+    page, _more = await _listed_page(org, preview_id, cursor)
+    shown = await _shown(org, page)
+    await refuse_hidden_classes(org, _document_namespaces(shown), PREVIEW_OP)
 
 
 async def _listed(org: str, record: PersonRecord, page: Sequence[Row]) -> list[SpeakerAddedRow]:
@@ -827,9 +851,11 @@ async def _listed(org: str, record: PersonRecord, page: Sequence[Row]) -> list[S
     withholds from the caller now (a copy whose source is unverified, or one the caller's
     label scope leaves out), as a key sent now would answer `missing`. A field class
     hidden from the request in the namespace of a document the caller is shown refuses
-    the call before a text is read (`refuse_hidden_classes`): the lines are not masked.
-    A call that adds rows records them before its listing, so this refusal leaves them
-    in the record."""
+    the call before a text is read (`refuse_hidden_classes`): the lines are not masked. A
+    call with `preview_id` that adds rows asks this of the page as recorded before it
+    records one (`refuse_listed`), so the check here refuses such a call only where a
+    grant, a declaration or the record changed while it ran, or a grant that could not be
+    read before the add was read after it; the rows it recorded stay in the record."""
     rows = await _shown(org, page)
     await refuse_hidden_classes(org, _document_namespaces(rows), PREVIEW_OP)
     current: dict[tuple[str, str], _Current] = {}
