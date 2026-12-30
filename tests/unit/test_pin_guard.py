@@ -991,6 +991,29 @@ async def test_a_write_that_restates_its_targets_pin_meets_another_text_pinned_i
     assert refused.value.detail["pinned_blocker_id"] == _PIN
 
 
+@pytest.mark.pinned_holders
+async def test_a_restatement_of_the_writers_served_text_passes_beside_its_sets_other_pin(
+    pins: Any,
+) -> None:
+    """Fails when memory.set refuses a restatement of the text its served version holds,
+    under the write's own set, beside another text pinned in that set: every reader of the
+    row it stores reads that version already (the stored label holds its label), so the
+    restatement shows no reader anything new, as beside the pin of a single name."""
+    said = {"value": _PINNED, "content_sha256": sha256_value(_PINNED)}
+    served = _labelled_head().model_copy(update=said)
+    other = {"value": _OTHER, "content_sha256": sha256_value(_OTHER)}
+    await _hold(
+        pins,
+        _pinned_in("n", 2, version=9),
+        _pinned_in(_SHADOW, 3, agent="pinner-3", **_set_columns(_HELD), **other),
+    )
+    label = _computed(_HELD)
+    body = _set(_PINNED)
+    holder = await write._key_holder(body, [], pins.ch, label=label)
+    assert holder is not None and [h.memory_id[-1] for h in holder.each_name] == ["2", "3"]
+    assert await _guard_existing_row(served, body, "", holder, label=label) == (True, None)
+
+
 def _set_columns(entries: tuple[str, ...], items: int = 0) -> dict[str, Any]:
     """The label columns of a row of the set that names `entries` and carries `items`."""
     return {
@@ -1287,6 +1310,87 @@ async def test_a_per_item_row_meets_the_pin_of_its_own_set_whatever_rows_its_req
         await _revise(_labelled_head(_PER_ITEM), "update", pins.ch)
     assert refused.value.status_code == 409
     assert refused.value.detail["pinned_blocker_id"] == (_PIN if mode == "admitted" else "")
+
+
+async def _per_item_write(how: str, value: str, ch: Any) -> None:
+    """The caller's write of `value` under the per-item label of `_HELD` and `_ITEMS`: a
+    memory.set that computed it, or an update of its row of `_THIRD`."""
+    if how == "memory.set":
+        label = _computed(_HELD, _ITEMS)
+        body = _set(value)
+        holder = await write._key_holder(body, [], ch, label=label)
+        await _guard_existing_row(None, body, "", holder, label=label)
+    else:
+        head = _labelled_head(_PER_ITEM)
+        await pin_guard.refuse_new_text(head, value, sha256_value(value), [], {}, ch=ch)
+
+
+def _offers(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The changes the refusals offer for review, kept in order; none is sent."""
+    offered: list[Any] = []
+
+    async def offer(change: Any) -> tuple[str, dict[str, Any]]:
+        offered.append(change)
+        return "", {}
+
+    monkeypatch.setattr(pin_guard.change_requests, "offer", offer)
+    return offered
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("how", ["memory.set", "update"])
+async def test_a_refusal_names_the_readable_pin_where_a_hidden_one_outranks_it(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when a refusal names the higher ranked of two pinned rows that refuse a write:
+    the write's own set holds a newer pin the request's per-item mode leaves out, so the
+    refusal would name no row, telling the caller that a hidden pin outranks the target's
+    pin it reads, and a tie of `version` across names would name either. It names the
+    target's pin and offers its change."""
+    per_item, fields = _MODES["own"]
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, org=org, **_holding(pins, *_HELD), **fields)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    offered = _offers(monkeypatch)
+    await _hold(pins, _pinned_in("n", 2, version=1), _pin_of(_HELD, items=_ITEMS))
+    with per_item_scope.bound(per_item), pytest.raises(HTTPException) as refused:
+        await _per_item_write(how, _OTHER, pins.ch)
+    target_pin = "00000000-0000-0000-0000-000000000002"
+    assert refused.value.detail["pinned_blocker_id"] == target_pin
+    assert [change.memory_id for change in offered] == [target_pin]
+
+
+@pytest.mark.pinned_holders
+@pytest.mark.parametrize("how", ["memory.set", "update"])
+async def test_a_hidden_pin_beside_a_restated_target_pin_refuses_unnamed(
+    pins: Any, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """Fails when a hidden pin beside the holder is named, or lets the write pass: the
+    target's newer pin, which the caller reads, says the write's text, and the write's own
+    set holds another text in a pin the request's per-item mode leaves out. The write is
+    refused 409 naming no row and offering no change."""
+    per_item, fields = _MODES["own"]
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, org=org, **_holding(pins, *_HELD), **fields)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    offered = _offers(monkeypatch)
+    other = {"value": _OTHER, "content_sha256": sha256_value(_OTHER)}
+    hidden = _pinned_in(_SHADOW, 3, agent="pinner-3", **_set_columns(_HELD, _ITEMS), **other)
+    await _hold(pins, _pinned_in("n", 2, version=9), hidden)
+    with per_item_scope.bound(per_item), pytest.raises(HTTPException) as refused:
+        await _per_item_write(how, _PINNED, pins.ch)
+    detail = refused.value.detail
+    assert (refused.value.status_code, detail["pinned_blocker_id"], detail["peer_ids"]) == (
+        409,
+        "",
+        [],
+    )
+    assert set(detail) == {"code", "message", "pinned_blocker_id", "peer_ids", "memory_key"}
+    assert offered == [None]
 
 
 # Scopes that leave out a set of `_HELD` and `_ITEMS` with no check of its items: a mode

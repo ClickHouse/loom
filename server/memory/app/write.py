@@ -253,8 +253,9 @@ async def _guard_existing_row(
     label: LabelSet | None,
 ) -> tuple[bool, MemorySetOutput | None]:
     """What the live row under this key, and the pinned rows that hold the key and scope
-    under any identity (`holder` and those beside it under the write's other names, each
-    judged: `pin_guard.refusing`, `pin_guard.pin_refusal`), permit a memory.set to do.
+    under any identity (`holder`, which ranks the writer's own row first, and those beside
+    it under the write's other names, each judged by `pin_guard.refusing`), permit a
+    memory.set to do.
     `label`: the label the row is stored with (None: unlabelled), beside whose rows a
     holder read again is read (`_key_holder`); a row it stores in the shadow offers no
     change request for its text (`pin_guard.held_change`).
@@ -292,8 +293,7 @@ async def _guard_existing_row(
             )
     own_pin = bool(getattr(existing, "pinned", False))
     if restated and (
-        (kept := _kept_tags(input, existing)) != input.tags
-        or (holder is not None and any(h.own for h in holder.each_name))
+        (kept := _kept_tags(input, existing)) != input.tags or (holder is not None and holder.own)
     ):
         # A pinned row that reads serve stands where it stood. One they do not comes back to
         # them, beside whoever else holds the key there.

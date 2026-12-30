@@ -154,12 +154,17 @@ def refusing(
     *,
     valid_to: datetime | None,
 ) -> PinnedHolder | None:
-    """The first of `holder` and the rows beside it under the write's other names
-    (`PinnedHolder.each_name`) that refuses an unpinned row of the text `sha` (`refuses`),
-    the one a refusal names; None where none does, or there is no holder."""
+    """The row a refusal of an unpinned row of the text `sha` names, of `holder` and the
+    rows beside it under the write's other names (`PinnedHolder.each_name`, `refuses`):
+    the first that refuses and that the writer may read, else the first hidden one, so
+    which row is named never tells whether a hidden pin outranks a readable one; None
+    where none refuses, or there is no holder. `head` is the writer's served version,
+    whose label the stored row's holds: a text it serves in that scope already stays
+    beside each, as beside one (`refuses`)."""
     if holder is None:
         return None
-    return next((h for h in holder.each_name if refuses(h, sha, head, valid_to=valid_to)), None)
+    blocking = [h for h in holder.each_name if refuses(h, sha, head, valid_to=valid_to)]
+    return next((h for h in blocking if _readable(h)), blocking[0] if blocking else None)
 
 
 def outranked(holder: PinnedHolder) -> bool:
@@ -184,24 +189,24 @@ async def pin_refusal(
     holder: PinnedHolder | None, written: Any, value: Any, *, apart: bool
 ) -> MemoryProtectedError | None:
     """The 423 of an agent's new pin or pinned text, the `value` of `written` stored labelled
-    or not (`apart`, `held_change`), beside `holder` or a row beside it under the write's
-    other names (`PinnedHolder.each_name`, `outranked`), where only people change protected
-    memories; None where it may stand."""
-    if holder is None:
+    or not (`apart`, `held_change`), beside `holder` (`outranked`), where only people change
+    protected memories; None where it may stand. A pinning write reads no row of its own
+    writer (`others`), and a row a person stands behind ranks first, so `holder` is the one
+    of any name that would be outranked."""
+    if holder is None or not outranked(holder):
         return None
-    over = next((h for h in holder.each_name if outranked(h)), None)
-    if over is None or not await protection_gate.of(
+    if not await protection_gate.of(
         str(row_field(written, "org")), str(row_field(written, "namespace"))
     ):
         return None
-    named = _readable(over)
+    named = _readable(holder)
     return MemoryProtectedError(
         str(row_field(written, "memory_key")),
-        over.held_by,
+        holder.held_by,
         "text",
-        memory_id=over.memory_id if named else "",
-        version=over.version if named else 0,
-        change=held_change(over, written, value, apart=apart),
+        memory_id=holder.memory_id if named else "",
+        version=holder.version if named else 0,
+        change=held_change(holder, written, value, apart=apart),
     )
 
 

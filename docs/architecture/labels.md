@@ -773,7 +773,12 @@ shadow row. `memory.set`, a `memory.bulk_set` entry written alone, an update, a 
 `memory.bulk_set` stores no labelled row and reads the target's alone. The read keeps one
 pinned row of the key and scope for each name it reads, ranked, and the write is judged
 beside each, so a restatement of the target's pinned text does not let it stand beside
-another text pinned in its own set. `memory.set` reads it beside the key's versions for
+another text pinned in its own set. Where rows of both names refuse it, the refusal names
+the first one the caller reads, and names none only when every refusing row is hidden from
+it. A write that says again the text its served version holds in that scope passes beside
+each, as beside the pin of a single name: the stored label holds that version's label, so
+every reader of the row it stores already reads that version, except where a disclosure
+drops items or a kept entry from it. `memory.set` reads it beside the key's versions for
 its own label, and again once the label it stores adds the served version's, or keeps that
 label for a write that computed none. The read leaves none of those rows out: one the
 caller may not read refuses the write, its own text included, and its refusal names no id,
