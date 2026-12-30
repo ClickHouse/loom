@@ -182,6 +182,7 @@ async def test_a_cited_document_names_the_class_it_is_read_by(
         return list(uris)
 
     async def read(org: str, namespace: str, uris: Any, **_: Any) -> list[Any]:
+        assert (namespace, list(uris)) == (row.namespace, [row.source_uri])
         return [row]
 
     async def kept(org: str, namespace: str, rows: Any) -> list[Any]:
@@ -193,7 +194,14 @@ async def test_a_cited_document_names_the_class_it_is_read_by(
     quote = citations._Pending(
         0, CitationRef(key=row.source_uri, version=row.revision), compared_text(SAID), ""
     )
-    cited = citations._Document(row.namespace, row.source_uri, 0, len(SAID), [quote])
+    cited = citations._Document(
+        namespace=row.namespace,
+        stored_in=row.namespace,
+        key=row.source_uri,
+        first=quote.index,
+        text_bytes=len(row.content.encode("utf-8")),
+        citing=[quote],
+    )
     answers: dict[int, CitationAnswer] = {}
     await citations._compared("acme", {row.namespace: [cited]}, answers)
     assert (answers[0].verdict, answers[0]._doc_source_class) == ("found", named)
