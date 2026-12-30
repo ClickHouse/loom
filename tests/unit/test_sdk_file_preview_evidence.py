@@ -50,7 +50,16 @@ async def test_runtime_context_preserves_the_supplied_preview(observation: str) 
 
 @pytest.mark.parametrize(
     "operand",
-    ["parcel.weight", "handling_charge", "`parcel.weight`", "weight / amount", "parcel.weight = 0"],
+    [
+        "parcel.weight",
+        "handling_charge",
+        "`parcel.weight`",
+        "weight / amount",
+        "parcel.weight = 0",
+        "weight - amount",
+        "amounts[i + 1]",
+        "parcel.weight (in kg)",
+    ],
 )
 async def test_named_operands_can_still_describe_existing_preview_hits(operand: str) -> None:
     query = _QUERY.replace("the value", operand)

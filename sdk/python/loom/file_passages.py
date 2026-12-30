@@ -451,7 +451,7 @@ def questions(query: str, *, preview_only: bool = False) -> tuple[str, str, str]
         or _OTHER_OWNER.search(query)
         or _ONE_LOCATION.search(query)
         or _requested_count(query)
-        or _ASIDE.search(query)
+        or (not preview_only and _ASIDE.search(query))
         or _SEARCH_SCOPE.search(query)
         or _limited(query)
         # A circumstance such as "outside Europe" can describe the
