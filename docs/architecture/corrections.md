@@ -325,7 +325,11 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
 2. **Shared documents.** An item whose target is in the namespace-wide scope (`user_id`
    and `session_id` both `-`) is read by every reader of the namespace, so it cites only
    the namespace's own shared documents. A citation of another namespace's document, or
-   of a document written for one user, is 422 `citation_not_shared` with its `index`.
+   of a document written for one user that the writer reads, is 422 `citation_not_shared`
+   with its `index`. One stored in the derived shadow counts only when it is the version
+   the writer is served: another, such as a person's kept version beside the namespace's
+   shared document, is not counted by this check, and the citation is judged against the
+   document the writer is served.
 3. **The citations.** One quote check covers every citation of the plan. A quote found
    in the cited revision is kept as a token. A quote that is not in the cited revision
    is counted and not kept. A citation the check could not compare is 422
@@ -1021,22 +1025,14 @@ the ClickHouse step, a page per transaction that holds the org's corrections loc
 `pg_erasure_page_rows` rows and at 16 MiB of the stored size of what it removes, plans
 included, so such a writer waits for one bounded page. A user's pages, and the residue
 census and `loom reconcile` when they count a user's corrections, read only the corrections
-that name the user, through the GIN index on `person_keys`: `<org>/<name>` for each person
-in `people`, the user id and `decided_by`, lower-cased, which every write of a row sets. The
-read stays on that index whatever share of the table names the user. The Postgres row is the
-newest version alone, and a stage only adds to `people`, so the row names everyone a
-correction rests on. A cleared correction keeps its version. A correction whose keys name
-the user while none of its names does (a newer build's, under a name this build does not
-read, or a corrupt one) would match every page of the user: the page that reads one deletes
-and clears its other corrections, and then the step fails. The erasure's `failure_reason`,
-its `erasure.failed` audit row and, once the saga is abandoned, the `last_error` of its
-`erasure.abandoned` audit row count such corrections of the page and name none, and the
-server log names each by its namespace and id, as many as one line holds, with a count of
-the rest. A run on a build that reads a newer build's correction reaches it. A corrupt one
-fails every later run the same way after its page, until an operator sets its `person_keys`
-to the keys of the people its names name. Either way the erasure completes when the recovery
-worker runs it again, or `loom erasure-re-verify --id <id> --resume` does once recovery has
-stopped retrying it.
+that name the user, through the GIN index on `person_keys`, the keys of each person in
+`people`, the user id and `decided_by`, which every write of a row sets (`write_version` in
+`server/knowledge/app/corrections.py`). The read stays on that index whatever share of the
+table names the user. The Postgres row is the newest version alone, and a stage only adds to
+`people`, so the row names everyone a correction rests on. A cleared correction keeps its
+version. [Person keys](knowledge-reports.md#person-keys) says how a key is made, how the
+step fails on a correction whose keys name the user while none of its names does, what an
+operator does for such a row, and what a change that adds a name to the keys needs.
 
 ## Rolling upgrades
 

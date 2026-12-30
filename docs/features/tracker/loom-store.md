@@ -26,10 +26,12 @@ registration, no credential and no feed job.
   extractor version that the
   [links audit](../../architecture/links.md#extractor-audits) serves as a lead, nor a row
   stored under the name of a derived rule that a read namespace registers, since a rule's
-  links are computed at read. The reads that follow one item's links, such as
-  `tracker.item`'s record, take no link of an item stored in a derived shadow, because
-  Loom's link reads admit no shadow row. A list read that joins the whole `edges` table
-  takes such a link when the caller's label scope reads the shadow.
+  links are computed at read. A link of an item stored in a derived shadow is an edge
+  for a caller whose label scope reads the item's label set, as Loom's link reads serve
+  it: the reads that follow one item's links, such as `tracker.item`'s record, reach the
+  item through its target, and a list read that joins the whole `edges` table takes the
+  link when the caller's label scope reads the shadow. For any other caller the link is
+  no edge, from either end.
 - **Derived tables.** A table of `tables` is built from one family's items: one row per
   item, one per value of its `explode` facet, or one per strong link of its
   `explode_links` relation from the item to one of its `targets`. Its columns read facets

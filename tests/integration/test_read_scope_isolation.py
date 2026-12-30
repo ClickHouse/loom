@@ -57,6 +57,7 @@ from server.identity.api.models_org_identity import OrgSetIdentitySourceInput
 from server.identity.api.models_org_ontology import OrgRegisterOntologyInput
 from server.insights.api.models_compliance import ComplianceExportInput
 from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
+from server.knowledge.api.models_presenters import KnowledgeSourcePresenterSetInput
 from server.knowledge.api.models_reports import RemovalTarget
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutBatchInput,
@@ -70,6 +71,7 @@ from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.api.models_kinds import MemorySetAsideInput
 from server.memory.api.models_publish import MemoryPublishRequestInput
 from server.memory.api.models_suggestions import MemorySuggestionDecideInput
+from server.memory.api.models_working_memory import WorkingMemoryCompactInput
 from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration import _in_process
@@ -241,6 +243,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # A bot's memory.pin that declares nothing after reading nothing is refused: the walk's
     # canary value is content from outside Loom (memory.set takes the same model).
     MemorySetInput: {"labels": []},
+    # working_memory.compact names the slice it archives one way of three, so its
+    # model accepts the body and the answer is its refusal of a bounded token.
+    WorkingMemoryCompactInput: {"keep_tail_chars": 0},
     # memory.suggest_change names its memory one way: V's fact by its id, for which W's token
     # gets the answer for an id no row holds (`_reads_as_missing`).
     SuggestChangeInput: {"memory_key": None},
@@ -259,6 +264,9 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # org.register_ontology: its `entity` is an entity type's spec, left unset so its model
     # accepts the body; the walk calls it as an org admin, so the read scope step answers it.
     OrgRegisterOntologyInput: {"entity": None},
+    # knowledge.source.presenter_set names its source by a UUID; the gate refuses it before
+    # the source is read.
+    KnowledgeSourcePresenterSetInput: {"source_id": str(uuid.uuid4())},
     # knowledge.source.worker.put: a text put carries its text, the text's hash as 64 hex
     # characters and one of its two types, so its model accepts the body and the gate answers.
     KnowledgeSourceWorkerPutInput: {
@@ -1029,6 +1037,15 @@ def _person_only_refusal(response: httpx.Response) -> bool:
     return (detail.get("code"), detail.get("reason")) == ("AUTH_INSUFFICIENT", "person_only")
 
 
+def _compaction_refusal(response: httpx.Response) -> bool:
+    """Whether `response` is the exact 403 working_memory.compact gives a token that reads
+    below the namespace, which could not read the archived text back."""
+    return response.status_code == 403 and response.json()["detail"].get("message") == (
+        "Working memory compaction requires a namespace-scoped token to recover "
+        "archived text with context.fetch."
+    )
+
+
 def _reads_as_missing(
     base: str, token: str, op: str, body: dict[str, Any], answer: httpx.Response
 ) -> bool:
@@ -1046,9 +1063,10 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
     V's keys, ids and brief, plus a delete, lock, touch and outcome (by key and by id), a
     versioned delete at its exact agent, session and version, and an if_match probe at each
     of V's facts. No answer carries V's nonce or hash, a refusal is a 409 or a 423 (W's own
-    lock), an append's exact unsupported authority refusal, or a change request decision's
-    exact person-only refusal; a suggested change to V's fact is answered as one to an id no
-    row holds. Each of V's rows and its usage counters read back unchanged afterwards."""
+    lock), an append's exact unsupported authority refusal, a change request decision's exact
+    person-only refusal, or a compaction's exact refusal of a bounded token; a suggested
+    change to V's fact is answered as one to an id no row holds. Each of V's rows and its
+    usage counters read back unchanged afterwards."""
     ns_tok, w_tok = tokens["namespace"], tokens["pinned_w"]
     ids = list(seed.memory_ids_v)
 
@@ -1126,8 +1144,10 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
             unbuildable.append(op.name)
             continue
         walked.add(op.name)
-        refused = authority_refusal or (
-            op.name == "memory.change_request_decide" and _person_only_refusal(r)
+        refused = (
+            authority_refusal
+            or (op.name == "memory.change_request_decide" and _person_only_refusal(r))
+            or (op.name == "working_memory.compact" and _compaction_refusal(r))
         )
         if not refused and r.status_code not in {200, 404, 409, 423}:
             bad[op.name] = r.status_code
@@ -1333,6 +1353,52 @@ def test_another_users_memory_ids_have_no_status(
     assert r.status_code == 200 and r.json()["rows"] == [], r.text
     r = _post(control_plane_url, tokens["namespace"], "memory.statuses", body)
     assert r.status_code == 200 and len(r.json()["rows"]) == len(seed.memory_ids_v), r.text
+
+
+def test_a_pinned_token_is_listed_no_link_to_a_key_only_another_user_holds(
+    control_plane_url: str, seed: _Seed, tokens: dict[str, str], ch_client: Any
+) -> None:
+    """Fails when memory.provenance lists U's pinned token a link from U's key to a key only
+    V holds: the label judge reads every writer's rows, so the link would name V's key with
+    its explanation. The link to the key both users hold stays listed. The links are
+    removed after, so the other cases read the seed as written."""
+    own, theirs, shared = f"canary/{U}/0", f"canary/{V}/0", "canary/shared"
+    ns = {"org": seed.org, "namespace": seed.ns}
+
+    # A narrowed caller's link ends are judged on ClickHouse's copy (`keys_held_in_scope`),
+    # which under the Postgres authority takes U's row of the shared key after its commit.
+    def u_holds_shared() -> bool:
+        held = ch_client.query(
+            """
+            SELECT count() FROM loom.memory FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String}
+              AND user_id = {user:String} AND tombstoned_at IS NULL
+            """,
+            parameters={"org": seed.org, "ns": seed.ns, "key": shared, "user": U},
+        ).result_rows
+        return int(held[0][0]) > 0
+
+    wait_until(u_holds_shared, max_wait=30.0, description="U's shared row to reach ClickHouse")
+
+    def link(other: str, **more: Any) -> None:
+        body = {**ns, "from_key": own, "to_key": other, "relation": "related_to", **more}
+        _write(control_plane_url, tokens["namespace"], "memory.link", body)
+
+    def listed(token: str) -> list[str]:
+        # `_seed_user` writes U's first canary in the first session.
+        body = {**ns, "agent": "a", "user_id": U, "session_id": _SESSIONS[0], "memory_key": own}
+        out = _write(control_plane_url, token, "memory.provenance", body)
+        assert out["found"], out
+        return sorted(link["memory_key"] for link in out["links"])
+
+    for other in (theirs, shared):
+        link(other, explanation=f"{own} rests on {other}")
+    try:
+        assert listed(tokens["namespace"]) == [shared, theirs]
+        assert listed(tokens["pinned_u"]) == [shared]
+    finally:
+        for other in (theirs, shared):
+            link(other, tombstone=True)
 
 
 def test_an_answer_cached_for_v_is_never_served_to_u(

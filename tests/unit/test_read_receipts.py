@@ -2554,7 +2554,7 @@ def test_a_file_row_behind_its_head_leaves_no_receipt(
 
     head_versions = {"served": 6, "behind": 7}
 
-    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+    async def heads(keys: list[tuple[str, ...]], **_: Any) -> dict[tuple[str, ...], dict[str, Any]]:
         return {
             key: {
                 "memory_id": f"id-{key[-1]}",
@@ -2608,7 +2608,7 @@ def test_a_search_hit_its_head_no_longer_serves_leaves_no_receipt(
         "rewritten": {"version": 7, "content_sha256": OTHER_SHA},
     }
 
-    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+    async def heads(keys: list[tuple[str, ...]], **_: Any) -> dict[tuple[str, ...], dict[str, Any]]:
         return {
             key: {"status": "active", "source_class": "asserted", "tags": [], "files": []}
             | head_of[key[-1]]
@@ -2650,11 +2650,12 @@ def test_a_hit_whose_leg_noted_nothing_takes_the_hash_its_head_confirms(
     from server.memory.app import search_pages
     from server.memory.app.search import guidance
 
-    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+    async def heads(keys: list[tuple[str, ...]], **_: Any) -> dict[tuple[str, ...], dict[str, Any]]:
         head = {"status": "active", "source_class": "asserted", "tags": [], "files": []}
         return {key: head | {"version": 9, "content_sha256": SHA} for key in keys}
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     search = MemorySearchInput(org="o", namespace="n", query="q")
 
     async def handler(_input: ContextPackInput) -> ContextPackOutput:
@@ -2700,13 +2701,14 @@ def test_a_later_page_pairs_a_whole_body_with_the_hash_of_its_own_revision(
     edited = sha256_value("edited")
     head: dict[str, Any] = {"status": "active", "source_class": "asserted", "tags": [], "files": []}
 
-    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+    async def heads(keys: list[tuple[str, ...]], **_: Any) -> dict[tuple[str, ...], dict[str, Any]]:
         return {key: dict(head) for key in keys}
 
     async def copy_heads(_org: str, keys: list[tuple[str, str]]) -> Any:
         return await heads(keys)  # type: ignore[arg-type]
 
     monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "judged_heads", heads)
     monkeypatch.setattr(guidance, "shared_guidance_heads", copy_heads)
     hit = _fact_hit("k", version=7)
     hit._row_identity = (agent, "-", "-")
@@ -2743,7 +2745,7 @@ async def test_the_head_read_of_a_hit_notes_its_rows_label_columns(
 
     labels = {"n~derived": (41, []), "n": (0, ["e1#4:everyone"])}
 
-    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+    async def heads(keys: list[tuple[str, ...]], **_: Any) -> dict[tuple[str, ...], dict[str, Any]]:
         head = {"status": "active", "tags": [], "files": [], "version": 7, "content_sha256": SHA}
         columns = ("label_set_id", "reach_removed")
         return {key: head | dict(zip(columns, labels[key[1]], strict=True)) for key in keys}
@@ -2770,7 +2772,7 @@ async def test_the_head_read_of_a_shared_copy_notes_the_default_label_columns(
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.search import guidance
 
-    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+    async def heads(keys: list[tuple[str, ...]], **_: Any) -> dict[tuple[str, ...], dict[str, Any]]:
         return {}
 
     async def copy_heads(_org: str, keys: list[tuple[str, str]]) -> Any:

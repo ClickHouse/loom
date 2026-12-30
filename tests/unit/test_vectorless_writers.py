@@ -41,6 +41,9 @@ NEVER_EMBEDDED = "never embedded"
 # most (a vector, then a stub), and its comment names the other sites.
 CLASSIFIED: dict[str, str] = {
     "cli/import_clickgap.py": WRITES_THE_VECTOR,
+    # A key's history: its head queues a stub (`queue_written`), its archived revisions are
+    # read by no search.
+    "cli/instance_import.py": QUEUES_A_STUB,
     # The correction is historical and the live head keeps its text and vector.
     "memory/app/amend.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/apply.py": CHANGES_NO_SEARCHABLE_ROW,  # tags and confidence of a stored key
@@ -54,6 +57,8 @@ CLASSIFIED: dict[str, str] = {
     # memory.copy_to and memory.cross_promote embed the copy in the call; a copy rule's run
     # queues a stub for the proposal it stores.
     "memory/app/copy_ops.py": WRITES_THE_VECTOR,
+    # The team schedule's pin of a stored key, and the unpin of the one it rotates out.
+    "memory/app/curator_maintenance.py": CHANGES_NO_SEARCHABLE_ROW,
     # A row declassified in place has its vectors written again under its new label; a row
     # moved to its target is queued for the embedding worker, as a copy is.
     "memory/app/declassify_places.py": WRITES_THE_VECTOR,

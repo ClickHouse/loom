@@ -1913,20 +1913,72 @@ async def _replaced_now(org: str, ns: str, moved_from: DocumentRow | None) -> Do
     return now if now is not None and now.actor == moved_from.actor else None
 
 
-async def _refuse_over_kept(
-    head: DocumentRow | None, seen: DocumentRow | None, scope: LabelScope | None
-) -> None:
-    """HeadMoved (409) when `head`, the live document a write read under its claim and its
-    request is not served (`seen` None, `_seen`), is a person's kept version
-    (`label_rules.on_kept_side`, its label set read by id when the scope's loader did not
-    read it, `write_labels.with_capped_kept`): one stored since the write read the address.
-    No write removes one in passing, and the retry's read of the address refuses the
-    write (422 `row_key_held`)."""
-    if seen is not None or head is None or not _live_id(head) or scope is None:
-        return
-    current = await write_labels.with_capped_kept(head.org, scope, [head])
-    if label_rules.on_kept_side(head, current):
+async def _seen_under_claim(
+    body: KnowledgeAddInput, head: DocumentRow | None, scope: LabelScope | None
+) -> DocumentRow | None:
+    """`_seen` of `head`, the row at the address a write of `body` read under its claim,
+    in the order the steps run. The address is split once under `scope`
+    (`write_labels.pair_versions`, which reads by its id a label set the loader did not
+    read, once). A live `head` stored since the write read the address that its read
+    would have refused (`labels.over_other_side`) then refuses the write HeadMoved (409),
+    before any hold check, as `_labelled` refuses before `prepare_text`'s: a person's kept
+    version the request is not served, any version but the caller's own kept one under a
+    kept write, and the caller's own kept version under a write that is not kept while
+    the request is served a newer version under the other name (`_claim_rows`). No write
+    removes or rewrites such a version in passing; the retry's read of the address
+    refuses the write (422 `row_key_held` or `kept_beside_shared`). Last, a hold placed
+    since on a source tag the write drops refuses it (`_holds_kept`, 423)."""
+    if head is None or scope is None:
+        await _holds_kept(body, head, head)
+        return head
+    kept = label_scope.holds_kept(getattr(body, "_label_columns", {}).get("input_namespaces", ()))
+    rows = await _claim_rows(body.org, body.namespace, head, kept)
+    pair = await write_labels.pair_versions(body.org, rows, scope)
+    if write_labels.over_other_side(pair, head, kept=kept):
         raise HeadMoved(head.source_uri)
+    seen = head if pair.admitted((head,)) else None
+    await _holds_kept(body, head, seen)
+    return seen
+
+
+async def _claim_rows(org: str, namespace: str, head: DocumentRow, kept: bool) -> list[DocumentRow]:
+    """`head` and, for a write into `namespace` that is not `kept` over a live kept
+    version (`label_rules.holds_kept`), the live document under the other name of the
+    address: the write revises the caller's own kept version only when the request is
+    served that one, not a newer version there (`labels.over_other_side`)."""
+    if kept or not _live_id(head) or not label_rules.holds_kept(head):
+        return [head]
+    target, shadow = naming.key_names(namespace)
+    other = target if namespace == shadow else shadow
+    # not served: the version a write's kept head is compared against
+    found = await documents_repo.get_one(org, other, head.source_uri, own_write=True)
+    return [head] if found is None else [head, found]
+
+
+async def _seen_under_claims(
+    b: _Bulk, entries: Sequence[_KnowledgeBulkEntry], heads: Mapping[str, DocumentRow | None]
+) -> dict[str, DocumentRow]:
+    """`_seen_under_claim` of each of `entries`, a bulk write's, over its address's row
+    under the claims (`heads`, by source_uri), from one split of every address under
+    `b.scope` (`write_labels.split_versions`): an address whose row the request's scope
+    does not admit, or that holds none, is absent. A live row the write's read would have
+    refused (`labels.over_other_side`) refuses the batch HeadMoved (409) before any hold
+    check; then a hold placed since on a source tag an entry drops refuses it
+    (`_entries_holds_kept`, 423). Every row as read without a scope (a source worker's
+    batch). No entry of the batch path is kept: a kept label stores apart."""
+    org, ns = b.input.org, b.input.namespace
+    rows = {e.source_uri: head for e in entries if (head := heads[e.source_uri]) is not None}
+    if b.scope is None:
+        seen = dict(rows)
+    else:
+        groups = {uri: await _claim_rows(org, ns, head, False) for uri, head in rows.items()}
+        pairs = await write_labels.split_versions(org, groups, b.scope)
+        for uri, pair in pairs.items():
+            if write_labels.over_other_side(pair, rows[uri], kept=False):
+                raise HeadMoved(uri)
+        seen = {uri: rows[uri] for uri, pair in pairs.items() if pair.admitted((rows[uri],))}
+    await _entries_holds_kept(org, ns, entries, heads, seen)
+    return seen
 
 
 async def _head_after_removing_unserved(
@@ -1985,21 +2037,22 @@ async def commit_text(
     holds now (`_moved_settings`) and names it as the document it is built from, and
     takes none when it is no longer a live document of the same writer. A live head
     keeps its own, and nothing is read. A head the request is not served under its label
-    scope (`p.scope`) is decided over as none (`_seen`); once the write is decided, a live
-    one is removed under the claim, unannounced (`_remove_unserved`: one a hold keeps
-    stays), and the row lands above what the address then holds, its revision numbered
-    past it. A person's kept version there, stored since the address was read, is never
-    removed in passing: the write is HeadMoved (409), and its retry's read of the address
-    refuses it (422 `row_key_held`, `labels.refuse_over_other_side`)."""
+    scope (`p.scope`) is decided over as none (`_seen_under_claim`); once the write is
+    decided, a live one is removed under the claim, unannounced (`_remove_unserved`: one a
+    hold keeps stays), and the row lands above what the address then holds, its revision
+    numbered past it. A head stored since the address was read that the write's read
+    would have refused (`labels.over_other_side`) is never removed or rewritten in
+    passing: a person's kept version the request is not served, a shared version under a
+    kept write, the caller's own kept version beside a newer version it is served. The
+    write is HeadMoved (409), and its retry's read of the address refuses it (422
+    `row_key_held` or `kept_beside_shared`, `labels.refuse_over_other_side`)."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
     # `head` is the address's row, which the version goes above; `seen` the one the
-    # write decides over (`_seen`).
+    # write decides over (`_seen_under_claim`).
     head = heads.rows[uri]
-    seen = await _seen(head, p.scope)
-    await _holds_kept(body, head, seen)  # a hold placed since
-    await _refuse_over_kept(head, seen, p.scope)
+    seen = await _seen_under_claim(body, head, p.scope)
     over = documents_repo.version_of(head)
     if read_version is not None and over != read_version:
         raise HeadMoved(uri)
@@ -2256,13 +2309,17 @@ async def _rebuild(
     moved settles again (`conflict`). An unguarded write over a head that now holds other
     text is HeadMoved (409, retried): its text was never embedded, so there is nothing to
     store. `kind`: the writer's author kind, as the write settled first (`settle_text`).
-    A head the request's label `scope` does not admit is read as none (`_seen`)."""
+    The head is read as `commit_text` reads it (`_seen_under_claim`), before any of that:
+    one the request's label `scope` does not admit is read as none, one stored since the
+    write read the address that its read would have refused is HeadMoved, and a head that
+    moved to a version carrying a held `source:` tag the write does not send refuses it
+    423 (`_holds_kept`), guarded or not, where it would settle as a `conflict` or 409.
+    No list applies to such a head."""
     # not served: a write's prior row; the write serves no text
     org, ns, uri = body.org, body.namespace, body.source_uri
     with own_write_reads():
-        head = await _seen(
-            await documents_repo.get_one(org, ns, uri, include_superseded=True), scope
-        )
+        row = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+    head = await _seen_under_claim(body, row, scope)
     fresh = _fresh_original(body)
     verdict = await _verdict(review_route, body, stamp, head, None, links, fresh)
     settled = settle_text(body, head, stamp, fresh, kind=kind)
@@ -3187,24 +3244,27 @@ async def _remove_document(org: str, doc: DocumentRow, now: datetime) -> None:
 
 # What the document store raises when it refuses a tombstone before it writes anything: a
 # head that moved since its read, an erasure of the document, a legal hold placed since the
-# call's check, or holds it could not read. Such a removal removed nothing, so under the
-# Postgres authority its governance record is dropped (`removed_nothing`).
+# call's check, or holds it could not read. Such a removal removed nothing, so its
+# governance record, which the store writes only once its refusals passed, is dropped
+# (`removed_nothing`).
 STORE_REFUSALS: Final = (HeadMoved, DocumentErased, LegalHoldError, HoldsUnreadableError)
 
 
 def _removal(path: str, org: str, namespace: str, uris: list[str]) -> Any:
     """The governance removal of the sources at `uris`, named by their address hashes (a
     record per page of them), filed under `namespace`'s target, the name the caller asked
-    for whichever name the documents are stored under; a Postgres-held head writes its
-    records in the tombstone's commit, and a removal that writes before that commit, or
-    makes none, writes them first (`governance_journal.record_pending`)."""
+    for whichever name the documents are stored under. The document store writes its
+    records with the tombstone, once its refusals passed: in the head's commit under the
+    Postgres authority, right before the write under the ClickHouse one. A removal that
+    writes before the tombstone, or makes none, writes them first
+    (`governance_journal.record_pending`)."""
     return governance_journal.removal(
         path,
         org=org,
         namespace=naming.target_of(namespace),
         body=governance_journal.paged("addresses", [address_sha256(u) for u in uris]),
         actor=writer_actor(),
-        in_pg_commit=pg.enabled(),
+        at_store_write=True,
     )
 
 
@@ -3226,8 +3286,12 @@ def _delete_answer(
 
 
 def _nothing_served() -> KnowledgeDeleteOutput:
-    """`knowledge.delete`'s answer at an address where the caller is served no document
-    and a hidden one holds the chunks: as for a deleted document with none."""
+    """`knowledge.delete`'s answer where the caller is served no document to delete, as
+    for a deleted document with no chunks: a hidden document under the name the delete
+    addresses holds the address's chunks, which are no orphans; or the head `_delete`
+    read is one the caller is not served (`_delete` answers None), stored since the
+    address was read under both names, whether the caller was served a document there or
+    none."""
     return _delete_answer(None, deleted=False, chunks=0)
 
 
@@ -4819,8 +4883,8 @@ async def _store_bulk_under_claim(
     decided to store, that head, when live, is removed unserved and the row lands above
     what the address then holds (`_over_unserved`). A legal hold on that head's source
     tags still refuses an entry that drops them, worded as for a caller who reads no hold
-    (`_entries_holds_kept`), and a person's kept version there refuses the batch
-    (HeadMoved, `_refuse_over_kept`).
+    (`_entries_holds_kept`), and a head the call's read would have refused there, such as
+    a person's kept version, refuses the batch (HeadMoved, `_seen_under_claims`).
 
     A source worker's batch (`b.source`) writes none of `writing` after the first entry
     the review refuses here, and answers the entries of a commit whose rows are in, with
@@ -4833,12 +4897,9 @@ async def _store_bulk_under_claim(
         org, ns, {e.source_uri: b.priors.get(e.source_uri) for e in every}
     )
     # `heads.rows` holds each address's row, which a version goes above; `seen` the ones
-    # the call decides over (`_seen_all`).
-    seen = await _seen_all(org, heads.rows, b.scope)
-    # A hold placed since the check before the claims.
-    await _entries_holds_kept(org, ns, every, heads.rows, seen)
-    for e in every:
-        await _refuse_over_kept(heads.rows[e.source_uri], seen.get(e.source_uri), b.scope)
+    # the call decides over (`_seen_under_claims`, which checks the holds placed since the
+    # check before the claims).
+    seen = await _seen_under_claims(b, every, heads.rows)
     judged = await _judged(b.input, every, seen, b.stamp["actor"], b.links, route=b.route)
     b.outcomes.update(judged.refused)
     if b.source is not None:

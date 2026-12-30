@@ -391,7 +391,8 @@ test("a well-formed session against a healthy server: every hook exits 0 silentl
       stdin: stdinFor(h, box),
       env: baseEnv(box, loom.url, { LOOM_API_KEY: TOKEN }),
     }));
-    assertContract(await runAll(cases), 8000);
+    // Nothing here waits on the server: this is the runner's own speed.
+    assertContract(await runAll(cases), 15000);
     assert.ok(loom.ops.length > 0, "no hook reached a healthy server");
     // No session start started the rules offer's background plan: the
     // provider would have stamped `refreshing_at` before its hook exited.

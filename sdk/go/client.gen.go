@@ -1739,6 +1739,9 @@ type CuratorLastPass = wire.CuratorLastPass
 // CuratorLastReminder is a model used by Loom operations.
 type CuratorLastReminder = wire.CuratorLastReminder
 
+// CuratorMaintenance is a model used by Loom operations.
+type CuratorMaintenance = wire.CuratorMaintenance
+
 // CuratorOpinion is a model used by Loom operations.
 type CuratorOpinion = wire.CuratorOpinion
 
@@ -5618,6 +5621,12 @@ type OrgDeleteInput = wire.OrgDeleteInput
 // OrgDeleteOutput is the response from org.delete.
 type OrgDeleteOutput = wire.OrgDeleteOutput
 
+// OrgDeleted is a model used by Loom operations.
+type OrgDeleted = wire.OrgDeleted
+
+// OrgDeletion is a model used by Loom operations.
+type OrgDeletion = wire.OrgDeletion
+
 // OrgDomain is a model used by Loom operations.
 type OrgDomain = wire.OrgDomain
 
@@ -5663,9 +5672,6 @@ type OrgGetInput = wire.OrgGetInput
 // OrgGetOutput is the response from org.get.
 type OrgGetOutput = wire.OrgGetOutput
 
-// OrgHTTPResponse is a model used by Loom operations.
-type OrgHTTPResponse = wire.OrgHTTPResponse
-
 // OrgIdentitySourceInput is the request to org.identity_source.
 type OrgIdentitySourceInput = wire.OrgIdentitySourceInput
 
@@ -5695,6 +5701,9 @@ type OrgIssuersSetInput = wire.OrgIssuersSetInput
 
 // OrgIssuersSetOutput is the response from org.issuers.set.
 type OrgIssuersSetOutput = wire.OrgIssuersSetOutput
+
+// OrgLegalHold is a model used by Loom operations.
+type OrgLegalHold = wire.OrgLegalHold
 
 // OrgListInput is the request to org.list.
 type OrgListInput = wire.OrgListInput
@@ -5848,6 +5857,9 @@ type OrgUpdateInput = wire.OrgUpdateInput
 
 // OrgUpdateOutput is the response from org.update.
 type OrgUpdateOutput = wire.OrgUpdateOutput
+
+// OrgWithDeletion is a model used by Loom operations.
+type OrgWithDeletion = wire.OrgWithDeletion
 
 // OriginFigures is a model used by Loom operations.
 type OriginFigures = wire.OriginFigures
@@ -17549,8 +17561,8 @@ var operationPolicies = map[string]operationPolicy{
 	"org.list":                               {idempotent: true, readOnly: false, replays: true},
 	"org.list_ontology":                      {idempotent: true, readOnly: false, replays: true},
 	"org.model_calls":                        {idempotent: true, readOnly: false, replays: true},
-	"org.owner.get":                          {idempotent: true, readOnly: false, replays: true},
-	"org.owner.set":                          {idempotent: true, readOnly: false, replays: true},
+	"org.owner.get":                          {idempotent: true, readOnly: false, replays: false},
+	"org.owner.set":                          {idempotent: true, readOnly: false, replays: false},
 	"org.plan_ontology":                      {idempotent: true, readOnly: false, replays: true},
 	"org.platform_grants":                    {idempotent: true, readOnly: false, replays: true},
 	"org.public_grants":                      {idempotent: true, readOnly: false, replays: true},

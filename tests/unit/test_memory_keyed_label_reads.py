@@ -115,6 +115,51 @@ async def test_a_bulk_key_read_fetches_its_located_versions_by_names_alone(
     assert fetch.params["lk_n"] == [NS] and "ns" not in fetch.params
 
 
+async def test_the_label_columns_of_cited_keys_are_read_under_any_label(
+    hiding: list[tuple[str, tuple[str, ...]]],
+) -> None:
+    """Fails when the read of the key, version and label columns a write's cited keys
+    carry in a shadow takes the request's label condition, which leaves out the very sets
+    the write's scope must check, reads other than the live heads of those keys in that
+    shadow, or loses the removals that decide whether the write reads a head or the key
+    and version that tell a head stored since."""
+    shadow = naming.shadow_of(NS)
+    found = {
+        "namespace": shadow,
+        "memory_key": "k",
+        "version": 3,
+        "label_set_id": 7,
+        "input_namespaces": ["hr#0"],
+    }
+    ch = RecordingCH().on("FROM loom.memory FINAL", [{**found, "reach_removed": ["x#0"]}])
+    got = await memory_reads.label_rows_by_keys(ORG, shadow, ["k"], scope=WHOLE_NAMESPACE, ch=ch)
+    assert got == [{**found, "reach_removed": ["x#0"]}] and hiding == []
+    (call,) = ch.calls
+    assert call.params == {"org": ORG, "shadow": shadow, "keys": ["k"], "lim": 20_001}
+    assert "tombstoned_at IS NULL" in call.sql and "label_set_id != 0" in call.sql
+    assert " ".join(call.sql.split()).startswith(
+        "SELECT DISTINCT namespace, memory_key, version, label_set_id, input_namespaces,"
+        " reach_removed FROM loom.memory FINAL"
+    )
+    assert "LIMIT {lim:UInt32}" in call.sql and "hasAny(reach_removed" not in call.sql
+
+
+async def test_cited_keys_past_the_bound_of_heads_raise(
+    hiding: list[tuple[str, tuple[str, ...]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of the cited keys' heads loads every row however many there
+    are, or answers the first of them as all: a head left out could be one whose label the
+    write must carry. It reads one row past its bound and raises."""
+    monkeypatch.setattr(memory_reads, "_CITED_ROWS_MAX", 1)
+    shadow = naming.shadow_of(NS)
+    row = {"namespace": shadow, "memory_key": "k", "label_set_id": 7}
+    rows = [{**row, "version": v, "input_namespaces": [], "reach_removed": []} for v in (2, 3)]
+    ch = RecordingCH().on("FROM loom.memory FINAL", rows)
+    with pytest.raises(RuntimeError, match="more than 1 heads"):
+        await memory_reads.label_rows_by_keys(ORG, shadow, ["k"], scope=WHOLE_NAMESPACE, ch=ch)
+    assert ch.calls[0].params["lim"] == 2
+
+
 async def test_the_newest_version_of_an_id_is_judged_in_the_having(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:
@@ -382,7 +427,7 @@ async def test_the_postgres_search_reads_of_the_heads_bind_the_condition(
     await pg_memory.duplicate_status(ORG, [RowKey(NS, "bot", "-", "-", "k")], scope=WHOLE_NAMESPACE)
     await pg_memory.live_versions(ORG, [(NS, "bot", "-", "-", "k", "", 1, "")])
     await pg_memory.chunk_heads(ORG, [(NS, "bot", "-", "k")])
-    await pg_memory.parent_heads(ORG, NS, [("bot", "-", "-", "k")], ["k"])
+    await pg_memory.parent_heads(ORG, NS, [RowKey(NS, "bot", "-", "-", "k")], ["k"])
     await pg_memory.usage_rows(ORG, [NS], ["k"])
     assert len(calls) == 5
     for sql, args in calls:

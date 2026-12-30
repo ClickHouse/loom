@@ -155,6 +155,7 @@ from server.core.naming import (
     present,
 )
 from server.identity.app.namespace_membership import kept_from
+from server.memory.api.models_common import HoldsPrivateNotes
 from server.observability.metrics import record_auth_refusal
 
 if TYPE_CHECKING:
@@ -638,7 +639,7 @@ async def authorize(
             await ensure_personal_namespace_cached(
                 org=auth.org, subject=auth.subject, is_service_account=auth.is_service_account
             )
-    if _admits_other_org(op, auth, target):
+    if _admits_other_org(op, auth, target) or _admits_own_org_admin(op, auth, target):
         _note_admitted(target)
         return
     # A handler that splits the call's namespaces by the audience checks each one itself.
@@ -685,6 +686,21 @@ def _admits_other_org(op: Operation, auth: AuthInfo, target: Target) -> bool:
         and target.namespace is None
         and target.org not in (None, auth.org)
         and not auth.impersonated_by
+    )
+
+
+def _admits_own_org_admin(op: Operation, auth: AuthInfo, target: Target) -> bool:
+    """Whether the op gate admits an org admin of its own org, on a token its principal
+    uses itself (`authz.org_reach`), to an op that declares platform_admin and
+    `own_org_admin` and names no namespace. Its handler refuses any org but the token's."""
+    from server.auth.authz import org_reach
+
+    # org_reach admits a token of the target org alone.
+    return (
+        op.own_org_admin
+        and target.namespace is None
+        and target.org is not None
+        and org_reach(auth, target.org)
     )
 
 
@@ -941,7 +957,12 @@ def _with_per_item_entry(result: Any) -> Any:
     held = getattr(result, "applied", None)
     if not isinstance(result, BaseModel) or not isinstance(held, list):
         return result
-    return result.model_copy(update={"applied": [*held, entry]})
+    out = result.model_copy(update={"applied": [*held, entry]})
+    if isinstance(out, HoldsPrivateNotes) and out._team_part is not None:
+        # The part the ledger row counts carries the entry the answer carries.
+        team = out._team_part
+        out._team_part = team.model_copy(update={"applied": [*team.applied, entry]})
+    return out
 
 
 def echoed(op: Operation, result: Any) -> Any:

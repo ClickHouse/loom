@@ -260,7 +260,13 @@ async def test_actor_filter_keeps_only_the_named_actors(
     # Every row of the named actor, once, and no row of the other.
     key = lambda r: (r["ts"], r["request_id"], r["row_hash"])  # noqa: E731
     assert sorted(map(key, seen)) == sorted(map(key, mine))
-    assert nobody == {"rows": [], "next_cursor": None, "document_sha256s": None}
+    assert nobody == {
+        "rows": [],
+        "next_cursor": None,
+        "document_hmacs": None,
+        "document_sha256s": None,
+        "document_sha256_of": None,
+    }
 
     # A token that reaches another namespace only: the filter names an actor of `ns`,
     # and the page is empty, as it is for the namespace alone.

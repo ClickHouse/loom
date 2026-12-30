@@ -1132,9 +1132,14 @@ class LabelScope:
     reads: a read serves fewer rows, while a caller that keeps the readable sets past the
     request (an erasure's plan) refuses instead. `items_unchecked` says a set that carries
     items was refused without a check of every item because it was unread or an item's check
-    unverified, and `items_past_bound` because it was past a bound (the request's item rows,
-    a shadow's ids), which refuses it again. Either way a read serves fewer rows, while a
-    count that must be whole (the kept count) refuses. `withhold` maps a shadow to the label
+    unverified, and `items_past_bound` because a bound on what the request checks left it
+    out: a shadow's ids, counted over the sets the scope checks, or the request's item rows,
+    which the sets its earlier reads loaded spent too. Either way a read serves fewer rows,
+    while a count or a citation that must be whole (the kept count,
+    `namespace_labels.citing`) refuses. `removals_unverified` says the removals could not
+    be read (a failed read, not `label_removals_max`) or the gate check that holds a lapsed
+    entry could not verify, so a row this scope hides may be one the caller reads, and a
+    citation refuses it too. `withhold` maps a shadow to the label
     sets of no items its caller reads and the request's audience does not: a search whose
     answer counts reads their rows apart (`withheld_scope`) and counts them under `label`,
     and each read that takes the scope marks its count partial for the audience until one
@@ -1156,13 +1161,12 @@ class LabelScope:
     its items' checks, which each read that takes the scope notes for the call
     (`request_work.note_platform_access`), so a request whose first read of the scope kept
     them off notes them where a later one takes it. The condition reads none of
-    `shadows_unread`, `items_unchecked`, `items_past_bound`, `withhold`, `uncounted`,
-    `loaded`, `kept`, `left_out`, `clamped` and `platform_access`, so `cache_key` leaves
-    them out. `kept_person_entries` maps a
-    shadow to the kept person entries its readable sets carry, those read on the reader's
-    own rows alone included, which those sets' ids fix: a read takes the caller's own kept
-    rows only from a shadow whose sets hold its entry, or a capped one
-    (`memory.store.sql.own_kept_read`)."""
+    `shadows_unread`, `items_unchecked`, `items_past_bound`, `removals_unverified`,
+    `withhold`, `uncounted`, `loaded`, `kept`, `left_out`, `clamped` and `platform_access`,
+    so `cache_key` leaves them out. `kept_person_entries` maps a shadow to the kept person
+    entries its readable sets carry, those read on the reader's own rows alone included,
+    which those sets' ids fix: a read takes the caller's own kept rows only from a shadow
+    whose sets hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -1176,6 +1180,7 @@ class LabelScope:
     per_item: Mapping[str, frozenset[int]] = field(default_factory=dict)
     items_unchecked: bool = False
     items_past_bound: bool = False
+    removals_unverified: bool = False
     uncounted: bool = False
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
     own_actor: str = ""
@@ -1318,6 +1323,12 @@ def _groups(scope: LabelScope) -> dict[tuple[str, ...], list[str]]:
 def without_shadows(scope: LabelScope) -> LabelScope:
     """`scope` over its targets' own rows: no shadow row is read."""
     return beside_write(scope, 0)
+
+
+def shadows_alone(scope: LabelScope) -> LabelScope:
+    """`scope` over its targets' readable shadows: no row of a target itself is read
+    (`LabelScope.shadows_only`)."""
+    return replace(scope, shadows_only=True)
 
 
 def without_requested(scope: LabelScope) -> LabelScope:
@@ -2312,6 +2323,13 @@ async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
     return await _loader(org, key)
 
 
+async def _current(org: str, targets: Iterable[str] | None, requested: bool) -> LabelScope:
+    """`scope(org, targets)`, with no requested version (`without_requested`) when
+    `requested` is False."""
+    current = await scope(org, targets)
+    return current if requested else without_requested(current)
+
+
 def every_row(*namespaces: str) -> LabelScope:
     """The plain filter of `namespaces`, which leaves out no row of them: what a write reads
     of the rows it decides on, whatever its caller may read, so each rewrite carries the
@@ -2358,9 +2376,7 @@ async def where(
 ) -> str:
     """`namespaces_sql` of the current request's `scope(org, targets)`; with `requested`
     False, of that scope with no requested version (`without_requested`)."""
-    current = await scope(org, targets)
-    if not requested:
-        current = without_requested(current)
+    current = await _current(org, targets, requested)
     return namespaces_sql(
         current,
         params,
@@ -2413,9 +2429,7 @@ async def terms(
     holds no label column (a ledger, a projection, a link table). `table` renders both as
     `namespaces_sql` does, and `requested` False renders them with no requested version
     (`without_requested`)."""
-    current = await scope(org, targets)
-    if not requested:
-        current = without_requested(current)
+    current = await _current(org, targets, requested)
     return (
         namespaces_sql(current, params, column=column, alias=alias, table=table, per_item=per_item),
         key_sql(current, params, column=column, alias=alias, table=table, per_item=per_item),
@@ -2430,9 +2444,13 @@ async def filled(
     targets: Iterable[str] | None,
     per_item: Rows = Rows.ADMITTED,
     table: str = "",
+    requested: bool = True,
 ) -> str:
-    """`fill` of the current request's `scope(org, targets)`."""
-    return fill(sql, await scope(org, targets), params, per_item=per_item, table=table)
+    """`fill` of the current request's `scope(org, targets)`; `requested` False fills it with
+    no requested version (`without_requested`), as `terms` renders it."""
+    return fill(
+        sql, await _current(org, targets, requested), params, per_item=per_item, table=table
+    )
 
 
 async def where_pg(
@@ -2446,11 +2464,14 @@ async def where_pg(
     own_actor: str = "",
     table: str = "",
     per_item: Rows = Rows.ADMITTED,
+    requested: bool = True,
 ) -> str:
     """`pg_namespaces` of the current request's `scope(org, targets)`, each value appended
-    to `args` and named by its `$n`."""
+    to `args` and named by its `$n`; with `requested` False, of that scope with no
+    requested version (`without_requested`), as `where` renders it."""
+    current = await _current(org, targets, requested)
     return pg_namespaces(
-        await scope(org, targets),
+        current,
         binder(args),
         column=column,
         row=row,

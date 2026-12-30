@@ -16,7 +16,7 @@
 
 <p align="center">
   <!-- languages -->
-  English · <a href="./i18n/zh-CN/README.md">简体中文</a> · <a href="./i18n/ja/README.md">日本語</a> · <a href="./i18n/ko/README.md">한국어</a> · <a href="./i18n/pt-BR/README.md">Português (Brasil)</a> · <a href="./i18n/es/README.md">Español</a>
+  English · <a href="./i18n/zh-CN/README.md">简体中文</a> · <a href="./i18n/ja/README.md">日本語</a> · <a href="./i18n/ko/README.md">한국어</a> · <a href="./i18n/pt-BR/README.md">Português (Brasil)</a> · <a href="./i18n/es/README.md">Español</a> · Русский
   <!-- /languages -->
 </p>
 
@@ -36,6 +36,13 @@
 <p align="center">
   <img src="./docs/assets/screenshots/memory-linked-code.webp" width="88%" alt="A memory's detail in the dashboard: its linked code, one definition current and one changed since a commit">
 </p>
+
+**What:** ClickHouse Loom is the context plane for coding agents: memory, code and docs on one self-hosted ClickHouse server.
+**For:** Claude Code, Codex, Cursor, Gemini CLI and any MCP client, one developer or a whole team.
+**Different:** a lesson that names a function or file is linked to it, follows renames, and is flagged when that code changes.
+**Install:** `curl -fsSL https://github.com/ClickHouse/loom/releases/latest/download/install.sh -o loom-install.sh && sh loom-install.sh && rm loom-install.sh` · or ask your coding agent: "Install ClickHouse Loom by following https://github.com/ClickHouse/loom/blob/main/llms-install.md"
+
+**Let your coding agent install it.** Ask it: "Install ClickHouse Loom by following https://github.com/ClickHouse/loom/blob/main/llms-install.md". It checks for a running Loom, installs, connects itself and saves a test memory.
 
 ClickHouse Loom is an open-source, self-hosted context plane for coding agents: persistent, symbol-linked memory with automatic stale-memory detection tied to AST and code changes, plus a code index, document search, decision records, and run history on one server. Run it locally with no Docker via [Loom Lite](./docs/architecture/loom-lite.md) (embedded chDB and embedded Keeper), or self-host for a team on Docker or Kubernetes. A lesson that names a function or file is linked to that code.
 
@@ -117,38 +124,6 @@ correction for a closed past period without changing the current text.
 
 ## Try it
 
-**Fastest solo start — no Docker (Loom Lite, embedded chDB + embedded Keeper):**
-
-Needs at least 4 GiB of memory. No Docker, no separate database server, and no API key needed to start.
-`clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm
-([Loom Lite](./docs/use-cases/loom-lite.md)): a final Loom release publishes both once the Pillow
-release Lite pins is on PyPI, and a release candidate does not. Until then, install with Docker
-([quickstart](./docs/getting-started/quickstart.md#prerequisites)).
-
-```bash
-# Run with Node.js (22.15+ or 23.11+) — installs its own Python 3.13 runtime on first run
-npx @clickhouse/loom-lite
-
-# Or run with uv / pipx (Python 3.12 or 3.13)
-uvx --python 3.13 clickhouse-loom-lite
-pipx install --python 3.13 clickhouse-loom-lite && clickhouse-loom-lite
-```
-
-Loom Lite serves the dashboard at **http://127.0.0.1:7777/**, the HTTP API at `/v1/<op>`, and MCP at `/mcp`, storing data in `~/.loom/lite`. To keep it running across sessions at login on Windows, macOS or Linux (`systemd --user`), run `npx @clickhouse/loom-lite service install` (or `clickhouse-loom-lite service install`).
-Setting `LOOM_ADOPTION_TELEMETRY_ENABLED=false` disables
-[adoption telemetry](./docs/features/observability/telemetry.md#can-i-disable-telemetry);
-[`--ephemeral`](./docs/architecture/loom-lite.md#an-ephemeral-start) sends no report
-unless `LOOM_ADOPTION_TELEMETRY_ENABLED=true`.
-[Loom Lite package guide](./lite/README.md) ·
-[npm launcher guide](./lite/npm/README.md) ·
-[Local memory server without Docker](./docs/guides/local-memory-server-without-docker.md) ·
-[Loom Lite architecture](./docs/architecture/loom-lite.md)
-
-**Try in the browser (nothing installed):**
-
-[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/ClickHouse/loom?quickstart=1)
-([what it runs and who can reach it](./docs/getting-started/quickstart.md#try-it-in-github-codespaces))
-
 **Full server with Docker** (personal or team; on Windows, in a WSL 2
 terminal where `docker` works: Docker Desktop with its WSL integration on, or Docker Engine
 installed in the distribution):
@@ -169,6 +144,27 @@ on before the server starts; `LOOM_ADOPTION_TELEMETRY_ENABLED=false` in front of
 the server, workers, dashboard and Python, TypeScript and Go compiler indexers, plus the
 C++ one on `amd64`; TypeScript dependencies are prepared automatically.
 [Quickstart and pinned releases](./docs/getting-started/quickstart.md)
+
+**ClickHouse Loom Lite, no Docker:**
+
+Needs at least 4 GiB of memory. No Docker, no separate database server, and no API key needed to start.
+`clickhouse-loom-lite` is not on PyPI yet, and `@clickhouse/loom-lite` is not on npm
+([Loom Lite](./docs/use-cases/loom-lite.md)): a final Loom release publishes both once the Pillow
+release Lite pins is on PyPI, and a release candidate does not. Use the installer above.
+Lite serves the dashboard at **http://127.0.0.1:7777/**, the HTTP API at `/v1/<op>`, and MCP at `/mcp`, storing data in `~/.loom/lite`.
+Setting `LOOM_ADOPTION_TELEMETRY_ENABLED=false` disables
+[adoption telemetry](./docs/features/observability/telemetry.md#can-i-disable-telemetry);
+[`--ephemeral`](./docs/architecture/loom-lite.md#an-ephemeral-start) sends no report
+unless `LOOM_ADOPTION_TELEMETRY_ENABLED=true`.
+[Loom Lite package guide](./lite/README.md) ·
+[npm launcher guide](./lite/npm/README.md) ·
+[Local memory server without Docker](./docs/guides/local-memory-server-without-docker.md) ·
+[Loom Lite architecture](./docs/architecture/loom-lite.md)
+
+**Try in the browser (nothing installed):**
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/ClickHouse/loom?quickstart=1)
+([what it runs and who can reach it](./docs/getting-started/quickstart.md#try-it-in-github-codespaces))
 
 ## What Loom is for
 
@@ -196,6 +192,11 @@ C++ one on `amd64`; TypeScript dependencies are prepared automatically.
   line carries the memory it came from.
   [Repository instruction files](./docs/features/memory/repo-instructions.md) ·
   [Trim a rules file](./docs/guides/prune-agents-md-without-losing-rules.md)
+- **Team vocabulary (ontology):** entity types, relations and attributes with usage notes
+  and code refs checked against the code index, flagged when that code changes, kept as a
+  YAML file planned and applied through pull requests.
+  [Team vocabulary](./docs/features/team-vocabulary.md) ·
+  [Ontology files](./docs/features/ontology-files.md)
 
 ### Also
 
@@ -276,8 +277,9 @@ Results are specific to the tested workloads.
 ### 1. Choose your setup
 
 - **Solo, no Docker (Loom Lite):** single-process local server backed by embedded chDB and
-  embedded Keeper (`npx @clickhouse/loom-lite` or `clickhouse-loom-lite`), bound to `127.0.0.1` with data in
-  `~/.loom/lite`. Move it whole onto a ClickHouse server later with
+  embedded Keeper, bound to `127.0.0.1` with data in
+  `~/.loom/lite`. The packages are not published yet, so start with the Docker installer in
+  [Try it](#try-it). Move it whole onto a ClickHouse server later with
   `clickhouse-loom-lite --move` (`loom lite --move` with the `loom` CLI)
   ([moving to the full server](./docs/use-cases/loom-lite.md#moving-to-the-full-server)).
 - **Personal use with Docker (default full server):** no login, localhost-only access and a
@@ -447,6 +449,13 @@ SDK](./docs/getting-started/first-agent.md), are covered there too.
 | [ClickStack / HyperDX](./docs/features/integrations/clickstack.md)                                                                                                                                                                                                                            | OpenTelemetry traces, logs and metrics in ClickHouse.                         |
 
 Langfuse and ClickStack are optional integrations, not bundled services in the Docker stack.
+
+Install the agent skills with `npx skills add ClickHouse/loom`.
+
+- `loom` says how an agent uses ClickHouse Loom for memory, documents, working state, runs and the code index.
+- `loom-code` says where a symbol is defined, who calls it, and what a change touches, before grepping an indexed repository.
+- `loom-memory` says what to save when the user states, decides or corrects a fact, and at the end of a task.
+- `loom-status` says why a tool answers unauthenticated or does not find a fact the user says was saved.
 
 ## Benchmark details
 

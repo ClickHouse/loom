@@ -75,6 +75,7 @@ def _ctx(**input_kw: Any) -> SimpleNamespace:
         all_hits=[],
         query_shape="simple",
         endpoint="",
+        reports_vector_legs=True,
         stated_value_update=True,
         namespace_order="directory",
         entity_boost_by_key={},
@@ -163,6 +164,36 @@ async def test_a_stalled_entity_embed_drops_only_the_boost(monkeypatch) -> None:
     assert ctx.actual_work["embed_timeouts"] == 2
 
 
+@pytest.mark.parametrize("bound", [{"session_id": "s1"}, {"session_ids": ["s1", "s2"]}])
+async def test_a_session_bound_ranks_no_row_by_an_entity_vector_match(monkeypatch, bound) -> None:
+    """A search bounded to a session or a session set reads no entity vector: each hit's
+    `entity_ann_boost` is 0 and no entity query or embedding call is counted, where the
+    same search under no session bound boosts the row a vector names."""
+
+    class Client:
+        async def query_all(self, sql, *, params):
+            return [{"namespace": "ns0", "memory_key": "ns0", "distance": 0.2}]
+
+    async def search_one(context, ns):
+        return ns, [_hit(ns)]
+
+    monkeypatch.setattr(ann_entity_boosts, "get_client", Client)
+    monkeypatch.setattr(vector_legs, "_search_one", search_one)
+
+    async def ranked(**input_kw: Any) -> tuple[dict[str, Any], dict[str, float]]:
+        ctx = _ctx(**input_kw)
+        await vector_legs._run_vector_legs(ctx, side_legs._launch_entity_boost(ctx))
+        boosts = {h.namespace: h.score_components["entity_ann_boost"] for h in ctx.all_hits}
+        return ctx.actual_work, boosts
+
+    work, boosts = await ranked(**bound)
+    assert set(boosts.values()) == {0.0}
+    assert "entity_ann_queries" not in work and work["embedding_calls"] == 0
+    work, boosts = await ranked()
+    assert boosts["ns0"] == pytest.approx(0.4)
+    assert work["entity_ann_queries"] == 1 and work["embedding_calls"] == 1
+
+
 async def test_entity_boost_bounds_entities_and_preserves_bound_identity(monkeypatch) -> None:
     calls = _Calls()
     entities = [f"entity{i}" for i in range(9)]
@@ -199,7 +230,9 @@ async def test_side_leg_bounds_namespaces_and_keeps_scope_and_order(monkeypatch,
     from server.memory.app import retrieval
 
     calls = _Calls()
-    ctx = _ctx(session_id="session", session_ids=["session"])
+    # An entity summary stores no session, so its leg opens only for a read bounded to none.
+    bound = {} if leg == "entities" else {"session_id": "session", "session_ids": ["session"]}
+    ctx = _ctx(**bound)
     client = object()
     monkeypatch.setattr(ch, "get_client", lambda: client)
     monkeypatch.setattr(side_legs, "get_client", lambda: client)
@@ -208,7 +241,7 @@ async def test_side_leg_bounds_namespaces_and_keeps_scope_and_order(monkeypatch,
         assert actual_client is client
         assert (kwargs["org"], kwargs["agent"], kwargs["user_id"]) == ("o", "a", "u")
         assert kwargs["query_vec"] == ctx.query_vec
-        if leg == "sessions":
+        if bound:
             assert kwargs["session_id"] == "session" and kwargs["session_ids"] == ["session"]
         await calls.run(kwargs["namespace"])
         return [_hit(kwargs["namespace"])]

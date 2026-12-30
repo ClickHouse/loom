@@ -390,6 +390,7 @@ def _schedule_recall_credit(input: MemorySearchInput, hits: list[Any]) -> None:
 
     async def _bg_usage() -> None:
         try:
+            from server.memory.app import recall_credit
             from server.memory.store import usage as memory_repo_usage
 
             ns_keys: dict[str, list[str]] = {}
@@ -397,9 +398,15 @@ def _schedule_recall_credit(input: MemorySearchInput, hits: list[Any]) -> None:
                 # The row's own namespace: a labelled row's derived shadow.
                 ns_keys.setdefault(hit_row(h, input.namespace)[0], []).append(h.memory_key)
             # Through the same funnel memory.ask's cited-used credit takes, rather than one
-            # per row (which would credit every session's copy of a key).
+            # per row (which would credit every session's copy of a key), on a copy the
+            # reader's labels admit.
             await memory_repo_usage.record_usage_for_keys(
-                input.org, ns_keys, event_type="recall", agent=input.agent, consumer=_consumer
+                input.org,
+                ns_keys,
+                event_type="recall",
+                agent=input.agent,
+                consumer=_consumer,
+                label=await recall_credit.reader_label(input.org, ns_keys),
             )
         except Exception as e:  # noqa: BLE001 — background recall credit must not fail the search
             log.warning("recall-event log failed (non-fatal): %s", e)

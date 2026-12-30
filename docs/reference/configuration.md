@@ -45,6 +45,7 @@ Every change to a setting's default, from `server/settings/_history.py`. A deplo
 | Release | Variable | Was | Is | Why |
 | --- | --- | --- | --- | --- |
 | 1.5.0 | `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS` | `604800` | `21600` | A mirrored source assigned to a worker trusts a copy's access list for at most 6 hours unless the cap is raised, so a permission removed upstream stops admitting a reader within hours. A source stored with a longer bound is read at the cap and keeps its own value, which applies again once the cap is raised above it. A sync interval above 3 hours needs the cap raised to at least twice the interval, or every bound is refused. |
+| 1.5.0 | `LOOM_CURATOR_ENABLED` | `False` | `'findings'` | Schedule team findings without opting a deployment into model calls. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_RESPONSE_MAX_BYTES` | `262144` | `1048576` | Parallel legs under the broker's per-leg deadline read up to 1 MiB from each provider response, room for the larger hit count. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS` | `10` | `100` | Parallel legs under the broker's per-leg deadline return more hits in the same time; a request still asks fewer with top_k. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES` | `3` | `16` | Live legs now run in parallel, each under the broker's per-leg deadline, so searching more connected sources no longer adds their times together, up to the org's in-flight share of live legs in each process (at least 4 at once). |
@@ -193,8 +194,8 @@ Authentication, tokens and identity providers.
 | `LOOM_OAUTH_UNUSED_CLIENT_SECONDS` | `int` | `86400` | live | Under the Postgres authority, seconds a registered OAuth client is kept while no sign-in has used it; one a sign-in used is kept 90 days after its registration. |
 | `LOOM_WORKLOAD_EXCHANGES_PER_TRUST` | `int` | `50000` |  | Token exchanges (RFC 8693) one trust may make in 10 minutes, deployment-wide: a workload's, and a delegating bot's for every person it reads as; past it /oauth/token answers 429 until older ones age out. |
 | `LOOM_WORKLOAD_EXCHANGES_PER_AGENT` | `int` | `300` |  | Workload-token exchanges one agent of a trust (a token with an agent claim) may make in 10 minutes, so one agent's loop cannot spend the trust's. A trust without agents has only `workload_exchanges_per_trust`. |
-| `LOOM_SELF_SIGNUP` | `'off' \| 'open'` | `'off'` |  | Browser self-signup: "off" (endpoint 404s) or "open" (/v1/auth/self-signup claims the requested namespace as a password account and starts its sign-in session). A non-loopback bind refuses "open" unless identity_provider is "trust-network", allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up). |
-| `LOOM_SELF_SIGNUP_ORG` | `str` | `'dev'` |  | Default org for self-signed tokens. |
+| `LOOM_SELF_SIGNUP` | `'off' \| 'open'` | `'off'` |  | Browser self-signup: "off" (endpoint 404s) or "open" (/v1/auth/self-signup claims the requested namespace as a password account and starts its sign-in session). An org admin's invitation link admits a sign-up in its org either way. A non-loopback bind refuses "open" unless identity_provider is "trust-network", allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up). |
+| `LOOM_SELF_SIGNUP_ORG` | `str` | `'dev'` |  | Default org for self-signed tokens, and the only org a sign-up without an org admin's invitation link makes accounts in. |
 | `LOOM_SELF_SIGNUP_NEW_ORG` | `bool` | `False` | live | Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an email, and the verified link creates the org with an owner claim. Off: its routes answer 404 ORG_SIGNUP_DISABLED. Needs mail (LOOM_SMTP_URL), and under the Postgres authority LOOM_CELL, where it runs on the router's first cell. With no router, a sign-up can take the name of an org that exists only in minted tokens that have written nothing: register such an org with org.create before turning this on. |
 | `LOOM_SELF_SIGNUP_ORGS_PER_IDENTITY` | `int` | `5` | live | Orgs one mailbox may sign up for in 24 hours, at most 1,000; 0 = no limit. A mailbox is the address without a +tag, and without dots where its provider ignores them. |
 | `LOOM_SELF_SIGNUP_ORGS_PER_DOMAIN` | `int` | `20` | live | Orgs one mail domain may sign up for in 24 hours, at most 10,000; 0 = no limit. Not applied to LOOM_SELF_SIGNUP_SHARED_EMAIL_DOMAINS, whose mailboxes are counted apart. |
@@ -1041,7 +1042,7 @@ Erasure: saga recovery, reclaim, purge and the external backends it cascades to.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_ORG_DELETE_GRACE_DAYS` | `int` | `30` | live | Days after an org's suspension before org.delete may delete it; `immediate` with a reason deletes it sooner. 0 = no grace. |
+| `LOOM_ORG_DELETE_GRACE_DAYS` | `int` | `30` | live | Days from an org.delete call until the org's deletion starts, in which a platform admin cancels it; a platform admin's `immediate` with a reason starts it at once. 0 = no grace for a platform admin's call; an org admin's always takes at least 1 day. |
 | `LOOM_ORG_DELETE_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between passes of the org_delete job, which erases the rows of orgs being deleted; at least 600. |
 | `LOOM_ORG_DELETE_BATCH_ROWS` | `int` | `10000` | live | Rows one Postgres transaction of the org_delete job deletes, 100 to 10,000. |
 
@@ -1537,7 +1538,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_TURN_CONCURRENCY` | `int` | `1` |  | Worker sources whose copy turns a process runs at once in the mirrored phase; 1 runs them one at a time. Up to this times the copy concurrency requests reach one worker. |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` | `int` | `3600` |  | Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody. |
 | `LOOM_KNOWLEDGE_SOURCE_FEED_LISTING_MAX_AGE_SECONDS` | `int` | `604800` | live | A mirrored source in a content namespace whose upstream keeps a permission feed holds evidence while its last complete permissions listing started within this many seconds and its feed is drained to within knowledge_source_acl_stale_seconds, with no gap. |
-| `LOOM_KNOWLEDGE_SOURCE_FEED_CHANGES_PER_PAGE` | `int` | `1000` | live | Changes one read of such a source's permission feed takes before their copies' lists are written and the feed moves past them; a turn reads on while its time lasts. |
+| `LOOM_KNOWLEDGE_SOURCE_FEED_CHANGES_PER_PAGE` | `int` | `1000` | live | A page of a mirrored Drive source's permission feed in a content namespace gives each corpus the source reads (each shared drive item's, and the account's own for its other items) an even share of this many changes, at least 1, and reads it up to the request that passes the share: at most the share and one request's 1,000 from each corpus. |
 | `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS` | `int` | `21600` | live | Most seconds a source assigned to a worker with mirrored access may trust a copy's access list after the worker read it. A larger permission_lag_bound_s is refused, and one stored above this is read as this value until it is raised again. Below twice knowledge_source_sync_interval_seconds, the least bound, every bound is refused. A runtime override of it is set by a platform admin and journalled: raising it widens. |
 | `LOOM_KNOWLEDGE_RECALL_PER_ITEM_DEFAULT` | `'any' \| 'people' \| 'off'` | `'any'` | live | Per-item content recall and automatic reads serve agents, bots, tokens and CLI logins where a collection's recall_per_item is '': any caller, people (a person's own calls) or off (none). |
 | `LOOM_KNOWLEDGE_BULK_PER_ITEM_DEFAULT` | `'any' \| 'people' \| 'off'` | `'any'` | live | As knowledge_recall_per_item_default, for the bulk reads (memory.list, memory.keys, memory.bulk_get, memory.export_evidence, namespace.snapshot) where bulk_per_item is ''. |
@@ -2014,7 +2015,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CURATOR_ENABLED` | `bool` | `False` |  | The deployment's switch for the curator's scheduled pass, which records what curator.status counts in each namespace whose curator mode is not `off`. Off, no namespace's mode runs a pass. |
+| `LOOM_CURATOR_ENABLED` | `Union[bool, Literal['findings']]` | `'findings'` |  | Scheduled Curator passes. `findings` runs model-free reviews only. True also permits namespaces in `assist` mode to run and call a model. False stops all passes. |
 | `LOOM_CURATOR_CADENCE_SECONDS` | `int` | `86400` | live | Seconds between two passes of one namespace (at least 3600). The worker checks every 300 s which namespaces are due. |
 | `LOOM_CURATOR_CAP_SHARE` | `float` | `0.25` | live | The share of a namespace's daily LLM cost cap the curator may spend on the model calls of a pass in `assist` mode, counted over its own calls; the rest stays for the requests. |
 

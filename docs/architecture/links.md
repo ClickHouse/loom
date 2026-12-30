@@ -1420,7 +1420,8 @@ as it answers, and never more than one batch past what its count takes, so a cal
 what it answers, and samples the caller cannot read, which another admin may label, cost
 it at most that batch. An answer that serves a span records a read receipt for the owner,
 and it retains the proof of each mirrored copy its samples rest on, their owners and ends,
-so access to one that ends before the answer is sent refuses it. Only the samples
+so access to one that ends before the answer is sent refuses it, and notes each end's row
+on the run's record of its reads (`item_links_read.note_served`). Only the samples
 answered are built, so neither a receipt nor a proof names an owner the answer leaves
 out. An owner is checked on the head a links read reads, with the label columns its
 check reads (`item_links_read.head_rows`, `visible`).
@@ -1479,8 +1480,13 @@ alone), the fan-out cut at `knowledge_search_max_namespaces`, whose remainder th
 counts in `namespaces_unread_count`, and the namespaces of the items a read of several
 names, each authorized already. To these it adds the mirrors of the sources the caller
 is admitted to (`source_access.prepare`) and its label scope (`label_scope.scope`). A
-link row is read only when its owner namespace is one of them. `prepare` binds no mirror
-when the request's per-item scope serves no item (`include_per_item` `false` or `"own"`,
+derived shadow handed to the scope, as a search hit or a served record names the shadow
+that stores a labelled item until the reply presents its target, is read as that target,
+so the label scope judges each of the shadow's rows. The label scope adds each derived
+shadow it may admit a row of: one with a label set the reader may read, and a capped one,
+whose rows the entries they carry are judged by (`_label_shadows`). A link row is read
+only when its owner namespace is one of them. `prepare` binds no mirror when the
+request's per-item scope serves no item (`include_per_item` `false` or `"own"`,
 [which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content))
 or the request names an audience that narrows it
 ([reading for an audience](sharing.md#reading-for-an-audience)), so such a read reads no
@@ -1527,10 +1533,17 @@ statement sent them in, so a link asserted by more owners than a page holds stil
 advances. A link is whole once every key that has not
 ended has read past its `(relation, direction, other_key)`; a page carries a link that
 is not whole into the next, and a link's rows are checked only once it is whole, every
-row of it at hand. A read stops when it holds more than `want` whole links, and keeps
-the first `want + 1` of them in key order, or when its keys end. Since each link is
-checked with all its rows and its other end is resolved from them alone, which links a
-read serves does not move with the size of its pages.
+row of it at hand. A read stops when it holds more than `want` whole links, or when its
+keys end. One that holds more is bounded and keeps the first `want + 1` in key order,
+each joined of the address forms up to the last of them alone, as is what each other end
+names: how far past that link its last page reached follows the rows the checks dropped.
+Since each link is checked with all its rows and its other end is resolved from them
+alone, which links a read serves does not move with the size of its pages. A bounded read
+keeps `want + 1` links whether or not more follow: before the decision chain sets `cut`
+or a derived rule warns of its node budget, it reads past its bounded reads in one
+`node_links` call for each batch of nodes that share no key (`disjoint`), which starts
+each node at the last link its read kept, for a link that is no form of a kept link
+(`holds_more`), and notes the rows of the links that read found.
 
 ### Resolution and visibility
 
@@ -1548,8 +1561,12 @@ it resolves on the next read, with no job:
 - the candidates are where the alias names the item, then each stored form of the
   address in the namespace of each item asserting that link that the reader may read,
   by namespace and address, then in the seed's; in a mirror each form is read as the
-  copy of each admitted source. An item the reader cannot read never decides where an
-  end is found, so it never makes a readable link appear;
+  copy of each admitted source. Each namespace is read as `knowledge.get` of an address
+  there reads it: a shadow's target, then that target's derived shadow where the
+  reader's label scope reads one (`_homes`), so a link a labelled document asserts finds
+  the documents of the namespace it is shown in, and a link toward a labelled document's
+  address finds it. An item the reader cannot read never decides where an end is found,
+  so it never makes a readable link appear;
 - one head read per namespace answers the candidates, the aliases' owners and the new
   link owners together; the first live head the reader may read wins, else a deleted one
   (`gone`), else the row is dropped, as one that names nothing. A move names the end's
@@ -1578,11 +1595,17 @@ namespaces are bound whole.
 
 A head is readable when the caller reaches its namespace and the address is not a copy
 withheld from reads (`link_targets.readable`) and its label scope admits the row
-(`label_scope.admits`); a mirrored copy needs its access list to admit the caller now
-(`ReadPlan.check`), which admits nothing when the plan could not be read, and a deleted
-copy is never read. A mirrored copy the caller did not name is readable, as the other end
-of a link or as the item that asserts a link or an alias, only where search and listing
-also show it to the caller (`ReadPlan.discoverable`,
+(`label_scope.admits`). A labelled document's row is reached through its target, since
+the gate refuses every caller a derived shadow, and the label scope alone judges its
+label set: a link that ends at a document of a set the reader lacks resolves to nothing
+for that reader, as one that names nothing, and a link such a document asserts is
+dropped with its owner. A row of a capped shadow, or of a shadow past
+`SHADOW_IDS_BOUND_MAX` label sets, is judged by the entries its `input_namespaces`
+hold, which every head read selects (`_HEAD_COLUMNS`). A mirrored copy needs its access
+list to admit the caller now (`ReadPlan.check`), which admits nothing when the plan
+could not be read, and a deleted copy is never read. A mirrored copy the caller did not
+name is readable, as the other end of a link or as the item that asserts a link or an
+alias, only where search and listing also show it to the caller (`ReadPlan.discoverable`,
 [who discovers a copy](access-lists.md#who-discovers-a-copy)); the item a read starts from
 is found by its address, by the read check alone. A row is kept only when its owner is
 live and readable and its other end resolved, and only then is it joined into a link and
@@ -1599,6 +1622,33 @@ that serves a copy's links without the link that reached the copy still holds it
 proof. The answer retains their proof (`source_publication`), which checks each copy
 again before the answer is sent, so access that ends between the read and the answer
 refuses it, as for every other read that serves a copy.
+
+An answer also notes each row it serves on the run's record of its reads
+([labels](labels.md#recording-the-labelled-rows-a-run-read)), with the label columns
+its head read selected (`ServedRow`, `note_served`): each item read that its op did not
+note itself, and for each link it serves, the row of the node that lists it, of its
+other end and of each item asserting it, whose row stored its attributes
+(`served_rows`). A labelled row adds its label set, every row its removals, and a
+mirrored copy is noted as an item read. A finding's record and a decision are noted by
+their namespace with no label columns, which records what any row of it could carry. So
+a write drawn from a links answer carries the label of each labelled document the
+answer served. `knowledge.get` notes the rows of the links its fitted graph keeps
+(`LinkWalk.note`), and a search with `expand` those of each hit's served links. A node's
+degree, the remainder of its cut and its state count links the answer need not serve,
+which tell what links exist, so for each node a graph lists with them it notes the rows
+of every link the node's read gathered (`counted_rows`). A page that replays the walk
+notes the same for each node it reads and does not list, whose hub flag and cut decide
+what the next hop serves, and an expansion its limit cuts those of every link its hit's
+read gathered. A read that keeps each other end as stored
+notes the rows of the items asserting a link whose end it serves (`asserting_rows`): the
+code plane's closure, each link that adds a change
+or issue to it ([closure](#closure-in-the-code-plane)), and the bisect's causes, each
+link that names a cause it keeps ([cause ranking](#authority-in-cause-ranking)). A
+decision chain notes each item asserting a link it keeps that is no decision
+([lineage links](decision-lineage.md#lineage-links)). A per-item decision is
+noted as a read of the item it governs from by the check that admitted it
+(`decision_mirror.admit`), for each one a read resolves, which notes more than an
+answer that drops its link serves and never less.
 
 A finding's address, `record:<namespace>/<schema>/<key>`, resolves to its record rather
 than a document head, as an owner and as an other end (`findings.resolve_records`): one
@@ -1777,11 +1827,13 @@ under `linked` once the answer is ranked, trimmed and cut
 coverage leg `links_expand`; `item_links_read.expand` reads the links.
 
 - **Where each hit is stored.** A `knowledge.search` hit of a mirrored copy knows the
-  copy's mirror and suffixed address. Any other hit shows only its namespace and
-  address, and its item is the first of the namespace's own document, its readable
-  shadow's and each admitted source's copy that has a live head the reader may read,
-  the order `knowledge.get` of that address reads them in. The first of those of every
-  hit is read first, in one head read per namespace, and the rest only of a hit it
+  copy's mirror and suffixed address. A hit of a labelled document names the derived
+  shadow that stores it until the reply presents its target, so it is placed at that
+  document and shown, its relations resolved, in the target. Any other hit shows only its
+  namespace and address, and its item is the first of the namespace's own document, its
+  readable shadow's and each admitted source's copy that has a live head the reader may
+  read, the order `knowledge.get` of that address reads them in. The first of those of
+  every hit is read first, in one head read per namespace, and the rest only of a hit it
   leaves unplaced, so a hit whose own document the reader may read reads no mirror. A
   known copy is checked as well, so every seed is an item the reader may read, whatever
   the search served at its address. A hit stored nowhere carries nothing.
@@ -1896,8 +1948,15 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   item, and an item with more is a hub no path continues through, so raising the setting
   also lets rules pass busier items. A step from more items than a links read starts
   from, `knowledge_links_traverse_max_seeds`, stops the walk. Each item a rule reaches
-  costs one node of the budget, however many paths reach it. Rules run four at a time;
-  each wave splits what is left evenly and takes back what its rules did not use.
+  costs one node of the budget, however many paths reach it. The budget stops the walk
+  (`nodes`) when an item finds no place left, or when the item read, which keeps one link
+  more than the budget left, holds a link past those it kept. Rules run four at a time;
+  each wave splits what is left evenly and takes back what its rules did not use. A rule
+  that warns of a bound or a hub notes the rows of every link its reads gathered, as
+  those tell that links the answer does not serve exist, and so does each rule of a wave
+  another follows, whose share counts the items that rule charged. The budget the links
+  read left counts every node it served, so when a rule runs the answer notes the rows of
+  every link the walk served, those a reply budget leaves out included.
 - **The answer.** Each item where a path ends is an edge from the item read under the
   rule's name, with `derived: true`, `basis: inferred`, `hop` the length of the path,
   `via` the addresses it passed and `authority` `lead` when a link on the path is a
@@ -1908,7 +1967,7 @@ holds its path and facet, registered with `namespace.register_ontology` and `der
   nodes at the first hop they are reached, their kinds read in one read per rule. The
   derived links join the graph whole (`LinkWalk.derived`): a graph the reply budget cuts
   leaves out stored links, and the answer retains the proof of each mirrored copy a path
-  rests on, as it does for the links it serves.
+  rests on and notes each row a path draws on, as it does for the links it serves.
 - **Warnings.** `graph.derived_warnings` says why a rule answered fewer links:
   `relation_retired` (a relation of its path is no longer an accepted stored relation,
   and nothing is read), `nodes`, `seeds`, `hub`, `rules_capped`, `rule_unreadable` (a
@@ -1947,7 +2006,8 @@ the documents the filter keeps. Both read links as a links read does, under the 
 scope and the one authority rule, through `node_links`; a filter sent and not compiled
 keeps no document.
 
-- `linked_to` seeds `node_links` with the item at its address in its namespace
+- `linked_to` seeds `node_links` with the item at its address in its namespace, its
+  readable shadow's or a copy, as `knowledge.get` of the address reads them
   (`seed_refs`), or, at a board's address (`github_boards.board_at`), with the board
   (`board_seed`), and `want` `knowledge_links_traverse_max_nodes`; a degree past it
   refuses. A board is no item: its seed is keyed by its address alone, owns no alias
@@ -2000,6 +2060,21 @@ keeps no document.
   share an address key (two copies of one address) are read in separate calls
   (`disjoint`), since a call gives a key's rows to one seed. More holders than
   `knowledge_links_traverse_max_nodes` refuses.
+
+A labelled document is a candidate where the label scope reads it, and a link counts for
+either filter only as a links read serves it: a link that a document of a set the reader
+lacks asserts, or one that ends at such a document, counts for neither, as a link that
+names nothing. `not_linked` keeps the document that holds it and `linked_to` reaches
+nothing by it, so what either filter leaves out or keeps names no document the reader
+cannot read. The candidate read and the head reads select the same label columns,
+`input_namespaces` among them, so a row of a capped shadow that the candidate read's
+label condition admits is admitted by the reader's check too, and `not_linked` judges
+its links rather than keeping it unread. A filter serves no row of a witness, but what
+it keeps or leaves out is drawn from the rows it read, so each is noted on the run's
+record of the reader's reads (`served_rows`): `linked_to` notes its item and every link
+it read, kept or not, and `not_linked` each candidate it leaves out with the rows its
+first link draws on. A search filtered by a labelled document's links then labels a
+write drawn from it.
 
 A filter reads mirrored copies under the plan of its own links read (`scope_for`), and a
 `linked_to` item in a namespace outside that scope under a second one, not under the
@@ -2066,6 +2141,10 @@ end counts when its path is `/<owner>/<repo>/pull/<n>` for one of the tracker's
 repositories, at the strongest authority of its links, and only once the tracker
 answers its `repo#number` as a pull request row under the authorized tracker namespace,
 so another repository's row of the same number neither stands in for it nor drops it.
+A cause kept notes the rows of the items asserting the links that name it at the
+authority it is held at on the run's record of the caller's reads
+([labels](labels.md#recording-the-labelled-rows-a-run-read)), so a write drawn from the
+answer carries a labelled document's label set.
 The tracker's edges are those of the issue's own `repo#number`, not of another
 repository's item of the same number. One row read asks at most 64 refs, strong links'
 first, then the tracker's edges', then the leads of links; any other end is used
@@ -2169,7 +2248,10 @@ An end counts when it is the entry repository's change or issue, and a change on
 the namespace's ledger holds it. A source's link that adds an end calls
 `degradations.unkeepable()`: the code plane's own links are the same for every reader of
 the namespace, a source's only for the callers who read it, so no cache keeps a response
-built on one.
+built on one, and notes the rows of the items asserting it on the run's record of the
+caller's reads ([labels](labels.md#recording-the-labelled-rows-a-run-read)). A source's
+link to an end the code plane's own links already name adds nothing and is noted
+nowhere.
 
 ### Re-deriving after a profile change
 
