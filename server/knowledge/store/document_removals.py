@@ -444,19 +444,19 @@ async def addresses_of(
 ) -> dict[str, str]:
     """The address each of these address hashes names, read from the namespace's records,
     by hash; a hash no record holds, as once its finished records were deleted, is
-    absent."""
+    absent. Every version of a record holds the address, so the read takes no FINAL."""
     wanted = sorted({h for h in hashes if _SHA256.fullmatch(h)})
     if not wanted:
         return {}
     rows = await query_all_sliced(
         ch or _default_client(),
-        "SELECT toString(address_sha256) AS address_sha256, any(source_uri) AS source_uri"
-        f" FROM {TABLE} FINAL WHERE {_NS} AND address_sha256 IN {{h:Array(FixedString(64))}}"
+        "SELECT toString(address_sha256) AS hash, any(source_uri) AS uri"
+        f" FROM {TABLE} WHERE {_NS} AND address_sha256 IN {{h:Array(FixedString(64))}}"
         " GROUP BY address_sha256 LIMIT {lim:UInt32}",
         {"org": org, "ns": namespace, "h": wanted, "lim": len(wanted)},
         "h",
     )
-    return {str(r["address_sha256"]): str(r["source_uri"]) for r in rows}
+    return {str(r["hash"]): str(r["uri"]) for r in rows}
 
 
 RETIREMENT_ROWS: Final = 128  # not a setting: (mechanism, cause) pairs one summary answers

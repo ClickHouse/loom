@@ -156,7 +156,7 @@ async def test_a_day_reads_its_hashes_then_matches_them(
     removal record of that sha256 holds, which the answer pairs with it."""
     rows = [{"k": "a" * 64, "h": ""}, {"k": "", "h": "b" * 64}]
     held = "zoom://acme/meeting-b"
-    record = [{"address_sha256": "b" * 64, "source_uri": held}]
+    record = [{"hash": "b" * 64, "uri": held}]
     fake = RecordingCH().on("FROM loom.document_removals", record).on("AS h", rows)
     fake.on("SELECT ts", []).install(monkeypatch, "server.insights.app.audit")
     day = {"document_source": "board-calls", "document_day": date(2026, 11, 4)}
@@ -170,7 +170,7 @@ async def test_a_day_reads_its_hashes_then_matches_them(
     )
     keyed = address_hmac(ORG, NS, held)
     assert out.document_sha256_of == {keyed: "b" * 64}
-    [read] = fake.statements("AS h")
+    [read] = fake.statements("'address_hmac') AS k")
     sql = " ".join(read.sql.split())
     assert "ts >= toDateTime64('2026-11-03 23:00:00.000', 3, 'UTC')" in sql
     assert "ts <" not in sql and "ts <=" not in sql
@@ -237,16 +237,19 @@ async def test_the_answer_names_the_hashes_it_matched(
     then cannot tell which list of an exclusion call that excluded one document and let
     another back in names the one checked. The keyed hashes are computed on the server,
     in the namespace checked, from the addresses the value names; the sha256s match the
-    rows an earlier build wrote. A plain read answers null."""
+    rows an earlier build wrote. Only a day's check pairs the two forms. A plain read
+    answers null."""
     fake = RecordingCH().on("AS h", [{"k": "a" * 64, "h": ""}]).on("SELECT ts", [])
     fake.install(monkeypatch, "server.insights.app.audit")
     checked = await handler.handle_audit_list(_check(namespace=NS, document=DOC))
     addresses = document_addresses(DOC)
     assert checked.document_hmacs == [address_hmac(ORG, NS, a) for a in addresses]
     assert checked.document_sha256s == [address_sha256(a) for a in addresses]
+    assert checked.document_sha256_of is None
     day = {"document_source": "board-calls", "document_day": date(2026, 11, 4)}
     by_day = await handler.handle_audit_list(_check(namespace=NS, **day))
     assert (by_day.document_hmacs, by_day.document_sha256s) == (["a" * 64], [])
+    assert by_day.document_sha256_of == {}
     plain = await handler.handle_audit_list(_check(namespace=NS))
     assert plain.model_dump() == {
         "rows": [],

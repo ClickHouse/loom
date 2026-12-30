@@ -189,16 +189,11 @@ async def _document_check(input: AuditListInput) -> str | None:
 async def _document_match(
     input: AuditListInput, ns: str, mirrors_read: Sequence[str]
 ) -> audit_repo.DocumentMatch:
-    """What the document check of namespace `ns` matches rows on, for a call
-    `_document_check` admitted. `document` takes every address the value may name a
-    stored document by, with its keyed hash in `ns` and in each of `mirrors_read`, the
-    mirrors whose purge rows the page reads (`address_hmac` binds the namespace a row is
-    filed under), and its sha256, which rows of an earlier build hold; `document_source`
-    with `document_day` the hashes of that source's documents the day's `.removed` and
-    `.deferred` rows name, all empty when there are none, with the keyed hash of each
-    document such a row of an earlier build names by its sha256 while its removal record
-    holds the address: its later rows this build wrote name it so (a purge, a released
-    hold's delete)."""
+    """What the document check of namespace `ns`, admitted by `_document_check`, matches
+    rows on. `document` takes each address the value may name, by its keyed hash in `ns`
+    and in each mirror of `mirrors_read`, by its sha256 and by itself. A day takes the
+    hashes its `.removed` and `.deferred` rows name, with the keyed hash of each sha256
+    one of them names (`keyed_of_earlier`)."""
     if input.document is not None:
         slack = is_slack_message_link(input.document)
         teams = await sources.slack_team_ids(input.org, ns) if slack else ()
