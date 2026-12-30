@@ -38,6 +38,7 @@ import pytest
 from server.core import label_scope
 from tests.unit import label_reads
 from tests.unit.label_reads import Function, Module
+from tests.unit.test_label_scope_reads import BUILDERS
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -83,10 +84,8 @@ NO_TABLE: frozenset[str] = frozenset(
         "server.memory.store.past_time_search:stored_vectors",
         # The Postgres authority's reads of the heads, and the ClickHouse reads that pair
         # with one of them (a write's guard, a decision record's head), take their table
-        # together so both authorities read the same rows. `_first_key_heads` renders for
-        # the table its caller passes: `served_key_heads` passes `loom.memory`, and
-        # `first_live_heads` (today's rows, beside `past_time.rows_today`'s statement) none.
-        "server.memory.store.pg_memory:_first_key_heads",
+        # together so both authorities read the same rows.
+        "server.memory.store.pg_memory:first_live_heads",
         "server.memory.store.pg_memory:holds_readable_fact",
         "server.memory.store.pg_memory:live_keys",
         "server.memory.store.pg_memory:live_versions_by_ids",
@@ -304,7 +303,7 @@ def census(modules: Iterable[Module]) -> dict[str, list[tuple[str, bool]]]:
     key: the read's own function (`module:function`), or a helper of it that reads no
     labelled table itself, by the read that calls it (`helper for function`); each call's
     place and whether it names a table the read reads."""
-    index = label_reads.analyse(modules)
+    index = label_reads.analyse(modules, BUILDERS)
     by_key: dict[tuple[str, str], list[Function]] = {}
     held: dict[int, Module] = {}
     for m in index.values():

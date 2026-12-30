@@ -3584,12 +3584,15 @@ async def served_key_heads(
     """The first head of each exact key in the readable namespaces and shadows
     inside `scope`, in `WILDCARD_KEY_ORDER`. History includes deleted heads.
     Filter deletion and expiry before choosing the head, as `head_by_key` does."""
+    args = _key_args(org, ids, label)
+    if args is None:
+        return {}  # no head holds what Postgres cannot store
+    bind = label_scope.binder(args)
+    condition = label_scope.pg_namespaces_with_key(label, bind, table="loom.memory")
     return await _first_key_heads(
-        org,
-        ids,
-        label=label,
+        args,
+        condition,
         scope=scope,
-        table="loom.memory",
         include_tombstoned=include_tombstoned,
         include_expired=include_expired,
     )
@@ -3605,36 +3608,38 @@ async def first_live_heads(
     head. The condition names no table, as that statement's does, so it leaves out the
     reader's own rows of a set read on those rows alone and the versions a publication
     request lets in. A key with none is absent."""
+    args = _key_args(org, ids, label)
+    if args is None:
+        return {}  # no head holds what Postgres cannot store
+    condition = label_scope.pg_namespaces_with_key(label, label_scope.binder(args))
     return await _first_key_heads(
-        org,
-        ids,
-        label=label,
-        scope=scope,
-        table="",
-        include_tombstoned=False,
-        include_expired=True,
+        args, condition, scope=scope, include_tombstoned=False, include_expired=True
     )
 
 
+def _key_args(org: str, ids: Sequence[KeyInNamespace], label: LabelScope) -> list[Any] | None:
+    """`org` and the agent, user, session and key columns of `ids` as four arrays, the
+    first values `_first_key_heads` binds; None when Postgres can store no key of `ids`, or
+    not the org or a target of `label`."""
+    ids = [i for i in ids if not pg.unstorable(i)]
+    if not ids or pg.unstorable((org, *(label.targets or ()))):
+        return None
+    return [org, *([i[n] for i in ids] for n in range(4))]
+
+
 async def _first_key_heads(
-    org: str,
-    ids: Sequence[KeyInNamespace],
+    args: list[Any],
+    condition: str,
     *,
-    label: LabelScope,
     scope: ReadFilters,
-    table: str,
     include_tombstoned: bool,
     include_expired: bool,
 ) -> dict[KeyInNamespace, dict[str, Any]]:
-    """The first head of each exact key in `WILDCARD_KEY_ORDER` (`DISTINCT ON` the key),
-    of its heads in the names `label` reads, kept by its condition rendered for `table`
-    beside the names alone (`label_scope.pg_namespaces_with_key`), inside `scope`; a
-    deleted or expired head is left out before the pick unless asked for."""
-    ids = [i for i in ids if not pg.unstorable(i)]
-    if not ids or pg.unstorable((org, *(label.targets or ()))):
-        return {}  # no head holds what Postgres cannot store
-    args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
-    condition = label_scope.pg_namespaces_with_key(label, label_scope.binder(args), table=table)
+    """The first head of each exact key of `args` (`_key_args`) in `WILDCARD_KEY_ORDER`
+    (`DISTINCT ON` the key), of its heads kept by `condition`, the label condition its
+    caller rendered beside the names alone (`label_scope.pg_namespaces_with_key`) with
+    `args` binding its values, inside `scope`; a deleted or expired head is left out
+    before the pick unless asked for."""
     where = f"c.org = $1 AND {condition}"
     where += _live_sql(include_tombstoned, include_expired=include_expired)
     pick = (

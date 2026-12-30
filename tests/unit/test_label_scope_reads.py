@@ -517,6 +517,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.lexical_pool:rows_at",
             "server.memory.store.lookups:_fact_identifier_one_trip_sql",
             "server.memory.store.past_time:fenced_and",
+            "server.memory.store.pg_memory:_first_key_heads",
             "server.memory.store.reads:_content_where",
             "server.memory.store.reads:_head_columns",
             "server.memory.store.reads:_live_heads_sql",
@@ -1352,6 +1353,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
 }
 
+# The statement builders: a caller of one reads its tables (`label_reads.analyse`).
+BUILDERS = frozenset(key for key, reason in LABEL_SCOPE_EXEMPT.items() if reason == _BUILDER)
+
 # The exempt functions that call the label condition only to order the rows they read, never
 # to filter them: the census counts them as guarded, and they keep their exemption.
 LABEL_ORDERED: frozenset[str] = frozenset({"server.memory.store.reads:live_heads_of_key"})
@@ -1445,8 +1449,7 @@ def _in_category(path: str) -> bool:
 
 @pytest.fixture(scope="module")
 def server() -> dict[str, Module]:
-    builders = {key for key, reason in LABEL_SCOPE_EXEMPT.items() if reason == _BUILDER}
-    return label_reads.analyse(label_reads.server_modules(ROOT), builders)
+    return label_reads.analyse(label_reads.server_modules(ROOT), BUILDERS)
 
 
 def _reads(index: dict[str, Module]) -> list[tuple[Module, label_reads.Function]]:
