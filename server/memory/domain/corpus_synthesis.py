@@ -16,19 +16,10 @@ pass cites a chunk by its label, so its citations are read against the printed a
 (`printed_chunks`), and the answer then names each kept one by the address as stored
 (`stored_citations`). No citation is kept of an address that cannot stand in one
 (`citable`) or that reads as another address of the call (`cited_addresses`). A bracket
-that is no citation as written, and an item of a citation as written that names no
-chunk read by its label, is judged as the citation it reads as (`ground_citations`) in
-three readings: with its compatibility forms folded (NFKC, superscript and subscript
-characters left as written), without the characters a reader does not see, and, where an
-item names a source of the call, without the blanks between the item's parts. Each item
-that so names chunks the passes read is written as their label's citation and every
-other item is removed. Any other bracket is prose and stays as written: a range written
-with an en dash or a minus sign, an item with no source (`[guide#3, #4]`, `[guide#3,4]`),
-an index that holds a superscript or subscript digit or digits of another script, a
-bracket of another shape. So a served answer holds no bracket that reads as a citation
-other than a citation of chunks the call read, by the stored address of their document:
-a citation as written keeps its padding, and a bracket that only reads as one is written
-in the canonical form, `[`, its items joined by `, `, and `]`.
+that reads as a citation is judged as one (`ground_citations` holds the rule,
+`_items_read` the readings), so a served answer holds no bracket that reads as a
+citation other than a citation of chunks the call read, by the stored address of their
+document. The rule with what stays prose: docs/features/knowledge.md.
 """
 
 from __future__ import annotations
@@ -42,7 +33,6 @@ from dataclasses import dataclass, field, replace
 from itertools import groupby
 from typing import Any, Final
 
-from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
 from server.knowledge.domain.citations import folded_text
 from server.memory.domain.prompt_fence import (
     BLANK_LETTERS,
@@ -245,14 +235,13 @@ def cited_addresses(printed: Mapping[str, str]) -> set[str]:
     which the model reads and cites, and of the addresses, which the answer serves. Two
     addresses equal in any Unicode normalization share that form, so a client that
     normalizes a citation reads neither as the other document's."""
-    forms = Counter(_compatibility_form(form) for form in printed.values())
-    stored = Counter(_compatibility_form(uri) for uri in printed)
+    form_of = {text: _compatibility_form(text) for text in {*printed, *printed.values()}}
+    forms = Counter(form_of[form] for form in printed.values())
+    stored = Counter(form_of[uri] for uri in printed)
     return {
         uri
         for uri, form in printed.items()
-        if forms[_compatibility_form(form)] == 1
-        and stored[_compatibility_form(uri)] == 1
-        and citable(uri)
+        if forms[form_of[form]] == 1 and stored[form_of[uri]] == 1 and citable(uri)
     }
 
 
@@ -454,8 +443,7 @@ def _run_ends(read: ReadChunks) -> dict[tuple[str, int], int]:
     """For each chunk of `read`, the last index of the run of indexes read that follow
     one another from its own. A range names only chunks read when it starts at one of
     them and ends within its run, so a tag is read in one step for each of its items,
-    however long a range is: grounding reads every bracket of an answer more than once,
-    between two awaits of its handler."""
+    however long a range is: what grounding costs does not grow with a range's length."""
     ends: dict[tuple[str, int], int] = {}
     for source, idx in sorted(read, reverse=True):
         ends[source, idx] = ends.get((source, idx + 1), idx)
@@ -473,17 +461,6 @@ def _reads_whole(source: str, item: re.Match[str], ends: Mapping[tuple[str, int]
         return False
     a, b = int(first), int(last or first)
     return a <= b <= ends.get((source, a), -1)
-
-
-def _names_chunks_read(tag: str, ends: Mapping[tuple[str, int], int]) -> bool:
-    """Whether the list of a citation as written (`_CITATION`'s `tag`: `source#idx` or
-    `source#a-b`, a <= b, items separated by `,` or `;`) names only chunks read, by the
-    run ends of the chunks the passes were shown under their printed address
-    (`_run_ends` of `printed_chunks`), which a caller that reads many tags against the
-    same chunks computes once. A range needs every chunk from its first index to its
-    last read, since a document's served chunks can skip an index, and a list every
-    item."""
-    return all(_reads_whole(item.group(1), item, ends) for item in _ITEM_PARTS.finditer(tag))
 
 
 def _next_unlisted(after: dict[tuple[str, int], int], source: str, idx: int) -> int:
@@ -580,20 +557,16 @@ def _labels(read: ReadChunks, sources: Collection[str]) -> dict[str, set[str]]:
     printed source of a document of `read`, by its own text and by its document's
     address as stored; and each of `sources` that is neither, which stands for a
     document of the call that `read` holds no chunk of. A source that is the form of
-    more than one of them names none: a reader cannot tell which document it is. A
-    source longer than the address a link, an alias or a finding can name
-    (`ADDRESS_CHARS_MAX`) is read in no form, so what is read here grows with the count
-    of the sources and not with their length: its document is cited by its label as
-    written, and by no bracket that only reads as its citation."""
+    more than one of them names none: a reader cannot tell which document it is.
+    Each source is read whole: the op's input bounds the length of an address a call
+    names (`KnowledgeSynthesizeInput.source_uris`)."""
     served = _served_sources(read)
     labels: dict[str, set[str]] = {}
     for label, stored in served.items():
         for form in {label, stored}:
-            if len(form) <= ADDRESS_CHARS_MAX:
-                labels.setdefault(_as_read(form), set()).add(label)
+            labels.setdefault(_as_read(form), set()).add(label)
     for source in {*sources} - {*served, *served.values()}:
-        if len(source) <= ADDRESS_CHARS_MAX:
-            labels.setdefault(_as_read(source), set()).add(source)
+        labels.setdefault(_as_read(source), set()).add(source)
     return labels
 
 
@@ -638,10 +611,10 @@ def _judged_as_written(
     once; None where every item names chunks read by its label, so the citation stays
     as written. In any other list such an item is kept as written, and every other
     item is judged as the citation it reads as (`_judged_as_read`), as the same text
-    in a bracket that is no citation as written is. So a citation gets one verdict in
-    every spelling: one that names a document by its stored address, or holds a
-    character a reader does not see or a full-width separator, is kept as its label's
-    citation of the chunks read. An item that reads as no citation is kept as none."""
+    in a bracket that is no citation as written is. An item that reads as no citation
+    is kept as none: a citation as written is always judged, where the same text in a
+    bracket of another spelling is prose (a source that folds to one with a blank, or
+    that is only characters a reader does not see)."""
     parts = [(item, _reads_whole(item.group(1), item, ends)) for item in _ITEM_PARTS.finditer(tag)]
     if all(read for _, read in parts):
         return None
@@ -762,7 +735,8 @@ def stored_citations(
 
     def citation(m: re.Match[str]) -> str:
         tag = m.group("tag")
-        if not _names_chunks_read(tag, ends):
+        # A list is rewritten when every item names only chunks read.
+        if not all(_reads_whole(i.group(1), i, ends) for i in _ITEM_PARTS.finditer(tag)):
             return m.group(0)
         at = m.start("tag") - m.start()
         return m.group(0)[:at] + as_stored(tag) + m.group(0)[at + len(tag) :]

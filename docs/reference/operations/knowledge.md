@@ -3612,7 +3612,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | Named user whose synthesis spend is checked; a token's user pin takes precedence. |
-| `source_uris` | `list[str]` | *(computed)* | The documents to read in full (up to 50; this, `datasets` or both); unknown URIs contribute nothing, and an address named again is read once. |
+| `source_uris` | `list[str]` | *(computed)* | The documents to read in full (up to 50, each an address of at most 2,048 characters; this, `datasets` or both); unknown URIs contribute nothing, and an address named again is read once. |
 | `datasets` | `list[QueryDataset]` | *(computed)* | Up to four ingested datasets. |
 | `task` | `str` | required | What to do with the documents and datasets: a question to answer or a summary to write. |
 | `window_chars` | `int` | `24000` | Characters of document text per map call, each chunk counted with the markers it is read between; the reduce folds notes into batches of the same size, counted the same way, and a calculation's note is at most half of it. |

@@ -133,6 +133,7 @@ from server.knowledge.api.models_query import (
     KnowledgeQueryOutput,
     QueryDataset,
 )
+from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
 from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE, names_calculation
 from server.knowledge.domain.datasets import DatasetType
@@ -1945,9 +1946,12 @@ class KnowledgeSynthesizeInput(PerItemInput, AudienceInput):
     namespace: str
     # Named user whose synthesis spend is checked; a token's user pin takes precedence.
     user_id: str = "-"
-    # The documents to read in full (up to 50; this, `datasets` or both); unknown URIs
-    # contribute nothing, and an address named again is read once.
-    source_uris: list[str] = Field(default_factory=list, max_length=50)
+    # The documents to read in full (up to 50, each an address of at most 2,048
+    # characters; this, `datasets` or both); unknown URIs contribute nothing, and an
+    # address named again is read once.
+    source_uris: list[Annotated[str, Field(max_length=ADDRESS_CHARS_MAX)]] = Field(
+        default_factory=list, max_length=50
+    )
     # Up to four ingested datasets. The server checks the proposed plan against their
     # schemas and runs it over every row. Only knowledge.query counts documents or facets.
     datasets: list[QueryDataset] = Field(default_factory=list, max_length=MAX_DATASETS)

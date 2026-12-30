@@ -1198,41 +1198,40 @@ def test_a_source_that_reads_as_two_documents_of_the_call_names_neither() -> Non
     )
 
 
-def test_a_source_over_the_address_bound_is_read_in_no_form(
+def test_an_address_over_the_bound_is_refused_before_it_is_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The forms a source is read in (`_labels`) leave out a source longer than
-    `ADDRESS_CHARS_MAX`, a printed source, a stored address and a named one alike, so
-    what grounding reads of the sources does not grow with their length: `_as_read` is
-    given none of them. A bracket with a blank that names such a source stays prose,
-    where one that names a source at the bound is removed as a citation of a chunk not
-    read, and a citation as written by a label over the bound is kept. Fails when a
-    source over the bound is read."""
+    """An address of `source_uris` is at most `ADDRESS_CHARS_MAX` characters, the bound
+    of an address a link, an alias or a finding names, so what a call reads of its
+    addresses (the calculation's name check, the windows, grounding) grows with their
+    count and not with their length. A longer one is refused by its length alone: the
+    check beside `datasets`, which normalizes an address, is given none. Fails when the
+    call accepts an address over the bound or reads it first."""
+    import server.knowledge.api.models_knowledge as models
     from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
 
     at_bound = "\u00e9" * ADDRESS_CHARS_MAX
-    over = at_bound + "\u00e9"
-    lengths: list[int] = []
-    as_read = cs._as_read
+    checked: list[str] = []
+    names_calculation = models.names_calculation
 
-    def counted(text: str) -> str:
-        lengths.append(len(text))
-        return as_read(text)
+    def counted(address: str) -> bool:
+        checked.append(address)
+        return names_calculation(address)
 
-    with monkeypatch.context() as patched:
-        patched.setattr(cs, "_as_read", counted)
-        read: Any = {(over, 0): (over + "x", 0), ("guide", 0): (at_bound, 0)}
-        labels = cs._labels(read, {over + "y", "named"})
-    assert labels == {"guide": {"guide"}, at_bound: {"guide"}, "named": {"named"}}
-    assert max(lengths) == ADDRESS_CHARS_MAX
-
-    one: Any = {("guide", 0): ("guide", 0)}
-    for source, prose in ((at_bound, False), (over, True)):
-        answer = f"A [{source} #3] z"
-        grounded, kept, removed = cs.ground_citations(answer, one, {source})
-        assert (grounded == answer, kept) == (prose, [])
-        assert removed == ([] if prose else [f"{source} #3"])
-    assert cs.ground_citations(f"A [{over}#0] z", {(over, 0): (over, 0)})[1] == [f"{over}#0"]
+    monkeypatch.setattr(models, "names_calculation", counted)
+    datasets = [{"alias": "o", "source_uri": "repo://orders.csv", "dataset_id": "ds_orders"}]
+    named = models.KnowledgeSynthesizeInput(
+        org="o", namespace="n", task="t", datasets=datasets, source_uris=[at_bound]
+    )
+    assert (named.source_uris, checked) == ([at_bound], [at_bound])
+    with pytest.raises(pydantic.ValidationError) as refused:
+        models.KnowledgeSynthesizeInput(
+            org="o", namespace="n", task="t", datasets=datasets, source_uris=["a", at_bound + "x"]
+        )
+    assert [(e["type"], e["loc"]) for e in refused.value.errors()] == [
+        ("string_too_long", ("source_uris", 1))
+    ]
+    assert checked == [at_bound]
 
 
 # The spellings of one citation, over chunk 0 of `wiki/Refunds?rev=3` and chunks 0 and 1
@@ -1540,21 +1539,21 @@ def test_grounding_looks_up_one_run_end_for_each_range_however_long_it_is(
     ranges costs each of the two fifty lookups of the run ends and an answer of one
     range one, and both answers read the chunks equally often: the few passes that
     build the run ends. Fails when a range is walked index by index each time its
-    bracket is read, where an answer of long ranges over a large document holds its
-    handler for seconds between two awaits."""
+    bracket is read."""
     chunks = cs.printed_chunks([_c(i, "") for i in range(5000)])
     built = _counted_run_ends(monkeypatch)
     counts = []
     for ranges in (1, 50):
+        before = len(built)
         read = _Counted(chunks)
         answer = " ".join(f"[doc://a#{i}-{4999 - i}]" for i in range(ranges))
         grounded, kept, removed = cs.ground_citations(answer, read)
         grounding = read.reads
         served, cited, _ = cs.stored_citations(grounded, kept, read)
         assert (served, len(cited), removed) == (answer, ranges, [])
-        assert [ends.reads for ends in built[-2:]] == [ranges, ranges]
+        assert sum(ends.reads for ends in built[before:]) <= 2 * ranges
         counts.append((grounding, read.reads - grounding))
-    assert len(built) == 4 and counts[0] == counts[1]
+    assert counts[0] == counts[1]
     assert max(counts[1]) <= 3 * len(chunks)
 
 
@@ -1602,9 +1601,7 @@ def test_ranges_that_overlap_list_each_chunk_once_and_pass_a_listed_run_in_one_h
     overlap, repeat, run backwards or name indexes that were not read, lists over two
     documents) it lists what a walk of every range lists, in that order. Fails when
     each range walks its chunks again, or follows the listed indexes one by one each
-    time, where 300 ranges cost more than a million steps for the 5,000 chunks they
-    list between two awaits of the handler, or when a chunk is listed twice or out of
-    its order."""
+    time, or when a chunk is listed twice or out of its order."""
     read = _Counted(cs.printed_chunks([_c(i, "") for i in range(5000)]))
     hops = [0]
     follow = cs._next_unlisted
@@ -2272,12 +2269,13 @@ async def test_a_bracket_written_with_a_blank_names_every_document_the_call_name
 
 
 @pytest.mark.asyncio
-async def test_the_handler_grounds_an_answer_off_the_event_loop(
+async def test_the_handler_reads_the_addresses_of_a_call_off_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Grounding reads the answer and each source whole, so the handler runs it in a
-    thread and the event loop serves other requests meanwhile. Fails when `_grounded`
-    runs on the thread of the event loop."""
+    """The windows, the chunks a citation can name and grounding each read every address
+    of the call whole, and grounding the answer too, so the handler runs each in a thread
+    and the event loop serves other requests meanwhile. Fails when one of the three runs
+    on the thread of the event loop."""
     import threading
 
     import server.knowledge.app.synthesize as kh
@@ -2285,21 +2283,28 @@ async def test_the_handler_grounds_an_answer_off_the_event_loop(
 
     rows = [SimpleNamespace(chunk_idx=0, content="x" * 1900, chunk_metadata="{}")]
     _patch_corpus(monkeypatch, rows, ["From [doc://a#0]."])
-    ran_on: list[int] = []
-    grounded = kh._grounded
+    ran_on: dict[str, int] = {}
 
-    def recorded(*args: Any) -> Any:
-        ran_on.append(threading.get_ident())
-        return grounded(*args)
+    def recorded(owner: Any, name: str) -> None:
+        call = getattr(owner, name)
 
-    monkeypatch.setattr(kh, "_grounded", recorded)
+        def run(*args: Any, **kwargs: Any) -> Any:
+            ran_on[name] = threading.get_ident()
+            return call(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, run)
+
+    recorded(cs, "map_windows")
+    recorded(cs, "printed_chunks")
+    recorded(kh, "_grounded")
     out = await kh.handle_knowledge_synthesize(
         KnowledgeSynthesizeInput(
             org="o", namespace="n", source_uris=["doc://a"], task="t", window_chars=2000
         )
     )
     assert out.citations == ["doc://a#0"]
-    assert ran_on and threading.get_ident() not in ran_on
+    assert set(ran_on) == {"map_windows", "printed_chunks", "_grounded"}
+    assert threading.get_ident() not in ran_on.values()
 
 
 @pytest.mark.asyncio

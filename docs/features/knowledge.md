@@ -10243,13 +10243,12 @@ Search finds a passage; three other reads cover the rest of the work with a long
   prose: a range written with an en dash or a minus sign, an item with no source
   (`[guide#3, #4]`, `[guide#3,4]`), an index that holds a superscript or subscript digit
   or digits of another script, a bracket of another shape; and `[PR #42]` stays unless a
-  document of the call is `PR`. A source longer than 2,048 characters, as stored or as
-  the model reads it, is read in none of the three readings, so its document is cited by
-  its label as written only. An answer that is empty (no letter or digit) as written or
-  once those citations are removed, or that still changes on the eighth pass that
-  grounds its brackets, abstains with `abstain_reason="empty_answer"`. A call sent again
-  with the same idempotency key runs again and answers from the documents its caller may
-  read at that time.
+  document of the call is `PR`. An address in `source_uris` is at most 2,048 characters,
+  and a call that names a longer one is refused (422). An answer that is empty (no
+  letter or digit) as written or once those citations are removed, or that still changes
+  on the eighth pass that grounds its brackets, abstains with
+  `abstain_reason="empty_answer"`. A call sent again with the same idempotency key runs
+  again and answers from the documents its caller may read at that time.
   With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
   `knowledge.query` takes them; `source_uris` is then optional), the model reads the
   task and the datasets' schemas, their names as data, and proposes a `knowledge.query`
