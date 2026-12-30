@@ -49,8 +49,10 @@ def test_timeline_entity_matches_every_spelling_a_row_can_hold() -> None:
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_a_fact_that_ended_with_no_start_sits_at_its_end() -> None:
     """A fact that ended before it was written, with no start, happened at its end: the
-    timeline orders and windows it there, not at its write. Fails when it sits at its
-    write and a window around its end misses it."""
+    timeline orders and windows it there, not at its write, and returns that time as
+    `event_at`, the key its merge with per-item decisions orders by. Fails when it sits
+    at its write and a window around its end misses it, or when the statement's window,
+    order or `event_at` reads another expression."""
     from server.memory.app.curation import _EVENT_AT
 
     rows = clickhouse_local.run(
@@ -81,7 +83,13 @@ def test_a_fact_that_ended_with_no_start_sits_at_its_end() -> None:
             scope=WHOLE_NAMESPACE,
         )
     )
-    assert ch.sql[0].count(_EVENT_AT) == 3
+    for clause in (
+        f"{_EVENT_AT} >= {{since:DateTime}}",
+        f"{_EVENT_AT} <= {{until:DateTime}}",
+        f"ORDER BY {_EVENT_AT}",
+        f"{_EVENT_AT} AS event_at",
+    ):
+        assert clause in ch.sql[0], clause
 
 
 @pytest.mark.parametrize(

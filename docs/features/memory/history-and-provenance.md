@@ -759,7 +759,10 @@ recorded, was deleted or is out of reach.
 
 - `memory.consolidate` and period digests write one `derived_from` link per source into
   `loom.memory_belief_sources`; `memory.evidence` returns them as `derived` items.
-- A session digest lists the keys it compressed (`derived_from` on a `summary` hit).
+- A session digest lists the keys it compressed, a current-state observation the key of the
+  memory row it repeats and a derived aggregate the keys of the memories whose derived
+  facts it lists or reads a sum's unit from (`derived_from` on a `summary`, an
+  `observation` and a `derived` hit).
 - `memory.lineage` (`scope="shared"`) walks a shared memory's promotion: the event, who
   promoted it, the supporting rows, the learnings candidate it came from when one matches
   (`match_confidence` `exact` or `inferred`), and the audit events. `mechanism` is
@@ -1250,11 +1253,19 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   cached `memory.ask` answer lists the keys of the rows of its ask's window and of the
   ranked rows the window leaves out: a memory's key is listed also when those rows hold
   only a chunk of its long value, its current-state observation, a session digest that
-  compressed it, or a session passage whose extraction served that memory first. A
-  precedent lists the key when its window held the memory's row. For a profile key it
-  reaches, the deletion is org-wide: every user's profile has the same key, so it clears
-  every cached answer and precedent in the org whose window held that key, in every
-  namespace.
+  compressed it, a derived aggregate that lists a fact derived from it, or a session
+  passage whose extraction served that memory first. No answer is cached from an entity
+  summary, which restates memories and carries none of their keys. A precedent lists the
+  key when a hit of its window had the memory's key, and none is stored for a window that
+  holds an entity summary, or a hit that quotes a memory under another key (a chunk with a
+  parent memory, a digest of memories it names, an observation, a derived aggregate) while
+  no hit of the window has that memory's key. For a profile key it reaches, the deletion is
+  org-wide: every user's profile has the same key, so it clears every cached answer and
+  precedent in the org whose window held that key, in every namespace. `cache_rows_deleted`
+  and `precedent_rows_deleted` count the deleted rows of the memory's own namespace alone
+  (the `memory.ask` answers and precedents asked there and the `code.ask` answers written
+  from its memory): a row of another namespace that listed the key is deleted and not
+  counted.
 - The namespace is checked after the fetch; a refusal answers `redacted=false`, not 403.
 - A version that does not exist answers `redacted=false` and scrubs nothing, no profile
   version included.

@@ -44,6 +44,7 @@ def test_a_rename_plan_initializes_sealing_before_opening_person_keys(monkeypatc
         from_postgres=None,
         orgs=["source"],
         as_org="target",
+        wait_for_erasures=0,
         source_secret_file=root,
         live=False,
         dry_run=True,
@@ -200,14 +201,60 @@ def test_rename_checks_the_completed_preview_and_its_copy_before_staging(monkeyp
     for key in (preview, erasure):
         row = {"erasure_id": key, "kind": "preview_person", "value": person_record("source")}
         people.translate("speaker_erasure_items", row)
+        assert row["kind"] == "archived_preview_person"
         assert json.loads(row["value"]) == json.loads(person_record("target"))
+    for kind in ["held", "decision", "erased", "document", "deleted"]:
+        work = {"erasure_id": erasure, "kind": kind, "value": '{"doc_id":"original"}'}
+        people.translate("speaker_erasure_items", work)
+        assert work == {"erasure_id": erasure, "kind": kind, "value": '{"doc_id":"original"}'}
     for kind, value, key in [
         ("preview_person_keys", '{"keys":["unknown"]}', preview),
         ("preview_person", person_record("target"), erasure),
-        ("preview_namespace", metadata[0][0], "unconfirmed"),
-        ("preview_runs", "{}", preview),
+        ("held", "{}", "unconfirmed"),
+        ("unknown", "{}", erasure),
+        ("derived", "[]", erasure),
+        ("derived", '{"outside_runs":["unknown"]}', erasure),
     ]:
         metadata.append((value, kind, key))
         with pytest.raises(MoveRefused, match="speaker_erasure_items"):
             People().prepare((None, "a"), (None, "b"), "source", "target", None)
         metadata.pop()
+
+
+def test_verified_accounts_and_aliases_can_supply_contact_history(monkeypatch):
+    from server.cli import consolidate_people
+    from server.core.grant_sql import VERIFIED_EMAIL_SQL
+
+    def rows(src, org, table, columns, where="1", *, first=False):
+        if table == "namespaces FINAL":
+            assert VERIFIED_EMAIL_SQL in where and "active" in where
+            yield (EMAIL,)
+        if table == "person_aliases FINAL":
+            assert "state = 'verified'" in where
+            yield ("other@example.test",)
+
+    monkeypatch.setattr(consolidate_people, "_rows", rows)
+    assert set(consolidate_people._contacts((None, "loom"), "source")) == {
+        EMAIL,
+        "other@example.test",
+    }
+
+
+def test_a_renamed_preview_keeps_its_evidence_but_cannot_authorize_another_request():
+    people = _directory()
+    for kind in (
+        "preview_namespace",
+        "preview_person",
+        "preview_runs",
+        "preview_doc",
+        "preview_derived",
+    ):
+        row = {"erasure_id": "old", "kind": kind, "value": "historical evidence"}
+        people.translate("speaker_erasure_items", row)
+        assert row == {
+            "erasure_id": "old",
+            "kind": "archived_" + kind,
+            "value": "historical evidence",
+        }
+        people.translate("speaker_erasure_items", row)
+        assert row["kind"] == "archived_" + kind

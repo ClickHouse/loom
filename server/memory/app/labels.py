@@ -2291,9 +2291,10 @@ async def _items(
     the scope that checks the items of the label sets its heads carry in the namespace's
     derived shadow alone, those its loaded copy lacks read by id
     (`namespace_labels.citing`), as a document is (`document_reads.readable_heads`): the
-    key, version and label columns of the heads there are read each time, as private
-    work, and once more after the heads, so a head stored between the two reads refuses
-    the write rather than read as missing under a scope that did not check its set.
+    key, version and label columns of the heads there are read each time, uncounted inside
+    a request and counted outside one, in a worker pass or the CLI (`_cited_rows`), and
+    once more after the heads, so a head stored between the two reads refuses the write
+    rather than read as missing under a scope that did not check its set.
     Raises `LabelStateUnavailable` when its reach on the namespace could not be verified,
     when that scope could not be read whole, when the items could not be read, or when a
     cited head changed so, and `LabelSetsPastBound` when cited sets whose entries the
