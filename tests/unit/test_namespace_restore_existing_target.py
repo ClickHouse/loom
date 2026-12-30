@@ -1019,17 +1019,12 @@ RESOLVE_SUBJECT = h.resolve_subject  # `wire` fakes it
 def _operator_of_another_org(monkeypatch: pytest.MonkeyPatch) -> None:
     """The caller: a platform admin of another org who shares the handle `alice@x` with a
     member of this one, spelled as the handlers spell it (`resolve_subject`), holding no
-    platform grant, with platform reach taken away as a later change of the series takes
-    it."""
-
-    async def _covers_nothing(*_a: Any) -> bool:
-        return False
+    platform grant."""
 
     async def _no_grants(*_a: Any) -> GrantMap:
         return GrantMap(ranks={})
 
     monkeypatch.setattr(h, "resolve_subject", RESOLVE_SUBJECT)
-    monkeypatch.setattr(authz, "_platform_covers", _covers_nothing)
     monkeypatch.setattr(grant_cache, "grant_map", _no_grants)
     set_current_auth(
         AuthInfo(

@@ -21,19 +21,23 @@ from typing import Any, cast
 
 import pytest
 
+from scripts.gates.testsupport.fault_gate import faults, hosted
 from scripts.gates.testsupport.fault_gate.deployment import (
+    _OWED,
     CatchUp,
     ClickHouseDeployment,
     GateError,
+    PostgresDeployment,
     ReplicatedDeployment,
     behind,
 )
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, unproven, write_artifact
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.schedule import Phase, Step
-from scripts.gates.testsupport.fault_gate.workload import Workload
+from scripts.gates.testsupport.fault_gate.workload import TIMEOUT_S, Workload
 from server.cli.journal_replay import PG_JOURNAL_RESTORED, REISSUE
 from server.cli.restore_report import text_path
+from server.erasure.store import org_deletions
 
 
 def _write(n: int, sent: float, status: int, **kw: Any) -> Write:
@@ -435,6 +439,100 @@ def test_a_wait_that_ends_short_says_what_is_left() -> None:
         _Waited(empty, unread).catch_up(1, 0)
     with pytest.raises(GateError, match="replica 1 catching up.*1 left: memory .next log entry 5"):
         _Waited(short, done).catch_up(1, 0)
+
+
+@pytest.mark.parametrize("stopped", [None, 1000.0])
+def test_a_quiesce_leaves_out_the_deliveries_the_workers_published_since(
+    stopped: float | None,
+) -> None:
+    """The workers rewrite memories for as long as they run, so a settled delivery of theirs
+    is always there; one still to be published counts whoever wrote it."""
+    asked: list[str] = []
+
+    def psql(_container: str, sql: str) -> str:
+        asked.append(sql)
+        return "3"
+
+    d = object.__new__(PostgresDeployment)
+    d.primary, d.psql = "pg", psql  # type: ignore[method-assign]
+    assert d.owed(("fg-a", "fg-b"), stopped) == 3
+    (sql,) = asked
+    assert sql.count("org IN ('fg-a', 'fg-b')") == len(_OWED)
+    since = "(NOT settled OR committed_at <= to_timestamp(1000.0))"
+    memory = f"FROM loom.memory_deliveries WHERE org IN ('fg-a', 'fg-b') AND {since})"
+    assert (memory in sql) == (stopped is not None) == (sql.count("settled") == 1)
+
+
+async def test_a_quiesce_asks_what_is_owed_as_of_the_writers_stop(tmp_path: Path) -> None:
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    asked: list[float] = []
+
+    def owed(_orgs: tuple[str, ...], stopped: float) -> int:
+        asked.append(stopped)
+        return 0
+
+    runner = Runner(cast(Any, SimpleNamespace(owed=owed)), load, 7)
+    before = time.time()
+    await runner.quiesce()
+    await load.client.close()
+    assert len(asked) == 1 and before + TIMEOUT_S <= asked[0] <= time.time() + TIMEOUT_S
+    assert runner.violations == []
+
+
+class _Deleted(ReplicatedDeployment):
+    """An org deletion at `step`, with nothing else owed."""
+
+    profile = "postgres"
+
+    def __init__(self, step: str) -> None:  # no container, no log folder
+        self.step = step
+
+    def org_deletion_step(self, org: str) -> str:
+        return self.step
+
+    def deletion_record(self, org: str) -> str:
+        return ""
+
+    def retirements_owed(self) -> int:
+        return 0
+
+    def ch_query(self, replica: int, sql: str, **params: Any) -> list[tuple[Any, ...]]:
+        return [(1,)]
+
+
+def _wait(monkeypatch: pytest.MonkeyPatch, step: str, *states: str) -> Runner:
+    """A runner past the wait's end with one erasure in each of `states`."""
+    erasures = [Erasure(n, "user_id", "fg-a", f"u-{n}", 1.0, state=s) for n, s in enumerate(states)]
+    ledger = SimpleNamespace(erasures=erasures)
+    runner = Runner(_Deleted(step), cast(Workload, SimpleNamespace(ledger=ledger)), 0)
+    clock = itertools.count(0, 4000)
+    monkeypatch.setattr(faults, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    return runner
+
+
+async def test_the_f4_wait_leaves_failed_erasures_to_the_oracle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past its end the wait passes with failed erasures alone, which the oracle reports. One
+    still running, or an org deletion short of done, fails it with every open one counted."""
+    await _wait(monkeypatch, org_deletions.DONE, "failed", "failed").wait_f4_done()
+    with pytest.raises(GateError, match="2 erasures open"):
+        await _wait(monkeypatch, org_deletions.DONE, "failed", "in_progress").wait_f4_done()
+    with pytest.raises(GateError, match="2 erasures open, org D at purging"):
+        await _wait(monkeypatch, "purging", "failed", "failed").wait_f4_done()
+
+
+async def test_the_hosted_f4_wait_leaves_failed_erasures_to_the_oracle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def runner(*states: str) -> Any:
+        waiting = _wait(monkeypatch, "", *states)
+        monkeypatch.setattr(hosted, "time", faults.time)
+        return waiting
+
+    await hosted.HostedRunner.wait_f4_done(runner("failed", "failed"))
+    with pytest.raises(GateError, match="2 erasures open"):
+        await hosted.HostedRunner.wait_f4_done(runner("failed", "in_progress"))
 
 
 async def test_the_wait_for_the_sagas_asks_again_after_a_refused_list() -> None:

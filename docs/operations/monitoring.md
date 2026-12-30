@@ -26,13 +26,14 @@ From a checkout, `pip install -e .` installs the same CLI; it reads `LOOM_*` fro
 environment and `.env`. `loom <command> --help` documents every flag, and the
 [CLI reference](../reference/cli.md) lists them all.
 
-Org-wide views (cost across namespaces, `ops.health`) need `ORG_ADMIN` or
-`PLATFORM_ADMIN`, which `LOOM_PLATFORM_ADMINS`, `LOOM_OIDC_PLATFORM_ADMIN_GROUP`, a bot
-registered `--platform-admin` and `loom mint-token --platform-admin` confer
+Org-wide views (cost across namespaces, `ops.health`) need `ORG_ADMIN` of the org
 ([roles](../concepts/identities-and-namespaces.md#roles)). The deployment-wide `/v1/admin/*`
-routes need `PLATFORM_ADMIN`; `token.mint`, `namespace.adopt` and `claim_release` need
-`ORG_ADMIN` in the org they act on, and `namespace.adopt` an org admin's token its
-principal uses itself. A namespace `admin` reaches none of them.
+routes need `PLATFORM_ADMIN`, which `LOOM_PLATFORM_ADMINS`,
+`LOOM_OIDC_PLATFORM_ADMIN_GROUP`, a bot registered `--platform-admin` and
+`loom mint-token --platform-admin` confer, and which reaches no namespace; `token.mint`,
+`namespace.adopt` and `claim_release` need `ORG_ADMIN` in the org they act on, and
+`namespace.adopt` an org admin's token its principal uses itself. A namespace `admin`
+reaches none of them.
 
 ## Health checks
 
@@ -293,12 +294,10 @@ fires [`LoomSecurityCanaryFailed`](alerts.md#loomsecuritycanaryfailed);
 `security_canary_stale` warns when no round finished in two intervals, when the newest could
 not be read, or when no server takes `security_canary_org`'s work (the org is suspended,
 deleted or on no cell, which the warning names), and `security_canary_org_unset` when the
-canary is on without an org. Only a
-platform admin's `/v1/health` (and Health page) lists these three: `/v1/health` answers
-anonymous callers. The evidence pack's `canaries` section lists the
-rounds of its window to a platform admin. The webhook probes of metadata, private and
-unlisted addresses are refused as anyone's but leave no host on the `egress_refused`
-problem; never add those hosts to `outbound_hosts_allowlist`.
+canary is on without an org. Only a platform admin's `/v1/health` (and Health page) lists
+these three: `/v1/health` answers anonymous callers. The webhook probes of metadata,
+private and unlisted addresses are refused as anyone's but leave no host on the
+`egress_refused` problem; never add those hosts to `outbound_hosts_allowlist`.
 
 `loom doctor --security` runs a round now, `--last` prints the newest finished one, and
 `--remove` disables the principal and erases the two namespaces, then deletes them once

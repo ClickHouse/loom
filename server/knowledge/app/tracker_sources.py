@@ -5,9 +5,8 @@ namespace row.
 
 Each team, and the team item that names it, is shown as `source_items_view` judges it:
 a team whose copies admit the caller, or which the source reads for every reader of its
-namespace, in full; a platform admin every team in full; a namespace admin a private
-team the caller is not admitted to by its name and state alone; anyone else nothing of
-it.
+namespace, in full; a namespace admin a private team the caller is not admitted to by its
+name and state alone; anyone else nothing of it.
 """
 
 from __future__ import annotations

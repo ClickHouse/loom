@@ -216,7 +216,7 @@ async def test_cost_summary_turn_out_of_reach_rows_are_left_out(
 
 
 @pytest.mark.asyncio
-async def test_marked_rows_count_in_a_turn_for_a_platform_admin_only(
+async def test_marked_rows_count_in_a_turn_for_an_org_admin_only(
     store: CHClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     turn = f"t-{uuid.uuid4().hex}"
@@ -239,9 +239,10 @@ async def test_marked_rows_count_in_a_turn_for_a_platform_admin_only(
         row = (await _turns(namespace=ns)).get(turn)
         return row if row and row.ops == 2 else None
 
-    bound(Role.PLATFORM_ADMIN)
-    admin = await eventually(landed, description="both rows for a platform admin")
+    bound(Role.ORG_ADMIN)
+    admin = await eventually(landed, description="both rows for an org admin")
     assert admin.cost_usd == 2.0
-    bound(Role.VIEWER)
-    viewer = (await _turns(namespace=ns))[turn]
-    assert (viewer.ops, viewer.cost_usd) == (1, 0.0)
+    for roles in ((Role.VIEWER,), (Role.PLATFORM_ADMIN,)):
+        bound(*roles)
+        other = (await _turns(namespace=ns))[turn]
+        assert (other.ops, other.cost_usd) == (1, 0.0)

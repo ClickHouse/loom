@@ -109,7 +109,6 @@ async def test_on_a_restricted_namespace_the_listed_role_is_the_highest_the_gate
 
     monkeypatch.setattr(authz, "may_be_restricted", _yes)
     monkeypatch.setattr(authz, "directory", _Restricted)
-    monkeypatch.setattr(authz, "_repository_read", lambda *_a: False)
     auth = RESTRICTED_TOKENS[token]
     grants = GrantMap(ranks={NS: grant_rank(own.name.lower()) if own else 0})
     admitted: Role | None = None

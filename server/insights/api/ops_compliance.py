@@ -16,7 +16,7 @@ compliance_export = Operation(
     # No replay: the plan is a read under the caller's access now, and names whether an
     # export of the org is running.
     replays=False,
-    # The gate: org admin of the input's org, or platform admin for any org.
+    # The gate: org admin of the input's org.
     required_role=Role.ORG_ADMIN,
     # An org-level read: each section scopes itself to what the caller's reads return.
     skip_namespace_authz=True,
