@@ -587,7 +587,7 @@ async def _part_keys(memory_key: str, list_origin: str) -> tuple[str, str]:
     the narrowing keys mark changed (`decision_gates.narrowing_keys_ready`) left its copy:
     the decision's base key with the digest (`under_origin`) once every live server writes
     it, else `memory_key` whole with the digest after it (`after_key`), as an older build
-    writes it (rolling-upgrade rule 1091). The two are one key for a key with no suffix."""
+    writes it (rolling-upgrade rule 1092). The two are one key for a key with no suffix."""
     forms = (under_origin(memory_key, list_origin), after_key(memory_key, list_origin))
     return forms if await decision_gates.narrowing_keys_ready() else forms[::-1]
 
@@ -901,7 +901,7 @@ async def _keeper_key(change: _Change, read: _Read, keeper: str) -> str:
     decision the mirror mined from the copy may, or in the collection, a per-item decision
     a widening moved there. The decision's own key until every live server moves a
     decision under its part's list origin key (`decision_gates.narrowing_keys_ready`), as
-    an older build moves it (rolling-upgrade rule 1091). A move an earlier run began goes
+    an older build moves it (rolling-upgrade rule 1092). A move an earlier run began goes
     on where it wrote: at the decision's own key, as one begun before that mark, or
     beside the key. What the mirror holds at a key is the decision's own when a memory id
     or a record id there is one the collection's key holds, in any version or state

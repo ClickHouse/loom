@@ -17,6 +17,7 @@ import {
   searchKnowledgeLive,
   updateKnowledgeMetadata,
   uploadKnowledgeFile,
+  vectorSearchReport,
   vectorSearchSet,
   vectorSearchStatus,
 } from "./knowledge";
@@ -606,6 +607,20 @@ describe("the vector search method", () => {
       { org: "acme", namespace: "team", fallback: "exact", dry_run: true },
       { org: "acme", namespace: "team", method: "hnsw", fallback: "copy", dry_run: false },
     ]);
+  });
+
+  // Fails when every org's report is asked of the op, which refuses a call naming no org:
+  // it is a platform admin's read on its own route.
+  it("reads one org's report from the op and every org's from the platform route", async () => {
+    const page = { entries: [], next_cursor: null, last_pass_at: null, report_share: 0.8 };
+    const fetchMock = stubFetch(200, JSON.stringify(page));
+    await vectorSearchReport({ org: "acme", page_size: 50 });
+    await vectorSearchReport({ org: null, page_size: 50, cursor: "c1" });
+    const [[one, oneInit], [every, everyInit]] = fetchMock.mock.calls;
+    expect(String(one)).toMatch(/\/v1\/knowledge\.vector_search_report$/);
+    expect(JSON.parse(String(oneInit?.body))).toMatchObject({ org: "acme", page_size: 50 });
+    expect(String(every)).toMatch(/\/v1\/admin\/vector_search\.report$/);
+    expect(JSON.parse(String(everyInit?.body))).toMatchObject({ org: null, page_size: 50, cursor: "c1" });
   });
 });
 

@@ -1,10 +1,10 @@
 /** Grant readable outside the org… in a collection's Share dialog: shown while the org's public
- *  grants are on, to whoever reads that switch (an org or platform admin), and offered to a
- *  collection admin who is also an org admin and to a platform admin, disabled with who may use
- *  it for an org admin who is not the collection's admin; a dry run counts what the grant
- *  opens, and Confirm sends its hash. A dry run or a confirm, answered or refused, reads the
- *  members again. A grant to the public reads "readable outside the org" wherever it is
- *  listed, and its removal asks what it hides first. */
+ *  grants are on, to whoever reads that switch (an org admin), and offered to a collection admin
+ *  who is also an org admin, disabled with who may use it for an org admin who is not the
+ *  collection's admin; a platform admin reads no switch and is not shown it. A dry run counts
+ *  what the grant opens, and Confirm sends its hash. A dry run or a confirm, answered or
+ *  refused, reads the members again. A grant to the public reads "readable outside the org"
+ *  wherever it is listed, and its removal asks what it hides first. */
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
@@ -115,20 +115,18 @@ beforeEach(() => {
 });
 
 describe("Grant readable outside the org… in the Share dialog", () => {
-  it("is offered to a collection admin who is an org admin and to a platform admin alone", async () => {
-    for (const role of ["admin_org_admin", "platform_admin"] as const) {
-      signIn(role);
-      const { unmount } = render(dialog());
-      expect(await screen.findByRole("button", { name: ACTION })).not.toHaveAttribute("aria-disabled");
-      unmount();
-    }
+  it("is offered to a collection admin who is an org admin alone", async () => {
+    signIn("admin_org_admin");
+    const { unmount } = render(dialog());
+    expect(await screen.findByRole("button", { name: ACTION })).not.toHaveAttribute("aria-disabled");
+    unmount();
     await renderAsRoles(dialog, ["org_admin"], async (_role, s) => {
       const control = await s.findByRole("button", { name: ACTION });
       expect(control).toHaveAttribute("aria-disabled", "true");
       expect(control).toHaveAccessibleDescription(PUBLIC_COLLECTION_REASON);
     });
-    // Neither reads the org's switch, which takes an org admin, so neither is shown the control.
-    await renderAsRoles(dialog, ["viewer", "admin"], async (_role, s) => {
+    // None reads the org's switch, which takes an org admin, so none is shown the control.
+    await renderAsRoles(dialog, ["viewer", "admin", "platform_admin"], async (_role, s) => {
       await s.findByText("carol");
       expect(s.queryByRole("button", { name: ACTION })).toBeNull();
     });
@@ -136,22 +134,20 @@ describe("Grant readable outside the org… in the Share dialog", () => {
   });
 
   it("is not shown while the org's public grants are off, nor while the switch cannot be read", async () => {
+    signIn("admin_org_admin");
     for (const answer of ["off", "unread"] as const) {
       if (answer === "off") switchReads(false);
       else vi.mocked(guardrails.getOrgPublicGrants).mockRejectedValue(new Error("unavailable"));
-      for (const role of ["admin_org_admin", "platform_admin"] as const) {
-        signIn(role);
-        const { unmount } = render(dialog());
-        await waitFor(() => expect(guardrails.getOrgPublicGrants).toHaveBeenCalledWith(ORG, expect.anything()));
-        // The switch's answer settles before the dialog is read.
-        await vi
-          .mocked(guardrails.getOrgPublicGrants)
-          .mock.results.at(-1)
-          ?.value.catch(() => {});
-        await screen.findByText("carol");
-        expect(screen.queryByRole("button", { name: ACTION })).toBeNull();
-        unmount();
-      }
+      const { unmount } = render(dialog());
+      await waitFor(() => expect(guardrails.getOrgPublicGrants).toHaveBeenCalledWith(ORG, expect.anything()));
+      // The switch's answer settles before the dialog is read.
+      await vi
+        .mocked(guardrails.getOrgPublicGrants)
+        .mock.results.at(-1)
+        ?.value.catch(() => {});
+      await screen.findByText("carol");
+      expect(screen.queryByRole("button", { name: ACTION })).toBeNull();
+      unmount();
     }
     expect(api.createGrant).not.toHaveBeenCalled();
   });
@@ -277,7 +273,7 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     ["preview_changed", "Access changed since the dry run. Run it again."],
     ["preview_required", "The dry run expired. Run it again."],
   ])("keeps the confirm open after %s, and runs the dry run again", async (reason, said) => {
-    signIn("platform_admin");
+    signIn("admin_org_admin");
     const user = userEvent.setup();
     vi.mocked(api.createGrant)
       .mockResolvedValueOnce({ subject: "public", role: "viewer", preview: { ...COUNTS, preview_sha256: HASH } })

@@ -22,8 +22,8 @@ DECISION_SCOPE_MIGRATION: Final = 519
 # The gate of a narrowing's key forms (`under_origin` for a part's copy, the same key for a
 # decision moved whole): written only once every live process runs it, since an older one
 # copies a part after the decision's whole key (`after_key`) and moves a decision under its
-# own key (schemas/migrations/530_decision_narrowing_keys_gate.sql).
-DECISION_NARROWING_KEYS_MIGRATION: Final = 530
+# own key (schemas/migrations/531_decision_narrowing_keys_gate.sql).
+DECISION_NARROWING_KEYS_MIGRATION: Final = 531
 
 
 @dataclass(frozen=True, slots=True)

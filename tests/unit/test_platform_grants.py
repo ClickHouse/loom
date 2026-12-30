@@ -123,45 +123,47 @@ def _grant_operator(held: dict[tuple[str, str], dict[str, str]], role: str = "vi
 # ---- the gate's cross-org branch ---------------------------------------------------------
 
 
-async def test_a_platform_grant_admits_the_operator_at_its_role_writer_at_most(
+async def _refused(auth: AuthInfo, role: Role, org: str, namespace: str | None) -> str:
+    """The cross-org branch's refusal of `auth` at `role` on (org, namespace)."""
+    with pytest.raises(PermissionError) as refused:
+        await authz._check_other_org(auth, role, org, namespace)
+    return str(refused.value)
+
+
+async def test_a_platform_grant_admits_the_operator_at_its_role_and_keeps_the_pair(
     held: dict[tuple[str, str], dict[str, str]],
 ) -> None:
     """Fails when the branch admits above the grant's role, or on a row that names admin
     (one a namespace admin wrote before the prefix was reserved) above writer, or above
-    viewer on a repository, where a platform grant makes no member."""
+    viewer on a repository, where a platform grant makes no member; or when it admits
+    without answering True, which `check_authorized` keeps to write the pair's
+    `namespace.platform_access` row."""
     _grant_operator(held, "viewer")
-    assert await authz._platform_grant_admits(_operator(), Role.VIEWER, ORG, NS)
-    assert not await authz._platform_grant_admits(_operator(), Role.WRITER, ORG, NS)
+    assert await authz._check_other_org(_operator(), Role.VIEWER, ORG, NS)
+    await _refused(_operator(), Role.WRITER, ORG, NS)
     _grant_operator(held, "admin")
-    assert await authz._platform_grant_admits(_operator(), Role.WRITER, ORG, NS)
-    assert not await authz._platform_grant_admits(_operator(), Role.ADMIN, ORG, NS)
-    assert await authz._platform_grant_admits(_operator(), Role.VIEWER, ORG, REPO)
-    assert not await authz._platform_grant_admits(_operator(), Role.WRITER, ORG, REPO)
+    assert await authz._check_other_org(_operator(), Role.WRITER, ORG, NS)
+    await _refused(_operator(), Role.ADMIN, ORG, NS)
+    assert await authz._check_other_org(_operator(), Role.VIEWER, ORG, REPO)
+    await _refused(_operator(), Role.WRITER, ORG, REPO)
 
 
-@pytest.mark.parametrize("namespace", [REPO, NS])
-async def test_an_admin_platform_row_admits_the_operator_at_no_admin_check(
-    held: dict[tuple[str, str], dict[str, str]],
-    monkeypatch: pytest.MonkeyPatch,
-    namespace: str,
+@pytest.mark.parametrize("namespace", [NS, REPO])
+async def test_an_admin_platform_row_admits_the_operator_at_writer_at_most(
+    held: dict[tuple[str, str], dict[str, str]], namespace: str
 ) -> None:
-    """A `platform:` row naming admin, on a repository, where platform reach admits no admin
-    check, and on a standard namespace with platform reach taken away: fails when the gate's
-    grant step, or the grant the cached gate hands it, admits the operator there, or when
-    the refusal is not the generic one."""
+    """An admin row written to the spelling before it was reserved: fails when the gate, or
+    the cached gate with the grant it hands in, admits the operator past writer, or past
+    viewer on a repository, or when the refusal is not the generic one."""
     _grant_operator(held, "admin")
-    if namespace == NS:
-        monkeypatch.setattr(authz, "_platform_covers", _covers_nothing)
     request_work.begin()
+    ceiling = Role.VIEWER if namespace == REPO else Role.WRITER
+    await authz._check_other_org(_operator(), ceiling, ORG, namespace)
     with pytest.raises(PermissionError) as refused:
         await authz.check_authorized(_operator(), Role.ADMIN, ORG, namespace)
     assert str(refused.value) == authz._denied_message(_operator(), ORG, namespace)
     assert not await authz.CachedGate(_operator(), ORG).admits(namespace, Role.ADMIN)
     assert request_work.take_platform_access() == []
-
-
-async def _covers_nothing(*_a: Any) -> bool:
-    return False
 
 
 @pytest.mark.parametrize("role", ["viewer", "admin"])
@@ -180,22 +182,10 @@ async def test_a_refused_operator_gets_the_generic_words(
     assert request_work.take_platform_access() == []
 
 
-async def test_the_cached_gate_answers_an_admin_platform_row_as_the_gate_does(
-    held: dict[tuple[str, str], dict[str, str]],
-) -> None:
-    """An admin `platform:` row on a standard namespace, where platform reach admits the
-    admin check: fails when the cached gate hands the gate the row's role as a known grant,
-    which skips platform reach and then refuses what the gate admits."""
-    _grant_operator(held, "admin")
-    request_work.begin()
-    await authz.check_authorized(_operator(), Role.ADMIN, ORG, NS)
-    assert await authz.CachedGate(_operator(), ORG).admits(NS, Role.ADMIN)
-
-
 async def test_the_default_pick_counts_a_platform_grant_alone(
     held: dict[tuple[str, str], dict[str, str]],
 ) -> None:
-    """The gate's answer without the operator's own reach (`admits_without_reach`, the
+    """The gate's answer without an org admin's own reach (`admits_without_reach`, the
     default pick and an org-wide read): fails when it leaves out a namespace a platform
     grant opens, or admits one past the grant's role or with no grant."""
     gate = authz.CachedGate(_operator(), ORG)
@@ -207,46 +197,50 @@ async def test_the_default_pick_counts_a_platform_grant_alone(
     assert not await gate.admits_without_reach(NS, Role.WRITER)
 
 
-async def test_a_members_grant_under_the_operators_subject_admits_nothing(
-    held: dict[tuple[str, str], dict[str, str]],
-) -> None:
-    """The member `sa:operator` of acme holds writer everywhere; the operator, who shares the
-    subject, holds no platform grant. Fails when the branch reads the bare subject."""
-    request_work.begin()
-    assert not await authz._platform_grant_admits(_operator(), Role.VIEWER, ORG, NS)
-    assert request_work.take_platform_access() == []
-
-
 @pytest.mark.parametrize(
-    ("case", "auth", "namespace"),
+    ("case", "namespace"),
     [
-        ("own org", _operator(), NS),
-        ("restricted namespace", _operator(), RESTRICTED),
-        ("collection", _operator(), COLLECTION),
-        ("scoped token", _operator(ns_roles=(("*", "admin"),)), NS),
-        ("acting for a subject", _operator(impersonated_by="gateway"), NS),
-        ("org admin of another org", _org_admin(OPS), NS),
+        ("no live platform grant", NS),
+        ("a missing namespace", "never-registered"),
+        ("a restricted namespace", RESTRICTED),
+        ("a collection", COLLECTION),
     ],
 )
-async def test_the_branch_falls_through_for_every_other_case(
-    held: dict[tuple[str, str], dict[str, str]], case: str, auth: AuthInfo, namespace: str
+async def test_the_branch_refuses_in_the_generic_words_with_no_fall_through(
+    held: dict[tuple[str, str], dict[str, str]], case: str, namespace: str
 ) -> None:
-    """A platform grant opens a standard namespace or a repository of another org to a
-    wielded platform admin, nothing else; the gate then goes on as for any token."""
-    _grant_operator(held, "writer")
-    held[(OPS, OPERATOR)] = {NS: "writer"}
-    org = OPS if case == "own org" else ORG
+    """The member `sa:operator` of acme holds writer everywhere, which the operator, who
+    shares the subject, never reads. Fails when the branch falls through to a reach of its
+    own, reads the bare subject, admits a restricted namespace or a collection, or words a
+    refusal by why it refused: the words of a missing name and an existing one are one."""
+    if case != "no live platform grant":
+        _grant_operator(held, "writer")
     request_work.begin()
-    assert not await authz._platform_grant_admits(auth, Role.VIEWER, org, namespace), case
+    said = await _refused(_operator(), Role.VIEWER, ORG, namespace)
+    assert said == f"principal 'sa:operator' cannot access 'acme/{namespace}'"
     assert request_work.take_platform_access() == []
 
 
-async def test_an_unreadable_classification_leaves_the_namespace_to_the_restricted_gate(
+async def test_an_unreadable_classification_refuses_fail_closed(
     held: dict[tuple[str, str], dict[str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _grant_operator(held, "writer")
     monkeypatch.setattr(directory_module, "_directory", _Directory(unreadable=True))
-    assert not await authz._platform_grant_admits(_operator(), Role.VIEWER, ORG, NS)
+    request_work.begin()
+    await _refused(_operator(), Role.VIEWER, ORG, NS)
+    assert request_work.take_platform_access() == []
+
+
+async def test_a_check_that_names_no_namespace_admits_platform_admin_alone(
+    held: dict[tuple[str, str], dict[str, str]],
+) -> None:
+    """Fails when an org-level check below platform_admin passes in another org: the op acts
+    on the org, which no grant consents to (`gates.OTHER_ORG_OPS` lists the ops whose
+    handlers ask the gate for each namespace instead)."""
+    _grant_operator(held, "writer")
+    await authz._check_other_org(_operator(), Role.PLATFORM_ADMIN, ORG, None)
+    for role in (Role.VIEWER, Role.WRITER, Role.ADMIN, Role.ORG_ADMIN):
+        assert "token is for another org" in await _refused(_operator(), role, ORG, None)
 
 
 async def test_check_authorized_and_the_cached_gate_keep_each_admitted_pair(
@@ -270,18 +264,18 @@ async def test_check_authorized_and_the_cached_gate_keep_each_admitted_pair(
 
     monkeypatch.setattr(grant_cache, "grant_map", counted)
     assert await gate.admits(NS, Role.VIEWER)
+    assert not await gate.admits(RESTRICTED, Role.VIEWER)
     assert request_work.take_platform_access() == [(ORG, NS)]
     assert reads == []
 
 
 async def test_a_branch_read_through_its_trunk_keeps_the_branch(
-    held: dict[tuple[str, str], dict[str, str]], monkeypatch: pytest.MonkeyPatch
+    held: dict[tuple[str, str], dict[str, str]],
 ) -> None:
-    """A viewer platform grant on the trunk, none on the branch, platform reach taken away:
-    the branch is read through its trunk. Fails when the audit pair names the trunk instead
-    of the namespace the operator read."""
+    """A viewer platform grant on the trunk, none on the branch: the branch is read through
+    its trunk. Fails when the audit pair names the trunk instead of the namespace the
+    operator read."""
     _grant_operator(held, "viewer")
-    monkeypatch.setattr(authz, "_platform_covers", _covers_nothing)
     request_work.begin()
     await authz.check_authorized(_operator(), Role.VIEWER, ORG, BRANCH)
     assert request_work.take_platform_access() == [(ORG, BRANCH)]
@@ -318,6 +312,16 @@ async def test_an_operators_platform_grant_on_a_repository_is_no_membership(
     monkeypatch.setattr(authz, "_is_code_namespace", lambda *_a: True)
     monkeypatch.setattr(authz, "_lookup_grant", lookup)
     assert not await member_writes.is_member(_operator(), ORG, NS)
+
+
+async def test_an_org_admin_of_another_org_reaches_nothing_here(
+    held: dict[tuple[str, str], dict[str, str]],
+) -> None:
+    """Fails when a token of another org that does not wield platform_admin is admitted by
+    the branch: it may not act in the org at all."""
+    _grant_operator(held, "writer")
+    with pytest.raises(PermissionError):
+        await authz.check_authorized(_org_admin(OPS), Role.VIEWER, ORG, NS)
 
 
 # ---- grants.create -----------------------------------------------------------------------
@@ -393,7 +397,7 @@ async def test_only_an_org_admins_own_token_gives_one(
 async def test_a_platform_admins_token_of_the_org_gives_none_on_its_host(
     classified: None,
 ) -> None:
-    """On the org's host a platform admin's token of the org counts as its org admin
+    """On the org's host a platform admin's token of the org counts as no role
     (`wielded_roles`): fails when the operator consents to its own access there."""
     caller = AuthInfo(
         subject=OPERATOR,
@@ -404,7 +408,7 @@ async def test_a_platform_admins_token_of_the_org_gives_none_on_its_host(
     )
     bound = org_host.bind(ORG)
     try:
-        assert Role.ORG_ADMIN in caller.wielded_roles
+        assert caller.wielded_roles == ()
         with acting_as(caller), pytest.raises(AuthInsufficientError, match="only an org admin"):
             await _check()
     finally:

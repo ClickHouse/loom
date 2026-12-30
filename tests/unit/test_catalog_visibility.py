@@ -28,25 +28,23 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, K
 from server.knowledge.store.catalog import stat_row
 from server.operations.base import Role
 
-MEMBER = Viewer(namespace_admin=False, platform_admin=False)
-ADMIN = Viewer(namespace_admin=True, platform_admin=False)
-PLATFORM = Viewer(namespace_admin=False, platform_admin=True)
-BOTH = Viewer(namespace_admin=True, platform_admin=True)
-VIEWERS = (MEMBER, ADMIN, PLATFORM, BOTH)
+MEMBER = Viewer(namespace_admin=False)
+ADMIN = Viewer(namespace_admin=True)
+VIEWERS = (MEMBER, ADMIN)
 
-# The rule as a table: (item_private, mirrored, admitted) and what MEMBER, ADMIN, PLATFORM
-# and BOTH see. An item every reader of the namespace sees is full; a mirrored item is
-# full when its access lists admit the reader, and to a platform admin; a namespace admin
-# sees any other by name; anyone else sees nothing.
+# The rule as a table: (item_private, mirrored, admitted) and what MEMBER and ADMIN see. An
+# item every reader of the namespace sees is full; a mirrored item is full when its access
+# lists admit the reader; a namespace admin sees any other by name; anyone else sees
+# nothing.
 RULE = {
-    (False, False, False): ("full", "full", "full", "full"),
-    (False, False, True): ("full", "full", "full", "full"),
-    (False, True, False): ("hidden", "name_only", "full", "full"),
-    (False, True, True): ("full", "full", "full", "full"),
-    (True, False, False): ("hidden", "name_only", "full", "full"),
-    (True, False, True): ("hidden", "name_only", "full", "full"),
-    (True, True, False): ("hidden", "name_only", "full", "full"),
-    (True, True, True): ("full", "full", "full", "full"),
+    (False, False, False): ("full", "full"),
+    (False, False, True): ("full", "full"),
+    (False, True, False): ("hidden", "name_only"),
+    (False, True, True): ("full", "full"),
+    (True, False, False): ("hidden", "name_only"),
+    (True, False, True): ("hidden", "name_only"),
+    (True, True, False): ("hidden", "name_only"),
+    (True, True, True): ("full", "full"),
 }
 
 
@@ -67,7 +65,7 @@ def test_visible_item_follows_the_rule(
 # A channel waiting for its notice has no copies, so no access list admits anyone: a
 # public one shows to every reader, a private one to an admin alone, whether its source is
 # mirrored or the reader admitted.
-PENDING = {False: ("full", "full", "full", "full"), True: ("hidden", "full", "full", "full")}
+PENDING = {False: ("full", "full"), True: ("hidden", "full")}
 
 
 @pytest.mark.parametrize(
@@ -106,7 +104,7 @@ def test_an_unverifiable_admin_grant_is_no_grant(
 
     monkeypatch.setattr(catalog.authz, "row_reach", row_reach)
     viewer = asyncio.run(catalog._viewer(None, "acme", "team"))
-    assert viewer == Viewer(namespace_admin=admin, platform_admin=False)
+    assert viewer == Viewer(namespace_admin=admin)
     assert asked == [("acme", "team", Role.ADMIN)]
 
 
@@ -114,8 +112,8 @@ def test_a_read_narrowed_to_an_audience_is_no_administrator_of_the_catalogue(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the catalogue reads a request narrowed to an audience as a namespace
-    admin or a platform admin, or asks the gate for the admin role to decide it, or when
-    a request for the caller alone that holds both roles reads as neither."""
+    admin, or asks the gate for the admin role to decide it, or when a request for the
+    caller alone that holds the role reads as a member."""
     asked: list[Any] = []
 
     async def row_reach(org: str, namespace: str, role: Role) -> bool | None:
@@ -123,11 +121,10 @@ def test_a_read_narrowed_to_an_audience_is_no_administrator_of_the_catalogue(
         return True
 
     monkeypatch.setattr(catalog.authz, "row_reach", row_reach)
-    monkeypatch.setattr(catalog.authz, "is_platform_admin", lambda auth: True)
     with bound(Reach(org="acme", audience=Audience("group", name="g", sent="group:g"))):
         assert asyncio.run(catalog._viewer(None, "acme", "team")) == MEMBER
     assert asked == []
-    assert asyncio.run(catalog._viewer(None, "acme", "team")) == BOTH
+    assert asyncio.run(catalog._viewer(None, "acme", "team")) == ADMIN
     assert asked == [("acme", "team", Role.ADMIN)]
 
 

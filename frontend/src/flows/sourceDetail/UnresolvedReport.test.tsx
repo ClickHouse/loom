@@ -3,8 +3,7 @@
  *  which keeps the last report and the focus meanwhile; the report as served, its counts shown
  *  as a result only once every link was walked; an older server's answer, a caller the
  *  server answers no report, a source with no report and one no longer listed each said
- *  in words, never as a count; and the panel shown only to the place's admin and a
- *  platform admin. */
+ *  in words, never as a count; and the panel shown only to the place's admin. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { KnowledgeSourceDetail, SourceCaller, UnresolvedReport as Report } from "../../lib/knowledgeSources";
@@ -30,9 +29,9 @@ const PLACE = { org: "dev", namespace: ROLE_NAMESPACE };
 const LIST = "/v1/knowledge.source.list";
 const callerOf = (role: TestRole): SourceCaller => ({
   subject: `${role}@example.com`,
-  admin: role === "admin" || role === "platform_admin",
-  writer: role !== "viewer",
-  platformAdmin: role === "platform_admin",
+  admin: role === "admin",
+  writer: role === "writer" || role === "admin",
+  orgAdmin: false,
   closed: false,
 });
 const ADMIN = callerOf("admin");
@@ -288,7 +287,7 @@ describe("Unresolved references", () => {
   });
 
   // Fails when a role the panel is not for sees it, or a role it is for cannot open it.
-  it("is shown in the Coverage section to an admin and a platform admin only", async () => {
+  it("is shown in the Coverage section to the place's admin only", async () => {
     const details = (role: TestRole) => () => (
       <SourceDetailsDialog
         org={PLACE.org}
@@ -303,7 +302,7 @@ describe("Unresolved references", () => {
     for (const role of ["viewer", "writer", "admin", "platform_admin"] as const) {
       await renderAsRoles(details(role), [role], async (_role, view) => {
         await view.findByRole("heading", { name: "Coverage" });
-        if (role === "viewer" || role === "writer") {
+        if (role !== "admin") {
           expect(view.queryByRole("button", { name: /Unresolved references/ }), role).toBeNull();
           return;
         }
