@@ -2373,6 +2373,28 @@ async def where(
     )
 
 
+async def where_stored(
+    params: dict[str, Any],
+    *,
+    org: str,
+    stored: Iterable[str],
+    table: str = "",
+    requested: bool = True,
+) -> str:
+    """`where` for a read of rows at the names they are stored under (`stored`), such as a
+    page's addresses: the scope of those names' targets (`naming.target_of`). A scope built
+    for a derived shadow's own name holds none of its label sets, since the loader reads
+    none for a reserved name, and admits every row of it. The stored names bind the read's
+    addresses alone."""
+    return await where(
+        params,
+        org=org,
+        targets={naming.target_of(n) for n in stored},
+        table=table,
+        requested=requested,
+    )
+
+
 async def terms(
     params: dict[str, Any],
     *,
