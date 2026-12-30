@@ -46,7 +46,7 @@ list or label condition could refuse. A report's own answer adds, for its caller
 the per-item items whose copy the caller's list admits now, the per-item decisions the
 caller is admitted to, and the items and decisions that carry a label the caller's label
 condition admits, and names how many in `caller_counted`. A copy whose access could not
-be checked now leaves out of it each per-item item drawn from it, each sampled decision
+be confirmed now leaves out of it each per-item item drawn from it, each sampled decision
 governed from it and each per-item item a per-item decision governed from it quotes, and
 the answer names in `caller_unchecked` how many of those items a figure might count.
 
@@ -57,8 +57,8 @@ list of the copy it was first said in), as private work (`caller_reviews`). So
 `precision_reviewed`, like the figures, counts a review of a decision the mirror stores,
 one drawn from a per-item item or one a narrowing moved there from the namespace, only
 for such a caller, and a caller its lists refuse reads what it would with no review. A
-decision whose review in the mirror a copy left unread, its access not checkable now, and
-on which no review read stands is counted in `precision_unread`.
+decision whose review in the mirror is left unread because a copy could not be confirmed
+now, and on which no review read stands, is counted in `precision_unread`.
 
 Every write waits until every live process runs `DECISION_STRATA_MIGRATION`: an older
 process's erasure and privacy purge have no step for the table.
@@ -1057,9 +1057,8 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
         + sum(r.outcome != "pending" for r in added)
         + caller.added
     )
-    # A precision item a copy left out may count once it is confirmed: one whose own copy it
-    # is counts in no figure now, whatever its review, and one only its decision's
-    # governing copy left out counts already while a review read stands on it.
+    # Left out by its own copy: no figure counts it now, whatever its review.
+    # Left out only by its decision's governing copy: a review already read scores it.
     unchecked = sum(
         adding.withheld(r) and (adding.own_withheld(r) or reviews.of(r).outcome == "pending")
         for r in precision
@@ -1164,7 +1163,7 @@ async def _caller_items(org: str, namespace: str, items: Sequence[Mapping[str, A
     missed. A per-item item drawn from another mirror is not added either, for the same
     reason. A copy past its source's recheck age with no live answer from the source is
     neither admitted nor refused, and its address, or the key of a decision governed from
-    it, is named unchecked. Raises BackendUnavailableError when a check could not read the
+    it, is named unconfirmed. Raises BackendUnavailableError when a check could not read the
     lists: a count it did not take is never read as a refusal."""
     precision = [r for r in items if r["item_kind"] == "precision" and r["memory_key"]]
     if not precision and not any(r["per_item"] for r in items):
@@ -1543,11 +1542,11 @@ async def _scored(
     set in the second half alone. A per-item item the caller's list refuses, or an item
     whose label the caller's condition leaves out, has no head here, so neither its turn
     map nor its text is read. A per-item item that a per-item decision quotes whose
-    governing item's copy could not be checked now is left out of the second half, its
+    governing item's copy could not be confirmed now is left out of the second half, its
     gold read neither as found nor as missed, unless the caller's read of the namespace
     keeps that decision too. Such an item is counted in the second half's `unchecked`
     when its settled gold holds a decision recall counts. So is a per-item item whose own
-    copy could not be checked now and that is not marked drifted, whose names are not
+    copy could not be confirmed now and that is not marked drifted, whose names are not
     read: when its gold holds such a decision as it settles, or as it would settle were
     every name its labels compare the same person's (`ds.anyone`)."""
     per_item_at = {ds.item_address(r) for r in rows if r["per_item"]}
@@ -1671,27 +1670,27 @@ async def _scored(
         if per_item
         else decision_sample.PerItemOn()
     )
-    # A per-item decision left out unchecked might pair with the gold of an item it quotes,
+    # A per-item decision left out unconfirmed might pair with the gold of an item it quotes,
     # so such an item's gold is read neither as found nor as missed; one the caller's read
     # of the namespace keeps too is the namespace's, and pairs there.
-    unchecked_on = {
+    unconfirmed_on = {
         (ns, uri)
         for d in decision_sample.not_held(found, mirrored.unconfirmed)
         for ns, uri, _, _ in d.quotes
     }
-    quoted_unchecked = {i for i in per_item if ds.item_address(by_item[i]) in unchecked_on}
-    checked = {i: item for i, item in caller_items.items() if i not in quoted_unchecked}
+    quoted_unconfirmed = {i for i in per_item if ds.item_address(by_item[i]) in unconfirmed_on}
+    kept = {i: item for i, item in caller_items.items() if i not in quoted_unconfirmed}
     added_found = [
-        *_placed(labelled_found, by_item, checked, names),
-        *_placed(decision_sample.not_held(found, mirrored.found), by_item, checked, names),
+        *_placed(labelled_found, by_item, kept, names),
+        *_placed(decision_sample.not_held(found, mirrored.found), by_item, kept, names),
     ]
     caller_half = await half(
         caller_settled,
-        checked,
-        [*_placed(stored_found, by_item, checked, names), *added_found],
+        kept,
+        [*_placed(stored_found, by_item, kept, names), *added_found],
         {d.id for d in added_found},
     )
-    quoted_counted = {i for i in quoted_unchecked if caller_settled.recall_counted([i])}
+    quoted_counted = {i for i in quoted_unconfirmed if caller_settled.recall_counted([i])}
     return stored_half, replace(caller_half, unchecked=len(own_unchecked | quoted_counted))
 
 

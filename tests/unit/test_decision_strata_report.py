@@ -1631,8 +1631,8 @@ def _real_checks(
     the mirror's decision `decision:k1` on COPY, that decision governing from `governing`,
     a plan (its read failed when `unread`) and a check that admits the copies of `opened`
     and whose read fails at its `fails`th call (none at 0). It withholds the copies of
-    `unconfirmed` as `ReadPlan.confirm` withholds a copy past its source's recheck age that
-    its source gave no live answer for. With `moved`, the namespace also holds the
+    `opened` that `unconfirmed` names, as `ReadPlan.confirm` withholds a copy the list
+    admits past its source's recheck age that its source gave no live answer for. With `moved`, the namespace also holds the
     mirror's edge, as a move copies it: under its key and memory id, on the mirror's
     document. The check runs its own reads as private work
     (`source_documents.admitted_copies`), so what it is handed is the plan alone."""
@@ -1695,7 +1695,7 @@ def _real_checks(
     async def admitted_copies(plan: Any, collection: str, copies: Any) -> list[Any]:
         seen.checked.append(plan)
         plan.failed = len(seen.checked) == fails
-        coverage_tally.add_withheld("recheck_unavailable", set(copies) & unconfirmed)
+        coverage_tally.add_withheld("recheck_unavailable", set(copies) & opened & unconfirmed)
         return [
             SimpleNamespace(document={"namespace": m, "source_uri": u})
             for m, u in copies
@@ -1905,7 +1905,10 @@ async def test_a_precision_item_whose_decision_check_went_unconfirmed_through_th
     if reviewed:
         world.reviews[(NS, own["memory_id"])] = Review("correct")
     _real_checks(
-        monkeypatch, governing=GOVERNING, opened=set(), unconfirmed=frozenset({(MIRROR, GOVERNING)})
+        monkeypatch,
+        governing=GOVERNING,
+        opened={(MIRROR, GOVERNING)},
+        unconfirmed=frozenset({(MIRROR, GOVERNING)}),
     )
 
     out = await app.handle_decision_sample(_input("report"))

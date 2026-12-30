@@ -455,13 +455,13 @@ def render_report(namespace: str, answer: Mapping[str, Any]) -> list[str]:
         lines += ["by source", *(f"  {row}" for row in _table(cells))]
     below = [_line(origin) for origin in answer.get("below_gate") or []]
     passed = [_line(origin) for origin in answer.get("public_default_origins") or []]
-    added = answer.get("caller_counted") or 0
+    added = _count(answer.get("caller_counted"))
     counted = "item or decision" if added == 1 else "items and decisions"
     left = _count(answer.get("caller_unchecked"))
-    held = "item is" if left == 1 else "items are"
+    noun = "item is" if left == 1 else "items are"
     unchecked = (
         [
-            f"{_line(left)} {held} left out because an access check could not be made now; "
+            f"{_line(left)} {noun} left out because an access check could not be made now; "
             "run the report again after the source syncs"
         ]
         if left
@@ -472,7 +472,7 @@ def render_report(namespace: str, answer: Mapping[str, Any]) -> list[str]:
             f"these figures also count {_line(added)} {counted} your access admits that not "
             "every admin reads; the stored report leaves them out"
         ]
-        if isinstance(added, int) and added > 0
+        if added
         else []
     )
     return [

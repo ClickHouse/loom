@@ -70,7 +70,8 @@ class OriginProgress(BaseModel):
     precision_reviewed: int = 0
     # Mined decisions drawn whose review in the namespace's mirror could not be read because
     # an access check could not be made now, and on which no review read stands:
-    # `precision_reviewed` counts them as not reviewed.
+    # `precision_reviewed` counts them as not reviewed. Which those are:
+    # docs/features/memory/decision-strata.md#per-item-items.
     precision_unread: int = 0
     # Documents drawn for the labelling sample.
     documents_drawn: int = 0

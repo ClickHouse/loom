@@ -434,8 +434,8 @@ is still live, since its head is not read; no name in its text is read either, s
 labels settle as they would were every name they compare the same person's: two labels
 that mark its owner at different spans count it.
 `get` answers 0, and each origin's progress counts the reviews it left unread in
-`precision_unread`; a read after the source syncs again counts them all. No reply names a
-per-item item's address.
+`precision_unread`; a later read, after the source syncs, reads those reviews. No reply
+names a per-item item's address.
 
 The answer adds per-item items only from the namespace's one live mirror, the one whose
 per-item decisions a read of the namespace folds in, and per-item decisions only from
