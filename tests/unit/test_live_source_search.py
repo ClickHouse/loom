@@ -479,8 +479,9 @@ def indexed(monkeypatch):
     return handler
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_delivered_live_answer_prevents_an_otherwise_recorded_gap(
-    native, indexed, monkeypatch
+    native, indexed, monkeypatch, budget_clock
 ):
     from server.knowledge.app import gaps
     from server.settings import settings
@@ -499,6 +500,7 @@ async def test_delivered_live_answer_prevents_an_otherwise_recorded_gap(
     assert len(misses) == 1
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     ("change", "leg"),
     [
@@ -510,7 +512,7 @@ async def test_delivered_live_answer_prevents_an_otherwise_recorded_gap(
     ],
 )
 async def test_a_live_search_that_cannot_answer_says_why_in_coverage(
-    native, indexed, monkeypatch, change, leg
+    native, indexed, monkeypatch, budget_clock, change, leg
 ):
     """Fails when a live search with no connected source to search, one that failed or
     ran out of time, or one whose hits failed or outlived their publication check is
@@ -552,8 +554,9 @@ async def test_a_live_search_that_cannot_answer_says_why_in_coverage(
     assert "store detail" not in output.model_dump_json()
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
-    native, indexed, tmp_path, monkeypatch
+    native, indexed, tmp_path, monkeypatch, budget_clock
 ):
     import httpx
     from loom.session_protection import AutomaticCaptureSuppressed, SessionProtection
@@ -1137,7 +1140,9 @@ def budget_clock(idle_clock, indexed, monkeypatch):
     """`search.query`'s latency budget on `idle_clock`: the clock a request's start, its
     budget and its provider waits are read on (`time.perf_counter`), and the instant the
     sections' deadline is made. Only a wait spends the budget then, and a wait the budget
-    leaves out spends none of it, whatever the host's load."""
+    leaves out spends none of it, whatever the host's load. A case that asserts an answer
+    with no source or section cut off takes this fixture: on the host's clocks a stalled
+    process cuts one."""
     real = indexed.BudgetDeadline
     monkeypatch.setattr(time, "perf_counter", idle_clock.monotonic)
     monkeypatch.setattr(indexed, "BudgetDeadline", lambda: real(made=idle_clock.monotonic()))
@@ -1331,8 +1336,9 @@ async def test_fifty_requests_with_one_source_that_never_answers(named, idle_clo
     assert asyncio.all_tasks() - before == set()
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_a_live_deadline_past_its_ceiling_is_served_at_it_and_named(
-    native, indexed, monkeypatch
+    native, indexed, monkeypatch, budget_clock
 ):
     monkeypatch.setattr(live_search.settings, "knowledge_live_search_timeout_max_s", 30.0)
     request = SearchInput(
@@ -1371,8 +1377,9 @@ async def test_sources_past_the_limit_read_source_limit_and_are_not_asked(named,
     assert {asked[2] for asked in named.asked} == {3}
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_sources_past_the_hit_budget_read_searched_and_leave_the_answer_complete(
-    named, indexed
+    named, indexed, budget_clock
 ):
     """Fails when a source that answered reads `cut_off` once the sources before it
     filled the budget: its quota only shares out `top_k`, so the answer stays complete."""
@@ -1395,8 +1402,9 @@ async def test_sources_past_the_hit_budget_read_searched_and_leave_the_answer_co
     assert output.coverage.complete
 
 
+@pytest.mark.asyncio(loop_scope="function")
 async def test_rows_outside_a_sources_scope_are_withheld_and_leave_the_answer_incomplete(
-    native, indexed, monkeypatch
+    native, indexed, monkeypatch, budget_clock
 ):
     """Fails when a row the member check rejected is served, goes uncounted, or leaves the
     answer complete: it took a place in the provider's one page, so the source may hold
@@ -1604,7 +1612,10 @@ async def test_a_leg_waiting_for_a_slot_past_the_search_budget_reads_budget(
     assert named.asked == []
 
 
-async def test_the_summary_view_of_sixteen_searched_sources_fits_its_bound(named, indexed):
+@pytest.mark.asyncio(loop_scope="function")
+async def test_the_summary_view_of_sixteen_searched_sources_fits_its_bound(
+    named, indexed, budget_clock
+):
     """Fails when the default coverage view lists each searched source's leg, which at
     `knowledge_live_search_max_sources` sources keeps the block above its bound; the full
     view lists them all."""

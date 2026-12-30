@@ -53,7 +53,7 @@ from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import reads
 from server.memory.store import user_corrections as store
-from server.memory.store.rows import MemoryRow, version_time
+from server.memory.store.rows import KeyInNamespace, MemoryRow, version_time
 from server.observability import degradations
 from server.operations.base import Role
 from server.tasks.app.run import run_goals
@@ -453,17 +453,28 @@ async def _settled(
 async def _stated_row(input: UserCorrectionsAcceptInput, key: str, owner: str) -> MemoryRow | None:
     """The one live row at the stated key the caller may read (`_readable_row`); None
     when the key is gone or live under several identities."""
-    from server.memory.app.update import live_rows_for_key
+    from server.memory.app.update import candidate_key, live_rows_for_key
 
     live = await live_rows_for_key(
         MemoryUpdateInput(org=input.org, namespace=input.namespace, memory_key=key),
         get_client(),
     )
-    return await _readable_row(input, str(live[0]["memory_id"]), owner) if len(live) == 1 else None
+    if len(live) != 1:
+        return None
+    return await _readable_row(
+        input,
+        str(live[0]["memory_id"]),
+        owner,
+        selected=(str(live[0]["namespace"]), candidate_key(live[0], key)),
+    )
 
 
 async def _readable_row(
-    input: UserCorrectionsAcceptInput, memory_id: str, owner: str
+    input: UserCorrectionsAcceptInput,
+    memory_id: str,
+    owner: str,
+    *,
+    selected: tuple[str, KeyInNamespace] | None = None,
 ) -> MemoryRow | None:
     """The live row `memory_id` the caller may read; None for any other id and for
     another person's person row, whose words are never copied or pinned."""
@@ -471,7 +482,8 @@ async def _readable_row(
         memory_id,
         scope=request_scope(),
         org=input.org,
-        namespace=input.namespace,
+        namespace=selected[0] if selected is not None else input.namespace,
+        at_key=selected[1] if selected is not None else None,
         fresh=True,
         strong=True,
     )

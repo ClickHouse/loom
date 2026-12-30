@@ -6,9 +6,10 @@ beside the leg's `NOT IN loom.memory FINAL` and its parent dates, classes and pr
 flag). The rows are written to the test ClickHouse and to a Postgres database of the
 test's own: a key's session copies, another user's copy and a deleted head, read by a
 whole-namespace and a scoped reader; a memory.set chunk and a chunk of a key held in other
-sessions, under their classes and attestations, and parents in the namespace's shadow
-under label sets the reader does or does not read. Each head is stored as a commit stores
-it, without the fields at their default (`pg_memory.sparse_row`)."""
+sessions, under their classes and attestations, read by a reader of every session and by
+one bounded to a set of them, and parents in the namespace's shadow under label sets the
+reader does or does not read. Each head is stored as a commit stores it, without the
+fields at their default (`pg_memory.sparse_row`)."""
 
 from __future__ import annotations
 
@@ -34,6 +35,8 @@ from tests.unit.test_chunk_leg_pg_heads import (
     _SERVED,
     _SERVED_CLASSES,
     _SERVED_HELD,
+    _SERVED_IN_SET,
+    _SESSION_SET,
     _SHADOW,
     _SHADOW_CHUNKS,
     _SHADOW_PARENTS,
@@ -158,14 +161,22 @@ _COPIES = [
 
 
 @pytest.mark.parametrize(
-    ("scope", "copies"), [({}, 3), ({"uid": "u1"}, 2), ({"uid": "u1", "sid": "s1"}, 1)]
+    ("scope", "copies"),
+    [
+        ({}, 3),
+        ({"user_id": "u1"}, 2),
+        ({"user_id": "u1", "session_id": "s1"}, 1),
+        ({"session_ids": ["s1", "s3"]}, 2),
+        ({"user_id": "u1", "session_ids": ["s2", "s3"]}, 1),
+    ],
 )
 async def test_usage_rows_answer_as_the_clickhouse_statement(
-    stores: tuple[Any, Any], ch_client: Any, scope: dict[str, str], copies: int
+    stores: tuple[Any, Any], ch_client: Any, scope: dict[str, Any], copies: int
 ) -> None:
     from server.core import label_scope
     from server.core.label_scope import LabelScope
     from server.memory.app.search.payload import _usage_rows_sql
+    from server.memory.domain.search_sql import user_session_bounds
 
     conn, ch = stores
     org = unique_org("search-heads-usage")
@@ -183,11 +194,19 @@ async def test_usage_rows_answer_as_the_clickhouse_statement(
             for r in rows
         }
 
-    params = {"org": org, "keys": keys, **scope}
+    params: dict[str, Any] = {"org": org, "keys": keys}
+    bounds = user_session_bounds(
+        scope.get("user_id"), scope.get("session_id"), scope.get("session_ids", []), params, ""
+    )
     names = label_scope.namespaces_sql(LabelScope(targets=tuple(nss)), params)
-    on_clickhouse = await ch.query_all(_usage_rows_sql(scope, names), params)
+    on_clickhouse = await ch.query_all(_usage_rows_sql(bounds, names), params)
     on_postgres = await pg_memory.usage_rows(
-        org, nss, keys, user_id=scope.get("uid"), session_id=scope.get("sid")
+        org,
+        nss,
+        keys,
+        user_id=scope.get("user_id"),
+        session_id=scope.get("session_id"),
+        session_ids=scope.get("session_ids", []),
     )
     assert by_key(on_postgres) == by_key(on_clickhouse)
     assert len(by_key(on_clickhouse)[("n", "k1")][0]) == copies  # k1's live copies in scope
@@ -199,14 +218,15 @@ async def test_a_counter_row_raises_the_usage_rows_evidence(
     conn, _ch = stores
     org = unique_org("search-heads-counter")
     await _write(ch_client, conn, org, _COPIES[:1])
-    (row,) = await pg_memory.usage_rows(org, ["n"], ["k1"])
+    everyone: dict[str, Any] = {"user_id": None, "session_id": None, "session_ids": []}
+    (row,) = await pg_memory.usage_rows(org, ["n"], ["k1"], **everyone)
     await conn.execute(
         "INSERT INTO loom.memory_usage_counters (org, namespace, memory_id, evidence_count, "
         "recall_count) VALUES ($1, 'n', $2, 40, 0)",
         org,
         uuid.UUID(row["mids"][0]),
     )
-    (counted,) = await pg_memory.usage_rows(org, ["n"], ["k1"])
+    (counted,) = await pg_memory.usage_rows(org, ["n"], ["k1"], **everyone)
     assert (row["evidence_count"], counted["evidence_count"]) == (2, 40)
 
 
@@ -260,8 +280,26 @@ def _vector(cos: float) -> list[float]:
     return [cos, (1 - cos * cos) ** 0.5] + [0.0] * 3070
 
 
+@pytest.mark.parametrize(
+    ("bound", "expected"),
+    [
+        (
+            {},
+            [
+                (*dated, cls, held)
+                for dated, cls, held in zip(_SERVED, _SERVED_CLASSES, _SERVED_HELD, strict=True)
+            ],
+        ),
+        ({"session_ids": _SESSION_SET}, _SERVED_IN_SET),
+    ],
+    ids=["every_session", "session_set"],
+)
 async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
-    stores: tuple[Any, Any], ch_client: Any, monkeypatch: pytest.MonkeyPatch
+    stores: tuple[Any, Any],
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    bound: dict[str, Any],
+    expected: list[tuple[str, str, str, str, bool]],
 ) -> None:
     """The unit fixture's parents and chunks, with those of the namespace's shadow, for a
     reader of the shadow's set 7: a chunk is judged by its parent's head in the namespace
@@ -269,7 +307,8 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
     namespace served, the shadow chunk of `hid` is dropped for its parent's head there,
     which the reader's labels hide, and the shadow chunk of `open` is served for its
     parent's head there, under the set 7 the reader reads, and takes the date of its key's
-    one row, that parent."""
+    one row, that parent. A read bounded to a set of sessions dates, classes and holds a
+    chunk by the heads of its parent's key in those sessions alone, in both modes."""
     from server.core import label_scope
     from server.core.label_scope import LabelScope
     from server.memory.app.retrieval.chunks import _search_memory_chunks
@@ -399,6 +438,7 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
         query_text="harbor binoculars",
         top_k=_TOP_K,
         label=reader,
+        **bound,
     )
 
     async def served() -> list[tuple[str, str, str, str, bool | None]]:
@@ -418,7 +458,4 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
     on_clickhouse = await served()
     monkeypatch.setattr(pg, "enabled", lambda: True)
     assert await served() == on_clickhouse
-    assert on_clickhouse == [
-        (*dated, cls, held)
-        for dated, cls, held in zip(_SERVED, _SERVED_CLASSES, _SERVED_HELD, strict=True)
-    ]
+    assert on_clickhouse == expected
