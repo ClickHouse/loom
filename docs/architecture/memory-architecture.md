@@ -3302,8 +3302,9 @@ carries no label that names a namespace, and so is the row it is written with.
 kind's row refuses one stored apart (`label_too_wide`, `detail.cause` `record`) before
 anything is stored: a `memory.set` path (`memory.set`, `memory.pin`, `memory.bulk_set`'s
 labelled entries, the kind and decision ops, `decision.review`'s corrections and accepted
-revisions, an accepted user correction's write, a curated document's import), each of which
-sets `MemorySetInput._kind_row` (judged again by the type a classify hook gives), whose
+revisions, an accepted user correction's write, a curated document's import, a correction
+plan's item, a kept row's disclosure copy), each of which sets `MemorySetInput._kind_row`
+(judged again by the type a classify hook gives), whose
 label, joined with that of the version of the key it is served, is stored apart
 (`write._set_fetch_existing`), and again by its final type and tags when a held
 restatement keeps the held head's type (`_as_held`), and a revision
@@ -3312,11 +3313,13 @@ request, a pipeline's) or a restore (`memory.restore`, an Undo) of such a row st
 shadow (`labels.refuse_kind_row_in_shadow`), which names no namespace. The record is not
 filtered by its row's label alone either: a record read judges it by its writer's memory
 row at the key (`record_query.hidden_records`), so the reason is the pairing, which reads
-the namespace's versions. `memory.move`, the copies (`memory.copy_to`,
-`memory.cross_promote`, a copy rule's run) and the server's rewrites (a correction plan's
-`revise`, a curator's rewrite) set no flag and still store a kind's row in the shadow when
-their label is stored apart, until they refuse it too, and an in-process copy of a stored
-row (a touch, a tombstone) keeps it where it is. Such a row pairs with no
+the namespace's versions. `memory.move` and the copies (`memory.copy_to`,
+`memory.cross_promote`, a copy rule's run) set no flag and still store a kind's row in the
+shadow when their label is stored apart, `namespace.restore` writes a snapshot's rows under
+the names they were stored under, and an in-process copy of a stored row (a touch, a
+tombstone) keeps it where it is. A curator draft's promotion and rewrite store a `semantic`
+row only where the reviewer is served no live row, so they store no kind's row. Such a row
+pairs with no
 record: a move's source records stay at the old key, retired when the move deletes the
 source, and paired with that key's versions under the target; a copy writes no record; and
 the destination key's records stay paired with its target versions, so a redaction of the

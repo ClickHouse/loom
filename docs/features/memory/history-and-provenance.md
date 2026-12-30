@@ -1216,8 +1216,8 @@ live head of that time. The redacted version row stays as the marker. A record a
 its record op writes with it are stored in the namespace itself: a write of a decision's
 or another kind's row under a label apart from the namespace is refused
 (`label_too_wide`). A `memory.move`, a copy (`memory.copy_to`, `memory.cross_promote`, a
-copy rule's run) or a server rewrite (a correction plan's `revise`, a curator's rewrite)
-can still store such a row in the derived shadow, where it pairs with no record. A record
+copy rule's run) or a `namespace.restore` can still store such a row in the derived
+shadow, where it pairs with no record. A record
 goes with the version it was written with among the key's versions under the target,
 found by its stamp and the text it states, once that version is redacted, by this call or
 an earlier one, and is not of the live head's run of copies. The record of a version no

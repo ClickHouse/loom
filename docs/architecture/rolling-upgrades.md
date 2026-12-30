@@ -28551,8 +28551,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       client that reads the refusal saves the text under a type of no kind, or from a call
       that reads none of the label. A row N-1 stored in the shadow stays: N serves,
       deletes and redacts it and refuses to revise or restore it, and `memory.move`, the
-      copies (`memory.copy_to`, `memory.cross_promote`, a copy rule's run) and a
-      correction plan's item still store one there on both builds. N's `memory.redact`
+      copies (`memory.copy_to`, `memory.cross_promote`, a copy rule's run) and
+      `namespace.restore` still store one there on both builds. N's `memory.redact`
       reads a kind's records under the target, whichever name holds the redacted
       version, and pairs them with the target's versions alone. A record N-1 wrote
       beside a shadow row states a text no target version holds, so N pairs it with no
@@ -28569,22 +28569,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_redact_kind_records.py` check N's side, and the mixed-version
       gate does not check this rule.
 
-1112. **A correction plan's item on a decision's or another kind's row refuses a label
-      stored apart** (no migration, no setting, no wire field; no stored row changes
-      shape; `correction_plan.item_write`). An item of a plan writes under its row's
-      type, with the label of the version its writer is served. Where that row is a
+1112. **A correction plan's item and a kept row's disclosure copy refuse a decision's or
+      another kind's row stored apart** (no migration, no setting, no wire field; no
+      stored row changes shape; `correction_plan.item_write`,
+      `disclose_row._publish_copy`). Both write through `memory.set` under their row's
+      type and tags, with the label of the version their writer is served, and for a
+      disclosure the kept row's label without its kept entry. Where that row is a
       decision's, a requirement's, a hypothesis's or an experiment's, or is tagged a
-      decision, and the version served stands in the derived shadow, N's plan check
-      (`knowledge.corrections.close` with a plan) refuses the item 422 `label_too_wide`,
-      `detail.cause` `record`, and `knowledge.corrections.apply` records it `refused`
-      with `VALIDATION_FAILED` and `reason: "label_too_wide"`; nothing is stored. N-1
-      stores the row's next version in the shadow and records the item `applied`. So
-      during the upgrade a plan on such a row is stored by one build and refused by the
-      other, and its accept publishes the item on N-1 and refuses it on N, by the
-      replica that answers; a plan N-1 stored is refused at its accept on N. A version
-      N-1 stored in the shadow stays, and N refuses a plan item on it. A plan on such a
-      row served under the namespace, and one on a row of another type, are answered
-      alike on both builds. A rollback needs no step.
+      decision, and the row would be stored in the derived shadow, N refuses it 422
+      `label_too_wide`, `detail.cause` `record`: the plan's check
+      (`knowledge.corrections.close` with a plan) names the item;
+      `knowledge.corrections.apply` records the item `refused` with `VALIDATION_FAILED`
+      and `reason: "label_too_wide"`; the confirm of `memory.update_by_id` with
+      `disclosure` copies and records nothing. N-1 stores the row's next version in the
+      shadow, records the item `applied` and records the disclosure. So during the
+      upgrade such a plan is stored by one build and refused by the other, its accept
+      publishes the item on N-1 and refuses it on N, and such a disclosure is published
+      on N-1 and refused on N, by the replica that answers; a plan N-1 stored is refused
+      at its accept on N. A version N-1 stored in the shadow stays, and N refuses a plan
+      item on it. A write whose served version stands under the namespace, and one of a
+      row of another type, is answered alike on both builds. A rollback needs no step.
       `tests/unit/test_label_one_version.py` checks N's side; the mixed-version gate
       does not check this rule.
 

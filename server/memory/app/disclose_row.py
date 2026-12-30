@@ -14,7 +14,8 @@ rewritten in place without its items (`declassify.drop_items`); a kept row is co
 the target as a write of its key over memory.set's path, which stores the copy's label
 without the items or the kept entry once it is settled over the version it revises, and
 retires no kept row, so the kept row stays as it was; a copy the target already states in
-another row stores nothing and is refused (409 `already_stated`). The call publishes the row
+another row stores nothing and is refused (409 `already_stated`), and a copy of a kind's
+row that would be stored apart is refused (422 `label_too_wide`). The call publishes the row
 as it is: a change to the row beside the disclosure is refused, and `dry_run` previews a
 disclosure, or a share (`share.asks_share`), never a revision.
 """
@@ -223,7 +224,10 @@ async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...])
     already, which stores nothing, so there is nothing to record.
 
     A kept row whose label also names namespaces is copied into the target's shadow, under
-    the kept row's own name: there the copy is that row's next version."""
+    the kept row's own name: there the copy is that row's next version. A decision's or
+    another kind's row whose copy would be stored there is refused 422 `label_too_wide`,
+    cause `record`, as memory.set refuses one (`MemorySetInput._kind_row`): its typed
+    record is stored in the namespace."""
     held = fenced_class(row.source_class)
     copy = set_input_from_row(
         row,
@@ -242,6 +246,7 @@ async def _publish_copy(row: MemoryRow, target: str, items: tuple[ItemRef, ...])
         label_rules.LabelSet(entries, removed, "person", "person")
     )
     copy._disclosed = items
+    copy._kind_row = labels.is_kind_row(copy.memory_type, copy.tags)
     out = await handle_memory_set(copy, op=OP, retry_what="the publication")
     if out.noop:
         raise disclosure.already_stated(target, out.merged_into_key)

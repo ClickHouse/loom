@@ -921,9 +921,10 @@ class MemorySetInput(
     # record is stored in the namespace, so a label stored apart refuses it
     # (`write._set_fetch_existing`). Set by the record ops, by a caller's write of a kind
     # type (memory.set, memory.pin, a labelled memory.bulk_set entry, a section of
-    # memory.import_curated), by an accepted user correction's write and a correction
-    # plan item's (`labels.is_kind_row`, `correction_plan.item_write`) and again by the
-    # type a classify hook gives; an in-process copy of a stored row, memory.move and the
+    # memory.import_curated), by an accepted user correction's write, a correction plan
+    # item's (`correction_plan.item_write`) and a kept row's disclosure copy
+    # (`disclose_row._publish_copy`), each by `labels.is_kind_row`, and again by the type
+    # a classify hook gives; an in-process copy of a stored row, memory.move and the
     # copies set none.
     _kind_row: bool = PrivateAttr(default=False)
     # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for

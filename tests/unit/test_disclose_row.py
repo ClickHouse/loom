@@ -149,6 +149,7 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         source_trace="",
         source_class="asserted",
         memory_type="fact",
+        tags=[],
         valid_at=None,
         valid_to=None,
         sensitivity="",
@@ -187,7 +188,12 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     monkeypatch.setattr(disclose_row, "_read_row", read_row)
     monkeypatch.setattr(disclose_row, "gate_row", gate)
     monkeypatch.setattr(disclose_row.labels, "revised_row", revised)
-    monkeypatch.setattr(disclose_row, "set_input_from_row", lambda r, **kw: SimpleNamespace(**kw))
+    # The input carries the row's type and tags, as `set_input_from_row` copies them.
+    monkeypatch.setattr(
+        disclose_row,
+        "set_input_from_row",
+        lambda r, **kw: SimpleNamespace(memory_type=r.memory_type, tags=list(r.tags), **kw),
+    )
     monkeypatch.setattr(disclose_row, "handle_memory_set", write)
     monkeypatch.setattr(disclose_row.publish_requests, "close_on_disclosure", close_on_disclosure)
     monkeypatch.setattr(disclosure.labels, "request_person", lambda: PERSON)
