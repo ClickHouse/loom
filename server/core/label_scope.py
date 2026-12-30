@@ -1215,7 +1215,10 @@ class LabelScope:
     def leaves_out(self, target: str) -> bool:
         """Whether the condition leaves out rows of `target` itself, beyond its name: a
         read through a namespace's clusters, whose probed clusters are the query's nearest
-        whatever the reader may see in them, scans it."""
+        whatever the reader may see in them, scans it. A derived shadow that is not one
+        of the targets always has rows left out: they are kept by label set (`admits`)."""
+        if naming.is_shadow(target) and target not in (self.targets or ()):
+            return True
         return self.summary_unread or self.shadows_only or bool(self.unheld.get(target))
 
     @property

@@ -551,6 +551,37 @@ async def test_the_limit_counts_a_change_filed_a_moment_ago(
     assert counts == [True, True]  # the second refusal is answered from memory
 
 
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"namespace": "n~derived"},
+        {"memory_key": "other"},
+        {"session_id": "other"},
+        {"user_id": "other"},
+        {},
+    ],
+)
+async def test_a_request_by_key_never_targets_a_different_copy_of_the_id(
+    monkeypatch: pytest.MonkeyPatch, changed: dict[str, str]
+) -> None:
+    from server.memory.app import update
+
+    original = _head()
+    returned = _head(**changed)
+
+    async def candidates(*_: Any) -> list[dict[str, Any]]:
+        return [original.model_dump()]
+
+    async def heads(*_: Any, **__: Any) -> dict[str, MemoryRow]:
+        return {_MID: returned}
+
+    monkeypatch.setattr(update, "live_rows_for_key", candidates)
+    monkeypatch.setattr(app, "get_client", object)
+    monkeypatch.setattr(app.reads, "heads_by_ids", heads)
+    found = await app._head_at_key("o", "n", original.memory_key)
+    assert found == (None if changed else original)
+
+
 async def test_an_audience_is_shown_only_the_memories_it_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

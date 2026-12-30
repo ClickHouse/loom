@@ -19,6 +19,7 @@ from pydantic import ValidationError
 
 from server.code.api.models_search import CodeAskInput, CodeSearchInput, CodeSearchOutput
 from server.code.app import search as cs
+from server.code.app.search import entries
 from server.code.app.search import rerank as cs_rerank
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
@@ -35,12 +36,18 @@ _QUESTION = "where do we retry uploads"
 
 
 def _search(
-    model: Any, query: str = ISSUE, *, pick_model: str = "pick-model", top_k: int = 4, **kw: Any
+    model: Any,
+    query: str = ISSUE,
+    *,
+    pick_model: str = "pick-model",
+    top_k: int = 4,
+    fusion_signals: bool = False,
+    **kw: Any,
 ) -> Any:
     with (
         patch.multiple(
             settings,
-            code_fusion_signals=False,
+            code_fusion_signals=fusion_signals,
             code_search_pr_leg="off",
             code_search_file_saturation=0.5,
             code_search_pick_model=pick_model,
@@ -105,6 +112,31 @@ def test_a_supported_source_pick_is_explicit_and_independent_of_page_size() -> N
         assert not result.retrieval_work.get("inline_rerank_used")
         assert "source_picks=2" in result.score_explanation
         assert _page(result) == ["a1", "a2", "b1", "a3"][:k]
+
+
+def test_a_source_pick_survives_package_entries_the_deadline_cut() -> None:
+    async def stalled(*_a: Any) -> Any:
+        await asyncio.sleep(30)
+
+    rows = tuple({**r, "path": r["path"].replace(".py", ".ts")} for r in ChunkRepo.rows)
+    model = _picks(3)
+    with (
+        patch.object(ChunkRepo, "rows", rows),
+        patch.object(entries, "_indexed_entries", stalled),
+    ):
+        result = _search(
+            model,
+            _LOCATE,
+            top_k=3,
+            rerank_endpoint="builtin:pick",
+            allow_source_pick=True,
+            fusion_signals=True,
+            deadline_ms=400,
+        )
+    assert not model.calls
+    assert result.retrieval_work["source_picks"] == 2
+    assert result.partial
+    assert result.partial_reason == "deadline 400 ms: package entries cut at the deadline"
 
 
 def test_one_source_match_and_its_other_chunks_still_need_the_model() -> None:

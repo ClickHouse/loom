@@ -777,9 +777,14 @@ resolved failure row leaves 30 days after its resolve (the table's TTL); an aban
 follows and audit row) is shielded from cancellation, and a cancelled pass ends only once
 it has finished. A flag is
 `mark_peers_conflicted`; a clear removes the pair from each side's `conflict_with`, and a
-row left with no flag is `active` again, on its vector row too. One hash-only
-`memory.conflict_resolver` audit row per judged row that changed memory lists the pairs,
-actions, verdicts and confidences, never the text.
+row left with no flag is `active` again, on its vector row too. The hash-only
+`memory.conflict_resolver` audit row lists actions, verdicts and confidences.
+It omits the claims and the model's explanation. When two memories already
+flag each other and the general policy leaves them alone, the resolver can
+record a reason with `action: nothing`. It checks both versions, flags and
+protections under the key locks. A comparison that can only explain a flag
+cannot retire either memory under a policy change. An omitted answer adds
+no comparison.
 
 **Invariants.**
 
@@ -2954,30 +2959,34 @@ plain `memory.set` or `memory.bulk_set` takes no lock under either authority, so
 sides check again after their insert, and a write after the named version stays whichever
 lands first. The delete stamps the version it removed in its tombstone's `source_trace`
 (`memory.delete_version:<v>`, or `memory.withdraw_version:<v>` for a withdrawal, below).
-Only that tombstone carries the marker; every other version
-drops it (restore, move, the cross-namespace copies), a `namespace.rollback` keeps it only
-on a tombstone, and no caller may write it (`memory.set`, `memory.bulk_set` and
-`profile.set` answer 422). The delete then reads the key's newest version other than its
-own tombstone after writing it. A live row means the key moved on (`version_changed`); one
-below the tombstone, a plain write between the check and the tombstone, is written back
-above it, at a version above the tombstone whatever the writing host's clock reads.
-Another remover's tombstone (a delete, a sweep, a dedup or a conflict resolution) means it
-removed the key (`found=false`); one below this tombstone is written back above it,
-stamped as this delete's own tombstone, unless this delete's tombstone already carries
-every column of that row a copy would carry, the remover's own stamps aside (that remover
-took the very row it checked), so a restore brings back the row it removed and a write
-after it lifts over the copy as over this tombstone. Under the Postgres authority the delete
-reads the key's history once ClickHouse holds every row of the key committed (a write can
-answer at its commit, before ClickHouse has its row). The delete's own call does not wait
-for its own tombstone, which the check sets aside; a retry and the background worker do,
-since they look for it. Other keys' rows are neither waited for nor published by the wait,
-which publishes only the key's own rows whose delivery lease ran out. A wait that runs out
-answers 503 and leaves the check owed. The worker's checks of one pass share one wait
-budget: once it is spent, a check whose key is still unpublished fails at once rather than
-hold the key's lock through a wait of its own. A write below the head never becomes the head
-there, so a row is copied back only when the head is this delete's tombstone, and only over
-that very head: a write since refuses the copy. The delete's own call runs its check again
-and answers 503 only after a second refusal; a retry or the worker leaves it owed.
+Only that tombstone carries the marker; every other version drops it (restore, move, the
+cross-namespace copies), a `namespace.rollback` keeps it only on a tombstone, and no
+caller may write it (`memory.set`, `memory.bulk_set` and `profile.set` answer 422). The
+delete then reads the key's newest version other than its own tombstone after writing it.
+A live row means the key moved on (`version_changed`); one below the tombstone, a plain
+write between the check and the tombstone, is written back above it, at a version above
+the tombstone whatever the writing host's clock reads. Another remover's tombstone (a
+delete, a sweep, a dedup or a conflict resolution) means it removed the key
+(`found=false`); one below this tombstone is written back above it, stamped as this
+delete's own tombstone, unless this delete's tombstone already carries every column of
+that row a copy would carry, the remover's own stamps aside (that remover took the very
+row it checked), so a restore brings back the row it removed and a write after it lifts
+over the copy as over this tombstone. A newest version the caller's label scope leaves out
+answers `found=false`, live or a tombstone, and is still written back, and every answer of
+a key that moved on leaves its statement counts and bytes read out of `Server-Timing` and
+its ledger row ([labels](labels.md#one-current-version-per-key)). Under the Postgres
+authority the delete reads the key's history once ClickHouse holds every row of the key
+committed (a write can answer at its commit, before ClickHouse has its row). The delete's
+own call does not wait for its own tombstone, which the check sets aside; a retry and the
+background worker do, since they look for it. Other keys' rows are neither waited for nor
+published by the wait, which publishes only the key's own rows whose delivery lease ran
+out. A wait that runs out answers 503 and leaves the check owed. The worker's checks of
+one pass share one wait budget: once it is spent, a check whose key is still unpublished
+fails at once rather than hold the key's lock through a wait of its own. A write below the
+head never becomes the head there, so a row is copied back only when the head is this
+delete's tombstone, and only over that very head: a write since refuses the copy. The
+delete's own call runs its check again and answers 503 only after a second refusal; a
+retry or the worker leaves it owed.
 
 Only when the key did not move on does the delete stand and retire the removed version's
 vectors and chunks: every chunk row its value's passages can hold (`passage_identities`:
@@ -3043,9 +3052,18 @@ run. A tombstone the fence refuses leaves neither, and a check is never owed wit
 record a retry or the worker finishes it under ([governance
 journal](governance-journal.md#the-write-rule)). A protection placed since the call's
 own check refuses the tombstone in its checks, and that refusal is the call's answer,
-not a 503, since nothing is owed. A pending proposal that replaced the head since the
-read is refused there too (403), and the delete reconciles the key as for a head that
-moved. If the check's insert fails, the call
+not a 503, since nothing is owed. An org move's refusal before the tombstone is the
+answer too (`ORG_MOVING`): of the record or the check row on ClickHouse, or of the
+tombstone's commit under Postgres, which takes the record and the check's job with it.
+No tombstone was sent and no check is owed, though on ClickHouse the record may stand
+when the move refused the check row. A move's refusal of the ClickHouse tombstone itself
+comes once the check is owed, so the call answers the 503. A pending proposal that
+replaced the head since the read is refused there too (403), and the delete reconciles
+the key as for a head that moved. The tombstone the reconciliation writes answers the
+same way: a refusal of it in its checks (423, 403), of its record, or by an org move of
+its record, its check row or its commit, is the call's answer, since no tombstone of the
+call went. A refusal met later in the reconciliation, once its tombstone may stand,
+answers the 503. If the check's insert fails, the call
 answers the same 503 as below: nothing is deleted unless the insert committed anyway, and
 then a retry or the worker finishes the delete. If the tombstone's insert or the read
 after it fails, the delete answers 503 and retires nothing. The transport audits only a
@@ -3075,16 +3093,17 @@ retry's tombstone of the same version when one committed, or writes one first wh
 came after the removed version, at a new version so the namespace's watermark moves, and
 then runs as after any tombstone: the delete finishes. When the key moved on, it writes
 nothing and answers `version_changed` (a live row) or `found=false` (another remover's
-tombstone). An insert that timed out can still commit late: every tombstone aimed at the
-same version (a late or retried insert, or a copy written back) is this same delete, so
-the check judges the newest version other than those, writes a live one back above all of
-them, and copies another remover's tombstone on top unless the newest of them already
-carries that row in the same sense. A retry of the same delete runs the owed check and
-answers as the delete would have (when the tombstone's insert is what failed, the retry
-finds the row live and deletes it again); otherwise the `delete_version_check` worker runs
-it under the key lock (`memory/workers/delete_version_check.py`), by default within about
-six minutes (a 60-second grace, then a pass at most 300 seconds later). Until the check
-runs, `memory.get` and the list ops read the key as deleted (as live, when the tombstone's
+tombstone, or in a request a head the caller's label scope leaves out). An insert that
+timed out can still commit late: every tombstone aimed at the same version (a late or
+retried insert, or a copy written back) is this same delete, so the check judges the
+newest version other than those, writes a live one back above all of them, and copies
+another remover's tombstone on top unless the newest of them already carries that row in
+the same sense. A retry of the same delete runs the owed check and answers as the delete
+would have (when the tombstone's insert is what failed, the retry finds the row live and
+deletes it again); otherwise the `delete_version_check` worker runs it under the key lock
+(`memory/workers/delete_version_check.py`), by default within about six minutes (a
+60-second grace, then a pass at most 300 seconds later). Until the check runs,
+`memory.get` and the list ops read the key as deleted (as live, when the tombstone's
 insert failed), search can still return the removed value from its vectors and chunks, and
 a write the tombstone hid is not served; it comes back when the check runs. A write that
 lands under such a tombstone, aimed at an older version, writes itself again above it.

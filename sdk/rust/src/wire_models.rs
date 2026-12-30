@@ -42869,6 +42869,8 @@ pub struct ConflictCandidateMemory {
     pub value: Value,
     pub pinned: bool,
     pub created_at: String,
+    #[serde(default = "default_conflict_candidate_memory_source_class")]
+    pub source_class: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48973,6 +48975,12 @@ pub struct CuratorCorrectionLink {
 pub struct CuratorFinding {
     pub memory_id: String,
     pub memory_key: String,
+    #[serde(default = "default_curator_finding_agent")]
+    pub agent: Option<String>,
+    #[serde(default = "default_curator_finding_user_id")]
+    pub user_id: Option<String>,
+    #[serde(default = "default_curator_finding_session_id")]
+    pub session_id: Option<String>,
     pub code: String,
     pub title: String,
     #[serde(default = "default_curator_finding_count")]

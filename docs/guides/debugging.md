@@ -41,8 +41,10 @@ outside a private check or a lookup such as `memory.get_by_id` clears the row's 
 report a missing ID. Loom also omits them for `audit.list` when the filters allow
 `memory.sensitive_read`, even if the page is empty, for `memory.list` with
 `instruction_state` and for `memory.instructions_sync`, whose statements depend on
-instruction-file refs of memories the caller is not served, and for
-`memory.instructions_plan`, whose statements depend on rules the caller is not served.
+instruction-file refs of memories the caller is not served, for
+`memory.instructions_plan`, whose statements depend on rules the caller is not served,
+and for `memory.delete_version` when the key moved on after the caller's read or its
+recovery reads the key's head.
 A missing run in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
@@ -64,16 +66,17 @@ request and of a marked one carries the same figures as `out_provider_wait_ms`,
 `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
 
 A request that Loom omits the database details for because of a live mirror, a cleared
-namespace, `audit.list` or instruction-file refs (above) is a held request, over HTTP and
-MCP alike. Its ledger row leaves out the statement figures: it has no `out_ch_statements`,
-`out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`, `out_ch_refused`,
-`out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each refused statement and
-each connection checkout adds to the last two, so they grow with the statements. An admin
-of the namespace reads that row through `erasure.export`, and its bytes read would count
-rows its caller may not be admitted to. `latency_ms`, `out_provider_wait_ms`, the stage
-timings (`out_stage_ms`), `out_ch_share_wait_ms` and `out_ch_share_peak` stay. The row's `args`
-hold `store_parts_withheld = "true"`, even when the request ran no statement, and
-`cost.summary` counts the request's compute only for an org admin
+namespace, `audit.list`, instruction-file refs or `memory.delete_version` (above) is a
+held request, over HTTP and MCP alike. Its ledger row leaves out the statement figures: it
+has no `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms`,
+`out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or `out_pg_wait_ms`. Each
+refused statement and each connection checkout adds to the last two, so they grow with the
+statements. An admin of the namespace reads that row through `erasure.export`, and its
+bytes read would count rows its caller may not be admitted to. `latency_ms`,
+`out_provider_wait_ms`, the stage timings (`out_stage_ms`), `out_ch_share_wait_ms` and
+`out_ch_share_peak` stay. The row's `args` hold `store_parts_withheld = "true"`, even when
+the request ran no statement, and `cost.summary` counts the request's compute only for an
+org admin
 ([compute](../features/observability/cost-and-usage.md#storage-index-memory-and-compute)).
 An operator finds a held request's statements in `system.query_log` by its request id
 ([below](#2-join-the-request-across-systems)). An absent entry reads as not recorded,

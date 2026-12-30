@@ -41,6 +41,7 @@ from server.knowledge.domain.catalog_fill import (
     resumable,
     summary_sort_key,
 )
+from server.memory.domain import prompt_fence
 
 _MS = timedelta(milliseconds=1)
 # The fields of a card that its card row holds as they are served: what a card edit
@@ -144,12 +145,14 @@ def measures(budget: ReplyBudget) -> tuple[Measure, Measure]:
     dumped, with each live operation's `example` as the reply names it
     (`ReplyBudget.part_as_sent`), which over MCP through `loom_op` is 34 characters longer
     than its dump; no other entry holds a continuation. When the transport fences copied
-    text (`ReplyBudget.fences_copied_text`, MCP), the first entry or header that holds a
-    data fence marker, as a card's description or an upstream item's name can, also
-    brings the line MCP writes to say what the markers mean (`units.note_chars`): a fill
-    measures entries in order and keeps those before the first that does not fit, so a
-    page that holds a marker holds the first measured. A fill asks once for each entry
-    and each card's header at most."""
+    text (`ReplyBudget.fences_copied_text`, MCP), a pushed set is measured as the reply
+    fences it, its tag in a data block (`prompt_fence.fence_untrusted`), and the first
+    entry or header that holds a data fence marker, as a pushed set's tag does and a
+    card's description or an upstream item's name can, also brings the line MCP writes
+    to say what the markers mean (`units.note_chars`): a fill measures entries in order
+    and keeps those before the first that does not fit, so a page that holds a marker
+    holds the first measured. A fill asks once for each entry and each card's header at
+    most."""
     noted = not budget.fences_copied_text
 
     def chars(value: Any) -> int:
@@ -163,6 +166,10 @@ def measures(budget: ReplyBudget) -> tuple[Measure, Measure]:
 
     def sent(entry: Entry) -> Any:
         value = entry.value
+        if isinstance(value, PushedSet) and budget.fences_copied_text:
+            held = {"pushed_sets": [value.model_dump(mode="json")]}
+            fenced, _ = prompt_fence.fence_untrusted(held, prompt_fence.new_nonce())
+            return fenced["pushed_sets"][0]
         if not isinstance(value, CatalogCard):
             return value
         key = "repository_sets" if value.type == "repository_set" else "sources"

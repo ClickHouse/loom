@@ -202,6 +202,8 @@ class _SearchState:
     kind_explain: str = ""
     tiebreak_applied: bool = False
     saturation_explain: str = ""
+    # what the deadline dropped of the package entries, for the budget once ranking is done
+    entries_cut: str = ""
 
 
 def _model_name(embedder: Any) -> str:

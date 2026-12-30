@@ -610,16 +610,18 @@ and `memory.list` picks one row of each key under an agent and session and count
 (`one_per_key`, `KEYS_COUNTED`). A `memory.delete` of a key by such a token, automatic or
 not, also removes the caller's own kept row of the key under the same agent and session,
 after both rows pass the lock, ownership and protection checks, so a store deletes what it
-reads back. A delete Loom makes in process, such as the forget step of
-`memory.set_from_messages`, reaches no kept row. That get and that delete look the kept
-row up alone (`get_by_key`'s `own_kept_only`), so a row of the user they name never hides
-it. The term adds only rows the caller wrote, filed under its own person, inside the label
-scope and the token's read scope, so it crosses no tenant or user boundary, and it stores
-nothing: a build without it reads and deletes such a row only under the person's user. A
-store at `"own"` or `true` against such a build neither reads such a save back under
-another user nor warns of it. During a rolling upgrade, a store's delete that such a build
-serves leaves the kept row, so the store reads the row back from a replica that runs the
-term until it deletes the key again.
+reads back. When the kept row's tombstone is refused once the user's row went (a protection
+placed since the check), or its record cannot be written, the delete answers a plain
+`BACKEND_UNAVAILABLE`, not the refusal, which says nothing changed. A delete Loom makes in
+process, such as the forget step of `memory.set_from_messages`, reaches no kept row. That
+get and that delete look the kept row up alone (`get_by_key`'s `own_kept_only`), so a row
+of the user they name never hides it. The term adds only rows the caller wrote, filed
+under its own person, inside the label scope and the token's read scope, so it crosses no
+tenant or user boundary, and it stores nothing: a build without it reads and deletes such
+a row only under the person's user. A store at `"own"` or `true` against such a build
+neither reads such a save back under another user nor warns of it. During a rolling
+upgrade, a store's delete that such a build serves leaves the kept row, so the store reads
+the row back from a replica that runs the term until it deletes the key again.
 
 A `memory.get`, `memory.list` or `memory.bulk_get`, of the present or of another time,
 that serves a row of a derived shadow written by another principal, whose label set
