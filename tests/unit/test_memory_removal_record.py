@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -419,18 +420,27 @@ async def test_a_pending_proposal_since_the_read_is_reconciled_as_a_moved_head(
     assert store.records() == [] and "tombstone" not in store.kinds()
 
 
-async def test_a_refusal_of_the_reconciliations_tombstone_answers_the_503(
-    store: _Store, monkeypatch: pytest.MonkeyPatch
+# What the fence's checks refuse the tombstone a reconciliation writes over.
+RECONCILIATION_REFUSALS: dict[str, Callable[[], BaseException]] = {
+    "a protection placed since": _protected,
+    "a pending proposal since": _pending_proposal,
+}
+
+
+@pytest.mark.parametrize("refusal", list(RECONCILIATION_REFUSALS))
+async def test_a_refusal_of_the_reconciliations_tombstone_answers_itself(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, refusal: str
 ) -> None:
     """Fails when memory.delete_version, whose tombstone was refused over a moved head and
-    whose reconciliation's tombstone the fence then refused over a protection, answers that
-    refusal or keeps a record: a refusal met while reconciling answers the deferred 503,
-    and nothing of the tombstone was sent."""
+    whose reconciliation's tombstone the fence then refused in its checks, answers the
+    deferred 503 or keeps a record: the checks refuse before the send, so no tombstone of
+    the call went and no check is owed, and the refusal is the answer."""
     store.heads = [MOVED, _head()]
-    store.per_fence = [None, _protected()]
+    store.per_fence = [None, RECONCILIATION_REFUSALS[refusal]()]
     _moved_on(monkeypatch)
-    with pytest.raises(handlers._DeleteDeferred):
+    with pytest.raises((MemoryProtectedError, AuthInsufficientError)) as raised:
         await _delete_version()
+    assert type(raised.value) is type(RECONCILIATION_REFUSALS[refusal]())
     assert store.sent == []
 
 
@@ -622,6 +632,11 @@ MOVE_BEFORE_SEND: dict[str, tuple[str, bool, list[tuple[str, Any]]]] = {
     "the record": (governance_outbox.TABLE, False, []),
     "the check": (delete_checks.TABLE, False, [("record", "memory.delete_version")]),
     "the reconciliation's record": (governance_outbox.TABLE, True, []),
+    "the reconciliation's check": (
+        delete_checks.TABLE,
+        True,
+        [("record", "memory.delete_version")],
+    ),
 }
 
 
@@ -643,6 +658,42 @@ async def test_a_move_refusal_before_the_tombstone_answers_org_moving(
         await _delete_version()
     assert raised.value.extra["retry_after_s"] == 5
     assert store.sent == sent
+
+
+@pytest.mark.parametrize(
+    "reconciles", [False, True], ids=["the first tombstone", "the reconciliation's tombstone"]
+)
+async def test_a_postgres_commit_a_move_refuses_answers_org_moving(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, reconciles: bool
+) -> None:
+    """Fails when memory.delete_version under the Postgres authority, whose tombstone commit
+    an org move's fence refused, answers the deferred 503 or writes its record on its own
+    on the way out: the refused commit rolled back the tombstone, the record and the check's
+    job together, so nothing is owed and the move's refusal is the answer. The same holds
+    for the commit of the tombstone a reconciliation writes after a moved head."""
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    assert pg.enabled()
+    written: list[str] = []
+    moved = [AdmissionContendedError("the memory changed while it was read")] if reconciles else []
+    commits = iter([*moved, OrgMovingError("acme", "sealed")])
+
+    async def insert_pg(rows: list[dict[str, Any]], *, conn: Any) -> None:
+        written.extend("in the commit" if conn is not None else "on its own" for _ in rows)
+
+    async def commit(*_: Any, **__: Any) -> int:
+        await governance_journal.commit_pending(object())
+        raise next(commits)
+
+    async def published(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(governance_outbox, "insert_pg", insert_pg)
+    monkeypatch.setattr(memory_repo, "insert_versions_over_heads", commit)
+    monkeypatch.setattr(handlers, "_history_in_clickhouse", published)
+    _moved_on(monkeypatch)
+    with pytest.raises(OrgMovingError):
+        await _delete_version()
+    assert written == ["in the commit"] * (2 if reconciles else 1)
 
 
 async def test_a_move_refusal_of_the_tombstone_answers_the_503(
@@ -860,3 +911,24 @@ async def test_the_judging_follows_what_stopped_the_delete_of_unserved_versions(
         while task.cancelling():
             task.uncancel()
     assert judged == expected
+
+
+async def test_a_failed_judging_leaves_the_tombstones_error_logged(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the delete of versions its caller is not served, whose second version's
+    record was refused and whose judging of the first version then failed, logs only the
+    judging's error: the refused record, which says why a version stays, goes unlogged."""
+    store.goes_on = True
+    store.heads = [FIRST, SECOND]
+    store.outbox_takes = 1
+    _unannounced_followers(monkeypatch)
+
+    async def judge(_row: Any) -> None:
+        raise RuntimeError("the summaries are unread")
+
+    monkeypatch.setattr(handlers, "_judge_unserved_summaries", judge)
+    with caplog.at_level(logging.WARNING, logger=handlers.log.name):
+        assert await _unserved_pair() is True
+    assert "GovernanceOutboxUnavailable" in caplog.text
+    assert "RuntimeError" in caplog.text

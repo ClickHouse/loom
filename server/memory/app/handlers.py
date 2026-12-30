@@ -1831,11 +1831,17 @@ async def _delete_unserved(rows: Sequence[Any], asked: Any, *, judge: bool = Tru
         except Exception as e:  # noqa: BLE001 — what went is judged whatever stays
             left = e
         # What went is judged, every version or those before a failure, on the path of the
-        # versions' records, as quorum writes. A cancel is not caught and goes on unjudged:
-        # an error of the judging would replace it, and the delete would go on.
+        # versions' records, as quorum writes. A cancel is not caught and goes on unjudged,
+        # so the delete stops where it was cancelled.
         if gone and judge:
-            with governance_journal.journalled_by("memory.delete"):
-                await _judge_unserved_summaries(gone[0])
+            try:
+                with governance_journal.journalled_by("memory.delete"):
+                    await _judge_unserved_summaries(gone[0])
+            except Exception as e:  # noqa: BLE001 — the versions that went stay gone
+                log.warning(
+                    "memory.delete: summaries of versions the caller is not served unjudged: %s",
+                    error_summary(e),
+                )
         if left is not None:
             raise left
     except Exception as e:  # noqa: BLE001 — the answer must not reveal a hidden version
@@ -2166,7 +2172,8 @@ async def _delete_version_locked(
                 if answer is None or not answer.tombstoned:
                     governance_journal.removed_nothing()  # the key moved on, or was erased
                 return answer or MemoryDeleteVersionOutput(tombstoned=False, found=False)
-            except _RefusedBeforeSend as e:  # an org move's: nothing was sent, none is owed
+            except _RefusedBeforeSend as e:
+                # No tombstone was sent, none is owed; the record may stand.
                 raise e.refusal from e.refusal.__cause__
             except Exception as e:  # a retry finishes it, or the worker once the check is recorded
                 if _says_nothing_changed(e):
@@ -2418,10 +2425,11 @@ async def _recover_missing_tombstone(
             return replacement
         except AdmissionContendedError:
             continue
-        except GovernanceOutboxUnavailable as e:
-            if owes_check:
-                # The delete's own call, whose first tombstone was refused: no tombstone of
-                # it has gone, so the call answers this refusal (`_delete_version_locked`).
+        except LoomServerError as e:
+            if owes_check and _says_nothing_changed(e):
+                # The delete's own call, whose first tombstone was refused: this tombstone's
+                # checks or its record refused it before its send, and no tombstone of the
+                # call has gone, so the call answers this refusal (`_delete_version_locked`).
                 raise _RefusedBeforeSend(e) from e
             raise
     raise AdmissionContendedError("the memory kept changing during deletion recovery")
@@ -2430,10 +2438,12 @@ async def _recover_missing_tombstone(
 class _RefusedBeforeSend(Exception):
     """A refusal (`refusal`) that memory.delete_version's own call met before any tombstone
     of the call was sent or any check was owed, which the call answers itself rather than
-    the deferred 503: an org move's refusal of a tombstone's record or check row
-    (`_write_tombstone_row` with `owed`), or the refused record of the tombstone its
-    reconciliation writes (`_recover_missing_tombstone`). A refusal met later in the
-    reconciliation, once its tombstone may stand, answers the 503."""
+    the deferred 503: an org move's refusal of a tombstone's record, its check row or its
+    Postgres commit (`_write_tombstone_row` with `owed`), and a refusal of the tombstone
+    its reconciliation writes, by that tombstone's checks (423, 403) or of its record
+    (`_recover_missing_tombstone`). The record may stand when a move refused the check
+    row. A refusal met later in the reconciliation, once its tombstone may stand, answers
+    the 503."""
 
     def __init__(self, refusal: LoomServerError) -> None:
         super().__init__(str(refusal))
@@ -2742,10 +2752,12 @@ async def _write_tombstone_row(
     memory.delete_version check the tombstone owes, which goes right after that record, so
     no check is owed without its record: under Postgres its job, which the tombstone's
     commit inserts (`pg_delete_checks.job`), on ClickHouse its `done = 0` row. With `owed`,
-    an org move's refusal of either ClickHouse row is raised as `_RefusedBeforeSend`: no
-    tombstone was sent and no check is owed, so memory.delete_version answers that
-    refusal. A kept row's open publication requests close as gone once its tombstone is in
-    (`publish_requests.close_on_removal`)."""
+    an org move's refusal before the tombstone is raised as `_RefusedBeforeSend`, which
+    memory.delete_version answers as that refusal: of either ClickHouse row inside the
+    fence, or of the Postgres commit, which takes the record and the job with it. No
+    tombstone was sent and no check is owed, though on ClickHouse the record stands when
+    the move refused the check row. A kept row's open publication requests close as gone
+    once its tombstone is in (`publish_requests.close_on_removal`)."""
     import server.memory.store as memory_repo
     from server.memory.app import publish_requests
     from server.observability.otel import traced
@@ -2773,16 +2785,23 @@ async def _write_tombstone_row(
         **({"duplicate_of": moved_to} if moved_to else {}),
     )
     with traced("ch.insert.memory.tombstone", table="loom.memory"):
-        # Over the head it read: a lock taken since is never dropped by the tombstone.
-        await memory_repo.insert_versions_over_heads(
-            [tombstone_row],
-            [existing],
-            ch=get_client(),
-            exact=exact or refuse_value,
-            refuse_values=refuse_value,
-            caused=[pg_delete_checks.job(owed)] if owed is not None and pg.enabled() else [],
-            before_write=None if pg.enabled() else admitted,
-        )
+        try:
+            # Over the head it read: a lock taken since is never dropped by the tombstone.
+            await memory_repo.insert_versions_over_heads(
+                [tombstone_row],
+                [existing],
+                ch=get_client(),
+                exact=exact or refuse_value,
+                refuse_values=refuse_value,
+                caused=[pg_delete_checks.job(owed)] if owed is not None and pg.enabled() else [],
+                before_write=None if pg.enabled() else admitted,
+            )
+        except OrgMovingError as e:
+            # Under Postgres only the commit's write trigger raises it, and the commit rolled
+            # back; on ClickHouse one past `admitted` refused the tombstone, owing the check.
+            if owed is None or not pg.enabled():
+                raise
+            raise _RefusedBeforeSend(e) from e
     await publish_requests.close_on_removal(existing)
 
 
