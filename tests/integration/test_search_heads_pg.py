@@ -37,6 +37,7 @@ from tests.unit.test_chunk_leg_pg_heads import (
     _SHADOW,
     _SHADOW_CHUNKS,
     _SHADOW_PARENTS,
+    _TOP_K,
     _class,
     _user,
 )
@@ -93,9 +94,12 @@ async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, An
             await conn.close()
 
 
-async def _write(ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]) -> None:
+async def _write(
+    ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
     """Each row as its `loom.memory` row and as its key's Postgres head, sealed, its
-    content hash `_SHA`."""
+    content hash `_SHA`; the rows as written, each field a row does not name at its
+    default."""
     full = [
         {
             "org": org,
@@ -138,6 +142,7 @@ async def _write(ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]
             stored | {"version": 1},
         )
     await seal_as_boot(conn)
+    return full
 
 
 _DELETED = datetime(2026, 1, 1)
@@ -245,8 +250,9 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
     """The unit fixture's parents and chunks, with those of the namespace's shadow, for a
     reader of the shadow's set 7: a chunk is judged by its parent's head in the namespace
     it is stored in, so the kept version of `near` in the shadow leaves its chunk in the
-    namespace served, and the shadow chunk of `hid` is dropped for its parent's head
-    there, which the reader's labels hide."""
+    namespace served, the shadow chunk of `hid` is dropped for its parent's head there,
+    which the reader's labels hide, and the shadow chunk of `open` is served and dated by
+    its parent's head there, under the set 7 the reader reads."""
     from server.core import label_scope
     from server.core.label_scope import LabelScope
     from server.memory.app.retrieval.chunks import _search_memory_chunks
@@ -297,16 +303,16 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
         }
         for session, key, label_set, anchor in _SHADOW_PARENTS
     ]
-    await _write(ch_client, conn, org, parents)
+    written = await _write(ch_client, conn, org, parents)
     ch_client.insert(
         "loom.memory_embeddings",
         [
-            [org, p.get("namespace", "n"), p["agent"], p["user_id"], p["session_id"]]
-            + [p["memory_key"], "semantic", "private", "v", _vector(0.1), _vector(0.1), "m"]
-            + [3072, p.get("status", "active"), p.get("tombstoned_at"), p["temporal_anchor"]]
-            + [p.get("valid_at"), p.get("source_class", "asserted")]
-            + [int(attested(p["session_id"], p["memory_key"])), p.get("label_set_id", 0)]
-            for p in parents
+            [org, p["namespace"], p["agent"], p["user_id"], p["session_id"], p["memory_key"]]
+            + ["semantic", "private", "v", _vector(0.1), _vector(0.1), "m", 3072, p["status"]]
+            + [p[c] for c in _DATES]
+            + [p["source_class"], int(attested(p["session_id"], p["memory_key"]))]
+            + [p["label_set_id"]]
+            for p in written
         ],
         column_names=[
             *_COLUMNS[:6],
@@ -374,7 +380,7 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
         query_vec=query,
         entity_filter=[],
         query_text="harbor binoculars",
-        top_k=2,
+        top_k=_TOP_K,
         label=reader,
     )
 

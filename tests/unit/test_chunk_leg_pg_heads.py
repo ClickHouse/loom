@@ -604,6 +604,8 @@ _ORG, _NS, _MODEL = "o", "n", "m"
 _SHADOW = naming.shadow_of(_NS)
 # The reader of the both-modes cases: the namespace, and the shadow's label set 7.
 _READER = LabelScope(targets=(_NS,), org=_ORG, shadows={_SHADOW: (7,)})
+# The both-modes cases' top_k: the leg serves three times as many chunks.
+_TOP_K = 3
 
 
 def _vector(cos: float) -> str:
@@ -647,7 +649,8 @@ _CHUNKS = [
     ("s10", 0, "shared", 0.955, "u"),
     ("s5", 0, "live2", 0.95, "u"),
     ("s8", 0, "near", 0.94, "u"),
-    *[("s9", i, "orphan", 0.3 - 0.01 * i, "u") for i in range(20)],
+    # enough of them above s1:1 that stage 1's second run stops before it
+    *[("s9", i, "orphan", 0.3 - 0.008 * i, "u") for i in range(25)],
 ]
 
 
@@ -656,24 +659,31 @@ _CHUNKS = [
 # `test_both_modes_serve_the_same_chunks` reads the shadow's set 7 alone. s8's `near` is a
 # person's kept version under set 9 beside the shared row of `_PARENTS`, whose chunk is
 # served whatever the kept version says. s16's `hid`, under set 9 too, is the parent of a
-# chunk stored with it in the shadow under set 7, which is dropped for it.
+# chunk stored with it in the shadow under set 7, which is dropped for it. s17's `open`,
+# under set 7, is the parent of a chunk stored with it under set 7, which is served and
+# dated by it.
 _SHADOW_PARENTS = [
     ("s8", "near", 9, "2025-07-01 00:00:00"),
     ("s16", "hid", 9, None),
+    ("s17", "open", 7, "2025-08-01 00:00:00"),
 ]
 # (session, index, parent, cosine, label set) of the chunks stored in the shadow, user 'u'
-_SHADOW_CHUNKS = [("s16", 0, "hid", 0.992, 7)]
+_SHADOW_CHUNKS = [("s16", 0, "hid", 0.992, 7), ("s17", 0, "open", 0.945, 7)]
 
 
-# What the leg serves of them at top_k 2, in both modes: the set chunk and s10's chunk
-# take their keys' newest live dates.
+# What the leg serves of them at `_TOP_K`, in both modes: the set chunk and s10's chunk
+# take their keys' newest live dates, s17's chunk its parent's date in the shadow, and
+# the orphans of s9 fill the rest.
 _SERVED = [
     ("chunk:s1:0", "2025-01-02 03:04:05", "2025-01-03 00:00:00"),
     ("chunk:memory.set:setkey:0", "2025-03-01 00:00:00", "2025-03-02 00:00:00"),
     ("chunk:s3:0", "", ""),
     ("chunk:s10:0", "2025-05-01 00:00:00", "2025-05-02 00:00:00"),
     ("chunk:s5:0", "2024-06-01 00:00:00", "2024-06-01 00:00:00"),
+    ("chunk:s17:0", "2025-08-01 00:00:00", ""),
     ("chunk:s8:0", "", ""),
+    ("chunk:s9:0", "", ""),
+    ("chunk:s9:1", "", ""),
 ]
 
 
@@ -686,14 +696,14 @@ _CLASSES = {
     ("s14", "setkey"): "external",
 }
 # The class each chunk of `_SERVED` is served under, in both modes.
-_SERVED_CLASSES = ["", "imported", "imported", "external", "", ""]
+_SERVED_CLASSES = ["", "imported", "imported", "external", "", "", "", "imported", "imported"]
 # The parent rows that attest their content, by (session, key). Only `external` rows count:
 # s10's chunk is not held, since the external s12 row of its key attests and the unattested
 # s10 row is Loom's own; the set chunk is held, since its key's external s14 row does not
-# attest, though its imported s11 row does and it names `imported`; the orphan's parent
+# attest, though its imported s11 row does and it names `imported`; the orphans' parent
 # has no row, and every other parent is Loom's own.
 _ATTESTED = {("s12", "shared"), ("s11", "setkey")}
-_SERVED_HELD = [False, True, False, False, False, False]
+_SERVED_HELD = [False, True, False, False, False, False, False, False, False]
 
 
 def _class(session: str, key: str) -> str:
@@ -809,9 +819,11 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
     """Each mode's statements over the fixture, for a reader of the shadow's set 7. A chunk
     is judged by its parent in the namespace it is stored in: s8's chunk is served though a
     kept version of its parent the reader does not read sits in the shadow, whose date it
-    does not take, and s16's chunk in the shadow is dropped for its parent's hidden head
-    there. Fails when the two modes serve different chunks, when a parent's head under the
-    other name drops a chunk, or when a chunk in the shadow is judged in the namespace."""
+    does not take, s16's chunk in the shadow is dropped for its parent's hidden head there,
+    and s17's chunk in the shadow is served and dated by its parent's head there, which the
+    reader's set 7 admits. Fails when the two modes serve different chunks, when a parent's
+    head under the other name drops a chunk, when a chunk in the shadow is judged in the
+    namespace, or when a head the reader's sets admit reads as hidden."""
     from server.memory.app.retrieval.chunks import _search_memory_chunks
 
     ch = LocalCH(*_setup())
@@ -822,7 +834,7 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
         query_vec=_QUERY,
         entity_filter=[],
         query_text="harbor binoculars",
-        top_k=2,
+        top_k=_TOP_K,
         label=_READER,
     )
 
@@ -850,7 +862,7 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
     assert [(key, anchor, valid) for key, anchor, valid, *_ in on_clickhouse] == _SERVED
     assert [cls for *_, cls, _ in on_clickhouse] == _SERVED_CLASSES
     assert [held for *_, held in on_clickhouse] == _SERVED_HELD
-    # Stage 1's first twelve held five unserved parents, so it ran again at twenty-four,
+    # Stage 1's first eighteen held five unserved parents, so it ran again at thirty-six,
     # which met no new parent; the window row s1:1, whose parent is retired, was judged
     # in one read after the windows.
     assert len(heads.reads) == 2
@@ -930,7 +942,8 @@ async def test_both_modes_hold_a_chunk_by_its_row_s_class_else_the_turns_it_copi
         query_vec=_QUERY,
         entity_filter=[],
         query_text="harbor binoculars",
-        top_k=2,
+        top_k=_TOP_K,
+        label=_READER,
     )
 
     async def served() -> list[tuple[str, bool | None]]:
