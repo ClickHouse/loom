@@ -1575,11 +1575,10 @@ async def test_a_write_whose_row_does_not_land_gives_back_the_sources_a_hidden_d
     private work, and a restore observes them; so they do after an insert sent under the
     ClickHouse authority and answered by a failure, or cut by a cancel the store marks in
     flight, whose row the read that settles it finds absent. Fails too when they come
-    back after a store that may have landed or
-    did: such an insert whose row that read finds, or that the read failed for, a commit
-    whose answer was lost, a row in that is still to publish or whose older chunks were
-    not retired; or after a moved head, whose version holds the address: the new document
-    would take them."""
+    back after a store that may have landed or did: such an insert whose row that read
+    finds, or that the read failed for, a commit whose answer was lost, a row in that is
+    still to publish or whose older chunks were not retired; or after a moved head, whose
+    version holds the address: the new document would take them."""
     from server.knowledge.store import documents as documents_repo
     from tests.unit.ch_fake import write_attempt
     from tests.unit.document_store_fake import DocumentWrites

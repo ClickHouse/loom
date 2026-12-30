@@ -1074,19 +1074,40 @@ def test_a_held_write_is_a_health_problem() -> None:
     assert "q-old" in codes["carry_write_pinned"].message
 
 
-def test_a_reply_that_the_same_query_still_runs_keeps_the_write_pinned(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(
+            "Code: 216. DB::Exception: Query with id = q is already running.", id="still running"
+        ),
+        pytest.param(
+            "Code: 319. DB::Exception: Unknown status, client must retry. Reason: Connection "
+            "loss. (UNKNOWN_STATUS_OF_INSERT)",
+            id="unknown status of insert",
+        ),
+    ],
+)
+def test_a_reply_that_proves_no_end_of_the_write_keeps_it_pinned_and_unanswered(
+    monkeypatch: pytest.MonkeyPatch, answer: str
 ) -> None:
-    """A driver re-send after a reset meets its own first attempt still running
-    (216): that reply proves nothing ended, so the write stays held."""
+    """A driver re-send after a reset meets its own first attempt still running (216),
+    and a replica that lost Keeper as it committed the part cannot say whether it is in
+    (319): neither reply proves the write ended, so it stays held, and a claim keeps the
+    send among those the server left unanswered, to be settled as one."""
     client, driver = _fenced_client(monkeypatch, lambda: None)
 
-    async def _still_running(ctx: Any) -> Any:
-        raise RuntimeError("Code: 216. DB::Exception: Query with id = q is already running.")
+    async def _no_end(ctx: Any) -> Any:
+        raise RuntimeError(answer)
 
-    driver.data_insert = _still_running
-    with pytest.raises(RuntimeError, match="already running"):
-        asyncio.run(client.insert(TABLE, [_row("k1")]))
+    driver.data_insert = _no_end
+
+    async def send() -> set[str]:
+        with rmt_carry.unanswered_sends() as pending:
+            with pytest.raises(RuntimeError, match="DB::Exception"):
+                await client.insert(TABLE, [_row("k1")])
+        return pending
+
+    assert len(asyncio.run(send())) == 1
     assert rmt_carry._pinned
 
 

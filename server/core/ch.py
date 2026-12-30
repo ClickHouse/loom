@@ -856,7 +856,7 @@ class WriteAttempts:
     aside: how many the client started, and how many of those are known to have written
     nothing: an attempt that a check of its own ended before its send (`_unsent`), one of
     a guarded insert that ended at the driver's read of the column types, before its
-    batch was sent, and one whose batch, sent once, nothing of could run
+    batch was sent, and one whose batch was sent once and of which nothing could run
     (`_count_refusal`). `around` is the tally of the block around this one."""
 
     started: int = 0
@@ -882,11 +882,11 @@ def write_attempts() -> Iterator[WriteAttempts]:
     timed out) starts no attempt. An attempt its own checks ended before the send counts
     as having written nothing; of the attempts sent, only one of a guarded insert (one
     carried, or sent under a lease) can: `WriteAttempts` says which, and `_count_refusal`
-    what reads as refused. An attempt counts as it starts, in this
-    tally and in that of each block around this one, so a tally read while a block
-    inside it is open holds that block's attempts, and so does one read while a task
-    started in `shared_context()` sends. The attempts of an `uncounted_attempts` block
-    are counted in no block around it."""
+    what reads as refused. An attempt counts as it starts, in this tally and in that of
+    each block around this one, so a tally read while a block inside it is open holds
+    that block's attempts, and so does one read while a task started in
+    `shared_context()` sends. The attempts of an `uncounted_attempts` block are counted
+    in no block around it."""
     tally = WriteAttempts(around=_write_attempts.get())
     token = _write_attempts.set(tally)
     try:
@@ -1700,8 +1700,10 @@ def _stray_columns_sql(table: str, stored: frozenset[str]) -> str:
 FENCE_MESSAGE = "rmt carry fence"
 # Server errors that do not prove a carried send's query ended: the same id still
 # running (216, a driver re-send after a reset) and the connection's own failures
-# (209 SOCKET_TIMEOUT, 210 NETWORK_ERROR).
-_NOT_ENDED_CODES = frozenset({209, 210, 216})
+# (209 SOCKET_TIMEOUT, 210 NETWORK_ERROR). 319 UNKNOWN_STATUS_OF_INSERT ends the query,
+# but its part may still be served (Keeper was lost as the part was committed), so the
+# send stays unanswered and is settled as one with no answer.
+_NOT_ENDED_CODES = frozenset({209, 210, 216, 319})
 DEADLINE_MESSAGE = "rmt carry deadline"
 # A carried send's server-side limit when the write class sets none: a write the
 # client gave up on must not run on past the barrier.

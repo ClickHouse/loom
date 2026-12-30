@@ -3028,6 +3028,22 @@ async def _reader_check(client: _SettingsRecorder) -> None:
     assert got is not None and len(client.sent) == 2, client.sent
 
 
+async def _settle_on_every_replica(client: _SettingsRecorder) -> None:
+    """A failed text write's settle on a self-hosted replicated cluster, which asks every
+    replica the cluster lists whether it holds the row (`live_versions_on_replicas`)."""
+    from server.core import unconfirmed
+
+    unconfirmed._listing = unconfirmed.Listing("loom", False, {})  # reset after each test
+    await knowledge_writes._RowSent(attempts=ch.WriteAttempts(started=1)).unlanded(
+        "acme",
+        "team",
+        [("docs/a.md", 5)],
+        RuntimeError(),
+        0.0,
+        ch=client,  # type: ignore[arg-type]
+    )
+
+
 async def _source_cover(client: _SettingsRecorder) -> None:
     """A connected turn's covering decisions, each of which may retire a person's only
     readable copy (`source_covering.Cover`): the org's sources that may hold the tenant,
@@ -5205,10 +5221,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     "connected source cover": _source_cover,
     # The read of a failed text write's row at its version, which decides whether its
-    # chunks are dropped.
+    # chunks are dropped: on one server, and on every replica of a replicated cluster.
     "text write settle": lambda c: knowledge_writes._RowSent(
         attempts=ch.WriteAttempts(started=1)
     ).unlanded("acme", "team", [("docs/a.md", 5)], RuntimeError(), 0.0, ch=c),  # type: ignore[arg-type]
+    "text write settle on every replica": _settle_on_every_replica,
 }
 
 

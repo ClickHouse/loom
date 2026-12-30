@@ -836,7 +836,7 @@ async def test_a_store_cancelled_at_its_insert_is_settled_within_its_claims_wind
     settled = [("wait", ["loom-carry/a-send"]), ("read", ([_URI], True, True))]
     expected = [*settled, _DROPPED, _TAKEN_BACK] if room else []
     assert seen == [*_STORED, *expected]
-    kept = [r for r in caplog.records if "no verdict is due" in r.getMessage()]
+    kept = [r for r in caplog.records if "no verdict can come" in r.getMessage()]
     assert len(kept) == (0 if room else 1)
 
 
@@ -847,7 +847,8 @@ _AT = 1000.0  # when the store fails, on the test's clock
 def _window(*, verdict_by: float) -> float:
     """The lease end whose settle must have its verdict `verdict_by` seconds after the
     store failed (`writes._settle_by`)."""
-    return _AT + verdict_by - rmt_carry._TRANSIT_S + ch.write_limit_s()
+    last_start = rmt_carry._TRANSIT_S - rmt_carry._RELEASE_MARGIN_S
+    return _AT + verdict_by - last_start + ch.write_limit_s()
 
 
 @pytest.mark.asyncio(loop_scope="function")  # its clock drives the loop
@@ -908,12 +909,152 @@ async def test_a_settle_waits_for_its_sends_only_within_its_claims_window(
     assert len(asked) == reads and all(_AT + 15.0 <= t < _AT + 29.0 for t in asked)
     # The verdict comes when it is known, and the store waits no longer.
     assert clock.t == _AT + at <= _AT + window
-    kept = [r for r in caplog.records if "no verdict is due" in r.getMessage()]
+    kept = [r for r in caplog.records if "no verdict can come" in r.getMessage()]
     settled = [("read", ([_URI], True, True)), _DROPPED, _TAKEN_BACK]
     if verdict == "kept":
         assert (seen, len(kept)) == (_STORED, 1)
     else:
         assert (seen, kept) == ([*_STORED, *settled], [])
+
+
+@pytest.mark.asyncio(loop_scope="function")  # its clock drives the loop
+async def test_a_cleanup_past_its_blocks_end_still_sends_before_the_claims_last_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the claim's own timeout, firing at the block's end while the settle
+    waits, cuts the cleanup, or when the cleanup's sends start past the latest a send
+    under the claim can start (the lease's end plus the transit allowance, less the clock
+    reading's error), where their guard refuses them. The store's send is still running
+    at the first look past its start deadline; the block ends during the next wait, and
+    the cleanup runs on (`finish_cleanup`): it finds the send ended, reads for the whole
+    statement bound, and drops the chunks and takes back the held rows after the block's
+    end and before the claim's last start. The caller's timeout is raised only then."""
+    clock = ManualClock(t=_AT)
+    seen, store = _storing(
+        monkeypatch, RuntimeError("the answer was lost"), attempt="sent", live={}
+    )
+    monkeypatch.setattr(rmt_carry, "unanswered_over", _UNANSWERED_OVER)
+    monkeypatch.setattr(rmt_carry, "time", clock)
+    monkeypatch.setattr(writes, "time", clock)
+    told = iter([1, 0])
+
+    async def still_running(_ch: Any, ids: list[str]) -> int | None:
+        return next(told)
+
+    monkeypatch.setattr(rmt_carry, "_still_running", still_running)
+    read, drop = writes.documents_repo.live_versions, writes._drop_own_chunks
+    restore = held_items.restore
+    sent_at: list[float] = []
+
+    async def slow_read(*args: Any, **kw: Any) -> dict[str, int]:
+        await asyncio.sleep(ch.write_limit_s())  # the read takes the statement's bound
+        return await read(*args, **kw)
+
+    async def timed_drop(*args: Any) -> None:
+        sent_at.append(clock.t)
+        await drop(*args)
+
+    async def timed_restore(*args: Any, **kw: Any) -> None:
+        sent_at.append(clock.t)
+        await restore(*args, **kw)
+
+    monkeypatch.setattr(writes.documents_repo, "live_versions", slow_read)
+    monkeypatch.setattr(writes, "_drop_own_chunks", timed_drop)
+    monkeypatch.setattr(held_items, "restore", timed_restore)
+    end = _AT + 16.0  # the block's end: its last second's look finds the send ended
+    with (
+        idle_time(asyncio.get_running_loop(), clock),
+        ch.statement_timeout(9.0),  # the source claim's statement bound
+        rmt_carry.claim_writes(end),
+    ):
+        last, bound = rmt_carry.lease_last_start(), ch.write_limit_s()
+        assert last == end + rmt_carry._TRANSIT_S - rmt_carry._RELEASE_MARGIN_S
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(end - clock.t):  # the claim's block (`_claim_block`)
+                await store("single")
+    settled = [("read", ([_URI], True, True)), _DROPPED, _TAKEN_BACK]
+    assert seen == [*_STORED, *settled]
+    assert sent_at == [end + bound] * 2 and end < sent_at[0] <= last
+    assert clock.t == sent_at[-1]  # the timeout waited for the cleanup
+
+
+class _Replicas:
+    """A replicated cluster as `documents.live_versions_on_replicas` reads it: how many
+    servers the cluster lists, and the live versions each replica that answers holds."""
+
+    def __init__(self, listed: int, held: list[dict[str, int]]) -> None:
+        self.listed, self.held = listed, held
+        self.sent: list[tuple[str, dict[str, Any], bool, bool]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[dict[str, Any]]:
+        self.sent.append((sql, params, ch.sequential_reads_active(), ch.decision_reads_var.get()))
+        listed = {"h": "", "p": 0, "listed": self.listed, "live": []}
+        return [listed] + [
+            {"h": f"replica-{n}", "p": 9000, "listed": 0, "live": list(held.items())}
+            for n, held in enumerate(self.held)
+        ]
+
+
+@pytest.mark.parametrize("how", ["single", "bulk"])
+@pytest.mark.parametrize(
+    ("deployment", "answered", "verdict"),
+    [
+        pytest.param("one server", [], "dropped", id="one server"),
+        pytest.param("shared", [], "dropped", id="SharedMergeTree"),
+        pytest.param("replicated", [{_URI: 5}, {}], "kept", id="one replica holds it"),
+        pytest.param("replicated", [{_URI: 3}, {_OTHER: 5}], "dropped", id="no replica holds it"),
+        pytest.param("replicated", [{}], "unread", id="a replica did not answer"),
+        pytest.param("too few listed", [], "unread", id="a cluster that lists too few"),
+    ],
+)
+async def test_a_settle_on_a_replicated_cluster_asks_every_replica(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    how: str,
+    deployment: str,
+    answered: list[dict[str, int]],
+    verdict: str,
+) -> None:
+    """Fails when a settle on a self-hosted replicated cluster takes a row for absent from
+    one replica's read, a sequentially consistent one included, which waits only for
+    quorum inserts: a replica the insert has not reached yet would drop the chunks and
+    held rows of a document that landed. There every replica the cluster lists is asked,
+    in one decision statement through `clusterAllReplicas` with no sequential
+    consistency, and the row is absent only when no replica holds it; a replica that does
+    not answer, or a cluster that lists too few replicas, keeps both, logged. On one
+    server and on SharedMergeTree a read with sequential consistency sees every
+    acknowledged insert, and settles it."""
+    from server.core import unconfirmed
+
+    seen, store = _storing(
+        monkeypatch, RuntimeError("the answer was lost"), attempt="sent", live={}
+    )
+    servers = _Replicas(listed=2, held=answered)
+    monkeypatch.setattr(writes, "get_client", lambda: servers)
+    if deployment == "too few listed":
+
+        async def refused(_ch: Any = None) -> None:
+            raise unconfirmed.ListingMissing("the cluster lists 1 of the 2 replicas")
+
+        monkeypatch.setattr(unconfirmed, "listing", refused)
+    elif deployment != "one server":
+        listing = unconfirmed.Listing("loom", deployment == "shared", {})
+        monkeypatch.setattr(unconfirmed, "_listing", listing)
+    with pytest.raises(RuntimeError, match="answer was lost"):
+        await store(how)
+    one_read = [("read", ([_URI], True, True))] if deployment in ("one server", "shared") else []
+    dropped = [_DROPPED, _TAKEN_BACK] if verdict == "dropped" else []
+    assert seen == [*_STORED, ("wait", ["loom-carry/a-send"]), *one_read, *dropped]
+    asked = [(p["cluster"], p["uris"], seq, decision) for _, p, seq, decision in servers.sent]
+    if deployment == "replicated":
+        [(sql, *_)] = servers.sent
+        assert "clusterAllReplicas({cluster:String}, view(" in sql and "FINAL" in sql
+        assert "skip_unavailable_shards = 0" in sql
+        assert asked == [("loom", [_URI], False, True)]
+    else:
+        assert asked == []
+    unread = [r for r in caplog.records if "keep their chunks unread" in r.getMessage()]
+    assert len(unread) == (1 if verdict == "unread" else 0)
 
 
 @pytest.mark.parametrize("how", ["single", "bulk", "bulk-guarded"])

@@ -504,9 +504,11 @@ def sent_under_lease() -> bool:
 def lease_last_start() -> float | None:
     """When (monotonic) a send made under the current lease can start on the server at
     the latest: the lease's end plus the transit allowance, past which its start guard
-    refuses it (`_deadline_at`); None outside a lease."""
+    refuses it (`_deadline_at`), less the clock reading's error (`_RELEASE_MARGIN_S`, as
+    `send_bound_s` allows it): the server's clock is read as a lower bound, so the guard
+    may refuse that much earlier. None outside a lease."""
     end = lease_end()
-    return None if end is None else end + _TRANSIT_S
+    return None if end is None else end + _TRANSIT_S - _RELEASE_MARGIN_S
 
 
 def lease_writes_end() -> float | None:

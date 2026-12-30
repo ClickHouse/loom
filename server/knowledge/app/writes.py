@@ -47,6 +47,7 @@ from server.core import (
     pg,
     request_work,
     rmt_carry,
+    unconfirmed,
 )
 from server.core.background import bounded_gather
 from server.core.ch import (
@@ -332,7 +333,10 @@ def _sha_of(fresh: _Fresh | None) -> str:
 def published_anyway(e: BaseException) -> bool:
     """Whether a document write that raised `e` may still serve its row: committed under
     the Postgres authority (the worker publishes it), its row in with only the
-    retirement failed, or a commit whose answer was lost. Its chunks then stay."""
+    retirement failed, or a commit whose answer was lost, a cancel marked in flight
+    (`pg.mark_commit_in_flight`) included. An edit (`_carry_and_edit`, `_store_edit`,
+    `store_edits`) then keeps what it wrote; a text write judges its rows by
+    `_RowSent.judged`, which settles such a cancel under the ClickHouse authority."""
     from server.knowledge.store.documents import OlderNotRetired
 
     return isinstance(e, PublicationPending | OlderNotRetired) or pg.may_have_committed(e)
@@ -404,13 +408,13 @@ class _RowSent:
         ch: _CHClient | None = None,
     ) -> list[tuple[str, int]]:
         """Of `own` (each source and version the store wrote), those whose rows did not
-        land: every one when they are known not to have (`none_landed`). Else those that a
-        read with sequential consistency finds no live row of at their version, once each
-        send the server left unanswered when the store raised `e` at `at` (monotonic) can
-        no longer run (`rmt_carry.unanswered_over`: in no replica's `system.processes`, or
-        past the send's own bound). Under a lease that verdict must come by `_settle_by`:
-        when it cannot, the rows are kept at once, and so they are when the read fails. A
-        row kept so keeps its chunks, and the result is empty."""
+        land: every one when they are known not to have (`none_landed`). Else those that no
+        server holds a live row of at their version (`_live_versions`), once each send the
+        server left unanswered when the store raised `e` at `at` (monotonic) can no longer
+        run (`rmt_carry.unanswered_over`: in no replica's `system.processes`, or past the
+        send's own bound). Under a lease that verdict must come by `_settle_by`: when it
+        cannot, the rows are kept at once, and so they are when the read fails. A row kept
+        so keeps its chunks, and the result is empty."""
         if self.none_landed(e):
             return own
         client = ch or get_client()
@@ -426,14 +430,12 @@ class _RowSent:
             if over is None or (by is not None and time.monotonic() >= by):
                 log.warning(
                     "knowledge write: the rows of %d sources may have landed, and keep "
-                    "their chunks: no verdict is due before their claim's last send",
+                    "their chunks: no verdict can come before their claim's last send",
                     len(own),
                 )
                 return []
-            with decision_reads(), sequential_reads():
-                live = await documents_repo.live_versions(
-                    org, namespace, [uri for uri, _ in own], ch=client
-                )
+            with decision_reads():
+                live = await _live_versions(org, namespace, [uri for uri, _ in own], client)
         except Exception as err:  # noqa: BLE001 — a row that may be live keeps its chunks
             log.warning(
                 "knowledge write: the rows of %d sources may have landed, and keep their "
@@ -442,9 +444,31 @@ class _RowSent:
                 error_summary(err),
             )
             return []
-        gone = [(uri, version) for uri, version in own if live.get(uri) != version]
+        gone = [(uri, v) for uri, v in own if all(found.get(uri) != v for found in live)]
         self.found_absent = len(gone) == len(own)
         return gone
+
+
+async def _live_versions(
+    org: str, namespace: str, source_uris: list[str], client: _CHClient
+) -> list[dict[str, int]]:
+    """The live version of each of `source_uris` that each server asked holds, one dict
+    per server. On one server or on SharedMergeTree, one read with sequential consistency,
+    which sees every insert acknowledged before it. On a self-hosted replicated cluster
+    (`unconfirmed.listing`), each replica's own read (`live_versions_on_replicas`): a
+    sequentially consistent read there waits only for quorum inserts, so one replica may
+    lack a row another acknowledged. A replica that does not answer fails the read, and
+    so does a replicated one whose cluster lists too few replicas (`ListingMissing`)."""
+    listing = await unconfirmed.listing(client)
+    if listing is None or listing.shared:
+        with sequential_reads():
+            return [await documents_repo.live_versions(org, namespace, source_uris, ch=client)]
+    found = await documents_repo.live_versions_on_replicas(
+        org, namespace, source_uris, listing.cluster, ch=client
+    )
+    if found is None:
+        raise BackendUnavailableError("a replica the cluster lists did not answer")
+    return found
 
 
 async def _drop_own_chunks(

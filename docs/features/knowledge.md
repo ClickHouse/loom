@@ -12515,20 +12515,35 @@ opened to send it on. Under the ClickHouse authority a row that may have landed 
 settled first, a row whose insert a cancel cut (a client gone) included. The write waits
 until the insert's sends the server left unanswered can no longer run: none of them is in
 any replica's `system.processes` once their start deadline (15 s) has passed, or their
-bound has (`rmt_carry.unanswered_over`). It then reads the row at its version with
-sequential consistency and cleans up when it finds none. That verdict must come by the
-latest a send under the claim can start, less one statement's bound for the read and the
-cleanup: the cleanup's own inserts are sent under the claim, and their guard refuses one
-that starts later. A row whose verdict cannot come by then keeps both, logged as soon as
-that is known. The cleanup and the
-settle run to their end, the claim held, however often the request is cancelled.
+bound has (`rmt_carry.unanswered_over`). A send answered with code 319
+(`UNKNOWN_STATUS_OF_INSERT`) counts as unanswered. The write then reads the row at its
+version, and cleans up when no server holds it:
 
-A row that is in, or may be, keeps both: one the read finds, a commit whose answer was
-lost under the Postgres authority, a row still to publish, or a row in whose older chunks
-were not retired. A row that may not have landed keeps them too when the settle cannot
-read, or cannot have its verdict within the claim: search can then serve its chunks
-until the source is written again. Sending the write again stores a new version and
-retires the older chunks.
+- On a single server or on SharedMergeTree, one read with sequential consistency, which
+  sees every insert acknowledged before it.
+- On a self-hosted ReplicatedMergeTree cluster, each replica that `LOOM_CH_CLUSTER`
+  lists, through `clusterAllReplicas`: a sequentially consistent read there can miss a
+  row another replica acknowledged. A replica that does not answer fails the read, and
+  so does an unset `LOOM_CH_CLUSTER` or one that lists fewer replicas than Loom's tables
+  have.
+
+That verdict must come by the latest a send under the claim can start, less one
+statement's bound for the read and the cleanup's first sends: the cleanup's own inserts
+are sent under the claim, and their guard refuses one that starts later. That latest
+start is the claim's end plus the 15 s start allowance, less 5 s for the error of the
+server clock's reading. With the source claim's 24 s block and 9 s statement bound, the
+verdict is due 1 s after the block's end, so a write whose send got no answer is settled
+only when its store fails at least 14 s before the block ends. A row whose verdict cannot
+come by then keeps both, logged as soon as that is known. The cleanup and the settle run
+to their end, the claim held, however often the request is cancelled, and a cancelled
+or timed-out request answers only once they end.
+
+A row that is in, or may be, keeps both: one the read finds on any server, a commit whose
+answer was lost under the Postgres authority, a row still to publish, or a row in whose
+older chunks were not retired. A row that may not have landed keeps them too when the
+settle cannot read, or cannot have its verdict within the claim: search can then serve
+its chunks until the source is written again. Sending the write again stores a new
+version and retires the older chunks.
 
 Every answer says what the call did:
 
