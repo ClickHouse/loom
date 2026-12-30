@@ -794,8 +794,8 @@ lists the checks that prove a call reached the intended provider.
   too. A newer build wrote the row when a build newer than this one has served the
   database and the row holds that key's name, in any letter case, in a column the
   statements do not list (`SELECT *` with the same `WHERE` prints every column).
-  Otherwise the row is corrupt. A row that holds the name only in `actor`, or only in a
-  correction's `opened_by`, can be either kind: this build stores both columns, each as
+  Otherwise the row is corrupt. A row that holds the name only in `actor` or in a
+  correction's `opened_by` can be either kind: this build stores both columns, each as
   `<kind>:<subject>`, and keys neither. Leave such a row as a newer build's, and take it
   as corrupt once the erasure fails the same way on the newest build that has served the
   database.
@@ -805,8 +805,9 @@ lists the checks that prove a call reached the intended provider.
   `Postgres schema has migrations this build does not carry`, each with the migration
   files this build lacks, when the newer build carried one; a new column of either table
   comes with a Postgres file. `loom.instances`, in the same psql session, keeps the
-  newest row of each schema version, with its `build_commit`, after its process is gone,
-  and `loom.audit_log` rows in ClickHouse hold the `build_commit` of the build that wrote
+  newest row of each schema version after its process is gone: a row with a
+  `schema_version` above this build's is a newer build's, and holds its `build_commit`.
+  `loom.audit_log` rows in ClickHouse hold the `build_commit` of the build that wrote
   them.
 
 - **Fix:** for a newer build's row, change nothing on this build and run the erasure on a
