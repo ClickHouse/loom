@@ -885,9 +885,9 @@ async def test_a_user_step_deletes_the_cached_answers_and_precedents_that_list_a
 async def test_a_user_step_sends_keys_longer_than_one_bound_field_a_slice_at_a_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when `delete_answers_listing` binds a key list longer than one bound field
-    whole, leaves a key out of its slices, or sends a slice to one answer table or on one
-    side of the rows only."""
+    """Fails when a step that runs `delete_answers_listing` binds a key list longer than
+    one bound field whole, leaves a key out of its slices, or sends a slice to one answer
+    table or on one side of its rows only."""
     name = "memory_chunks.tombstone"
     log, run = _recorded_step(monkeypatch, name, "delete_memory_chunks_by_user")
     keys = [letter * 30_000 for letter in "abc"]
@@ -978,10 +978,10 @@ async def test_the_keys_read_from_a_users_rows_select_the_answers_that_list_them
 ) -> None:
     """The key reads and the two deletes as real SQL. Fails when a key expression of
     `USER_HIT_KEYS` differs from the key its leg lists the row under, when a read answers
-    a key of another user or org or leaves out a tombstoned row's, when the listed keys
-    lack the current-state observation of a key, or when `delete_answers_listing` skips
-    one of the two tables, deletes an answer of another org or one that lists no key it
-    was given."""
+    a key of another user or org, when the entity summary read leaves out a tombstoned
+    row's, when the listed keys lack the current-state observation of a key, or when
+    `delete_answers_listing` skips one of the two tables, deletes an answer of another
+    org or one that lists no key it was given."""
     from server.erasure.store import scope_reads
 
     ch = KeptCH(
