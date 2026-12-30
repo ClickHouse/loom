@@ -18,7 +18,7 @@ import {
   takenLine,
   useNameTaken,
 } from "../lib/memoryProtection";
-import { NAMESPACE_NAME } from "../lib/namespace";
+import { isOwnPlace, NAMESPACE_NAME } from "../lib/namespace";
 
 interface Props {
   open: boolean;
@@ -203,6 +203,12 @@ export function CreateNamespaceDialog({ open, onOpenChange, onCreated, onCloseAu
               Writer and admin joins always need approval. Turn this on if even viewers should be reviewed first.
             </p>
           </div>
+        )}
+        {nameValid && !isOwnPlace(trimmed, whoami?.subject) && (
+          <p className="text-xs text-text-muted">
+            Curator checks shared memory for issues daily by default. It calls no model and leaves proposals for review.
+            Change this in Team settings.
+          </p>
         )}
         {person && (
           <Checkbox

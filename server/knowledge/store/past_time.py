@@ -441,8 +441,9 @@ async def holds_imported(org: str, namespace: str, *, ch: _CHClient | None = Non
 async def document_ingestions(
     org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """Each document's ingestions, newest first, at most `REVISIONS_LISTED + 1` a
-    document (one more means cut): the stamp, the revision its chunks record (0 for
+    """Each address's ingestions, newest first, at most `REVISIONS_LISTED + 1` under each
+    name that stores them (one more means cut), with that name (the target's derived
+    shadow for a labelled document): the stamp, the revision its chunks record (0 for
     chunks written before they recorded one) and its chunk count under the model it was
     written with. An ingestion with a chunk an erasure stamped is left out."""
     if not source_uris:
@@ -451,19 +452,20 @@ async def document_ingestions(
     names = await label_scope.where(params, org=org, targets=[namespace])
     return await (ch or _default_client()).query_all(
         f"""
-        SELECT source_uri, doc_version, max(revision) AS revision, max(n) AS passages
+        SELECT namespace, source_uri, doc_version, max(revision) AS revision,
+               max(n) AS passages
         FROM (
-            SELECT source_uri, doc_version, embedding_model,
+            SELECT namespace, source_uri, doc_version, embedding_model,
                    max({_REVISION}) AS revision, count() AS n,
                    countIf(doc_superseded_at IS NOT NULL) AS erased
             FROM loom.chunks
             WHERE org = {{org:String}} AND {names} AND source_uri IN {{uris:Array(String)}}
-            GROUP BY source_uri, doc_version, embedding_model
+            GROUP BY namespace, source_uri, doc_version, embedding_model
         )
-        GROUP BY source_uri, doc_version
+        GROUP BY namespace, source_uri, doc_version
         HAVING sum(erased) = 0
         ORDER BY source_uri, doc_version DESC
-        LIMIT {{cap:UInt32}} BY source_uri
+        LIMIT {{cap:UInt32}} BY namespace, source_uri
         """,
         params=params,
     )

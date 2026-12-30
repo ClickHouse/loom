@@ -37,6 +37,7 @@ import server.memory.store as memory_repo
 from server.core import naming
 from server.core.ch import plain_reads, sequential_reads, statement_timeout
 from server.core.datetimes import as_aware_utc
+from server.core.label_scope import LabelScope
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.memory.api.models_upstream import (
@@ -260,21 +261,31 @@ async def read_keys(
     """The versions the rule reads for `keys`: one statement, the Postgres heads beside it,
     and the keys of moved rows."""
     keys = sorted(set(keys))
-    read = await _read_ladder(org, namespace, keys, keys, scope)
+    read = await read_ladder(org, namespace, keys, keys, scope)
     await _read_moves(org, namespace, read, scope)
     return read
 
 
-async def _read_ladder(
-    org: str, namespace: str, keys: list[str], head_keys: list[str], scope: ReadFilters
+async def read_ladder(
+    org: str,
+    namespace: str,
+    keys: list[str],
+    head_keys: list[str],
+    scope: ReadFilters,
+    *,
+    label: LabelScope | None = None,
+    states: bool = True,
 ) -> KeysRead:
-    """The ladder of `keys` and the Postgres heads of `head_keys`. An identity whose head
-    the label scope hides reads as cut with no version, as the ladder reads one whose
-    hidden head the history holds: a version the history holds below it would otherwise
-    stand for the key."""
+    """The ladder of `keys` and the Postgres heads of `head_keys`, under `label` (the
+    request's label scope of the namespace when None) and, with `states`, the versions'
+    kind states. An identity whose head the label scope hides reads as cut with no
+    version, as the ladder reads one whose hidden head the history holds: a version the
+    history holds below it would otherwise stand for the key."""
     (versions, cut), (heads, hidden) = await asyncio.gather(
-        upstream_reads.ladder_versions(org, namespace, keys, scope=scope),
-        upstream_reads.pg_head_versions(org, namespace, head_keys, scope=scope),
+        upstream_reads.ladder_versions(
+            org, namespace, keys, scope=scope, label=label, states=states
+        ),
+        upstream_reads.pg_head_versions(org, namespace, head_keys, scope=scope, label=label),
     )
     for key in {key_id[3] for key_id in hidden} & versions.keys():
         versions[key] = [v for v in versions[key] if v.identity not in hidden]
@@ -440,7 +451,7 @@ async def _read_moves(org: str, namespace: str, read: KeysRead, scope: ReadFilte
         came -= versions.keys()
         if not went and not came:
             return
-        more = await _read_ladder(org, namespace, sorted(came | went), sorted(went), scope)
+        more = await read_ladder(org, namespace, sorted(came | went), sorted(went), scope)
         versions.update(more.versions)
         read.cut.update(more.cut)
         read.heads.update(more.heads)
