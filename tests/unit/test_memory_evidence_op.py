@@ -304,7 +304,7 @@ async def test_a_row_in_the_derived_shadow_reads_its_links_where_it_is_stored(
     )
     assert out.found and out.memory_id == "mem-1"
     (links,) = [c for c in ch.calls if "mid" in c]
-    assert (links["ns"], links["mid"]) == (["ns", "ns~derived"], "mem-1")
+    assert (links["linked"], links["mid"]) == (["ns", "ns~derived"], "mem-1")
     (turns,) = [c for c in ch.calls if "ids" in c]
     assert (turns["ns"], turns["ids"]) == (["ns", "ns~derived"], ["e1"])
     assert [(it.evidence_id, it.content) for it in out.items] == [("e1", "Max!")]

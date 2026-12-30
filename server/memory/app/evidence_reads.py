@@ -31,8 +31,11 @@ from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.filled_pages import filled
 from server.memory.app.link_ends import judged_ends
 from server.memory.app.provenance import writer_actor
+from server.memory.app.search.named_memories import fill_terms, links_of, rows_term
+from server.memory.domain import labels as label_rules
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.provenance import classify_trace, fenced_class
+from server.memory.domain.search_types import RowKey
 from server.memory.store import operator_edges
 from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.observability import audit as _audit
@@ -117,40 +120,60 @@ def evidence_scope(support_type: str, char_start: int, char_end: int, n_links: i
     return scope
 
 
+# The live links of a memory, in the statement that reads the newest version of the row's
+# identity and key under the name it is stored in (`named_memories.links_of`): a link is
+# kept only while that version holds the link's memory id and the request's label
+# condition admits it.
+_LINKS_SQL = """
+    SELECT toString(evidence_id) AS eid, argMax(support_type, created_at) AS support_type,
+           argMax(char_start, created_at) AS char_start, argMax(char_end, created_at) AS char_end,
+           min(created_at) AS first_seen, argMax(tombstoned_at IS NULL, created_at) AS live
+    FROM loom.memory_belief_sources
+    WHERE org = {{org:String}} AND namespace IN {{linked:Array(String)}}
+      AND memory_key = {{k:String}} AND memory_id = {{mid:UUID}}
+      AND {judged}
+    GROUP BY evidence_id HAVING live
+    ORDER BY first_seen, evidence_id LIMIT 1000
+"""
+
+
 async def _belief_links(
-    ch: Any, input: MemoryEvidenceInput, memory_id: str, stored_in: str
+    ch: Any, input: MemoryEvidenceInput, memory_id: str, row: RowKey, scope: ReadFilters
 ) -> list[dict[str, Any]]:
-    """The belief-source links of the row the read resolved, `memory_id` stored in
-    `stored_in`. Versioned, not FINAL: one row per link, latest wins, its liveness included
-    (`argMax` skips NULL values, so the tombstone column alone would read a link written
-    again after its tombstone as gone). Keyed on the key, which another user's row can
-    share, so the read keeps the links of `memory_id` alone, under the namespace the row
-    is in (a labelled row's derived shadow) and under its target, where a consolidation
-    links a summary's sources. The links decide which turns are served beside the head,
-    so they are read with sequential consistency and the decision settings: a replica that
-    trails would serve a link a write retired before it stored a head admitting more
-    readers (`apart_turns.retire_links`)."""
+    """The belief-source links of `memory_id`, the row `row` the read resolved, stored in
+    `row.namespace`. Versioned, not FINAL: one row per link, latest wins, its liveness
+    included (`argMax` skips NULL values, so the tombstone column alone would read a link
+    written again after its tombstone as gone). Keyed on the key, which another user's row
+    can share, so the read keeps the links of `memory_id` alone, under the namespace the
+    row is in (a labelled row's derived shadow) and under its target, where a consolidation
+    links a summary's sources. The statement judges them by the newest version of the
+    row's identity and key there under the request's label condition and read scope, as
+    the deep pass judges a hit's row, at sequential consistency with the decision settings
+    (`apart_turns.retire_links`; docs/architecture/labels.md)."""
     params: dict[str, Any] = {
-        "o": input.org,
-        "ns": sorted({stored_in, input.namespace}),
+        "org": input.org,
+        "linked": sorted({row.namespace, input.namespace}),
         "k": input.memory_key,
         "mid": memory_id,
+        "ns": row.namespace,
     }
+    in_scope = scope_and(scope, params)
+    term = rows_term([(row.agent, row.user_id, row.session_id, row.memory_key)], params)
+    judged = links_of([term], f"{in_scope} AND namespace = {{ns:String}}")
+    labels = await label_scope.scope(input.org, [input.namespace])
+    sql = fill_terms(_LINKS_SQL.format(judged=judged), labels, params)
     with sequential_reads(), decision_reads():
-        links: list[dict[str, Any]] = await ch.query_all(
-            "SELECT toString(evidence_id) AS eid, "
-            "argMax(support_type, created_at) AS support_type, "
-            "argMax(char_start, created_at) AS char_start, "
-            "argMax(char_end, created_at) AS char_end, "
-            "min(created_at) AS first_seen, argMax(tombstoned_at IS NULL, created_at) AS live "
-            "FROM loom.memory_belief_sources "
-            "WHERE org = {o:String} AND namespace IN {ns:Array(String)} "
-            "AND memory_key = {k:String} AND memory_id = {mid:UUID} "
-            "GROUP BY evidence_id HAVING live "
-            "ORDER BY first_seen, evidence_id LIMIT 1000",
-            params,
-        )
+        links: list[dict[str, Any]] = await ch.query_all(sql, params)
     return links
+
+
+def _stored_row(row: Any, stored_in: str, memory_key: str) -> RowKey:
+    """`row`, the head a read resolved or its wildcard hit, as it is stored in
+    `stored_in` under `memory_key`."""
+    agent, user_id, session_id = (
+        str(label_rules.column(row, axis, "") or "") for axis in ("agent", "user_id", "session_id")
+    )
+    return RowKey(stored_in, agent, user_id, session_id, memory_key)
 
 
 # Its own function, so handle_memory_evidence stays under the function-length gate.
@@ -283,7 +306,8 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
             source_class = str(hit.get("source_class") or "")
     if row is None and not memory_id:
         return MemoryEvidenceOutput(found=False)
-    links = await _belief_links(ch, input, memory_id, stored_in)
+    served = _stored_row(trust_row, stored_in, input.memory_key)
+    links = await _belief_links(ch, input, memory_id, served, scope)
     n_links = len(links)
     counts = {"cited": 0, "lexical": 0, "window": 0, "derived": 0}
     scoped: list[tuple[dict[str, Any], str]] = []

@@ -45,6 +45,7 @@ from server.core import ch as ch_module
 from server.core import jobs, label_scope
 from server.core.errors import PreconditionFailedError
 from server.core.label_scope import ItemRef, LabelScope
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_lifecycle import MemoryEvidenceInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import (
@@ -66,6 +67,7 @@ from server.memory.app.search import payload
 from server.memory.domain import labels as label_rules
 from server.memory.domain.labels import LabelSet
 from server.memory.domain.rollback import RollbackAction, RollbackPlan
+from server.memory.domain.search_types import RowKey
 from server.memory.store import apart_turns
 from server.memory.store.declassify import Selected
 from server.memory.store.reads import memory_rows_by_identity_keys
@@ -257,11 +259,23 @@ def _hit() -> _MemorySearchHit:
 
 
 async def _linked(ch: KeptCH) -> list[str]:
-    """The evidence ids of the fact's live links in the shadow, as `memory.evidence` reads
-    them."""
+    """The evidence ids of the fact's live links, as `memory.evidence` reads them for its
+    row in the shadow under the request's labels."""
     asked = MemoryEvidenceInput(org="o", namespace=NS, agent="a", memory_key="fact")
-    links = await evidence_reads._belief_links(ch, asked, FACT, SHADOW)
+    row = RowKey(SHADOW, "a", "alice", "-", "fact")
+    links = await evidence_reads._belief_links(ch, asked, FACT, row, WHOLE_NAMESPACE)
     return sorted(str(link["eid"]) for link in links)
+
+
+async def _live_links(ch: KeptCH) -> list[str]:
+    """`_linked` for a reader of every label set the fact is stored under in the shadow:
+    the links the retirements left live."""
+    sets = await ch.query_all(
+        f"SELECT DISTINCT label_set_id AS s FROM loom.memory WHERE namespace = '{SHADOW}'"
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        _reads(patch, *sorted(int(r["s"]) for r in sets))
+        return await _linked(ch)
 
 
 async def _served(monkeypatch: pytest.MonkeyPatch, ch: KeptCH) -> dict[str, Any]:
@@ -495,7 +509,7 @@ async def test_a_second_retirement_that_fails_is_recorded_and_repaired(
         {"memory_ids": [FACT], "through": RECORDED_AT.isoformat()},
     )
     await ch.execute(_memory(SHADOW, 2, HR_ONLY))
-    assert TURN_LATE in await _linked(ch)
+    assert TURN_LATE in await _live_links(ch)
     monkeypatch.setattr(apart_turns, "retire_links", retire)
     repair = pf.ProjectionFailureRow(
         failure_id="00000000-0000-0000-0000-0000000000c2",
@@ -552,7 +566,7 @@ async def test_a_failed_retirements_repair_retires_only_the_links_written_before
     )
     result = await _retried(monkeypatch, ch, repair)
     assert (result.retried, result.resolved, result.abandoned) == (True, True, False)
-    assert await _linked(ch) == sorted([TURN_HOME, SOURCE, TURN_NEXT])
+    assert await _live_links(ch) == sorted([TURN_HOME, SOURCE, TURN_NEXT])
 
 
 @needs_ch
@@ -604,10 +618,12 @@ async def test_a_claimed_retirements_repair_retires_by_the_bound_its_payload_car
     result = await _retried(monkeypatch, ch, claimed)
     if bounded:
         assert (result.retried, result.resolved, result.abandoned) == (True, True, False)
-        assert await _linked(ch) == sorted([TURN_HOME, SOURCE, TURN_NEXT])
+        assert await _live_links(ch) == sorted([TURN_HOME, SOURCE, TURN_NEXT])
     else:
         assert (result.abandoned, result.reason) == (True, "malformed_payload")
-        assert await _linked(ch) == sorted([TURN_APART, TURN_HOME, SOURCE, TURN_LATE, TURN_NEXT])
+        assert await _live_links(ch) == sorted(
+            [TURN_APART, TURN_HOME, SOURCE, TURN_LATE, TURN_NEXT]
+        )
 
 
 @needs_ch
@@ -637,11 +653,11 @@ async def test_a_retirements_repair_waits_until_its_clock_is_past_the_bound(
         monkeypatch.setattr(pf, "naive_utc_now", lambda at=at: at)
         result = await _retried(monkeypatch, ch, repair)
         assert (result.retried, result.resolved, result.reason) == (False, False, "pending")
-        assert await _linked(ch) == sorted([TURN_APART, TURN_HOME, SOURCE, TURN_LATE])
+        assert await _live_links(ch) == sorted([TURN_APART, TURN_HOME, SOURCE, TURN_LATE])
     monkeypatch.setattr(pf, "naive_utc_now", lambda: datetime(2024, 10, 2, 8, 1, 31))
     result = await _retried(monkeypatch, ch, repair)
     assert (result.retried, result.resolved, result.abandoned) == (True, True, False)
-    assert await _linked(ch) == sorted([TURN_HOME, SOURCE])
+    assert await _live_links(ch) == sorted([TURN_HOME, SOURCE])
 
 
 async def test_a_repair_whose_ids_are_not_aligned_with_its_keys_stays_open() -> None:
@@ -836,7 +852,7 @@ async def test_a_rollback_that_puts_back_the_heads_label_keeps_its_links(
     done: list[str] = []
     _rollback(monkeypatch, ch, _stored(0, ("hr#0", "legal#0"), CAPTURED), done)
     await _roll_back(ch)
-    assert done == ["written"] and await _linked(ch) == _ALL_LINKS
+    assert done == ["written"] and await _live_links(ch) == _ALL_LINKS
 
 
 async def test_links_a_rollback_cannot_retire_leave_its_batch_unwritten(
@@ -1099,7 +1115,7 @@ async def test_a_revision_that_keeps_the_kept_entry_or_lands_in_the_target_keeps
     again = _revision(entries=tuple(KEPT_ENTRIES))
     await set_commit._store_label_state(_set_write(again, kept, kept))  # type: ignore[arg-type]
     await set_commit._store_label_state(_set_write(_revision(NS, ()), kept))  # type: ignore[arg-type]
-    assert await _linked(ch) == _ALL_LINKS
+    assert await _live_links(ch) == _ALL_LINKS
 
 
 @needs_ch
@@ -1120,7 +1136,7 @@ async def test_a_copy_the_target_already_states_leaves_the_kept_rows_links(
     with pytest.raises(PreconditionFailedError) as refused:
         await disclose_row._publish_copy(_kept_row(), NS, (item,))
     assert refused.value.extra["reason"] == "already_stated"
-    assert await _linked(ch) == _ALL_LINKS
+    assert await _live_links(ch) == _ALL_LINKS
 
 
 @needs_ch
@@ -1780,3 +1796,43 @@ async def test_under_postgres_a_recheck_reads_the_authoritys_head(
         {**_late_link(datetime(2024, 10, 2, 8, 0, 0)), "char_start": 3, "char_end": 10},
         {**_late_link(NOW, NOW), "char_start": 3, "char_end": 10},
     ]
+
+
+# --- a head read behind a revision under a narrower label -----------------------------
+
+
+def test_a_capture_that_revises_a_shadow_row_keeps_its_id_under_a_label_admitting_fewer() -> None:
+    """A capture that read `legal` revises the fact the shadow holds under `hr`: a keyed
+    write stores its computed label with the served version's entries added
+    (`labels.stored_label`), under the id of the row it revises
+    (`write._set_build_memory_row`), so the revision admits no reader of `hr` who does not
+    read `legal`, and nothing retires the links of the version it replaces
+    (`labels.reads_links_wider`). Its own links to the turns it stored beside it stand."""
+    head = {"memory_id": FACT, "input_namespaces": ["hr#0"], "reach_removed": []}
+    stored = label_rules.stored_label(label_rules.row_label(head), _label("legal#0"))
+    assert stored is not None and sorted(stored.entries) == ["hr#0", "legal#0"]
+    revision = {**head, "input_namespaces": list(stored.entries)}
+    assert not label_rules.reads_links_wider(head, revision)
+
+
+@needs_ch
+async def test_a_head_read_behind_a_revision_under_a_narrower_label_serves_none_of_its_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fact stands at version 2 under `hr`, its links to the turn stored apart retired
+    when `legal` was dropped. A capture that read `legal` then revises it at version 3 under
+    `hr` and `legal`, with the same id, and links it to the turn it stored beside it. A
+    reader of `hr` alone whose head read a replica that trails answered with version 2
+    reads the links next. Fails when the links are judged by that head and not, in their
+    own statement, by the memory's newest version under the reader's label condition:
+    `memory.evidence` serves the turn read under `legal`."""
+    ch = _world(tmp_path, monkeypatch)
+    await apart_turns.retire_links("o", SHADOW, "fact", FACT)
+    for statement in (
+        _memory(SHADOW, 2, HR_ONLY),
+        _memory(SHADOW, 3, CAPTURED),
+        _link(TURN_LATE, "2024-10-04 08:00:00"),
+    ):
+        await ch.execute(statement)
+    _reads(monkeypatch, HR_ONLY)
+    assert await _served(monkeypatch, ch) == {"linked": [], "deep": [], "passage": []}

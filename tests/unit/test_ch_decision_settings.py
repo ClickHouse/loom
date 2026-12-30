@@ -322,6 +322,7 @@ from server.memory.app.search import payload as search_payload
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_split import Part, SplitPlan
 from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
+from server.memory.domain.search_types import RowKey
 from server.memory.store import (
     Identity,
     MemoryRow,
@@ -3412,11 +3413,14 @@ def _reads_apart_shadow() -> Iterator[None]:
 
 
 async def _evidence_links(client: _SettingsRecorder) -> None:
-    """memory.evidence's read of the links of the row its head read resolved."""
+    """memory.evidence's read of the links of the row its head read resolved, with the
+    newest version that judges them in the same statement."""
     asked = MemoryEvidenceInput(org="acme", namespace="team", agent="a", memory_key="k")
-    links = await evidence_reads._belief_links(
-        client, asked, "00000000-0000-4000-8000-00000000000a", _APART_SHADOW
-    )
+    row = RowKey(_APART_SHADOW, "a", "u", "-", "k")
+    with _reads_apart_shadow():
+        links = await evidence_reads._belief_links(
+            client, asked, "00000000-0000-4000-8000-00000000000a", row, WHOLE_NAMESPACE
+        )
     assert links == []
 
 
@@ -3476,8 +3480,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # Which rows a restore puts back in a derived shadow under a label wider than the head
     # it replaces, whose links it retires.
     "restored rows' link retirement": _restored_link_retirement,
-    # Which of a memory's links its readers follow to turns, read at the sequential
-    # consistency of the head that judges them, so a replica that trails serves no link a
+    # Which of a memory's links its readers follow to turns, read at sequential consistency
+    # after or with the head that judges them, so a replica that trails serves no link a
     # write retired before it stored a head admitting more readers.
     "memory.evidence links": _sequential(_evidence_links),
     "deep pass links": _sequential(_deep_pass_links),

@@ -487,10 +487,8 @@ async def _joined_under(
     (`join_links_to_evidence`), with the keys of the records that cite each memory
     (`memory_terms`). The links are read under the names `named_memories.link_names`
     gives, and each link's turn under the names `named_memories.link_turns` gives it. The
-    links statement, which reads the memories' newest versions that judge them, decides
-    which turns are opened, so it reads with sequential consistency and the decision
-    settings: a replica that trails would open a link a write retired before it stored a
-    version admitting more readers (`apart_turns.retire_links`)."""
+    links read is sequential with the decision settings (`apart_turns.retire_links`;
+    docs/architecture/labels.md)."""
     base: dict[str, Any] = {"org": search_input.org, "linked": link_names(name)}
     in_scope = scope_and(read_scope, base)
     params = {**base, "ns": name}

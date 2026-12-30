@@ -900,11 +900,8 @@ async def _source_passages(hits: list[Any], input: Any) -> dict[tuple[str, ...],
     stores and whether probation holds the memory. A memory is read under the name it is
     stored in, under its target's label scope, and its links and turns under that name
     and, for a shadow, its target's (`named_memories.fill_terms`, `link_names`), the turns
-    of every name in one read keyed by name and id. The links statement, which reads the
-    memories' newest versions that judge them, decides which turns are served, so it reads
-    with sequential consistency and the decision settings: a replica that trails would
-    serve a link a write retired before it stored a version admitting more readers
-    (`apart_turns.retire_links`)."""
+    of every name in one read keyed by name and id. The links read is sequential with the
+    decision settings (`apart_turns.retire_links`; docs/architecture/labels.md)."""
     ch = get_client()
     namespaces = sorted({memory_name(h, input.namespace)[0] for h in hits})
     # Each name a link is stored in, beside the name of a memory it may join.

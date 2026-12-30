@@ -3348,19 +3348,24 @@ its reader is served, never through a fact of the namespace that links it. Each 
 reads judges such a turn by the label of the fact's version whose link it follows, so a
 write that stores the fact under a label admitting more readers retires its links to the
 turns stored beside it ([declassify](#declassify), [outcomes](#outcomes)). The retirement
-lands before the write stores the fact, so each of these reads reads the links with
-sequential consistency and the decision settings, whatever `LOOM_CH_READ_YOUR_WRITES`
-says, and the deep pass and source passages read the fact's versions that judge them in
-that same statement: a replica that trails the retirement would otherwise serve a retired
-link beside a version that admits more readers. Every other
-read that serves a session's turns reads the target alone, the session read that tells
-whether a session holds evidence turns among them (`session_lexical.session_source`), so
-such a turn never shows. Who may delete a session
-counts such a turn only for its writer and an admin of the namespace (`session_writers`,
-`session_reach.delete_verdict`): another reader's turn neither refuses a delete nor
-confirms the session, a session of the caller's turns there alone stays theirs to delete,
-and the session's erasure deletes them. The raw-turn chunks are stored in the shadow
-beside the evidence rows, under the same user, carrying the label
+lands before the write stores the fact, so each of them reads the links with sequential
+consistency and the decision settings, whatever `LOOM_CH_READ_YOUR_WRITES` says, and
+judges them in that same statement by the fact's newest version under the caller's label
+condition: `memory.evidence` by the identity and key of the row it serves, whose head it
+reads in a statement of its own, and the deep pass and source passages by the rows their
+hits name (`named_memories.links_of`). A replica that trails the retirement would
+otherwise serve a retired link beside a version that admits more readers, and a head read
+that trails a revision under a label admitting fewer readers, such as a capture's that
+read another namespace (`labels.stored_label`), would serve that revision's links. A
+version an open publication request lets in judges no link (`named_memories.fill_terms`),
+so its request holder is served none of its turns. Every other read that serves a
+session's turns reads the target alone, the session read that tells whether a session
+holds evidence turns among them (`session_lexical.session_source`), so such a turn never
+shows. Who may delete a session counts such a turn only for its writer and an admin of the
+namespace (`session_writers`, `session_reach.delete_verdict`): another reader's turn
+neither refuses a delete nor confirms the session, a session of the caller's turns there
+alone stays theirs to delete, and the session's erasure deletes them. The raw-turn chunks
+are stored in the shadow beside the evidence rows, under the same user, carrying the label
 (`label_scope.DEPENDENT_COLUMNS`), so the chunk leg serves them under the label scope, and
 name the first fact stored apart as their parent, so the redaction of that fact purges
 them (`redaction.key_derivative_scrubs`). A chunk is keyed by its session, its place in

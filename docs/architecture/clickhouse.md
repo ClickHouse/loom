@@ -4972,8 +4972,12 @@ requests](memory-architecture.md#change-requests)), the document bucket's walk a
 erasure, a skill save's compare-and-set and per-namespace bounds ([skill
 packages](skills.md#a-save)), the archive gate of a skill fetch (an archive or a newer
 publish another replica acknowledged decides what `skill.get` serves; [skill
-packages](skills.md#reading-team-skills)), the order of a namespace's vector index resets
-and the state read of a write an erasure overtook ([the state
+packages](skills.md#reading-team-skills)), the retirement of a memory's links to the turns
+a capture stored beside it in a derived shadow and the reads of those links by
+`memory.evidence`, `memory.ask`'s deep pass and search's source passages, which serve a
+link only when they see every retirement acknowledged before the version they judge it by
+([labels](labels.md#outcomes)), the order of a namespace's vector index resets and the
+state read of a write an erasure overtook ([the state
 table](#the-index-row-is-written-first); under the Postgres authority that state is
 Postgres's, and the boot's copy is the one sequential read of the ClickHouse table left),
 the audit verifier's walk (a window it closes holds every row Postgres published before
@@ -4995,11 +4999,11 @@ Cloud and a single server. A self-hosted replicated cluster must send every Loom
 process to one replica, which covers each of them, the facet read included;
 `loom doctor`'s `replica_consistency` line warns while `loom.tasks`, `loom.task_events`,
 `loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills`,
-`loom.memory_change_requests` or `loom.audit_log`, under the ClickHouse authority
-`loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
-Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
-check does not rest on this: on such a cluster it asks every replica and refuses the save
-when one does not answer.
+`loom.memory_change_requests`, `loom.memory_belief_sources` or `loom.audit_log`, under the
+ClickHouse authority `loom.auth_attempts`, `loom.signing_keys` or
+`loom.chunk_vector_state`, and under the Postgres authority `loom.conversation_states`,
+has more than one. A save's tombstone check does not rest on this: on such a cluster it
+asks every replica and refuses the save when one does not answer.
 
 **A delete that empties the last quorum part.** On ReplicatedMergeTree, Keeper names the
 last part an insert with `insert_quorum_parallel = 0` wrote to each partition, and a
