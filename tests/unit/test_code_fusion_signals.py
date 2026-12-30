@@ -457,6 +457,7 @@ def test_a_template_or_program_is_not_a_published_html_document(path: str) -> No
         "pkg/store_test.go",
         "app/test_models.py",
         "packages/bench/object.ts",
+        "crates/parser/benches/parse.rs",
         "src/parse.bench.ts",
     ],
 )
@@ -538,9 +539,11 @@ def test_a_search_limited_to_paths_keeps_the_auxiliary_files_score() -> None:
     [
         ("packages/bench/object.ts", "where is the object benchmark"),
         ("src/parse.bench.ts", "what does the parse bench measure"),
+        ("benches/parse.rs", "which benches cover parsing"),
         ("src/__mocks__/fs.ts", "how is fs mocked"),
         ("src/Button.stories.tsx", "which stories show the button"),
         ("src/parse.spec.ts", "what does parse.spec.ts cover"),
+        ("src/parse.spec.ts", "why does `./src/parse.spec.ts:40` fail?"),
     ],
 )
 def test_a_question_that_names_a_kind_or_a_file_keeps_its_score(path: str, asks: str) -> None:
@@ -554,3 +557,23 @@ def test_a_file_named_in_a_long_report_or_inside_another_name_is_not_asked_for()
     assert _apply_fusion_signals([spec, source], "zzz data-a.spec.ts")[0].path == source.path
     report = " ".join(_WORDS[:56]) + " at a.spec.ts"
     assert _apply_fusion_signals([spec, source], report)[0].path == source.path
+
+
+def test_a_path_in_a_question_names_that_file_and_no_other_of_its_name() -> None:
+    # the gap outweighs the boost `src` gets for the words of its path
+    source, docs = _u("src/index.ts", 0.030), _u("packages/docs/index.ts", 0.045)
+    penalty = _auxiliary_penalty(eligible=True)
+    ranked = [docs, source]
+    out = _apply_fusion_signals(ranked, "what does src/index.ts do", auxiliary_penalty=penalty)
+    assert out[0].path == source.path
+    out = _apply_fusion_signals(ranked, "what does docs/index.ts do", auxiliary_penalty=penalty)
+    assert out[0].path == docs.path
+
+
+@pytest.mark.parametrize(
+    "query", ["how does the writer lock a file", "where does file.cpp take the lock"]
+)
+def test_a_question_about_locking_a_file_does_not_ask_for_a_lockfile(query: str) -> None:
+    ranked = [_u("pnpm-lock.yaml", 0.031), _u("src/writer.cpp", 0.030)]
+    out = _apply_fusion_signals(ranked, query, auxiliary_penalty=0.35)
+    assert out[0].path == "src/writer.cpp"

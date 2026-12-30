@@ -85,7 +85,7 @@ def _dir_match(path: str, recent_dirs: list[str]) -> bool:
 # a conceptual question the implementation should outrank its tests — demote, never
 # drop.
 _NOISE_DIR_RE = re.compile(
-    r"(?:^|/)(?:tests?|examples?|fuzzers|bench|benchmarks|__tests__|__mocks__)(?:/|$)"
+    r"(?:^|/)(?:tests?|examples?|fuzzers|bench|benches|benchmarks|__tests__|__mocks__)(?:/|$)"
 )
 
 
@@ -334,7 +334,7 @@ _DOCS_PACKAGE_RE = re.compile(
 # files have `_TEST_INTENT_TOKENS`.
 _ASKED_KINDS: tuple[tuple[re.Pattern[str], frozenset[str]], ...] = (
     (
-        re.compile(r"(?:^|/)(?:bench|benchmarks)/|\.bench\.[^./]+$"),
+        re.compile(r"(?:^|/)(?:bench|benches|benchmarks)/|\.bench\.[^./]+$"),
         frozenset({"bench", "benches", "benchmark", "benchmarks", "benchmarking"}),
     ),
     (re.compile(r"(?:^|/)__mocks__/"), frozenset({"mock", "mocks", "mocked", "__mocks__"})),
@@ -365,18 +365,32 @@ def _auxiliary_penalty(*, eligible: bool) -> float:
     return _NOISE_PENALTY if eligible else 1.0
 
 
+# "lock file" as two words: a question about a lock on a file has the same two tokens.
+_LOCK_FILE_WORDS_RE = re.compile(r"\block[ -]files?\b(?!\.\w)", re.I)
+
+
+def _names_path(query: str, path: str) -> bool:
+    """True when a word of `query` is `path` or the end of it. A word with directories
+    names that file only, and not another one of the same name."""
+    path = path.lower()
+    for word in re.split(r"[\s\"'`,;()]+", query.lower()):
+        word = re.sub(r"(?::\d+)+$", "", word.rstrip(".:?!")).removeprefix("./")
+        if "." in word and f"/{path}".endswith(f"/{word.lstrip('/')}"):
+            return True
+    return False
+
+
 def _asked_for(path: str, query: str, tokens: list[str], intent: frozenset[str]) -> bool:
     """True when a question asks for the kind of file `path` is, or names the file. A
     question of an issue body's length names files where the fault showed, so there only
     the opening's words count."""
     if any(asked & intent and kind.search(path) for kind, asked in _ASKED_KINDS):
         return True
-    if {"lock", "file"} <= intent and _LOCKFILE_RE.search(path):
-        return True
-    name = path.rsplit("/", 1)[-1]
-    if "." not in name or _is_long(tokens):
+    if _is_long(tokens):
         return False
-    return bool(re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-])", query, re.I))
+    if _LOCKFILE_RE.search(path) and _LOCK_FILE_WORDS_RE.search(query):
+        return True
+    return _names_path(query, path)
 
 
 def _apply_fusion_signals(
