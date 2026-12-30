@@ -2454,24 +2454,28 @@ metadata; a row whose stored keys are all hidden answers with no `recalled_keys`
 metadata, as one that stored none does. `run.list` leaves `recalled_keys` out of each
 row's metadata and judges none: a `memory_key IN` list cannot use `loom.memory`'s primary
 key, so judging a page's stored keys would read up to every row the namespace holds, on
-each page. `run.complete` leaves
-them out of its `recalled` count, which it counts under a narrowed request too, as it names
-no key. A client's close counts before it writes anything, so a count that fails writes
+each page. `run.complete` leaves them out of its `recalled` count, which it counts under a
+narrowed request too, as it names no key. A client's close counts before it writes anything, so a count that fails writes
 nothing and its retry starts clean; a close the server makes (an idle run's sweep, a
-session's end) counts none. The per-item decision check these reads add for a decision's
+session's end) counts none. A client's close whose wait for Postgres fails is not refused,
+since a session's end sends it once: it is stored as with the trace log off, its `recalled`
+-1, and nothing it writes follows the count. The wait comes before any trace page is read,
+so that answer follows the lag alone, never the keys. The per-item decision check these reads add for a decision's
 key (`keys_held`, the rule's `live_only`) runs in the same private work and behind the same
 wait for Postgres.
 `run.get`, `run.complete` and `memory.outcome_run` read a run's distinct trace keys in key
 order, 10,000 a page (`key_holders.run_keys_served`), judge each page and read the next
 until the served keys fill the cut or the keys run out, so a key left out takes no place in
-the cut. The label scope is read first, on the request, and each page is judged even when
-it lists none, so the wait for Postgres runs for every run. Each page and its judgment are
+the cut. The label scope is read first, on the request, then the wait for Postgres, once
+for the run before its first page, which each page's judgment finds taken: it runs for
+every run, and its refusal does not tell a run of one page from one whose hidden keys took
+more. Each page and its judgment are
 private work: a page past the first is read only because hidden keys left the cut short,
 and the first reads the bytes of hidden keys. The log is sorted by namespace and time,
-with no index on the run: `run.get` and `run.complete` read it from a minute before the run's start, which
-skips the rows logged earlier, so a search labelled with the run's id more than a minute
-before its `run.begin` is not counted; `memory.outcome_run` holds no run row, so each page it reads
-scans every row the namespace's log keeps. `memory.outcome_run` neither credits nor counts in
+with no index on the run: `run.get` and `run.complete` read it from a minute before the
+run's start, which skips the rows logged earlier, so a search labelled with the run's id
+more than a minute before its `run.begin` is not counted; `memory.outcome_run` holds no run
+row, so each page it reads scans every row the namespace's log keeps. `memory.outcome_run` neither credits nor counts in
 `keys_matched` a key not served, and credits, and counts in `applied`, only the
 namespace's own rows at the run's keys the scope reads: it records the outcome under the
 namespace it names, where the usage fold finds no memory of the shadow, so a labelled row

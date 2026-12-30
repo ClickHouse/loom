@@ -192,10 +192,12 @@ async def run_keys_served(
     private work. So is the first: its statement runs on every call, but the bytes it reads
     include those of keys hidden from the request. Each runs with the op in its statements'
     `log_comment` and its log records kept (`ch.op_named`, `private_work`'s `logs_after`).
-    The label scope is taken first, on the request, and each page is judged even when it
-    lists no key (`keys_read` then waits for Postgres alone), so neither the scope's notes
-    nor a refusal while ClickHouse lags tell a run whose keys are all hidden from one that
-    recalled none. `since`, a time before the run began, lets each read skip the rows
+    The label scope is taken first, on the request, then the wait for Postgres
+    (`published_reads` of the namespace and its shadow), once for the run, before its first
+    page, which each page's judgment finds taken; each page is judged even when it lists no
+    key. So neither the scope's notes nor a refusal while ClickHouse lags tell a run whose
+    keys are all hidden from one that recalled none, nor a run of one page from one of
+    more. `since`, a time before the run began, lets each read skip the rows
     logged before it; with none, each page reads every row the namespace's log keeps."""
     judged_by = judge or partial(keys_read, org, namespace)
     await label_scope.scope(org, [namespace])
@@ -204,14 +206,17 @@ async def run_keys_served(
     held: set[str] = set()
     after = ""
     with private_work(logs_after=True), op_named():
-        while True:
-            page = await memory_repo.run_trace_keys(
-                org, namespace, run_id, after, TRACE_KEYS_PAGE, since=since, ch=ch
-            )
-            judged = await judged_by(set(page) | pending)
-            held |= pending & set(judged)
-            pending = set()
-            served += [k for k in page if k in judged]
-            if len(served) >= cut or len(page) < TRACE_KEYS_PAGE:
-                return served[:cut], held
-            after = page[-1]
+        # One wait for the whole run, before its first page; each page's judgment finds it
+        # taken. Whether it fails follows the lag alone, not how many pages hidden keys took.
+        async with pg_validation.published_reads(org, [namespace, naming.shadow_of(namespace)]):
+            while True:
+                page = await memory_repo.run_trace_keys(
+                    org, namespace, run_id, after, TRACE_KEYS_PAGE, since=since, ch=ch
+                )
+                judged = await judged_by(set(page) | pending)
+                held |= pending & set(judged)
+                pending = set()
+                served += [k for k in page if k in judged]
+                if len(served) >= cut or len(page) < TRACE_KEYS_PAGE:
+                    return served[:cut], held
+                after = page[-1]

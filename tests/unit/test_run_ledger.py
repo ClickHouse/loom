@@ -539,6 +539,55 @@ def test_a_client_close_with_the_log_off_waits_for_no_postgres(env, monkeypatch)
     assert admitted == []
 
 
+@pytest.mark.parametrize("refused", ["behind", "postgres_down", "pool_busy"])
+def test_a_client_close_whose_wait_for_postgres_fails_stores_and_counts_no_recalled_key(
+    env, monkeypatch, refused
+) -> None:
+    """Fails when a client's run.complete with the trace log on answers 503 while the wait
+    for Postgres fails, or answers by the keys hidden from the caller: the session's end
+    sends its close once, so a refusal would lose the close. The close is stored and
+    `recalled` is -1, as with the log off, whether the trace lists no key, a served one or
+    a hidden one, with the same statements on the request and no judgment read."""
+    from server.core import pg, request_work
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+
+    error = {
+        "behind": ProjectionBehindError("ClickHouse is behind"),
+        "postgres_down": pg.PostgresUnavailableError("Postgres is down"),
+        "pool_busy": pg.PgPoolBusyError("every connection is in use"),
+    }[refused]
+
+    async def admit(*_: Any, **__: Any) -> bool:
+        raise error
+
+    fake, _, h = env
+    answers = []
+    for traced in ([], ["ci:flaky"], ["secret"]):
+        _labels_hide(monkeypatch, {"secret"}, traced)
+        made = _counted_judgment(monkeypatch, {"secret"})
+        monkeypatch.setattr(pg_validation, "admit", admit)
+        before = len(fake.inserted)
+        fake.one.append(_run_row())
+        close = RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed")
+        bag = request_work.begin()
+        try:
+            out = asyncio.run(h.handle_run_complete(close))
+        finally:
+            request_work._current.set(None)
+        closed = [
+            r["status"]
+            for table, rows in fake.inserted[before:]
+            if table.endswith("agent_runs")
+            for r in rows
+        ]
+        spent = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
+        answers.append((out.recalled, closed, spent, made))
+    assert answers[0] == answers[1] == answers[2]
+    assert answers[0][:2] == (-1, ["completed"])
+    assert answers[0][3] == []
+
+
 @pytest.mark.parametrize("hidden", [1, 9_600], ids=["one-hidden", "a-page-of-hidden"])
 def test_run_reads_cut_the_traced_keys_after_they_leave_out_hidden_ones(
     env, monkeypatch, hidden

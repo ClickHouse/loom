@@ -382,3 +382,25 @@ def test_every_trace_page_is_read_and_judged_as_private_work(
         counts.append(spent)
     assert counts[0] == counts[1] == (1, 10, 100)
     assert pages == [(True, "run.get")] * 2
+
+
+def test_a_runs_pages_wait_for_postgres_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when each trace page's judgment takes its own wait for Postgres: a page past
+    the first is read only because hidden keys left the cut short, so a wait that fails
+    there, or the second barrier statement, would tell of them. The run waits once, before
+    its first page, for the namespace and its shadow."""
+    admitted = _admitted(monkeypatch)
+    monkeypatch.setattr(key_holders, "TRACE_KEYS_PAGE", 1)
+
+    async def run_trace_keys(org: str, ns: str, run_id: str, after: str, limit: int, **_: Any):
+        return [k for k in ["a-hidden", "b-served"] if k > after][:limit]
+
+    async def hidden_keys(org: str, namespace: str, keys: Any, **_: Any) -> memory_repo.HiddenKeys:
+        read = {k: [{"memory_key": k}] for k in keys if k != "a-hidden"}
+        return memory_repo.HiddenKeys({"a-hidden"} & set(keys), set(keys), read)
+
+    monkeypatch.setattr(memory_repo, "run_trace_keys", run_trace_keys)
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    served = asyncio.run(key_holders.run_keys_served(ORG, NS, "r1", 1))
+    assert served == (["b-served"], set())
+    assert admitted == [[NS, shadow_of(NS)]]
