@@ -159,8 +159,8 @@ def _seed_test_api_key(_load_repo_dotenv, request):
 
     In-process handlers may load a serving keyring snapshot without owning its
     refresh worker. That snapshot must not leak into another test's issuer.
-    A caller-supplied LOOM_API_KEY remains in place. The seeded token is of the org the
-    test's module names in `ORG`, else `test-org`: a token reaches its own org alone.
+    Keep a caller-supplied LOOM_API_KEY. Use the test module's org name when it
+    declares one. Some modules use ORG for a request body instead.
     """
     from server.auth import keyring
     from server.auth.jwt import mint_token
@@ -170,9 +170,10 @@ def _seed_test_api_key(_load_repo_dotenv, request):
         if os.environ.get("LOOM_API_KEY"):
             yield
             return
+        org = getattr(request.module, "ORG", None)
         tok = mint_token(
             subject="test-suite",
-            org=getattr(request.module, "ORG", "test-org"),
+            org=org if isinstance(org, str) and org else "test-org",
             namespaces=["*"],
             roles=["writer"],
             ttl_seconds=3600,
