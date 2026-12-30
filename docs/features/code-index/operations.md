@@ -979,6 +979,13 @@ The reply takes the first hit per file from the ranked page, up to three
 files in rank order. A plain question about an implementation can change
 which files fit.
 
+In a plain preview, a word that also names a symbol does not give that
+symbol's file an extra boost. Tests beside the implementation can point
+to the behavior you asked about. For example, when lexical and vector
+search both find the same test in `route_test.go`, the suffix alone
+does not lower its rank. Tests in test directories and benchmarks still
+lose rank. Repository tours keep their preference for package entries.
+
 If all three files are tests and you ask where the code does something,
 Loom keeps the highest-ranked test and looks at the next two distinct files
 on the page. A function that both lexical and vector search found in a
