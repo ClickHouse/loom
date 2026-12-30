@@ -431,10 +431,10 @@ and a labelling item whose gold holds a decision recall counts. One quoted by an
 unchecked decision is an item the report scores, live at its pinned revision. One left
 out for its own copy counts while it is not marked drifted: the check reads a copy's
 stored row before it can withhold it and refuses a removed one, so a withheld copy's
-document was stored when the check read it. The report reads no head of it, so whether
-it is still at its pinned revision is not known. No name in its text is read either, so
-its labels settle as they would were every name they compare the same person's: two
-labels that mark its owner at different spans count it.
+document was stored when the check read it. The report takes only the copy's address
+from that read, so whether it is still at its pinned revision is not known. No name in
+its text is read either, so its labels settle as they would were every name they
+compare the same person's: two labels that mark its owner at different spans count it.
 `get` answers 0, and each origin's progress counts the reviews it left unread in
 `precision_unread`; a later read, after the source syncs, reads those reviews. No reply
 names a per-item item's address.
