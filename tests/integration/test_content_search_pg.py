@@ -46,7 +46,13 @@ from tests.integration._content_shards import Shards, refresh_term_stats, writer
 from tests.integration._resources import ch_client_from_env
 from tests.integration.test_content_writers_pg import _heads, _namespace, _narrow, _write
 from tests.integration.test_vector_leg_pg import CLUSTERS, _group, _query, _values
-from tests.unit.test_content_search import WIDEST, cut_ranges_bounds, widest_reads, widest_scope
+from tests.unit.test_content_search import (
+    LEXICAL,
+    WIDEST,
+    cut_ranges_bounds,
+    widest_reads,
+    widest_scope,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -144,7 +150,7 @@ async def _search(
 ) -> content_search.ContentAnswer:
     caller = principals() | frozenset(readers)
     return await content_search.search(
-        entry.org, [entry.namespace], "zebra crossing", caller, limit=5
+        entry.org, [entry.namespace], "zebra crossing", caller, limit=5, lexical_weight=LEXICAL
     )
 
 
@@ -217,6 +223,7 @@ async def test_a_whole_org_search_sends_one_candidate_statement_to_each_shard(
             "zebra crossing plain",
             principals(),
             limit=5,
+            lexical_weight=LEXICAL,
             whole_org=True,
         )
     assert (answer.shards, answer.answered) == (2, 2)
@@ -344,11 +351,18 @@ async def _glossary_search(
     *,
     limit: int = 5,
     readers: Sequence[bytes] = (),
+    lexical_weight: float = LEXICAL,
     **kw: Any,
 ) -> content_search.ContentAnswer:
     caller = principals() | frozenset(readers)
     return await content_search.search(
-        entry.org, [entry.namespace], query, caller, limit=limit, **kw
+        entry.org,
+        [entry.namespace],
+        query,
+        caller,
+        limit=limit,
+        lexical_weight=lexical_weight,
+        **kw,
     )
 
 
@@ -415,7 +429,7 @@ async def test_a_name_two_namespaces_in_scope_define_differently_adds_nothing(
     _sent(monkeypatch, params)
     answer = await content_search.search(
         org, ["docs", "team"], "how does Atlas work", principals(), limit=5,
-        glossary=True, glossary_namespaces=["docs", "team"],
+        lexical_weight=LEXICAL, glossary=True, glossary_namespaces=["docs", "team"],
     )  # fmt: skip
     assert answer.glossary is not None and answer.glossary.status == "ambiguous"
     assert sorted(d.namespace for d in answer.glossary.definitions) == ["docs", "team"]
@@ -437,7 +451,11 @@ async def test_a_page_of_twenty_serves_at_most_five_glossary_only_passages(
     await _vectors(entry, texts)
     _embeds(monkeypatch, entry)
     _defines(monkeypatch, {(entry.org, entry.namespace): PHOENIX})
-    answer = await _glossary_search(entry, "payment migration", limit=20, glossary=True)
+    # The legs at equal weight, so the glossary-only passages rank among the near ones; at
+    # half weight none would reach a page of 20 and the cap would not be exercised.
+    answer = await _glossary_search(
+        entry, "payment migration", limit=20, lexical_weight=1.0, glossary=True
+    )
     assert len(answer.hits) == 20
     places = [i for i, h in enumerate(answer.hits) if h.glossary_name == "Phoenix"]
     assert len(places) == 5
