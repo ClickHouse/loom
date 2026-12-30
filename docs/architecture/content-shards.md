@@ -2094,15 +2094,18 @@ and Loom Lite have no content shard:
 
 1. The content key step, before the job's Postgres batches: each namespace's writer leases
    are taken, its `placement` row on each shard turns `dropping`, read back, and its
-   directory row turns `dropping`. A namespace whose directory row reads `dropping` already
-   leaves out the org's dedicated shards: the row keeps reads and writes off it, and step 2
-   drops those shards whole, or has dropped them. Then one Postgres transaction deletes the
-   org's source keys, hold keys and held source keys, and records the org's content id and,
-   the first time, the commit's time as the deletion's `unreadable_at`; the job's record
-   takes them only once that transaction committed. From that commit no sealed byte of the
-   org opens, in a shard, a batch log or a backup, held versions included: an org's
-   deletion is outside a hold's scope. The org's wraps go with main's key batch, since they
-   wrap its memory and journal keys too.
+   directory row turns `dropping`. The leases come with none of a take's wait
+   ([leases](content-writers.md#leases)), which the org's stop wait ([deleting an
+   org](cells.md#deleting-an-org)) has outlasted. A namespace whose directory row reads
+   `dropping` already leaves out the org's dedicated shards: the row keeps reads and writes
+   off it, and step 2 drops those shards whole, or has dropped them. A pass whose time runs
+   out stops before the next namespace and leaves the org at this step for the next pass.
+   Then one Postgres transaction deletes the org's source keys, hold keys and held source
+   keys, and records the org's content id and, the first time, the commit's time as the
+   deletion's `unreadable_at`; the job's record takes them only once that transaction
+   committed. From that commit no sealed byte of the org opens, in a shard, a batch log or a
+   backup, held versions included: an org's deletion is outside a hold's scope. The org's
+   wraps go with main's key batch, since they wrap its memory and journal keys too.
 2. The content shard step, after the batches. On a pooled shard the masking pass drops the
    org's `dropping` namespaces whole and turns their `placement` rows `dropped`, ids only,
    which the step waits for. Before any database drops, the step reads what depends on the

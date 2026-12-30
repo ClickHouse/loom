@@ -647,7 +647,9 @@ def compaction(shard: _Shard, monkeypatch: pytest.MonkeyPatch) -> _Compaction:
     async def unreferenced(_c: Any, *_key: Any, **_kw: Any) -> list[bytes]:
         return k.unreferenced.pop(0) if k.unreferenced else []
 
-    async def take(_org: str, _ns: str, bucket: int, *, entry: object = None) -> None:
+    async def take(
+        _org: str, _ns: str, bucket: int, *, entry: object = None, waited: bool = False
+    ) -> None:
         calls.append(("take", bucket))
 
     async def forget_done_waits(_c: Any, before: datetime) -> int:

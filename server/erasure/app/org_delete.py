@@ -192,14 +192,15 @@ def _first_step() -> str:
 
 async def _content_keys(work: _Pass) -> None:
     """Step 3's content key step for each org due (`org_delete_content.key_step`), which
-    moves it to its Postgres batches. A failure counts a round."""
+    moves it to its Postgres batches, or leaves it for the next pass once this one's time
+    runs out. A failure counts a round."""
     from server.erasure.app import org_delete_content
 
     for record in work.due(CONTENT_KEYS):
         if work.left_s() <= 0:
             return
         try:
-            await org_delete_content.key_step(record)
+            await org_delete_content.key_step(record, work.left_s)
         except Exception as e:  # noqa: BLE001 — one org's failure must not stop the others
             log.warning("org_delete: the content key step of org %r failed: %s", record.org, e)
             why = caller_text(e)  # the log line above has the whole text

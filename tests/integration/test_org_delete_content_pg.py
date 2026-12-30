@@ -4,11 +4,12 @@ databases registered as two pooled shards and a dedicated one in a Postgres of t
 own. The content key step deletes the org's keys after stopping its namespaces; the masking
 pass drops its namespace on a pooled shard; the shard step drops its dedicated database,
 keeps the ids, and deletes its directory rows; a deletion stopped after that drop resumes
-from its key step; a cluster name no service knows holds the step before that drop. Skips
-without LOOM_CH_HOST."""
+from its key step; a cluster name no service knows holds the step before that drop; the key
+step takes its leases with no take wait. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -37,6 +38,11 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
             yield found
         finally:
             await cell.disconnect()
+
+
+def _ample() -> float:
+    """The time left in a pass that never runs out."""
+    return 600.0
 
 
 async def _place(org: str, namespace: str, shard: int) -> Entry:
@@ -76,7 +82,7 @@ async def test_an_org_deletion_drops_its_pooled_namespaces_and_dedicated_databas
     await org_deletions.save(record)
 
     # The content key step: every namespace stopped and left out of reads, then its keys.
-    await org_delete_content.key_step(record)
+    await org_delete_content.key_step(record, _ample)
     assert record.step == PG_BATCHES and record.content == {"org_id": team.org_id}
     assert record.unreadable_at is not None
     assert await _state(shards.pooled[0], team) == "dropping"
@@ -141,7 +147,7 @@ async def test_a_deletion_stopped_after_its_dedicated_database_dropped_resumes(
     record = await org_deletions.start(org, 0.0)
     record.step = CONTENT_KEYS
     await org_deletions.save(record)
-    await org_delete_content.key_step(record)
+    await org_delete_content.key_step(record, _ample)
     await content_masking.mask_shard(shards.pooled[0], content_masking.Result())
 
     # The shard step drops the dedicated database, then fails before its directory rows go.
@@ -162,7 +168,7 @@ async def test_a_deletion_stopped_after_its_dedicated_database_dropped_resumes(
     # Run again from the key step, as `loom org erase` does: the dropped shard is left out.
     failing.clear()
     record.step = CONTENT_KEYS
-    await org_delete_content.key_step(record)
+    await org_delete_content.key_step(record, _ample)
     assert record.step == PG_BATCHES
     assert await _state(shards.pooled[0], team) == "dropped"
     assert await _state(shards.pooled[0], ops) == "dropped"
@@ -189,7 +195,7 @@ async def test_a_cluster_the_service_does_not_know_holds_the_step_before_any_dro
     record = await org_deletions.start(org, 0.0)
     record.step = CONTENT_KEYS
     await org_deletions.save(record)
-    await org_delete_content.key_step(record)
+    await org_delete_content.key_step(record, _ample)
     record.step = CONTENT_SHARDS
     known = settings.ch_cluster
     monkeypatch.setattr(settings, "ch_cluster", "loom_no_such_cluster")
@@ -201,3 +207,36 @@ async def test_a_cluster_the_service_does_not_know_holds_the_step_before_any_dro
     monkeypatch.setattr(settings, "ch_cluster", known)
     assert await org_delete_content.shard_step(record) is True
     assert shards.databases[2] not in await _databases(shards)
+
+
+async def test_the_key_step_takes_its_leases_with_no_take_wait(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under local durability every take of a writer lease, a released one's too, waits the
+    TTL plus the send bound, ten minutes here. Fails when the key step waits it for each
+    namespace: the org's stop wait has outlasted every writer, and the waits would hold
+    the deletion pass past its deadline."""
+    monkeypatch.setattr(settings, "pg_durability", "local")
+    monkeypatch.setattr(settings, "content_writer_lease_ttl_seconds", 600)
+    org = shards.dedicated_org
+    for namespace in ("team", "ops", "docs"):
+        await _place(org, namespace, shards.pooled[0])
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleting', 1)", org
+        )
+    record = await org_deletions.start(org, 0.0)
+    record.step = CONTENT_KEYS
+    await org_deletions.save(record)
+    async with asyncio.timeout(60):
+        await org_delete_content.key_step(record, _ample)
+    assert record.step == PG_BATCHES
+    entries = await content_directory.org_entries(org)
+    assert {e.namespace: e.state for e in entries} == dict.fromkeys(
+        ("team", "ops", "docs"), "dropping"
+    )
+    # Each lease went back released.
+    found = await shards.fetch(
+        "SELECT holder FROM loom.leases WHERE name LIKE $1", f"content-writer:{entries[0].org_id}:%"
+    )
+    assert found and {r["holder"] for r in found} == {""}

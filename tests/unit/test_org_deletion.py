@@ -11,7 +11,7 @@ import copy
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -1196,7 +1196,8 @@ def _no_content(monkeypatch: pytest.MonkeyPatch) -> None:
     """The org's content steps with no content namespace: the key step moves it to its
     batches, and the shard step finds nothing to drop."""
 
-    async def _keys(record: Deletion) -> None:
+    async def _keys(record: Deletion, left_s: Callable[[], float]) -> None:
+        assert left_s() > 0  # the pass's own time left
         record.step = "pg"
 
     async def _shards(record: Deletion) -> bool:

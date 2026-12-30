@@ -92,7 +92,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return list(w.entries)
 
     @contextlib.asynccontextmanager
-    async def leases(org: str, ns: str, buckets: Any, *, entry: Any = None) -> AsyncIterator[None]:
+    async def leases(
+        org: str, ns: str, buckets: Any, *, entry: Any = None, waited: bool = False
+    ) -> AsyncIterator[None]:
+        # The org's stop wait has outlasted every writer: a take wait would only stall.
+        assert waited
         w.calls.append(("leases", ns, list(buckets)))
         yield None
 
@@ -203,6 +207,11 @@ def _record(step: str = "content_keys", **kw: Any) -> Deletion:
     return Deletion(org="acme", stop_from=NOW, d_s=0.0, step=step, **kw)
 
 
+def _ample() -> float:
+    """The time left in a pass that never runs out."""
+    return 600.0
+
+
 async def test_the_key_step_stops_every_namespace_then_deletes_the_keys_in_one_commit(
     world: _World,
 ) -> None:
@@ -210,7 +219,7 @@ async def test_the_key_step_stops_every_namespace_then_deletes_the_keys_in_one_c
     the content id and the step land in different transactions, or when a run again moves
     `unreadable_at`."""
     record = _record()
-    await odc.key_step(record)
+    await odc.key_step(record, _ample)
     assert world.calls == [
         ("leases", "team", [0, 1, 2, 3]),
         ("mark_dropping", "team", [1]),
@@ -228,7 +237,7 @@ async def test_the_key_step_stops_every_namespace_then_deletes_the_keys_in_one_c
     assert record.step == "pg" and record.cursor is None
     # A run again (a count that found rows sends the org back) keeps the first time.
     record.step, record.unreadable_at = "content_keys", NOW - timedelta(days=1)
-    await odc.key_step(record)
+    await odc.key_step(record, _ample)
     assert record.unreadable_at == NOW - timedelta(days=1)
 
 
@@ -245,7 +254,7 @@ async def test_a_key_step_run_again_leaves_out_the_dedicated_shards_the_shard_st
         dataclasses.replace(OPS, state="dropping"),
         dataclasses.replace(OPS, namespace="docs", ns_id=13, target=(), state="dropping"),
     ]
-    await odc.key_step(_record())
+    await odc.key_step(_record(), _ample)
     assert world.calls == [
         ("leases", "team", [0, 1, 2, 3]),
         ("mark_dropping", "team", [1]),
@@ -258,6 +267,31 @@ async def test_a_key_step_run_again_leaves_out_the_dedicated_shards_the_shard_st
         ("save", "pg", True),
         ("commit",),
     ]
+
+
+async def test_a_key_step_out_of_time_stops_before_the_next_namespace_and_leaves_the_record(
+    world: _World,
+) -> None:
+    """Fails when the key step stops every namespace however long the pass has left, so an
+    org of many namespaces holds the pass past its deadline and the supervisor cancels it,
+    and every other org's deletion with it; or when a step cut short deletes the keys or
+    moves the record. The next pass stops each namespace again and goes on."""
+    left = iter([1.0, 0.0])
+    record = _record()
+    await odc.key_step(record, lambda: next(left))
+    assert world.calls == [
+        ("leases", "team", [0, 1, 2, 3]),
+        ("mark_dropping", "team", [1]),
+        ("set_state", "team", "dropping"),
+    ]
+    assert (record.step, record.content, record.unreadable_at) == ("content_keys", None, None)
+    world.calls.clear()
+    await odc.key_step(record, _ample)
+    assert [c[:2] for c in world.calls if c[0] == "leases"] == [
+        ("leases", "team"),
+        ("leases", "ops"),
+    ]
+    assert world.calls[-1] == ("commit",) and record.step == "pg"
 
 
 async def test_a_key_step_whose_transaction_fails_leaves_the_record_as_it_was(
@@ -279,7 +313,7 @@ async def test_a_key_step_whose_transaction_fails_leaves_the_record_as_it_was(
     monkeypatch.setattr(election_fence, "transaction", transaction)
     record = _record()
     with pytest.raises(ConnectionError):
-        await odc.key_step(record)
+        await odc.key_step(record, _ample)
     assert (record.step, record.content, record.unreadable_at) == ("content_keys", None, None)
 
 
@@ -288,7 +322,7 @@ async def test_an_org_with_no_content_namespace_deletes_its_keys_and_keeps_no_id
 ) -> None:
     world.org_id, world.entries = None, []
     record = _record()
-    await odc.key_step(record)
+    await odc.key_step(record, _ample)
     assert world.calls == [
         ("begin",),
         ("delete_content_keys", "acme"),
