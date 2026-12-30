@@ -457,12 +457,19 @@ reserved name sorts among the names a scope admits, such as `acl-team` beside a 
 `agent_cost_rollup_daily`, `agent_turn_usage`) carry the minmax skip index
 `reserved_namespace_minmax` on the term's expression (migration 535), and an org admin's
 ledger read skips the granules that hold only reserved namespaces' rows, so the rows it
-counts do not grow with theirs. ClickHouse uses an index only for a condition of the same
-expression; `tests/unit/test_reserved_namespace_index.py` checks that each table's index is
-the one `naming.reserved_name_sql` renders, and measures the reads. Range terms over the
-`acl-` and `crs-` prefixes would also leave out names such as `acl-team`, and no range
-holds the `~derived` shadows. A part written before migration 535 has no index until a
-merge rewrites it.
+counts do not grow with theirs. ClickHouse matches an index to a condition on its own
+expression, or to a column of it compared with a constant, on which it evaluates the
+expression: the roll-up's sentinel branch (`namespace = ''`) keeps the skip that way.
+`tests/unit/test_reserved_namespace_index.py` checks that each table's index is the one
+`naming.reserved_name_sql` renders, and measures the reads. The turn ledger's read runs
+under `FINAL` and sends `use_skip_indexes_if_final = 1`, without which `FINAL` reads no skip
+index. Range terms over the `acl-` and `crs-` prefixes would also leave out names such as
+`acl-team`, and no range holds the `~derived` shadows. A part written before migration 535
+has no index until a merge rewrites it, and a past month's parts, already merged, may never
+be merged again, so a window over those months reads their reserved rows.
+`ALTER TABLE loom.<table> MATERIALIZE INDEX reserved_namespace_minmax` on each of the four
+tables builds the index into every part; it is a mutation, which no migration runs, so an
+operator runs it at a quiet time.
 
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an

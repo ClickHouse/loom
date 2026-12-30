@@ -6,8 +6,10 @@
 -- is the term's text, as ClickHouse matches an index to a condition by its expression.
 --
 -- Metadata only: inserts and merges write the index into every new part. A part written
--- before this file is read whole by those statements until a merge rewrites it; no
--- MATERIALIZE INDEX runs at boot.
+-- before this file is read whole by those statements until a merge rewrites it, and a past
+-- month's parts, already merged, may never be merged again. No MATERIALIZE INDEX runs at
+-- boot: `ALTER TABLE loom.<table> MATERIALIZE INDEX reserved_namespace_minmax` on each of
+-- the four tables builds it into every part, a mutation an operator runs at a quiet time.
 ALTER TABLE loom.agent_events
     ADD INDEX IF NOT EXISTS reserved_namespace_minmax
         match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived|_org)$') TYPE minmax GRANULARITY 1;

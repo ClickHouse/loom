@@ -16,9 +16,11 @@ from typing import Any
 import pytest
 
 from server.auth import context as auth_context
+from server.auth.jwt import AuthInfo
 from server.core import naming
 from server.insights.store import cost as cost_store
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, rows_read
+from server.operations.base import Role
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 sql_test = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -39,6 +41,11 @@ RESERVED_GRANULES = 16
 # What the admin reads: a namespace, and one whose name starts as a mirror's does but is
 # not of its form, which sorts between the mirror and the code store.
 SHOWN = {"team-a": 50, "acl-team": 7}
+# A namespace the admin is not shown, as a restricted one it holds no grant for.
+HIDDEN = ("team-hidden",)
+ADMIN = AuthInfo(
+    subject="owner", org=ORG, namespaces=("*",), roles=(Role.ORG_ADMIN,), is_service_account=False
+)
 # Every row's day, the summary's window and the month the roll-up's marks name: the
 # statements read no clock.
 DAY = date(2026, 6, 10)
@@ -98,15 +105,17 @@ class CountedCH(KeptCH):
         self.read: list[int] = []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
-        self.read.append(rows_read(sql, params, path=self.path)[1])
+        self.read.append(self.rows_read(sql, params, settings=kw.get("settings")))
         return await super().query_all(sql, params, **kw)
 
 
-async def _admin_reads(ch: CountedCH) -> list[set[str]]:
-    """The namespaces each counted ledger read of an org admin answers by namespace:
-    `cost.summary`'s roll-up and scan, then `cost.agent_summary`'s turn ledger."""
-    scope = await auth_context.every_namespace_scope(ORG)
-    assert naming.not_reserved_sql() in scope.where
+async def _admin_reads(ch: CountedCH) -> list[dict[str, int]]:
+    """What each counted ledger read of an org admin answers by namespace: the ops of
+    `cost.summary`'s roll-up and scan, then the turns of `cost.agent_summary`'s turn
+    ledger, under the scope both ops build (`resolve_org_scope`)."""
+    scope = await auth_context.resolve_org_scope(ORG)
+    assert naming.not_reserved_sql() in scope.where and scope.hidden == HIDDEN
+    assert scope.params["col_readable"] == []
     where, params = cost_store.summary_where(
         ORG, *WINDOW, scope_where=scope.where, scope_params=dict(scope.params), filters={}
     )
@@ -123,7 +132,7 @@ async def _admin_reads(ch: CountedCH) -> list[set[str]]:
             groups=None,
             ch=ch,
         )
-        answers.append({r["namespace"] for r in rows})
+        answers.append({r["namespace"]: int(r["ops"]) for r in rows})
     turns = await cost_store.agent_summary_rows(
         ORG,
         *WINDOW,
@@ -135,7 +144,7 @@ async def _admin_reads(ch: CountedCH) -> list[set[str]]:
         consumer=None,
         ch=ch,
     )
-    answers.append({r["namespace"] for r in turns})
+    answers.append({r["namespace"]: int(r["turns"]) for r in turns})
     return answers
 
 
@@ -145,20 +154,32 @@ def test_an_org_admins_ledger_reads_read_only_the_reserved_rows_at_a_shown_names
 ) -> None:
     """Fails when an org admin's counted ledger read reads a mirror's, a code store's or a
     derived shadow's rows past the granules at the edges of a shown namespace's key range,
-    or when the read leaves out a namespace whose name only starts as a reserved one
-    does."""
+    or when the read drops a shown row, a namespace whose name only starts as a reserved
+    one does included. The admin's scope also leaves out a namespace it is not shown and
+    the collections it cannot read."""
 
-    async def no_hidden(org: str) -> list[str]:
+    async def hidden(org: str) -> list[str]:
+        return list(HIDDEN)
+
+    async def no_collections(org: str) -> list[str]:
         return []
 
     async def no_marks(ch: Any) -> tuple[date, cost_store.Marks]:
         """The roll-up's marks with no fold yet: none, in the month of `DAY`."""
         return DAY.replace(day=1), {}
 
-    monkeypatch.setattr(auth_context, "org_wide_read_hidden", no_hidden)
+    monkeypatch.setattr(auth_context, "current_auth", lambda: ADMIN)
+    monkeypatch.setattr(auth_context, "org_wide_read_hidden", hidden)
+    monkeypatch.setattr(auth_context, "readable_collections", no_collections)
     monkeypatch.setattr(cost_store, "rollup_marks", no_marks)
     ch = CountedCH(tmp_path, RESERVED_GRANULES * GRANULE)
-    assert asyncio.run(_admin_reads(ch)) == [set(SHOWN)] * 3
+    # With no marks the roll-up counts its own rows and both streams' rows, which it has
+    # not folded; the scan counts both streams' rows, the turn ledger its own.
+    assert asyncio.run(_admin_reads(ch)) == [
+        {ns: 3 * n for ns, n in SHOWN.items()},
+        {ns: 2 * n for ns, n in SHOWN.items()},
+        SHOWN,
+    ]
     # In each table every shown namespace meets a reserved one at both ends of its key
     # range. The granule at each edge can hold reserved rows, and under FINAL ClickHouse
     # also reads the granule past it, for the versions of the keys at the edge.
