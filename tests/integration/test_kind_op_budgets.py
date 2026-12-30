@@ -122,7 +122,8 @@ class _Writer:
 @pytest.fixture
 async def writer(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[_Writer]:
     org, namespace = unique_org("kind-budget"), f"kinds-{uuid.uuid4().hex[:8]}"
-    token = mint_test_token(org=org, namespaces=[namespace], roles=["writer"])
+    # Seeding 220 experiment and hypothesis pairs can take more than ten minutes.
+    token = mint_test_token(org=org, namespaces=[namespace], roles=["writer"], ttl_seconds=3600)
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
         on_ch = (await c.get("/v1/health")).json().get("storage_authority") != "postgres"
         yield _Writer(c, token, org, namespace, on_ch)
