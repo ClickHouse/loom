@@ -2127,13 +2127,24 @@ of another memory than the key's live one, of both memories: a version from befo
 revision, or before a revision whose capture read more namespaces, no longer serves the
 turns read under the later label. Links to the target's turns stay, a person erasure still
 reaches the retired links' turns (`apart_turns.linked`), and a failed retirement refuses
-the batch before any of its rows is written. A commit that refuses the batch whole, for a
-row protected or deleted since, a head that moved or a write policy that changed, leaves
-every head as it was, so the links come back (`namespace_rollback._links_back_if_refused`):
-each is written live a second above its tombstone, which a merge keeps, and then the
-retirement's own tombstones are deleted, since a read takes a link's newest tombstone
-(`argMax` skips the NULL of a live version above it). A write that fails otherwise may
-have landed, and its links stay retired.
+the batch before any of its rows is written. The readers of links differ on a link with a
+live version above a tombstone: `memory.evidence` and search's source passages take its
+newest tombstone (`argMax` skips the live version's NULL), and `memory.ask`'s deep pass its
+newest version. So the retirement takes a link as live when its newest live version is at
+or above its newest tombstone, and tombstones it above both. A write that fails before any
+row of the batch could land leaves every head as it was, so the links come back
+(`namespace_rollback._links_back`): on ClickHouse no insert passed its admission, under
+Postgres no commit answered or may have, whatever refused it (a protected or erased row, a
+moved head, a changed write policy, a required suite). Only a link whose tombstone is still
+stored and whose memory is still its key's head, deleted or not, comes back, so a link or
+memory an erasure took since stays gone. Each is written live a second above its tombstone, which a merge keeps, and the
+retirement's own tombstones are then deleted, a lightweight delete the request does not
+wait for: until it runs, the deep pass serves the link and the other readers do not, and a
+later retirement tombstones it again. A write that fails past that point may have landed,
+and its links stay retired. Two applies of one namespace in one second would write the same
+tombstones, and the restoration of one would delete the other's, so an apply holds the
+namespace's rollback lease (`namespace_rollback.applying`), and another apply answers 503
+`OVERLOADED` meanwhile.
 
 ## Storing a labelled write
 

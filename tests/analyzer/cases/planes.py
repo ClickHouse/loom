@@ -5258,7 +5258,8 @@ async def _rollback_turn_links(ch: RecordingCH, c: dict[str, Any]) -> None:
     await apart_turns.restore_turn_links(ORG, shadow_of(NS), [tomb], ch=ch)  # type: ignore[arg-type]
 
 
-# A live link of a memory, so the read of its turns renders.
+# A live link of a memory, so the read of its turns renders, and the tombstone the
+# restoration finds still stored, so its insert and delete render.
 _ROLLBACK_LINK = {
     "memory_key": "k",
     "mid": _UUID,
@@ -5267,7 +5268,7 @@ _ROLLBACK_LINK = {
     "char_start": 0,
     "char_end": 0,
     "at": _DT,
-    "tomb_latest": None,
+    "created_at": _DT,
 }
 
 

@@ -1591,7 +1591,7 @@ Raised in `server/router/app.py`. Category `input`, retryable: no.
 
 #### `OVERLOADED`
 
-HTTP 503, raised as `server.core.errors.OverloadedError`. 503 — too busy, retry: a namespace's document-source lease, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the process's Postgres… Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 503, raised as `server.core.errors.OverloadedError`. 503 — too busy, retry: a namespace's document-source lease, rollback apply, definition-promotion or credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory, the… Category `capacity`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `OVERRIDE_NOT_STORED`
 

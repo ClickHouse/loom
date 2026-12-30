@@ -9,8 +9,9 @@ readers it was, and nothing of the caller's reads is added to it. Every link of 
 to the turns a capture stored beside it in the shadow is retired where the version written
 would serve them under another reach: a removal, a reinstated deletion, a version of
 another memory than the head's (both memories' links), and a version without an entry,
-removal or item set its head held (`domain.rollback.keeps_turn_links`); a batch its commit
-refuses gets them back (`_links_back_if_refused`).
+removal or item set its head held (`domain.rollback.keeps_turn_links`); a batch whose
+write lands nothing gets them back (`_links_back`). The applies of one namespace and its
+shadow run one at a time (`applying`).
 An answer names a key of the shadow, or its hash, only where the caller's label scope
 admits its rows (`readable`): the row's label decides who reads it, not the caller's role
 on the namespace."""
@@ -21,22 +22,21 @@ import contextlib
 import functools
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 import server.memory.store as store
-from server.core import label_scope, naming, pg
+from server.core import label_scope, leases, naming, pg
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, OverloadedError
 from server.memory.app import graph_write_marks, suite_holds, webhooks
 from server.memory.domain import rollback as svc
 from server.memory.domain import suite_gate
 from server.memory.domain.delete_marks import carried_trace, set_aside_trace
 from server.memory.domain.expire_reasons import is_sweep_tombstone
-from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.record_kinds import state_value
 from server.memory.domain.refused_rows import RefusedRows
 from server.memory.domain.review_policy import holds_fact
@@ -47,6 +47,29 @@ from server.memory.store import apart_turns, pg_memory, protection_gate, refusal
 log = logging.getLogger(__name__)
 
 _INSERT_BATCH = 500
+# The rollback lease's hold, renewed while an apply runs, and the answer of another apply.
+_APPLY_LEASE_TTL_S = 60.0
+_APPLY_BUSY = "another rollback of this namespace is being applied; send this one once it ends"
+_APPLY_BUSY_RETRY_S = 5
+
+
+@contextlib.asynccontextmanager
+async def applying(org: str, namespace: str) -> AsyncIterator[None]:
+    """Hold the namespace's rollback lease (`leases.cluster_lease`) while a rollback of it
+    applies, so the applies of one namespace and its derived shadow run one at a time: two
+    in one second would write the same link tombstones, and the restoration of one's
+    refused batch would delete the other's (`apart_turns.restore_turn_links`). Another
+    apply holding it answers 503 OVERLOADED at once; a lease store that cannot answer
+    refuses as it does (`leases.LeaseUnavailable`), and a hold lost meanwhile cancels the
+    apply where it stands."""
+    name = f"namespace.rollback:{org}:{namespace}"
+    try:
+        async with leases.cluster_lease(name, ttl_s=_APPLY_LEASE_TTL_S, wait_s=0):
+            yield
+    except leases.LeaseBusy as e:
+        if e.name != name:
+            raise
+        raise OverloadedError(_APPLY_BUSY, retry_after_s=_APPLY_BUSY_RETRY_S) from e
 
 
 def names(namespace: str) -> tuple[str, str]:
@@ -316,8 +339,8 @@ async def apply_rollback(
     answered for a check of this plan beside the others of one rollback, so a refusal comes
     before any of them writes. In a derived shadow, each batch first retires the links its
     rows' memories hold to turns stored beside them there, where a row would serve them
-    under another reach (`_retire_turn_links`), and writes them back when its commit
-    refuses it (`_links_back_if_refused`)."""
+    under another reach (`_retire_turn_links`), and writes them back when its write
+    fails before any row could land (`_links_back`)."""
     from server.embedding import get_embedder
     from server.memory.domain.excerpt import build_excerpt
     from server.memory.domain.memory_types import is_embedded
@@ -417,8 +440,13 @@ async def apply_rollback(
             batch.append(_Planned(row, head, _reinstate_event(h, head), stub, source))
         await _refuse_swept(batch, checked)
         retired = await _retire_turn_links(org, namespace, reinstated=reinstated, ch=ch)
-        async with _links_back_if_refused(org, namespace, retired, ch=ch):
-            await _write(batch, ch=ch, landed=applied.add_reinstated, policy=checked.policy)
+        await _write(
+            batch,
+            ch=ch,
+            landed=applied.add_reinstated,
+            policy=checked.policy,
+            links_back=_links_back(org, namespace, batch, retired, ch=ch),
+        )
         applied.reinstate_protected += len(found) - len(reinstated)
 
     async def remove(part: list[svc.RollbackAction]) -> None:
@@ -440,8 +468,12 @@ async def apply_rollback(
             stub = _stub(head, version=new_version, tombstoned_at=applied_at) if embedded else None
             batch.append(_Planned(row, head, "memory.tombstoned", stub))
         retired = await _retire_turn_links(org, namespace, removed=[p.head for p in batch], ch=ch)
-        async with _links_back_if_refused(org, namespace, retired, ch=ch):
-            await _write(batch, ch=ch, landed=applied.add_removed)
+        await _write(
+            batch,
+            ch=ch,
+            landed=applied.add_removed,
+            links_back=_links_back(org, namespace, batch, retired, ch=ch),
+        )
         applied.remove_protected += len(heads) - len(batch)
 
     for i in range(0, len(plan.reinstate), _INSERT_BATCH):
@@ -487,21 +519,35 @@ async def _retire_turn_links(
     return await apart_turns.retire_turn_links(org, namespace, memories, ch=ch)
 
 
-@contextlib.asynccontextmanager
-async def _links_back_if_refused(
-    org: str, namespace: str, retired: Sequence[dict[str, Any]], *, ch: Any
-) -> AsyncIterator[None]:
-    """Write back the links `retired` when the batch's commit refuses it: a row protected or
-    deleted since, a head that moved or a write policy that changed refuses the batch whole
-    before any row lands, so each head stays as it was and serves its links again
-    (`apart_turns.restore_turn_links`). The round that judges the batch again
-    (`protection_gate.rejudged`) retires what its rows need. A write that fails otherwise
-    may have landed, and its links stay retired."""
-    try:
-        yield
-    except (MemoryProtectedError, pg_memory.AdmissionContendedError):
-        await apart_turns.restore_turn_links(org, namespace, retired, ch=ch)
-        raise
+def _links_back(
+    org: str,
+    namespace: str,
+    batch: list[_Planned],
+    retired: Sequence[dict[str, Any]],
+    *,
+    ch: Any,
+) -> Callable[[], Awaitable[None]] | None:
+    """What `_write` runs when the batch's write failed before any row could land: the
+    links `retired` made live again (`apart_turns.restore_turn_links`), each head still
+    serving them. Only those of a memory its key's head still is, read again, a deleted
+    one as it was: one an erasure took since keeps none, as a memory reinstated from an
+    earlier life of its key, whose id no head holds, keeps its own retired. None when the
+    batch retired nothing."""
+    if not retired:
+        return None
+
+    async def back() -> None:
+        heads = await store.memory_rows_by_identity_keys(
+            [store.identity_key(p.head) for p in batch],
+            ch=ch,
+            sequential=True,
+            include_tombstoned=True,
+        )
+        live = {(h.memory_key, str(h.memory_id)) for h in heads.values()}
+        kept = [r for r in retired if (r["memory_key"], r["memory_id"]) in live]
+        await apart_turns.restore_turn_links(org, namespace, kept, ch=ch)
+
+    return back
 
 
 @dataclass
@@ -541,12 +587,22 @@ async def _write(
     ch: Any,
     landed: Callable[[int], None],
     policy: Mapping[tuple[str, str], int] | None = None,
+    links_back: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
     """Commit the batch over its heads; `landed` counts and announces it, `_follow_ups`
     retires and fences (ClickHouse) and inserts its stubs; under Postgres the publish
     retires the vectors and sends the live keys' stubs, and `fenced_once_committed`
-    fences the batch's 'high' rows."""
-    from server.memory.app.high_fence import fence_high, fenced_once_committed
+    fences the batch's 'high' rows. A write that fails before any row could land runs
+    `links_back`: on ClickHouse no insert was sent past its admission (`on_send`), and
+    under Postgres no commit answered or may have (`CommitAnswer`, `may_have_landed`).
+    Any refusal before the send counts, a suite's, a protection's, a moved head's or an
+    erased row's alike, and a failure past it leaves the links retired."""
+    from server.memory.app.high_fence import (
+        CommitAnswer,
+        fence_high,
+        fenced_once_committed,
+        may_have_landed,
+    )
 
     unembedded = [p.row for p in batch if p.stub is None]
     # Each key's live stub, or None: a reinstated live row owes its document until it lands.
@@ -580,23 +636,33 @@ async def _write(
         if stubs:
             await store.insert_embedding_rows(stubs, ch=ch)
 
-    async with fenced_once_committed(lambda: fence, op="namespace.rollback", ch=ch) as answer:
-        await store.insert_versions_over_heads(
-            [p.row for p in batch],
-            [p.head for p in batch],
-            ch=ch,
-            then=_follow_ups,
-            landed=_announce,
-            documented=[s is not None for s in live],
-            documents=documents,
-            sources=[p.source for p in batch if p.source is not None],
-            policy=policy,
-            on_commit=answer.mark_committed,
-            # A hypothesis row brought back holds its old version's status tags.
-            reinstates=True,
-        )
-        # Each row holds the pairs of the value it went back to.
-        graph_write_marks.note_rows(p.row for p in batch)
+    # Whether the insert passed its admission (ClickHouse), and the commit's answer.
+    sent, answered = CommitAnswer(), CommitAnswer()
+    try:
+        async with fenced_once_committed(lambda: fence, op="namespace.rollback", ch=ch) as answer:
+            answered = answer
+            await store.insert_versions_over_heads(
+                [p.row for p in batch],
+                [p.head for p in batch],
+                ch=ch,
+                then=_follow_ups,
+                landed=_announce,
+                documented=[s is not None for s in live],
+                documents=documents,
+                sources=[p.source for p in batch if p.source is not None],
+                policy=policy,
+                on_commit=answer.mark_committed,
+                on_send=sent.mark_committed,
+                # A hypothesis row brought back holds its old version's status tags.
+                reinstates=True,
+            )
+            # Each row holds the pairs of the value it went back to.
+            graph_write_marks.note_rows(p.row for p in batch)
+    except BaseException as e:
+        landed_none = not (sent.committed or answered.committed or may_have_landed(e))
+        if links_back is not None and landed_none:
+            await links_back()
+        raise
 
 
 async def _reinstated(

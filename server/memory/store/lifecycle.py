@@ -574,6 +574,7 @@ async def _insert_clickhouse_copies(
     then: Callable[[], Awaitable[int | None]] | None,
     landed: Callable[[], Awaitable[None]] | None,
     on_commit: Callable[[], None] | None,
+    on_send: Callable[[], None] | None,
     exact: bool,
     refuse_values: bool,
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None,
@@ -604,6 +605,7 @@ async def _insert_clickhouse_copies(
                 read_heads=None if check_all else heads,
                 copies=not check_all,
                 guard_heads=guard_heads,
+                on_send=on_send,
                 on_inserted=mark_inserted,
                 refuse_values=refuse_values,
             )
@@ -633,6 +635,7 @@ async def insert_versions_over_heads(
     live_source_matches: Callable[[MemoryRow], bool] | None = None,
     policy: Mapping[tuple[str, str], int] | None = None,
     on_commit: Callable[[], None] | None = None,
+    on_send: Callable[[], None] | None = None,
     exact: bool = False,
     refuse_values: bool = False,
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
@@ -666,7 +669,9 @@ async def insert_versions_over_heads(
     `live_source_matches` each must still match its live head even if versions tie.
     Postgres checks the predicate at commit. ClickHouse checks it before
     fencing the exact heads. `on_commit` is called once
-    the rows are in, before holder cleanup or publication can fail. A commit whose
+    the rows are in, before holder cleanup or publication can fail. `on_send`, on
+    ClickHouse: called as the insert passed its admission and may land
+    (`insert_memory_versions`); a refusal before it lands nothing. A commit whose
     publication is pending is done. `caused`, under Postgres: jobs enqueued in the rows'
     commit, so both land or neither does. `reinstates`: the rows bring back older versions
     whole (`namespace.rollback`), so a hypothesis row among them holds the status tags of
@@ -689,6 +694,7 @@ async def insert_versions_over_heads(
             then=then,
             landed=landed,
             on_commit=on_commit,
+            on_send=on_send,
             exact=exact,
             refuse_values=refuse_values,
             guard_heads=guard_heads,

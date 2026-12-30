@@ -1331,8 +1331,11 @@ version it was written over, and the rollback's audit row names who rolled back
   of another memory than the live one retires the links of both memories. Links to the
   namespace's turns stay. A retired link is not brought back by a later rollback, and a
   person erasure still finds its turns. A retirement that fails stops the rollback at that
-  batch, with nothing of the batch written. A batch refused at its commit, for a memory
-  protected or deleted since or a head that moved, writes nothing and gets its links back.
+  batch, with nothing of the batch written. A batch refused before any of its rows lands,
+  for a memory protected, deleted or erased since, a head that moved or a required suite,
+  gets its links back, but those of a memory an erasure took since.
+- One rollback of a namespace applies at a time: another `dry_run=false` call while one
+  applies answers 503 `OVERLOADED` and writes nothing. A dry run is answered.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.

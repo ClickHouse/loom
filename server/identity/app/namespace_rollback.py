@@ -120,12 +120,75 @@ def _naive_utc(ts: datetime) -> datetime:
     return ts.replace(microsecond=0)
 
 
-async def handle_namespace_rollback(
+async def _apply(
     input: NamespaceRollbackInput,
-) -> NamespaceRollbackOutput:
+    plans: list[tuple[str, svc.RollbackPlan]],
+    out: NamespaceRollbackOutput,
+    *,
+    applied_at: datetime,
+    ch: Any,
+) -> memory_rollback.Applied:
+    """Apply `plans`, the namespace's then its shadow's, under the namespace's rollback
+    lease: one apply of the namespace at a time, since its batches retire and restore link
+    tombstones (`namespace_rollback.applying`). Audits what landed, as `out` planned it."""
     from server.identity.app.namespace import resolve_subject
     from server.observability import audit as _audit
 
+    applied = memory_rollback.Applied()
+    async with memory_rollback.applying(input.org, input.namespace):
+        # Both names are checked before either writes: a refused row leaves the namespace as
+        # it was.
+        checked = await memory_rollback.refuse_before_writes(
+            input.org, plans, applied_at=applied_at, ch=ch
+        )
+        completed = False
+        try:
+            for name, plan in plans:
+                if plan.changes:
+                    await memory_rollback.apply_rollback(
+                        input.org,
+                        name,
+                        plan,
+                        applied_at=applied_at,
+                        ch=ch,
+                        applied=applied,
+                        checked=checked,
+                    )
+            completed = True
+        except ChecksRequiredError as e:
+            # A requirement published since the plan: the held text is the earlier version too,
+            # and a held row of the shadow the caller does not read is counted, not named.
+            late = await _named(input.org, plans, (h.identity for h in e.held), ch)
+            e.withhold(lambda h: h.identity in late).mark_hash_read(e.ROLLED_BACK_ROW_READ)
+            raise
+        finally:
+            # Audited with what landed, a rollback a 503 cut off after its first batches too.
+            if completed or applied.reinstated or applied.removed:
+                await _audit.emit(
+                    event_type="namespace.rollback",
+                    org=input.org,
+                    namespace=input.namespace,
+                    actor=resolve_subject(input.org),
+                    subject={
+                        "as_of": out.as_of.isoformat(),
+                        "version_at": out.version_at,
+                        "reinstate": applied.reinstated,
+                        "remove": applied.removed,
+                        "skipped_protected": out.skipped_protected
+                        + applied.reinstate_protected
+                        + applied.remove_protected,
+                        # False: an error stopped it after these landed.
+                        "completed": completed,
+                        "truncated": out.truncated,
+                        "memory_keys": input.memory_keys or [],
+                    },
+                )
+    return applied
+
+
+async def handle_namespace_rollback(
+    input: NamespaceRollbackInput,
+) -> NamespaceRollbackOutput:
     # A plan the caller could not apply is not computed: the dry run is refused too.
     await refuse_non_person(input.org, input.namespace)
     now = datetime.now(UTC)
@@ -210,54 +273,7 @@ async def handle_namespace_rollback(
         )
 
     applied_at = _naive_utc(now)
-    # Both names are checked before either writes: a refused row leaves the namespace as
-    # it was.
-    checked = await memory_rollback.refuse_before_writes(
-        input.org, plans, applied_at=applied_at, ch=ch
-    )
-    applied = memory_rollback.Applied()
-    completed = False
-    try:
-        for name, plan in plans:
-            if plan.changes:
-                await memory_rollback.apply_rollback(
-                    input.org,
-                    name,
-                    plan,
-                    applied_at=applied_at,
-                    ch=ch,
-                    applied=applied,
-                    checked=checked,
-                )
-        completed = True
-    except ChecksRequiredError as e:
-        # A requirement published since the plan: the held text is the earlier version too,
-        # and a held row of the shadow the caller does not read is counted, not named.
-        late = await _named(input.org, plans, (h.identity for h in e.held), ch)
-        e.withhold(lambda h: h.identity in late).mark_hash_read(e.ROLLED_BACK_ROW_READ)
-        raise
-    finally:
-        # Audited with what landed, a rollback a 503 cut off after its first batches too.
-        if completed or applied.reinstated or applied.removed:
-            await _audit.emit(
-                event_type="namespace.rollback",
-                org=input.org,
-                namespace=input.namespace,
-                actor=resolve_subject(input.org),
-                subject={
-                    "as_of": as_of.isoformat(),
-                    "version_at": version_at,
-                    "reinstate": applied.reinstated,
-                    "remove": applied.removed,
-                    "skipped_protected": out.skipped_protected
-                    + applied.reinstate_protected
-                    + applied.remove_protected,
-                    # False: an error stopped it after these landed.
-                    "completed": completed,
-                    "truncated": truncated,
-                    "memory_keys": input.memory_keys or [],
-                },
-            )
+    applied = await _apply(input, plans, out, applied_at=applied_at, ch=ch)
     # A key erased, deleted or protected since the plan was left as the plan leaves one.
     out.skipped_no_head += out.reinstate - applied.reinstated - applied.reinstate_protected
     out.skipped_already_gone += out.remove - applied.removed - applied.remove_protected

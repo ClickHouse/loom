@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from contextlib import nullcontext
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -16,6 +17,30 @@ from server.memory.app.namespace_rollback import Checked
 from server.memory.domain.rollback import plan_rollback
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
+
+
+@pytest.fixture(autouse=True)
+def rollback_leases(monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    """The lease store as one process holds it: a name taken is busy until its block
+    ends. Each applied rollback holds its namespace's lease."""
+    from contextlib import asynccontextmanager
+
+    from server.core import leases
+
+    held: set[str] = set()
+
+    @asynccontextmanager
+    async def cluster_lease(name: str, *, ttl_s: float, **_: object) -> Any:
+        if name in held:
+            raise leases.LeaseBusy(name)
+        held.add(name)
+        try:
+            yield object()
+        finally:
+            held.discard(name)
+
+    monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
+    return held
 
 
 @pytest.fixture(autouse=True)
@@ -384,6 +409,67 @@ async def test_a_rollback_a_503_cuts_off_is_audited_with_what_landed(
             NamespaceRollbackInput(org="o", namespace="n", as_of=datetime.now(UTC), dry_run=False)
         )
     assert audited == []  # nothing landed, nothing to audit
+
+
+async def test_a_second_apply_of_the_namespace_answers_busy_while_one_runs(
+    monkeypatch: pytest.MonkeyPatch, rollback_leases: set[str]
+) -> None:
+    """The applies of one namespace and its derived shadow run one at a time: their
+    batches retire and restore link tombstones that another apply in the same second
+    would also write. A second apply while one holds the namespace's lease answers 503
+    OVERLOADED and writes nothing; its dry run is answered."""
+    import asyncio
+
+    from server.core.errors import OverloadedError
+    from server.identity.api.models import NamespaceRollbackInput
+    from server.identity.app import namespace_rollback as handler
+    from server.memory.app import namespace_rollback as memory_rollback
+
+    async def _earliest(*_a: object, **_k: object) -> int:
+        return 1
+
+    async def _rows(org: str, namespace: str, *_a: object, **_k: object) -> list:
+        return [_r("a", now=300, at=200)] if namespace == "n" else []
+
+    inside, release = asyncio.Event(), asyncio.Event()
+    applied_to: list[str] = []
+
+    async def _apply(org: str, name: str, *_a: object, applied: Any, **_k: object) -> None:
+        applied_to.append(name)
+        inside.set()
+        await release.wait()
+        applied.reinstated += 1
+
+    async def _emit(**_kw: object) -> None:
+        return None
+
+    monkeypatch.setattr(handler, "get_client", lambda: object())
+    monkeypatch.setattr(memory_rollback, "earliest_version", _earliest)
+    monkeypatch.setattr(memory_rollback, "change_rows", _rows)
+    monkeypatch.setattr(memory_rollback, "apply_rollback", _apply)
+    monkeypatch.setattr(memory_rollback, "refuse_before_writes", _no_refusal)
+    monkeypatch.setattr("server.observability.audit.emit", _emit)
+    monkeypatch.setattr("server.identity.app.namespace.resolve_subject", lambda _org: "human:t")
+
+    def _input(dry_run: bool) -> NamespaceRollbackInput:
+        return NamespaceRollbackInput(
+            org="o", namespace="n", as_of=datetime.now(UTC), dry_run=dry_run
+        )
+
+    first = asyncio.create_task(handler.handle_namespace_rollback(_input(dry_run=False)))
+    entered = asyncio.create_task(inside.wait())
+    await asyncio.wait({first, entered}, return_when=asyncio.FIRST_COMPLETED)
+    if first.done():
+        entered.cancel()
+        first.result()  # what kept the first apply from its batches
+    assert rollback_leases == {"namespace.rollback:o:n"}
+    with pytest.raises(OverloadedError) as busy:
+        await handler.handle_namespace_rollback(_input(dry_run=False))
+    assert (busy.value.status_code, busy.value.extra.get("retry_after_s")) == (503, 5)
+    assert (await handler.handle_namespace_rollback(_input(dry_run=True))).reinstate == 1
+    release.set()
+    assert (await first).reinstate == 1
+    assert (applied_to, rollback_leases) == (["n"], set())
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
@@ -954,7 +1040,7 @@ async def test_under_postgres_a_shadow_version_is_read_from_its_journal_and_link
     async def _heads(keys: list, **_k: object) -> dict:
         return {k: head for k in keys}
 
-    tombs = [{"evidence_id": "e1"}]
+    tombs = [{"memory_key": "fact", "memory_id": str(head.memory_id), "evidence_id": "e1"}]
 
     async def _retire(org: str, namespace: str, memories: set, **_k: object) -> list:
         order.append(("retire", (namespace, sorted(memories))))

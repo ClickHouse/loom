@@ -25,6 +25,7 @@ import pytest
 import server.embedding as embedding
 import server.memory.store as store
 from server.core import label_scope
+from server.core.errors import BackendUnavailableError, ChecksRequiredError
 from server.core.label_scope import LabelScope
 from server.memory.api.models_lifecycle import MemoryEvidenceInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
@@ -34,6 +35,7 @@ from server.memory.app.deep_evidence import fetch_raw_evidence
 from server.memory.app.search import payload
 from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.rollback import keeps_turn_links, plan_rollback
+from server.memory.domain.suite_gate import SUITES_UNREAD
 from server.memory.store import apart_turns, pg_memory, protection_gate
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -398,26 +400,41 @@ async def test_a_row_protected_since_its_heads_were_read_keeps_its_links(
 
 
 @pytest.mark.parametrize(
-    "refusal",
+    ("refusal", "answered"),
     [
-        pg_memory.AdmissionContendedError("the memory changed while it was read"),
-        pg_memory.SourceDeletedError("the memory was deleted while it was read"),
+        (
+            pg_memory.AdmissionContendedError("the memory changed while it was read"),
+            pg_memory.AdmissionContendedError,
+        ),
+        (
+            pg_memory.SourceDeletedError("the memory was deleted while it was read"),
+            pg_memory.AdmissionContendedError,
+        ),
+        (pg_memory.MemoryErased(), pg_memory.MemoryErased),
+        (ChecksRequiredError([]), ChecksRequiredError),
+        (
+            BackendUnavailableError(SUITES_UNREAD),
+            BackendUnavailableError,
+        ),
     ],
-    ids=["head moved", "source deleted"],
+    ids=["head moved", "source deleted", "a row erased", "checks required", "suites unread"],
 )
-async def test_a_batch_its_commit_refuses_gets_its_links_back(
+async def test_a_batch_whose_write_lands_nothing_gets_its_links_back(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     written: list[dict[str, Any]],
     refusal: Exception,
+    answered: type[Exception],
 ) -> None:
-    """A Postgres commit refuses the batch 503 before any row lands: the head stays, and
-    so do its links. A removal's batch alike."""
+    """The write refuses the batch before any row could land: under Postgres its commit,
+    for a head moved since, a source deleted since or one row of the batch erased since;
+    on ClickHouse its admission, for a required suite that holds a row or cannot be read.
+    The head stays, and so do its links. A removal's batch alike."""
     ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
     monkeypatch.setattr(store, "insert_versions_over_heads", AsyncMock(side_effect=refusal))
-    with pytest.raises(pg_memory.AdmissionContendedError):
+    with pytest.raises(answered):
         await _apply(SHADOW, ch, _move(3, 1))
-    with pytest.raises(pg_memory.AdmissionContendedError):
+    with pytest.raises(answered):
         await _apply(SHADOW, ch, _move(3, 0))
     _reads(monkeypatch, LEGAL[0])
     assert _opened(await _served(monkeypatch, ch)) == _opened(_KEPT_LINKS)
@@ -426,14 +443,69 @@ async def test_a_batch_its_commit_refuses_gets_its_links_back(
 async def test_a_write_that_may_have_landed_leaves_its_links_retired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
 ) -> None:
-    """A write that fails with no refusal may have landed, so the links it retired stay
-    retired."""
+    """A write that fails once its insert passed admission may have landed, so the links
+    it retired stay retired."""
     ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
-    _refusing(monkeypatch, RuntimeError("the answer was lost"))
+
+    async def sent_then_lost(batch: Any, read: Any, *, on_send: Any, **_: Any) -> int:
+        on_send()
+        raise RuntimeError("the answer was lost")
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", sent_then_lost)
     with pytest.raises(RuntimeError, match="lost"):
         await _apply(SHADOW, ch, _move(3, 1))
     _reads(monkeypatch, LEGAL[0])
     assert await _served(monkeypatch, ch) == _RETIRED
+
+
+async def test_a_link_left_live_above_its_tombstone_is_retired_by_the_next_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+) -> None:
+    """A restoration that writes a link live above its tombstone and fails to delete the
+    tombstone leaves the deep pass serving the link. The next apply takes the link as live
+    and tombstones it above both, so once that apply commits, every reader answers it
+    retired, the deep pass included."""
+    ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+    refused = pg_memory.AdmissionContendedError("the memory changed while it was read")
+    _refusing(monkeypatch, refused)
+    deletes = AsyncMock(side_effect=[TimeoutError("the delete timed out"), 0])
+    monkeypatch.setattr(apart_turns, "mutate_org", deletes)
+    with pytest.raises(TimeoutError):
+        await _apply(SHADOW, ch, _move(3, 1))
+    committed = _refusing(monkeypatch)
+    await _apply(SHADOW, ch, _move(3, 1))
+    (row,) = committed
+    await ch.execute(_row("memory", SHADOW, int(row["version"]), HR))
+    _reads(monkeypatch, HR[0])
+    assert await _served(monkeypatch, ch) == _RETIRED
+
+
+@pytest.mark.parametrize("erased", ["the links", "the memory"])
+async def test_a_restoration_writes_no_link_an_erasure_took_since(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]], erased: str
+) -> None:
+    """An erasure between the retirement and the refused write's restoration deletes the
+    memory's links, or its rows: no link of it is written live again, where no census
+    would find it."""
+    ch = _world(tmp_path, *_versions(SHADOW, (1, HR, False), (3, LEGAL, False)))
+
+    async def erased_then_refused(batch: Any, read: Any, **_: Any) -> int:
+        table = "memory_belief_sources" if erased == "the links" else "memory"
+        await ch.execute(
+            f"ALTER TABLE loom.{table} DELETE WHERE memory_id = '{FACT}'"
+            " SETTINGS mutations_sync = 2"
+        )
+        raise pg_memory.MemoryErased()
+
+    monkeypatch.setattr(store, "insert_versions_over_heads", erased_then_refused)
+    with pytest.raises(pg_memory.MemoryErased):
+        await _apply(SHADOW, ch, _move(3, 1))
+    live = await ch.query_all(
+        "SELECT count() AS n FROM loom.memory_belief_sources"
+        f" WHERE evidence_id = '{TURN_APART}' AND tombstoned_at IS NULL"
+        " AND created_at > '2024-10-03 00:00:00'"
+    )
+    assert live == [{"n": 0}]
 
 
 async def test_a_link_of_the_retirements_own_second_is_retired_and_restored_above_it(

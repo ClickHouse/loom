@@ -2462,17 +2462,18 @@ class GrantBusyError(LoomServerError):
 
 
 class OverloadedError(LoomServerError):
-    """503 — too busy, retry: a namespace's document-source lease, definition-promotion or
-    credit-retraction claim, the ClickHouse pool or its streams, ClickHouse's shared memory,
-    the process's Postgres pool or one of its classes of Postgres sessions, the document
-    bucket's transfers or streams, an override's lock, the blacklist's regex matchers, or a
-    conversation delete or compaction stayed contended. The ClickHouse pool: every pooled
-    connection was busy past `ch_pool_wait_ms`, or no slot of the pool's share freed within
-    the statement's class deadline; the Postgres pool or a session class
-    (`pg.PgPoolBusyError`, `pg.PgSessionBusyError`): every connection or session stayed in
-    use past `pg_acquire_wait_ms`, or a background task's statement timeout; ClickHouse's
-    memory: a statement found the server's or the ClickHouse user's memory, which every
-    query shares, used up; the lock or lease: a sibling held it past its wait; the matchers:
+    """503 — too busy, retry: a namespace's document-source lease, rollback apply,
+    definition-promotion or credit-retraction claim, the ClickHouse pool or its streams,
+    ClickHouse's shared memory, the process's Postgres pool or one of its classes of
+    Postgres sessions, the document bucket's transfers or streams, an override's lock,
+    the blacklist's regex matchers, or a conversation delete or compaction stayed
+    contended. The ClickHouse pool: every pooled connection was busy past
+    `ch_pool_wait_ms`, or no slot of the pool's share freed within the statement's class
+    deadline; the Postgres pool or a session class (`pg.PgPoolBusyError`,
+    `pg.PgSessionBusyError`): every connection or session stayed in use past
+    `pg_acquire_wait_ms`, or a background task's statement timeout; ClickHouse's memory:
+    a statement found the server's or the ClickHouse user's memory, which every query
+    shares, used up; the lock or lease: a sibling held it past its wait; the matchers:
     the org's share of them stayed busy, and the write is refused rather than stored
     unchecked; a conversation compaction: writes to the thread's embeddings kept landing;
     insights.query while its replica's probe has no answer from ClickHouse, or, with

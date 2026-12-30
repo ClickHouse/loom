@@ -27969,37 +27969,47 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       check N's side; the mixed-version gate does not check this rule.
 
 1096. **A rollback retires a shadow memory's links to the turns stored beside it before it
-      writes a version that would serve them under another label, and reads the shadow's
-      history within the shadow's own retention window** (no migration, no setting, no
-      wire field; `namespace_rollback._retire_turn_links`, `namespace_rollback._windows`).
-      Before a batch of a derived shadow is written, N tombstones in
-      `loom.memory_belief_sources` every link to a turn stored in the shadow, the
-      reinstated version's own included, of each memory the batch removes, of each
-      deletion it reinstates and of each version whose label lacks an entry, a removal or
-      the item-carrying label set of the live version (`rollback.keeps_turn_links`), and,
-      for a version of another memory than the key's live one, of both memories. When the
-      commit refuses the batch whole, N writes those links live again above their
-      tombstones and deletes its own tombstones, a lightweight delete
-      (`namespace_rollback._links_back_if_refused`). N-1 retires none: the links a
-      rollback N-1 applies leaves live stay live after every process runs N, and their
-      turns are served to the reinstated version's readers. Both builds read a tombstoned
-      link as gone, and a person erasure on either finds the retired links' turns
+      writes a version that would serve them under another label, applies one rollback of
+      a namespace at a time, and reads the shadow's history within the shadow's own
+      retention window** (no migration, no setting, no wire field;
+      `namespace_rollback._retire_turn_links`, `namespace_rollback.applying`,
+      `namespace_rollback._windows`). Before a batch of a derived shadow is written, N
+      tombstones in `loom.memory_belief_sources` every link to a turn stored in the shadow
+      that a reader could serve, one whose newest live version is at or above its newest
+      tombstone, the reinstated version's own included, of each memory the batch removes,
+      of each deletion it reinstates and of each version whose label lacks an entry, a
+      removal or the item-carrying label set of the live version
+      (`rollback.keeps_turn_links`), and, for a version of another memory than the key's
+      live one, of both memories. When the batch's write fails before any row could land
+      (no ClickHouse insert passed its admission, no Postgres commit answered or may have),
+      N writes live again, a second above its tombstone, each link whose tombstone is still
+      stored and whose memory is still its key's head, then deletes its own tombstones
+      with a lightweight delete it does not wait for (`namespace_rollback._links_back`).
+      Until that delete runs, the deep pass of `memory.ask` serves the link on either
+      build and `memory.evidence` does not, and N's next retirement of the memory
+      tombstones it again. N-1 retires none: the links a rollback N-1 applies leaves live
+      stay live after every process runs N, and their turns are served to the reinstated
+      version's readers. A person erasure on either build finds the retired links' turns
       (`apart_turns.linked`). The links a capture writes after N's retirement read them,
       and those a pending repair of a capture's links writes, are retired by the capture's
       own check of the version it linked, the rule that checks a link of a fact stored
       apart against the version its capture stored, which lands before this one and which
-      this rule relies on. Under the ClickHouse authority N reads the shadow's history
-      within the shadow's window, its org's default, else the table's, where N-1 reads it
-      within the namespace's: while both serve, a plan for a namespace whose window is
-      shorter than the shadow's can list on N a shadow key that N-1 leaves, and one for a
-      namespace whose window is longer can leave on N a shadow key whose versions past the
-      shadow's window N-1 reads until a merge removes them. Under the Postgres authority no
-      memory window applies, and both builds read the same history. A process answers by
-      its own build. The change stores link versions alone, no operator step is needed,
-      and a rollback to N-1 needs none: a retired link stays retired.
-      `tests/unit/test_rollback_shadow_links.py`, `tests/unit/test_rollback_plan.py` and
-      `tests/unit/test_namespace_rollback_window.py` check N's side; the mixed-version
-      gate does not check this rule.
+      this rule relies on. N holds a cluster lease per namespace
+      (`namespace.rollback:<org>:<namespace>`, the existing lease store) while it applies a
+      rollback and answers another apply on N 503 `OVERLOADED`; N-1 takes no lease, so
+      while both serve, an apply on N-1 can run beside one on N or N-1, as two applies
+      could before. Under the ClickHouse authority N reads the shadow's history within the
+      shadow's window, its org's default, else the table's, where N-1 reads it within the
+      namespace's: while both serve, a plan for a namespace whose window is shorter than the
+      shadow's can list on N a shadow key that N-1 leaves, and one for a namespace whose
+      window is longer can leave on N a shadow key whose versions past the shadow's window
+      N-1 reads until a merge removes them. Under the Postgres authority no memory window
+      applies, and both builds read the same history. A process answers by its own build.
+      The change stores link versions and lease keys alone, no operator step is needed,
+      and a rollback to N-1 needs none: a retired link stays retired, and a lease key
+      expires. `tests/unit/test_rollback_shadow_links.py`,
+      `tests/unit/test_rollback_plan.py` and `tests/unit/test_namespace_rollback_window.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
