@@ -1045,15 +1045,14 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     # chunk's writer and parent key
     await M.hidden_keys(ORG, NS, ["k1", "k2"], ch=ch)
     # memory.provenance's read of the link ends a live row inside one user's read scope holds
-    held_by = ReadFilters(scope="own_user", user_id="u1", session_id=None)
-    await M.keys_held_in_scope(ORG, NS, ["k1", "k2"], scope=held_by, ch=ch)
+    one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    await M.keys_held_in_scope(ORG, NS, ["k1", "k2"], scope=one_user, ch=ch)
     parents = [M.WriterKey(AGENT, "-", "k1"), M.WriterKey(AGENT, "u1", "k2")]
     await M.withheld_writer_keys(ORG, NS, parents, ch=ch)
     # the check of the session digests the links of an export page or of memory.backlinks
     # name: the latest digest of each session
     await link_ends.withheld_digests(ORG, NS, ["summary:s1", "summary:s2"])
     # and, inside its read scope, those of memory.provenance for a request bound to one user
-    one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
     await link_ends.withheld_digests(ORG, NS, ["summary:s1"], scope=one_user)
     # memory.backlinks' links into and out of a key: a first page, and one past a cursor
     for direction in ("in", "out"):

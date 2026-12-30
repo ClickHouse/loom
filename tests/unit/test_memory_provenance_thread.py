@@ -12,7 +12,10 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.errors import BackendTimeoutError, BackendUnavailableError
+from server.core.label_scope import LabelScope
+from server.core.naming import is_reserved_name, shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.knowledge.app import conversations as conversations_app
 from server.knowledge.domain.session_reach import Reach
@@ -550,16 +553,33 @@ async def test_a_narrowed_caller_is_listed_the_digests_of_its_own_sessions_alone
 
 _ROW_COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type, value,"
-    " content_sha256, version, created_at, tombstoned_at, status"
+    " content_sha256, version, created_at, tombstoned_at, status, label_set_id"
 )
 
 
-def _stored(key: str, user: str, *, status: str = "active", deleted: bool = False) -> str:
-    """A row of `n` at `key` that `user` wrote, of `status`, deleted or live."""
+def _stored(
+    key: str,
+    user: str,
+    *,
+    status: str = "active",
+    deleted: bool = False,
+    namespace: str = "n",
+    label_set_id: int = 0,
+) -> str:
+    """A row of `namespace` at `key` that `user` wrote, of `status`, deleted or live, under
+    the label set `label_set_id`."""
     gone = "'2026-09-02 08:00:00'" if deleted else "NULL"
     return (
-        f"('o', 'n', 'a', '{user}', '-', '{key}', generateUUIDv4(), 'semantic', '\"{key}\"',"
-        f" '{'0' * 64}', 1, '2026-09-01 08:00:00', {gone}, '{status}')"
+        f"('o', '{namespace}', 'a', '{user}', '-', '{key}', generateUUIDv4(), 'semantic',"
+        f" '\"{key}\"', '{'0' * 64}', 1, '2026-09-01 08:00:00', {gone}, '{status}',"
+        f" {label_set_id})"
+    )
+
+
+def _memory(*rows: str) -> LocalCH:
+    """The memory table on clickhouse-local, holding `rows`."""
+    return LocalCH(
+        ddl("memory"), f"INSERT INTO loom.memory ({_ROW_COLUMNS}) VALUES " + ", ".join(rows)
     )
 
 
@@ -594,19 +614,46 @@ async def test_a_narrowed_caller_is_listed_the_link_to_its_own_superseded_key(
     since the label judge reads a key as live whatever its status. A key only u2 holds, and
     one whose only row of u1's is deleted, are listed to the whole namespace alone. On
     clickhouse-local against the production table."""
-    memory = LocalCH(
-        ddl("memory"),
-        f"INSERT INTO loom.memory ({_ROW_COLUMNS}) VALUES "
-        + ", ".join(
-            [
-                _stored("old", "u1", status="superseded"),
-                _stored("theirs", "u2"),
-                _stored("gone", "u1", deleted=True),
-                _stored("mine", "u1"),
-            ]
-        ),
+    memory = _memory(
+        _stored("old", "u1", status="superseded"),
+        _stored("theirs", "u2"),
+        _stored("gone", "u1", deleted=True),
+        _stored("mine", "u1"),
     )
     rows = [_link("old", 14), _link("theirs", 13), _link("gone", 12), _link("mine", 11)]
     rows[0]["relation"] = "supersedes"
+    out = await provenance(_OnMemory(rows, memory), "", scope)
+    assert [link.memory_key for link in out.links] == listed
+
+
+# The label sets of the shadow a token reads, and one it does not.
+READ_SET, HIDDEN_SET = 7, 8
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize(
+    ("scope", "listed"), [(NARROWED[0], ["mine"]), (WHOLE_NAMESPACE, ["x", "mine"])]
+)
+async def test_a_narrowed_caller_is_not_listed_a_link_to_its_own_row_its_labels_hide(
+    provenance: Any, monkeypatch: pytest.MonkeyPatch, scope: ReadFilters, listed: list[str]
+) -> None:
+    """u1 holds a live row at `x` in the derived shadow under a label set the token does not
+    read, and u2 one in the namespace that it reads, so the label judge serves `x`. Fails
+    when the read of the keys a row inside a narrowed read scope holds counts a row the
+    label scope hides: a token narrowed to u1, whose only row at `x` it may not read, would
+    be listed the link to `x` with its explanation and evidence, which the whole namespace
+    is listed through u2's row. On clickhouse-local against the production table."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        readable = [t for t in targets or () if not is_reserved_name(t)]
+        return LabelScope(targets=targets, shadows={shadow_of(t): (READ_SET,) for t in readable})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    memory = _memory(
+        _stored("x", "u1", namespace=shadow_of("n"), label_set_id=HIDDEN_SET),
+        _stored("x", "u2"),
+        _stored("mine", "u1", namespace=shadow_of("n"), label_set_id=READ_SET),
+    )
+    rows = [_link("x", 14), _link("mine", 13)]
     out = await provenance(_OnMemory(rows, memory), "", scope)
     assert [link.memory_key for link in out.links] == listed

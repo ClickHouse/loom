@@ -944,8 +944,9 @@ request is listed only the links whose other end a live row inside its read scop
 whatever the row's status, that the label checks admit (`reads.keys_held_in_scope`, every
 end in one read), or is a session digest key no live row holds whose session's latest
 digest is proved inside that scope, as `memory.digests` lists one
-(`link_ends.judged_ends`). Under the Postgres authority both read ClickHouse's copy, as
-the label checks do, so a row it has not received yet holds no key there. A
+(`link_ends.judged_ends`). Under the Postgres authority the key read takes ClickHouse's
+copy, as the label checks do, so a row it has not received yet holds no key there; the
+digest proof reads its source heads from Postgres, as `memory.digests` does. A
 `memory.provenance` whose links cannot all be judged, past a scan budget, answers with
 none and names `links_unread` in `degraded`, and never lists a link unjudged.
 A link with an end at a key the caller reads no row of is left out, and a chunk's links

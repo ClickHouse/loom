@@ -41,8 +41,9 @@ async def judged_ends(
     is not served inside the read `scope` (`withheld_digests`), since a link to it names the
     session and its place in the chain of digests. The label judge reads every writer's
     rows, so under a `scope` bound below the namespace a key is served only while a live
-    row inside it holds the key (`keys_held_in_scope`), whatever ends the label judge
-    hides, a digest key no live row holds aside. The reads run side by side."""
+    row inside it that the label scope admits holds the key (`keys_held_in_scope`, sent
+    for every end, hidden or not), a digest key no live row holds aside. The reads run side
+    by side."""
     asked = {k for k in keys if k}
     # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
     reads: tuple[Awaitable[Any], ...] = (
