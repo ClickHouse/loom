@@ -441,9 +441,12 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         )
     rows = [r for r in rows if r is target or not held(r)]
     stitched = "\n\n".join(str(r["content"]) for r in rows)
-    # The passage is built from several chunks: it takes the strictest of their classes.
+    # The passage is built from several chunks: it takes the strictest of their classes,
+    # each read with its parent key's rows under any identity of the namespace.
     copied = chunk_class(
-        *await with_parent_classes(rows, org=input.org, namespace=input.namespace, ch=ch)
+        *await with_parent_classes(
+            rows, org=input.org, namespace=input.namespace, session_id=None, session_ids=[], ch=ch
+        )
     )
 
     return MemoryGetOutput(
@@ -3587,8 +3590,11 @@ async def handle_memory_get_by_id(
     item = await _per_item_admitted(input.org, collection, namespace, row) if collection else ""
     if collection and not item:
         return _not_served()
-    # A 'high' row past its retention window is never served, as memory.bulk_get leaves it out.
-    if lapsed(row.sensitivity, row.expires_at, naive_utc_now()):
+    # Only a row within retention can be served. The id lookup may have checked
+    # the reviewer without marking the answer for the documents the row used.
+    if lapsed(row.sensitivity, row.expires_at, naive_utc_now()) or not await per_item_marks.served(
+        input.org, namespace, [row]
+    ):
         return _not_served()
     await gate_row("memory.get_by_id")
     high = str(getattr(row, "sensitivity", "") or "") == "high"

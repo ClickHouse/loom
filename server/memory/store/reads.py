@@ -61,6 +61,7 @@ from server.memory.domain.labels import SUPERSEDED_TRACE
 from server.memory.domain.lock import locked_predicate
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.domain.provenance import SOURCE_CLASSES
+from server.memory.domain.search_sql import user_session_bounds
 from server.memory.domain.session_memory import Head
 from server.memory.domain.temporal_sql import (
     LIVE_STATUSES,
@@ -981,7 +982,7 @@ async def served_heads_by_ids(
     *,
     strong: bool,
     ch: _CHClient | None = None,
-) -> dict[str, MemoryRow]:
+) -> tuple[dict[str, MemoryRow], set[str]]:
     """The live head of each of `memory_ids` (dashed UUIDs, at most `LIVE_HEADS_IDS_MAX`)
     under `namespace` or its derived shadow that `label`, a scope of `namespace` no wider
     than the request's, admits, keyed by the id: the newest of an id held under both names,
@@ -994,11 +995,15 @@ async def served_heads_by_ids(
     served alone. Each head served is noted for the request's audit rows that name it
     (`audit_label.note`). An id held under two keys of one name answers with that name's
     newest head of it, as a write by id lands on it: a newer one `label` leaves out leaves
-    the id out."""
+    the id out. The second result names served IDs held by more than one live key in
+    either scoped read. A restore during the full read can change the winning writer
+    even for a client that sent no comparison revision."""
     heads = await live_heads(org, memory_ids, [namespace], strong=strong, ch=ch, label=label)
+    counts: Counter[str] = Counter()
     by_name: dict[str, set[str]] = {}
     for head in heads:
         if head.tombstoned_at is None:
+            counts[head.memory_id] += 1
             by_name.setdefault(head.namespace, set()).add(head.memory_id)
     served: dict[str, MemoryRow] = {}
     for name, ids in sorted(by_name.items()):
@@ -1009,9 +1014,18 @@ async def served_heads_by_ids(
                 mid not in served or row.version > served[mid].version
             ):
                 served[mid] = row
+    repeated = {mid for mid in served if counts[mid] > 1}
+    if served and not repeated:
+        # A second holder can arrive after the first count but before the full read.
+        latest = await live_heads(org, memory_ids, [namespace], strong=strong, ch=ch, label=label)
+        live = [head for head in latest if head.tombstoned_at is None]
+        keys = {(head.namespace, head.memory_id) for head in live}
+        served = {mid: row for mid, row in served.items() if (row.namespace, mid) in keys}
+        counts = Counter(head.memory_id for head in live)
+        repeated = {mid for mid in served if counts[mid] > 1}
     for row in served.values():
         audit_label.note(row)
-    return served
+    return served, repeated
 
 
 async def heads_by_ids_for_write(
@@ -1895,6 +1909,7 @@ async def rows_at_keys(
     memory_keys: Sequence[str],
     *,
     label: LabelScope,
+    served: LabelScope | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """What the namespace holds at each of `memory_keys`, in at most one row a key per
@@ -1909,17 +1924,24 @@ async def rows_at_keys(
     free, whatever number of agents, users and sessions hold it, so the answer never
     exceeds that many rows a key. Only rows `label` admits: a write that asks whether a
     key is free passes the plain scope of the names it decides on, which leaves no row
-    out, and a read that serves a key passes the request's."""
+    out, and a read that serves a key passes the request's. A write that decides on every
+    row and answers its caller passes the caller's scope as `served` too: each row then
+    says in `served` whether that scope admits it, beside the name it is stored under and
+    its label columns, for the audit row of a call that a row it was not served decided."""
     keys = sorted({k for k in memory_keys if k})
     if not keys:
         return []
     sequential = read_your_writes_enabled() and not pg.enabled()
     params: dict[str, Any] = {"org": org, "keys": keys}
     per_key = len(label_scope.read_names(label)) + 1
+    admitted = ""
+    if served is not None:
+        term = label_scope.namespaces_sql(served, params, prefix="sv", table="loom.memory")
+        admitted = f", namespace, label_set_id, input_namespaces, reach_removed, {term} AS served"
     sql = f"""
         SELECT memory_id, agent, user_id, session_id, memory_key, status, duplicate_of,
                tombstoned_at, content_sha256, cross_promoted_from_memory_id,
-               cross_promoted_from_namespace
+               cross_promoted_from_namespace{admitted}
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND /*label*/
           AND memory_key IN {{keys:Array(String)}}
@@ -1932,6 +1954,8 @@ async def rows_at_keys(
     rows = await (ch or _default_client()).query_all(sql, params=params)
     for r in rows:
         r["content_sha256"] = hash_text(r.get("content_sha256"))
+        if served is not None:
+            r["served"] = bool(r["served"])
     return rows
 
 
@@ -3071,6 +3095,17 @@ _LIST_ORDER = {
 }
 
 
+def _list_order(order_by: str) -> str:
+    """The ORDER BY of a list's `order_by`; an unknown one is refused."""
+    order_clause = _LIST_ORDER.get(order_by)
+    if order_clause is None:
+        raise ValueError(
+            f"unknown order_by: {order_by!r}; use 'created_at_desc', 'created_at_asc' "
+            "or 'memory_key_asc'",
+        )
+    return order_clause
+
+
 # The keyword filter of a list: the value or the key holds the text, any case. A scan of
 # the namespace's values (no text index on `value`), so it is offered on the namespace-scoped
 # list only, where the primary key bounds the read to one namespace.
@@ -3310,9 +3345,11 @@ async def list_by_namespace(
     line: ServeLine | None = None,
     repo_tags: Collection[str] | None = None,
     own_kept: OwnKept | None = None,
+    session_ids: Sequence[str] = (),
 ) -> list[MemoryRow]:
     """List active memories under (org, namespace, agent, user, session); with
     `own_kept`, a user it names takes the caller's own kept rows beside it (`user_sql`).
+    `session_ids` keeps the rows of those sessions alone, as a search bounds a session set.
 
     A key read in two live versions under one identity, a person's kept one and the shared
     one, lists the one memory.get serves (`_one_version_per_key`); `kept_sets` lists each.
@@ -3400,6 +3437,7 @@ async def list_by_namespace(
         where.append(fact_scope.SAME_REPOSITORY_SQL)
         params["repo_tags"] = list(repo_tags)
     own_kept = _identity_where(identity, where, params, own_kept, label)
+    where.extend(user_session_bounds(None, None, list(session_ids), params, alias=""))
     where.extend(scope_where(scope, params))
     where.extend([] if kept_sets else _one_version_per_key(label, identity, scope, params))
     _content_where(
@@ -3435,12 +3473,7 @@ async def list_by_namespace(
         params["xmt"] = list(exclude_memory_types)
 
     tail = INDEX_SET_CAP if pinned_only else ""
-    order_clause = _LIST_ORDER.get(order_by)
-    if order_clause is None:
-        raise ValueError(
-            f"unknown order_by: {order_by!r}; use 'created_at_desc', 'created_at_asc' "
-            "or 'memory_key_asc'",
-        )
+    order_clause = _list_order(order_by)
 
     # A list reads the stored 2 KB preview and the value's length, never the value column
     # (54 MB per page of 100 on a namespace of large values); a caller that needs the whole

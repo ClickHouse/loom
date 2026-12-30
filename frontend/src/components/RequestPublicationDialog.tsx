@@ -21,7 +21,7 @@ import { humanizeError } from "../lib/errorWords";
 import { andList, fmtInt, shortDay } from "../lib/format";
 import { REQUEST_PUBLICATION } from "../lib/labelWords";
 
-export const WITHDRAWN_LINE = "Withdrawn: the memory changed after the request. Request publication again.";
+export const WITHDRAWN_LINE = "The memory changed after the request, so Loom withdrew it.";
 export const TYPED = "Another namespace";
 export const TYPED_LABEL = "Namespace to publish to";
 /** The people a line names: the first `NAMED_MAX`, then how many more. */
@@ -36,8 +36,9 @@ export const declinedLine = (at: string | null) => `Declined on ${shortDay(at)}.
 export const publishedLine = (target: string, at: string | null) => `Published to ${target} on ${shortDay(at)}.`;
 export const whoCanLine = (names: readonly string[]) => `Who can publish it: ${people(names)}.`;
 /** A request to another target than the memory's own, which its line names. */
-export const elsewhereLine = (request: PublicationRequest): string => {
-  const { line } = requestLines(request, []);
+export const elsewhereLine = (request: PublicationRequest, holders: readonly string[] = request.holders): string => {
+  const { line } = requestLines(request, holders);
+  if (request.state === "open" && !holders.length) return `${line} ${noPublisherLine(request.target)}`;
   return line && request.state !== "published" ? `To ${request.target}: ${line}` : line;
 };
 export const noPublisherLine = (target: string) => `No one can publish this to ${target}.`;
@@ -58,11 +59,20 @@ export function requestLines(
 ): { line: string; offer: boolean } {
   if (request === null) return { line: holders.length ? whoCanLine(holders) : "", offer: true };
   switch (request.state) {
-    case "open":
+    case "open": {
+      const eligible = new Set(holders.map((name) => name.toLowerCase()));
+      const waiting = request.holders.filter((name) => eligible.has(name.toLowerCase()));
+      const since = waiting.length
+        ? waitingLine(waiting, request.opened_at)
+        : `Open since ${shortDay(request.opened_at)}.`;
       return {
-        line: waitingLine(request.holders, request.opened_at),
+        line:
+          !waiting.length && holders.length
+            ? `${since} The original reviewers can no longer publish. Request publication again to ask ${people(holders)}.`
+            : since,
         offer: holders.length > 0 && !samePeople(holders, request.holders),
       };
+    }
     case "declined":
       return { line: declinedLine(request.closed_at), offer: true };
     case "published":
@@ -80,63 +90,105 @@ export function requestLines(
  *  when it names another one (a request the dialog sent there); for a memory kept in a personal
  *  collection (`target` null), which has none of its own, that second dry run alone, which names
  *  who could publish it to its open request's target. Request publication… is offered where the
- *  own target's request allows another. */
+ *  own target's request allows another. A change of reviewers on a request elsewhere
+ *  reopens the dialog at that destination. */
 export function PublicationStatus({
   org,
   memoryId,
   target,
-  reads,
   onRequest,
 }: {
   org: string;
   memoryId: string;
   target: string | null;
-  /** Bumped by a request: the dry run reads again. */
-  reads: number;
-  onRequest: () => void;
+  onRequest: (target?: string) => void;
 }) {
   const [answer, setAnswer] = useState<PublishRequestAnswer | null>(null);
   const [none, setNone] = useState(false);
   const [error, setError] = useState<unknown>(null);
   // The memory's request to another target than its own, read beside the own target's.
-  const [elsewhere, setElsewhere] = useState<PublicationRequest | null>(null);
+  const [elsewhere, setElsewhere] = useState<PublishRequestAnswer | null>(null);
+  const [otherFailed, setOtherFailed] = useState(false);
+  // After a decision the default read may switch to a different open request.
+  const [refresh, setRefresh] = useState<{ destination: string | null }>({ destination: null });
   useEffect(() => {
     const stop = new AbortController();
     setAnswer(null);
     setNone(false);
     setError(null);
     setElsewhere(null);
-    publicationRequest(org, memoryId, target, true, stop.signal).then(
+    setOtherFailed(false);
+    publicationRequest(org, memoryId, target ?? refresh.destination, true, stop.signal).then(
       (a) => !stop.signal.aborted && setAnswer(a),
-      (e: unknown) => !stop.signal.aborted && (noPublisher(e) ? setNone(true) : setError(e)),
+      (e: unknown) => !stop.signal.aborted && (target && noPublisher(e) ? setNone(true) : setError(e)),
     );
     if (target)
-      publicationRequest(org, memoryId, null, true, stop.signal).then(
-        (a) => !stop.signal.aborted && a.request?.target !== target && setElsewhere(a.request),
-        // The own target's lines stand without it.
-        () => {},
+      publicationRequest(org, memoryId, refresh.destination, true, stop.signal).then(
+        (a) => !stop.signal.aborted && a.request?.target !== target && setElsewhere(a),
+        () => !stop.signal.aborted && setOtherFailed(true),
       );
     return () => stop.abort();
-  }, [org, memoryId, target, reads]);
+  }, [org, memoryId, target, refresh]);
 
-  const other = elsewhere && elsewhereLine(elsewhere);
-  if (error !== null) return null;
+  const changedTarget =
+    elsewhere?.request?.state === "open" &&
+    elsewhere.holders.length > 0 &&
+    !samePeople(elsewhere.holders, elsewhere.request.holders)
+      ? elsewhere.request.target
+      : null;
+  const update = changedTarget && (
+    <Button type="secondary" htmlType="button" onClick={() => onRequest(changedTarget)}>
+      Update request for {changedTarget}…
+    </Button>
+  );
+  const other = elsewhere?.request && elsewhereLine(elsewhere.request, elsewhere.holders);
+  const open = answer?.request?.state === "open" || elsewhere?.request?.state === "open";
+  const retryOther = otherFailed && (
+    <Alert role="alert" state="danger" text="Could not check requests to other namespaces." />
+  );
+  const destination = (target ? elsewhere : answer)?.request?.target ?? refresh.destination;
+  const check = (open || otherFailed || error !== null) && (
+    <Button type="secondary" htmlType="button" onClick={() => setRefresh({ destination })}>
+      Check request status
+    </Button>
+  );
+  if (error !== null)
+    return (
+      <section className="space-y-1 text-sm" aria-label="Publication">
+        <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />
+        {check}
+      </section>
+    );
   if (none && target)
     return (
       <section className="space-y-1 text-sm" aria-label="Publication">
         <p className="m-0 text-text-muted">{noPublisherLine(target)}</p>
         {other && <p className="m-0 text-text-muted">{other}</p>}
+        {update}
+        {retryOther}
+        {check}
       </section>
     );
   if (answer === null) return <Loading layout="inline" label="Loading publication status" />;
   if (!answer.found) return null;
   const { line, offer } = requestLines(answer.request, answer.holders);
+  // Without a target only an open request checks who could publish it now.
+  const checked = target ?? (answer.request?.state === "open" ? answer.request.target : null);
+  const unavailable = checked && !answer.holders.length && answer.request?.state !== "published";
   return (
     <section className="space-y-1 text-sm" aria-label="Publication">
       {line && <p className="m-0 text-text-muted">{line}</p>}
+      {unavailable && <p className="m-0 text-text-muted">{noPublisherLine(checked)}</p>}
       {other && <p className="m-0 text-text-muted">{other}</p>}
-      {offer && (
-        <Button type="secondary" htmlType="button" onClick={onRequest}>
+      {update}
+      {retryOther}
+      {check}
+      {offer && !unavailable && (
+        <Button
+          type="secondary"
+          htmlType="button"
+          onClick={() => onRequest(answer.request?.state === "open" ? answer.request.target : undefined)}
+        >
           {REQUEST_PUBLICATION}
         </Button>
       )}
@@ -149,6 +201,7 @@ export function RequestPublicationDialog({
   memoryId,
   memoryKey,
   targets,
+  initialTarget,
   ownFirst,
   onClose,
   onDone,
@@ -158,6 +211,7 @@ export function RequestPublicationDialog({
   memoryKey: string;
   /** The targets offered (`publicationTargets`), the memory's own first when it has one. */
   targets: readonly string[];
+  initialTarget?: string;
   /** The first target is the memory's own, picked when the dialog opens; a memory kept in a
    *  personal collection has none, and nothing is picked. */
   ownFirst: boolean;
@@ -165,8 +219,10 @@ export function RequestPublicationDialog({
   /** The request is open: the drawer reads it again. */
   onDone: () => void;
 }) {
-  const [picked, setPicked] = useState(ownFirst ? (targets[0] ?? "") : "");
-  const [typed, setTyped] = useState("");
+  const initial = initialTarget ?? (ownFirst ? targets[0] : undefined);
+  const typedTarget = initial && !targets.includes(initial) ? initial : "";
+  const [picked, setPicked] = useState(typedTarget ? TYPED : (initial ?? ""));
+  const [typed, setTyped] = useState(typedTarget);
   const [answer, setAnswer] = useState<PublishRequestAnswer | null>(null);
   const [none, setNone] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -193,13 +249,23 @@ export function RequestPublicationDialog({
     };
   }, [org, memoryId, target, picked]);
 
+  const pending = answer?.request?.state === "open" && samePeople(answer.holders, answer.request.holders);
+  const canSend = !!target && !pending && !none && answer?.found && answer.holders.length > 0;
   const send = async () => {
-    if (!target || busy || !answer?.holders.length) return;
+    if (!canSend || busy) return;
     setBusy(true);
     setError(null);
     try {
-      await publicationRequest(org, memoryId, target, false);
-      toast(`Asked to publish ${memoryKey} to ${target}`);
+      const sent = await publicationRequest(org, memoryId, target, false);
+      if (!sent.found) {
+        setAnswer(sent);
+        return;
+      }
+      toast(
+        sent.requested
+          ? `Asked to publish ${memoryKey} to ${target}`
+          : `A request to publish ${memoryKey} to ${target} is already open`,
+      );
       onDone();
       onClose();
     } catch (e) {
@@ -219,12 +285,13 @@ export function RequestPublicationDialog({
     >
       <div className="space-y-4">
         <p className="m-0 text-sm">
-          This memory was kept for you: it draws on items not every reader may read. Pick where it should be published;
-          the people who could publish it there are asked, and each decides.
+          This memory is private because some readers may not have access to its sources. Choose a namespace to see who
+          can review the sources and publish the memory there.
         </p>
         <Select
           label="Publish to"
           value={picked}
+          disabled={busy}
           onSelect={(v) => setPicked(v)}
           placeholder="Pick a namespace"
           className="w-80"
@@ -237,24 +304,32 @@ export function RequestPublicationDialog({
           <Select.Item value={TYPED}>{TYPED}</Select.Item>
         </Select>
         {picked === TYPED && (
-          <TextField id="publish-request-target" label={TYPED_LABEL} value={typed} onChange={setTyped} />
+          <TextField
+            id="publish-request-target"
+            disabled={busy}
+            label={TYPED_LABEL}
+            value={typed}
+            onChange={setTyped}
+          />
         )}
         {error !== null && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
-        {none && target && <p className="m-0 text-sm">{noPublisherLine(target)}</p>}
+        {target && (none || (answer?.found && !answer.holders.length)) && (
+          <p className="m-0 text-sm">{noPublisherLine(target)}</p>
+        )}
+        {answer && !answer.found && <p className="m-0 text-sm">This memory is no longer available for publication.</p>}
         {!none && target && answer === null && error === null && <Loading layout="inline" label="Loading publishers" />}
-        {answer !== null && answer.holders.length > 0 && <p className="m-0 text-sm">{whoCanLine(answer.holders)}</p>}
+        {pending && !none && (
+          <p className="m-0 text-sm">A request to publish this memory to {target} is already open.</p>
+        )}
+        {!none && answer?.found && answer.holders.length > 0 && (
+          <p className="m-0 text-sm">{whoCanLine(answer.holders)}</p>
+        )}
       </div>
       <ModalFooter>
         <Button type="secondary" htmlType="button" onClick={onClose} disabled={busy}>
           Cancel
         </Button>
-        <BusyButton
-          type="primary"
-          htmlType="button"
-          busy={busy}
-          disabled={!answer?.holders.length}
-          onClick={() => void send()}
-        >
+        <BusyButton type="primary" htmlType="button" busy={busy} disabled={!canSend} onClick={() => void send()}>
           Request publication
         </BusyButton>
       </ModalFooter>

@@ -126,7 +126,7 @@ from server.knowledge.domain.session_refs import (
     format_ref,
     parse_ref,
 )
-from server.knowledge.store import pg_threads, session_lexical
+from server.knowledge.store import erasure_hold, pg_threads, session_lexical
 from server.llm import customer
 from server.memory.app import after_write, labels
 from server.memory.app.provenance import session_owner, writer_actor
@@ -1156,13 +1156,18 @@ async def finish_turn_embedding(key: TurnKey) -> TurnEmbedding:
     vector, `failed` when it stored a failed embed's row, and `left` when it stored nothing
     (the turn deleted, expired or never embedded, or its key given a vector or another
     owner's row meanwhile, before or during the embed). The repair walk's entry point: an
-    embed failure that is not the turn's own is raised (`EMBED_HOLDS`), not stored."""
+    embed failure that is not the turn's own is raised (`EMBED_HOLDS`), not stored, and so
+    is ErasureUnfinished, read before the embed spends a call whose vector the store would
+    refuse (`erasure_hold`)."""
     from server.knowledge.store import conversations as conversation_repo
 
     now = naive_utc_now()
     _, owed = await _owed_vector(conversation_repo, key, user_id=SENTINEL, msg_ts=now, now=now)
     if owed is None:
         return "left"
+    await erasure_hold.hold(
+        key.org, key.namespace, what="A conversation turn's vector", sessions=(key.thread_id,)
+    )
     done = await _embed_and_store(conversation_repo, key, owed, hold=True)
     if not done.wrote:
         return "left"

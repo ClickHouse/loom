@@ -2221,12 +2221,13 @@ class MemoryClient:
         *,
         decision: Literal["keep_canonical", "keep_duplicate", "keep_both"],
         confirm_canonical_key: str,
+        if_match_pair: str = "",
     ) -> MemoryDedupResolveOutput:
         """Resolve one duplicate pair (ADMIN role), named by the two memory
         ids of a `dedup_list` cluster.
 
-        `confirm_canonical_key` must equal the canonical row's key —
-        mid-weight defense mirroring memory.clear's `confirm_subject`.
+        Repeat the original's key in `confirm_canonical_key`. Pass the copy's
+        `pair_revision` in `if_match_pair` to refuse changes since the preview.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -2236,6 +2237,8 @@ class MemoryClient:
             "decision": decision,
             "confirm_canonical_key": confirm_canonical_key,
         }
+        if if_match_pair:
+            payload["if_match_pair"] = if_match_pair
         return cast(
             "MemoryDedupResolveOutput",
             await self._agent.transport.post("/v1/memory.dedup_resolve", payload),

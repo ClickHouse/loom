@@ -5,7 +5,8 @@ to a target to publish it there (docs/architecture/labels.md, "Publication reque
 own token over HTTP, never an agent or a bot acting for them); any other caller's row is
 answered as for a missing row. It names the holders (`holders_for`): the people with the
 declassify role on every item's collection whom every item's list admits, who write the
-target and whom every other namespace entry of the row's label admits. With none it is
+target and whom every other namespace entry of the row's label admits. With none, only
+a preview of an earlier request to that destination can answer. A new request is
 refused 409 `no_publisher`. A row carrying a person entry an audience read put there is
 refused 422 `audience_person_entry` before any holder is chosen. One request is open per row
 and target, on the row's version as it was opened (its `label_set_id` and
@@ -71,7 +72,7 @@ from server.memory.api.models_publish import (
 )
 from server.memory.app import disclosure, labels
 from server.memory.app.declassify import is_bot
-from server.memory.app.id_namespace import namespace_for_id
+from server.memory.app.id_namespace import checking_id, namespace_for_id
 from server.memory.domain import labels as label_rules
 from server.memory.domain.worklist import (
     PUBLICATION_DECLINED,
@@ -511,11 +512,14 @@ async def handle_publish_request(input: MemoryPublishRequestInput) -> MemoryPubl
     target = input.target
     if target is not None:
         _refuse_reserved(target)
-    row = await _own_kept_row(input.org, input.memory_id)
+    with checking_id():
+        row = await _own_kept_row(input.org, input.memory_id)
     if row is None:
         request_work.drop_row_namespace()
         return MemoryPublishRequestOutput(found=False, dry_run=input.dry_run)
     # The op's name is written out: tests/unit/test_ledger_row_handler_namespace.py reads it.
+    # A kept row's request names who can disclose its source items.
+    request_work.mark_mirrored()
     await gate_row("memory.publish_request")
     org, memory_id = input.org, str(row.memory_id)
     entries = list(row.input_namespaces)
@@ -536,7 +540,9 @@ async def handle_publish_request(input: MemoryPublishRequestInput) -> MemoryPubl
     if asked_to:
         _, items = await labels.items_of_set(org, str(row.namespace), label_set_id)
         holders = await holders_for(org, entries, items, asked_to)
-    if target is not None and not holders:
+    # The author may still need the outcome of an earlier request after
+    # its last reviewer lost the role, or the source changed.
+    if target is not None and not holders and not (input.dry_run and last is not None):
         raise PreconditionFailedError(
             NO_PUBLISHER_TEXT.format(target=target), reason="no_publisher"
         )
