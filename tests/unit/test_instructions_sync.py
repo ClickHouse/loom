@@ -20,7 +20,7 @@ from server.core import label_scope
 from server.core.errors import ValidationError
 from server.core.label_scope import LabelScope
 from server.core.naming import is_shadow, target_of
-from server.core.request_work import RequestWork, bind
+from server.core.request_work import RequestWork, bind, http_owner
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.api.models_instructions import InstructionMarker, InstructionsSyncInput
 from server.memory.api.ops_instructions import memory_instructions_sync
@@ -1311,15 +1311,43 @@ async def test_a_marker_a_served_ref_resolves_beside_a_hidden_ref_names_no_unwri
     assert world.inserts == []
 
 
+@pytest.mark.parametrize("copy", ["Z", "W"], ids=["not-named", "named-unreadable"])
+@pytest.mark.parametrize("applies", [True, False], ids=["applied", "not-applied"])
+async def test_a_ref_of_a_namespace_the_token_does_not_read_names_no_fewer_unwritable(
+    world: World, copy: str, applies: bool
+) -> None:
+    """X, which the call reads and cannot write, holds memory 1, whose marker no ref of the
+    call resolves. A namespace the token does not read, a restored copy of X with the same
+    memory ids, holds a ref of memory 1: Z, which the call does not name, or W, which it
+    names and cannot read. X is named in `unwritable_namespaces` with or without that ref,
+    whether P applies the commit or is synced at it. Fails when the copy's ref counts as
+    knowing the id, so the id is not looked up in X."""
+    world.readable = {"X"}
+    world.taken_up = ["X", "W"]
+    world.memory(1, "X")
+    answers = []
+    for with_copy in (False, True):
+        world.table = []
+        if not applies:
+            world.watermark("P", T1)
+        if with_copy:
+            world.ref(1, copy, state="present", loaded_by=("codex",))
+        out = await sync(include_taken_up=True, commit=C1, committed_at=T1, markers=[marker(1)])
+        answers.append((out.applied, out.unwritable_namespaces))
+    assert answers == [(applies, ["X"])] * 2
+
+
 async def test_refs_of_a_namespace_the_call_does_not_name_change_no_sync_count(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The sync reads the repository's refs of the namespaces it writes and, for the ids it
     names, of every namespace. Its answer, the statements, rows and bytes it counts and its
-    ledger columns are the same with or without a ref of another id in a namespace the call
-    does not name, beside a ref of P or none. Each read of the refs is noted as one
-    statement of 100 bytes a ref it selects, and one more once the sync has judged which it
-    serves. Fails when the request counts the read, or none past it."""
+    ledger columns are the same with or without a ref of another memory (memory 2, where
+    the marker names memory 1) in a namespace the call does not name, beside a ref of P or
+    none. A ref of the marker's own id there skips the lookup of its id, which the ledger
+    row still counts. Each read of the refs is noted as one statement of 100 bytes a ref
+    it selects, and one more once the sync has judged which it serves. Fails when the
+    request counts the read, or none past it."""
     from server.core import request_work
     from server.observability.event_args import request_work_columns
 
@@ -1351,7 +1379,7 @@ async def test_refs_of_a_namespace_the_call_does_not_name_change_no_sync_count(
             if other:
                 world.ref(2, "Z", state="present", loaded_by=("codex",))
             bag = RequestWork()
-            with bind(bag):
+            with http_owner({}), bind(bag):
                 out = await sync(commit=C2, committed_at=T2, markers=[marker(1)])
             work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
             assert work == (1, 0, 0), (mine, other)
@@ -1391,7 +1419,7 @@ async def test_the_syncs_refs_read_runs_unseen_with_its_op_alone_in_its_log_comm
     monkeypatch.setattr(world, "refs_for_repo", read)
     world.memory(1)
     bag = RequestWork()
-    with bind(bag), ch.query_tag("memory.instructions_sync req-123"):
+    with http_owner({}), bind(bag), ch.query_tag("memory.instructions_sync req-123"):
         await sync(commit=C1, committed_at=T1, markers=[marker(1)])
     assert comments == ["memory.instructions_sync"]
     assert query_ids and not any(q and "req-123" in q for q in query_ids)
@@ -1542,8 +1570,8 @@ async def test_an_unreadable_taken_up_namespace_is_never_named(world: World, why
 
 
 async def test_unwritable_reads_nothing_when_the_refs_answer(world: World) -> None:
-    """Every marker resolved, or a team marker whose ref sits in X with X synced at the
-    commit: no viewer check and no locate."""
+    """Every marker resolved, or a team marker no namespace tried can hold (its ref sits in
+    X, synced at the commit): no viewer check and no locate."""
     world.readable = {"X"}
     world.taken_up = ["X"]
     world.ref(1, "P")
@@ -1554,6 +1582,77 @@ async def test_unwritable_reads_nothing_when_the_refs_answer(world: World) -> No
     )
     assert (out.unmatched, out.unwritable_namespaces) == (1, [])
     assert world.viewer_checks() == [] and world.locates == []
+
+
+@pytest.mark.parametrize("ref_in", ["", "X", "X~derived", "W"])
+async def test_an_id_no_tried_namespace_can_hold_is_never_looked_up(
+    world: World, ref_in: str
+) -> None:
+    """P, X (read, not writable) and W (named, not read) are synced at the commit, so no
+    namespace the call tried can hold memory 1's marker, which no ref of the call resolves.
+    It checks no reach and looks nothing up, with a ref of the id in X, a hidden one in
+    X's shadow (set 21, where the caller reads 22), one in W, or none. Fails when a ref of
+    the id decides whether the lookup runs."""
+    world.readable = {"X"}
+    world.taken_up = ["X", "W"]
+    world.read_sets = {"X~derived": (22,)}
+    world.memory(1, "X")
+    for ns in ("P", "X", "W"):
+        world.watermark(ns, T1)
+    if ref_in:
+        if ref_in == "X~derived":
+            world.memory(1, ref_in, label=21)
+        world.ref(1, ref_in, state="present")
+    out = await sync(include_taken_up=True, commit=C1, committed_at=T1, markers=[marker(1)])
+    assert (out.applied, out.unwritable_namespaces) == (False, [])
+    assert world.viewer_checks() == [] and world.locates == []
+
+
+async def test_an_id_whose_only_ref_sits_in_a_readable_namespace_not_tried_is_looked_up(
+    world: World,
+) -> None:
+    """Y, which the token reads and the call neither names nor takes up, holds a ref of
+    memory 1, and X, which the call reads and cannot write, holds memory 1. The id has no
+    ref in a namespace the call tried, so it is looked up and X is named, with or without
+    Y's ref. Fails when Y's ref counts as knowing the id."""
+    world.readable = {"X", "Y"}
+    world.taken_up = ["X"]
+    world.memory(1, "X")
+    world.memory(1, "Y")
+    answers = []
+    for with_ref in (False, True):
+        world.table = []
+        world.watermark("P", T1)
+        if with_ref:
+            world.ref(1, "Y", state="present")
+        out = await sync(include_taken_up=True, commit=C1, committed_at=T1, markers=[marker(1)])
+        answers.append(out.unwritable_namespaces)
+    assert answers == [["X"], ["X"]]
+
+
+async def test_a_hidden_ref_of_a_tried_namespace_that_cannot_hold_the_id_leaves_it_looked_up(
+    world: World,
+) -> None:
+    """X and V are read, not writable, and tried; X is synced at the commit, so it cannot
+    hold memory 1's marker, and V is older. X's shadow holds a hidden ref of memory 1 (set
+    21, where the caller reads 22), and V holds memory 1. The hidden ref does not know the
+    id, so the id is looked up and V is named, with or without it. Fails when the hidden
+    ref counts as knowing the id."""
+    world.readable = {"X", "V"}
+    world.taken_up = ["X", "V"]
+    world.read_sets = {"X~derived": (22,)}
+    world.memory(1, "V")
+    world.memory(1, "X~derived", label=21)
+    answers = []
+    for with_ref in (False, True):
+        world.table = []
+        world.watermark("P", T1)
+        world.watermark("X", T1)
+        if with_ref:
+            world.ref(1, "X~derived", state="present")
+        out = await sync(include_taken_up=True, commit=C1, committed_at=T1, markers=[marker(1)])
+        answers.append(out.unwritable_namespaces)
+    assert answers == [["V"], ["V"]]
 
 
 async def test_sync_reports_unwritable_when_own_namespace_current(world: World) -> None:

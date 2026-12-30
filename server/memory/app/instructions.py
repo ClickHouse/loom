@@ -25,8 +25,8 @@ ref of any other namespace already causes. The statements a call runs depend on 
 (their heads are read, their markers are not looked up and the commit is written to them),
 so its answer withholds its store parts. The read of the repository's refs selects those
 of the namespaces the call writes, each whole up to a cap of its own, and those of the ids
-it names in every namespace, so it runs as private work, counted in no statement total. A
-namespace whose refs pass the cap is left out of the call (`_read_refs`).
+it names in every namespace, so it runs uncounted in the request, in no statement total.
+A namespace whose refs pass the cap is left out of the call (`_read_refs`).
 
 A marker resolves against the stored refs of every namespace of the repository first; only
 a marker no ref knows is looked up in `loom.memory`, in the namespaces the call writes. A
@@ -48,7 +48,7 @@ from server.auth.authz import row_reach
 from server.auth.fail_closed import note_answered_unverified
 from server.code.domain.index.remote import reference_tag, stored_reference
 from server.core import label_scope, request_work
-from server.core.ch import op_named
+from server.core.ch import op_named, uncounted_in_request
 from server.core.ch_params import chunks
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
@@ -305,7 +305,8 @@ class _Refs:
         return self._by_id12.get(id12_, [])
 
     def served(self, id12_: str) -> list[RefRow]:
-        """The refs of `anywhere` the request serves."""
+        """The refs of `anywhere` that are not `hidden`: of the call's namespaces, those the
+        request serves, and every ref of another namespace, which is not judged here."""
         return [r for r in self.anywhere(id12_) if r.key not in self.hidden]
 
     def of_call(self, id12_: str) -> list[RefRow]:
@@ -565,11 +566,12 @@ async def _read_refs(
     cap is left out of the call, noted as a partial answer: a sync that missed a ref would
     locate its marker again and write over the ref's decline or keep, or keep a `present`
     ref whose line is gone. The read selects refs of namespaces and rows the caller does
-    not read, so it runs unseen: the ledger row's counts do not tell them."""
+    not read, so it runs uncounted in the request (`ch.uncounted_in_request`): the ledger
+    row's counts do not tell them."""
     ids = [uuid_prefix(p) for p in dict.fromkeys(id12s)]
     if ids:
         ids.append(uuid_prefix(id12(NIL_ID)))
-    with private_work(logs_after=True), op_named():
+    with uncounted_in_request():
         read = await store.refs_for_repo(org, repo_id, every_key_name(namespaces), ids=ids)
     over = [ns for ns in namespaces if not read.over.isdisjoint(key_names(ns))]
     if over:
@@ -752,11 +754,14 @@ async def _unwritable(
     their derived shadow, at most `MAX_UNWRITABLE`, in the order tried. A namespace held
     only by a marker counts only while its watermark is older than the commit: a sync of it
     at the commit already applied the markers. A declined, kept or undeclined id always
-    counts. A stored ref holds its namespace only where the request serves its memory
-    (`_hidden_refs`), and an id whose every ref it does not serve is located as one no ref
-    knows; a failed read of their heads serves none of them, noted.
-    Reads nothing when no stored ref can hold a namespace and every id has one; locates
-    only ids no ref knows; writes nothing."""
+    counts. A stored ref holds its namespace only where the token reads the namespace and
+    the request serves its memory (`_hidden_refs`). An id no namespace tried can hold is
+    left alone, whatever refs it has. Any other id is known by a served ref of the call's
+    namespaces, or of a readable namespace this call tried, and is located as one no ref
+    knows otherwise, so a ref of a namespace the token does not read changes no answer. A
+    failed read of the refs' heads serves none of them and locates no id they know, noted.
+    Reads nothing when no stored ref can hold a namespace and every id is left alone or
+    known by the call's refs; locates only ids no ref knows; writes nothing."""
     if not candidates or not (markers or reviewed or undeclined):
         return []
 
@@ -766,10 +771,11 @@ async def _unwritable(
             not by_marker or refs.watermark(target) < input.committed_at
         )
 
-    # The stored refs that can hold a namespace, judged once the namespaces the token reads
-    # are known, and the refs each marker's and review's id has.
+    # The stored refs that can hold a namespace, and the ids with no served ref of the call
+    # whose refs include one of a namespace tried, both judged once the namespaces the token
+    # reads are known.
     stored: list[RefRow] = []
-    found_by: list[tuple[str, list[RefRow], list[str]]] = []
+    tried_by: list[tuple[str, list[RefRow], list[str]]] = []
     unknown_markers: list[str] = []
     unknown_reviewed: list[str] = []
     for ids, by_marker, unknown in (
@@ -780,26 +786,32 @@ async def _unwritable(
         for p in ids:
             found = refs.served(p)
             stored += [ref for ref in found if holds(ref.namespace, by_marker=by_marker)]
-            if unknown is None:
+            if unknown is None or not any(holds(ns, by_marker=by_marker) for ns in candidates):
                 continue
-            if found:
-                found_by.append((p, found, unknown))
+            if any(target_of(r.namespace) in refs.namespaces for r in found):
+                continue
+            tried = [r for r in found if target_of(r.namespace) in candidates]
+            if tried:
+                tried_by.append((p, tried, unknown))
             else:
                 unknown.append(p)
-    if not stored and not (unknown_markers or unknown_reviewed):
+    if not stored and not tried_by and not (unknown_markers or unknown_reviewed):
         return []
     readable = await _readable(input.org, candidates, limit=MAX_DEFAULT_NAMESPACES)
     if not readable:
         return []
     of_readable = [ref for ref in stored if target_of(ref.namespace) in readable]
+    judged = {ref.key: ref for ref in of_readable}
+    for _, tried, _ in tried_by:
+        judged |= {ref.key: ref for ref in tried if target_of(ref.namespace) in readable}
     try:
-        hidden = await _hidden_refs(input.org, of_readable, readable)
+        hidden = await _hidden_refs(input.org, judged.values(), readable)
     except Exception as e:  # noqa: BLE001 — the sync's rows landed; the answer names fewer
         degradations.partial(_SYNC, "unwritable_labels_unread", e)
-        hidden = {ref.key for ref in of_readable}
+        hidden = set(judged)
     else:
-        for p, found, unknown in found_by:
-            if all(ref.key in hidden for ref in found):
+        for p, tried, unknown in tried_by:
+            if all(ref.key in hidden or ref.key not in judged for ref in tried):
                 unknown.append(p)
     held = {target_of(ref.namespace) for ref in of_readable if ref.key not in hidden}
     if unknown_markers or unknown_reviewed:

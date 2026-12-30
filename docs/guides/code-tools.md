@@ -941,6 +941,24 @@ property must store each record under a key such as
 `ticket.get("label") or ticket.get("code")`. This expression falls
 back to the code for any false value, including an empty label.
 
+A Python report can also ask why a handler catches a raised exception.
+For example, “My handler for an absent key runs when a record changes.
+What does the update hook raise for a locked key? Why does my exception
+handler catch it?” The client can suggest the file that raises the
+exception and the sibling module that defines it. A top-level function
+must raise a class from a direct relative import. The client follows
+up to four local classes to a built-in exception. The raised class and
+the built-in base must share a word from the handler description. If
+several raises match, the check leaves the choice open. A matching
+raise in an async function or package initializer can block a suggestion.
+So can a function that imports the class locally or does other work before
+raising. The suggested function must have a single raise after any
+docstring. The package must have an initializer. A relative import in
+a namespace package or a wildcard import can still block a suggestion.
+This check compares names from relative imports in up to 64 Python
+files, 1 MiB of source and 32 candidate raises. Check absolute imports
+and any runtime changes to the exception classes separately.
+
 For example, “Where does Board group its jobs and where does Bundle
 aggregate exceptions into a single error?” can locate the method or
 property that passes the jobs to `Bundle`, then the file that defines

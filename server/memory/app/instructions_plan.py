@@ -40,9 +40,8 @@ from server.auth import namespace_labels
 from server.code.app.index.instructions_lint import is_instruction_file
 from server.core import label_scope, request_work
 from server.core.background import gather_or_cancel
-from server.core.ch import get_client, op_named
+from server.core.ch import get_client, uncounted_in_request
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.ifc import copied_class
 from server.core.naming import is_shadow, shadow_of, target_of
@@ -512,11 +511,12 @@ class _Planner:
         cap the plan says its declines and keeps were read in part. Under a token narrowed
         to one user only that user's: a ref copies its memory's identity, so another user's
         memory never shapes this plan. A readable shadow holds refs of rows under sets the
-        caller does not read, and the read selects them, so it runs as private work with
-        the op alone in its `log_comment` (`ch.op_named`): counted, it would make the
-        request's statements tell those rows. What it logs is logged once it ends."""
+        caller does not read, and the read selects them, so it runs uncounted in the
+        request, with the op alone in its `log_comment` (`ch.uncounted_in_request`):
+        counted, it would make the request's statements tell those rows. What it logs is
+        logged once it ends."""
         names = label_scope.read_names(await label_scope.scope(self.org, self.namespaces))
-        with private_work(logs_after=True), op_named():
+        with uncounted_in_request():
             read = await store.refs_for_repo(self.org, self.tag.removeprefix("repo:"), names)
         if read.over:
             over = sorted({target_of(name) for name in read.over})
@@ -547,9 +547,9 @@ class _Planner:
         plan's read of every head it serves (`read_heads`), which reads in full only the
         heads it serves. A scope that reads no label column reads nothing: it holds of
         every version of a key alike. A marked ref of a row the scope leaves out joins the
-        read, so it runs as private work with the op alone in its `log_comment`, as
-        `read_refs` does, and with no span: its statements, rows and bytes, and whether it
-        ran, would tell such a row. What it logs is logged once it ends."""
+        read, so it runs uncounted in the request, as `read_refs` does, and with no span:
+        its statements, rows and bytes, and whether it ran, would tell such a row. What it
+        logs is logged once it ends."""
         label = await label_scope.scope(self.org, self.namespaces)
         if not label.reads_labels:
             return
@@ -558,7 +558,7 @@ class _Planner:
         rows += [ref for ref in self.refs.values() if id12(ref.memory_id) in marked]
         if not rows:
             return
-        with private_work(logs_after=True), op_named():
+        with uncounted_in_request():
             heads = await label_heads(identity_of(self.org, r) for r in rows)
         hidden = {key for key, head in heads.items() if not label_scope.admits(head, label)}
         self.located = [r for r in self.located if identity_of(self.org, r) not in hidden]

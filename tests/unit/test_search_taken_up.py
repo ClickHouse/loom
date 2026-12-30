@@ -1626,8 +1626,8 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_answer_and
     for shown in ([], [ref_row("t1", "stated", sha8=_sha("t1/stated")[:8])]):
         for hidden in ([], [ref_row("platform", "stated", sha8=_sha("t1/stated")[:8])]):
             refs.hold(*shown, *hidden)
-            bag = request_work.begin()
-            try:
+            bag = request_work.RequestWork()
+            with request_work.http_owner({}), request_work.bind(bag):
                 if op == "memory.search":
                     out = await _search()
                     dropped = out.retrieval_work.get("in_instruction_file_dropped")
@@ -1635,8 +1635,6 @@ async def test_refs_of_a_namespace_the_caller_does_not_read_change_no_answer_and
                 else:
                     answer = (await _taken_up_pack(world, monkeypatch, "task")).sections
                 header = server_timing_header(0, 0, narrowed=False)
-            finally:
-                request_work._current.set(None)
             work = (bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes)
             # One statement for each return from the hide (the search's pool and its
             # taken-up hits each ask it), none for its reads.

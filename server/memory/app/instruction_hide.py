@@ -28,8 +28,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from server.core.ch import op_named
-from server.core.diagnostics import private_work
+from server.core.ch import uncounted_in_request
 from server.core.hashing import hash_text
 from server.core.naming import every_key_name, key_names, target_of
 from server.core.ttl_cache import TtlCache
@@ -154,17 +153,17 @@ async def present_refs(org: str, targets: Iterable[str], *, op: str) -> Stated:
     `X-Loom-Repo` or a target, and when the read fails (noted as a partial answer: the
     memory is served). A namespace whose refs pass the read's cap hides those it read and
     notes a partial answer (`instruction_refs_over_cap`). The read selects the refs of rows
-    the request's labels or read scope hide too, so it runs as private work, counted in no
-    statement total or `Server-Timing`, with the op alone in its `log_comment`
-    (`ch.op_named`); what it logs is logged once it ends. No probe of whether the org holds
-    a ref gates it: whether it runs, and so whether it can fail, would depend on refs of
-    namespaces the caller does not read."""
+    the request's labels or read scope hide too, so it runs uncounted in the request
+    (`ch.uncounted_in_request`): in no statement total, `Server-Timing` or ledger row, with
+    the op alone in its `log_comment`, and what it logs is logged once it ends. No probe of
+    whether the org holds a ref gates it: whether it runs, and so whether it can fail,
+    would depend on refs of namespaces the caller does not read."""
     repo_id = current_request_repo()
     wanted = set(targets)
     if not repo_id or not wanted:
         return NOTHING
     try:
-        with private_work(logs_after=True), op_named():
+        with uncounted_in_request():
             read = await _present_masks(org, repo_id, wanted)
     except Exception as e:  # noqa: BLE001 — a failed read serves the memory, never hides it
         degradations.partial(op, "instruction_refs_unread", e)
