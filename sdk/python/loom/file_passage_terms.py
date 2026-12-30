@@ -197,11 +197,11 @@ def _nodes(path: str, source: bytes, candidates: re.Pattern[bytes]) -> Iterator[
             yield node
 
 
-def _routine(node: Node) -> int | None:
+def _routine(node: Node) -> Node | None:
     """Find the nearest routine body without crossing a class or a signature."""
     while parent := node.parent:
         if parent.type in _ROUTINES:
-            return parent.start_byte if parent.child_by_field_name("body") == node else None
+            return parent if parent.child_by_field_name("body") == node else None
         if parent.type in ("class_definition", "class_body"):
             break
         node = parent
@@ -237,9 +237,10 @@ def _role_evidence(path: str, source: bytes, digest: _Digest) -> tuple[Routine, 
         call = _invocation(node)
         if not call and not _local_write(node):
             continue
-        owner = _routine(node)
-        if owner is None:
+        routine = _routine(node)
+        if routine is None:
             continue
+        owner = routine.start_byte
         section = node.start_point.row // passages.SECTION_LINES
         name = source[node.start_byte : node.end_byte].decode()
         if call:

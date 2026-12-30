@@ -293,7 +293,7 @@ def suggest(
 
         if mixed := file_test_preview.suggest(request, texts, openings):
             return mixed
-        return file_question_candidates.suggest(request, texts, openings)
+        return file_question_candidates.suggest(request, texts, openings, pair_first=pair_first)
     context, _, question = query.rpartition(". ")
     compound = len(list(passages._ASK.finditer(query))) > 1
     questions = file_linked_preview._questions(query) if compound else None

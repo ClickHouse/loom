@@ -143,7 +143,13 @@ def _ambiguous(survey: _Survey, edge: Link, links: Links, words: set[bytes]) -> 
     )
 
 
-def _in_code(doc: terms.Document, spans: tuple[tuple[int, int], ...], words: set[bytes]) -> bool:
+def _in_code(
+    doc: terms.Document,
+    spans: tuple[tuple[int, int], ...],
+    words: set[bytes],
+    *,
+    body_only: bool = False,
+) -> bool:
     ends = doc.layout.ends
     for start, stop in spans:
         if start >= len(ends):
@@ -154,7 +160,9 @@ def _in_code(doc: terms.Document, spans: tuple[tuple[int, int], ...], words: set
         for word in words:
             positions = doc.positions.get(word, ())
             for i in range(bisect_left(positions, lo), bisect_left(positions, hi)):
-                if doc.layout.code[positions[i]] == 1:
+                if doc.layout.code[positions[i]] == 1 and (
+                    not body_only or not doc.header or not doc.header[positions[i]]
+                ):
                     return True
     return False
 
