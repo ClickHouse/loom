@@ -2465,22 +2465,25 @@ name, which the gate refuses every caller, where `item_links_read.visible` asks 
 of the shadow's target. A search's `current` prior ranks a hit by the same replacers
 (`links_read.superseded`). Every reader of the reverse read judges each edge's declaring
 document after it, so the reverse read (`links_read._naming`), the replacers' label check,
-reach checks, withheld-copies reads and titles reads, and the search prior's read of the
-live replacers count in no part of the request (`item_links_read.uncounted`). What the
-label check's scopes note stays with the check (`namespace_labels.judged_apart`): the
-shadows they let in, the platform grants that admitted their checks, the checks a repeat
-of the call asks again, the mark of a read of a mirror their item checks make and a
-`degraded` entry they note; one it could not verify still marks the answer the server's.
-So does what the read that finds whether a replacer the reader cannot read is live notes
-(`links_read._live_apart`), and what the search prior's read notes, since nothing of a
-replacer is served there. The reach checks note only for a namespace with a replacer the
-withheld-copies read keeps (`link_targets.readable_rows`), and the titles read of those
-replacers takes their namespaces' label scopes again and notes them. A hidden replacer
-therefore moves no statement count, none of the store parts of `Server-Timing` or the
-figures of the ledger row, and adds no audit row, recorded check, entry of the run's
-record, mark of a read of a mirror or `degraded` entry; only the time its reads take
-stays in the request's. The addresses a page's own edges name are checked and titled
-as the request's own work, as the page names them (`links_read._named`). A hit with a
+reach checks, withheld-copies reads and titles reads, and the search prior's read of
+the live replacers count in no part of the request (`item_links_read.uncounted`). What
+the label check's scopes note stays with the check (`namespace_labels.judged_apart`):
+the shadows they let in, the platform grants that admitted their checks, the checks
+a repeat of the call asks again, the mark of a read of a mirror their item checks
+make, a `degraded` entry they note and a per-item count they leave incomplete; one it
+could not verify still marks the answer the server's. So does what the read that finds
+whether a replacer the reader cannot read is live notes (`links_read._live_apart`),
+and what the search prior's read notes, since nothing of a replacer is served there. A
+label check or a search prior's read that fails takes the replacers it was to judge as
+hidden and marks the answer the server's. The reach checks note only for a namespace
+with a replacer the withheld-copies read keeps (`link_targets.readable_rows`), and the
+titles read of those replacers takes their namespaces' label scopes again and notes
+them. A hidden replacer therefore moves no statement count, none of the store parts
+of `Server-Timing` or the figures of the ledger row, and adds no audit row, recorded
+check, entry of the run's record, mark of a read of a mirror or `degraded` entry and
+takes no count off the `include_per_item` entry; only the time its reads take stays
+in the request's. The addresses a page's own edges name are checked and titled as
+the request's own work, as the page names them (`links_read._named`). A hit with a
 replacer ranks below its peers as a demoting mark does, its note leads with the replaced
 line (`mark_notes.replaced_line`) and its guidance gives the reason `document_replaced`
 with `next_step: "recheck_source"`. `knowledge.get` answers `replaced_by`, also on

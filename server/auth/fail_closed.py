@@ -76,9 +76,9 @@ async def noting_unverified_private[T](
     """`work`'s answer, awaited inside the `private` blocks, which run it as private work
     and so hide the request's bag from `note_answered_unverified`. A check it could not
     verify still marks the answer the server's once the blocks have exited, whether `work`
-    answers or raises: a caller that swallows the error answers with less. `work` is an
-    unstarted coroutine, awaited inside the blocks: an awaitable already running, such as
-    a task, would run outside them."""
+    answers or raises (`keeping_unverified`): a caller that swallows the error answers with
+    less. `work` is an unstarted coroutine, awaited inside the blocks: an awaitable already
+    running, such as a task, would run outside them."""
     with keeping_unverified(*private):
         return await work
 
@@ -87,8 +87,7 @@ async def noting_unverified_private[T](
 def keeping_unverified(*private: AbstractContextManager[object]) -> Iterator[None]:
     """The block run inside the `private` blocks, which may hide the request's bag from
     `note_answered_unverified`: a check it could not verify still marks the answer the
-    server's once they have exited, whether the block ends or raises, as
-    `noting_unverified_private` keeps it for a coroutine."""
+    server's once they have exited, whether the block ends or raises."""
     heard: _Heard | None = None
     try:
         with ExitStack() as blocks:

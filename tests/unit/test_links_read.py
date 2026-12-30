@@ -528,22 +528,23 @@ LEGAL, VAULT, COL = "legal", "vault", "col"
 # a reader holds each only where the gate admits it now, and in its shadow a set naming
 # legal (7) and one naming legal and vault (8). The shadow of SECRET holds a set naming
 # legal (9). With mirrored items, 7 and 9 carry the item set 101, whose one item X is a
-# copy in COL's mirror.
+# copy in COL's mirror; capped, both shadows hold more sets than one read loads.
 _REMOVALS = (Removal(OPS, LEGAL, 0, "everyone"), Removal(OPS, VAULT, 0, "everyone"))
 M1 = "acl-" + "a" * 24
 X = ItemRef(M1, "https://docs.example.com/x")
 
 
-def _sets(items: bool) -> dict[str, ShadowSets]:
+def _sets(items: bool, capped: bool) -> dict[str, ShadowSets]:
     carried = (101, 1) if items else ()
     return {
         f"{OPS}~derived": ShadowSets(
             (
                 ShadowSet(7, (f"{LEGAL}#0",), *carried),
                 ShadowSet(8, (f"{LEGAL}#0", f"{VAULT}#0")),
-            )
+            ),
+            capped=capped,
         ),
-        f"{SECRET}~derived": ShadowSets((ShadowSet(9, (f"{LEGAL}#0",), *carried),)),
+        f"{SECRET}~derived": ShadowSets((ShadowSet(9, (f"{LEGAL}#0",), *carried),), capped=capped),
     }
 
 
@@ -568,7 +569,9 @@ class _Judged:
     the request's `Server-Timing` and ledger row figures, the `namespace.platform_access`
     pairs, the checks the stored answer of an idempotent call records, the run's record of
     what it served, whether its answer is the server's, the marks of a read of a mirror on
-    the call and on its HTTP request, and its `degraded` entries."""
+    the call and on its HTTP request, its `degraded` entries, whether its per-item count
+    was left incomplete with the answer's `include_per_item` entry, the marks on the count
+    open around it and the namespaces its audience cut."""
 
     answer: Any
     timing: str
@@ -579,6 +582,9 @@ class _Judged:
     unverified: bool
     mirrored: tuple[bool, bool]
     degraded: list[str]
+    per_item: tuple[bool, Any]
+    open_count: list[Any]
+    cut: list[str]
 
     def notes(self) -> tuple[Any, ...]:
         """Everything but the answer and whether it is the server's."""
@@ -590,6 +596,9 @@ class _Judged:
             self.served,
             self.mirrored,
             self.degraded,
+            self.per_item,
+            self.open_count,
+            self.cut,
         )
 
 
@@ -612,19 +621,29 @@ class _Plan:
 
 
 def _labels(
-    monkeypatch: pytest.MonkeyPatch, *, legal: str, mirrored: str = ""
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    legal: str,
+    mirrored: str = "",
+    counting: bool = False,
+    capped: bool = False,
+    fails: str = "",
 ) -> Callable[[Callable[[], Awaitable[Any]]], Awaitable[_Judged]]:
     """The gate and the label scope loader (`namespace_labels.request_scope`) over the
     label state above, only storage stubbed: a platform grant admits the operator on every
     namespace but vault and SECRET, which refuse it, and legal, which a platform grant
-    admits too (`legal="platform"`) or whose check cannot be verified (`"unverified"`);
-    each check notes one statement of the request. The rows are those of `_stored`. The
-    titles read takes the label scope of the names its addresses are stored under, as
-    `documents.page_documents` does, and finds every address live that the scope admits.
-    With `mirrored`, the request serves per-item items and sets 7 and 9 carry X, whose
-    item check (`item_check.check`) prepares a plan over COL's sources, which marks the
-    request as one that read a mirror (`"read"`), or cannot read them and notes
-    `knowledge: mirror_unread` too (`"unread"`)."""
+    admits too (`legal="platform"`), whose check cannot be verified (`"unverified"`), or
+    which the request's group audience cuts (`"cut"`); each check notes one statement of
+    the request, and the read runs inside a count open around it. The rows are those of
+    `_stored`. The titles read takes the label scope of the names its addresses are stored
+    under, as `documents.page_documents` does, and finds every address live that the scope
+    admits. With `mirrored`, the request serves per-item items and sets 7 and 9 carry X,
+    whose item check (`item_check.check`) prepares a plan over COL's sources, which marks
+    the request as one that read a mirror (`"read"`), or cannot read them and notes
+    `knowledge: mirror_unread` too (`"unread"`). With `counting`, the request serves no
+    item and counts what its scope leaves out (`include_per_item: "own"`). `capped` caps
+    the shadows of `ops` and SECRET. With `fails`, the read of the newest rows of `ops`
+    (`"check"`), or a titles read sent an address of `ops` (`"read"`), fails."""
 
     def refused(namespace: str) -> PermissionError | None:
         if namespace in (VAULT, SECRET):
@@ -639,6 +658,9 @@ def _labels(
         if is_reserved_name(namespace):  # before any read, as the gate refuses a shadow
             raise PermissionError(RESERVED_REFUSED)
         _statement()  # the gate's reads
+        if namespace == LEGAL and legal == "cut":
+            reach.note_withheld(namespace)
+            raise reach.AudienceWithheld("cut")
         if (error := refused(namespace)) is not None:
             raise error
         return True
@@ -654,7 +676,7 @@ def _labels(
         return label_scope.Primitives()
 
     async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
-        sets = _sets(bool(mirrored))
+        sets = _sets(bool(mirrored), capped)
         return {s: sets.get(s, ShadowSets(())) for s in shadows}
 
     async def read_item_sets(org: str, ids: Any) -> list[tuple[int, str, str]]:
@@ -670,12 +692,16 @@ def _labels(
         return namespace_labels.NONE_REQUESTED
 
     async def newest(org: str, namespace: str, uris: Any, *_: object) -> dict[str, Any]:
+        if fails == "check" and target_of(namespace) == OPS:
+            raise OSError("documents unread")
         return {u: _stored(namespace, u) for u in uris}
 
     async def page_documents(org: str, addresses: Any) -> list[PageDocument]:
         stored = [ns for ns, _ in addresses]
         await label_scope.where_stored({}, org=org, stored=stored)
         scope = await label_scope.scope(org, {target_of(ns) for ns in stored})
+        if fails == "read" and OPS in {target_of(ns) for ns in stored}:
+            raise OSError("documents unread")
         _statement()
         return [
             _title_row(a, "Refunds" if a == OPEN_SRC else f"Title of {a[1]}")
@@ -730,11 +756,23 @@ def _labels(
         label_hidden=lambda *a, **k: documents.label_hidden(*a, **k),
     )
     monkeypatch.setattr(links_read, "documents", store)
-    items = PerItemScope(Items.ADMITTED, Rows.ADMITTED) if mirrored else None
+    items = (
+        PerItemScope(Items.ADMITTED, Rows.ADMITTED)
+        if mirrored
+        else PerItemScope(Items.NONE, Rows.OWN, counts=True)
+        if counting
+        else None
+    )
 
     async def world(call: Callable[[], Awaitable[Any]]) -> _Judged:
         http: dict[str, Any] = {}
-        with acting_as(_OPERATOR), request_work.http_owner(http):
+        opened: list[Any] = []
+        with (
+            acting_as(_OPERATOR),
+            request_work.http_owner(http),
+            reach.bound(_GROUP) if legal == "cut" else nullcontext(),
+            reach.counting_uncounted(lambda: opened.append("uncounted"), opened.append),
+        ):
             bag = request_work.begin()
             degradations.begin()
             with (
@@ -742,7 +780,10 @@ def _labels(
                 request_work.handler_checks_noted(),
                 request_work.collect_served() as kept,
             ):
+                if counting:  # a read of the request counts, as a search's does
+                    per_item_scope.note_left_out()
                 answer = await call()
+                per_item = (per_item_scope.uncounted(), per_item_scope.applied_entry())
             return _Judged(
                 answer,
                 server_timing_header(9, 8, narrowed=False),
@@ -753,6 +794,9 @@ def _labels(
                 fail_closed.answered_unverified(),
                 (request_work.mirror_marked(), request_work.http_mirror_marked(http)),
                 degradations.current(),
+                per_item,
+                opened,
+                sorted(reach.withheld_namespaces()),
             )
 
     async def left(call: Callable[[], Awaitable[Any]]) -> _Judged:
@@ -872,6 +916,105 @@ async def test_a_replacers_item_checks_leave_no_mirror_mark_or_degraded_entry(
     assert got.notes() == without.notes()
     assert (without.mirrored, without.degraded) == ((False, False), [])
     assert (got.unverified, without.unverified) == (mirrored == "unread", False)
+
+
+@pytest.mark.parametrize("replacer", ["hidden", "unreadable"])
+async def test_a_capped_shadow_a_replacer_the_reader_may_not_know_of_brings_in_keeps_the_count(
+    monkeypatch: pytest.MonkeyPatch, replacer: str
+) -> None:
+    """Fails when a label scope that only a replacer the reader may not know of brings in
+    takes the count off the answer's `include_per_item` entry: the request serves no item
+    and counts what its scope leaves out, the shadows of `ops` and SECRET hold more sets
+    than one read loads, and a document of `ops` that carries vault's removal (hidden), or
+    a live one of SECRET, which the gate refuses (unreadable), replaces PAGE. The label
+    check, or the read of whether the replacer is live, builds that namespace's scope,
+    whose capped shadow leaves its count incomplete, so the entry would name no count
+    where a world with no replacer names one. The answer's count holds none of the rows
+    of that scope."""
+    at = (OPS, "kb/new.md") if replacer == "hidden" else (SECRET, "kb/new.md")
+    left = _labels(monkeypatch, legal="platform", counting=True, capped=True)
+    declared = {PAGE: [_edge("src", OPEN_SRC)]}
+    replaces = _edge("new", PAGE, at, kind="replaces")
+
+    without = await left(lambda: links_read.serve(ORG, PageLinks(declared)))
+    got = await left(lambda: links_read.serve(ORG, PageLinks(declared, [replaces])))
+
+    uncounted, entry = without.per_item
+    assert not uncounted and entry is not None and entry.left_out == 0
+    assert got.notes() == without.notes()
+
+
+@pytest.mark.parametrize("capped", [False, True], ids=["sets", "capped"])
+async def test_an_audience_cut_only_a_hidden_replacer_brings_in_leaves_the_open_count_alone(
+    monkeypatch: pytest.MonkeyPatch, capped: bool
+) -> None:
+    """Fails when a label scope that only a hidden replacer brings in notes on the count
+    open around the read: the request's group audience cuts legal, which the operator
+    reads, and a document of `ops` that carries vault's removal replaces PAGE. The label
+    check builds the scope of `ops`, whose set 7 names legal, so the audience withheld its
+    rows for their label, which the scope would note on that count for it to settle
+    (`reach.note_label_withheld`); with the shadow capped, a set no one read may be one,
+    and the scope would mark that count open (`reach.note_uncounted`). A world with no
+    replacer notes neither, and the audience cut no namespace of its own."""
+    left = _labels(monkeypatch, legal="cut", capped=capped)
+    declared = {PAGE: [_edge("src", OPEN_SRC)]}
+    replaces = _edge("new", PAGE, (OPS, "kb/new.md"), kind="replaces")
+
+    without = await left(lambda: links_read.serve(ORG, PageLinks(declared)))
+    got = await left(lambda: links_read.serve(ORG, PageLinks(declared, [replaces])))
+
+    assert (without.open_count, without.cut) == ([], [])
+    assert (got.answer, *got.notes()) == (without.answer, *without.notes())
+
+
+@pytest.mark.document_anchors  # the unit conftest answers `replaces_naming` with none otherwise
+@pytest.mark.parametrize("read", ["label check", "search prior"])
+async def test_a_hidden_replacers_failed_read_serves_the_page_and_marks_the_answer(
+    monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """Fails when a read of a replacer that a label hides fails the page, or notes it:
+    the document of `ops` that carries vault's removal replaces PAGE, or a search's hit
+    `team/docs/old.md`, and the label check of `ops`'s rows, or the search prior's read of
+    the live replacers, fails. The page would be served with no links (`LINKS_UNREAD`) and
+    `knowledge: links_unread`, or the search would note `knowledge: replacers_unread`,
+    which a world with no replacer, where neither read runs, does not. A replacer no read
+    judged is taken as hidden, and the answer is marked the server's, as a check that
+    could not be verified marks it."""
+    from server.knowledge.domain.lifecycle import LifecycleMap
+    from tests.unit.test_knowledge_search_evidence import _chunk, _row, _search
+
+    left = _labels(
+        monkeypatch, legal="platform", fails="check" if read == "label check" else "read"
+    )
+    hidden = (OPS, "kb/new.md")
+    found: list[LinkRow] = []
+
+    async def naming(org: str, docs: Any, **_: object) -> list[LinkRow]:
+        return [e for e in found if (e["target_namespace"], e["target_uri"]) in docs]
+
+    monkeypatch.setattr(document_links, "naming", naming)
+
+    async def page() -> Any:
+        return await links_read.serve_read(ORG, PageLinks(declared, list(found)))
+
+    async def search() -> list[str]:
+        rows = [_row("docs/old.md", {}), _row("docs/new.md", {})]
+        chunks = [_chunk("docs/old.md", score=0.81), _chunk("docs/new.md", at=5, score=0.80)]
+        out = await _search(
+            monkeypatch, rows, chunks, lifecycles=LifecycleMap(), prefer=["current"]
+        )
+        return [h.source_uri for h in out.results]
+
+    declared = {PAGE: [_edge("src", OPEN_SRC)]}
+    target = PAGE if read == "label check" else ("team", "docs/old.md")
+    call = page if read == "label check" else search
+    without = await left(call)
+    found.append(_edge("new", target, hidden, kind="replaces"))
+    got = await left(call)
+
+    assert got.answer is not links_read.LINKS_UNREAD
+    assert (got.answer, *got.notes()) == (without.answer, *without.notes())
+    assert (got.unverified, without.unverified, without.degraded) == (True, False, [])
 
 
 @pytest.mark.document_anchors  # the unit conftest answers `replacers` with none otherwise

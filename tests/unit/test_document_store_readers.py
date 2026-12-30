@@ -614,10 +614,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.links_read.named_sources",
         "knowledge.app.resting_documents.resting_documents",
     ),
-    # the live ones among the replacers of a search's hits, for whether a live document
-    # replaces each hit, the rule of their `replaced_by` mark (`links_read.superseded`): a
-    # flag per hit that names no replacer
-    "knowledge.app.links_read._live_replacers": "count",
+    # whether a live document replaces each of a search's hits, the rule of their
+    # `replaced_by` mark: a flag per hit that names no replacer
+    "knowledge.app.links_read.superseded": "count",
     # an uploaded mail thread's write reads the revision its part holds at the uploader's
     # own address, so the same text again is `unchanged` and a newer one is not overwritten
     "knowledge.app.mail_ingest._write_own": "writer",

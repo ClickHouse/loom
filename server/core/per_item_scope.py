@@ -398,28 +398,30 @@ def bound(scope: PerItemScope, *, carries: bool = True) -> Iterator[None]:
 
 
 @contextmanager
-def deciding(*, limits_apart: bool = False) -> Iterator[None]:
+def deciding(*, serves_nothing: bool = False) -> Iterator[None]:
     """Inside the block, what the reads count or leave out and the limits they name carry to
     no answer: for a step that decides which of the rows it reads an answer serves, whose
-    answer notes what the rows it serves need (`audit_label.answered`). A count that failed
-    inside still marks the request (`note_uncounted`), so the answer names no count rather
-    than one too exact. The block reads under the request's scope and the limits it read;
-    with `limits_apart` it reads a copy of those, and the reads of limits it makes stay in
-    the copy, so no later read of the request skips a statement, or fails, for one it
-    made: for reads that only rows the caller may not read bring in
-    (`namespace_labels.judged_apart`). Nothing changes outside a bound request."""
+    answer notes what the rows it serves need (`audit_label.answered`). A count left
+    incomplete inside still marks the request (`note_uncounted`), so the answer names no
+    count rather than one too exact. The block reads under the request's scope and the
+    limits it read. With `serves_nothing`, for reads of which the request serves nothing,
+    which only rows the caller may not read bring in (`namespace_labels.judged_apart`),
+    nothing of the block reaches the request: a count it left incomplete marks none, since
+    the answer's count covers none of its rows, and it reads a copy of the request's limits,
+    so the reads of limits it makes stay in the copy and no later read of the request skips
+    a statement, or fails, for one of them. Nothing changes outside a bound request."""
     outer = _bound.get()
     if outer is None:
         yield
         return
-    limits = dict(outer.limits) if limits_apart else outer.limits
+    limits = dict(outer.limits) if serves_nothing else outer.limits
     held = _Bound(outer.scope, limits=limits, answers=outer.answers)
     token = _bound.set(held)
     try:
         yield
     finally:
         _bound.reset(token)
-        if held.uncounted:
+        if held.uncounted and not serves_nothing:
             note_uncounted()
 
 

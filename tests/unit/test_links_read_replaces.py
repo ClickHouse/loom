@@ -20,7 +20,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.core import ch_params
+from server.auth import fail_closed
+from server.core import ch_params, request_work
 from server.knowledge.app import copy_freshness, link_targets, links_read
 from server.knowledge.app.links_read import PageLinks
 from server.knowledge.domain import document_links as rules
@@ -229,21 +230,28 @@ async def test_a_failed_replacers_read_serves_none_and_says_so(
 
 
 @pytest.mark.asyncio
-async def test_a_failed_label_check_of_the_replacers_serves_no_links_and_says_so(
+async def test_a_failed_label_check_of_the_replacers_hides_them_and_marks_the_answer(
     world: dict[str, set[tuple[str, str]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a label check of the replacers that cannot read their rows serves the
-    page's links whole: a replacer it could not judge may be one a label hides."""
-    page = ("team", "kb/new.md")
-    world["readable"] = world["live"] = {page}
+    """Fails when a label check of the replacers that cannot read their rows names a
+    replacer, or fails the page's links: a replacer it could not judge may be one a label
+    hides, so it is served as none, with the page's sources, and the answer is marked the
+    server's with no `degraded` entry."""
+    page, source = ("team", "kb/new.md"), (NS, "kb/source.md")
+    world["readable"] = world["live"] = {page, source}
 
     async def label_hidden(*_a: Any, **_k: Any) -> set[str]:
         raise OSError("documents unread")
 
     monkeypatch.setattr(documents, "label_hidden", label_hidden)
-    links = PageLinks({}, [_link(page, OLD, version=1)])
-    assert await links_read.serve_read(ORG, links) is links_read.LINKS_UNREAD
-    assert degradations.current() == ["knowledge: links_unread (OSError)"]
+    request_work.begin()
+    declared = {OLD: [_link(OLD, source, version=1, kind="derived_from", edge_id="src")]}
+    served = await links_read.serve_read(ORG, PageLinks(declared, [_link(page, OLD, version=1)]))
+    assert served is not links_read.LINKS_UNREAD
+    assert (served.replaced_by, served.replacer_of_edge) == ({}, {})
+    assert served.by_edge["src"].readable
+    assert degradations.current() == []
+    assert fail_closed.answered_unverified()
 
 
 @pytest.mark.asyncio
@@ -338,10 +346,14 @@ async def test_a_failed_read_of_the_replacers_among_hits_folds_none_and_says_so(
     monkeypatch.setattr(document_links, "naming", naming)
     assert await links_read.replaces_naming(ORG, [OLD, (NS, "kb/new.md")]) == []
     assert degradations.current() == ["knowledge: links_unread (OSError)"]
+    # A replacer the read could not judge may be one a label hides: it ranks no hit as
+    # replaced and marks the answer the server's, with no `degraded` entry.
     degradations.begin()
+    request_work.begin()
     monkeypatch.setattr(documents, "page_documents", page_documents)
     assert await links_read.superseded(ORG, [_link((NS, "kb/new.md"), OLD, version=1)]) == set()
-    assert degradations.current() == ["knowledge: replacers_unread (OSError)"]
+    assert degradations.current() == []
+    assert fail_closed.answered_unverified()
 
 
 @pytest.mark.asyncio

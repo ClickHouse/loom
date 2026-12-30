@@ -20,7 +20,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Literal, NamedTuple, cast
 
-from server.auth import namespace_labels
+from server.auth import fail_closed, namespace_labels
 from server.core import ch_params
 from server.core.error_summary import error_summary
 from server.knowledge.api.models_anchors import (
@@ -261,7 +261,9 @@ async def _replacers(org: str, pages: set[Address]) -> _Replacers:
     (`link_targets.readable_rows`) and the live ones, with their titles (`titles`). A
     hidden one runs no reach check and no titles read, and every statement counts in no
     part of the request (`item_links_read.uncounted`), since what each read costs follows
-    rows the reader may not read. Nothing is read for no page.
+    rows the reader may not read. A label check that fails takes the replacers it was to
+    judge as hidden and marks the answer the server's (`_label_hidden`). Nothing is read
+    for no page.
 
     The label check builds the label scope of each replacer's namespace, which only the
     replacer's own edge may have brought into the request, so what those scopes note stays
@@ -311,10 +313,17 @@ async def _live_apart(org: str, addresses: Collection[Address]) -> dict[Address,
 
 async def _label_hidden(org: str, namespace: str, uris: list[str]) -> set[str]:
     """The addresses among `uris`, of `namespace`, whose newest row a label hides from the
-    reader (`documents.label_hidden`), a read per form field's worth of them."""
+    reader (`documents.label_hidden`), a read per form field's worth of them. A check that
+    fails hides every one of `uris` and marks the answer the server's, as a check that
+    could not be verified does: a replacer it could not judge may be one a label hides,
+    whose failed read must leave the page's links served and no `degraded` entry."""
     hidden: set[str] = set()
-    for part in ch_params.chunks(uris):
-        hidden |= await documents.label_hidden(org, namespace, part)
+    try:
+        for part in ch_params.chunks(uris):
+            hidden |= await documents.label_hidden(org, namespace, part)
+    except Exception:  # noqa: BLE001 — a replacer no check judged is hidden, never fails the page
+        fail_closed.note_answered_unverified()
+        return set(uris)
     return hidden
 
 
@@ -434,8 +443,9 @@ async def superseded(org: str, edges: Sequence[LinkRow]) -> frozenset[Key]:
     readability read: its label condition leaves out a replacer a label hides from the
     reader. Nothing of a replacer is served, so the read is private work whose label
     scopes keep nothing on the request (`item_links_read.uncounted`,
-    `namespace_labels.judged_apart`), as `serve` reads the replacers. None when it
-    failed, after a degradation note."""
+    `namespace_labels.judged_apart`), as `serve` reads the replacers. A read that fails
+    ranks no hit as replaced and marks the answer the server's, as `serve` takes a
+    replacer no check judged as hidden: one it could not read may be one a label hides."""
     ends = (
         ((e["namespace"], e["source_uri"]), (e["target_namespace"], e["target_uri"])) for e in edges
     )
@@ -445,22 +455,17 @@ async def superseded(org: str, edges: Sequence[LinkRow]) -> frozenset[Key]:
     # Imported here: the item links read reaches this module through its imports.
     from server.knowledge.app import item_links_read
 
+    async def live_replacers() -> set[Address]:
+        with namespace_labels.judged_apart():
+            rows = await documents.page_documents(org, sorted({r for r, _ in pairs}))
+        return {(r["namespace"], r["source_uri"]) for r in rows}
+
     try:
-        live = await item_links_read.uncounted(
-            _live_replacers(org, sorted({replacer for replacer, _ in pairs}))
-        )
-    except Exception as e:  # noqa: BLE001 — unread replacers rank no hit as replaced, never fail the search
-        degradations.partial("knowledge", "replacers_unread", error_summary(e))
+        live = await item_links_read.uncounted(live_replacers())
+    except Exception:  # noqa: BLE001 — a replacer the read could not judge ranks no hit as replaced, never fails the search
+        fail_closed.note_answered_unverified()
         return frozenset()
     return frozenset(target for replacer, target in pairs if replacer in live)
-
-
-async def _live_replacers(org: str, replacers: Sequence[Address]) -> set[Address]:
-    """The live documents among `replacers`, read with their label scopes held apart
-    (`namespace_labels.judged_apart`)."""
-    with namespace_labels.judged_apart():
-        rows = await documents.page_documents(org, replacers)
-    return {(r["namespace"], r["source_uri"]) for r in rows}
 
 
 async def read_links(
