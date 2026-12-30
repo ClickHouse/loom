@@ -837,6 +837,13 @@ REVISION_OUTCOME_TEXT: Final = (
     "as they are. Nothing was stored; save it with memory.set, which stores such text "
     "beside the version every other reader reads."
 )
+# A revision whose writer reads for a person other than the user its row is stored under
+# (`_filed_user`): memory.update_by_id and memory.amend take no user_id to name theirs.
+REVISION_PERSON_ENTRY_USER_TEXT: Final = (
+    "This revision carries the entry of a person other than the user its memory is stored "
+    "under, and a revision keeps its memory's user. Nothing was stored; save the text with "
+    "memory.set under that person's user_id."
+)
 
 
 def _revision_context(org: str, row: Any) -> labels.WriteContext:
@@ -917,11 +924,11 @@ async def revised_label(org: str, label: LabelSet, row: Any) -> LabelSet | None:
 async def _filed_user(ctx: labels.WriteContext, label: LabelSet, user: str) -> str:
     """The user memory.set would file a row of `label` written under `user` under: the
     person a person entry names (`labels.person_user`, which refuses 422
-    `person_entry_user` for a row of another named user), `user` itself when it is that
-    person or the label holds no person entry."""
+    `person_entry_user` for a row of another named user, in a revision's words), `user`
+    itself when it is that person or the label holds no person entry."""
     if not label.person:
         return user
-    handle = await labels.person_user(ctx, label, user)
+    handle = await labels.person_user(ctx, label, user, text=REVISION_PERSON_ENTRY_USER_TEXT)
     return user if handle.lower() == user.lower() else handle
 
 

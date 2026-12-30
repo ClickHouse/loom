@@ -891,9 +891,9 @@ field (`labels: []` for content from outside Loom), which such a replica names i
 replica of a release whose bulk writes compute no label answers `enforced` too and
 stores their entries unlabelled: during an upgrade from it, send a label field on each
 entry, so the client raises its not-applied error with the entries stored. The option
-guards only those ops. `memory.update` and `memory.update_by_id` are sent whatever the
-option, and a revision that sends content stores the writer's label joined with its row's,
-refused where the row cannot carry that label
+guards only those ops. `memory.update`, `memory.update_by_id`, `memory.amend` and a
+`memory.move` with a `value`, `tags` or `entities` are sent whatever the option, and store
+the writer's label joined with their row's, refused where the row cannot carry that label
 ([revisions](../architecture/labels.md#revisions)). Every other write of content, such as
 `knowledge.add`, is stored unlabelled whatever the option.
 [Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules, and

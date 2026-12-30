@@ -581,10 +581,12 @@ and user, so one the row cannot carry there is refused with nothing written:
 - 422 `label_too_wide` with `cause: revision`, or `derived_from_mirror` when it draws on
   restricted documents, for a row every reader of the namespace reads; `cause: record` for
   such a decision, requirement, hypothesis or experiment.
-- 422 for one that would change who the row is served to: a label that keeps the row for
-  one person or writer, shares a kept row, or files a shared row under the one person a
-  bot reads for, and `person_entry_user` for another user's row. A bot reading for a
-  person revises that person's own row in place.
+- 422 for one that would move the row to the other side of its key: a label that keeps
+  the row for one person or writer, shares a kept row, or files a shared row under the
+  one person a bot reads for, and `person_entry_user` for another user's row. Namespaces
+  and a person entry otherwise only narrow who is served the row: a bot reading for a
+  person revises that person's own row of the derived shadow in place, and other readers
+  are no longer served it.
 
 Save such text with `memory.set`, which serves it only to the readers its label admits. A
 revision that sends no content, such as a new `char_limit` or a revival, keeps the row's

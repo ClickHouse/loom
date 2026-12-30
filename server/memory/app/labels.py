@@ -1805,9 +1805,13 @@ def same_readers(
     label: LabelSet | None, user_id: str, renamed: RowLabel, renamed_user: str
 ) -> bool:
     """Whether a row stored with `label` under `user_id`, in place of the row labelled
-    `renamed` under `renamed_user` (a move's, a revision's), is read by that row's readers:
-    the same user and the same kept entries. A person entry alone changes neither under
-    that person's user (`refuse_renamed_readers`)."""
+    `renamed` under `renamed_user` (a move's, a revision's), keeps that row's side: the
+    user it is filed under and its kept entries, a person's or a writer identity's, which
+    decide whether it is kept for someone or read as the shared version. The rest of
+    `label` is not compared: the namespace entries, the items and a person entry
+    (`user:<person>/<family>`) joined to it only narrow who among those readers is served
+    it, as any label does, and a person entry alone changes neither the user nor the kept
+    entries under that person's user (`refuse_renamed_readers`)."""
     entries = label.entries if label is not None else ()
     return user_id == renamed_user and _kept_entries(entries) == _kept_entries(renamed[0])
 
@@ -1949,12 +1953,14 @@ def per_item_applied(labels: Iterable[LabelSet | None]) -> list[Applied] | None:
     return None
 
 
-async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str:
+async def person_user(
+    ctx: WriteContext, label: LabelSet, requested: str, *, text: str = PERSON_ENTRY_USER_TEXT
+) -> str:
     """The user a write of `label` stores: the person of its person entry, by their login
     handle as the directory spells it, so a user erasure under that handle reaches the row;
-    '' when it holds none. Raises 422 `person_entry_user` when the request named another
-    concrete user, compared in any case; an address is read as the handle the directory
-    ties it to."""
+    '' when it holds none. Raises 422 `person_entry_user` (`text`) when the request named
+    another concrete user, compared in any case; an address is read as the handle the
+    directory ties it to."""
     person = label.person
     if not person:
         return ""
@@ -1965,7 +1971,7 @@ async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str
         handle.lower()
     ):
         return handle
-    raise ValidationError(PERSON_ENTRY_USER_TEXT, reason="person_entry_user")
+    raise ValidationError(text, reason="person_entry_user")
 
 
 async def _stored_handle(ctx: WriteContext, person: str) -> str:

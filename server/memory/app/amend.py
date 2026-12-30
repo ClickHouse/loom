@@ -124,7 +124,7 @@ async def _correction_row(
     version: int,
     start: datetime,
     end: datetime,
-    label: LabelSet | None = None,
+    label: LabelSet | None,
 ) -> dict[str, Any]:
     """The correction: a revision of `head` holding the corrected text for the span. It
     is the caller's row (`actor` from the token, `source_class` from the caller's

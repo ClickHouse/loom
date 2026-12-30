@@ -2469,6 +2469,7 @@ async def test_a_bots_revision_for_one_person_of_their_own_row_is_stored_in_plac
     _run_read(monkeypatch)
     _person_reads_namespace(monkeypatch)
     memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED, user_id=P1)
+    (before,) = _live(store, OLD).values()
     recorded.labels.clear()
     with _for_person():
         await _revise(op, memory_id, user_id=P1, value=REWRITTEN)
@@ -2476,14 +2477,23 @@ async def test_a_bots_revision_for_one_person_of_their_own_row_is_stored_in_plac
     person = [e for e in stored.entries if label_scope.is_person_entry(e)]
     assert stored.person == P1 and not any(label_scope.is_kept_entry(e) for e in person)
     assert sorted(stored.entries) == sorted({*LABELLED.entries, *person})
-    written = [
-        r
-        for r in store.versions
-        if str(r["memory_id"]) == memory_id and r["value"] == json.dumps(REWRITTEN)
-    ]
-    assert [(r["namespace"], r["user_id"], r["label_set_id"]) for r in written] == [
-        (SHADOW, P1, stored.label_set_id)
-    ]
+    after = _live(store, OLD)
+    assert list(after) == [SHADOW]
+    revised = REVISION_CHANGES | {"input_namespaces", "label_set_id"}
+    if op == "memory.amend":
+        # The correction of a past span is a version beside the head, which keeps its text.
+        (correction,) = [r for r in store.history(memory_id) if r["value"] == json.dumps(REWRITTEN)]
+        assert _changed(before, correction) == revised | {"valid_at", "valid_to", "source_trace"}
+        row = correction
+    else:
+        assert _changed(before, after[SHADOW]) == revised
+        row = after[SHADOW]
+    assert (row["memory_id"], row["user_id"], row["label_set_id"]) == (
+        memory_id,
+        P1,
+        stored.label_set_id,
+    )
+    assert row["input_namespaces"] == sorted(stored.entries)
 
 
 @pytest.mark.parametrize("op", IN_PLACE)
@@ -2491,18 +2501,29 @@ async def test_a_bots_revision_for_one_person_of_another_users_row_is_refused(
     store: MemoryStore, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
     """Fails when a bot reading for one person revises another user's row and is stored,
-    or refused otherwise than memory.set of the same text under that user: its label's
+    or refused otherwise than memory.set of the same text under that user is: its label's
     person entry names a person other than the user the row is stored under, 422
-    `person_entry_user`, with nothing stored."""
+    `person_entry_user`, with nothing stored. The message is a revision's, which points at
+    memory.set: memory.update_by_id and memory.amend take no user_id to name the person's."""
     _signed_in(monkeypatch, BOT)
     _run_read(monkeypatch)
     _person_reads_namespace(monkeypatch)
     memory_id = await _set("Deploys freeze on Friday.", key=OLD, label=LABELLED, user_id="u2")
     before = list(store.versions)
-    with _for_person(), pytest.raises(ValidationError) as refused:
-        await _revise(op, memory_id, user_id="u2", value=REWRITTEN)
-    assert refused.value.to_detail()["reason"] == "person_entry_user"
-    assert store.versions == before
+    # The revision stands on an implicit `labels: []`, which memory.set takes declared.
+    body = MemorySetInput(
+        org=ORG, namespace=NS, agent="a", user_id="u2", memory_key=OLD, value=REWRITTEN, labels=[]
+    )
+    with _for_person():
+        with pytest.raises(ValidationError) as refused:
+            await _revise(op, memory_id, user_id="u2", value=REWRITTEN)
+        assert store.versions == before
+        with pytest.raises(ValidationError) as written:
+            await write.handle_memory_set_op(body)
+    revised, set_detail = refused.value.to_detail(), written.value.to_detail()
+    assert revised["message"] == write.REVISION_PERSON_ENTRY_USER_TEXT
+    assert {**revised, "message": set_detail["message"]} == set_detail
+    assert set_detail["reason"] == "person_entry_user"
 
 
 @pytest.mark.parametrize("read", ["namespace", "item"])

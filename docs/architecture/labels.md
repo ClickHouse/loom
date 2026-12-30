@@ -1810,17 +1810,23 @@ the insert refuses a head that moved since it was read (`expected_heads`, under 
   words (`write.REVISION_KIND_LABEL_TEXT` with `cause: record`,
   `write.REVISION_KIND_FROM_ITEMS_TEXT`), as `memory.record.write` refuses a record's label
   and `memory.move` a kind row's value.
-- A revision never changes who its row is served to. It follows a move's rule
-  (`labels.same_readers`): a joined label whose kept entries differ from the row's, or
-  whose person entry files it under another user than the row's, is refused 422
-  (`write.REVISION_OUTCOME_TEXT`) with nothing stored, and a person entry that names
-  another user than a named row's is refused 422 `person_entry_user`, as `memory.set`
-  refuses it. A person entry alone leaves the row read by the readers it had when the row
-  is already that person's: a bot reading for x revises x's own row in place, the entry
-  joined. A shared row a bot revises while reading for one person would otherwise be filed
-  under that person, and one withheld for the bot past `write_label_max_items` would
-  become one writer's, in place of the version every other reader reads. The message
-  points at `memory.set`, which stores such text beside that version.
+- A revision never moves its row to the other side of its key. It follows a move's rule
+  (`labels.same_readers`), which compares the user the row is filed under and its kept
+  entries, a person's or a writer identity's: they decide whether the row is kept for
+  someone or is the version every other reader reads. A joined label whose kept entries
+  differ from the row's, or whose person entry files the row under another user, is
+  refused 422 (`write.REVISION_OUTCOME_TEXT`) with nothing stored, and a person entry that
+  names another user than a named row's is refused 422 `person_entry_user` in a
+  revision's words (`write.REVISION_PERSON_ENTRY_USER_TEXT`), which point at
+  `memory.set`, since `memory.update_by_id` and `memory.amend` take no `user_id`. The
+  joined namespace entries, the items and a person entry (`user:<person>/<family>`) are
+  not compared: they only narrow who among the row's readers is served it, as any label
+  does. So a bot reading for x revises x's own row of the derived shadow in place, the
+  entry joined, and readers other than x and x's bots are no longer served it. A shared
+  row a bot revises while reading for one person would be filed under that person, and
+  one withheld for the bot past `write_label_max_items` would become one writer's, in
+  place of the version every other reader reads. The message points at `memory.set`,
+  which stores such text beside that version.
 
 The revision's audit row keeps the label's fields (`labels.audit_fields`), and a stored
 revision is counted by what its label rests on under its own op (`labels.count_stored`).

@@ -435,9 +435,10 @@ such a call fails with `Error::NotApplied` whose `fields` is `["write_labels"]` 
 `stored` is false, and sends nothing. `enforced` is kept for the client's life and its
 clones, `pending` for `WRITE_LABELS_PENDING_FOR` (30 s). `Capabilities::write_labels`
 holds the value a `permissions` call read. Other writes of content are sent whatever the
-option: `knowledge.add` computes no label and is stored unlabelled, and `memory.update`
-and `memory.update_by_id` store what they send under the writer's label joined with the
-row's. The blocking builder takes the same option.
+option: `knowledge.add` computes no label and is stored unlabelled, and `memory.update`,
+`memory.update_by_id`, `memory.amend` and a `memory.move` with a `value`, `tags` or
+`entities` store what they send under the writer's label joined with the row's. The
+blocking builder takes the same option.
 
 ## Blocking client
 
