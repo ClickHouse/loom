@@ -2950,8 +2950,7 @@ another org.
   removal and count above, and the close writes `deleted` to the directory row. The worker
   runs only where every process refuses what that directory holds not active (auth on). A
   build before migration 215 has no worker and does not keep the deletion columns when it
-  rewrites the row, so `org.delete` answers 503 while a live replica runs one or the live
-  replicas cannot be read, and the worker leaves a due deletion for its next pass. A Postgres
+  rewrites the row, so `org.delete` answers 503 while a live replica runs one. A Postgres
   deployment with no router has no directory, and its `org.delete` answers 503
   `ORG_REGISTRY_UNAVAILABLE`.
 

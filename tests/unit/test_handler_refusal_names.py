@@ -1110,7 +1110,7 @@ def test_the_org_directory_names_the_org_through_the_rule(
     monkeypatch.setattr(local_orgs, "_used", _used)
     # no absorb begun here brings the org: a create reads the claims before the use
     monkeypatch.setattr(absorbs_here, "unlanded", _unlanded)
-    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": 10_000}])
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda migration: True)
     monkeypatch.setattr(org_names, "chosen_refusal", lambda *args, **kwargs: "")
     org = _NAMES[org_id]
     with pytest.raises(LoomServerError) as refused:

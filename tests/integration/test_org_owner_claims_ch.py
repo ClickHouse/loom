@@ -866,7 +866,7 @@ async def test_a_deleted_org_is_erased_by_one_pass_and_its_name_stays_retired(
     org, other = unique_org("gone"), unique_org("kept")
     made = await _created(org)
     await _created(other)
-    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": 10_000}])
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda m: True)
     for name in (org, other):
         process = uuid.uuid4()  # one process's total, rewritten: the latest counts
         await ch.insert(
@@ -959,7 +959,7 @@ async def test_the_deletion_of_an_org_made_active_again_is_cancelled_and_a_new_o
 
     org = unique_org("back")
     made = await _created(org)
-    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": 10_000}])
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda m: True)
     with acting_as(ADMIN):
         held = await handlers.handle_update(
             OrgUpdateInput(name=org, version=made.version, state="suspended")
