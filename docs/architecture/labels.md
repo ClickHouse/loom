@@ -1248,6 +1248,32 @@ The other labelled tables follow the same placement:
   read answers as missing, as in the ladder above: the shared one is dated by its own
   versions. The list of replaced decisions a process keeps for every reader of a namespace
   holds the target's decisions alone, so a decision stored in the shadow marks no memory.
+- A document read at a past record time (`knowledge.get` with `known_as_of` or `revision`,
+  and the ingestions `knowledge.search` with `known_as_of` judges its hits by) finds a
+  document's newest ingestion live then, or the newest that records the revision asked,
+  among the chunks of the namespace and of each derived shadow it reads, and then applies
+  the condition: a document whose newest ingestion the reader may not see answers as one
+  with none, never with an older ingestion (`knowledge.store.past_time`). Another person's
+  kept revision is no ingestion of the document for a reader who does not read its set:
+  the reads leave out the chunks of the shadow's kept sets the request does not read
+  before they find the newest (`label_scope.unkept_and`), so such a reader gets the answer
+  a namespace that never held the kept revision gives. Its holder reads it as any ingestion
+  live then under a mode that reads its set; under per-item `none` or `own`, which renders
+  as `none` on `loom.chunks`, a kept set that carries items is left out for its holder
+  too. Every other hidden ingestion stays and hides the document where it is the newest.
+  The term is sent whenever the read names a set of the shadow, as every read of a capped
+  shadow whose sets are stored in ClickHouse does, since its term judges the sets in SQL;
+  so the statement text never depends on whether anyone keeps a revision. On a shadow
+  loaded whole, and on a capped one under the Postgres memory authority, it binds the ids
+  of the loaded kept sets the request does not read, an empty list when there are none, in
+  as many parameters as they take (`ch_params.one_of`); on a capped shadow under
+  ClickHouse's label-set store it reads, in a subquery of `label_sets`, the shadow's sets
+  that hold a kept entry and that the shadow's term does not read, and binds no other
+  person's set. A kept set the term does not name is not left out, and its revision hides
+  what is older: one stored since the scope's copy of the shadow's sets was loaded, on a
+  shadow loaded whole, until the label set watermark moves or the copy's TTL passes; and,
+  under the Postgres memory authority, one past a capped shadow's cut. Either serves less,
+  never more. `kept` is no part of `cache_key`: nothing caches the answers of these reads.
 - A Postgres document head (`knowledge_heads`) serves text only through a keyed read that
   applies `admits` to the head it fetched (`section_slice`) or that pairs it with the
   `documents` rows the caller then filters. The head lists, revisions, hashes and serving
@@ -4238,7 +4264,11 @@ test fails any function under `server/` that calls `pair_of` without either.
   were read short, it reads every key the shadow holds.
   `memory.search` ranks each stored version by its own text, so a person whose kept
   version and the shared one both match a query can get a hit for each: picking one would
-  take a keyed read of every hit's versions on each search.
+  take a keyed read of every hit's versions on each search. A document read at a past
+  time, by time or by revision, and the ingestions a search at a past time judges its
+  hits by, find a document's newest ingestion without another person's kept revision,
+  save one whose set the scope's copy of the sets lacks where no subquery reads them
+  ([reading labelled rows](#reading-labelled-rows)).
 - **Write.** `Pair.others` never returns a kept-side version. A kept write tombstones
   nothing; a write served the shared version supersedes the other shared versions as
   above and leaves the kept version live and unchanged.
