@@ -106,10 +106,12 @@ past.
   batch answers `writer_starting`. A holder that does not answer within the TTL, or whose
   stop fails and answers an error, is waited out, and the operation takes the lease once the
   row expires, with the full wait. While an operation holds the lease, a write forwarded to
-  it answers `writer_starting`. Its hand-back releases the row. An operation cancelled
-  inside its wait stops renewing the lease and lets the row go as a failed take does:
-  released when the row it read was missing or released, else left to expire, keeping the
-  wait.
+  it answers `writer_starting`. An operation that writes rows, a namespace erasure under a
+  legal hold, writes a bucket's as one batch under the lease it holds, in an epoch it opens
+  as a take does (`write_as_operation`). Its hand-back releases the row. An operation
+  cancelled inside its wait stops renewing the lease and lets the row go as a failed take
+  does: released when the row it read was missing or released, else left to expire, keeping
+  the wait.
 - **Sweep.** The leader's lease sweep (`ROW_SWEEP`) leaves rows named `content-writer:*`:
   a released row stays until its namespace's deletion deletes it, so a namespace idle for
   hours still takes its lease with no wait.
@@ -129,11 +131,11 @@ A take reads the bucket's newest batch-log row below its own epoch. When that is
 row, a holder stopped without closing it (or died before closing its own predecessor's), and
 the new holder writes its closing record: the batch landed when the shard holds a head of
 its head version, read under sequential consistency, or when it wrote no head (returned
-vectors alone). A batch that did not land gets a `withdrawn` head, at batch 0 of the new
-epoch, for each version it created, a (document, content version) its log's heads name with
-no row in `heads`; a version that already has one keeps its acknowledged head. These heads
-carry the placement guard of every head insert ([the batch](#the-batch), step 5). With no
-row below its epoch, the bucket's rows left with the table's TTL ([the batch
+vectors or carries alone). A batch that did not land gets a `withdrawn` head, at batch 0 of
+the new epoch, for each version it created, a (document, content version) its log's heads
+name with no row in `heads`; a version that already has one keeps its acknowledged head.
+These heads carry the placement guard of every head insert ([the batch](#the-batch), step
+5). With no row below its epoch, the bucket's rows left with the table's TTL ([the batch
 log](#the-batch-log)), so whether the last batch landed is unknown; the rows of a batch that
 did not land then keep no head, and no read serves them unless a write whose clock still
 trails their version takes it again ([the batch](#the-batch), step 4), and the masking pass
@@ -190,14 +192,15 @@ bug leaves.
    version it acts on, the version it read or a `built_from` version has an `erased` head;
    `HeadMoved` when the document's head is past the one it read (`over`), or another entry
    of the batch writes the same document first; and `conflict` when its
-   `expected_revision` is not the live revision. An erasure step is refused only for a
-   version with no head. Every other entry that acts on a stored version is refused for
-   one whose newest head is `withdrawn` or `taken_back`, as for a version with no head, and
-   refused `HeadMoved` unless the head it read is of that version: a row of another version
-   would sort above the head and replace it. A document's head is the newest row of its
-   newest version, as readers take it, so an erasure step's row of an older version leaves
-   it in place, and a document whose head would be `erased` or `taken_back` has none, as no
-   read serves either.
+   `expected_revision` is not the live revision. An erasure step, and a carry, which moves
+   no head (step 4), are refused only for a version with no head row, whatever its newest
+   head's state. Every other entry that acts on a stored version is refused for one whose
+   newest head is `withdrawn` or `taken_back`, as for a version with no head, and refused
+   `HeadMoved` unless the head it read is of that version: a row of another version would
+   sort above the head and replace it. A document's head is the newest row of its newest
+   version, as readers take it, so an erasure step's row of an older version leaves it in
+   place, and a document whose head would be `erased` or `taken_back` has none, as no read
+   serves either.
 2. **Keys and holds.** One Postgres statement reads the key that seals each write's new
    version, the keys of the stored versions the batch opens and the namespace's active
    holds (`source_keys.batch_keys`; a mirror's are its namespace's, projected to their
@@ -231,7 +234,9 @@ bug leaves.
    group the batch names ([bitmaps](content-shards.md#bitmaps)); a `vector_codes` row for
    each `vectors` row and for each stored vector of a version the batch narrows, widens or
    restores ([code rows](content-shards.md#code-rows)); and the per-document rows an entry
-   carries (`dataset_rows`, `held_keys`, `hold_waits`, `document_blobs`). A new version's
+   carries (`dataset_rows`, `held_keys`, `hold_waits`, `document_blobs`). A carry
+   (`Op.CARRY`) writes those rows alone, and no head, for a version of its document with any
+   head row, so a legal hold's kept keys and waits reach the batch log too. A new version's
    `content_version` is the writer's clock in nanoseconds, past every version of its
    document that step 1 read a head row of, `withdrawn`, `taken_back` and `erased` ones too.
    Every earlier batch of the bucket is closed before step 1, so a write retried after its

@@ -28,6 +28,7 @@ from server.memory.app.projection_errors import ProjectionScope
 from server.memory.domain import standing
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store import protection_gate
+from server.operations.reply_shape import ReplyResume
 
 if TYPE_CHECKING:
     from server.memory.store import MemoryRow
@@ -540,36 +541,83 @@ def retirements_in(ts: datetime, subject: str) -> list[MemoryAutoRetirement]:
     return out
 
 
+# The input fields of `memory.auto_retirements` that decide no row, which its cursor is not
+# bound to: the page's size and position and the reply's shape (`ReplyResume`).
+_PAGE_ARGUMENTS = frozenset({"org", "limit", "cursor", *ReplyResume.model_fields})
+
+
+def retirements_scope(input: MemoryAutoRetirementsInput) -> list[str]:
+    """What the cursor of a `memory.auto_retirements` page is bound to
+    (`audit_pages.scope`): the caller, its read scope and every argument that decides the
+    rows, so it pages no other listing."""
+    from server.identity.app.request_scope import request_scope
+    from server.insights.app import audit_pages
+
+    scope = request_scope()
+    sent = input.model_dump(mode="json", exclude=set(_PAGE_ARGUMENTS))
+    filters = [sent, scope.scope, scope.user_id, scope.session_id]
+    return audit_pages.scope("memory.auto_retirements", input.org, filters)
+
+
 async def handle_memory_auto_retirements(
     input: MemoryAutoRetirementsInput,
 ) -> MemoryAutoRetirementsOutput:
     """memory.auto_retirements: the `memory.auto_supersede` records of the namespace,
-    one row per retired memory inside the request's read scope. A call reads at most
-    `limit` records and stops after the record that brings the page to `limit` rows, so a
-    page can hold more than `limit` rows (a record is never split) or, when the scope
-    leaves records out, fewer with `next_cursor` set."""
+    one row per retired memory inside the request's read scope. A page ends after the
+    record that brings it to `limit` rows, and after the other records of that record's
+    write, so it can hold more than `limit` rows: a record is never split. A record whose
+    labels the caller's label scope does not admit, or whose every entry the read scope
+    leaves out, takes no place: the page reads on past it until it holds `limit` rows and
+    another record follows, or the records end (`audit_pages.filled`), and its cursor is
+    sealed, so neither tells of such a record."""
     from server.identity.app.request_scope import request_scope
-    from server.insights.app.audit import namespace_events, record_cursor
+    from server.insights.app import audit_pages
+    from server.insights.app.audit import served_events
 
     scope = request_scope()
     # The Auto-resolved tab's window (AUTO_RESOLVED_WINDOW_MS in frontend/src/api/audit.ts).
     since = input.since or datetime.now(UTC) - timedelta(days=30)
-    records = await namespace_events(
+    listing = retirements_scope(input)
+    after = audit_pages.opened(listing, input.cursor) if input.cursor else None
+
+    # The rows of each record `keep` serves, in the order it serves them: `cut` is given those
+    # records, so each record is parsed once.
+    kept_rows: list[list[MemoryAutoRetirement]] = []
+
+    async def keep(records: list[Any]) -> list[Any]:
+        served = []
+        for record in records:
+            rows = [
+                r
+                for r in retirements_in(record.ts, record.subject)
+                if row_in_read_scope(scope, r.user_id, r.session_id)
+            ]
+            if rows:
+                served.append(record)
+                kept_rows.append(rows)
+        return served
+
+    def cut(records: list[Any]) -> tuple[list[Any], bool]:
+        held = 0
+        for i, record in enumerate(records):
+            held += len(kept_rows[i])
+            if held >= input.limit:
+                end = i + 1
+                while end < len(records) and audit_pages.same_write(records[end], record):
+                    end += 1
+                return records[:end], end < len(records)
+        return records, False
+
+    records, nxt = await served_events(
         input.org,
         input.namespace,
         EVENT_TYPE,
         since=since,
-        cursor=input.cursor,
-        limit=input.limit + 1,  # +1 to tell whether an older page exists
+        after=after,
+        size=input.limit,
+        keep=keep,
+        cut=cut,
     )
-    rows: list[MemoryAutoRetirement] = []
-    read = 0
-    for record in records[: input.limit]:
-        if len(rows) >= input.limit:
-            break
-        read += 1
-        for r in retirements_in(record.ts, record.subject):
-            if row_in_read_scope(scope, r.user_id, r.session_id):
-                rows.append(r)
-    next_cursor = record_cursor(records[read - 1]) if read < len(records) else None
+    rows = [r for record_rows in kept_rows[: len(records)] for r in record_rows]
+    next_cursor = audit_pages.seal(listing, nxt) if nxt is not None else None
     return MemoryAutoRetirementsOutput(rows=rows, next_cursor=next_cursor)

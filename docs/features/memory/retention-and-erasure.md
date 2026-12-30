@@ -1691,20 +1691,33 @@ keeps. A subject names some namespaces and repositories only to a caller who rea
 ([reading the trail](../observability/audit.md#reading-the-trail)), so a row that holds
 the id only in such a name is not in that caller's export and takes no place on a page. A
 row that names several of a person's user ids, or one id inside another, is served under
-the first of them that such a part holds. A page reads on past the rows it does not serve
-until it holds `section_limit` rows or the rows end, in at most eight reads of stored
-rows for one user id: the first of `section_limit` rows, each later one of 1,000, or
-`section_limit` when that is more, and each read checks the names of its own rows. A page
-that stops at the eighth read holds the rows it found, fewer than `section_limit` or
-none, and still names its `next`: a walk ends at a null `next`, never at a short page.
+the first of them that such a part holds. In every scope an audit row the caller's label
+scope does not admit takes no place on a page either
+([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
+A page of the audit section reads on past the rows it does not serve until it holds
+`section_limit` rows or the rows end, as an `audit.list` page does: its first read asks
+for `section_limit + 2` rows, the page, the served row after it and the row that tells
+whether more follow, so a page that leaves no row out reads once, and each later read asks
+for four times as many. Which rows a read serves is decided as the caller would be
+answered them, and the page is answered once, after its last read, so the checks of the
+names it answers and of the label scopes of its rows, and the restricted-access and
+platform-access rows they leave, are those of the rows it serves; a check that could not
+be verified while it decided still marks the answer the server's. It stops at the same
+bounds: at most 50,000 rows past `section_limit` for one scope value, and, once it has
+read 10,000 rows past it, no further read after 2 seconds
+([reading the trail](../observability/audit.md#reading-the-trail)). A page that stops at a
+bound holds the rows it found, fewer than `section_limit` or none, and still names its
+`next`: a walk ends at a null `next`, never at a short page.
 
 A client walks the sections one after another, and sends with each continuation, as
 `last_cursor`, the `cursor` of its call before. A continuation is refused 422
 `page_expired` once `search_page_ttl_s` seconds (30 minutes by default) pass after the
 newer of the pages that issued the two, and the export starts again from its first page:
 a later section's cursor from the first page stays readable while the sections before it
-are walked, and a walk left idle expires. A cursor issued to another caller, for other
-arguments, or edited is refused 422 as not issued. Each page is authorized again before
+are walked, and a walk left idle expires. A cursor is sealed under the server's signing
+root, so a client reads in it no position of a row the page did not serve. A cursor issued
+to another caller, for other arguments or by another build, or edited, is refused 422 as
+not issued, and the export starts again from its first page. Each page is authorized again before
 its cursor is read, so a requester who lost the role is refused 403, and each page writes
 its own `erasure.exported` audit row, a continuation's naming its section.
 

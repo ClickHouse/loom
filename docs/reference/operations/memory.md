@@ -388,7 +388,7 @@ The memories Loom retired on its own (the conflict resolver, `newest_wins`), new
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `since` | `datetime \| None` | `None` | Only records written at or after this time; unset, the last 30 days. |
 | `limit` | `int` | `50` | Retired memories per page, 1 to 200 (default 50). |
-| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page; unset, the newest page. |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the previous page, sent with the same `since` and filters as that page, else refused 422 `CURSOR_INVALID`; unset, the newest page. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
