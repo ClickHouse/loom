@@ -1177,7 +1177,7 @@ async def page_documents(
     if not wanted:
         return []
     params: dict[str, Any] = {"org": org, "addresses": wanted}
-    names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
+    names = await label_scope.where_stored(params, org=org, stored=[ns for ns, _ in wanted])
     # No LIMIT: the addresses bound the answer at one live row each, and with a LIMIT
     # ClickHouse reads the wide columns in a second pass over the same granules.
     rows = await query_all_sliced(
@@ -1227,7 +1227,7 @@ async def set_members(
     if not wanted:
         return []
     params: dict[str, Any] = {"org": org, "addresses": wanted}
-    names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
+    names = await label_scope.where_stored(params, org=org, stored=[ns for ns, _ in wanted])
     # No LIMIT: the addresses bound the answer at one live row each.
     return await query_all_sliced(
         ch or _default_client(),
@@ -2685,7 +2685,7 @@ async def _rows_at(
         return []
     current = " AND superseded_at IS NULL" if live else ""
     params: dict[str, Any] = {"org": org, "addresses": wanted}
-    names = await label_scope.where(params, org=org, targets={ns for ns, _ in wanted})
+    names = await label_scope.where_stored(params, org=org, stored=[ns for ns, _ in wanted])
     # No LIMIT: the addresses bound the answer at one row each, and with a LIMIT
     # ClickHouse reads the wide columns in a second pass over the same granules.
     return await query_all_sliced(
@@ -2721,7 +2721,7 @@ async def _live_chunk_counts(
         return {}
     nss = sorted({namespace for namespace, _ in keys})
     params: dict[str, Any] = {"org": org, "keys": keys, "nss": nss, "n": len(keys)}
-    names = await label_scope.where(params, org=org, targets=nss)
+    names = await label_scope.where_stored(params, org=org, stored=nss)
     rows = await ch.query_all(
         f"""
         SELECT namespace, source_uri, count() AS chunk_count
