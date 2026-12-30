@@ -45,13 +45,12 @@ the caller is served, and for a delete of one version of a key of a searchable t
 (`memory.delete_version`, and the deletes `memory.apply` and `memory.set_from_messages` make
 at the version they read), whose put-back of the chunks that version shares reads rows the
 caller may not be served. They are omitted too for a read by key, id or working-memory
-block, at a past time too, under a label scope that can leave a version at the key out, and
-for a list, a count or a search that scans a namespace under a label scope that can leave a
-row out. In an org that may hold a labelled row they are omitted for every read by key, id
-or block, a write's read of a key's head or versions included, and for a search across
-namespaces under the Postgres memory authority or an entity type that ends before it reaches
-one of them: a labelled row is stored beside the rows of its namespace
-([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
+block, at a past time too, under a label scope that can leave a version at the key out,
+for a list, a count or a search that scans a namespace under a label scope that can leave
+a row out, and, in an org that may hold a labelled row, for every such read and scan, a
+write's read of a key's head or versions included, or a knowledge write by address: a
+namespace's rows share storage granules with the rows of the names sorted beside it, a
+labelled shadow's among them ([reading labelled rows](../architecture/labels.md#reading-labelled-rows)).
 A missing run in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
@@ -73,10 +72,10 @@ request and of a marked one carries the same figures as `out_provider_wait_ms`,
 `out_ch_*`, `out_pg_statements`, `out_pg_elapsed_ms` and `out_pg_wait_ms`.
 
 A request that Loom omits the database details for because of a live mirror, a cleared
-namespace, `audit.list`, `memory.delete_version`, a version delete, a label scope, a read
-at a key in an org that may hold a labelled row or a search that leaves a namespace
-unreached (above) is a held request, over HTTP and MCP alike. Its ledger row leaves out the
-statement figures: it has no `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`,
+namespace, `audit.list`, `memory.delete_version`, a version delete, a label scope, or a
+read, a scan or a knowledge write by address in an org that may hold a labelled row (above)
+is a held request, over HTTP and MCP alike. Its ledger row leaves out the statement
+figures: it has no `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`,
 `out_ch_elapsed_ms`, `out_ch_refused`, `out_pg_statements`, `out_pg_elapsed_ms` or
 `out_pg_wait_ms`. Each refused statement and each connection checkout adds to the last two,
 so they grow with the statements. An admin of the namespace reads that row through

@@ -3916,7 +3916,8 @@ async def readable_shadow_version(
     each version is judged by its own label columns, so a version the request may not read
     never raises the answer. One statement on the sort key's prefix, the shadow's rows, so
     it reads the versions of every set there and holds the request's store figures back
-    (`request_work.withhold_store_parts_under`). 0 when the request reads no row of the shadow."""
+    (`request_work.withhold_store_parts_under`). 0 when the request reads no row of the
+    shadow."""
     ch = ch or _default_client()
     await request_work.withhold_store_parts_under(org, label)
     params: dict[str, Any] = {"org": org}
@@ -3968,7 +3969,8 @@ async def count_by_namespace(
     count behind a (possibly truncated) list page, so the UI can show
     "N of TOTAL" rather than "N of <page cap>". WHERE mirrors
     `list_by_namespace` exactly; keep the two in sync, the store figures it holds back
-    under a scope that can leave a row out among them (`request_work.withhold_store_parts_under`).
+    under a scope that can leave a row out among them
+    (`request_work.withhold_store_parts_under`).
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {

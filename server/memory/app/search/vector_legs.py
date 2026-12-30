@@ -9,7 +9,6 @@ import functools
 import logging
 from typing import Any
 
-from server.core import pg, request_work
 from server.core.vectors.private_first import best_similarity, each, search_private_first
 from server.identity.app import namespace_visibility
 from server.memory.api.models_search import _MemorySearchHit
@@ -233,20 +232,6 @@ async def _run_vector_legs(
 
     reached = {ns for ns, _ in results_per_ns}
     ctx.looked.unreached = tuple(ns for ns in ctx.namespaces if ns not in reached)
-    if ctx.looked.unreached and (pg.enabled() or ctx.type_scope is not None):
-        # Two reads before the legs take every namespace of the search by its name, with no
-        # label condition: the overlay's gap read under the Postgres authority
-        # (`overlay.admit`) and, under `entity_type`, the read of each namespace's entity
-        # names of the type (`type_check.settle`). A namespace the legs reached decides for
-        # both under its own scope (`retrieval.label.labelled`); for one they never reached
-        # the org decides, so the figures are held back wherever it may hold a row its
-        # caller is not served. The entity-vector boost, the graph stages and the identity
-        # maps skip a namespace whose rows the scope leaves out (`graph_support.withheld`).
-        # The other reads that take every namespace by its name decide under each one's
-        # scope themselves: the read of the names' spellings
-        # (`entities.held_entity_spellings`) and an audience's read of user rows
-        # (`audience_count._reads`).
-        await request_work.withhold_store_parts_in(input.org)
 
     # Join the entity-store ANN task launched before the vector legs.
     if entity_boost_task is not None:
