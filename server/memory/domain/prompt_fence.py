@@ -460,22 +460,22 @@ UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER: Final[Mapping[tuple[str, str], frozenset[
 UNTRUSTED_ANY_CLASS_FIELDS_BESIDE: Final[Mapping[str, Mapping[str, frozenset[str]]]] = {
     "rows": {"n": frozenset({"memory_type"})},
 }
-# The names a field fenced on any class serves as written, by the key its record is held
-# under and the field: a closed set Loom ships, which no writer chose. A count's memory
-# type that is one of Loom's own (`memory_types.BUILT_IN_TYPES`) stays the name a reader
-# looks the count up by; a type of any other spelling is fenced, and so is every tag,
-# which is always its writer's text and has no entry here. A field the class of a copied
-# record fences (`memory_type`, `value`) is fenced there first, whatever it holds.
-AS_WRITTEN_UNDER: Final[Mapping[str, Mapping[str, frozenset[str]]]] = {
-    "by_type": {"name": BUILT_IN_TYPES, "memory_type": BUILT_IN_TYPES},
-    "top_recalled": {"memory_type": BUILT_IN_TYPES},
-    "type_counts": {"memory_type": BUILT_IN_TYPES},
-    "memory_types": {"value": BUILT_IN_TYPES},
-    "rows": {"memory_type": BUILT_IN_TYPES},
+# The fields fenced on any class that serve a memory type Loom ships as written, by the key
+# their record is held under (`memory_types.BUILT_IN_TYPES`, a closed set no writer chose).
+# Such a type stays the name a reader looks the count up by; a type of any other spelling
+# is fenced, and so is every tag, whether its writer or Loom wrote it: a count does not say
+# which, so no tag field has an entry here. A field the class of a copied record fences
+# (`memory_type`, `value`) is fenced there first, whatever it holds.
+AS_WRITTEN_UNDER: Final[Mapping[str, frozenset[str]]] = {
+    "by_type": frozenset({"name", "memory_type"}),
+    "top_recalled": frozenset({"memory_type"}),
+    "type_counts": frozenset({"memory_type"}),
+    "memory_types": frozenset({"value"}),
+    "rows": frozenset({"memory_type"}),
 }
 # The same for the keys of a mapping fenced with its keys (`UNTRUSTED_KEYED_FIELDS`), by
 # the field that holds the mapping: the types `memory.outline` counts its rows by.
-AS_WRITTEN_KEYS: Final[Mapping[str, frozenset[str]]] = {"rows_by_type": BUILT_IN_TYPES}
+AS_WRITTEN_KEYS: Final = frozenset({"rows_by_type"})
 # The fields of `UNTRUSTED_TEXT_FIELDS` and `UNTRUSTED_ANY_CLASS_FIELDS` whose mappings'
 # keys their writer chose too, so the keys are fenced as well: a document's metadata (any
 # key on a pushed row) and frontmatter properties, a memory's value and its entity types by
@@ -1064,9 +1064,10 @@ def _reads_text(
 
 
 def _as_written(under: str, key: Any, item: Any) -> bool:
-    """Whether `item`, the field `key` of a record held under `under`, is a name of the
-    closed set that field serves as written there (`AS_WRITTEN_UNDER`)."""
-    return isinstance(item, str) and item in AS_WRITTEN_UNDER.get(under, {}).get(key, ())
+    """Whether `item`, the field `key` of a record held under `under`, is a memory type
+    Loom ships in a field that serves one as written there (`AS_WRITTEN_UNDER`)."""
+    listed = key in AS_WRITTEN_UNDER.get(under, frozenset())
+    return listed and isinstance(item, str) and item in BUILT_IN_TYPES
 
 
 def _sourced(
@@ -1144,7 +1145,7 @@ def _schema_of(holder: Mapping[Any, Any], key: Any, schema: str | None) -> str |
     return named if isinstance(named, str) and named else schema
 
 
-def _any_class_under(under: str, above: str, beside: Collection[Any] = ()) -> frozenset[str]:
+def _any_class_under(under: str, above: str, beside: Collection[Any]) -> frozenset[str]:
     """The fields fenced on a record of any class held under `under`, itself held under
     `above`, that holds the fields `beside` (`UNTRUSTED_ANY_CLASS_FIELDS`,
     `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` for that key, `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER`
@@ -1408,7 +1409,7 @@ def _fenced_text(value: Any, label: str, nonce: str, keyed: bool | None = None) 
         keyed = label in UNTRUSTED_KEYED_FIELDS
     if isinstance(value, Mapping):
         in_rows = not keyed and _keyed_table(value)
-        kept = AS_WRITTEN_KEYS.get(label, frozenset())
+        kept = BUILT_IN_TYPES if label in AS_WRITTEN_KEYS else frozenset()
         out: dict[Any, Any] = {}
         count = 0
         for key, item in value.items():

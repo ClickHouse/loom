@@ -5195,8 +5195,9 @@ COUNT_NAMES_HELD_BY: Final[dict[str, dict[str, str]]] = {
 # The one mapping of counts whose keys are memory types, by the answer that holds it:
 # `memory.outline`'s rows by type.
 COUNT_KEYS_HELD_BY: Final[dict[str, str]] = {"rows_by_type": "MemoryOutlineOutput"}
-# The count keys whose names are tags. Every tag is text its writer chose, so none is
-# served as written; a memory type that is one of Loom's own names is.
+# The count keys whose names are tags. A count does not say whether a tag is its writer's
+# or one Loom added, so none is served as written; a memory type that is one of Loom's own
+# names is.
 _TAG_COUNTS: Final = frozenset({"top_tags", "tags", "pushed_sets"})
 # The one field of `COUNT_NAMES_HELD_BY` whose record is no count: a most recalled row
 # names a memory by its key and its last recall beside the row's type.
@@ -5272,6 +5273,11 @@ def _count_names(answers: Collection[type] | None = None) -> dict[tuple[str, str
     seen: set[type] = set()
     todo: list[type] = list(answers or [op.output_model for op in ALL_OPERATIONS])
     found: dict[tuple[str, str, str], type] = {}
+
+    def note(key: str, holder: type, name: str) -> None:
+        first = found.setdefault((key, holder.__name__, name), holder)
+        assert first is holder, f"two records named {holder.__name__} hold `{name}` under `{key}`"
+
     while todo:
         record = todo.pop()
         if record in seen:
@@ -5282,9 +5288,10 @@ def _count_names(answers: Collection[type] | None = None) -> dict[tuple[str, str
             nested = [r for r, _ in content.text_shape(tp)[1]]
             todo.extend(nested)
             if says and _counts_by_name(tp):
-                found[key, record.__name__, "{}"] = record
+                note(key, record, "{}")
             for held in nested:
-                found.update({(key, held.__name__, name): held for name in names(held, says)})
+                for name in names(held, says):
+                    note(key, held, name)
     return found
 
 
@@ -5384,36 +5391,35 @@ def test_one_record_holds_each_count_name_fenced_on_any_class_under_its_key(key:
 
     under = prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER.get(key, frozenset())
     beside = prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_BESIDE.get(key, {})
-    held: dict[str, set[str]] = {}
+    held: dict[str, set[type]] = {}
     for record in _records_held_under(key):
         names = {name for name, _ in content.record_fields(record)}
         marks = [mark for mark in beside if mark in names]
         fenced = under.union(*(beside[mark] for mark in marks))
         for field in fenced & names:
-            held.setdefault(field, set()).add(record.__name__)
+            held.setdefault(field, set()).add(record)
             for mark in marks:
                 assert record.model_fields[mark].is_required(), (record.__name__, mark)
                 row = record.model_construct(**{field: _SAID, mark: 0})
                 served = row.model_dump(mode="json", warnings=False)
                 assert mark in lean_results.lean({key: [served]})[key][0], record.__name__
-    assert held == {field: {name} for field, name in COUNT_NAMES_HELD_BY[key].items()}
+    named = {
+        field: sorted(record.__name__ for record in records) for field, records in held.items()
+    }
+    assert named == {field: [name] for field, name in COUNT_NAMES_HELD_BY[key].items()}
 
 
 def test_a_count_leaves_one_of_loom_s_own_type_names_as_written_and_no_tag() -> None:
-    """The names a count serves as written are the memory types Loom ships, read from
-    their one definition (`memory_types.BUILT_IN_TYPES`). Fails when the fence holds that
-    set for another field than a count's memory type, for a tag, which is always text its
-    writer chose, or holds a set of its own; or when the outline's mapping of counts by
-    type is not fenced with its keys on a record of any class."""
-    from server.memory.domain.memory_types import BUILT_IN_TYPES
-
+    """The fields that serve a memory type Loom ships as written are the type names of
+    the counts, and the one mapping whose keys do is the outline's. Fails when the fence
+    lists another field than a count's memory type, or a tag, which is fenced whoever
+    wrote it; or when the outline's mapping of counts by type is not fenced with its keys
+    on a record of any class."""
     typed = {
         key: set(fields) for key, fields in COUNT_NAMES_HELD_BY.items() if key not in _TAG_COUNTS
     }
     assert {key: set(fields) for key, fields in prompt_fence.AS_WRITTEN_UNDER.items()} == typed
-    for fields in prompt_fence.AS_WRITTEN_UNDER.values():
-        assert all(names is BUILT_IN_TYPES for names in fields.values())
-    assert prompt_fence.AS_WRITTEN_KEYS == dict.fromkeys(COUNT_KEYS_HELD_BY, BUILT_IN_TYPES)
+    assert set(COUNT_KEYS_HELD_BY) == prompt_fence.AS_WRITTEN_KEYS
     for key in COUNT_KEYS_HELD_BY:
         assert key in prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS
         assert key in prompt_fence.UNTRUSTED_KEYED_FIELDS
@@ -5547,6 +5553,28 @@ def test_a_count_view_serves_one_of_loom_s_own_type_names_as_written(view: str) 
     for near in ("Semantic", "semantic ", " decision", "semantic\n"):
         answer = _count_view(view, lambda label, near=near: near, lambda label: "ops")
         assert fence_untrusted(answer, NONCE)[0] == _count_view_read(view, near, "ops"), near
+
+
+def test_a_copied_record_s_memory_type_is_fenced_though_it_is_one_of_loom_s_own() -> None:
+    """A record read as copied is fenced by its class first: its `memory_type` is in a data
+    block whatever it holds, one of Loom's own type names included. Fails when the names a
+    count serves as written are read before the record's class."""
+    count = {"memory_type": "semantic", "live": 2, "recalled": 1}
+    fenced, _ = fence_untrusted({"source_class": "imported", "by_type": [count]}, NONCE)
+    assert fenced["by_type"] == [count | {"memory_type": _fenced("memory_type", "semantic")}]
+
+
+def test_a_count_s_key_inside_json_no_model_types_is_read_as_a_count() -> None:
+    """The fence reads a count's key wherever a reply holds a record under it, so a typed
+    record's JSON that holds `tags[].value` has that field fenced, which adds markers only.
+    The JSON value of a memory written in Loom, whose writer shaped it, stays as written.
+    Fails when the two are read alike."""
+    held = {"tags": [{"value": "vip"}]}
+    fenced, count = fence_untrusted({"rows": [{"schema_name": "crm", "record": held}]}, NONCE)
+    assert fenced["rows"][0]["record"] == {"tags": [{"value": _fenced("value", "vip")}]}
+    assert count == 1
+    own = {"source_class": "asserted", "memory_key": "k", "value": held}
+    assert fence_untrusted(own, NONCE) == (own, 0)
 
 
 @pytest.mark.parametrize("view", _COUNT_VIEWS)

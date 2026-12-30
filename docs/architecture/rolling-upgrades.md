@@ -27956,9 +27956,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       holds (`n`), so it also fences the `memory_type` of a `live.query` row that holds an
       `n` column, which adds markers only. Every count is the same on both builds, and so
       is the HTTP reply, which neither build fences; two keys of `rows_by_type` that read
-      the same once fenced are one key on N, with the later count. Under a reply budget N
-      measures a pushed set with its tag fenced, so a `knowledge.catalog` page of N can
-      hold fewer pushed sets than a page of N-1 under the same budget; the cursor is
+      the same once fenced are one key on N, with the later count. Under an MCP reply
+      budget N measures a pushed set with its tag fenced, so a `knowledge.catalog` page of
+      N can hold fewer pushed sets than a page of N-1 under the same budget; the cursor is
       unchanged, so either build reads on from the other's page. Nothing is stored and no
       field is added or removed: the fence is applied when the reply is written. So during
       the upgrade the same MCP call holds those markers or not by the build that serves
