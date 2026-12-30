@@ -2507,7 +2507,8 @@ async def _deleted_item_retraction(client: _SettingsRecorder) -> None:
 async def _decision_purge_reads(client: _SettingsRecorder) -> None:
     """The decision purge's reads: the rows derived from a decision a provider's terms
     purge, the suggestions it deletes, a group's reads before its deletes (a busy fence
-    stops it there), what its mutations take, and its residue check."""
+    stops it there), what its mutations take, the ids it skips that a row at another key
+    holds, and its residue check, by id too."""
     c: Any = client
     await decision_purge_store.identities_at("acme", "team", ["note:a"], ch=c)
     await decision_purge_store.suggestion_prints(
@@ -2535,6 +2536,10 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         )
     assert group == []
     await decision_purge_store.residue("acme", "team", ["note:a"], {"note:a": {"m1"}}, ch=c)
+    await decision_purge_store.residue(
+        "acme", "team", ["note:a"], {"note:a": {"m1"}}, by_id=True, ch=c
+    )
+    await decision_purge_store.ids_at_other_keys("acme", "team", ["note:a"], {"m1"}, ch=c)
 
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:
@@ -2551,16 +2556,20 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     docs = m._docs("team-items", "notes", source_id)
     assert await m.dry_run("acme", "team-items", "notes", source_id=source_id) == m.MoveCounts()
     assert await m._judge("acme", docs, ["k"]) == {}
-    assert await m._finish_gone("acme", ["k"], **stores, until=0.0) == {"k": "gone"}
+    assert await m._finish_gone("acme", ["k"], **stores, renamed={}, until=0.0) == {"k": "gone"}
     head: Any = SimpleNamespace(memory_key="k", memory_id="00000000-0000-4000-8000-00000000000a")
     # A decision a person stands behind, its item's copy read in the mirror and where the
     # switch sends it.
     edge: Any = SimpleNamespace(source_uri=f"page-1#{source_id}")
     pinned = {"k": m._Judged(head, [edge], "pinned", [edge])}
     assert await m._carried("acme", docs, pinned, sent_to="team") == ({}, set())
-    assert await m._strays("acme", {"k": str(head.memory_id)}, **stores) == set()
-    assert await m._copy_versions("acme", head, **stores) == (0, {str(head.memory_id)})
-    await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, scope="")
+    assert (
+        await m._strays("acme", {"k": str(head.memory_id)}, **stores, renamed={}) == m._CopyLeft()
+    )
+    assert await m._versions_to_copy("acme", head, **stores, to_key="k") == m._Versions(
+        [], 0, {str(head.memory_id)}
+    )
+    await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, to_key="k", scope="")
 
     async def query_all(
         sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
@@ -2575,7 +2584,12 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
         patch.setattr(client, "query_all", query_all)
         patch.setattr(records, "_active_schema", schema)
         copied = await records.copy_records(
-            "acme", "k", from_namespace="team-items", to_namespace="team", set_keys=m.WIDENED
+            "acme",
+            "k",
+            from_namespace="team-items",
+            to_namespace="team",
+            to_key="k",
+            set_keys=m.WIDENED,
         )
     assert copied == 0
     # The target's records and the source's were both read: the copy passed its first read.
@@ -2613,7 +2627,9 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
     """What decides whether a narrowing waits for a source's decisions and what a split
     copies or leaves: whether a decision holds an edge from the source's documents, a
     writer's own edit, read from the key's memory versions and its records in any state,
-    and the mirror's decision a part is copied into, by its served head and its edges."""
+    the mirror's keys a stopped move of the decision whole left its ids at, which the run
+    removes, and the mirror's decision a part is copied into, by its served head and its
+    edges."""
     n = decision_narrowing
     assert not await n._supported("acme", "team", "notes")
     change = n._Change("acme", "team", "team-items", "notes", "s1", "narrowed:s1:t")
@@ -2621,6 +2637,8 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
     read = n._Read("k", _HEAD, [], [], frozenset(), plan)
     # No record states the head's text: it reads as an edit.
     assert await n._edits(change, read) == (True, False)
+    own = n._Own({"00000000-0000-4000-8000-00000000000a"}, {"00000000-0000-4000-8000-00000000000b"})
+    assert await n._keys_moved_to(change, own) == set()
     assert await n._served_head("acme", ("team-items", *EXTRACTOR_WRITER, "k")) is None
 
     async def recorded(org: str, key: str, scope: Any) -> tuple[str, None]:

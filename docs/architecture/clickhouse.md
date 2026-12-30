@@ -4726,10 +4726,10 @@ one run as the analyst, gets the hash alone. A new background loop calls
 `server.core.ch.set_query_tag(...)`; work scheduled from a request keeps the request's tag.
 Private work inside a request (`diagnostics.private_work`), which counts in none of the
 request's work, sends no request id: its `log_comment` is empty, or the first word of the
-tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure and
-source-name reads of `cost.summary` (`ch.gather_uncounted`), a derived shadow's document
-heads read by address, every read of the grant cache (a grant map, or an org value such
-as the collection tree, the groups or the labels) and of the spellings tied to a subject
+tag alone under `ch.op_named` (`<op>` for an audit page's reads, the measure, source-name
+and grouped `idp_group` reads of `cost.summary`, a derived shadow's document heads read by
+address, every read of the grant cache (a grant map, or an org value such as the
+collection tree, the groups or the labels) and of the spellings tied to a subject
 (`aliases.aliases_of`), and under ClickHouse-only the read of the namespaces a caller's
 grants name, `ch.uncounted_in_request`), it sends no `query_id` of Loom's (ClickHouse
 assigns one), and it records no span.

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import inspect
 import logging
+import warnings
 from collections.abc import Coroutine
 from contextlib import nullcontext
 from contextvars import ContextVar
@@ -175,6 +178,39 @@ async def test_reads_gathered_uncounted_are_started_inside_private_work(http: bo
         assert await ch.gather_uncounted(lambda: read(3), lambda: read(4)) == [3, 4]
     assert started == [http, http]
     assert (bag.ch_statements, bag.ch_read_rows) == ((0, 0) if http else (2, 7))
+
+
+async def test_reads_gathered_uncounted_close_when_their_caller_is_cancelled_first() -> None:
+    """A caller cancelled after `ch.gather_uncounted` made its reads' tasks, before any of
+    them took its first step, closes every read: none runs or counts, and none is left to
+    warn that it was never awaited (a warning fails the test)."""
+    ran: list[int] = []
+    made: list[Coroutine[Any, Any, int]] = []
+
+    async def answer(rows: int) -> int:
+        ran.append(rows)
+        request_work.note_ch_summary({"read_rows": rows, "read_bytes": rows, "elapsed_ns": 1})
+        return rows
+
+    def read(rows: int) -> Coroutine[Any, Any, int]:
+        made.append(answer(rows))
+        return made[-1]
+
+    bag = request_work.RequestWork()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with request_work.http_owner({}), request_work.bind(bag):
+            caller = asyncio.create_task(ch.gather_uncounted(lambda: read(3), lambda: read(4)))
+            await asyncio.sleep(0)  # the caller's first step makes both tasks
+            assert (len(made), ran) == (2, [])
+            caller.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await caller
+        assert [inspect.getcoroutinestate(c) for c in made] == [inspect.CORO_CLOSED] * 2
+        made.clear()
+        gc.collect()
+    assert [str(w.message) for w in caught] == []
+    assert (ran, bag.ch_statements, bag.ch_read_rows) == ([], 0, 0)
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
